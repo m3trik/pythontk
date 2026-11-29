@@ -5370,7 +5370,9 @@ class TestThePlacingRowsHelpers(_EngineCase):
 
         def check(plan, sign, aim):
             x, y, z = plan.axes
-            dot = lambda a, b: sum(p * q for p, q in zip(a, b))
+            def dot(a, b):
+                return sum(p * q for p, q in zip(a, b))
+
             for a, b in ((x, y), (y, z), (z, x)):
                 self.assertAlmostEqual(dot(a, b), 0.0, places=9)
             cross = (x[1] * y[2] - x[2] * y[1], x[2] * y[0] - x[0] * y[2], x[0] * y[1] - x[1] * y[0])
@@ -5404,7 +5406,9 @@ class TestThePlacingRowsHelpers(_EngineCase):
         self.assertEqual(mani.place_helpers(steps)["made"], ["CAM_A01_LATCH"])
         self.assertEqual(mani.frames, [None], "the scene measured once for its frame")
         mani.have.add("CAM_A01_LATCH")
-        state = lambda: {r.name: (r.state, r.made) for r in mani.helper_rows(steps) if r.name}
+        def state():
+            return {r.name: (r.state, r.made) for r in mani.helper_rows(steps) if r.name}
+
         self.assertEqual(state()["CAM_A01_LATCH"], ("to_check", True), "placed by Build, nobody has looked")
         self.assertEqual(state()["VIEW_MINE"], ("placed", False), "one a person made is theirs: nothing to check")
         record = self.store.placed_helpers["CAM_A01_LATCH"]
