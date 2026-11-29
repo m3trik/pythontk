@@ -1,6 +1,8 @@
 # pythontk — Changelog
 
 ## 2026
+- **2026-11-29 -- The re-bake report says "neighbor" (`core_utils/engines/scene_export/bake_baseline.py` `StaleReport.summary`, `lines`, the reason's text).** It printed "1 neighbour" and "neighbour of A" (seen auditing the Lightmap Baker guide's example); the reason's key stays `neighbour`, as scenes saved it.
+  - Test(s): `tests/test_bake_baseline.py` `test_summary_and_lines_name_what_and_why` (red first); the module, 75 passed.
 - **2026-11-29 -- Fixed: the Map Compositor finds a transparent background whatever lies under it (`core_utils/engines/textures/map_compositor.py` `MapCompositor._solid_background`).** Its corners were counted by their whole RGBA, so a set exported with transparent padding over dilated colors (Substance Painter's "Dilation + transparent") had four different transparent corners, pooled into nothing, and the batch stopped on "No map type has a detectable background". A transparent corner is keyed on alpha alone, as the method's docstring already said. Found recording the app's demo.
   - Test(s): `tests/test_map_compositor.py` new `test_a_transparent_bg_is_found_whatever_rgb_lies_under_it` (red first; 76 passed).
 - **2026-11-29 -- A chip says the take its row plays (`core_utils/engines/shots/manifest/manifest_actions.py` `ManifestActions.chip`; `docs/build_sheets.md`).** The user, of the Unity manifest: "none of the animation clips are mentioned in the manifest either and it feels like more magic behavior we can not see or control". A row's Clip was in no chip. `chip` takes it with the row's other cells and says it right after the block: `Use A01_1`, `Use A07 hold`, `Play B06_2 after`; a row with no Clip reads as before, so the Shot Manifest's chips, which pass no cells, are unchanged.

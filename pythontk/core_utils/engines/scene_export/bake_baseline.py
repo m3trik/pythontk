@@ -141,7 +141,7 @@ class BakeBaseline:
         "visibility": "shown or hidden",
         "missing_map": "map missing",
         "lighting": "lighting changed",
-        "neighbour": "a neighbour changed",
+        "neighbour": "a neighbor changed",
         "duplicate": "a duplicate reading its source's cell",
     }
 
@@ -1625,7 +1625,7 @@ class StaleReport:
         else:
             counts = [f"{changed} changed"] if changed else []
             if near:
-                counts.append(f"{near} neighbour{'s' if near != 1 else ''}")
+                counts.append(f"{near} neighbor{'s' if near != 1 else ''}")
             if asked:
                 counts.append(f"{asked} requested")
             head = f"{len(self.targets)} to re-bake: {', '.join(counts)}"
@@ -2019,5 +2019,5 @@ class StaleReport:
             if not (causes and r == BakeBaseline.Reason.NEIGHBOUR)
         ]
         if causes:
-            parts.append("neighbour of " + ", ".join(name(a) for a in causes))
+            parts.append("neighbor of " + ", ".join(name(a) for a in causes))
         return "; ".join(parts) or "requested"

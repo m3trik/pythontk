@@ -821,8 +821,8 @@ class TestRecord(unittest.TestCase):
 class TestStaleReport(unittest.TestCase):
     def test_summary_and_lines_name_what_and_why(self):
         report = BB.assess(first_bake(), room(A=part(state((0.0, 0.3, 0.0)))))
-        self.assertEqual(report.summary(), "2 to re-bake: 1 changed, 1 neighbour.")
-        self.assertEqual(report.lines(), ["A: moved", "B: neighbour of A"])
+        self.assertEqual(report.summary(), "2 to re-bake: 1 changed, 1 neighbor.")
+        self.assertEqual(report.lines(), ["A: moved", "B: neighbor of A"])
         self.assertEqual(report.lines(name=str.upper)[0], "|GRP|A: moved")
 
     def test_an_empty_report_says_so(self):
