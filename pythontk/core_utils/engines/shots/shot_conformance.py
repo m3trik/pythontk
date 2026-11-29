@@ -57,7 +57,7 @@ class ShotStoreConformance:
         '"effect_recipe": {"fade_frames": 12.0, "pulse_period": 2.86, '
         '"pulse_duty": 0.59, "pulse_ramp": 0.25, "pulse_lead_in": 0.72, '
         '"pulse_lead_out": 0.72, "pulse_bright": [0.0, 0.088656, 0.723055], '
-        '"pulse_dim": [0.0, 0.0, 0.0], "audio_snap": true}, '
+        '"pulse_dim": [0.0, 0.0, 0.0], "audio_snap": true, "ghost_opacity": 0.25}, '
         '"member_ids": {member_ids}}'
     )
 

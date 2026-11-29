@@ -2711,16 +2711,17 @@ class FbxMedia(_FbxMediaInternal):
             dst: Where to write; ``None`` rewrites *src* in place.
 
         Returns:
-            ``{"document", "media", "kept"}`` -- the header rows blanked, the
-            embedded maps' file names whose fields changed, and the maps the
-            file only references, whose absolute paths stay (each sorted).
-            When nothing changes the file is not written at all.
+            ``{"document", "media", "kept", "audio"}`` -- the header rows
+            blanked, the embedded maps' file names whose fields changed, the
+            maps the file only references, whose absolute paths stay, and the
+            sounds whose absolute ``Path`` was blanked (each sorted). When
+            nothing changes the file is not written at all.
 
         Raises:
             ValueError: *src* is neither a binary FBX this writer can re-emit
                 nor an ASCII FBX.
         """
-        report: Dict[str, Any] = {"document": set(), "media": set(), "kept": set()}
+        report: Dict[str, Any] = {"document": set(), "media": set(), "kept": set(), "audio": set()}
         target = dst or src
         if not FbxFile.is_fbx(src):
             with open(src, "rb") as fh:
@@ -2797,6 +2798,15 @@ class FbxMedia(_FbxMediaInternal):
         objects = sections.get(b"Objects")
         records: Dict[bytes, Dict[int, _Record]] = {b"Video": {}, b"Texture": {}}
         for record in objects.children if objects is not None else ():
+            if record.name == b"Audio":  # a Time Editor clip: Maya's import finds it by RelPath
+                for block in record.children:
+                    for row in block.children if block.name == b"Properties70" else ():
+                        head = cls._scalars(row)
+                        value = head[4] if len(head) >= 5 and head[0] == b"Path" else None
+                        if isinstance(value, bytes) and cls._is_absolute(value.decode("utf-8", "replace")):
+                            cls._replace_prop(row, 4, cls._pack_string(b""))
+                            report["audio"].add(FileDependencies.file_name(value.decode("utf-8", "replace")))
+                            changed = True
             if record.name in records:
                 head = cls._scalars(record)
                 if head and isinstance(head[0], int):
@@ -2886,7 +2896,7 @@ class FbxMedia(_FbxMediaInternal):
             lines[index] = line[: match.start(1)] + value + line[match.end(1) :]
 
         stack: List[str] = []
-        objects: Dict[str, Dict[int, Dict[str, Any]]] = {"Video": {}, "Texture": {}}
+        objects: Dict[str, Dict[int, Dict[str, Any]]] = {"Video": {}, "Texture": {}, "Audio": {}}
         current: Optional[Dict[str, Any]] = None
         links: List[Tuple[int, int]] = []
         awaiting = None  # the object whose ``Content:`` value may be on the next line
@@ -2967,6 +2977,12 @@ class FbxMedia(_FbxMediaInternal):
             texture = objects["Texture"].get(parent)
             if child in carried and texture is not None and rename(texture, carried[child]):
                 report["media"].add(carried[child])
+        for clip in objects["Audio"].values():  # Maya's import finds a clip by its RelPath
+            for index, nth in clip["fields"]:
+                values = quoted(index)
+                if values[0].group(1) == "Path" and cls._is_absolute(values[nth].group(1)):
+                    report["audio"].add(FileDependencies.file_name(values[nth].group(1)))
+                    put(index, nth, "")
         return "".join(lines)
 
     @classmethod
@@ -3367,9 +3383,10 @@ class FbxMedia(_FbxMediaInternal):
                 exc_info=True,
             )
             return None
+        shipped = len(present) - len(report["takes"])
         log.info(
             f"Dropped {', '.join(report['takes'])} from the FBX: it ships "
-            f"{len(present) - len(report['takes'])} take(s), one per shot."
+            f"{shipped} {'take' if shipped == 1 else 'takes'}, the ones its shots hold."
         )
         return report
 

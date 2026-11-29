@@ -1771,6 +1771,147 @@ class ImgUtils(
         return Image.fromarray(data).convert(mode)
 
     @classmethod
+    def swap_hues(
+        cls,
+        image,
+        swaps: Sequence[Dict[str, float]],
+        min_saturation: float = 0.15,
+        softness: float = 8.0,
+    ) -> "Image.Image":
+        """A colour variant of a texture: each pixel whose hue lies in a band takes a new hue, its texture kept.
+
+        A swap, not a tint: each pixel's saturation and value are its own, scaled, so the wear, grain and shading
+        of a painted part survive the change (a green handle turned orange keeps every scratch). Pixels less
+        saturated than *min_saturation* (greys, whites, blacks: metal, a label's white) are left as they are, and a
+        band's edge blends over *softness* degrees, so no outline shows where it ends. Every band reads the
+        original pixels, so one swap's result is never another's input (red to green beside green to orange).
+
+        Parameters:
+            image (str/obj): An image or path to an image; RGB or RGBA (its alpha is kept).
+            swaps (list): The bands, each ``{"hue": 124, "to": 26, "width": 25, "saturation": 1.0, "value": 1.0}``:
+                the band's centre and its new hue in degrees, its half-width in degrees (default 30), and the
+                scales on a pixel's own saturation and value (default 1.0: kept), each result clamped to 1.
+            min_saturation (float): Pixels below this saturation (0-1) are left as they are.
+            softness (float): Degrees over which a band's edge, and the saturation floor (as a share of a
+                degree's 1/100), blend into the unchanged pixel.
+
+        Returns:
+            (PIL.Image.Image) the variant, in the image's own mode.
+        """
+        im = cls.ensure_image(image)
+        mode = im.mode
+        rgba = np.asarray(im.convert("RGBA")).astype(np.float64) / 255.0
+        rgb = rgba[..., :3]
+        hue, saturation, high = cls._hsv_arrays(rgb)
+        # Saturated enough to carry a hue: from none at the floor to all a softness share above it.
+        coloured = np.clip((saturation - min_saturation) / max(softness / 100.0, 1e-6), 0.0, 1.0)
+
+        out = rgb.copy()
+        for swap in swaps:
+            width = float(swap.get("width", 30.0))
+            off = np.abs((hue - float(swap["hue"]) + 180.0) % 360.0 - 180.0)
+            weight = np.clip((width + softness - off) / max(softness, 1e-6), 0.0, 1.0) * coloured
+            if not weight.any():
+                continue
+            new_s = np.clip(saturation * float(swap.get("saturation", 1.0)), 0.0, 1.0)
+            new_v = np.clip(high * float(swap.get("value", 1.0)), 0.0, 1.0)
+            swapped = cls._hsv_to_rgb(float(swap["to"]) % 360.0, new_s, new_v)
+            out = out * (1.0 - weight[..., None]) + swapped * weight[..., None]
+
+        rgba[..., :3] = out
+        result = Image.fromarray(np.round(rgba * 255.0).astype(np.uint8), "RGBA")
+        return result if mode == "RGBA" else result.convert(mode)
+
+    @classmethod
+    def swap_colors(
+        cls,
+        image,
+        swaps: Sequence[Dict[str, Any]],
+        min_saturation: float = 0.15,
+        softness: float = 8.0,
+    ) -> Tuple["Image.Image", List[Dict[str, float]]]:
+        """:meth:`swap_hues` by colour: each ``{"from": colour, "to": colour, "width": 30}`` moves the pixels whose
+        hue is near *from*'s so that their average lands on *to*, each pixel's texture kept.
+
+        A person picks the green on the map and the orange it should be; this measures what those pixels are on
+        average (their mean saturation and value within the band) and scales every one of them by what takes that
+        average to *to*'s, so a worn, dark green handle reads the chosen orange and keeps every scratch. Colours are
+        ``"#RRGGBB"``, ``(r, g, b)`` in 0-255, or a ``Color``.
+
+        Parameters:
+            image (str/obj): An image or path to an image.
+            swaps (list): The pairs; *width* is the band's half-width in degrees (default 30).
+            min_saturation / softness: As :meth:`swap_hues`.
+
+        Returns:
+            ``(image, bands)``: the variant, and the :meth:`swap_hues` bands it used (one per pair: a band that
+            finds no pixel keeps scales of 1).
+        """
+        from pythontk.core_utils.color import Color
+
+        im = cls.ensure_image(image)
+        hue, saturation, high = cls._hsv_arrays(np.asarray(im.convert("RGB")).astype(np.float64) / 255.0)
+
+        def colour(value) -> Color:
+            if isinstance(value, Color):
+                return value
+            if isinstance(value, str):
+                return Color.from_hex(value)
+            return Color(*[int(round(c)) for c in list(value)[:3]])
+
+        bands = []
+        for swap in swaps:
+            from_h, _s, _v = colour(swap["from"]).hsv
+            to_h, to_s, to_v = colour(swap["to"]).hsv
+            width = float(swap.get("width", 30.0))
+            near = (np.abs((hue - from_h * 360.0 + 180.0) % 360.0 - 180.0) <= width) & (saturation >= min_saturation)
+            if near.any():
+                mean_s, mean_v = float(saturation[near].mean()), float(high[near].mean())
+            else:
+                mean_s, mean_v = to_s, to_v
+            bands.append({
+                "hue": from_h * 360.0,
+                "to": to_h * 360.0,
+                "width": width,
+                "saturation": to_s / mean_s if mean_s > 0 else 1.0,
+                "value": to_v / mean_v if mean_v > 0 else 1.0,
+            })
+        return cls.swap_hues(im, bands, min_saturation=min_saturation, softness=softness), bands
+
+    @staticmethod
+    def _hsv_arrays(rgb):
+        """``(hue in degrees, saturation, value)`` arrays of an ``HxWx3`` float RGB array (0-1)."""
+        high, low = rgb.max(axis=-1), rgb.min(axis=-1)
+        spread = high - low
+        saturation = np.where(high > 0, spread / np.where(high > 0, high, 1.0), 0.0)
+        safe = np.where(spread > 0, spread, 1.0)
+        r, g, b = rgb[..., 0], rgb[..., 1], rgb[..., 2]
+        hue = np.where(
+            high == r,
+            ((g - b) / safe) % 6.0,
+            np.where(high == g, (b - r) / safe + 2.0, (r - g) / safe + 4.0),
+        )
+        return np.where(spread > 0, hue * 60.0, 0.0), saturation, high
+
+    @staticmethod
+    def _hsv_to_rgb(hue: float, saturation, value):
+        """RGB arrays (0-1) of one *hue* (degrees) at per-pixel *saturation* and *value* arrays."""
+        chroma = value * saturation
+        sector = hue / 60.0
+        x = chroma * (1.0 - abs(sector % 2.0 - 1.0))
+        zero = np.zeros_like(chroma)
+        r, g, b = [
+            (chroma, x, zero),
+            (x, chroma, zero),
+            (zero, chroma, x),
+            (zero, x, chroma),
+            (x, zero, chroma),
+            (chroma, zero, x),
+        ][int(sector) % 6]
+        m = value - chroma
+        return np.stack([r + m, g + m, b + m], axis=-1)
+
+    @classmethod
     def set_contrast(cls, image, level=255):
         """
         Parameters:
@@ -2703,7 +2844,7 @@ class ImgUtils(
     def rasterize_uv_triangles(
         cls,
         triangles,
-        size: int = 512,
+        size: Union[int, Tuple[int, int]] = 512,
         supersample: int = 4,
     ) -> "np.ndarray":
         """Rasterize filled UV-space triangles into a single-channel coverage image.
@@ -2726,11 +2867,13 @@ class ImgUtils(
         Parameters:
             triangles: (N, 3, 2) array-like of UV coordinates (V up, usually
                 in [0,1] — geometry outside the unit square is cropped).
-            size: Output square resolution in pixels.
+            size: Output resolution in pixels: one number (square) or
+                ``(height, width)``, a map's own shape (a printed label's map
+                is as wide as its print).
             supersample: Coverage oversampling factor (1 = hard edges).
 
         Returns:
-            (size, size) uint8 coverage array (0 outside, 255 fully inside,
+            (height, width) uint8 coverage array (0 outside, 255 fully inside,
             anti-aliased edges between).
         """
         return super().rasterize_uv_triangles(triangles, size, supersample)

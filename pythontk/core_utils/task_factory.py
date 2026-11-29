@@ -24,10 +24,18 @@ from inspect import signature
 from typing import Callable, Dict, Any, List, Optional, Tuple
 
 from pythontk.core_utils.cancel_scope import OperationCancelled
+from pythontk.core_utils.logging_mixin.logger_ext import LoggerExt
 
 
 class TaskFactory:
-    """A factory class for managing and executing tasks in a scene export pipeline."""
+    """A factory class for managing and executing tasks in a scene export pipeline.
+
+    A check returns ``(passed, messages)``. Each message is plain text whose
+    only markup is log links (``logger.log_link``): a path's ``<UDIM>`` is
+    text, never escaped by the check. Whoever shows one reads it through
+    ``LoggerExt.linked_html`` (the log, a dialog) or ``LoggerExt.linked_text``
+    (a console).
+    """
 
     #: ``{check_name: (task_name, ...)}`` -- for each check, the tasks whose
     #: execution can change its verdict.  It is what lets :meth:`_schedule`
@@ -744,10 +752,11 @@ class TaskFactory:
         self.logger.info(f"Pre-export pipeline complete: {', '.join(parts)} passed.")
 
     def _log_check_failed(self, task_name: str, log_messages: list):
-        """Log the 'CHECK FAILED' box after task fails."""
+        """Log the 'CHECK FAILED' box after task fails: each message as log
+        markup, its links live and its text escaped (the class docstring)."""
         self.logger.log_box(f"CHECK FAILED: {task_name}", level="ERROR")
         for message in log_messages:
-            self.logger.error(message)
+            self.logger.error(LoggerExt.linked_html(str(message)))
 
     def _is_success(self, result) -> bool:
         """Check if a task result indicates success."""

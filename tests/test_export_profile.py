@@ -772,7 +772,7 @@ class TestExportRun(unittest.TestCase):
                 self.assertTrue(run.splits_takes)
                 ((level, message),) = notes
                 self.assertEqual(level, "info")
-                self.assertIn("one take per shot", message)
+                self.assertIn("the takes the shots hold", message)
         for name in (
             "ExportProfile.ANIMATION_CLIPS_OPTIONS",
             "ExportRun.clip_mode",
@@ -1243,7 +1243,7 @@ class TestRetiredPresetRows(unittest.TestCase):
         ((level, message),) = notes
         self.assertEqual(level, "info")
         self.assertIn("Animation Clips to Shots + Full Sequence", message)
-        self.assertIn("one take per shot", message)
+        self.assertIn("the takes the shots hold", message)
         self.assertEqual(
             ExportProfile.retired_row_notes(
                 {"animation_clips": "Shots Only"},

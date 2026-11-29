@@ -596,6 +596,13 @@ class _ManifestModelInternal(object):
                 step.takes = list(dict.fromkeys(
                     StrUtils.to_legal_name(row["clip"]) for row in cell_rows.get(step.step_id, ()) if row.get("take")
                 ))
+                step.look_takes = {
+                    (name, behavior): StrUtils.to_legal_name(row["clip"])
+                    for row in cell_rows.get(step.step_id, ())
+                    if row.get("clip") and not row.get("take")
+                    for name, behaviors in row.get("shot") or ()
+                    for behavior in behaviors
+                }
 
         if col_map.shots == "clip":
             # Only a step one of whose rows names a clip plays animation, read
@@ -911,6 +918,9 @@ class BuilderStep:
     #: step only speaks. ``None``: the sheet names no takes (a sheet of sentences, a
     #: template with no word that plays one), and the step's shot is its own take.
     takes: Optional[List[str]] = None
+    #: The take each look a row keys into one names in Clip: ``{(object, behavior): take}`` (a fade put
+    #: in the step's first take). A look not listed belongs to the step's whole shot.
+    look_takes: Dict[Tuple[str, str], str] = field(default_factory=dict)
 
     def sheet_issues(self) -> List[Tuple[str, str]]:
         """What the sheet's own check found in the step, ``[(status, text)]`` in sheet order:

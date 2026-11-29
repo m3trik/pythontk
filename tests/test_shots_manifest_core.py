@@ -1400,7 +1400,7 @@ class TestBehaviors(unittest.TestCase):
     def test_list_builtins(self):
         self.assertEqual(
             sorted(beh.Behaviors.list_behaviors()),
-            ["fade_in", "fade_out", "highlight", "set_clip"],
+            ["fade_in", "fade_out", "ghost", "highlight", "set_clip"],
         )
 
     def test_load_behavior(self):
@@ -2010,6 +2010,26 @@ class TestManifestEngine(unittest.TestCase):
         self.assertEqual(a.end - a.start, 101.0)
         self.assertEqual(b.start, b_start + 1.0, "moved by the whole frame A grew")
         self.assertEqual(b.end - b.start, 139.0, "ends on its clip's OFF key, round(138.51)")
+
+    def test_a_new_shot_at_a_part_frame_range_holds_its_clip_on_the_first_build(self):
+        # The panel's planned ranges are unsnapped sums of clip lengths: the
+        # demo sheet's B01 came in at (195.602, 452.494), its narration 256.891
+        # frames. Its end, snapped from the unsnapped start, was 452 and its
+        # start then snapped to 196: the clip's OFF key (196 + 257) past the
+        # shot until the next Build grew it.
+        class AudioMani(ShotManifest):
+            def _measure_audio(self, obj):
+                return 256.891
+
+        store = ShotStore()
+        mani = AudioMani(store)
+        steps = [BuilderStep("B01", "B", "t", "", [BuilderObject("vo", kind="audio", source_path="b.wav")])]
+        mani.sync(steps, ranges={"B01": (195.602, 452.494)})
+        shot = store.shot_by_name("B01")
+        self.assertEqual((shot.start, shot.end), (196.0, 453.0))
+        mani.sync(steps)
+        shot = store.shot_by_name("B01")
+        self.assertEqual((shot.start, shot.end), (196.0, 453.0), "a second Build changes nothing")
 
     def test_a_grown_shot_moves_the_shots_after_it_through_the_sequencer(self):
         # Written as bounds alone, a grow moved the later shots off their
@@ -4408,6 +4428,32 @@ class TestRecipeOwnership(unittest.TestCase):
         )
         self.assertEqual(host.adopt_placed_clips(), 0)  # claimed now
 
+    def test_a_look_naming_its_take_is_keyed_over_that_take(self):
+        """Bug: every look was keyed over its shot's range, so a fade a row put in the first of a step's takes
+        (``fade_out SCREW_1``, Clip ``B01_1``) landed at the shot's end, outside its take, and past the last take's
+        last frame: played take by take, the part never faded out.
+        Fixed: 2026-11-27
+        """
+        shot = self.store.define_shot("B01", 100.0, 300.0)
+        self.store.update_shot(
+            shot.shot_id,
+            metadata={"behaviors": [
+                {"name": "SCREW", "behavior": "fade_out", "kind": "scene", "take": "B01_1"},
+                {"name": "FILTER", "behavior": "fade_out", "kind": "scene"},
+                {"name": "LID", "behavior": "fade_out", "kind": "scene", "take": "B01_9"},
+            ]},
+        )
+        self.store.set_takes(shot.shot_id, [("B01_1", 100.0, 150.0), ("B01_2", 150.0, 299.0)])
+        spans = {}
+
+        def apply(node, behavior, start, end, **_kwargs):
+            spans[node] = (start, end)
+            return []
+
+        beh.Behaviors.apply_to_shots(self.store.sorted_shots(), apply_fn=apply, store=self.store)
+        # Its take's span; the shot's for one naming none, or a take the shot does not hold.
+        self.assertEqual(spans, {"SCREW": (100.0, 150.0), "FILTER": (100.0, 300.0), "LID": (100.0, 300.0)})
+
     def test_the_audio_pass_releases_its_clip_before_placing_it(self):
         calls = []
         shot = self.store.define_shot("A01", 100.0, 300.0)
@@ -4997,6 +5043,25 @@ class TestManifestPlacement(unittest.TestCase):
         position, aim = self.P.first_pose("point", self.BOX, self.ROOM, unit=100.0)
         self.assertEqual(position, (0.0, 120.0 + self.P.GAP * 100.0, 50.0))
         self.assertEqual(aim, (0.0, 110.0, 50.0))
+
+    def test_an_arrow_and_a_camera_are_placed_for_the_eyes_of_the_viewpoint_the_build_makes(self):
+        """Bug: a host's floor reached the viewpoint alone; an arrow and a camera took the eyes of a spot on a guessed
+        floor (a crate's top behind the cabinet) and turned for eyes behind it: an arrow buried in the cabinet's body.
+        They are placed for the viewpoint the same build makes (Fixed: 2026-11-28)."""
+        from pythontk.geo_utils.spot_placement import BoxRays, SpotPlacement
+
+        rays = BoxRays()
+        rays.add("BODY", (-0.5, -0.3, 0.0), (0.5, 0.3, 2.0))
+        rays.add("LATCH", (0.15, -0.34, 1.05), (0.25, -0.3, 1.15))
+        rays.add("CRATE", (-3.0, 0.3, 0.0), (3.0, 3.0, 1.0))
+        latch, whole = ((0.15, -0.34, 1.05), (0.25, -0.3, 1.15)), ((-0.5, -0.34, 0.0), (0.5, 0.3, 2.0))
+        kw = dict(up=2, unit=1.0, floor=0.0, rays=rays, owners=["LATCH"])
+        feet, _ = self.P.first_pose("stand", latch, whole, **kw)
+        self.assertLess(feet[1], -0.3, "the viewpoint stands before the cabinet, on the host's floor")
+        eyes = (feet[0], feet[1], feet[2] + SpotPlacement.EYE_HEIGHT)
+        place = SpotPlacement(rays=rays, up=2, unit=1.0)
+        for purpose, made in (("point", place.point), ("view", place.view)):
+            self.assertEqual(self.P.first_pose(purpose, latch, whole, **kw), made(latch, whole, eyes=eyes, owners=["LATCH"]), purpose)
 
     def test_the_up_axis_and_the_unit_are_the_scenes(self):
         # A Z-up scene in metres: the same part, the same room.

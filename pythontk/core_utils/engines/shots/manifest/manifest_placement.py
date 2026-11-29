@@ -191,9 +191,11 @@ class ManifestPlacement:
         place = SpotPlacement(rays=rays, up=up, unit=unit)
         if purpose == "stand":
             return place.stand(target, delivery, floor=floor, owners=owners)
+        # Placed for the eyes of the viewpoint this build makes: on the host's floor, never a guessed one.
+        eyes = place.eyes(target, delivery, floor=floor, owners=owners)
         if purpose == "view":
-            return place.view(target, delivery, owners=owners)
-        return place.point(target, delivery, owners=owners)
+            return place.view(target, delivery, eyes=eyes, owners=owners)
+        return place.point(target, delivery, eyes=eyes, owners=owners)
 
     @classmethod
     def focal_length(cls, aperture_height: float) -> float:

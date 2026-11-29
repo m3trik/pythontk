@@ -253,7 +253,8 @@ Maya
 - **Animated materials** are the materials a fade, highlight or animated-emission track drives. A
   track that is not being driven looks like an object that simply pops, so the count is how you
   know they are. A faded material is **opaque at rest**: the file keeps its authored alpha mode,
-  and the page blends it only for the frames its alpha is below 1 (writing no depth then), back to
+  and the page blends it only for the frames its alpha is below 1 (writing no depth then: a ghost,
+  held see-through for its span, shows what is behind it the whole time), back to
   opaque -- sorted, writing depth -- at full opacity; at 0 its node is hidden by the file's own
   stepped scale. A **highlight over an emissive map** keeps the map in the file: for the spans the
   channel states its highlight is above 0 (`extras.render_effects.active`) the page sets the map,

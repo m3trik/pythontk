@@ -16,15 +16,18 @@ there. The rules, each forced by a real scene:
   the knees to over the eyes) and outside every keep-out box (where something comes to stand later: a door's swing),
   its eyes seeing the part. Of those: the one that sees most of the part and of what else the person acts on from there;
   a side the sheet names outranks sight, the delivery's outer side only breaks ties; then the nearest ring, then the
-  nearest to where the person stood before.
+  nearest to where the person stood before. Where none sees it (a door shut before it), the best spot a body stands on
+  all the same, never one from bounds alone (the outer side of a delivery that holds its room is behind its wall).
 - **view**: at the distance that frames the part (a tiny part framed with what it sits on), in free space, seeing the
   most of it read finely (27 points: a part behind a grille is seen through its slots), first; of spots that see it
   alike, a flat part face-on (a dial seen across its face reads, one seen along it does not: flat, its thinnest extent
   under three quarters of the next and under half its face's size), then the eyes' side, then the most level.
 - **point**: the tip just off the part, the arrow's body and its bob in free space with room to turn, seen from the
-  eyes: above where that works, else across the line of sight (never end-on: an arrow seen along its length is a dot),
-  else beside, else straight out of what the part is mounted on (a button on a panel), where it also goes when nothing
-  is free.
+  eyes: above and out of what the part is mounted on where that works (one lying along that surface points along it:
+  a screw's on a flange), else across the line of sight (never end-on: an arrow seen along its length is a dot), else
+  beside, else straight out of what the part is mounted on (a button on a panel), its tip seeing the part (its points:
+  a part's middle may lie inside what it is fixed into, a screw's shank). Where no way is both free and seen, the best
+  free one; only where none is free, straight out of the mount.
 
 Where a purpose needs the person's eyes and none are given, they are those of the ``stand`` spot for the same part.
 
@@ -446,6 +449,19 @@ class SpotPlacement(_SpotPlacementInternal):
         )
         return tip, aim
 
+    def eyes(
+        self,
+        target: Bounds,
+        delivery: Optional[Bounds] = None,
+        floor: Optional[float] = None,
+        owners: Iterable[Any] = (),
+    ) -> Vector:
+        """The eyes of the person at :meth:`stand`'s spot for *target*, :attr:`EYE_HEIGHT` over its feet: those
+        :meth:`view` and :meth:`point` place for where none are given. *floor* as :meth:`stand`'s: a host that
+        knows it says it, so a picture and an arrow are placed for the viewpoint it makes."""
+        feet, _aim = self.stand(target, delivery, floor=floor, owners=owners)
+        return self._add(feet, self._frame()[0], self.EYE_HEIGHT * self.unit)
+
     # ---- the searches ----------------------------------------------------------------------------------------------
 
     def _stand(
@@ -503,6 +519,7 @@ class SpotPlacement(_SpotPlacementInternal):
         base = list(centre)
         base[ui] = floor
         best = pose = None
+        standing = None  # the best spot a body stands on, where none sees the part
         for ring in range(3):
             for k in range(24):
                 way = self._turn(first, math.radians(15.0 * k), 0.0)
@@ -544,8 +561,6 @@ class SpotPlacement(_SpotPlacementInternal):
                 ):
                     continue
                 seen = self.seen(eyes, target, owners)
-                if seen <= 0.0:
-                    continue
                 others = (
                     sum(self.seen(eyes, b, o) for b, o in also) / len(also)
                     if also
@@ -558,12 +573,20 @@ class SpotPlacement(_SpotPlacementInternal):
                     score += 6.0 * MathUtils.dot_product(way, named)
                 elif out:
                     score += MathUtils.dot_product(way, out)
+                aim = list(centre)
+                aim[ui] = feet[ui]
+                if seen <= 0.0:
+                    # Not seen from here, but a body stands here: where no spot sees the part (a door shut before
+                    # it), the best of these, never a spot from bounds alone (behind a wall, outside the room).
+                    if standing is None or score > standing[0] + self.EPS:
+                        standing = (score, (feet, tuple(aim)))
+                    continue
                 if best is None or score > best + self.EPS:
-                    aim = list(centre)
-                    aim[ui] = feet[ui]
                     best, pose = score, (feet, tuple(aim))
         if pose is not None:
             return pose[0], pose[1], True
+        if standing is not None:
+            return standing[1][0], standing[1][1], False
         way = lead or self.outer(target, None)
         feet = list(
             self._add(
@@ -592,11 +615,6 @@ class SpotPlacement(_SpotPlacementInternal):
                 return True
         return False
 
-    def _eyes(self, target, delivery, owners):
-        """The eyes of :meth:`stand`'s spot for *target*."""
-        feet, _aim = self.stand(target, delivery, owners=owners)
-        return self._add(feet, self._frame()[0], self.EYE_HEIGHT * self.unit)
-
     def _view(
         self,
         target,
@@ -617,7 +635,7 @@ class SpotPlacement(_SpotPlacementInternal):
             radius * margin / math.sin(math.radians(min(max(fov, 1.0), 179.0)) * 0.5)
         )
         if eyes is None:
-            eyes = self._eyes(target, delivery, owners)
+            eyes = self.eyes(target, delivery, owners=owners)
         to = self._sub(eyes, centre)
         to_eyes = (
             self._unit(to)
@@ -680,7 +698,7 @@ class SpotPlacement(_SpotPlacementInternal):
         length = (self.ARROW if length is None else length) * u
         centre, extents = self._centre(target), self._extents(target)
         if eyes is None:
-            eyes = self._eyes(target, delivery, owners)
+            eyes = self.eyes(target, delivery, owners=owners)
         level = self._flat(self._sub(eyes, centre))
         to_eyes = (
             level if MathUtils.get_magnitude(level) > 0.5 else self._scale(h2, -1.0)
@@ -703,6 +721,7 @@ class SpotPlacement(_SpotPlacementInternal):
             neg(side),
             self._unit(self._add(face, up)),
             face,
+            neg(face),  # the other side of what it is mounted on: free where the eyes were guessed on the wrong side
         ]
 
         def tip_of(way):
@@ -717,7 +736,7 @@ class SpotPlacement(_SpotPlacementInternal):
         )
         sight = self._unit(self._sub(centre, eyes))
         end_on = 1.0 - math.cos(math.radians(self.END_ON))
-        best = None
+        best = hidden = None
         for i, way in enumerate(ways):
             if MathUtils.dot_product(way, way) < 0.5:
                 continue  # a blend of opposites
@@ -733,20 +752,28 @@ class SpotPlacement(_SpotPlacementInternal):
             seen = (1 if self.clear(eyes, tip) else 0) + (
                 1 if self.clear(eyes, tail) else 0
             )
-            if seen == 0:
-                continue
-            # Read best across the line of sight; within END_ON of it, it is no arrow at all.
+            # Read best across the line of sight; within END_ON of it, it is no arrow at all. Out of what the part is
+            # mounted on, as much as above: one lying along that surface points along it (a screw's on a flange). Its
+            # tip sees the part (its points, as the eyes do: a part's middle may be inside what it is fixed into).
             across = 1.0 - abs(MathUtils.dot_product(way, sight))
             score = (
                 seen * 5.0
                 + 3.0 * MathUtils.dot_product(way, up)
+                + (3.0 * MathUtils.dot_product(way, mount) if mount else 0.0)
                 + 3.0 * across
                 - (8.0 if across < end_on else 0.0)
-                - (0.0 if self.clear(tip, centre, owners) else 5.0)
+                - (0.0 if self.seen(tip, target, owners) > 0.0 else 5.0)
                 - i * 0.01
             )
+            if seen == 0:
+                # Free, though not seen: where no way is both, the arrow stands here, never in what is not free.
+                if hidden is None or score > hidden[0] + self.EPS:
+                    hidden = (score, (tip, centre))
+                continue
             if best is None or score > best + self.EPS:
                 best, pose = score, (tip, centre)
+        if best is None and hidden is not None:
+            pose = hidden[1]
         return pose[0], pose[1], best is not None
 
     def _mount(self, target, owners, eyes) -> Optional[Vector]:
@@ -868,6 +895,26 @@ class SpotPlacementConformance(object):
     LATCH = ("LATCH", (0.15, 1.05, 0.03), (0.25, 1.15, 0.07))
     PANEL = ("PANEL", (-0.4, 1.2, -0.43), (0.4, 1.8, -0.4))
     DIALS = ("DIALS", (-0.05, 1.45, -0.46), (0.05, 1.55, -0.43))
+    # A service unit (a cabinet open at its front) against a room's back wall, on the room's floor; in it a round filter
+    # (a square and two bars each, its body and its flange, the flange's face at z -0.003); a screw's head on that face
+    # near the rim, its shank in the filter. Measured from a delivered task.
+    UNIT = (
+        ("FLOOR", (-3.0, -0.1, -0.26), (3.0, 0.0, 4.0)),
+        ("WALL", (-3.0, 0.0, -0.3), (3.0, 3.0, -0.26)),
+        ("BACK", (-0.36, 0.97, -0.22), (0.36, 2.05, -0.2)),
+        ("LEFT", (-0.36, 0.97, -0.2), (-0.34, 2.05, 0.16)),
+        ("RIGHT", (0.34, 0.97, -0.2), (0.36, 2.05, 0.16)),
+        ("BOTTOM", (-0.34, 0.97, -0.2), (0.34, 0.99, 0.16)),
+        ("TOP", (-0.34, 2.03, -0.2), (0.34, 2.05, 0.16)),
+        ("BODY", (-0.085, 1.325, -0.16), (0.085, 1.495, -0.011)),
+        ("BODY_X", (-0.12, 1.37, -0.16), (0.12, 1.45, -0.011)),
+        ("BODY_Y", (-0.04, 1.29, -0.16), (0.04, 1.53, -0.011)),
+        ("FLANGE", (-0.095, 1.315, -0.011), (0.095, 1.505, -0.003)),
+        ("FLANGE_X", (-0.135, 1.36, -0.011), (0.135, 1.46, -0.003)),
+        ("FLANGE_Y", (-0.05, 1.275, -0.011), (0.05, 1.545, -0.003)),
+    )
+    UNIT_DOOR = ("DOOR", (-0.35, 0.98, 0.16), (0.36, 1.88, 0.21))
+    SCREW = ("SCREW", (-0.094, 1.477, -0.04), (-0.067, 1.504, 0.003))
 
     @classmethod
     def scenes(cls) -> List[Dict[str, Any]]:
@@ -919,6 +966,11 @@ class SpotPlacementConformance(object):
             "low": [-6.0, 2.3, -6.0],
             "high": [6.0, 2.4, 6.0],
         }
+        # A service unit against a room's back wall, its door closed or open: a filter's flange in it, a screw on the
+        # flange's face, its shank in the filter (its bounds' middle behind the face).
+        unit = [box(r) for r in cls.UNIT]
+        screw = cls.SCREW
+        room = {"low": [-3.0, 0.0, -0.3], "high": [3.0, 3.0, 4.0]}
         return [
             {
                 "name": "a picture stands where its part is seen, never behind the panel it is on",
@@ -1060,6 +1112,22 @@ class SpotPlacementConformance(object):
                 "owners": ["KNOB"],
                 "eyes": [0.0, 1.6, 1.5],
                 "travel": 0.1,
+            },
+            {
+                "name": "an arrow at a screw on a flange comes out of the flange toward the eyes, never along it",
+                "purpose": "point",
+                "boxes": unit + [box(screw)],
+                "target": bounds(screw),
+                "owners": ["SCREW"],
+                "eyes": [-0.4, 1.6, 1.45],
+            },
+            {
+                "name": "where nothing sees its part, a viewpoint stands where a body can and an arrow in free space",
+                "purpose": "point",
+                "boxes": unit + [box(cls.UNIT_DOOR), box(screw)],
+                "target": bounds(screw),
+                "owners": ["SCREW"],
+                "delivery": room,
             },
             {
                 "name": "with no rays a first pose is the plain one",

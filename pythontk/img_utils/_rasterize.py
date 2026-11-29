@@ -65,9 +65,10 @@ class _ImgRasterizeInternal:
         """Body of :meth:`ImgUtils.rasterize_uv_triangles`."""
         tris = np.asarray(triangles, dtype=float).reshape(-1, 3, 2)
         ss = max(1, int(supersample))
-        dim = int(size) * ss
-        pts = np.stack([tris[..., 0] * dim, (1.0 - tris[..., 1]) * dim], axis=-1)
-        mask = cls._scanline_fill(pts, dim)
+        rows, cols = (int(size), int(size)) if np.isscalar(size) else (int(size[0]), int(size[1]))
+        dim, dim_x = rows * ss, cols * ss
+        pts = np.stack([tris[..., 0] * dim_x, (1.0 - tris[..., 1]) * dim], axis=-1)
+        mask = cls._scanline_fill(pts, dim, dim_x)
         if ss > 1:
             # Accumulate each ss x ss block into one output-sized integer
             # buffer rather than casting the whole supersampled grid to
@@ -78,9 +79,9 @@ class _ImgRasterizeInternal:
             # so the block mean is its sum over ss*ss either way) and the
             # arithmetic stays integer end to end, so no float copy of either
             # the grid or the result is ever materialized.
-            view = mask.reshape(size, ss, size, ss)
+            view = mask.reshape(rows, ss, cols, ss)
             n = ss * ss
-            acc = np.zeros((size, size), dtype=np.uint32)
+            acc = np.zeros((rows, cols), dtype=np.uint32)
             for i in range(ss):
                 for j in range(ss):
                     acc += view[:, i, :, j]
@@ -101,8 +102,9 @@ class _ImgRasterizeInternal:
     _SCANLINE_SPANS = 1 << 19
 
     @classmethod
-    def _scanline_fill(cls, pts: "np.ndarray", dim: int) -> "np.ndarray":
-        """``(dim, dim)`` uint8 (0/255) of the pixel CENTERS inside any triangle of *pts*.
+    def _scanline_fill(cls, pts: "np.ndarray", dim: int, dim_x: Optional[int] = None) -> "np.ndarray":
+        """``(dim, dim_x)`` uint8 (0/255) of the pixel CENTERS inside any triangle of *pts* (*dim_x* defaults to
+        *dim*: square).
 
         :meth:`_fill_triangle`'s rule exactly -- a centre on an edge is inside,
         vertices stay in floating point, geometry past the frame is cropped --
@@ -120,7 +122,8 @@ class _ImgRasterizeInternal:
         spans cost scratch in proportion to the triangles' SUMMED height --
         2048 tall strips at 2048 x 4 supersample took 2.0 GB.
         """
-        mask = np.zeros((dim, dim), dtype=np.uint8)
+        cols = dim if dim_x is None else int(dim_x)
+        mask = np.zeros((dim, cols), dtype=np.uint8)
         if not len(pts):
             return mask
         a, b, c = pts[:, 0], pts[:, 1], pts[:, 2]
@@ -133,7 +136,7 @@ class _ImgRasterizeInternal:
         ys = pts[..., 1]
         r0 = np.clip(np.ceil(ys.min(1) - 0.5), 0, dim).astype(np.int64)
         r1 = np.clip(np.floor(ys.max(1) - 0.5), -1, dim - 1).astype(np.int64)
-        width = dim + 1
+        width = cols + 1
         band = max(1, int(cls._SCANLINE_CELLS) // width)
         budget = max(1, int(cls._SCANLINE_SPANS))
         for top in range(0, dim, band):
@@ -157,7 +160,7 @@ class _ImgRasterizeInternal:
                     int(np.searchsorted(ends, done + budget, side="right")),
                 )
                 tris = here[start:stop]
-                row, c0, c1 = cls._row_spans(pts[tris], first[tris], count[tris], dim)
+                row, c0, c1 = cls._row_spans(pts[tris], first[tris], count[tris], cols)
                 local = (row - top) * width
                 if diff is None:
                     diff = np.bincount(local + c0, minlength=size)
@@ -165,7 +168,7 @@ class _ImgRasterizeInternal:
                     diff += np.bincount(local + c0, minlength=size)
                 diff -= np.bincount(local + c1 + 1, minlength=size)
                 start = stop
-            covered = np.cumsum(diff.reshape(rows_here, width), axis=1)[:, :dim] > 0
+            covered = np.cumsum(diff.reshape(rows_here, width), axis=1)[:, :cols] > 0
             mask[top : top + rows_here][covered] = 255
         return mask
 
@@ -173,7 +176,7 @@ class _ImgRasterizeInternal:
     def _row_spans(pts, first, count, dim: int):
         """``(row, c0, c1)``: the centres ``c0..c1`` each triangle of *pts*
         covers on each of its *count* rows from *first* (rows whose span holds
-        no centre left out)."""
+        no centre left out), cropped to *dim* columns."""
         tri = np.repeat(np.arange(len(pts)), count)
         row = np.arange(len(tri)) - np.repeat(np.cumsum(count) - count, count)
         row = row + first[tri]

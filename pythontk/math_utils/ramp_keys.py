@@ -1,6 +1,6 @@
 # !/usr/bin/python
 # coding=utf-8
-"""Render-effect key timelines -- the pulse and fade shapes, as ``(frame, value)`` pairs.
+"""Render-effect key timelines -- the pulse, fade and dip shapes, as ``(frame, value)`` pairs.
 
 Pure and DCC-agnostic: what a keyer WRITES, planned before anything is written.
 mayatk's and blendertk's render-effect writers key exactly these pairs, and the
@@ -185,6 +185,39 @@ class RampKeys:
         start, end = cls.frames(whole_frames, start, end)
         low, high = (0.0, 1.0) if direction == "in" else (1.0, 0.0)
         return [(start, low), (end, high)]
+
+    @classmethod
+    def dip(
+        cls,
+        start: float,
+        end: float,
+        level: float,
+        ramp: float,
+        whole_frames: bool = True,
+    ) -> List[Key]:
+        """Down from 1 to *level* over *ramp* frames, held, and back to 1 by *end*.
+
+        A ghost's shape: the part goes see-through and comes back. Ramps too long
+        for the range meet in its middle (three keys); a range of no length plans
+        nothing.
+
+        Parameters:
+            start: First frame (the value is 1 here).
+            end: Last frame (1 again).
+            level: The value held between the ramps.
+            ramp: Frames each ramp takes.
+            whole_frames: Snap the keys to whole frames (the default).
+        """
+        start, end = float(start), float(end)
+        if end <= start:
+            return []
+        ramp = min(max(0.0, float(ramp)), (end - start) / 2.0)
+        level = float(level)
+        times = cls.frames(whole_frames, start, start + ramp, end - ramp, end)
+        keys: Dict[float, float] = {}
+        for frame, value in zip(times, (1.0, level, level, 1.0)):
+            keys.setdefault(frame, value)
+        return sorted(keys.items())
 
     @classmethod
     def fade_loop(

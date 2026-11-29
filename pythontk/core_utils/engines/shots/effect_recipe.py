@@ -117,6 +117,10 @@ class EffectRecipe(_EffectRecipeInternal):
     pulse_dim: RGB = (0.0, 0.0, 0.0)
     #: Round audio key times to whole frames.
     audio_snap: bool = True
+    #: The opacity a ghosted part holds (``ghost | DOOR``: seen through, to show
+    #: what is behind it). Above 0, so the part stays present; it ramps there and
+    #: back over :attr:`fade_frames`.
+    ghost_opacity: float = 0.25
 
     #: The fields each effect is keyed from -- what its :meth:`fingerprint`
     #: covers. The pulse's colours are not among them: a Build writes them only
@@ -133,6 +137,7 @@ class EffectRecipe(_EffectRecipeInternal):
             "pulse_lead_out",
         ),
         "clip": ("audio_snap",),
+        "ghost": ("fade_frames", "ghost_opacity"),
     }
     #: Where a behavior template may place an effect in its shot: at the
     #: ``start``, at the ``end``, across it (``span``), or a fraction 0-1 of
@@ -146,6 +151,7 @@ class EffectRecipe(_EffectRecipeInternal):
         "pulse_ramp": (0.0, 0.5),
         "pulse_lead_in": (0.0, 3600.0),
         "pulse_lead_out": (0.0, 3600.0),
+        "ghost_opacity": (0.01, 1.0),
     }
     #: The rate the pulse cadence was measured at. Only a reader that needs an
     #: effect's SHAPE and not its length (which channels, which phases) may
@@ -268,7 +274,7 @@ class EffectRecipe(_EffectRecipeInternal):
         """The ``(frame, value)`` keys *effect* writes over ``start..end``.
 
         Parameters:
-            effect: ``"fade_in"``, ``"fade_out"`` or ``"pulse"``.
+            effect: ``"fade_in"``, ``"fade_out"``, ``"pulse"`` or ``"ghost"``.
             start: First frame of the effect's window (see :meth:`window`).
             end: Last frame.
             fps: The scene's rate -- the pulse's seconds become frames at it.
@@ -285,6 +291,10 @@ class EffectRecipe(_EffectRecipeInternal):
         if effect == "pulse":
             return RampKeys.pulse(
                 start, end, whole_frames=whole_frames, **self.pulse_cadence(fps)
+            )
+        if effect == "ghost":
+            return RampKeys.dip(
+                start, end, self.ghost_opacity, self.fade_frames, whole_frames
             )
         self._fields_of(effect)  # an unknown name says so
         raise ValueError(f"The {effect!r} effect keys no ramp.")
@@ -380,6 +390,17 @@ class EffectRecipe(_EffectRecipeInternal):
                         "values": [1.0, 0.0],
                         "tangent": "linear",
                     },
+                }
+            }
+        if effect == "ghost":
+            # A span on the presence channel that never reaches 0: down to the
+            # ghost's level at the start, back at the end -- the part stays present.
+            ramp = {"offset": 0, "duration": self.fade_frames, "tangent": "linear"}
+            level = self.ghost_opacity
+            return {
+                "visibility": {
+                    "in": dict(ramp, anchor="start", values=[1.0, level]),
+                    "out": dict(ramp, anchor="end", values=[level, 1.0]),
                 }
             }
         return {}

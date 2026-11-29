@@ -142,6 +142,17 @@
                     }
                 },
                 "says": "{target} fades out"
+            },
+            "ghost": {
+                "family": "visibility",
+                "cells": [
+                    "target"
+                ],
+                "needs": [
+                    "target"
+                ],
+                "when": "start",
+                "says": "{target} is ghosted"
             }
         },
         "cell_marks": [

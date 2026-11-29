@@ -14,8 +14,10 @@ one instance ``LoggerExt._layout`` holds.
 from __future__ import annotations
 
 import hashlib
+import html
 import inspect
 import os
+import re
 import sys
 import time
 import logging as internal_logging
@@ -31,12 +33,8 @@ class StripHtmlFormatter(internal_logging.Formatter):
     def format(self, record):
         # Save original message
         original_msg = record.msg
-        if (
-            isinstance(original_msg, str)
-            and "<" in original_msg
-            and ">" in original_msg
-        ):
-            # Strip tags for this formatting operation
+        if isinstance(original_msg, str):
+            # Strip tags (and decode entities) for this formatting operation
             record.msg = LoggerExt.strip_html(original_msg)
 
         # Format with stripped message
@@ -83,7 +81,7 @@ class LevelAwareFormatter(internal_logging.Formatter):
 
         if self._strip_html:
             original = record.msg
-            if isinstance(original, str) and "<" in original and ">" in original:
+            if isinstance(original, str):
                 record.msg = LoggerExt.strip_html(original)
             result = super().format(record)
             record.msg = original
@@ -671,7 +669,8 @@ class LoggerExt:
 
     @classmethod
     def strip_html(cls, text: str) -> str:
-        """Remove HTML tags from *text*, leaving the visible plain text.
+        """Remove HTML tags from *text* and decode the entity references Qt
+        resolves, leaving the visible plain text (``TextLayout.strip_html``).
 
         The single strip used everywhere log markup meets a plain-text
         sink (stream/file formatters, raw writes, buffer dumps, width
@@ -765,6 +764,43 @@ class LoggerExt:
 
         return width
 
+    #: The style every log link carries -- what :meth:`_log_link` writes and
+    #: :attr:`_LINK_RE` reads.
+    _LINK_STYLE = "text-decoration:underline"
+    #: A log link as :meth:`_log_link` writes it. Its label is escaped and its
+    #: href attribute-escaped, so neither holds a delimiter matched here.
+    _LINK_RE = re.compile(
+        r'<a href="[^"<>]*" style="' + re.escape(_LINK_STYLE) + r'">([^<]*)</a>'
+    )
+
+    @classmethod
+    def linked_html(cls, text: str, follow: bool = True) -> str:
+        """*text* -- plain text carrying log links (:meth:`_log_link`) -- as markup.
+
+        The text around the links is escaped, so a path's ``<UDIM>`` shows
+        instead of parsing as a tag; each link is kept, or with *follow* False
+        reads as its label alone, for a rich-text sink that cannot follow one
+        (a message box hands a link to the OS, where ``action://`` means
+        nothing). A check's messages are such text (``TaskFactory``).
+
+        Parameters:
+            text: Plain text whose only markup is log links.
+            follow: Keep each link live; False shows its label.
+        """
+        parts, last = [], 0
+        for match in cls._LINK_RE.finditer(text):
+            parts.append(html.escape(text[last : match.start()], quote=False))
+            parts.append(match.group(0) if follow else match.group(1))
+            last = match.end()
+        parts.append(html.escape(text[last:], quote=False))
+        return "".join(parts)
+
+    @classmethod
+    def linked_text(cls, text: str) -> str:
+        """*text* -- plain text carrying log links -- with each link read as its
+        label: the visible text, for a plain sink (a console prompt)."""
+        return cls._LINK_RE.sub(lambda match: cls.strip_html(match.group(1)), text)
+
     @staticmethod
     def _log_link(text: str, action: str, /, **params: str) -> str:
         """Return an HTML ``<a>`` tag for embedding clickable links in log messages.
@@ -788,13 +824,11 @@ class LoggerExt:
                 link = logger.log_link("pCube1", "select", node="|group1|pCube1")
                 logger.info(f"Missing object: {link}")
         """
-        import html
-
         safe_text = html.escape(text, quote=False)
         href = html.escape(LoggerExt._action_url(action, **params))
         # No spaces in the tag — TextLayout.wrap_text splits on spaces and would
         # break the tag if any are present inside attributes.
-        return f'<a href="{href}" style="text-decoration:underline">{safe_text}</a>'
+        return f'<a href="{href}" style="{LoggerExt._LINK_STYLE}">{safe_text}</a>'
 
     @staticmethod
     def _action_url(action: str, /, **params: Any) -> str:

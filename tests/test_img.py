@@ -1070,6 +1070,49 @@ class ImgTest(BaseTestCase):
         )
         self.assertEqual(result.mode, "RGBA")
 
+    def test_swap_hues_moves_a_band_and_keeps_each_pixels_texture(self):
+        """A dark green handle turned orange keeps its light and dark texels apart; red turns green without the
+        green it becomes being swapped again; a grey and a white are left as they are; alpha is kept."""
+        im = Image.new("RGBA", (5, 1))
+        pixels = [(46, 84, 47, 255), (31, 60, 32, 255), (206, 18, 18, 200), (128, 128, 128, 255), (250, 250, 250, 255)]
+        im.putdata(pixels)
+        swaps = [{"hue": 124, "to": 26, "width": 25, "saturation": 1.9, "value": 2.5},
+                 {"hue": 0, "to": 118, "width": 15}]
+        out = [tuple(int(c) for c in px) for px in np.asarray(ImgUtils.swap_hues(im, swaps))[0]]
+
+        def hsv(px):
+            import colorsys
+
+            h, s, v = colorsys.rgb_to_hsv(*[c / 255.0 for c in px[:3]])
+            return h * 360.0, s, v
+
+        light, dark = hsv(out[0]), hsv(out[1])
+        self.assertAlmostEqual(light[0], 26.0, delta=2.0)  # orange
+        self.assertGreater(light[2], dark[2])  # its texture: the lighter texel stays the lighter
+        tag = hsv(out[2])
+        self.assertAlmostEqual(tag[0], 118.0, delta=2.0)  # red to green, and that green not then turned orange
+        self.assertEqual(out[2][3], 200)
+        self.assertEqual(out[3], pixels[3])  # grey: no hue to swap
+        self.assertEqual(out[4], pixels[4])  # white: a label's paper
+        self.assertEqual(ImgUtils.swap_hues(im.convert("RGB"), swaps).mode, "RGB")
+
+    def test_swap_colors_lands_a_bands_average_on_the_chosen_colour(self):
+        """Picked by colour: the dark greens' average becomes the orange asked for, their spread kept."""
+        import colorsys
+
+        im = Image.new("RGB", (3, 1))
+        greens, grey = [(46, 84, 47), (31, 60, 32)], (128, 128, 128)
+        im.putdata(greens + [grey])
+        out, bands = ImgUtils.swap_colors(im, [{"from": "#2F5430", "to": (224, 112, 30), "width": 25}])
+        px = [tuple(int(c) for c in p) for p in np.asarray(out)[0]]
+        hsv = [colorsys.rgb_to_hsv(*[c / 255.0 for c in p]) for p in px[:2]]
+        want = colorsys.rgb_to_hsv(224 / 255.0, 112 / 255.0, 30 / 255.0)
+        self.assertAlmostEqual(sum(h[2] for h in hsv) / 2, want[2], delta=0.03)  # the average's value is the orange's
+        self.assertAlmostEqual(hsv[0][0] * 360.0, want[0] * 360.0, delta=2.0)
+        self.assertGreater(hsv[0][2], hsv[1][2])  # the lighter texel stays the lighter
+        self.assertEqual(px[2], grey)
+        self.assertEqual(len(bands), 1)
+
     # -------------------------------------------------------------------------
     # Contrast Tests
     # -------------------------------------------------------------------------

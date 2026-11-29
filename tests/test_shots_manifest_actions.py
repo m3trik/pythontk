@@ -125,10 +125,71 @@ class TestWordsAndSettings(unittest.TestCase):
 
     def test_the_built_in_templates_declare_their_words(self):
         interactive = Mapping.load_mapping("interactive")["columns"]["actions"]
-        self.assertEqual(len(interactive), 17)
+        self.assertEqual(len(interactive), 18)
         self.assertEqual(ManifestActions.validate_actions(interactive), [])
         linear = Mapping.load_mapping("linear")["columns"]["actions"]
-        self.assertEqual(sorted(linear), ["", "fade_in", "fade_out", "highlight"])
+        self.assertEqual(
+            sorted(linear), ["", "fade_in", "fade_out", "ghost", "highlight"]
+        )
+
+
+class TestGhost(unittest.TestCase):
+    """``ghost | DOOR``: a part made see-through for its span, to show what is behind it
+    (technical illustration's ghosted view). Added: 2026-11-27"""
+
+    def test_a_ghost_lasts_its_step_or_until_a_named_step(self):
+        steps = _read(
+            "A01,Explain,This is the filter.,,,ghost,DOOR,,,,,,,",
+            ",,,,,highlight,FILTER,,,,,,,",
+            ",,,,,ghost,PANEL,,,,,,until=A02,",
+            "A02,Open,Open the door.,,,use,HANDLE,,A02,,,,,",
+        )
+        self.assertEqual(_issues(steps), [])
+        says = [row["says"] for row in steps[0].rows]
+        self.assertEqual(says[0], "DOOR is ghosted")
+        self.assertEqual(says[2], "PANEL is ghosted until A02")
+
+    def test_a_ghost_takes_no_take_in_a_task_and_its_span_is_held_to_the_sheet(self):
+        """A task's ghost is the step's (it shows what the user is about to do), so it
+        names no take; its span is a step the sheet has."""
+        steps = _read(
+            "A01,Explain,This is the filter.,,,ghost,DOOR,,A01,,,,until=Z99,",
+            "A02,Open,Open the door.,,,use,HANDLE,,A02,,,,,",
+        )
+        text = " ".join(i for _, i in _issues(steps))
+        self.assertIn("takes no Clip", text)
+        self.assertIn("Z99", text)
+
+    def test_a_linear_ghost_is_keyed_into_its_steps_shot_and_spans_no_other(self):
+        steps = _read(
+            "A01,Open,The cover comes off.,,,ghost,ACCESS_COVER,,,,,,,",
+            ",,,,,highlight,FILTER,,,,,,,",
+            template="linear",
+        )
+        self.assertEqual(_issues(steps), [])
+        self.assertEqual(
+            [(o.name, o.behaviors) for o in steps[0].objects],
+            [("ACCESS_COVER", ["ghost"]), ("FILTER", ["highlight"])],
+        )
+        steps = _read(
+            "A01,Open,The cover comes off.,,,ghost,ACCESS_COVER,,,,,,until=A01,",
+            template="linear",
+        )
+        self.assertIn("no setting 'until'", " ".join(i for _, i in _issues(steps)))
+
+    def test_its_behavior_keys_a_span_on_the_presence_channel(self):
+        from pythontk.core_utils.engines.shots.manifest.behaviors import Behaviors
+
+        self.assertEqual(Behaviors.effect_of("ghost"), "ghost")
+        keyed = Behaviors.keyed("ghost")
+        self.assertEqual(set(keyed["attributes"]["visibility"]), {"in", "out"})
+        # A span keeps its own anchors beside an object's fades (never spread to one point).
+        self.assertEqual(
+            Behaviors.anchor_overrides(["fade_in", "ghost", "fade_out"]),
+            [0.0, None, 1.0],
+        )
+        self.assertEqual(Behaviors.key_window("ghost", 100, 300), (100.0, 300.0))
+        self.assertEqual(Behaviors.label("ghost"), "Ghost")
 
 
 class TestTheDeclarationIsRestatedAlike(unittest.TestCase):
@@ -278,7 +339,8 @@ class TestTheDeclarationIsRestatedAlike(unittest.TestCase):
         }
         self.assertEqual(stated, declared)
         linear = re.search(
-            r"The Linear template declares the three[^)]*\)", self._guide()
+            r"The Linear template declares the \w+ the Shot Manifest keys[^)]*\)",
+            self._guide(),
         ).group(0)
         self.assertEqual(
             set(re.findall(r"`(\w+)`", linear)),
@@ -883,6 +945,17 @@ class TestShots(unittest.TestCase):
             [(o.name, o.behaviors) for o in by_id["B01"].objects],
             [("BOLT", ["fade_out"]), ("WRENCH", []), ("LID", [])],
         )
+
+    def test_a_look_that_names_its_take_carries_it_to_its_shot(self):
+        # The format: "a look that names a take is keyed into it". With several takes in a step the take is not the
+        # shot, so the build is handed the take each such look names (B01's fade: B01_1), and none for the others.
+        from pythontk.core_utils.engines.shots.manifest.manifest_engine import ShotManifest
+
+        by_id = {s.step_id: s for s in self._steps()}
+        self.assertEqual(by_id["B01"].look_takes, {("BOLT", "fade_out"): "B01_1"})
+        self.assertEqual(by_id["A01"].look_takes, {})
+        entries = ShotManifest._STEP_FIELDS["behaviors"](by_id["B01"])
+        self.assertEqual([(e["name"], e["behavior"], e.get("take")) for e in entries], [("BOLT", "fade_out", "B01_1")])
 
     def test_a_steps_narration_is_its_own_whether_or_not_it_plays_a_take(self):
         by_id = {s.step_id: s for s in self._steps(audio="derive")}

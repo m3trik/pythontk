@@ -7,7 +7,8 @@
 // look keeps bloom off (it would halo every bright surface, not the lights).
 // So each indicator mesh wears a glow card: a soft camera-facing disc in the
 // emission's colour, never smaller on screen than MIN_PIXELS, drawn only
-// while the emission is on. Close up it sits inside the light's own glow; far
+// while the emission is on, at the light's centre and depth-tested, so what
+// stands before the light hides it. Close up it sits inside the light's own glow; far
 // off it is what says the light is lit. It is the record's rule for every
 // runtime that reads indicators; nothing in the file says to draw it, as an
 // indicator always needs to be seen.
@@ -87,8 +88,9 @@ export function setupIndicators(parts, holder) {
       const material = materialsOf(mesh).find((m) => names.has(m.name) || names.has(m.name.split(':').pop()));
       if (!material) return;
       if (!mesh.geometry.boundingSphere) mesh.geometry.computeBoundingSphere();
+      // Depth-tested at the light's centre: what stands before the light (the case it sits in) hides the glow.
       const card = new THREE.Sprite(new THREE.SpriteMaterial({
-        map: glowTexture(), blending: THREE.AdditiveBlending, depthWrite: false, transparent: true,
+        map: glowTexture(), blending: THREE.AdditiveBlending, depthTest: true, depthWrite: false, transparent: true,
         toneMapped: false, fog: false,
       }));
       card.name = `${mesh.name} glow`;
@@ -128,13 +130,10 @@ function place(renderer, drawn, camera) {
     mesh.getWorldScale(scale);
     const reach = radius * Math.max(scale.x, scale.y, scale.z);
     const size = 2 * reach * HALO;
+    // At the light's centre, never moved toward the eye: moved, its lower half stood before the case it sits in.
     mesh.localToWorld(world.copy(centre));
-    // Just before the light, by its own radius, so the surface it sits on clips none of the card.
-    const toEye = eye.getWorldPosition(scale).sub(world);
-    const away = toEye.length();
-    if (away > reach) world.addScaledVector(toEye, reach / away);
     card.position.copy(world);
-    const distance = Math.max(away - reach, 0);
+    const distance = eye.getWorldPosition(scale).distanceTo(world);
     // The world size MIN_PIXELS spans at that distance (an orthographic view: none).
     const least = perspective ? (MIN_PIXELS / height) * perspective * distance : 0;
     card.scale.setScalar(Math.max(size, least));

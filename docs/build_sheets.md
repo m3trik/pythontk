@@ -93,7 +93,7 @@ the moment it happens at and the sentence a row of it reads as (`ManifestActions
 reference is `MAPPING_FORMAT.md`, written beside a user's templates). Nothing in code knows a word: a
 project's own template adds its own.
 
-The Interactive template's seventeen:
+The Interactive template's eighteen:
 
 | Family | Word | Happens | Cells (needed in bold) | Settings |
 |:---|:---|:---|:---|:---|
@@ -101,6 +101,7 @@ The Interactive template's seventeen:
 | | `indicate` | start | **Target** | `size`, `color`, `where` (the arrow) |
 | Visibility | `fade_in` | start | **Target**, Clip | `fade` (seconds) |
 | | `fade_out` | as the step ends | **Target**, Clip | `fade` |
+| | `ghost` | start | **Target** | `until` (a span; empty: its step) |
 | State | `set` | start | **Target** | `state` (required) |
 | Hand | `take` | the user | **Target** | |
 | | `return` | end | **Target** | |
@@ -115,10 +116,18 @@ The Interactive template's seventeen:
 | | `check` | end | **Label** | |
 | Note | `note` | never | | |
 
-The Linear template declares the three the Shot Manifest keys (`highlight`, `fade_in`, `fade_out`), and
+The Linear template declares the four the Shot Manifest keys (`highlight`, `fade_in`, `fade_out`,
+`ghost`), and
 a row with a Target and no Action lists a member of the step's shot that nothing is keyed on. A word a
-reader does not build is left alone: the Shot Manifest keys the three and reads the rest as the step's
+reader does not build is left alone: the Shot Manifest keys the four and reads the rest as the step's
 script.
+
+A **ghost** (`ghost | DOOR`, technical illustration's ghosted view) makes a part see-through for its
+span so that what is behind it shows, as a part explained before the user reaches it: the door
+ghosted while the filter behind it is highlighted. The part stays present, at the effect recipe's
+`ghost_opacity`, ramping there and back over a fade's length. In a task its span is its step or, with
+`until`, until a named step starts; it names no take, since it shows what the user is about to do. In a
+Linear sheet it is keyed into its step's shot.
 
 Every row is also said back as a sentence made from its cells (`row["says"]`: "Selecting LATCH_UPPER
 with KEY in hand plays A01_1"), which is what the Shot Manifest shows as the step's description, so a

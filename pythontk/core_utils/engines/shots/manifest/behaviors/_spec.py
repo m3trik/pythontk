@@ -129,7 +129,7 @@ class BehaviorSpec(SchemaSpec, _BehaviorSpecInternal):
     effect: str = SchemaSpec.spec_field(
         help=(
             "The scene recipe's effect this behavior keys -- `fade_in`, "
-            "`fade_out`, `pulse` or `clip`. The recipe (Render Effects / "
+            "`fade_out`, `pulse`, `ghost` or `clip`. The recipe (Render Effects / "
             "Audio Clips) says HOW it is keyed, the same way a hand-keyed one "
             "is; the template says only where it goes (`place`). A template "
             "with an `effect` keys no `attributes` of its own."

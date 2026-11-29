@@ -1,0 +1,11 @@
+{
+  "description": "Ghost objects across the shot: see-through, to show what is behind them -- the scene's effect recipe (Render Effects) sets how see-through and the ramps' length.",
+  "kind": [
+    "scene"
+  ],
+  "effect": "ghost",
+  "place": "span",
+  "verify": {
+    "mode": "values_in_range"
+  }
+}

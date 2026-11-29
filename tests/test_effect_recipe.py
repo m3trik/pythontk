@@ -159,6 +159,31 @@ class TestKeying(unittest.TestCase):
         self.assertAlmostEqual(env["out"]["duration"], 0.72 * 30)
         self.assertEqual(EffectRecipe().envelope("clip"), {})
 
+    def test_a_ghost_dips_the_presence_channel_and_stays_present(self):
+        """``ghost | DOOR``: the part goes see-through over its range (a fade's length
+        down to the recipe's level, held, a fade's length back) and never reaches 0,
+        so the presence channel's mirror keeps it shown. Added: 2026-11-27"""
+        r = EffectRecipe()
+        self.assertEqual(r.ghost_opacity, 0.25)
+        self.assertEqual(
+            r.plan("ghost", 100, 300, 30.0),
+            [(100.0, 1.0), (115.0, 0.25), (285.0, 0.25), (300.0, 1.0)],
+        )
+        self.assertEqual(r.window("ghost", 100, 300, "span"), (100.0, 300.0))
+        env = r.envelope("ghost", "span")
+        self.assertEqual(list(env), ["visibility"])
+        self.assertEqual(env["visibility"]["in"]["values"], [1.0, 0.25])
+        self.assertEqual(env["visibility"]["out"]["values"], [0.25, 1.0])
+        self.assertEqual(
+            (env["visibility"]["in"]["anchor"], env["visibility"]["out"]["anchor"]),
+            ("start", "end"),
+        )
+        # Held above 0: a ghosted part is present; the level is the ghost's alone.
+        self.assertGreater(EffectRecipe(ghost_opacity=0).ghost_opacity, 0.0)
+        a, b = r, r.replace(ghost_opacity=0.4)
+        self.assertNotEqual(a.fingerprint("ghost"), b.fingerprint("ghost"))
+        self.assertEqual(a.fingerprint("fade_in"), b.fingerprint("fade_in"))
+
     def test_pulse_cycles_counts_the_train_between_the_leads(self):
         r = EffectRecipe()
         self.assertAlmostEqual(r.pulse_cycles(4.0), (4.0 - 1.44) / 2.86)

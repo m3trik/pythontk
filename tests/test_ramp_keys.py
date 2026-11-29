@@ -108,5 +108,23 @@ class RampKeysFadeTest(unittest.TestCase):
         self.assertEqual(RampKeys.fade_loop(10), [(0.0, 0.0), (10.0, 1.0)])
 
 
+class RampKeysDipTest(unittest.TestCase):
+    """A dip: down to a level, held, back up (a ghost). Added: 2026-11-27"""
+
+    def test_down_held_and_back(self):
+        self.assertEqual(
+            RampKeys.dip(0, 100, 0.25, 15),
+            [(0.0, 1.0), (15.0, 0.25), (85.0, 0.25), (100.0, 1.0)],
+        )
+
+    def test_ramps_that_cannot_fit_meet_in_the_middle(self):
+        self.assertEqual(
+            RampKeys.dip(0, 20, 0.5, 15), [(0.0, 1.0), (10.0, 0.5), (20.0, 1.0)]
+        )
+
+    def test_no_range_is_no_keys(self):
+        self.assertEqual(RampKeys.dip(10, 10, 0.25, 15), [])
+
+
 if __name__ == "__main__":
     unittest.main()

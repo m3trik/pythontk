@@ -11,6 +11,8 @@ whichever sink it ends up in.
 
 from __future__ import annotations
 
+import html
+import html.entities
 import re
 import unicodedata
 from typing import Any, Callable, List, Optional, Tuple, Union
@@ -32,6 +34,30 @@ class TextLayout:
 
     #: Log markup: what :meth:`strip_html` removes and what takes no width.
     _HTML_TAG_RE = re.compile(r"<[^>]+>")
+    #: What may be an entity reference -- one visible character once
+    #: :meth:`_decode_reference` accepts it. Terminated only: a path's bare
+    #: ``R&D`` is text, as Qt renders it. Numbers are bounded by the largest
+    #: code point (7 decimal digits, 6 hex), so a run of digits is text too.
+    _ENTITY_RE = re.compile(
+        r"&(?:#[0-9]{1,7}|#[xX][0-9a-fA-F]{1,6}|[A-Za-z][A-Za-z0-9]*);"
+    )
+    #: What :meth:`_hard_wrap_word` never cuts inside: an entity reference,
+    #: else one character.
+    _WRAP_UNIT_RE = re.compile(_ENTITY_RE.pattern + r"|.", re.DOTALL)
+    #: The entity names Qt's rich text resolves, and what each is: HTML 4's
+    #: (``html.entities.name2codepoint``) and six more -- measured against
+    #: ``QTextDocument.setHtml`` over all of HTML5's 2125 (PySide 6.10.1: 258
+    #: resolve). HTML 4's values, as Qt's for ``lang`` / ``rang`` (U+2329,
+    #: U+232A); Qt's ``and`` / ``or`` (U+22A5, U+22A6) are not the standard's.
+    _QT_ENTITIES = {
+        **{name: chr(point) for name, point in html.entities.name2codepoint.items()},
+        "AMP": "&",
+        "GT": ">",
+        "LT": "<",
+        "QUOT": '"',
+        "apos": "'",
+        "percnt": "%",
+    }
 
     #: Characters a word too long for its line breaks AFTER before it is cut
     #: mid-character (:meth:`_hard_wrap_word`): path separators.
@@ -101,9 +127,34 @@ class TextLayout:
 
         The single strip used everywhere log markup meets a plain-text
         sink (stream/file formatters, raw writes, buffer dumps, width
-        measurement).
+        measurement). Entity references are decoded too, the ones Qt's
+        rich text resolves (:meth:`_decode_reference`): escaped text
+        (``&lt;UDIM&gt;``) is visible as ``<UDIM>``, and ``&region;`` in a
+        logged command line stays as written.
         """
-        return cls._HTML_TAG_RE.sub("", text)
+        text = cls._HTML_TAG_RE.sub("", text)
+        if "&" not in text:
+            return text
+        return cls._ENTITY_RE.sub(cls._decode_reference, text)
+
+    @classmethod
+    def _decode_reference(cls, match: "re.Match") -> str:
+        """The character a matched reference names, or the reference as
+        written: a name Qt resolves (:attr:`_QT_ENTITIES`, exactly: never
+        HTML5's legacy prefix rule, under which ``&notes;`` reads ``&not`` +
+        ``es;``), or a numeric reference to a character that is no control
+        (``&#150;`` maps as Qt maps it; ``&#10;`` stays, never a line break
+        in a file the pane shows as one line)."""
+        ref = match.group(0)
+        if ref[1] != "#":
+            return cls._QT_ENTITIES.get(ref[1:-1], ref)
+        point = int(ref[3:-1], 16) if ref[2] in "xX" else int(ref[2:-1])
+        if not 0 < point <= 0x10FFFF or 0xD800 <= point <= 0xDFFF:
+            return ref
+        char = html.unescape(ref)
+        if len(char) != 1 or unicodedata.category(char) == "Cc":
+            return ref
+        return char
 
     def display_width(self, text: str) -> int:
         """Return the display/column width of *text*.
@@ -154,13 +205,20 @@ class TextLayout:
         readable, copyable or findable, at a point that moved with the length of
         its folders.
 
+        An entity reference is one unit, measured as :meth:`display_width`
+        measures it: cut by raw characters, ``&lt;`` left ``&l`` on one line
+        and ``t;`` on the next.
+
         Returns ``(complete_lines, remaining_fragment, remaining_width)``.
         """
-        width_of = self.char_width
+
+        def width_of(unit: str) -> int:
+            return self.char_width(unit) if len(unit) == 1 else self.display_width(unit)
+
         lines = []
         chars = []
         w = 0
-        for ch in word:
+        for ch in self._WRAP_UNIT_RE.findall(word):
             ch_w = width_of(ch)
             while chars and w + ch_w > max_display_width:
                 cut = next(
@@ -394,9 +452,11 @@ class TextLayout:
         if not data:
             return ""
         if not markup:
-            # The width math strips anything tag-shaped: stand "<" / ">" in with
-            # private-use code points (one column each, never a tag), put back after.
-            enc, dec = {60: "\ue000", 62: "\ue001"}, {0xE000: "<", 0xE001: ">"}
+            # The width math strips anything tag-shaped and decodes anything
+            # entity-shaped: stand "<" / ">" / "&" in with private-use code
+            # points (one column each, never markup), put back after.
+            enc = {60: "\ue000", 62: "\ue001", 38: "\ue002"}
+            dec = {0xE000: "<", 0xE001: ">", 0xE002: "&"}
             return self.table(
                 [[str(c).translate(enc) for c in row] for row in data],
                 [str(h).translate(enc) for h in headers],

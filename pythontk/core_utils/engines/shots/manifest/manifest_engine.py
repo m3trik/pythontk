@@ -157,12 +157,16 @@ class ShotManifest(_ShotManifestInternal):
             {"name": o.name, "kind": o.kind} for o in step.objects
         ],
         "behaviors": lambda step: [
-            {
-                "name": o.name,
-                "behavior": b,
-                "kind": o.kind,
-                "source_path": o.source_path,
-            }
+            dict(
+                {
+                    "name": o.name,
+                    "behavior": b,
+                    "kind": o.kind,
+                    "source_path": o.source_path,
+                },
+                # The take a row keys the look into (Behaviors.look_span), where it names one.
+                **({"take": step.look_takes[(o.name, b)]} if (o.name, b) in step.look_takes else {}),
+            )
             for o in step.objects
             for b in o.behaviors
         ],
@@ -1220,7 +1224,7 @@ class ShotManifest(_ShotManifestInternal):
         from pythontk.core_utils.engines.shots.manifest.behaviors import Behaviors
 
         effect = Behaviors.effect_of(behavior)
-        if effect not in ("fade_in", "fade_out", "pulse"):
+        if effect not in ("fade_in", "fade_out", "pulse", "ghost"):
             return False
         stamps = self.store.edit_ledger.authored_stamps(shot_id, obj, behavior)
         current = self.recipe.fingerprint(effect)
@@ -1687,6 +1691,9 @@ class ShotManifest(_ShotManifestInternal):
                         dur = self._new_shot_duration(
                             step, initial_shot_length, fit_mode
                         )
+                    # The start snapped first, as the store writes it: an end snapped
+                    # from a part-frame start (a planned range) fell a frame short of its clip.
+                    start = self.store.snap(start)
                     end = self.store.snap(start + dur)  # as the grow below: the cursor stays whole
 
                 scene_objs = [o for o in step.objects if o.kind != "audio"]
@@ -2384,17 +2391,19 @@ class ShotManifest(_ShotManifestInternal):
                             if not self._marker_placed(shot, obj.name, b, anchor):
                                 failed.append(b)
                             continue
+                        # Over the take its row names, as Build keyed it (Behaviors.look_span).
+                        start, end = Behaviors.look_span(shot, step.look_takes.get((obj.name, b)), self.store)
                         try:
                             ok = verify_fn(
                                 node,
                                 b,
-                                shot.start,
-                                shot.end,
+                                start,
+                                end,
                                 anchor_override=anchor,
                             )
                         except TypeError:
                             # Caller-supplied 4-arg verify_fn (old seam).
-                            ok = verify_fn(node, b, shot.start, shot.end)
+                            ok = verify_fn(node, b, start, end)
                         if not ok:
                             failed.append(b)
                     broken.extend(failed)

@@ -185,6 +185,22 @@
                 },
                 "says": "{target} fades out"
             },
+            "ghost": {
+                "family": "visibility",
+                "cells": [
+                    "target"
+                ],
+                "needs": [
+                    "target"
+                ],
+                "when": "start",
+                "settings": {
+                    "until": {
+                        "type": "span"
+                    }
+                },
+                "says": "{target} is ghosted[ until {until}]"
+            },
             "set": {
                 "family": "state",
                 "cells": [

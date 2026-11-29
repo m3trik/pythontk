@@ -1871,6 +1871,20 @@
   {
     "kind": "function",
     "module": "pythontk.img_utils._img_utils",
+    "name": "swap_colors",
+    "qualname": "ImgUtils.swap_colors",
+    "tier": "bare"
+  },
+  {
+    "kind": "function",
+    "module": "pythontk.img_utils._img_utils",
+    "name": "swap_hues",
+    "qualname": "ImgUtils.swap_hues",
+    "tier": "bare"
+  },
+  {
+    "kind": "function",
+    "module": "pythontk.img_utils._img_utils",
     "name": "swizzle_channels",
     "qualname": "ImgUtils.swizzle_channels",
     "tier": "bare"

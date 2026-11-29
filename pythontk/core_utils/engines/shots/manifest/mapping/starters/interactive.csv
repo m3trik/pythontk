@@ -17,6 +17,7 @@ A02,Open the door,Now open the door.,Select the door to open it,,,,,,,,,,
 ,,,,,use,DOOR,,A02,,,,,
 SECTION B: Replace the filter,,,,,,,,,,,,,
 B01,Remove the filter,Remove the old filter with the wrench.,,,,,,,,,,,
+,,,,,ghost,COVER,,,,,,until=B02,The filter shows through the cover
 ,,,,,take,WRENCH,,,,,,,
 ,,,,,use,FILTER,WRENCH,B01_1,,,,,
 ,,,,,play,,,B01_2,COVER,,,after=B01_1,The cover swings clear once the filter is out

@@ -3893,6 +3893,7 @@ class StripMachinePathsTestCase(unittest.TestCase):
                              "Original|ApplicationNativeFile", "Original|FileName", "SrcDocumentUrl"],
                 "media": ["Wood_BaseColor.png", "Wood_Normal.png"],
                 "kept": ["Library_Rough.png"],
+                "audio": [],
             },
         )
         # The bytes each map carries are untouched.
@@ -3940,8 +3941,55 @@ class StripMachinePathsTestCase(unittest.TestCase):
                                  "Original|FileName", "SrcDocumentUrl"],
                     "media": ["Wood_BaseColor.png"],
                     "kept": ["Library_Rough.png"],
+                    "audio": [],
                 },
             )
+
+    def test_an_audio_clip_keeps_its_relative_path_and_loses_its_absolute_one(self):
+        """A Time Editor clip Maya writes with its FBX Audio include on names
+        its sound twice: an absolute ``Path`` (the producer's folders) and a
+        ``RelPath`` beside the FBX. Measured 2026-11-27 (Maya 2025, FBX
+        2020.3.6): Maya's import finds the sound through ``RelPath`` with the
+        original folder gone and with ``Path`` blank, and no engine reads the
+        layer, so the absolute path is blanked like the header's."""
+        absolute, relative = "C:\\Users\\producer\\proj\\sound\\beep.wav", "..\\sound\\beep.wav"
+
+        def p(*values):
+            return ("P", list(values), [])
+
+        binary = _write_fbx(os.path.join(self.temp.dir_path(), "clip.fbx"), [
+            ("Objects", [], [("Audio", [9001, b"beepClip\x00\x01Audio", b"Clip"], [
+                ("Properties70", [], [
+                    p(b"Path", b"KString", b"XRefUrl", b"", absolute.encode()),
+                    p(b"RelPath", b"KString", b"XRefUrl", b"", relative.encode()),
+                ]),
+            ])]),
+        ])
+        report = FbxMedia.strip_machine_paths(binary)
+        rows = {}
+        for record in FbxFile.load(binary).iter_objects():
+            for child in record["children"]:
+                for row in child["children"]:
+                    rows[bytes(row["props"][0]).decode()] = bytes(row["props"][4]).decode()
+        self.assertEqual(rows, {"Path": "", "RelPath": relative})
+        self.assertEqual(report["audio"], ["beep.wav"])
+        text = (
+            "; FBX 7.7.0 project file\nObjects:  {\n"
+            '\tAudio: 301, "Audio::beepClip", "Clip" {\n\t\tProperties70:  {\n'
+            f'\t\t\tP: "Path", "KString", "XRefUrl", "", "{absolute}"\n'
+            f'\t\t\tP: "RelPath", "KString", "XRefUrl", "", "{relative}"\n'
+            "\t\t}\n\t}\n}\n"
+        )
+        ascii_path = os.path.join(self.temp.dir_path(), "clip_ascii.fbx")
+        with open(ascii_path, "w", encoding="utf-8", newline="") as fh:
+            fh.write(text)
+        report = FbxMedia.strip_machine_paths(ascii_path)
+        with open(ascii_path, encoding="utf-8", newline="") as fh:
+            stripped = fh.read()
+        self.assertIn('P: "Path", "KString", "XRefUrl", "", ""', stripped)
+        self.assertIn(f'P: "RelPath", "KString", "XRefUrl", "", "{relative}"', stripped)
+        self.assertNotIn("producer", stripped)
+        self.assertEqual(report["audio"], ["beep.wav"])
 
     def test_a_file_that_is_no_fbx_is_refused(self):
         path = os.path.join(self.temp.dir_path(), "notes.txt")
