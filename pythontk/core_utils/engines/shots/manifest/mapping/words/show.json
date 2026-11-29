@@ -1,0 +1,39 @@
+{
+    "cells": [
+        "target",
+        "clip"
+    ],
+    "needs": [
+        "target"
+    ],
+    "acts": {
+        "trigger": "start",
+        "effect": "appear"
+    },
+    "when": "start",
+    "settings": {
+        "fade": {}
+    },
+    "says": "{target} appears",
+    "former": [
+        "fade_in"
+    ],
+    "aka": [
+        "fade in",
+        "appear",
+        "reveal",
+        "unhide"
+    ],
+    "children": [
+        {
+            "name": "at once",
+            "title": "At once",
+            "settings": {
+                "fade": "0"
+            },
+            "aka": [
+                "pop in"
+            ]
+        }
+    ]
+}

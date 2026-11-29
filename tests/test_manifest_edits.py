@@ -31,7 +31,7 @@ def _sheet():
             "Access",
             "Open the door",
             [
-                BuilderObject("door", behaviors=["fade_in"]),
+                BuilderObject("door", behaviors=["show"]),
                 BuilderObject("bolt01"),
             ],
         ),
@@ -82,7 +82,7 @@ class TestApply(unittest.TestCase):
         edits.set_object("A01", "bolt01", "name", "door")
         step = edits.apply(_sheet())[0]
         self.assertEqual([o.name for o in step.objects], ["bolt01", "door"])
-        self.assertEqual(step.objects[0].behaviors, ["fade_in"])
+        self.assertEqual(step.objects[0].behaviors, ["show"])
 
     def test_hide_and_move_objects(self):
         edits = ManifestEdits()
@@ -94,7 +94,7 @@ class TestApply(unittest.TestCase):
         )
         moved = out[2].objects[1]
         self.assertEqual(moved.sheet, {"step": "A01"})
-        self.assertEqual(moved.behaviors, ["fade_in"])  # moves whole
+        self.assertEqual(moved.behaviors, ["show"])  # moves whole
         self.assertEqual(ManifestEdits.anchor(out[2], moved), ("A01", "door"))
         self.assertEqual(edits.hidden_objects("A01"), [("A01", "bolt01")])
 
@@ -118,10 +118,56 @@ class TestApply(unittest.TestCase):
 
     def test_behaviors_edit_records_the_sheets(self):
         edits = ManifestEdits()
-        edits.set_object("A01", "door", "behaviors", ["fade_out"], sheet=["fade_in"])
+        edits.set_object("A01", "door", "behaviors", ["hide"], sheet=["show"])
         obj = edits.apply(_sheet())[0].objects[0]
-        self.assertEqual(obj.behaviors, ["fade_out"])
-        self.assertEqual(obj.sheet, {"behaviors": ["fade_in"]})
+        self.assertEqual(obj.behaviors, ["hide"])
+        self.assertEqual(obj.sheet, {"behaviors": ["show"]})
+
+    def test_a_behaviors_settings_edit_is_its_look_over_the_sheets(self):
+        """Revision 5: a child added by hand (``show`` at once) is its block with settings, so a
+        Local Edit keeps them with the behavior: over the sheet's own, for that behavior alone,
+        and dropped where they equal the sheet's."""
+        sheet = _sheet()
+        sheet[0].look_settings = {("door", "show"): {"fade": "2", "until": "B01"}}
+        edits = ManifestEdits()
+        edits.set_object("A01", "door", "settings", {"show": {"fade": "0"}}, sheet={"show": {"fade": "2"}})
+        out = edits.apply(sheet)
+        self.assertEqual(out[0].look_settings[("door", "show")], {"fade": "0", "until": "B01"})
+        self.assertEqual(out[0].objects[0].sheet, {"settings": {"show": {"fade": "2", "until": "B01"}}})
+        self.assertEqual(sheet[0].look_settings[("door", "show")]["fade"], "2", "the sheet is never changed")
+        edits.set_object("A01", "door", "settings", {"show": {"fade": "2"}}, sheet={"show": {"fade": "2"}})
+        self.assertEqual(edits.objects, {}, "the sheet's own: no edit")
+
+    def test_settings_for_a_behavior_the_object_lacks_are_left_aside(self):
+        edits = ManifestEdits()
+        edits.set_object("A01", "door", "settings", {"hide": {"fade": "0"}}, sheet={})
+        self.assertNotIn(("door", "hide"), edits.apply(_sheet())[0].look_settings)
+
+    def test_a_saved_settings_edit_reads_back_and_a_malformed_one_is_dropped(self):
+        data = {"objects": {"A01": {"door": {"settings": {"show": {"fade": "0"}, "hide": "loud"}}}}}
+        edits = ManifestEdits.from_dict(data)
+        self.assertEqual(edits.objects["A01"]["door"]["settings"], {"show": {"fade": "0"}})
+        self.assertEqual(ManifestEdits.from_dict(edits.to_dict()).objects, edits.objects)
+        old = ManifestEdits.from_dict({"objects": {"A01": {"door": {"settings": {"fade_in": {"fade": "0"}}}}}})
+        self.assertEqual(old.objects["A01"]["door"]["settings"], {"show": {"fade": "0"}}, "a renamed behavior")
+
+    def test_a_renamed_object_keeps_the_look_its_rows_gave_it(self):
+        """Bug: a rename by Local Edit left the sheet's look settings and takes on the sheet's
+        name, so the renamed object was keyed as the recipe has it, its row's fade and take
+        lost (found 2026-11-29). Fixed: they follow it to its new name."""
+        sheet = _sheet()
+        sheet[0].look_settings = {("door", "show"): {"fade": "2"}}
+        sheet[0].look_takes = {("door", "show"): "A01_2"}
+        edits = ManifestEdits()
+        edits.set_object("A01", "door", "name", "door_LOC")
+        out = edits.apply(sheet)
+        self.assertEqual(out[0].look_settings, {("door_LOC", "show"): {"fade": "2"}})
+        self.assertEqual(out[0].look_takes, {("door_LOC", "show"): "A01_2"})
+        moved = ManifestEdits()
+        moved.set_object("A01", "door", "step", "A02")
+        out = moved.apply(sheet)
+        self.assertEqual((out[0].look_settings, out[1].look_settings), ({}, {("door", "show"): {"fade": "2"}}),
+                         "a moved object takes its look to its new step")
 
     def test_hidden_steps_are_left_out(self):
         edits = ManifestEdits()
@@ -274,7 +320,7 @@ class TestEditing(unittest.TestCase):
             "added": [{"after": "A01"}, "bad"],
         }
         junk["steps"]["A03"] = {"name": " ", "hidden": "yes", "description": 7}
-        junk["objects"]["B01"] = {"x": {"behaviors": "fade_in", "step": ""}}
+        junk["objects"]["B01"] = {"x": {"behaviors": "show", "step": ""}}
         read = ManifestEdits.from_dict(junk)  # wrong types are left out too
         self.assertEqual(read.steps, {"A01": {"name": "X"}})
         self.assertEqual((read.objects, read.added), ({}, []))
@@ -350,9 +396,9 @@ class TestTheScenesLayers(unittest.TestCase):
         kept with the scene (whoever builds it builds the same); a sheet the
         scene keeps none for has ``None`` (the user's choices seed it)."""
         self.assertIsNone(ManifestEdits.behavior_modes(self.store, self.OLD))
-        self.assertTrue(ManifestEdits.set_behavior_modes(self.store, self.OLD, ["highlight"], ["fade_in", "highlight"]))
-        self.assertFalse(ManifestEdits.set_behavior_modes(self.store, self.OLD, ["highlight"], ["fade_in"]), "unchanged")
-        modes = {"key": ["highlight"], "marker": ["fade_in"]}
+        self.assertTrue(ManifestEdits.set_behavior_modes(self.store, self.OLD, ["highlight"], ["show", "highlight"]))
+        self.assertFalse(ManifestEdits.set_behavior_modes(self.store, self.OLD, ["highlight"], ["show"]), "unchanged")
+        modes = {"key": ["highlight"], "marker": ["show"]}
         self.assertEqual(ManifestEdits.behavior_modes(self.store, self.OLD), modes, "a type in both is keyed")
         self.assertIsNone(
             ManifestEdits.sheet_options(self.store, self.OLD),
@@ -421,7 +467,7 @@ class TestDefaultModes(unittest.TestCase):
     Fixed: 2026-11-26 -- ``ManifestEdits.default_modes`` / ``modes_in_force``,
     the one rule every builder reads (maintainer 2026-11-25)."""
 
-    TYPES = ("fade_in", "fade_out", "highlight", "set_clip")
+    TYPES = ("show", "hide", "highlight", "set_clip")
 
     @staticmethod
     def _celled(sid, *rows, objects=()):
@@ -431,11 +477,11 @@ class TestDefaultModes(unittest.TestCase):
         return step
 
     def test_a_cell_rows_word_starts_at_key_with_its_family(self):
-        steps = [self._celled("A01", {"cells": True, "word": "fade_in"}, {"cells": True, "word": "use"})]
+        steps = [self._celled("A01", {"cells": True, "word": "show"}, {"cells": True, "word": "use"})]
         self.assertEqual(
             ManifestEdits.default_modes(steps, self.TYPES),
-            {"key": ["fade_in", "fade_out"], "marker": []},
-            "fade_in asks for its family; a word no behavior is (use) asks for nothing",
+            {"key": ["hide", "show"], "marker": []},
+            "show asks for its family; a word no behavior is (use) asks for nothing",
         )
 
     def test_a_celled_steps_audio_asks_for_its_behaviors_and_a_sentence_for_none(self):
@@ -448,9 +494,9 @@ class TestDefaultModes(unittest.TestCase):
         self.assertEqual(ManifestEdits.default_modes([loose, sentence], self.TYPES)["key"], [], "an uncelled step asks nothing")
 
     def test_the_users_own_marker_wins_and_their_own_key_is_kept(self):
-        steps = [self._celled("A01", {"cells": True, "word": "highlight"}, {"cells": True, "word": "fade_out"})]
+        steps = [self._celled("A01", {"cells": True, "word": "highlight"}, {"cells": True, "word": "hide"})]
         modes = ManifestEdits.default_modes(steps, self.TYPES, keyed=["set_clip"], marked=["highlight"])
-        self.assertEqual(modes, {"key": ["fade_in", "fade_out", "set_clip"], "marker": ["highlight"]})
+        self.assertEqual(modes, {"key": ["hide", "set_clip", "show"], "marker": ["highlight"]})
 
     def test_the_scenes_modes_are_in_force_and_none_kept_starts_the_default(self):
         store = ShotStore()
@@ -458,10 +504,10 @@ class TestDefaultModes(unittest.TestCase):
         default = {"key": ["highlight"], "marker": []}
         self.assertEqual(ManifestEdits.modes_in_force(store, "C:/s/x.csv", steps, self.TYPES), default)
         self.assertEqual(ManifestEdits.modes_in_force(None, "C:/s/x.csv", steps, self.TYPES), default, "no store")
-        ManifestEdits.set_behavior_modes(store, "C:/s/x.csv", ["fade_in"], ["set_clip"])
+        ManifestEdits.set_behavior_modes(store, "C:/s/x.csv", ["show"], ["set_clip"])
         self.assertEqual(
             ManifestEdits.modes_in_force(store, "C:/s/x.csv", steps, self.TYPES, keyed=["highlight"]),
-            {"key": ["fade_in"], "marker": ["set_clip"]},
+            {"key": ["show"], "marker": ["set_clip"]},
             "the scene's own, whatever the user's",
         )
         self.assertEqual(ManifestEdits.modes_in_force(store, "", steps, self.TYPES), default, "no sheet: no scene modes")
@@ -507,6 +553,60 @@ class TestRebuildThroughEdits(unittest.TestCase):
         self.assertEqual(shot.metadata["step"], new)
         self.assertEqual(shot.objects, ["solenoid"])
         self.assertEqual(store.shot_by_name("B01").objects, [])
+
+
+class TestSwaps(unittest.TestCase):
+    """A swap: the object a placing row happens at, chosen here over the sheet's
+    ``where``, kept against what the sheet had then."""
+
+    @staticmethod
+    def _steps(where_b=""):
+        rows = [
+            {"word": "pip", "places": "view", "assets": ["LATCH"], "settings": {}},
+            {"word": "travel", "places": "stand", "assets": ["DOOR"], "settings": {"where": where_b} if where_b else {}},
+        ]
+        return [BuilderStep("A01", "A", "Access", "Open", rows=rows)]
+
+    def test_a_swap_names_the_rows_object_and_the_sheet_is_left_as_it_was(self):
+        sheet = self._steps()
+        edits = ManifestEdits()
+        edits.set_swap("A01", sheet[0].rows[0], "LOC_LATCH")
+        out = edits.apply(sheet)
+        self.assertEqual(out[0].rows[0]["settings"]["where"], "LOC_LATCH")
+        self.assertEqual(out[0].rows[0]["sheet"], {"where": ""}, "what the sheet has, beside it: its own helper")
+        self.assertNotIn("where", sheet[0].rows[0]["settings"], "the sheet's rows are never changed")
+        self.assertEqual(edits.swap_of("A01", out[0].rows[0]), "LOC_LATCH", "found again from the row it was applied to")
+        self.assertEqual((edits.count(), edits.has_edits), (1, True))
+
+        again = ManifestEdits.from_dict(edits.to_dict())
+        self.assertEqual(again.swaps, edits.swaps, "kept with the scene")
+        self.assertEqual(ManifestEdits.from_dict({"swaps": {"A01": [{"word": "pip"}, "x"]}}).swaps, {}, "a malformed record is dropped")
+
+        with self.assertRaises(ValueError):
+            edits.set_swap("A01", out[0].rows[0], " ")
+        edits.set_swap("A01", out[0].rows[0], "LOC_OTHER")
+        self.assertEqual([r["where"] for r in edits.swaps["A01"]], ["LOC_OTHER"], "a second swap replaces the first")
+        self.assertTrue(edits.revert_swap("A01", out[0].rows[0]))
+        self.assertEqual((edits.swaps, edits.has_edits), ({}, False))
+        self.assertFalse(edits.revert_swap("A01", out[0].rows[0]))
+
+    def test_a_swap_to_the_sheets_own_object_is_no_edit(self):
+        sheet = self._steps(where_b="VIEW_SHEET")
+        edits = ManifestEdits()
+        edits.set_swap("A01", sheet[0].rows[1], "VIEW_SHEET")
+        self.assertEqual(edits.swaps, {})
+
+    def test_a_sheet_that_names_another_object_is_followed_and_the_swap_listed(self):
+        edits = ManifestEdits()
+        edits.set_swap("A01", self._steps()[0].rows[1], "LOC_DOOR")
+        self.assertEqual(edits.stale(self._steps()), [])
+        later = self._steps(where_b="VIEW_NEW")
+        self.assertEqual(edits.apply(later)[0].rows[1]["settings"]["where"], "VIEW_NEW", "the sheet's new object")
+        self.assertEqual(edits.stale(later), ["A01 / travel DOOR: the sheet's row now names 'VIEW_NEW', so its swap to 'LOC_DOOR' is not used"])
+        gone = [BuilderStep("A01", "A", "Access", "Open", rows=[])]
+        self.assertEqual(edits.stale(gone), ["A01 / travel DOOR: no such row"])
+        edits.clear()
+        self.assertEqual(edits.swaps, {})
 
 
 if __name__ == "__main__":

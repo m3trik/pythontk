@@ -1,7 +1,7 @@
 # pythontk
 
 <!-- packs (generated: edit the packs, then sync) -->
-Shared rules (packs; Claude Code loads them, other agents read them first): [principles](.agents/packs/principles.md) · [python](.agents/packs/python.md)
+Shared rules (packs; Claude Code loads them, other agents read them first): [docs](.claude/rules/docs.md) · [principles](.agents/packs/principles.md) · [python](.agents/packs/python.md)
 <!-- /packs -->
 
 **Role**: Core Python utils (file IO, strings, math, audio). DCC-agnostic, zero-dependency where possible.

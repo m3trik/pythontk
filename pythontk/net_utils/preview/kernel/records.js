@@ -66,14 +66,15 @@ export const LIGHTMAP_UV_SET = 1;
  * scene's frame rate.
  * @typedef {object} AnimationRecord
  * @property {number} version The record's schema version (SceneRecords.SHOTS.version): 3. A GLB carries the record under the key its retired GLB block rode at version 2, so 2 is skipped -- two shapes under one key and version would be read half-way; a reader refuses 1 (the FBX record before one take per shot) and 2 (that GLB block) alike, and the cure is a re-export.
- * @property {AnimationShot[]} shots The scene's shots in timeline order, the order of the file's takes -- a stale one (every object it names gone and nothing keyed in its frames) too, unless the scene leaves stale shots out. Empty in a scene that animates and declares no shot: the record then states the rate alone.
+ * @property {AnimationShot[]} shots One entry a take of the scene's shots, in timeline order, the order of the file's takes -- a stale shot's (every object it names gone and nothing keyed in its frames) too, unless the scene leaves stale shots out. Empty in a scene that animates and declares no shot: the record then states the rate alone.
  * @property {number} fps The scene's frame rate, the rate its takes were cut at: for a reader of a format that states none (a glTF's animations are in seconds), so a GLB, which carries this record as it stands, can be stepped frame by frame. A reader of a format that states its own (an FBX's time mode) uses that; the two agree (ExportVerifier.check_animation_rate).
  */
 
 /**
- * One shot: the take it is, by name, and what a clip cannot hold.
+ * One take of a shot, by name, and what a clip cannot hold: a shot's own
+ * takes each have an entry, a shot that holds none is its one take.
  * @typedef {object} AnimationShot
- * @property {string} clip The shot's clip name, unique ignoring case: the name of the file's take for this shot (one take per shot, spanning its range) and the join key to the imported animation clip.
+ * @property {string} clip The take's clip name, unique ignoring case: the name of the file's take for it (one of the shot's own takes, else the shot's one take, spanning its range) and the join key to the imported animation clip.
  * @property {string} [description] What the shot shows, as free text; absent when it has none.
  * @property {object} [metadata] What the shot's author wrote for it, every value JSON: the keys the scene's Shot Manifest writes from what its sheet says (ShotManifest.MANIFEST_METADATA and the sheet's pass-through columns); absent when it has none. The tools' own bookkeeping on a shot stays in the scene.
  */
@@ -93,7 +94,7 @@ export const LIGHTMAP_UV_SET = 1;
  * One cue: a sound that plays in one clip, from a time of that clip to its
  * stop.
  * @typedef {object} AudioCue
- * @property {string} clip The clip that plays the cue: the name of the file's take for it (one take per shot, named after the shot), matched ignoring case; '' in a file with no shots, whose one take is the clip.
+ * @property {string} clip The clip that plays the cue: the name of the file's take for it (one of a shot's own takes, else the shot's one take, named after it), matched ignoring case; '' in a file with no shots, whose one take is the clip.
  * @property {string} sound The sound that plays: the name of the audio file the delivery carries for it, extension included, matched ignoring case.
  * @property {number} time When the sound starts, in seconds from the start of its clip.
  * @property {number} offset Where in the sound it starts, in seconds from the sound's start: 0 for a sound heard from its beginning, more for one that began before its clip (a sound a cut between shots divides) or that its author trimmed at the head.

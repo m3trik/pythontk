@@ -1335,11 +1335,11 @@ class ExportVerifier(_ExportVerifierInternal):
                 Finding(
                     FAIL,
                     "fbx_takes",
-                    f"take(s) no shot names: {extra} -- a file with shots "
-                    "carries one take per shot and no whole-timeline take",
+                    f"{'a take' if len(extra) == 1 else 'takes'} no shot names: {extra} -- a file with shots "
+                    "carries the takes its shots hold and no whole-timeline take",
                 )
             ]
-        return [Finding(PASS, "fbx_takes", f"{len(clips)} shot take(s), one per shot")]
+        return [Finding(PASS, "fbx_takes", f"{len(clips)} {'take' if len(clips) == 1 else 'takes'}, the ones the shots hold")]
 
     #: Channels a failing take names before the rest are counted.
     _LISTED_CHANNELS = 3

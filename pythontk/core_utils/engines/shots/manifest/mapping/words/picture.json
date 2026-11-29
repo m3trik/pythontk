@@ -1,0 +1,63 @@
+{
+    "cells": [
+        "target",
+        "label"
+    ],
+    "needs_any": [
+        [
+            "target",
+            "image",
+            "video"
+        ]
+    ],
+    "acts": {
+        "trigger": "start",
+        "look": "screen"
+    },
+    "when": "start",
+    "settings": {
+        "until": {
+            "default": "step"
+        },
+        "where": {},
+        "image": {},
+        "video": {}
+    },
+    "says": "A picture shows[ {target}][ the image {image}][ the video {video}][, captioned '{label}'][, until {until}]",
+    "places": "view",
+    "former": [
+        "pip",
+        "display"
+    ],
+    "aka": [
+        "pip",
+        "picture in picture",
+        "close-up",
+        "screen",
+        "monitor",
+        "display"
+    ],
+    "children": [
+        {
+            "name": "image",
+            "title": "An image",
+            "settings": {
+                "image": ""
+            }
+        },
+        {
+            "name": "video",
+            "title": "A video",
+            "settings": {
+                "video": ""
+            }
+        },
+        {
+            "name": "camera",
+            "title": "From a camera an artist placed",
+            "settings": {
+                "where": ""
+            }
+        }
+    ]
+}

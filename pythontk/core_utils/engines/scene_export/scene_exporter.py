@@ -57,7 +57,7 @@ from collections.abc import Hashable
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
 import pythontk as ptk
-from pythontk.core_utils.logging_mixin import LoggingMixin, RunLog
+from pythontk.core_utils.logging_mixin import LoggerExt, LoggingMixin, RunLog
 
 
 class SceneExporterBase(LoggingMixin):
@@ -245,12 +245,13 @@ class SceneExporterBase(LoggingMixin):
 
         Parameters:
             check: The failed check's name.
-            messages: What the check reported.
+            messages: What the check reported: text carrying log links
+                (``TaskFactory``), read here as plain text.
             remaining: The checks still to run, in order.
         """
         shown = messages[: self.CHECK_FAILURE_MAX_MESSAGES]
         lines = [f"Check failed: {self.check_label(check)}."]
-        lines += [f"  {m}" for m in shown]
+        lines += [f"  {LoggerExt.linked_text(str(m))}" for m in shown]
         if len(messages) > len(shown):
             lines.append(f"  ... {len(messages) - len(shown)} more in the log.")
         if remaining:
@@ -282,17 +283,25 @@ class SceneExporterBase(LoggingMixin):
         reported (capped at :attr:`CHECK_FAILURE_MAX_MESSAGES`, the rest
         deferred to the log), the checks still to run (capped at
         :attr:`CHECK_FAILURE_MAX_REMAINING`), any this run already overrode,
-        and what each button does. Every piece of text is escaped -- check
-        messages carry paths and node names, never markup. Built without
-        newlines: the box's rich-text pipeline turns each one into a break.
+        and what each button does. Every piece of text is escaped; a message
+        is text carrying log links (``TaskFactory``), read as the log reads
+        it but each link shown as its label -- the box hands a clicked link
+        to the OS, which cannot follow ``action://``. Built without newlines:
+        the box's rich-text pipeline turns each one into a break.
         """
         error = self.LOG_COLORS["ERROR"]
         muted = self.LOG_COLORS["DEBUG"]
 
-        def esc(text) -> str:
+        def flat(text) -> str:
             # Whitespace collapsed: a newline inside a label or message is a
             # stray break in the box (the pipeline renders each one).
-            return html.escape(" ".join(str(text).split()))
+            return " ".join(str(text).split())
+
+        def esc(text) -> str:
+            return html.escape(flat(text))
+
+        def linked(message) -> str:
+            return LoggerExt.linked_html(flat(message), follow=False)
 
         def block(lines, *, small=True, color="", gap=0) -> str:
             # One block per section, each line inside its own font: a break
@@ -316,7 +325,7 @@ class SceneExporterBase(LoggingMixin):
         reported = [m for m in messages if str(m).strip()]
         shown = reported[: self.CHECK_FAILURE_MAX_MESSAGES]
         if shown:
-            lines = [f"&nbsp;&nbsp;{esc(m)}" for m in shown]
+            lines = [f"&nbsp;&nbsp;{linked(m)}" for m in shown]
             if len(reported) > len(shown):
                 more = len(reported) - len(shown)
                 lines.append(

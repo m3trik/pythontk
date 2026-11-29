@@ -45,8 +45,8 @@ class _Rows(unittest.TestCase):
         store = ShotStore()
         self.a01 = _step(
             "A01",
-            ("door", ["fade_in"]),
-            ("handle", ["highlight", "fade_out"]),
+            ("door", ["show"]),
+            ("handle", ["highlight", "hide"]),
             description="Door opens",
             name="Door_Open",
         )
@@ -80,10 +80,10 @@ class TestRecords(_Rows):
         self.assertEqual(
             rec["objects"],
             [
-                {"name": "door", "behaviors": ["fade_in"], "kind": "scene"},
+                {"name": "door", "behaviors": ["show"], "kind": "scene"},
                 {
                     "name": "handle",
-                    "behaviors": ["highlight", "fade_out"],
+                    "behaviors": ["highlight", "hide"],
                     "kind": "scene",
                 },
             ],
@@ -139,8 +139,8 @@ class TestTable(_Rows):
             table,
             [
                 ["Step", "Objects", "Behaviors", "Start"],
-                ["A01", "door", "fade_in", "1"],
-                ["", "handle", "highlight, fade_out", ""],
+                ["A01", "door", "show", "1"],
+                ["", "handle", "highlight, hide", ""],
             ],
         )
 
@@ -152,7 +152,7 @@ class TestTable(_Rows):
         table = ManifestExport.table(
             self._records()[:1], ["objects", "behaviors"], objects="cell"
         )
-        self.assertEqual(table[1], ["door\nhandle", "fade_in\nhighlight, fade_out"])
+        self.assertEqual(table[1], ["door\nhandle", "show\nhighlight, hide"])
 
     def test_columns_come_in_table_order_and_unknown_ones_are_left_out(self):
         table = ManifestExport.table(
@@ -160,8 +160,10 @@ class TestTable(_Rows):
         )
         self.assertEqual(table[0], ["Step", "Section", "End", "Status"])
         self.assertEqual(table[2], ["A02", "A: Access", "80", "locked"])
-        self.assertEqual(table[3], ["", "", "100", "not in doc"])
-        self.assertEqual(table[4], ["A03", "A: Access", "140.5", "missing shot"])
+        # A status in the panel's words (StepStatus.LABELS), as its Status column says it: the export says what the
+        # table says (scripts-a6's review, 2026-11-28: "missing shot" where the table read "not built").
+        self.assertEqual(table[3], ["", "", "100", "not in sheet"])
+        self.assertEqual(table[4], ["A03", "A: Access", "140.5", "not built"])
 
     def test_an_unknown_layout_is_refused(self):
         with self.assertRaises(ValueError):

@@ -1,0 +1,33 @@
+{
+    "cells": [
+        "label"
+    ],
+    "acts": {
+        "trigger": "start",
+        "look": "list"
+    },
+    "when": "start",
+    "settings": {
+        "until": {
+            "default": "done"
+        }
+    },
+    "says": "A list is shown[: {label}][, until {until}]",
+    "done_by": "check",
+    "former": [
+        "checklist"
+    ],
+    "aka": [
+        "checklist",
+        "to-do list"
+    ],
+    "children": [
+        {
+            "name": "lasting",
+            "title": "Up until a named step",
+            "settings": {
+                "until": ""
+            }
+        }
+    ]
+}

@@ -1,0 +1,63 @@
+{
+    "cells": [
+        "target"
+    ],
+    "needs": [
+        "target"
+    ],
+    "acts": {
+        "trigger": "start",
+        "look": "xray"
+    },
+    "when": "start",
+    "settings": {
+        "until": {},
+        "opacity": {},
+        "fade": {},
+        "edge": {},
+        "falloff": {
+            "default": 0.5
+        },
+        "inside": {
+            "default": "on"
+        }
+    },
+    "says": "{target} is ghosted[ until {until}]",
+    "aka": [
+        "x-ray",
+        "xray",
+        "see-through",
+        "transparent",
+        "ghosted view"
+    ],
+    "children": [
+        {
+            "name": "even",
+            "title": "Even, at an opacity",
+            "settings": {
+                "opacity": ""
+            }
+        },
+        {
+            "name": "framed",
+            "title": "Clear in the middle, framed at its rim",
+            "settings": {
+                "edge": ""
+            }
+        },
+        {
+            "name": "shell",
+            "title": "Outer shell only",
+            "settings": {
+                "inside": "off"
+            }
+        },
+        {
+            "name": "lasting",
+            "title": "Across steps",
+            "settings": {
+                "until": ""
+            }
+        }
+    ]
+}

@@ -1070,6 +1070,114 @@ class ImgTest(BaseTestCase):
         )
         self.assertEqual(result.mode, "RGBA")
 
+    def test_swap_hues_moves_a_band_and_keeps_each_pixels_texture(self):
+        """A dark green handle turned orange keeps its light and dark texels apart; red turns green without the
+        green it becomes being swapped again; a grey and a white are left as they are; alpha is kept."""
+        im = Image.new("RGBA", (5, 1))
+        pixels = [(46, 84, 47, 255), (31, 60, 32, 255), (206, 18, 18, 200), (128, 128, 128, 255), (250, 250, 250, 255)]
+        im.putdata(pixels)
+        swaps = [{"hue": 124, "to": 26, "width": 25, "saturation": 1.9, "value": 2.5},
+                 {"hue": 0, "to": 118, "width": 15}]
+        out = [tuple(int(c) for c in px) for px in np.asarray(ImgUtils.swap_hues(im, swaps))[0]]
+
+        def hsv(px):
+            import colorsys
+
+            h, s, v = colorsys.rgb_to_hsv(*[c / 255.0 for c in px[:3]])
+            return h * 360.0, s, v
+
+        light, dark = hsv(out[0]), hsv(out[1])
+        self.assertAlmostEqual(light[0], 26.0, delta=2.0)  # orange
+        self.assertGreater(light[2], dark[2])  # its texture: the lighter texel stays the lighter
+        tag = hsv(out[2])
+        self.assertAlmostEqual(tag[0], 118.0, delta=2.0)  # red to green, and that green not then turned orange
+        self.assertEqual(out[2][3], 200)
+        self.assertEqual(out[3], pixels[3])  # grey: no hue to swap
+        self.assertEqual(out[4], pixels[4])  # white: a label's paper
+        self.assertEqual(ImgUtils.swap_hues(im.convert("RGB"), swaps).mode, "RGB")
+
+    def test_swap_colors_lands_a_bands_average_on_the_chosen_colour(self):
+        """Picked by colour: the dark greens' average becomes the orange asked for, their spread kept."""
+        import colorsys
+
+        im = Image.new("RGB", (3, 1))
+        greens, grey = [(46, 84, 47), (31, 60, 32)], (128, 128, 128)
+        im.putdata(greens + [grey])
+        out, bands = ImgUtils.swap_colors(im, [{"from": "#2F5430", "to": (224, 112, 30), "width": 25}])
+        px = [tuple(int(c) for c in p) for p in np.asarray(out)[0]]
+        hsv = [colorsys.rgb_to_hsv(*[c / 255.0 for c in p]) for p in px[:2]]
+        want = colorsys.rgb_to_hsv(224 / 255.0, 112 / 255.0, 30 / 255.0)
+        self.assertAlmostEqual(sum(h[2] for h in hsv) / 2, want[2], delta=0.03)  # the average's value is the orange's
+        self.assertAlmostEqual(hsv[0][0] * 360.0, want[0] * 360.0, delta=2.0)
+        self.assertGreater(hsv[0][2], hsv[1][2])  # the lighter texel stays the lighter
+        self.assertEqual(px[2], grey)
+        self.assertEqual(len(bands), 1)
+
+    def test_swap_colors_from_a_gray_moves_nothing(self):
+        """Bug: a From with no hue of its own (a gray, a white, a black) read as hue 0, so picking a white label
+        recolored every red on the map. Fixed: 2026-11-29 -- a From below the saturation floor has no band."""
+        im = Image.new("RGB", (4, 1))
+        pixels = [(200, 40, 40), (40, 160, 60), (128, 128, 128), (250, 250, 250)]
+        im.putdata(pixels)
+        for gray in ("#FAFAFA", "#808080", (0, 0, 0)):
+            out, bands = ImgUtils.swap_colors(im, [{"from": gray, "to": "#D9701E", "width": 25}])
+            self.assertEqual([tuple(int(c) for c in p) for p in np.asarray(out)[0]], pixels, str(gray))
+            self.assertEqual(bands, [None], "one entry a pair: none for a pair that moves nothing")
+        out, bands = ImgUtils.swap_colors(
+            im, [{"from": "#FAFAFA", "to": "#D9701E"}, {"from": (40, 160, 60), "to": (30, 60, 200)}]
+        )
+        px = [tuple(int(c) for c in p) for p in np.asarray(out)[0]]
+        self.assertEqual((px[0], px[2], px[3]), (pixels[0], pixels[2], pixels[3]), "the red, gray and white stay")
+        self.assertGreater(px[1][2], px[1][1], "the green beside it still moves, to blue")
+        self.assertEqual([b is None for b in bands], [True, False])
+
+    def test_swap_hues_leaves_an_image_with_no_color_as_it_is(self):
+        """Bug: a 16-bit gray map came back crushed to 8 bits (through RGBA and back to its mode). An image with
+        no color channels has no hue to swap. Fixed: 2026-11-29."""
+        deep = Image.new("I;16", (4, 1))
+        deep.putdata([0, 4000, 30000, 65535])
+        out = ImgUtils.swap_hues(deep, [{"hue": 0, "to": 120}])
+        self.assertEqual((out.mode, list(out.getdata())), ("I;16", [0, 4000, 30000, 65535]))
+        gray = Image.new("L", (2, 1))
+        gray.putdata([10, 200])
+        self.assertEqual(list(ImgUtils.swap_hues(gray, [{"hue": 0, "to": 120}]).getdata()), [10, 200])
+
+    def test_swap_hues_of_a_palette_image_is_rgb_not_quantized_again(self):
+        """Bug: a palette image went back through Pillow's web palette, so every color shifted, swapped or not.
+        Fixed: 2026-11-29 -- its recolored pixels need no palette: it comes back RGB."""
+        rgb = Image.new("RGB", (3, 1))
+        rgb.putdata([(46, 84, 47), (200, 40, 40), (128, 128, 128)])
+        out = ImgUtils.swap_hues(rgb.convert("P", palette=Image.ADAPTIVE, colors=8), [{"hue": 0, "to": 240, "width": 15}])
+        px = [tuple(int(c) for c in p) for p in np.asarray(out.convert("RGB"))[0]]
+        self.assertEqual(out.mode, "RGB")
+        self.assertEqual((px[0], px[2]), ((46, 84, 47), (128, 128, 128)), "what no band reaches is exactly as it was")
+        self.assertGreater(px[1][2], px[1][0], "the red moved to blue")
+
+    def test_swap_hues_in_stripes_is_the_one_pass_result(self):
+        """A large map is swapped a stripe of rows at a time, so its working memory is a stripe's, not the map's
+        (a 4K map took 3.9 GB in one pass). Added: 2026-11-29 -- the result is the same to the bit."""
+        from unittest import mock
+
+        rng = np.random.default_rng(7)
+        im = Image.fromarray(rng.integers(0, 256, (37, 23, 4), dtype=np.uint8), "RGBA")
+        swaps = [{"hue": 124, "to": 26, "width": 40, "saturation": 1.3, "value": 0.8}, {"hue": 0, "to": 200}]
+        whole = np.asarray(ImgUtils.swap_hues(im, swaps))
+        seen = []
+        with mock.patch.object(ImgUtils, "SWAP_STRIPE_PIXELS", 23 * 5):
+            striped = np.asarray(ImgUtils.swap_hues(im, swaps, progress=lambda done, total: seen.append((done, total))))
+        self.assertTrue(np.array_equal(whole, striped))
+        self.assertEqual(seen[-1], (37, 37), "progress ends at the last row")
+        self.assertGreater(len(seen), 3, "one call a stripe")
+        from pythontk.core_utils.cancel_scope import CancelScope, OperationCancelled
+
+        with mock.patch.object(ImgUtils, "SWAP_STRIPE_PIXELS", 23 * 5):
+            with self.assertRaises(OperationCancelled, msg="a progress that answers False stops it"):
+                ImgUtils.swap_hues(im, swaps, progress=lambda done, total: False)
+            scope = CancelScope("test")
+            scope.cancel()
+            with scope.activate(), self.assertRaises(OperationCancelled, msg="so does the ambient scope"):
+                ImgUtils.swap_colors(im, [{"from": (40, 160, 60), "to": (30, 60, 200)}])
+
     # -------------------------------------------------------------------------
     # Contrast Tests
     # -------------------------------------------------------------------------

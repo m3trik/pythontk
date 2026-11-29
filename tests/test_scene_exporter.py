@@ -688,6 +688,47 @@ class TestCheckFailure(unittest.TestCase):
         for button in exporter.CHECK_FAILURE_CHOICES:
             self.assertIn(f"<b>{button}</b>", body, "each button is explained")
 
+    def test_a_failed_checks_message_reads_the_same_in_the_log_and_the_dialog(self):
+        """REGRESSION (2026-11-27, demo recording): the dialog printed a
+        failed check's links as tag text (``<a href="action://reveal?...">
+        BOLT_Shape2</a>``) while the log pane rendered them and dropped the
+        ``<UDIM>`` of its paths. A check message is plain text whose only
+        markup is log links (``TaskFactory``): the log keeps the link live and
+        escapes the text; the dialog, whose box hands a link to the OS, shows
+        the link's label; the console prompt reads plain text."""
+        import pythontk as ptk
+
+        class _Tasks(ptk.TaskFactory):
+            task_definitions, check_definitions = {}, {}
+
+            def check_below_floor(self, value):
+                link = self.logger.log_link("BOLT_Shape2", "reveal", node="|g|BOLT")
+                return False, [f"Object: {link} -> wood_<UDIM>.png"]
+
+        class _Linked(SceneExporterBase):
+            TASK_MANAGER_CLASS = _Tasks
+
+        exporter = _Linked()
+        exporter._overridden_checks = []
+        link = exporter.logger.log_link("BOLT_Shape2", "reveal", node="|g|BOLT")
+        shown, asked = [], []
+        exporter.confirm = lambda question: asked.append(question) or False
+
+        def decide(check, messages, remaining):
+            shown.append(exporter.check_failure_html(check, messages, remaining))
+            return SceneExporterBase.decide_check_failure(
+                exporter, check, messages, remaining
+            )
+
+        exporter.decide_check_failure = decide
+        with self.assertLogs(exporter.logger, "ERROR") as log:
+            self.assertFalse(exporter._run_task_pipeline({"check_below_floor": True}))
+        logged = [r.getMessage() for r in log.records if "Object:" in r.getMessage()]
+        self.assertEqual(logged, [f"Object: {link} -&gt; wood_&lt;UDIM&gt;.png"])
+        self.assertIn("Object: BOLT_Shape2 -&gt; wood_&lt;UDIM&gt;.png", shown[0])
+        self.assertNotIn("<a ", shown[0], "a message box cannot follow the link")
+        self.assertIn("  Object: BOLT_Shape2 -> wood_<UDIM>.png", asked[0])
+
     def test_the_pipeline_records_each_override_for_the_banner(self):
         import pythontk as ptk
 

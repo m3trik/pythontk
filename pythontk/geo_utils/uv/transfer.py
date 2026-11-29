@@ -1076,7 +1076,7 @@ class UvTransfer(HelpMixin):
                                 mask_cache[key] = (
                                     ImgUtils.rasterize_uv_triangles(
                                         src_tris[ids == sid],
-                                        size=arr.shape[0],
+                                        size=arr.shape[:2],  # the map's own: a label's is wide
                                         supersample=1,
                                     )
                                     > 0
@@ -1472,13 +1472,11 @@ class UvTransfer(HelpMixin):
         # in the map is gutter or another object's lighting, and is filled
         # from this island before sampling so a bilinear tap at the island
         # edge never reaches it.
-        mask = None
-        if img.shape[0] == img.shape[1]:
-            from pythontk.img_utils._img_utils import ImgUtils
+        from pythontk.img_utils._img_utils import ImgUtils
 
-            mask = ImgUtils.rasterize_uv_triangles(src, size=width, supersample=1) > 0
-            if not mask.any():
-                mask = None
+        mask = ImgUtils.rasterize_uv_triangles(src, size=img.shape[:2], supersample=1) > 0
+        if not mask.any():
+            mask = None
         # Only the island's texels (and a bilinear margin) are ever read, so
         # the fill works on them alone: on an atlas shared by dozens of
         # objects, filling the whole map once per object costs the whole map

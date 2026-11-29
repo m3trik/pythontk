@@ -1,0 +1,19 @@
+{
+    "cells": [
+        "target"
+    ],
+    "needs": [
+        "target"
+    ],
+    "acts": {
+        "trigger": "end",
+        "effect": "return"
+    },
+    "when": "end",
+    "says": "{target} goes back where it rests",
+    "aka": [
+        "put back",
+        "put down",
+        "let go"
+    ]
+}

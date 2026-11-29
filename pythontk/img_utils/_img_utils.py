@@ -1770,6 +1770,237 @@ class ImgUtils(
 
         return Image.fromarray(data).convert(mode)
 
+    #: How many pixels :meth:`swap_hues` and :meth:`swap_colors` work on at a time (a stripe of whole rows), so
+    #: their working memory is a stripe's, whatever the map's size.
+    SWAP_STRIPE_PIXELS = 1 << 18
+
+    @classmethod
+    def _swap_stripes(cls, rows: int, columns: int):
+        """``(top, bottom)`` of each stripe of whole rows of a *rows* x *columns* map (:attr:`SWAP_STRIPE_PIXELS`),
+        with a cancel checkpoint before each (an ambient ``CancelScope``)."""
+        from pythontk.core_utils.cancel_scope import CancelScope
+
+        step = max(1, int(cls.SWAP_STRIPE_PIXELS) // max(1, columns))
+        for top in range(0, rows, step):
+            CancelScope.check()
+            yield top, min(rows, top + step)
+
+    @classmethod
+    def swap_hues(
+        cls,
+        image,
+        swaps: Sequence[Optional[Dict[str, float]]],
+        min_saturation: float = 0.15,
+        softness: float = 8.0,
+        progress: Optional[Callable[[int, int], Any]] = None,
+    ) -> "Image.Image":
+        """A color variant of a texture: each pixel whose hue lies in a band takes a new hue, its texture kept.
+
+        A swap, not a tint: each pixel's saturation and value are its own, scaled, so the wear, grain and shading
+        of a painted part survive the change (a green handle turned orange keeps every scratch). Pixels less
+        saturated than *min_saturation* (grays, whites, blacks: metal, a label's white) are left as they are, and a
+        band's edge blends over *softness* degrees, so no outline shows where it ends. Every band reads the
+        original pixels, so one swap's result is never another's input (red to green beside green to orange).
+        :meth:`replace_color` swaps one flat color for another; this moves a band of hues and keeps the texture.
+
+        The map is worked a stripe of rows at a time (:attr:`SWAP_STRIPE_PIXELS`), so a large one costs a stripe's
+        memory, and each stripe is a cancel checkpoint.
+
+        Parameters:
+            image (str/obj): An image or path to an image, 8 bits a channel (its alpha is kept).
+            swaps (list): The bands, each ``{"hue": 124, "to": 26, "width": 25, "saturation": 1.0, "value": 1.0}``:
+                the band's centre and its new hue in degrees, its half-width in degrees (default 30), and the
+                scales on a pixel's own saturation and value (default 1.0: kept), each result clamped to 1. A
+                ``None`` is a band that moves nothing (:meth:`swap_colors` gives one for a From with no hue).
+            min_saturation (float): Pixels below this saturation (0-1) are left as they are.
+            softness (float): Degrees over which a band's edge, and the saturation floor (as a share of a
+                degree's 1/100), blend into the unchanged pixel.
+            progress (callable): Called ``progress(rows_done, rows)`` after each stripe; an answer of ``False``
+                stops the swap, as a progress bar's update does.
+
+        Returns:
+            (PIL.Image.Image) the variant, in the image's own mode. An image with no color channels (a gray, a
+            16-bit gray, a mask) has no hue and comes back as it is, a copy; a palette image comes back RGB (RGBA
+            where it has transparency), since its recolored pixels need no palette.
+
+        Raises:
+            OperationCancelled: *progress* answered ``False``, or the ambient ``CancelScope`` was canceled.
+        """
+        from pythontk.core_utils.cancel_scope import OperationCancelled
+
+        im = cls.ensure_image(image)
+        mode = im.mode
+        if mode == "P":
+            mode = "RGBA" if "transparency" in im.info else "RGB"
+        elif len(im.getbands()) < 3:
+            return im.copy()  # no color channels: no hue to swap, and nothing to lose in an 8-bit round trip
+        source = np.asarray(im.convert("RGBA"))
+        out = source.copy()
+        bands = [swap for swap in swaps if swap]
+        rows, columns = source.shape[:2]
+        for top, bottom in cls._swap_stripes(rows, columns):
+            rgb = source[top:bottom, :, :3].astype(np.float64) / 255.0
+            hue, saturation, high = cls._hsv_arrays(rgb)
+            # Saturated enough to carry a hue: from none at the floor to all a softness share above it.
+            colored = np.clip((saturation - min_saturation) / max(softness / 100.0, 1e-6), 0.0, 1.0)
+            stripe = rgb.copy()
+            for swap in bands:
+                width = float(swap.get("width", 30.0))
+                off = np.abs((hue - float(swap["hue"]) + 180.0) % 360.0 - 180.0)
+                weight = np.clip((width + softness - off) / max(softness, 1e-6), 0.0, 1.0) * colored
+                if not weight.any():
+                    continue
+                new_s = np.clip(saturation * float(swap.get("saturation", 1.0)), 0.0, 1.0)
+                new_v = np.clip(high * float(swap.get("value", 1.0)), 0.0, 1.0)
+                swapped = cls._hsv_to_rgb(float(swap["to"]) % 360.0, new_s, new_v)
+                stripe = stripe * (1.0 - weight[..., None]) + swapped * weight[..., None]
+            out[top:bottom, :, :3] = np.round(stripe * 255.0).astype(np.uint8)
+            if progress is not None and progress(bottom, rows) is False:
+                raise OperationCancelled("Color swap canceled")
+
+        result = Image.fromarray(out, "RGBA")
+        return result if mode == "RGBA" else result.convert(mode)
+
+    @classmethod
+    def swap_bands(
+        cls,
+        image,
+        swaps: Sequence[Dict[str, Any]],
+        min_saturation: float = 0.15,
+    ) -> List[Optional[Dict[str, float]]]:
+        """Color pairs measured on *image* as :meth:`swap_hues` bands: each ``{"from": color, "to": color,
+        "width": 30}`` becomes the band that moves the pixels whose hue is near *from*'s so that their average
+        lands on *to*.
+
+        It measures what those pixels are on average (their mean saturation and value within the band) and gives
+        the scales that take that average to *to*'s. Colors are ``"#RRGGBB"``, ``(r, g, b)`` in 0-255, or a
+        ``Color``. A *from* less saturated than *min_saturation* (a gray, a white, a black) has no hue of its own,
+        so its pair moves nothing.
+
+        Measure once and apply at any size: the bands of a preview write the full map exactly as shown
+        (``swap_hues(full, swap_bands(preview, swaps))``).
+
+        Parameters:
+            image (str/obj): An image or path to an image.
+            swaps (list): The pairs; *width* is the band's half-width in degrees (default 30).
+            min_saturation (float): Pixels below this saturation (0-1) are not measured, as :meth:`swap_hues`
+                leaves them.
+
+        Returns:
+            (list) One entry a pair: its band (scales of 1 where it finds no pixel), or ``None`` for a pair that
+            moves nothing (a *from* with no hue).
+
+        Raises:
+            OperationCancelled: The ambient ``CancelScope`` was canceled.
+        """
+        from pythontk.core_utils.color import Color
+
+        def color(value) -> Color:
+            if isinstance(value, Color):
+                return value
+            if isinstance(value, str):
+                return Color.from_hex(value)
+            return Color(*[int(round(c)) for c in list(value)[:3]])
+
+        im = cls.ensure_image(image)
+        pairs = [(color(swap["from"]).hsv, color(swap["to"]).hsv, float(swap.get("width", 30.0))) for swap in swaps]
+        # What each band's pixels are in sum (saturation, value, count), a stripe at a time.
+        sums = np.zeros((len(pairs), 3))
+        if len(im.getbands()) >= 3 or im.mode == "P":
+            rgb = np.asarray(im.convert("RGB"))
+            for top, bottom in cls._swap_stripes(*rgb.shape[:2]):
+                hue, saturation, high = cls._hsv_arrays(rgb[top:bottom].astype(np.float64) / 255.0)
+                for index, ((from_h, from_s, _v), _to, width) in enumerate(pairs):
+                    if from_s < min_saturation:
+                        continue
+                    near = (np.abs((hue - from_h * 360.0 + 180.0) % 360.0 - 180.0) <= width) & (
+                        saturation >= min_saturation
+                    )
+                    sums[index] += (saturation[near].sum(), high[near].sum(), np.count_nonzero(near))
+
+        bands: List[Optional[Dict[str, float]]] = []
+        for ((from_h, from_s, _v), (to_h, to_s, to_v), width), (sum_s, sum_v, count) in zip(pairs, sums):
+            if from_s < min_saturation:
+                bands.append(None)  # a gray has no hue: read as hue 0 it would move every red on the map
+                continue
+            mean_s, mean_v = (sum_s / count, sum_v / count) if count else (to_s, to_v)
+            bands.append({
+                "hue": from_h * 360.0,
+                "to": to_h * 360.0,
+                "width": width,
+                "saturation": to_s / mean_s if mean_s > 0 else 1.0,
+                "value": to_v / mean_v if mean_v > 0 else 1.0,
+            })
+        return bands
+
+    @classmethod
+    def swap_colors(
+        cls,
+        image,
+        swaps: Sequence[Dict[str, Any]],
+        min_saturation: float = 0.15,
+        softness: float = 8.0,
+        progress: Optional[Callable[[int, int], Any]] = None,
+    ) -> Tuple["Image.Image", List[Optional[Dict[str, float]]]]:
+        """:meth:`swap_hues` by color: each ``{"from": color, "to": color, "width": 30}`` moves the pixels whose
+        hue is near *from*'s so that their average lands on *to*, each pixel's texture kept.
+
+        A person picks the green on the map and the orange it should be; a worn, dark green handle then reads the
+        chosen orange and keeps every scratch. The pairs are measured by :meth:`swap_bands` and applied by
+        :meth:`swap_hues`, on this one image.
+
+        Parameters:
+            image (str/obj): An image or path to an image.
+            swaps (list): The pairs, as :meth:`swap_bands` takes them.
+            min_saturation / softness / progress: As :meth:`swap_hues`.
+
+        Returns:
+            ``(image, bands)``: the variant, and the bands it used (:meth:`swap_bands`).
+
+        Raises:
+            OperationCancelled: As :meth:`swap_hues`.
+        """
+        im = cls.ensure_image(image)
+        bands = cls.swap_bands(im, swaps, min_saturation=min_saturation)
+        return cls.swap_hues(im, bands, min_saturation=min_saturation, softness=softness, progress=progress), bands
+
+    @staticmethod
+    def _hsv_arrays(rgb):
+        """``(hue in degrees, saturation, value)`` arrays of an ``HxWx3`` float RGB array (0-1).
+
+        In floats: :meth:`convert_rgb_to_hsv` is Pillow's HSV mode, 8 bits a channel, whose hue steps by about
+        1.4 degrees, which shows as bands across a soft edge.
+        """
+        high, low = rgb.max(axis=-1), rgb.min(axis=-1)
+        spread = high - low
+        saturation = np.where(high > 0, spread / np.where(high > 0, high, 1.0), 0.0)
+        safe = np.where(spread > 0, spread, 1.0)
+        r, g, b = rgb[..., 0], rgb[..., 1], rgb[..., 2]
+        hue = np.where(
+            high == r,
+            ((g - b) / safe) % 6.0,
+            np.where(high == g, (b - r) / safe + 2.0, (r - g) / safe + 4.0),
+        )
+        return np.where(spread > 0, hue * 60.0, 0.0), saturation, high
+
+    @staticmethod
+    def _hsv_to_rgb(hue: float, saturation, value):
+        """RGB arrays (0-1) of one *hue* (degrees) at per-pixel *saturation* and *value* arrays."""
+        chroma = value * saturation
+        sector = hue / 60.0
+        x = chroma * (1.0 - abs(sector % 2.0 - 1.0))
+        zero = np.zeros_like(chroma)
+        r, g, b = [
+            (chroma, x, zero),
+            (x, chroma, zero),
+            (zero, chroma, x),
+            (zero, x, chroma),
+            (x, zero, chroma),
+            (chroma, zero, x),
+        ][int(sector) % 6]
+        m = value - chroma
+        return np.stack([r + m, g + m, b + m], axis=-1)
+
     @classmethod
     def set_contrast(cls, image, level=255):
         """
@@ -2703,7 +2934,7 @@ class ImgUtils(
     def rasterize_uv_triangles(
         cls,
         triangles,
-        size: int = 512,
+        size: Union[int, Tuple[int, int]] = 512,
         supersample: int = 4,
     ) -> "np.ndarray":
         """Rasterize filled UV-space triangles into a single-channel coverage image.
@@ -2726,11 +2957,13 @@ class ImgUtils(
         Parameters:
             triangles: (N, 3, 2) array-like of UV coordinates (V up, usually
                 in [0,1] — geometry outside the unit square is cropped).
-            size: Output square resolution in pixels.
+            size: Output resolution in pixels: one number (square) or
+                ``(height, width)``, a map's own shape (a printed label's map
+                is as wide as its print).
             supersample: Coverage oversampling factor (1 = hard edges).
 
         Returns:
-            (size, size) uint8 coverage array (0 outside, 255 fully inside,
+            (height, width) uint8 coverage array (0 outside, 255 fully inside,
             anti-aliased edges between).
         """
         return super().rasterize_uv_triangles(triangles, size, supersample)

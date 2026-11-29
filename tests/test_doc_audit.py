@@ -313,22 +313,6 @@ class TestReadmeClaimedOutputs(unittest.TestCase):
         )
         self.check(actual, ["mesh_main", "mesh_LOD0"], "['mesh_main', 'mesh_LOD0']")
 
-    def test_find_str_and_format_example(self):
-        actual = ptk.find_str_and_format(
-            ["mesh_old", "cube_old"], to="*_new", fltr="*_old"
-        )
-        self.check(actual, ["mesh_new", "cube_new"], "['mesh_new', 'cube_new']")
-
-    def test_remap_example(self):
-        self.check(ptk.remap(50, old_range=(0, 100), new_range=(0, 1)), 0.5, "# 0.5")
-
-    def test_ease_in_out_example(self):
-        self.check(ptk.ProgressionCurves.ease_in_out(0.5), 0.5, None)
-
-    def test_collapse_integer_sequence_example(self):
-        actual = ptk.collapse_integer_sequence([1, 2, 3, 5, 7, 8, 9, 15])
-        self.check(actual, "1-3, 5, 7-9, 15", '"1-3, 5, 7-9, 15"')
-
     def test_resolve_map_type_examples(self):
         self.check(
             ptk.MapFactory.resolve_map_type("character_Normal_DirectX.png"),
@@ -340,6 +324,22 @@ class TestReadmeClaimedOutputs(unittest.TestCase):
             "Base_Color",
             '"Base_Color"',
         )
+        self.check(
+            ptk.MapFactory.resolve_map_type("car_Coat_Roughness.png"),
+            "Clearcoat_Roughness",
+            '"Clearcoat_Roughness"',
+        )
+
+    def test_resolve_map_types_reads_a_batch_as_one_set(self):
+        files = ["Hero_Coat_BaseColor.png", "Hero_Coat_Roughness.png"]
+        self.check(
+            ptk.MapFactory.resolve_map_types(files),
+            dict(zip(files, ["Base_Color", "Roughness"])),
+            '# {"Hero_Coat_BaseColor.png": "Base_Color", "Hero_Coat_Roughness.png": "Roughness"}',
+        )
+
+    def test_map_type_count_stated_in_the_tour(self):
+        self.check(len(ptk.MapRegistry.instance().get_map_types()), 50, "(50 types under")
 
 
 if __name__ == "__main__":

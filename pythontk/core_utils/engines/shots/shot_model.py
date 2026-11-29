@@ -842,6 +842,14 @@ class ShotStore(_ShotStoreInternal):
     MANIFEST_FIELDS: ClassVar[frozenset] = frozenset(
         ("section", "section_title", "csv_objects", "behaviors", "voice_text", "step")
     )
+    #: Behavior names a scene was saved under, and each one's name now: read at
+    #: load (:meth:`from_dict`, through :meth:`rename_behaviors`), so a scene
+    #: saved before a rename is read under today's names by every reader.
+    #: Declared here, below the manifest that owns the behaviors, because an
+    #: export and a panel read a store's behaviors without it. A renamed
+    #: behavior adds its row; the sheet's own old words
+    #: (``ManifestActions.former``, each word file's ``former``) restate these, under test.
+    BEHAVIOR_RENAMES: ClassVar[Dict[str, str]] = {"fade_in": "show", "fade_out": "hide"}
     #: Keys a shipped metadata value's entries never carry into the record:
     #: the authoring store's machine paths (a ``behaviors`` entry's
     #: ``source_path``, the author's audio file).  The shot keeps them -- the
@@ -916,6 +924,12 @@ class ShotStore(_ShotStoreInternal):
         # template and its options travel with the scene, so a reopen reads
         # the sheet the way it was built (``ManifestEdits.sheet_options``).
         self.manifest_options: Dict[str, Dict[str, Any]] = {}
+        # The helpers a Shot Manifest build placed (``ShotManifest.place_helpers``),
+        # ``{name: {"pose": 16 floats, "checked": bool}}``: the pose it placed
+        # each at, under its parent, and whether a person has looked at it
+        # since (moved it, or accepted it).  What says a helper is to check, and
+        # that Placement placed it (Place Again's to move); the scene's own.
+        self.placed_helpers: Dict[str, Dict[str, Any]] = {}
         # A stable id per name the store holds an object by (Maya: the node
         # UUID), captured as it is saved (:meth:`_capture_member_ids`) -- what
         # finds a member a rename the store was not told of left behind
@@ -2975,6 +2989,35 @@ class ShotStore(_ShotStoreInternal):
             names |= getattr(self, attr)
         return names
 
+    def rename_behaviors(self, renames: Dict[str, str]) -> bool:
+        """Re-point every behavior name the store holds: ``{old: new}``.
+
+        A shot's ``behaviors`` entries, the ledger's key claims and each
+        sheet's modes (:attr:`manifest_options`). In memory, as an older
+        ledger is brought up to date: the next save writes today's names.
+
+        Parameters:
+            renames: ``{old name: new name}``; a name it does not list stays.
+
+        Returns:
+            ``True`` if anything was re-pointed.
+        """
+        changed = bool(self.edit_ledger.rename_behaviors(renames))
+        for shot in self.shots:
+            for entry in (shot.metadata or {}).get("behaviors") or ():
+                name = entry.get("behavior") if isinstance(entry, dict) else None
+                if isinstance(name, str) and name in renames:
+                    entry["behavior"] = renames[name]
+                    changed = True
+        for record in self.manifest_options.values():
+            modes = record.get("behaviors") if isinstance(record, dict) else None
+            for mode, names in list(modes.items()) if isinstance(modes, dict) else ():
+                renamed = [renames.get(name, name) for name in names]
+                if renamed != names:
+                    modes[mode] = renamed
+                    changed = True
+        return changed
+
     def rename_members(self, renames: Dict[str, str]) -> bool:
         """Re-point every name the store holds an object by: ``{old: new}``.
 
@@ -3011,6 +3054,9 @@ class ShotStore(_ShotStoreInternal):
                 if renames.keys() & held:
                     setattr(self, attr, {renames.get(n, n) for n in held})
                     changed = True
+            if renames.keys() & self.placed_helpers.keys():
+                self.placed_helpers = {renames.get(n, n): rec for n, rec in self.placed_helpers.items()}
+                changed = True
         if changed:
             self.mark_dirty()
         return changed
@@ -3039,8 +3085,10 @@ class ShotStore(_ShotStoreInternal):
         return out
 
     def to_dict(self) -> Dict[str, Any]:
-        """Serialise shots and settings to a plain dict."""
-        return {
+        """Serialise shots and settings to a plain dict.  The helpers a build
+        placed (:attr:`placed_helpers`) are written only where there are any:
+        a scene with none saves the bytes it always did."""
+        out = {
             "shots": [
                 {
                     "shot_id": s.shot_id,
@@ -3083,9 +3131,15 @@ class ShotStore(_ShotStoreInternal):
             "drop_stale_shots": self.drop_stale_shots,
             "shipped_metadata": sorted(self.shipped_metadata),
             "edit_ledger": self.edit_ledger.to_dict(),
-            "effect_recipe": self.effect_recipe.to_dict(),
+            "effect_recipe": self.effect_recipe.to_record(),
             "member_ids": self._capture_member_ids(),
         }
+        if self.placed_helpers:
+            out["placed_helpers"] = {
+                k: {"pose": list(v.get("pose") or []), "checked": bool(v.get("checked"))}
+                for k, v in self.placed_helpers.items()
+            }
+        return out
 
     def stale_shots(self) -> List[ShotBlock]:
         """The shots that no longer describe anything in the scene, in order.
@@ -3338,10 +3392,11 @@ class ShotStore(_ShotStoreInternal):
         A shot bound to a step (``metadata["step"]``) is that step's own and
         is not listed.  Any other shot is linked by the link the split wrote
         (:attr:`STEP_LINK`), or -- a tail split before the split wrote one --
-        by its name: the split names a tail ``<name>_2`` (numbered on, when
-        taken), so ``<step>_<n>`` where ``<step>`` is a step some shot is
-        bound to links it there, one ``_<n>`` stripped at a time (a tail
-        split again, ``A01_2_2``, finds ``A01``).  Derived on every read,
+        by its name: the split names a tail its family's next ``<step>_<n>``
+        (``ShotSequencer._tail_name``), so ``<step>_<n>`` where ``<step>`` is a
+        step some shot is bound to links it there, one ``_<n>`` stripped at a
+        time (a tail split again by an earlier split, ``A01_2_2``, finds
+        ``A01``).  Derived on every read,
         never stamped on the scene, so opening a scene changes nothing
         (maintainer 2026-10-11; a production scene's 8 tails, A01_2 ...
         E02_2, carry no link).
@@ -3811,6 +3866,16 @@ class ShotStore(_ShotStoreInternal):
             for name, uid in (ids.items() if isinstance(ids, dict) else ())
             if isinstance(uid, str) and uid
         }
+        placed = data.get("placed_helpers")
+        store.placed_helpers = {
+            str(name): {
+                "pose": [float(c) for c in rec["pose"]] if isinstance(rec.get("pose"), list) and all(
+                    isinstance(c, (int, float)) for c in rec["pose"]) else [],
+                "checked": bool(rec.get("checked")),
+            }
+            for name, rec in (placed.items() if isinstance(placed, dict) else ())
+            if isinstance(rec, dict)
+        }
         store.auto_publish_export = bool(data.get("auto_publish_export", False))
         strat = data.get("clip_name_strategy")
         if strat in CLIP_NAME_STRATEGIES:
@@ -3835,6 +3900,8 @@ class ShotStore(_ShotStoreInternal):
         # re-keys format-1 claims by their curve's identity), in memory only.
         if store.edit_ledger.source_version < store.edit_ledger.FORMAT_VERSION:
             store.host.migrate_ledger(store)
+        # A scene saved before a behavior was renamed reads under its name now.
+        store.rename_behaviors(cls.BEHAVIOR_RENAMES)
         return store
 
     # ---- persistence convenience -----------------------------------------

@@ -235,6 +235,51 @@ class SpotPlacementTest(unittest.TestCase):
             "out of the door",
         )
 
+    def _scene_of(self, name):
+        rays = BoxRays()
+        for b in CASES[name]["boxes"]:
+            rays.add(b["owner"], b["low"], b["high"])
+        return rays
+
+    def test_an_arrow_at_a_screw_on_a_flange_comes_out_of_the_flange_toward_the_eyes(self):
+        """REGRESSION: a screw's arrow ran along the flange it is on (up and aside, its axis through the screw's
+        middle, behind the flange's face, its shank being in the filter); it reads as pointing along the flange."""
+        name = "an arrow at a screw on a flange comes out of the flange toward the eyes, never along it"
+        answer = _answer(name)
+        self.assertTrue(answer["found"])
+        tip, aim = answer["position"], answer["aim"]
+        way = [t - a for t, a in zip(tip, aim)]
+        length = math.sqrt(sum(w * w for w in way))
+        self.assertGreater(way[2] / length, 0.5, "out of the flange's face (+Z), toward the eyes")
+        self.assertGreater(tip[2], -0.003, "its tip in front of the flange's face")
+        sight = [a - e for a, e in zip(aim, CASES[name]["eyes"])]
+        cos = abs(sum(w * s for w, s in zip(way, sight))) / (length * math.sqrt(sum(s * s for s in sight)))
+        self.assertLess(cos, math.cos(math.radians(SpotPlacement.END_ON)), "never end-on")
+
+    def test_where_nothing_sees_its_part_an_arrow_still_stands_in_free_space(self):
+        """REGRESSION: the unit's door shut, no spot saw the screw: the viewpoint stood on the delivery's outer side,
+        behind the room's back wall, and from there no way was free, so the arrow came 'straight out of its mount'
+        toward it, into the filter."""
+        name = "where nothing sees its part, a viewpoint stands where a body can and an arrow in free space"
+        answer = _answer(name)
+        tip, aim = answer["position"], answer["aim"]
+        way = [t - a for t, a in zip(tip, aim)]
+        length = math.sqrt(sum(w * w for w in way))
+        unit = [c / length for c in way]
+        tail = [tip[i] + unit[i] * SpotPlacement.POINTER for i in range(3)]
+        rays = self._scene_of(name)
+        self.assertFalse(
+            rays.occupied_capsule(
+                [tip[i] + unit[i] * 0.01 for i in range(3)], tail, SpotPlacement.POINTER * 0.3
+            ),
+            "its body in free space, never in the filter or the unit",
+        )
+        place = SpotPlacement(rays=rays)
+        target = (tuple(CASES[name]["target"]["low"]), tuple(CASES[name]["target"]["high"]))
+        delivery = (tuple(CASES[name]["delivery"]["low"]), tuple(CASES[name]["delivery"]["high"]))
+        feet, _ = place.stand(target, delivery, owners=["SCREW"])
+        self.assertGreater(feet[2], -0.26, "a viewpoint stands in the room, never behind its back wall")
+
     def test_with_no_rays_a_first_pose_is_the_plain_one(self):
         box = ((-0.1, 1.0, 0.4), (0.1, 1.2, 0.6))
         room = ((-1.0, 0.0, -1.0), (1.0, 2.5, 1.0))

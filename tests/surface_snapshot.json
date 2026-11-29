@@ -330,6 +330,13 @@
   },
   {
     "kind": "function",
+    "module": "pythontk.str_utils._str_utils",
+    "name": "counted",
+    "qualname": "StrUtils.counted",
+    "tier": "bare"
+  },
+  {
+    "kind": "function",
     "module": "pythontk.file_utils._file_utils",
     "name": "create_dir",
     "qualname": "FileUtils.create_dir",
@@ -1871,6 +1878,27 @@
   {
     "kind": "function",
     "module": "pythontk.img_utils._img_utils",
+    "name": "swap_bands",
+    "qualname": "ImgUtils.swap_bands",
+    "tier": "bare"
+  },
+  {
+    "kind": "function",
+    "module": "pythontk.img_utils._img_utils",
+    "name": "swap_colors",
+    "qualname": "ImgUtils.swap_colors",
+    "tier": "bare"
+  },
+  {
+    "kind": "function",
+    "module": "pythontk.img_utils._img_utils",
+    "name": "swap_hues",
+    "qualname": "ImgUtils.swap_hues",
+    "tier": "bare"
+  },
+  {
+    "kind": "function",
+    "module": "pythontk.img_utils._img_utils",
     "name": "swizzle_channels",
     "qualname": "ImgUtils.swizzle_channels",
     "tier": "bare"
@@ -2766,6 +2794,20 @@
   },
   {
     "kind": "class",
+    "module": "pythontk.core_utils.engines.shots.manifest.manifest_placement",
+    "name": "HelperPlan",
+    "qualname": "HelperPlan",
+    "tier": "root"
+  },
+  {
+    "kind": "class",
+    "module": "pythontk.core_utils.engines.shots.manifest.manifest_placement",
+    "name": "HelperRow",
+    "qualname": "HelperRow",
+    "tier": "root"
+  },
+  {
+    "kind": "class",
     "module": "pythontk.core_utils.hierarchy_utils.hierarchy_analyzer",
     "name": "HierarchyAnalyzer",
     "qualname": "HierarchyAnalyzer",
@@ -3560,6 +3602,20 @@
     "module": "pythontk.file_utils.pending_files",
     "name": "PendingFiles",
     "qualname": "PendingFiles",
+    "tier": "root"
+  },
+  {
+    "kind": "class",
+    "module": "pythontk.core_utils.engines.shots.manifest.manifest_placement",
+    "name": "PlacementScene",
+    "qualname": "PlacementScene",
+    "tier": "root"
+  },
+  {
+    "kind": "class",
+    "module": "pythontk.core_utils.engines.shots.manifest.manifest_placement",
+    "name": "PlacementTarget",
+    "qualname": "PlacementTarget",
     "tier": "root"
   },
   {

@@ -1,0 +1,97 @@
+{
+    "cells": [
+        "target",
+        "clip"
+    ],
+    "needs": [
+        "target"
+    ],
+    "acts": {
+        "trigger": "start",
+        "look": "highlight"
+    },
+    "when": "start",
+    "settings": {
+        "style": {
+            "choices": [
+                "auto",
+                "pulse",
+                "steady"
+            ],
+            "default": "pulse"
+        },
+        "mark": {
+            "choices": [
+                "full",
+                "ring",
+                "border"
+            ],
+            "default": "full"
+        },
+        "color": {},
+        "size": {},
+        "pulses": {
+            "default": -1
+        }
+    },
+    "says": "{target} is highlighted",
+    "aka": [
+        "glow",
+        "light up",
+        "emphasize",
+        "blink"
+    ],
+    "children": [
+        {
+            "name": "glow",
+            "title": "Glow",
+            "settings": {
+                "mark": "full"
+            }
+        },
+        {
+            "name": "ring",
+            "title": "A ring around it",
+            "settings": {
+                "mark": "ring"
+            },
+            "aka": [
+                "circle"
+            ]
+        },
+        {
+            "name": "outline",
+            "title": "An outline",
+            "settings": {
+                "mark": "border"
+            },
+            "aka": [
+                "border"
+            ]
+        },
+        {
+            "name": "pulsing",
+            "title": "Pulsing",
+            "settings": {
+                "style": "pulse"
+            },
+            "aka": [
+                "pulse"
+            ]
+        },
+        {
+            "name": "steady",
+            "title": "Steady",
+            "settings": {
+                "style": "steady"
+            }
+        },
+        {
+            "name": "pulses",
+            "title": "A set number of pulses",
+            "settings": {
+                "pulses": ""
+            }
+        }
+    ]
+}

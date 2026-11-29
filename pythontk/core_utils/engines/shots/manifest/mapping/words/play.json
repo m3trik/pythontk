@@ -1,0 +1,42 @@
+{
+    "cells": [
+        "clip",
+        "members"
+    ],
+    "needs": [
+        "clip",
+        "members"
+    ],
+    "acts": {
+        "trigger": "start",
+        "effect": "play"
+    },
+    "take": true,
+    "when": "start",
+    "settings": {
+        "after": {},
+        "speed": {}
+    },
+    "says": "{clip} plays by itself[ after {after}]",
+    "aka": [
+        "animate",
+        "animation",
+        "plays by itself"
+    ],
+    "children": [
+        {
+            "name": "after",
+            "title": "After another clip",
+            "settings": {
+                "after": ""
+            }
+        },
+        {
+            "name": "speed",
+            "title": "Faster or slower",
+            "settings": {
+                "speed": ""
+            }
+        }
+    ]
+}

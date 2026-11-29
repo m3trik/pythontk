@@ -805,6 +805,41 @@ class TestMissingSourceMaps(unittest.TestCase):
         self.assertIn("b_BaseColor.png", said)
 
 
+class TestNonSquareSources(unittest.TestCase):
+    """A source map need not be square: a printed label's is as wide as its print (the demos' cartridge label,
+    896 x 304). The source's coverage mask is rasterized at the map's own height AND width; it was square at its
+    height, and the combine stopped on "source mask (304, 304) != source image (304, 896)" (2026-11-28)."""
+
+    def setUp(self):
+        artifacts = ptk.TempArtifacts("uv_transfer_non_square", policy="scoped")
+        self.addCleanup(artifacts.cleanup)
+        self.tmp = artifacts.dir_path()
+
+    def test_a_wide_source_map_transfers_into_the_layout(self):
+        wide = np.zeros((4, 12, 3), np.float32)
+        wide[:, 6:] = 255.0  # its right half white
+        path = ptk.UvTransfer.save_map(os.path.join(self.tmp, "label_BaseColor.png"), wide)
+        out = ptk.UvTransfer.transfer_materials(
+            {"m": {"src": QUAD, "dst": QUAD, "ids": np.zeros(2, np.int32),
+                   "sources": [{"maps": {"baseColor": path}, "constants": {}}]}},
+            output_dir=os.path.join(self.tmp, "out"),
+            size=8,
+            supersample=1,
+            padding=0,
+        )
+        img = np.asarray(ptk.ImgUtils.load_image(out["m"]["baseColor"]).convert("RGB"), np.float32)
+        self.assertEqual(img.shape[:2], (8, 8))
+        self.assertLess(img[:, :3].mean(), 40.0)  # the left half dark
+        self.assertGreater(img[:, 5:].mean(), 215.0)  # the right half white
+
+    def test_a_coverage_mask_has_the_size_it_is_asked_for(self):
+        mask = ptk.ImgUtils.rasterize_uv_triangles(QUAD, size=(4, 12), supersample=2)
+        self.assertEqual(mask.shape, (4, 12))
+        self.assertTrue((mask == 255).all())
+        half = ptk.ImgUtils.rasterize_uv_triangles(QUAD * [0.5, 1.0], size=(4, 12), supersample=1)
+        self.assertTrue((half[:, :6] == 255).all() and not half[:, 6:].any())
+
+
 class TestTransferMaterialsOutputs(unittest.TestCase):
     """Where ``transfer_materials`` writes: never over a file it is told to
     avoid, nor over another output of the same run."""

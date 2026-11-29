@@ -816,7 +816,10 @@ class ApiSurface(_ApiSurfaceInternal):
     def search(
         cls, query: str, packages: Optional[List[str]] = None, limit: Optional[int] = 25
     ) -> List[Dict[str, Any]]:
-        """The public symbols whose target or summary names every word of *query*.
+        """The public symbols whose target or summary names every word of *query*;
+        where none does, those naming the most of its words (:attr:`FILLER`
+        aside), so a question in plain words (``"compare values within
+        tolerance"``) still finds the tool before another is written.
 
         Read from the source, nothing imported: every public function, class,
         method (static, class and instance), property and constant a caller
@@ -847,7 +850,8 @@ class ApiSurface(_ApiSurfaceInternal):
             ValueError: A package named is not one here.
         """
         words = [w for w in query.lower().split() if w]
-        ranked = []
+        content = [w for w in words if w not in cls.FILLER] or words
+        ranked, nearest = [], []
         given = packages is not None
         for package in packages if given else cls.registered():
             if not given:
@@ -857,14 +861,28 @@ class ApiSurface(_ApiSurfaceInternal):
                     _LOG.warning("api search passes over %r: %s", package, exc)
                     continue
             for target, symbol, host, language in cls._found_rows(package):
-                if not all(w in f"{target} {symbol.summary}".lower() for w in words):
-                    continue
-                in_name = all(w in cls._qualname(symbol).lower() for w in words)
-                row = cls._found(target, symbol, host, language)
-                ranked.append((not in_name, target, row))
-        ranked.sort(key=lambda r: r[:2])
-        found = [row for _, _, row in ranked]
+                text = f"{target} {symbol.summary}".lower()
+                if all(w in text for w in words):
+                    in_name = all(w in cls._qualname(symbol).lower() for w in words)
+                    ranked.append((not in_name, target, cls._found(target, symbol, host, language)))
+                elif not ranked:  # kept only while no row names every word
+                    named = sum(w in text for w in content)
+                    if named:
+                        in_name = sum(w in cls._qualname(symbol).lower() for w in content)
+                        nearest.append((-named, -in_name, target, (target, symbol, host, language)))
+        if ranked or not nearest:
+            ranked.sort(key=lambda r: r[:2])
+            found = [row for _, _, row in ranked]
+        else:
+            nearest.sort(key=lambda r: r[:3])
+            found = [cls._found(*args) for *_, args in nearest]
         return found if limit is None else found[: max(0, limit)]
+
+    #: Words a plain question holds that name no tool: left out of
+    #: :meth:`search`'s nearest matches.
+    FILLER = frozenset(
+        "a an and are as at be by for from in into is it its of on or the to with within".split()
+    )
 
     @classmethod
     def describe(cls, target: str) -> Dict[str, Any]:

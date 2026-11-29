@@ -11,7 +11,7 @@ here knows any word: the words are the template's.
 A declaration::
 
     "use": {
-        "family": "animation",
+        "acts": {"trigger": "select", "effect": "play"},
         "cells": ["target", "with", "clip", "members"],
         "needs": ["target", "clip"],
         "take": true,
@@ -22,6 +22,17 @@ A declaration::
                  "trigger=hold": "Holding {target}[ with {with} in hand] plays {clip}"}
     }
 
+A word is a building block: one mechanism, named for what it does at its most general. A
+specific behavior is a child of it, the block with settings, never a word of its own; each
+block's declaration lists its children by name (``children``: each ``{name, title, settings,
+cells, aka}``, a value ``""`` where the row gives it), the words a sheet once wrote for it
+(``former``, which the converter renames) and the words people use for it (``aka``, which find
+it). The menus, the search, the chips and the guide read those lists, so a project makes its
+own children by writing settings::
+
+    "use": {..., "children": [{"name": "hold", "title": "Press and hold",
+                               "settings": {"trigger": "hold"}}]}
+
 A sheet in cells has two kinds of row.  A step's row (the one with its ID) is the step
 alone: its name, its voice line, where it goes by itself (To) and its own settings; it
 holds no action.  Each row under it is one action.  A step, a row and a setting are each
@@ -30,11 +41,22 @@ every problem said as an issue at its cell with its fix.
 
 The empty word (``""``) declares what a row with no Action is, where a template gives it a
 meaning (a row that only lists a shot's members); a template that declares none refuses it.
+
+A setting is declared once, for every word, in the template's ``settings``: its type, the
+primitive it belongs to (:attr:`ManifestActions.PRIMITIVES`) and its bounds, so a name means
+one thing in every word. A word lists the settings it takes and adds only what is its own:
+its ``choices``, its ``default`` and whether it is ``required`` (:meth:`resolve` joins the two)::
+
+    "settings": {"when": {"type": "choice", "primitive": "trigger"}},
+    "actions": {"button": {..., "settings": {"when": {"choices": ["end", "start"], "default": "end"}}}}
 """
 
 from __future__ import annotations
 
+import functools
+import json
 import re
+from types import MappingProxyType
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 __all__ = ["ManifestActions"]
@@ -105,7 +127,9 @@ class _ManifestActionsInternal(object):
                 name,
                 ", ".join(str(c) for c in choices),
             )
-        if kind == "number":
+        if kind == "integer" and not re.fullmatch(r"[+-]?\d+", value):
+            return "%s takes a whole number, not '%s': write one (3, or -1)" % (name, value)
+        if kind in ("number", "integer"):
             try:
                 number = float(value)
             except ValueError:
@@ -145,6 +169,308 @@ class _ManifestActionsInternal(object):
 
 
 class ManifestActions(_ManifestActionsInternal):
+    #: The words a sheet once wrote that are no block's: ``note`` (a row for people) is no word,
+    #: its text belongs in the Notes column. Every other former word is its block's (``former``).
+    RETIRED: Dict[str, str] = {"note": ""}
+
+    #: Each primitive kind a word's ``acts`` names, and the surface it acts on, which is what the
+    #: word's group follows from (:meth:`group_of`). A trigger is what starts it, an effect what it
+    #: does, a look what is shown for its span.
+    KINDS: Dict[str, Dict[str, str]] = {
+        "trigger": {"start": "step", "end": "step", "after": "step", "select": "object", "hold": "object",
+                    "near": "object", "button": "placard", "answer": "placard"},
+        "effect": {"appear": "scene", "go": "scene", "state": "scene", "play": "scene", "move": "scene",
+                   "advance": "step", "grab": "hand", "return": "hand", "check": "placard"},
+        "look": {"highlight": "object", "pointer": "object", "xray": "object", "ring": "scene",
+                 "list": "placard", "screen": "placard"},
+    }
+    #: The groups both manifests list the words under, in their order: ``(name, what it holds,
+    #: its rule over the surfaces a word's primitives act on)``. Disjoint: a word matches one.
+    GROUPS: Tuple[Tuple[str, str, Any], ...] = (
+        ("Placard", "what the placard offers and shows",
+         lambda s: "placard" in s.values()),
+        ("Interact", "what the user does to the scene, and the hand",
+         lambda s: "placard" not in s.values() and (s.get("trigger") == "object" or s.get("effect") == "hand")),
+        ("Hints", "marks an object; gone when its span ends",
+         lambda s: s.get("look") == "object" and "effect" not in s),
+        ("Scene", "the scene changes by itself",
+         lambda s: s.get("effect") == "scene" and s.get("trigger") != "object"),
+    )
+
+    @staticmethod
+    @functools.lru_cache(maxsize=None)
+    def built_in() -> Mapping[str, Mapping[str, Any]]:
+        """Every word file's declaration (``Mapping.WORDS_DIR``), by word, read once: what a
+        reader with no template at hand (a panel's menu, the converter) reads a word from."""
+        from pythontk.core_utils.engines.shots.manifest.mapping import Mapping as _Mapping
+
+        out = {}
+        for path in sorted(_Mapping.WORDS_DIR.glob("*.json")):
+            if not path.stem.startswith("_"):
+                out[path.stem] = json.loads(path.read_text(encoding="utf-8"))
+        return MappingProxyType(out)
+
+    @staticmethod
+    @functools.lru_cache(maxsize=None)
+    def former() -> Mapping[str, str]:
+        """The words a sheet once wrote, and what each is now: each word file's ``former``, and
+        :attr:`RETIRED`. The one migration map, read by the converter (:meth:`migrate`) and the
+        row check. Never a synonym a sheet may use: a sheet is written in the words of its
+        template, and an old word is refused with its fix."""
+        out = dict(ManifestActions.RETIRED)
+        for word, declared in ManifestActions.built_in().items():
+            for old in declared.get("former") or ():
+                out[old] = word
+        return MappingProxyType(out)
+
+    @staticmethod
+    def children(declared: Optional[Mapping[str, Any]]) -> List[Dict[str, Any]]:
+        """A block's children as its declaration lists them: each ``{name, title, settings,
+        cells, aka}`` (the last three may be absent; a value ``""`` is the row's to give).
+        Empty for a block with none, or for no declaration."""
+        return [dict(c) for c in (declared or {}).get("children") or () if isinstance(c, dict)]
+
+    @staticmethod
+    def ready_made(child: Mapping[str, Any]) -> bool:
+        """Whether *child* is whole as declared: every value it sets is given, so a menu can add
+        it as it is (one a row must finish, such as a step to go to, is not)."""
+        values = list((child.get("settings") or {}).values()) + list((child.get("cells") or {}).values())
+        return all(str(v) != "" for v in values)
+
+    @staticmethod
+    def children_of(
+        declared: Optional[Mapping[str, Any]],
+        settings: Optional[Mapping[str, Any]] = None,
+        cells: Optional[Mapping[str, Any]] = None,
+    ) -> List[Dict[str, Any]]:
+        """The children of a block a row is, by its settings and cells: each child all of
+        whose values the row has (``""``: any value there), less one another child that matches
+        says more of, in the block's order. Empty for a row of the block as declared."""
+        settings = {k: str(v).strip() for k, v in (settings or {}).items() if v is not None}
+        cells = {k: str(v).strip() for k, v in (cells or {}).items() if v is not None}
+
+        def same(own: str, value: str) -> bool:
+            try:
+                return float(own) == float(value)  # a number as a sheet writes it: 0, 0.0
+            except ValueError:
+                return own.lower() == value.lower()
+
+        def has(given: Mapping[str, str], wanted: Mapping[str, Any]) -> bool:
+            for key, value in wanted.items():
+                own = given.get(key, "")
+                if not own or (str(value) != "" and not same(own, str(value))):
+                    return False
+            return True
+
+        hits = [
+            c
+            for c in ManifestActions.children(declared)
+            if (c.get("settings") or c.get("cells"))
+            and has(settings, c.get("settings") or {})
+            and has(cells, c.get("cells") or {})
+        ]
+
+        def keys(c: Mapping[str, Any]) -> set:
+            return set(c.get("settings") or {}) | {"cell:" + k for k in c.get("cells") or {}}
+
+        return [c for c in hits if not any(keys(c) < keys(o) for o in hits)]
+
+    @staticmethod
+    def chip(
+        word: str,
+        declared: Optional[Mapping[str, Any]] = None,
+        settings: Optional[Mapping[str, Any]] = None,
+        cells: Optional[Mapping[str, Any]] = None,
+    ) -> str:
+        """A row as a chip says it: its block, then what makes it that child (``Use hold``,
+        ``Highlight ring``), then its label and where it goes (``Button 'YES' -> B05``). A
+        child made only by a label or a To is said by those values.
+
+        Parameters:
+            word: The row's block.
+            declared: Its declaration; None reads the word's file (:meth:`built_in`).
+            settings: The row's settings.
+            cells: The row's cells (``label``, ``to``, ...).
+        """
+        if declared is None:
+            declared = ManifestActions.built_in().get(word)
+        parts = [word.replace("_", " ").title()] if word else []
+        parts += [
+            c["name"]
+            for c in ManifestActions.children_of(declared, settings, cells)
+            if c.get("settings") and c.get("name")
+        ]
+        label = str((cells or {}).get("label") or "").strip()
+        to = str((cells or {}).get("to") or "").strip()
+        if label:
+            parts.append("'%s'" % label)
+        if to:
+            parts.append("\u2192 %s" % to)
+        return " ".join(parts)
+
+    @staticmethod
+    def find(
+        text: str, actions: Optional[Mapping[str, Any]] = None
+    ) -> List[Tuple[str, Optional[Dict[str, Any]]]]:
+        """The blocks *text* names, by their own name, a word a sheet once wrote for them, a
+        word people use for them, or one of their children (its name, title or ``aka``): each
+        ``(block, child)``, the child None where the block itself was named, in the blocks'
+        order. What a search finds, and what the row check tells a sheet to write instead.
+
+        Parameters:
+            text: What was typed or written, in any case and spacing.
+            actions: The template's declarations; None: the word files (:meth:`built_in`).
+        """
+        wanted = ManifestActions.word(text)
+        if not wanted:
+            return []
+        actions = ManifestActions.built_in() if actions is None else actions
+        out: List[Tuple[str, Optional[Dict[str, Any]]]] = []
+        for word, declared in actions.items():
+            if not word or not isinstance(declared, Mapping):
+                continue
+            own = [word] + list(declared.get("former") or ()) + list(declared.get("aka") or ())
+            if wanted in {ManifestActions.word(n) for n in own}:
+                out.append((word, None))
+                continue
+            for c in ManifestActions.children(declared):
+                names = [c.get("name") or "", c.get("title") or ""] + list(c.get("aka") or ())
+                if wanted in {ManifestActions.word(n) for n in names}:
+                    out.append((word, c))
+                    break
+        return out
+
+    @staticmethod
+    def write_instead(block: str, child: Optional[Mapping[str, Any]], headers: Mapping[str, str]) -> str:
+        """What to write for a block's child: the block, then the settings and cells that make it
+        (``use, and trigger=hold in Settings``)."""
+
+        def head(key: str) -> str:
+            return headers.get(key) or key.title()
+
+        if not child:
+            return "write %s" % block
+        said = []
+        settings = child.get("settings") or {}
+        if settings:
+            shown = ", ".join("%s=%s" % (k, v) if str(v) != "" else "%s=<value>" % k for k, v in settings.items())
+            said.append("%s in %s" % (shown, head("settings")))
+        for key, value in (child.get("cells") or {}).items():
+            said.append("%s in %s" % (value, head(key)) if str(value) != "" else "its %s" % head(key))
+        return "write %s%s" % (block, ", and " + ManifestActions._joined(said) if said else "")
+
+    @staticmethod
+    def migrate(rows: Sequence[Dict[str, str]], action: str = "Action", notes: str = "Notes",
+                step: str = "Step") -> List[Dict[str, str]]:
+        """A sheet's rows in today's words (:meth:`former`): each old word renamed, and
+        each ``note`` row folded into the Notes of an action row of its step (its own Notes,
+        then its other cells' text, joined with ``; ``): the action row above it, else the
+        next one. Rows are dicts by header, as a CSV reader gives them; the step rows and
+        every other cell are left as they are.
+
+        Parameters:
+            rows: The sheet's rows, in order.
+            action: The Action column's header.
+            notes: The Notes column's header.
+            step: The Step column's header (a row with an ID there is a step's own row).
+
+        Returns:
+            The rows, migrated: a new list; the input is not changed.
+        """
+        out: List[Dict[str, str]] = []
+        last = None  # the step's latest action row (an index into out)
+        waiting: List[str] = []  # note text for the step's next action row
+
+        def join(at: int, texts: List[str]) -> None:
+            out[at][notes] = "; ".join(t for t in [(out[at].get(notes) or "").strip()] + texts if t)
+
+        for row in rows:
+            row = dict(row)
+            if (row.get(step) or "").strip():
+                old = ManifestActions.former().get((row.get(action) or "").strip().lower())
+                if old is not None:
+                    row[action] = old  # a step row holds no action: an old word on one is renamed, a note's goes
+                if waiting and last is None and out:
+                    join(len(out) - 1, waiting)  # a step with no action row: its own row keeps them
+                last, waiting = None, []
+                out.append(row)
+                continue
+            word = (row.get(action) or "").strip()
+            now = ManifestActions.former().get(word.lower())
+            if now == "":
+                said = [row.get(notes) or ""] + [v for k, v in row.items() if k not in (action, notes, step) and v]
+                text = "; ".join(t.strip() for t in said if t and t.strip())
+                if text and last is not None:
+                    join(last, [text])
+                elif text:
+                    waiting.append(text)
+                continue
+            if now:
+                row[action] = now
+            out.append(row)
+            if word:
+                last = len(out) - 1
+                if waiting:
+                    join(last, waiting)
+                    waiting = []
+        if waiting and out:
+            join(len(out) - 1, waiting)  # the last step had no action row: its own row keeps them
+        return out
+
+    @staticmethod
+    def group_named(word: str) -> Optional[str]:
+        """The group of the word named *word*, read from its file (``Mapping.WORDS_DIR``):
+        what a panel sorts its words under. None for a word with no file (a template's
+        own, a behavior no sheet writes)."""
+        from pythontk.core_utils.engines.shots.manifest.mapping import Mapping
+
+        path = Mapping.WORDS_DIR / f"{word}.json"
+        if not word or not path.is_file():
+            return None
+        import json
+
+        return ManifestActions.group_of(json.loads(path.read_text(encoding="utf-8")))
+
+    @staticmethod
+    def in_groups(words: Sequence[str]) -> List[Tuple[Optional[str], List[str]]]:
+        """*words* sorted into :attr:`GROUPS`, in their order, each group's words in the
+        order given, then those in no group (``None``): what a menu lists, a section each."""
+        order = [name for name, _, _ in ManifestActions.GROUPS] + [None]
+        found: Dict[Optional[str], List[str]] = {}
+        for word in words:
+            found.setdefault(ManifestActions.group_named(word), []).append(word)
+        return [(group, found[group]) for group in order if group in found]
+
+    @staticmethod
+    def group_of(declared: Mapping[str, Any]) -> Optional[str]:
+        """The group a word falls in: the one :attr:`GROUPS` rule the surfaces of its
+        primitives (its ``acts``, by :attr:`KINDS`) match. Computed, never declared,
+        so a project's own word lands in a group with no code.
+
+        Parameters:
+            declared: The word's declaration, as its template has it.
+
+        Returns:
+            The group's name; None for a word that acts on nothing (a row for people).
+
+        Raises:
+            ValueError: Its ``acts`` name a kind :attr:`KINDS` lacks, or match no
+                group or several.
+        """
+        acts = declared.get("acts") or {}
+        if not acts:
+            return None
+        surfaces = {}
+        for primitive, kind in acts.items():
+            table = ManifestActions.KINDS.get(primitive) or {}
+            if kind not in table:
+                raise ValueError(f"a {primitive} '{kind}' is none of {sorted(table)}")
+            surfaces[primitive] = table[kind]
+        hits = [name for name, _, rule in ManifestActions.GROUPS if rule(surfaces)]
+        if len(hits) != 1:
+            raise ValueError(f"its primitives {dict(acts)} match {hits or 'no group'}: a word matches one")
+        return hits[0]
+
     """Rows read against a template's declared actions (``ColumnMap.actions``)."""
 
     #: The row cells a word may take or need; Settings and the notes are every word's.
@@ -162,13 +488,16 @@ class ManifestActions(_ManifestActionsInternal):
     WHEN = ("start", "user", "end", "none")
     #: Where a choice may go besides a step: the next step, the first, out, or nowhere (a wrong answer).
     DESTINATIONS = ("next", "restart", "exit", "retry")
-    #: The types a setting may declare (``choices`` alone makes one a choice); ``object`` is one
-    #: object's exact name (a node's, or the end of its path that tells it apart where two share it);
-    #: ``state`` one of its targets' indicator-light states, as the delivery's emissive groups name
-    #: them (``off``, ``amber``), held to them by a reader that knows the delivery.
+    #: The types a setting may declare (``choices`` alone makes one a choice); ``integer`` is a
+    #: whole number, as JSON Schema names it (a count, which a reader takes as an int);
+    #: ``object`` is one object's exact name (a node's, or the end of its path that tells it
+    #: apart where two share it); ``state`` one of its targets' indicator-light states, as the
+    #: delivery's emissive groups name them (``off``, ``amber``), held to them by a reader that
+    #: knows the delivery.
     SETTING_TYPES = (
         "text",
         "number",
+        "integer",
         "flag",
         "choice",
         "color",
@@ -178,14 +507,24 @@ class ManifestActions(_ManifestActionsInternal):
         "object",
         "state",
     )
+    #: The parts a word is made of, each setting belonging to one: what starts it, what must be
+    #: true first, what it does, what a shown thing looks like and where a placed thing sits.
+    PRIMITIVES = ("trigger", "requirement", "effect", "look", "place")
+    #: What a template's ``settings`` declares of each setting, once for every word.
+    SETTING_KEYS = ("type", "primitive", "min", "max", "help")
+    #: What a word adds of its own to a setting it takes.
+    WORD_SETTING_KEYS = ("choices", "default", "required")
     #: What a word that places something places it for (its ``places``), read by Placement: where
-    #: the user stands, where an arrow points from, where a picture is taken from, where a
+    #: the user stands, where a pointer points from, where a picture is taken from, where a
     #: held part is brought. Its object is its ``where`` setting, else the helper made for it.
     PURPOSES = ("stand", "point", "view", "hold")
     #: The setting a word that places something names its object in.
     WHERE = "where"
     #: The span that is its own step's: a shown thing lasts until its step ends.
     SPAN_STEP = "step"
+    #: The span of a word whose rows another word completes (its ``done_by``: a list's
+    #: ``check``): it lasts through the step of the last of them, and goes as the next starts.
+    SPAN_DONE = "done"
 
     @staticmethod
     def validate_actions(value: Any) -> List[str]:
@@ -228,13 +567,10 @@ class ManifestActions(_ManifestActionsInternal):
                         "%r: places one of %s, not %r"
                         % (word, list(ManifestActions.PURPOSES), places)
                     )
-                where = (declared.get("settings") or {}).get(
-                    ManifestActions.WHERE
-                ) or {}
-                if where.get("type") != "object":
+                if ManifestActions.WHERE not in (declared.get("settings") or {}):
                     errors.append(
-                        "%r: a word that places something declares a 'where' setting of type object"
-                        % word
+                        "%r: a word that places something takes a '%s' setting"
+                        % (word, ManifestActions.WHERE)
                     )
             for key in ("needs", "distinct"):
                 missing = [
@@ -251,24 +587,200 @@ class ManifestActions(_ManifestActionsInternal):
                     "%r: when is one of %s" % (word, list(ManifestActions.WHEN))
                 )
             for name, setting in (declared.get("settings") or {}).items():
-                kind = (setting or {}).get("type") if isinstance(setting, dict) else "?"
+                keys = ManifestActions.WORD_SETTING_KEYS + ManifestActions.SETTING_KEYS
+                kind = setting.get("type") if isinstance(setting, dict) else None
                 if (
                     not isinstance(setting, dict)
+                    or set(setting) - set(keys)
                     or kind not in (None,) + ManifestActions.SETTING_TYPES
                 ):
                     errors.append(
-                        "%r: setting %r is {type, choices, default, min, max, required}, its type one of %s"
-                        % (word, name, list(ManifestActions.SETTING_TYPES))
+                        "%r: setting %r is {%s}: its type (one of %s), primitive and bounds are the "
+                        "template's settings'"
+                        % (word, name, ", ".join(ManifestActions.WORD_SETTING_KEYS), list(ManifestActions.SETTING_TYPES))
                     )
             says = declared.get("says")
             if says is not None and not isinstance(says, (str, dict)):
                 errors.append("%r: says is a sentence, or {condition: sentence}" % word)
+            errors += ManifestActions._family_errors(word, declared)
+        errors += ManifestActions._shared_name_errors(value)
         return errors
+
+    #: What a block's child declares.
+    CHILD_KEYS = ("name", "title", "settings", "cells", "aka")
+
+    @staticmethod
+    def _family_errors(word: str, declared: Mapping[str, Any]) -> List[str]:
+        """What is wrong with a block's ``former``, ``aka`` and ``children``: lists of words, and
+        each child a name and title made of settings it takes and cells it has."""
+        errors: List[str] = []
+        for key in ("former", "aka"):
+            names = declared.get(key)
+            if names is not None and (not isinstance(names, list) or not all(isinstance(n, str) and n for n in names)):
+                errors.append("%r: %s is a list of words" % (word, key))
+        for old in declared.get("former") or ():
+            if isinstance(old, str) and old != ManifestActions.word(old):
+                errors.append("%r: a former word is written as a sheet wrote it (%r)" % (word, ManifestActions.word(old)))
+        children = declared.get("children")
+        if children is None:
+            return errors
+        if not isinstance(children, list):
+            return errors + ["%r: children is a list of {%s}" % (word, ", ".join(ManifestActions.CHILD_KEYS))]
+        own_settings = set(declared.get("settings") or {})
+        own_cells = set(declared.get("cells") or ())
+        seen = set()
+        for c in children:
+            if not isinstance(c, dict) or set(c) - set(ManifestActions.CHILD_KEYS) or not c.get("name") or not c.get("title"):
+                errors.append(
+                    "%r: a child is {%s}, with a name and a title: %r"
+                    % (word, ", ".join(ManifestActions.CHILD_KEYS), c)
+                )
+                continue
+            if c["name"] in seen:
+                errors.append("%r: two children are named %r" % (word, c["name"]))
+            seen.add(c["name"])
+            if not (c.get("settings") or c.get("cells")):
+                errors.append("%r: its child %r sets nothing: a child is the block with settings" % (word, c["name"]))
+            unknown = sorted(set(c.get("settings") or {}) - own_settings)
+            if unknown:
+                errors.append("%r: its child %r sets %s, which it does not take" % (word, c["name"], unknown))
+            unknown = sorted(set(c.get("cells") or {}) - own_cells)
+            if unknown:
+                errors.append("%r: its child %r fills %s, which are not its cells" % (word, c["name"], unknown))
+            choices = {n: (s or {}).get("choices") for n, s in (declared.get("settings") or {}).items()}
+            for name, value in (c.get("settings") or {}).items():
+                if value != "" and choices.get(name) and str(value) not in [str(v) for v in choices[name]]:
+                    errors.append(
+                        "%r: its child %r sets %s=%s, not one of %s" % (word, c["name"], name, value, choices[name])
+                    )
+        return errors
+
+    @staticmethod
+    def _shared_name_errors(actions: Mapping[str, Any]) -> List[str]:
+        """Names that read as two things: a former word that is a word now, or the former of two
+        blocks, or that another block's search words claim; a word's ``aka`` that is a word."""
+        errors: List[str] = []
+        words = {w for w in actions if w}
+        owner: Dict[str, str] = {}
+        for word, declared in actions.items():
+            if not isinstance(declared, dict):
+                continue
+            for old in declared.get("former") or ():
+                if old in words:
+                    errors.append("%r: its former word %r is a word" % (word, old))
+                elif owner.setdefault(old, word) != word:
+                    errors.append("%r: its former word %r is also %r's" % (word, old, owner[old]))
+            for name in declared.get("aka") or ():
+                if ManifestActions.word(name) in words:
+                    errors.append("%r: its search word %r is a word" % (word, name))
+        for word, declared in actions.items():
+            if not isinstance(declared, dict):
+                continue
+            names = list(declared.get("aka") or ()) + [
+                n for c in ManifestActions.children(declared) for n in [c.get("name")] + list(c.get("aka") or ())
+            ]
+            for name in names:
+                other = owner.get(ManifestActions.word(name or ""))
+                if other and other != word:
+                    errors.append("%r: %r is %r's former word, so it may not find %r" % (word, name, other, word))
+        return errors
+
+    @staticmethod
+    def validate_settings(value: Any) -> List[str]:
+        """What is wrong with a template's ``settings`` (``ColumnMap``'s field validator): each
+        declared once, ``{type, primitive, min, max, help}``, its type one of
+        :attr:`SETTING_TYPES` and its primitive one of :attr:`PRIMITIVES`."""
+        if not isinstance(value, dict):
+            return ["expected {setting: declaration}"]
+        errors: List[str] = []
+        for name, declared in value.items():
+            if name != ManifestActions.word(name):
+                errors.append(
+                    "%r: a setting is lower case with underscores (%r)"
+                    % (name, ManifestActions.word(name))
+                )
+            if not isinstance(declared, dict):
+                errors.append("%r: expected a declaration (a mapping)" % name)
+                continue
+            unknown = set(declared) - set(ManifestActions.SETTING_KEYS)
+            if unknown:
+                errors.append(
+                    "%r: declares %s, not one of %s: a word gives its own %s"
+                    % (
+                        name,
+                        sorted(unknown),
+                        list(ManifestActions.SETTING_KEYS),
+                        ", ".join(ManifestActions.WORD_SETTING_KEYS),
+                    )
+                )
+            if declared.get("type") not in ManifestActions.SETTING_TYPES:
+                errors.append(
+                    "%r: its type is one of %s" % (name, list(ManifestActions.SETTING_TYPES))
+                )
+            if declared.get("primitive") not in ManifestActions.PRIMITIVES:
+                errors.append(
+                    "%r: it belongs to one of %s (its primitive)"
+                    % (name, list(ManifestActions.PRIMITIVES))
+                )
+        return errors
+
+    @staticmethod
+    def check_declared(actions: Mapping[str, Any], settings: Mapping[str, Any]) -> List[str]:
+        """What is wrong between a template's words and its ``settings``: a setting a word takes
+        that the template does not declare, a word restating a declared type, primitive or bound
+        otherwise, a choice no word gives its choices, and a placing word whose ``where`` is no
+        object. Empty where they agree."""
+        errors: List[str] = []
+        if not isinstance(actions, dict) or not isinstance(settings, dict):
+            return errors
+        for word, declared in actions.items():
+            if not isinstance(declared, dict):
+                continue
+            for name, own in (declared.get("settings") or {}).items():
+                table = settings.get(name)
+                if not isinstance(table, dict):
+                    errors.append(
+                        "%r: takes the setting %r, which the template's settings do not declare: "
+                        "declare it there once (type and primitive)" % (word, name)
+                    )
+                    continue
+                for key in ManifestActions.SETTING_KEYS:
+                    if isinstance(own, dict) and key in own and own[key] != table.get(key):
+                        errors.append(
+                            "%r: restates %r's %s as %r, which the template's settings declare %r: "
+                            "a setting means one thing in every word" % (word, name, key, own[key], table.get(key))
+                        )
+                if table.get("type") == "choice" and not (own or {}).get("choices"):
+                    errors.append("%r: gives the choice %r no choices" % (word, name))
+            if declared.get("places") is not None and (settings.get(ManifestActions.WHERE) or {}).get("type") != "object":
+                errors.append(
+                    "%r: a word that places something takes '%s' declared of type object"
+                    % (word, ManifestActions.WHERE)
+                )
+        return errors
+
+    @staticmethod
+    def resolve(actions: Mapping[str, Any], settings: Mapping[str, Any]) -> Dict[str, Any]:
+        """*actions* with each setting a word takes declared whole: the template's declaration
+        (*settings*) under what the word gives of its own (its choices, default, required), so
+        every reader of a word reads one declaration. A word's own key wins; a name the template
+        does not declare is left as the word gives it (:meth:`check_declared` says so)."""
+        out: Dict[str, Any] = {}
+        for word, declared in (actions or {}).items():
+            if not isinstance(declared, dict) or not declared.get("settings"):
+                out[word] = declared
+                continue
+            joined = {
+                name: dict(settings.get(name) or {}, **(own or {}))
+                for name, own in declared["settings"].items()
+            }
+            out[word] = dict(declared, settings=joined)
+        return out
 
     @staticmethod
     def word(cell: str) -> str:
         """An Action cell as its word: lower case, anything but letters and digits an underscore
-        (``"Fade In"`` -> ``fade_in``). Nothing else about a cell is normalised."""
+        (``"Pick Up"`` -> ``pick_up``). Nothing else about a cell is normalised."""
         return re.sub(r"[^0-9a-z]+", "_", (cell or "").strip().lower()).strip("_")
 
     @staticmethod
@@ -339,7 +851,29 @@ class ManifestActions(_ManifestActionsInternal):
         }
         declared = actions.get(word)
         if declared is None:
-            if word:
+            now = ManifestActions.former().get(word)
+            found = ManifestActions.find(word, actions) if word and now is None else []
+            if now is not None and word:
+                issues.append(
+                    (
+                        head("action"),
+                        "'%s' is now %s" % (word, "'%s': write it" % now if now else "no word: a comment goes in Notes"),
+                    )
+                )
+            elif found:
+                issues.append(
+                    (
+                        head("action"),
+                        "'%s' is no word: it is %s"
+                        % (
+                            word,
+                            " or ".join(
+                                "%s (%s)" % (b, ManifestActions.write_instead(b, c, headers)) for b, c in found
+                            ),
+                        ),
+                    )
+                )
+            elif word:
                 known = ", ".join(sorted(w for w in actions if w))
                 issues.append(
                     (
@@ -382,6 +916,15 @@ class ManifestActions(_ManifestActionsInternal):
                     )
                 )
         given = row.get("settings") or {}
+        # Cells a variant needs beside the word's own (``needs_if``: {"trigger=near": ["with"]}): the part a near
+        # use brings to its slot is its With, so a near row names it.
+        for variant, cells in (declared.get("needs_if") or {}).items():
+            name, _, value = variant.partition("=")
+            chosen = given.get(name, ((declared.get("settings") or {}).get(name) or {}).get("default"))
+            if str(chosen) == value:
+                for key in cells:
+                    if not (filled.get(key) or given.get(key)):
+                        issues.append((head(key), "%s with %s needs its %s" % (shown, variant, head(key))))
         for group in declared.get("needs_any") or ():
             if not any(filled.get(key) or given.get(key) for key in group):
                 named = [head(k) if k in ManifestActions.CELLS else k for k in group]
@@ -592,7 +1135,24 @@ class ManifestActions(_ManifestActionsInternal):
                 if (
                     value
                     and setting.get("type") == "span"
-                    and value.lower() != ManifestActions.SPAN_STEP
+                    and value.lower() == ManifestActions.SPAN_DONE
+                    and not declared.get("done_by")
+                ):
+                    out.append(
+                        (
+                            n,
+                            (
+                                head("settings"),
+                                "nothing completes a %s row, so %s=%s never ends: write a step's ID, or %s"
+                                % (row.get("word", ""), name, value, ManifestActions.SPAN_STEP),
+                            ),
+                            False,
+                        )
+                    )
+                elif (
+                    value
+                    and setting.get("type") == "span"
+                    and value.lower() not in (ManifestActions.SPAN_STEP, ManifestActions.SPAN_DONE)
                 ):
                     if legal(value) not in step_ids:
                         out.append(
@@ -779,8 +1339,10 @@ class ManifestActions(_ManifestActionsInternal):
             "to": row.get("to") or "",
             "label": ", ".join(ManifestActions.names(row.get("label") or "")),
         }
-        for name in declared.get("settings") or {}:
-            values.setdefault(name, ManifestActions.setting(row, declared, name) or "")
+        for name, setting in (declared.get("settings") or {}).items():
+            # A span is said where the row writes one: its default (its step, done) goes without saying.
+            own = (setting or {}).get("type") == "span"
+            values.setdefault(name, ((row.get("settings") or {}).get(name) if own else ManifestActions.setting(row, declared, name)) or "")
         if isinstance(says, dict):
             chosen = says.get("", "")
             for condition, text in says.items():

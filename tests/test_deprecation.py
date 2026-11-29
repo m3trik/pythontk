@@ -7,6 +7,7 @@ Run with:
     python test_deprecation.py
 """
 
+import os
 import datetime
 import importlib
 import importlib.util
@@ -275,7 +276,7 @@ class DeprecationWarnTest(BaseTestCase):
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always")
             Deprecation.warn("A.b", "A.c", remove_in="9.9.0")
-        self.assertEqual(caught[0].filename, __file__)
+        self.assertEqual(os.path.normcase(caught[0].filename), os.path.normcase(__file__))
 
     def test_stacklevel_counts_out_through_a_consumer_helper(self):
         """The case the raised stacklevel exists for: a package wraps this in
@@ -361,7 +362,7 @@ class DeprecationSymbolTest(BaseTestCase):
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always")
             old_fn()
-        self.assertEqual(caught[0].filename, __file__)
+        self.assertEqual(os.path.normcase(caught[0].filename), os.path.normcase(__file__))
 
     def test_decorator_order_is_irrelevant(self):
         """Written above ``@classmethod`` the decorator sees the descriptor,
@@ -558,8 +559,8 @@ class DeprecationSymbolTest(BaseTestCase):
             return 1
 
         self.assertEqual(
-            inspect.getsourcefile(inspect.unwrap(old_fn)),
-            inspect.getsourcefile(type(self)),
+            os.path.normcase(inspect.getsourcefile(inspect.unwrap(old_fn))),
+            os.path.normcase(inspect.getsourcefile(type(self))),
         )
 
     def test_help_mixin_sees_a_deprecated_property(self):
@@ -978,7 +979,7 @@ class DeprecationClassAttributeTest(BaseTestCase):
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always")
             Owner.OLD
-        self.assertEqual(caught[0].filename, __file__)
+        self.assertEqual(os.path.normcase(caught[0].filename), os.path.normcase(__file__))
 
     def test_registered_when_the_class_is_built_not_at_first_read(self):
         class NeverRead:
@@ -1140,6 +1141,23 @@ class DeprecationRosterTest(BaseTestCase):
         self.assertEqual(
             Deprecation.report(module="nothing.here"), "No deprecations registered."
         )
+
+
+class ClosedWindowTest(BaseTestCase):
+    """A name whose alias window closed answers with its home and the release
+    it stopped resolving in (CODE_STANDARD section 5)."""
+
+    def test_the_rpc_aliases_off_the_root_name_their_home(self):
+        import pythontk as ptk
+        from pythontk.core_utils.module_resolver import MovedNameError
+
+        for name in ("Call", "Result"):
+            with self.subTest(name=name):
+                with self.assertRaises(MovedNameError) as caught:
+                    getattr(ptk, name)
+                self.assertEqual(caught.exception.new_home, f"pythontk.RpcJob.{name}")
+                self.assertEqual(caught.exception.version, "0.27.0")
+                self.assertTrue(hasattr(ptk.RpcJob, name), "the home it names holds it")
 
 
 class PythontkRetirementDebtTest(BaseTestCase):

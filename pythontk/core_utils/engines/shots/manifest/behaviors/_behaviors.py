@@ -29,7 +29,7 @@ import logging
 from pathlib import Path
 from typing import Any, Callable, Collection, Dict, Iterable, List, Optional, Tuple
 
-from pythontk import Codec, TemplateSet
+from pythontk import Codec, StrUtils, TemplateSet
 
 from pythontk.core_utils.engines.shots.effect_recipe import EffectRecipe
 from pythontk.core_utils.engines.shots.manifest.behaviors._spec import BehaviorSpec
@@ -143,7 +143,7 @@ class Behaviors(_BehaviorsInternal):
         build) avoid redundant disk I/O and JSON parsing.
 
         Parameters:
-            name: Template name without extension (e.g. ``"fade_in"``).
+            name: Template name without extension (e.g. ``"show"``).
             search_path: Directory to search. When given, only that directory is
                 used (back-compat / tests). When omitted, the two-tier set is used:
                 a user template shadows a built-in of the same name.
@@ -233,36 +233,51 @@ class Behaviors(_BehaviorsInternal):
     def detect(text: str, table: Optional[Dict[str, List[Any]]] = None) -> List[str]:
         """Behaviors whose template ``detect`` phrases occur in *text*.
 
-        Each template is tested independently, in name order, so text naming
-        both "fades in" and "fades out" yields ``["fade_in", "fade_out"]``.
-        A user template brings its own phrases.  *table* is a
-        :meth:`phrase_table` to reuse (built here when omitted).
+        Each template is tested independently, and they come back in the
+        order the text names them (where its first phrase ends, so a phrase
+        led by its object reads where its verb is; a tie by name),
+        so text naming "fades in", then "fades out" yields ``["show", "hide"]``
+        -- the doc order an object's point behaviors are spread in.  A user
+        template brings its own phrases.  *table* is a :meth:`phrase_table`
+        to reuse (built here when omitted).
         """
         if not text:
             return []
         table = Behaviors.phrase_table() if table is None else table
-        return [name for name, rxs in table.items() if any(r.search(text) for r in rxs)]
+        found = []
+        for name, rxs in table.items():
+            at = [m.end() for m in (r.search(text) for r in rxs) if m]
+            if at:
+                found.append((min(at), name))
+        return [name for _, name in sorted(found)]
 
     @staticmethod
     def from_cell(cell: str, table: Optional[Dict[str, List[Any]]] = None) -> List[str]:
         """Behaviors listed in one behaviors-column cell, in order.
 
         Items split on commas, semicolons and lines.  Each is a template name
-        (``"Fade In"`` -> ``fade_in``) or, failing that, phrases a template
-        detects (``"fades away"`` -> ``fade_out``).  An item matching neither
+        (``"Show"`` -> ``show``), a template's label as a panel writes it
+        (:meth:`label`: ``"Hide"`` -> ``hide``) or, failing
+        those, phrases a template detects (``"fades away"`` -> ``hide``).  An item matching none
         is kept, spelled as a name, so Assess can report it rather than lose
         it.
         """
         import re
 
         table = Behaviors.phrase_table() if table is None else table
+        labels = {Behaviors.label(n).lower(): n for n in table}
         out: List[str] = []
         for item in re.split(r"[,;\n]", cell or ""):
             item = item.strip()
             if not item:
                 continue
             name = re.sub(r"[^0-9a-z]+", "_", item.lower()).strip("_")
-            names = [name] if name in table else Behaviors.detect(item, table) or [name]
+            if name in table:
+                names = [name]
+            elif item.lower() in labels:
+                names = [labels[item.lower()]]
+            else:
+                names = Behaviors.detect(item, table) or [name]
             out.extend(n for n in names if n not in out)
         return out
 
@@ -368,6 +383,23 @@ class Behaviors(_BehaviorsInternal):
         return entry.get("kind") == "audio" or bool(entry.get("source_path"))
 
     @staticmethod
+    def look_span(shot: Any, take: Optional[str] = None, store: Any = None, until: str = "") -> Tuple[float, float]:
+        """The frames a look is keyed over: the span of the take its row names in Clip (*take*, as *store* holds it
+        for *shot*), else the shot's own -- for a look naming none, or a take the shot does not hold. A row's span
+        naming a later step (*until*, its ``until`` setting: a ghost that lasts across shots) runs from its shot's
+        start to where that step's shot starts, as a span means in every tool ("until that step starts"); ``step``,
+        or a step with no later shot, is its own."""
+        if take and store is not None:
+            for name, start, end in store.takes_of(shot) or ():
+                if name == take:
+                    return float(start), float(end)
+        if until and until.lower() != "step" and store is not None:
+            later = store.shot_by_name(StrUtils.to_legal_name(until.upper()))
+            if later is not None and float(later.start) > float(shot.start):
+                return float(shot.start), float(later.start)
+        return float(shot.start), float(shot.end)
+
+    @staticmethod
     def entry_anchors(entries: List[Dict[str, Any]]) -> List[Optional[float]]:
         """The ``anchor_override`` a build keys each of a shot's behavior
         *entries* at, aligned with them: an audio clip none (it starts the
@@ -394,20 +426,18 @@ class Behaviors(_BehaviorsInternal):
 
     @staticmethod
     def label(name: str) -> str:
-        """A behavior's name as people read it: ``"highlight"`` ->
-        ``"Highlight"``; a template of a family (:meth:`family_of`) its
-        family's, then how it sets it -- ``"fade_in"`` -> ``"Fade · in"``."""
+        """A behavior's name as people read it, its own words: ``"show"`` ->
+        ``"Show"``, ``"set_clip"`` -> ``"Set Clip"``, as every reader's chips
+        say it. A family (:meth:`family_of`) is how a panel groups its modes, never
+        part of a name. :meth:`from_cell` reads a label back."""
         if not name:
             return ""
-        family, variant = Behaviors._family_variant(name)
-        if variant:
-            return f"{Behaviors.label(family)} · {variant}"
         return name.replace("_", " ").title()
 
     @staticmethod
     def family_of(name: str) -> str:
         """The behavior *name* is a way of setting (its template's ``family``:
-        ``"fade_in"`` -> ``"fade"``), else *name* itself -- what a panel offers
+        ``"show"`` -> ``"visibility"``), else *name* itself -- what a panel offers
         one Key / Marker / Off choice for."""
         return Behaviors._family_variant(name)[0]
 
@@ -578,7 +608,8 @@ class Behaviors(_BehaviorsInternal):
         start)."""
         place = (tmpl or {}).get("place")
         if place is None:
-            place = "end" if tmpl.get("effect") == "fade_out" else "start"
+            effect = (tmpl or {}).get("effect")
+            place = EffectRecipe.place_of(effect) if effect in EffectRecipe.EFFECTS else "start"
         return place
 
     @staticmethod
@@ -616,7 +647,7 @@ class Behaviors(_BehaviorsInternal):
     def anchor_overrides(behaviors: List[str]) -> List[Optional[float]]:
         """The ``anchor_override`` each of one object's *behaviors* is keyed at.
 
-        A **point** behavior (blocks in one phase: ``fade_in``, ``fade_out``)
+        A **point** behavior (blocks in one phase: ``show``, ``hide``)
         is placed by its order among the object's points, spread ``0.0 .. 1.0``
         over the range, so "fades in, out, then in again" reads in order. A
         **span** (an ``in`` AND an ``out`` block: ``highlight``) covers the
@@ -825,7 +856,9 @@ class Behaviors(_BehaviorsInternal):
             has_keys_fn: ``(obj, start, end[, entry]) -> bool`` -- keys already
                 in the range (for audio: the clip already placed). Default:
                 nothing is keyed.
-            store: Accepted for the DCC signature; unused.
+            store: The shots' store: where the take a look's entry names
+                is found (``"take"``, :meth:`look_span`); without it every
+                look is keyed over its shot.
             resolve_fn: ``(doc_name) -> node`` mapping a metadata name to the
                 scene node to key (a namespaced reference); identity when
                 omitted. Ledger and result records keep the doc name.
@@ -873,6 +906,7 @@ class Behaviors(_BehaviorsInternal):
             apply_fn, "", "", 0.0, 0.0, source_path="", anchor_override=0.0
         )
         apply_takes_source = binds(apply_fn, "", "", 0.0, 0.0, source_path="")
+        apply_takes_settings = binds(apply_fn, "", "", 0.0, 0.0, settings={})
 
         def _call_exists(obj_name, entry):
             if exists_takes_entry:
@@ -889,22 +923,25 @@ class Behaviors(_BehaviorsInternal):
             def resolve_fn(name):
                 return name
 
-        def _call_apply(node, behavior, shot, source_path, anchor):
-            """The richest form *apply_fn* takes; returns what it reports keying."""
+        def _call_apply(node, behavior, shot, source_path, anchor, span=None, settings=None):
+            """The richest form *apply_fn* takes, over *span* (the shot's when
+            none), with the row's own *settings* where it takes them; returns
+            what it reports keying."""
+            start, end = span or (shot.start, shot.end)
+            own = {"settings": settings} if settings and apply_takes_settings else {}
             if anchor is not None and apply_takes_anchor:
                 return apply_fn(
                     node,
                     behavior,
-                    shot.start,
-                    shot.end,
+                    start,
+                    end,
                     source_path=source_path,
                     anchor_override=anchor,
+                    **own,
                 )
             if apply_takes_source:
-                return apply_fn(
-                    node, behavior, shot.start, shot.end, source_path=source_path
-                )
-            return apply_fn(node, behavior, shot.start, shot.end)
+                return apply_fn(node, behavior, start, end, source_path=source_path, **own)
+            return apply_fn(node, behavior, start, end, **own)
 
         applied: list = []
         skipped: list = []
@@ -990,21 +1027,26 @@ class Behaviors(_BehaviorsInternal):
             # Every guard is settled BEFORE anything is keyed: a behavior just
             # applied keys the object, and a check made after it would read
             # those fresh keys as the animator's and skip the object's other
-            # behaviors (a "fade_in, fade_out" object only ever got its fade_in).
+            # behaviors (a "show, hide" object only ever got its show).
             # Turned-off behaviors still took their place in the anchors.
             keyed = [e for e in non_audio if e["behavior"] not in skip_behaviors]
+            # Each look over the take its row names, else over the shot.
+            spans = [Behaviors.look_span(shot, e.get("take"), store, (e.get("settings") or {}).get("until", ""))
+                     for e in non_audio]
+            span_of = {id(e): span for e, span in zip(non_audio, spans)}
             nodes: Dict[str, str] = {}
             blocked: Dict[tuple, bool] = {}
             for entry in keyed:
                 name, behavior = entry["name"], entry["behavior"]
                 node = nodes.setdefault(name, resolve_fn(name))
+                start, end = span_of[id(entry)]
                 if conflict_fn is not None:
                     blocked[(name, behavior)] = bool(
-                        conflict_fn(node, behavior, shot.start, shot.end)
+                        conflict_fn(node, behavior, start, end)
                     )
                 elif (name, None) not in blocked:
                     blocked[(name, None)] = bool(
-                        _call_has_keys(node, shot.start, shot.end, entry)
+                        _call_has_keys(node, start, end, entry)
                     )
 
             def _guard(name, behavior):
@@ -1022,7 +1064,7 @@ class Behaviors(_BehaviorsInternal):
                     if not _release(shot, name, behavior):
                         unreleased.add((name, behavior))
 
-            for entry, anchor in zip(non_audio, anchors):
+            for entry, anchor, span in zip(non_audio, anchors, spans):
                 obj_name, behavior = entry["name"], entry["behavior"]
                 if behavior in skip_behaviors:
                     continue
@@ -1042,7 +1084,7 @@ class Behaviors(_BehaviorsInternal):
                     continue  # recorded as failed by its release
                 try:
                     written = _call_apply(
-                        node, behavior, shot, entry.get("source_path") or "", anchor
+                        node, behavior, shot, entry.get("source_path") or "", anchor, span, entry.get("settings")
                     )
                 except Exception as exc:
                     # A missing template (an unknown name from a doc column),

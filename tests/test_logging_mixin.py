@@ -236,6 +236,42 @@ class LoggerExtTest(BaseTestCase):
         # rich-text viewer hands the handler every parameter, not the first.
         self.assertIn('?a=1&amp;b=2"', self.logger.log_link("x", "act", a=1, b=2))
 
+    def test_a_linked_message_reads_as_markup_or_as_plain_text(self):
+        """A check's message is plain text whose only markup is log links: its
+        paths carry ``<UDIM>`` and its labels ``&``. Read as markup, the text is
+        escaped and each link kept (or, for a sink that cannot follow one, shown
+        as its label); read as plain text, each link is its label.
+        REGRESSION (2026-11-27): the check-failure dialog escaped the whole
+        message and printed the links' tags; the log pane dropped ``<UDIM>``."""
+        LoggerExt.patch(self.logger)
+        link = self.logger.log_link("R&D_Shape", "reveal", node="|grp|R&D_Shape")
+        message = f"Object: {link} -> C:/tex/wood_<UDIM>.png"
+        self.assertEqual(
+            LoggerExt.linked_html(message),
+            f"Object: {link} -&gt; C:/tex/wood_&lt;UDIM&gt;.png",
+        )
+        self.assertEqual(
+            LoggerExt.linked_html(message, follow=False),
+            "Object: R&amp;D_Shape -&gt; C:/tex/wood_&lt;UDIM&gt;.png",
+        )
+        self.assertEqual(
+            LoggerExt.linked_text(message),
+            "Object: R&D_Shape -> C:/tex/wood_<UDIM>.png",
+        )
+        self.assertEqual(LoggerExt.linked_text("a <b> & c"), "a <b> & c")
+
+    def test_a_plain_sink_shows_the_visible_text_of_escaped_markup(self):
+        """A stream handler strips the tags AND decodes the entity references:
+        an escaped ``&lt;UDIM&gt;`` is the text ``<UDIM>``, never its entities.
+        A bare ``&`` that is no reference stays as written."""
+        self.logger.handlers = []
+        stream = io.StringIO()
+        handler = logging.StreamHandler(stream)
+        handler.setFormatter(LevelAwareFormatter(logger=self.logger, strip_html=True))
+        self.logger.addHandler(handler)
+        self.logger.error("wood_&lt;UDIM&gt;.png &amp; R&D &notes")
+        self.assertIn("wood_<UDIM>.png & R&D &notes", stream.getvalue())
+
     def test_spam_prevention_enabled(self):
         """Test spam prevention is enabled by default."""
         LoggerExt.patch(self.logger)
@@ -2351,6 +2387,33 @@ class RunLogTest(BaseTestCase):
         self.assertEqual(
             sorted(os.listdir(self.folder)), ["fresh.log", "kept.log", "notes.txt"]
         )
+
+
+class PlainTextFormatterTest(unittest.TestCase):
+    """The plain-text formatters strip the MESSAGE, never its ``%`` template: an
+    entity decoded there (``&percnt;``) read as a conversion, the format raised
+    and the handler dropped the line (found in review)."""
+
+    def _record(self, msg, *args):
+        return logging.LogRecord("plain", logging.INFO, __file__, 1, msg, args, None)
+
+    def _formatters(self):
+        from pythontk.core_utils.logging_mixin.logger_ext import StripHtmlFormatter
+
+        return (StripHtmlFormatter("%(message)s"), LevelAwareFormatter(strip_html=True))
+
+    def test_an_entity_that_decodes_to_a_percent_sign_is_text(self):
+        for formatter in self._formatters():
+            with self.subTest(formatter=type(formatter).__name__):
+                record = self._record("100&percnt; of %s", "abc")
+                self.assertTrue(formatter.format(record).endswith("100% of abc"))
+                self.assertEqual((record.msg, record.args), ("100&percnt; of %s", ("abc",)))
+
+    def test_markup_in_an_argument_is_stripped_too(self):
+        for formatter in self._formatters():
+            with self.subTest(formatter=type(formatter).__name__):
+                shown = formatter.format(self._record("moved %s", "<b>a &amp; b</b>"))
+                self.assertTrue(shown.endswith("moved a & b"), shown)
 
 
 if __name__ == "__main__":

@@ -141,6 +141,74 @@ class TextLayoutTest(BaseTestCase):
         )
         self.assertEqual(out.split("\n")[-1], "wood_<UDIM>.png")
 
+    def test_strip_html_leaves_the_visible_text_entities_decoded(self):
+        """An entity reference is one visible character: plain sinks show it
+        decoded, and the width math counts it once. ``&`` with no reference
+        after it is text."""
+        self.assertEqual(
+            TextLayout.strip_html("<b>a</b> &lt;UDIM&gt; &amp; R&D"), "a <UDIM> & R&D"
+        )
+        self.assertEqual(TextLayout().display_width("&lt;b&gt;"), 3)
+
+    def test_strip_html_decodes_exact_references_and_leaves_the_rest(self):
+        """Only a reference Qt also resolves is decoded: an exact entity name,
+        or a numeric reference to a character that is no control. HTML5's
+        legacy prefix rule (``&notes;`` read as ``&not`` + ``es;``) altered a
+        logged URL or command line (review 2026-11-27, reproduced)."""
+        kept = [
+            "&notes;",
+            "&copyright;",
+            "?a=1&section;2",
+            "&timesx;",
+            "&ampfoo;",
+            "--region &region;",
+            "&#0;",
+            "&#1;",
+            "&#xD800;",
+            "&#1114112;",
+        ]
+        for text in kept:
+            self.assertEqual(TextLayout.strip_html(text), text, text)
+        self.assertEqual(TextLayout.strip_html("&#60;&#x3E;&nbsp;&copy;"), "<>\xa0\xa9")
+        self.assertEqual(TextLayout.strip_html("&#150;"), "–", "as Qt maps it")
+
+    def test_strip_html_decodes_only_the_names_qt_resolves(self):
+        """Qt's rich text resolves 258 names (measured, PySide 6.10.1: HTML
+        4's plus AMP, GT, LT, QUOT, apos, percnt), not HTML5's 2125: a plain
+        sink that decoded ``&colon;`` showed a file what the pane does not
+        (review 2026-11-27). ``&lang;`` is Qt's U+2329, not HTML5's U+27E8."""
+        for text in ("&colon;", "&num;", "&NewLine;", "&Tab;"):
+            self.assertEqual(TextLayout.strip_html(text), text, text)
+        self.assertEqual(
+            TextLayout.strip_html("&apos;&percnt;&AMP;&lang;&rang;"),
+            "'%&〈〉",
+        )
+
+    def test_a_reference_to_a_control_or_an_endless_number_stays_as_written(self):
+        """``&#10;`` made two physical lines in a file where the pane shows
+        one; a reference of 5000 digits raised inside a log formatter."""
+        for text in ("a&#10;b", "a&#9;b", "a&#13;b", "&#" + "1" * 5000 + ";"):
+            self.assertEqual(TextLayout.strip_html(text), text, text[:12])
+
+    def test_a_hard_wrap_never_splits_an_entity(self):
+        """The width math counts ``&lt;`` as one column, so a cut by raw
+        characters left ``&l`` on one line and ``t;`` on the next."""
+        import re
+
+        lines = TextLayout().wrap_text("xxxxx" + "&lt;" * 6, 7)
+        self.assertGreater(len(lines), 1)
+        for line in lines:
+            self.assertNotIn("&", re.sub(r"&lt;", "", line), lines)
+            self.assertNotIn("t;", re.sub(r"&lt;", "", line), lines)
+            self.assertLessEqual(TextLayout().display_width(line), 7)
+
+    def test_table_markup_false_keeps_entity_shaped_text(self):
+        """Plain cells are text: ``R&amp;D`` is seven characters, not three."""
+        out = TextLayout().table(
+            [["R&amp;D"]], ["file"], None, 60, 160, wrap=False, markup=False
+        )
+        self.assertEqual(out.split("\n")[-1], "R&amp;D")
+
 
 if __name__ == "__main__":
     unittest.main(exit=False)

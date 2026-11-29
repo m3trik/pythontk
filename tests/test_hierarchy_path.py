@@ -71,6 +71,15 @@ class HierarchyPathTest(BaseTestCase):
         self.assertFalse(HierarchyPath.ends_with("a|bc", "c"))
         self.assertFalse(HierarchyPath.ends_with("c", "b|c"))
 
+    def test_shared_tail(self):
+        self.assertEqual(HierarchyPath.shared_tail("x|grp|leaf", "grp|leaf"), 2)
+        self.assertEqual(HierarchyPath.shared_tail("a|leaf", "b|leaf"), 1)
+        self.assertEqual(HierarchyPath.shared_tail("a|b", "a|c"), 0, "stopped at the first that differs")
+        self.assertEqual(HierarchyPath.shared_tail(["grp", "ns:leaf"], "grp|leaf"), 0, "as written by default: the leaves differ")
+        self.assertEqual(HierarchyPath.shared_tail(["grp", "ns:leaf"], "grp|leaf", namespace_separator=":"), 2)
+        self.assertEqual(HierarchyPath.shared_tail("a/b", "x/b", path_separator="/"), 1)
+        self.assertEqual(HierarchyPath.shared_tail("", "a"), 0)
+
     def test_custom_separators(self):
         self.assertEqual(HierarchyPath.leaf("a/b/c", path_separator="/"), "c")
         self.assertEqual(

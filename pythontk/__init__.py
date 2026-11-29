@@ -5,7 +5,7 @@ import os as _os
 from pythontk.core_utils.module_resolver import bootstrap_package
 
 __package__ = "pythontk"
-__version__ = "0.26.0"
+__version__ = "0.27.0"
 
 """Expose toolkit utilities with explicit resolver include maps for clarity."""
 
@@ -427,6 +427,10 @@ DEFAULT_INCLUDE = {
     ],
     "core_utils.engines.shots.manifest.manifest_placement": [
         "ManifestPlacement",
+        "PlacementScene",
+        "PlacementTarget",
+        "HelperPlan",
+        "HelperRow",
     ],
     "core_utils.engines.shots.manifest.manifest_edits": [
         "ManifestEdits",
@@ -707,6 +711,10 @@ MOVED_NAMES = {
     "Kind": ("pythontk.SceneRecords.Kind", "0.19.0"),
     "Merge": ("pythontk.SceneRecords.Merge", "0.19.0"),
     "Op": ("pythontk.MapOptimizer.Op", "0.19.0"),
+    # Aliased off the root while the released extapps imported them (from 2026-10-29, due
+    # out at 0.20.0); no extapps release since 0.9.0 does, so the window closed 2026-11-28.
+    "Call": ("pythontk.RpcJob.Call", "0.27.0"),
+    "Result": ("pythontk.RpcJob.Result", "0.27.0"),
     # Removed with the "speedrun" translation (2026-10-27, no replacement): a
     # retired template name now raises FileNotFoundError in load_mapping.
     "Mapping.retired": (
@@ -925,20 +933,11 @@ MOVED_NAMES = {
     "MeshConvert.SHADOW_WEB_NODE_FIELDS": ("pythontk.SceneRecords.SHADOWS.nodes", "0.26.0"),
     "MeshConvert.ARTICULATION_WEB_NODE_FIELDS": ("pythontk.SceneRecords.ARTICULATION.nodes", "0.26.0"),
     "HELD_UNTIL_0_22": ("pythontk.MOVED_NAMES (its rows moved there)", "0.26.0"),
+    # The build sheet's words named for their family at its most general: a
+    # placing row's pointer is a pointer, whatever is drawn at it.
+    "ManifestPlacement.ARROW": ("pythontk.ManifestPlacement.POINTER", "0.27.0"),
+    "SpotPlacement.ARROW": ("pythontk.SpotPlacement.POINTER", "0.27.0"),
 }
 
 bootstrap_package(globals(), include=DEFAULT_INCLUDE, moved=MOVED_NAMES)
 
-# Generic names off the root, like Kind / Merge / Op above, but aliased for a window:
-# the released extapps imports these two at module top and publishes off the
-# cascade, so a moved-name error would break every install that upgrades
-# pythontk alone. Chains onto the bootstrap's ``__getattr__``.
-from pythontk.core_utils.deprecation import Deprecation as _Deprecation  # noqa: E402
-
-_Deprecation.attributes(
-    globals(),
-    {"Call": "pythontk.RpcJob.Call", "Result": "pythontk.RpcJob.Result"},
-    remove_in="0.20.0",
-    since="2026-10-29",
-)
-del _Deprecation

@@ -1,0 +1,22 @@
+{
+    "cells": [
+        "label"
+    ],
+    "needs": [
+        "label"
+    ],
+    "acts": {
+        "trigger": "end",
+        "effect": "check"
+    },
+    "when": "end",
+    "says": "'{label}' is checked off the list",
+    "former": [
+        "tick"
+    ],
+    "aka": [
+        "tick",
+        "check off",
+        "mark done"
+    ]
+}

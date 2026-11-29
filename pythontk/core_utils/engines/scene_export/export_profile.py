@@ -245,8 +245,8 @@ class ExportProfile:
                 (
                     "info",
                     f"it sets Animation Clips to {clips}: the row is retired, and "
-                    "every export ships one take per shot (one whole-timeline "
-                    "take when the scene has no shots).",
+                    "every export ships the takes the shots hold (one "
+                    "whole-timeline take when the scene has no shots).",
                 )
             )
         lod_row = cls.RETIRED_LOD_ROW
@@ -770,7 +770,7 @@ class ExportProfile:
     #: out first costs milliseconds instead of the whole pipeline.
     ALWAYS_CHECKS: Tuple[str, ...] = ("check_output_writable",)
     #: The objectName the Animation Clips row saved its mode under (full /
-    #: shots / both), retired 2026-11-05: every export ships one take per shot
+    #: shots / both), retired 2026-11-05: every export ships the shots' takes
     #: (:meth:`ExportRun.from_tasks`), so a preset or a panel state still
     #: carrying it loads with the key ignored, said once
     #: (:meth:`retired_row_notes`, :meth:`retired_row_keys`).
@@ -1566,8 +1566,8 @@ class ExportRun:
                 (
                     "info",
                     f"Animation Clips {clips!r} ignored: the row is retired, and "
-                    "every export ships one take per shot (one whole-timeline "
-                    "take when the scene has no shots).",
+                    "every export ships the takes the shots hold (one "
+                    "whole-timeline take when the scene has no shots).",
                 )
             )
         if output_format == "usd":

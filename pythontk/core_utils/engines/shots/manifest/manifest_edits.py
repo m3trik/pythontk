@@ -23,6 +23,7 @@ from pythontk.core_utils.engines.shots.manifest.manifest_model import (
     BuilderObject,
     BuilderStep,
 )
+from pythontk.core_utils.engines.shots.shot_model import ShotStore
 from pythontk.net_utils.remote_file import RemoteFile
 
 __all__ = ["ManifestEdits"]
@@ -59,6 +60,8 @@ class _ManifestEditsInternal(object):
         "hidden": bool,
         "animated": bool,
         "behaviors": list,
+        "notes": str,
+        "settings": dict,
     }
 
     @classmethod
@@ -72,16 +75,32 @@ class _ManifestEditsInternal(object):
                 continue
             if key in ("name", "step") and not value.strip():
                 continue
-            if key == "behaviors" and not all(isinstance(b, str) for b in value):
-                continue
+            if key == "behaviors":
+                if not all(isinstance(b, str) for b in value):
+                    continue
+                # A scene saved before a behavior was renamed reads under its name now.
+                value = [ShotStore.BEHAVIOR_RENAMES.get(b, b) for b in value]
+            if key == "settings":
+                value = {
+                    ShotStore.BEHAVIOR_RENAMES.get(str(b), str(b)): {str(k): str(v) for k, v in own.items()}
+                    for b, own in value.items()
+                    if isinstance(own, dict) and own
+                }
+                if not value:
+                    continue
             kept[key] = value
         return kept
 
     @staticmethod
     def _same(value: Any, sheet: Any) -> bool:
-        """Whether an edit to *value* leaves the sheet's *sheet* as it was."""
+        """Whether an edit to *value* leaves the sheet's *sheet* as it was. A settings edit
+        (``{behavior: {name: value}}``) does when each value it sets is the sheet's."""
         if isinstance(value, (list, tuple)) and isinstance(sheet, (list, tuple)):
             return list(value) == list(sheet)
+        if isinstance(value, dict) and isinstance(sheet, dict) and all(isinstance(v, dict) for v in value.values()):
+            return all(
+                str((sheet.get(b) or {}).get(k, "")) == str(v) for b, own in value.items() for k, v in own.items()
+            )
         return value == sheet
 
     @staticmethod
@@ -113,11 +132,11 @@ class _ManifestEditsInternal(object):
     @staticmethod
     def _asked_behaviors(steps: Iterable[BuilderStep], types: Iterable[str]) -> frozenset:
         """The behavior types of *types* the sheet's *steps* ask for by name:
-        the word of each row written in cells (``highlight``, ``fade_out``) and,
+        the word of each row written in cells (``highlight``, ``hide``) and,
         in a step written in cells, each audio object's behaviors (its
         template's Audio option gives the clip: a person chose it for the
         sheet) -- each with the rest of its family (``Behaviors.families``:
-        ``fade_in`` asks for ``fade_out`` too, one choice).  A behavior a
+        ``show`` asks for ``hide`` too, one choice).  A behavior a
         sentence only implies is no ask.
         """
         from pythontk.core_utils.engines.shots.manifest.behaviors import Behaviors
@@ -150,9 +169,17 @@ class ManifestEdits(_ManifestEditsInternal):
             step's or an added step's.
         objects: ``{home_step_id: {sheet_name: {field: value}}}`` for
             :attr:`OBJECT_FIELDS`, keyed where the sheet lists the object
-            (a moved object's ``step`` is where it went).
+            (a moved object's ``step`` is where it went; its ``settings``,
+            ``{behavior: {name: value}}``, a behavior's own look over the
+            sheet's: a child added by hand).
         added: ``[{"step_id", "after"}]`` -- steps the sheet does not have, in
             the order they were added; each goes right after ``after``.
+        swaps: ``{step_id: [{"word", "target", "sheet", "where"}]}`` -- the
+            object a placing row happens at, chosen here (:meth:`set_swap`):
+            kept against the row's word, its first Target and the ``where``
+            the sheet had then (``""``: none, the row's own helper), so a
+            sheet that later names another object is followed and the swap
+            listed (:meth:`stale`).
 
     Example::
 
@@ -164,16 +191,22 @@ class ManifestEdits(_ManifestEditsInternal):
 
     VERSION = 1
     #: What an edit may change on a step.
-    STEP_FIELDS = ("name", "description", "hidden", "animated")
+    STEP_FIELDS = ("name", "description", "hidden", "animated", "notes")
     #: What an edit may change on an object.
-    OBJECT_FIELDS = ("name", "behaviors", "step", "hidden")
+    OBJECT_FIELDS = ("name", "behaviors", "step", "hidden", "notes", "settings")
     #: The ID a new step starts from (:meth:`add_step` numbers it unique).
     NEW_STEP_ID = "NEW_STEP"
+
+    #: The setting a placing row names its object in (``ManifestActions.WHERE``).
+    WHERE = "where"
+    #: What a swap record holds, each a string.
+    SWAP_FIELDS = ("word", "target", "sheet", "where")
 
     def __init__(self):
         self.steps: Dict[str, Dict[str, Any]] = {}
         self.objects: Dict[str, Dict[str, Dict[str, Any]]] = {}
         self.added: List[Dict[str, str]] = []
+        self.swaps: Dict[str, List[Dict[str, str]]] = {}
 
     # ---- persistence -------------------------------------------------------
 
@@ -184,6 +217,7 @@ class ManifestEdits(_ManifestEditsInternal):
             "steps": copy.deepcopy(self.steps),
             "objects": copy.deepcopy(self.objects),
             "added": copy.deepcopy(self.added),
+            "swaps": copy.deepcopy(self.swaps),
         }
 
     @classmethod
@@ -220,6 +254,15 @@ class ManifestEdits(_ManifestEditsInternal):
                         "after": str(record.get("after") or ""),
                     }
                 )
+        for step_id, records in _section("swaps", dict).items():
+            for record in records if isinstance(records, list) else ():
+                if (
+                    isinstance(record, dict)
+                    and all(isinstance(record.get(k), str) for k in cls.SWAP_FIELDS)
+                    and record["word"]
+                    and record["where"].strip()
+                ):
+                    edits.swaps.setdefault(str(step_id), []).append({k: record[k] for k in cls.SWAP_FIELDS})
         return edits
 
     # ---- the scene's layers --------------------------------------------------
@@ -467,11 +510,12 @@ class ManifestEdits(_ManifestEditsInternal):
     @property
     def has_edits(self) -> bool:
         """Whether there is anything to apply (or to reset)."""
-        return bool(self.steps or self.objects or self.added)
+        return bool(self.steps or self.objects or self.added or self.swaps)
 
     def count(self) -> int:
-        """How many edits there are: one per edited field, one per added step."""
-        n = len(self.added)
+        """How many edits there are: one per edited field, one per added step,
+        one per swap."""
+        n = len(self.added) + sum(len(records) for records in self.swaps.values())
         n += sum(len(record) for record in self.steps.values())
         n += sum(
             len(record)
@@ -561,7 +605,43 @@ class ManifestEdits(_ManifestEditsInternal):
                     by_id[record["step"]], record.get("name", name)
                 ):
                     out.append(f"{home} / {name}: {record['step']} lists it already")
+        for step_id, records in self.swaps.items():
+            rows = [self.row_identity(row) for row in getattr(by_id.get(step_id), "rows", None) or ()]
+            for record in records:
+                if (record["word"], record["target"], record["sheet"]) in rows:
+                    continue
+                now = next((sheet for word, target, sheet in rows if (word, target) == (record["word"], record["target"])), None)
+                label = f"{step_id} / {record['word']} {record['target']}".rstrip()
+                if now is None:
+                    out.append(f"{label}: no such row")
+                else:
+                    said = f"names '{now}'" if now else "names no object (its own helper)"
+                    out.append(f"{label}: the sheet's row now {said}, so its swap to '{record['where']}' is not used")
         return out
+
+    @classmethod
+    def row_identity(cls, row: Dict[str, Any]) -> Tuple[str, str, str]:
+        """``(word, target, sheet where)``: what a swap of placing *row* is kept
+        against -- its word, its first Target and the ``where`` the sheet gives
+        it (``""``: none), as the sheet writes them; a row :meth:`apply` swapped
+        answers with the sheet's own ``where``."""
+        settings = row.get("settings") or {}
+        sheet = row.get("sheet") or {}
+        where = sheet[cls.WHERE] if cls.WHERE in sheet else settings.get(cls.WHERE)
+        targets = row.get("assets") or ()
+        return (
+            str(row.get("word") or ""),
+            str(targets[0]) if targets else "",
+            str(where or "").strip(),
+        )
+
+    def swap_of(self, step_id: str, row: Dict[str, Any]) -> Optional[str]:
+        """The object a swap chose for placing *row* of *step_id*, or ``None``."""
+        key = self.row_identity(row)
+        for record in self.swaps.get(step_id, ()):
+            if (record["word"], record["target"], record["sheet"]) == key:
+                return record["where"]
+        return None
 
     # ---- edits -------------------------------------------------------------
 
@@ -615,9 +695,11 @@ class ManifestEdits(_ManifestEditsInternal):
         Parameters:
             field: One of :attr:`OBJECT_FIELDS` -- ``name`` (a string),
                 ``behaviors`` (a list of names), ``step`` (the step it moves
-                to; *home* moves it back), ``hidden`` (a bool).
+                to; *home* moves it back), ``hidden`` (a bool), ``settings``
+                (``{behavior: {name: value}}``: each behavior's own look).
             sheet: The sheet's value of *field* -- defaults to *sheet_name*,
-                *home* and ``False``; required for ``behaviors``.
+                *home* and ``False`` (``{}`` for ``settings``: the sheet sets
+                none); required for ``behaviors``.
 
         Raises:
             ValueError: An unknown field, an empty name or step, or no *sheet*
@@ -626,7 +708,7 @@ class ManifestEdits(_ManifestEditsInternal):
         if field not in self.OBJECT_FIELDS:
             raise ValueError(f"Not an object field: {field!r}")
         if sheet is _UNSET:
-            defaults = {"name": sheet_name, "step": home, "hidden": False}
+            defaults = {"name": sheet_name, "step": home, "hidden": False, "settings": {}}
             if field not in defaults:
                 raise ValueError(f"The sheet's {field} is needed to edit it")
             sheet = defaults[field]
@@ -636,6 +718,12 @@ class ManifestEdits(_ManifestEditsInternal):
                 raise ValueError(f"An object needs a {field}")
         elif field == "hidden":
             value = bool(value)
+        elif field == "notes":
+            value = str(value)  # as typed: a comment for people
+        elif field == "settings":
+            value = {
+                str(b): {str(k): str(v) for k, v in (own or {}).items()} for b, own in dict(value).items() if own
+            }
         else:
             value = [str(b) for b in value]
         records = self.objects.setdefault(home, {})
@@ -735,11 +823,46 @@ class ManifestEdits(_ManifestEditsInternal):
                     renamed += 1
         return renamed
 
+    def set_swap(self, step_id: str, row: Dict[str, Any], where: str) -> None:
+        """Make *where* the object placing *row* of step *step_id* happens at --
+        over the ``where`` the sheet gives it, its own helper where it gives
+        none.  The sheet's own (:meth:`row_identity`) drops the swap instead.
+
+        Raises:
+            ValueError: *row* places nothing (no word), or *where* is empty.
+        """
+        where = str(where or "").strip()
+        word, target, sheet = self.row_identity(row)
+        if not word:
+            raise ValueError("Only a row with a word is swapped")
+        if not where:
+            raise ValueError("A swap names the object the row happens at")
+        self.revert_swap(step_id, row)
+        if where != sheet:
+            self.swaps.setdefault(step_id, []).append(
+                {"word": word, "target": target, "sheet": sheet, "where": where}
+            )
+
+    def revert_swap(self, step_id: str, row: Dict[str, Any]) -> bool:
+        """Drop the swap of placing *row* of *step_id*: the sheet's object
+        again.  Returns whether there was one."""
+        key = self.row_identity(row)
+        records = self.swaps.get(step_id) or []
+        kept = [r for r in records if (r["word"], r["target"], r["sheet"]) != key]
+        if len(kept) == len(records):
+            return False
+        if kept:
+            self.swaps[step_id] = kept
+        else:
+            del self.swaps[step_id]
+        return True
+
     def clear(self) -> None:
         """Drop every edit: the sheet as-is."""
         self.steps.clear()
         self.objects.clear()
         self.added.clear()
+        self.swaps.clear()
 
     # ---- composing ---------------------------------------------------------
 
@@ -788,6 +911,9 @@ class ManifestEdits(_ManifestEditsInternal):
             if "animated" in record:
                 step.sheet["animated"] = step.animated
                 step.animated = record["animated"]
+            if "notes" in record:
+                step.sheet["notes"] = step.notes
+                step.notes = record["notes"]
 
         moves: List[Tuple[BuilderObject, BuilderStep, BuilderStep]] = []
         for home, records in self.objects.items():
@@ -799,6 +925,7 @@ class ManifestEdits(_ManifestEditsInternal):
             by_name: Dict[str, BuilderObject] = {}
             for obj in step.objects:
                 by_name.setdefault(obj.name, obj)
+            renamed: Dict[str, str] = {}
             for sheet_name, record in records.items():
                 obj = by_name.get(sheet_name)
                 if obj is None:
@@ -806,9 +933,18 @@ class ManifestEdits(_ManifestEditsInternal):
                 if "behaviors" in record:
                     obj.sheet["behaviors"] = list(obj.behaviors)
                     obj.behaviors = list(record["behaviors"])
+                own = {b: s for b, s in (record.get("settings") or {}).items() if b in obj.behaviors}
+                if own:
+                    obj.sheet["settings"] = {b: dict(step.look_settings.get((sheet_name, b)) or {}) for b in own}
+                    for b, settings in own.items():
+                        step.look_settings[(sheet_name, b)] = dict(step.look_settings.get((sheet_name, b)) or {}, **settings)
                 if "name" in record:
                     obj.sheet["name"] = obj.name
                     obj.name = record["name"]
+                    renamed[sheet_name] = record["name"]
+                if "notes" in record:
+                    obj.sheet["notes"] = obj.notes
+                    obj.notes = record["notes"]
                 target = by_id.get(record.get("step", home))
                 if record.get("hidden") or (target is not None and target is not step):
                     step.objects.remove(obj)
@@ -816,12 +952,30 @@ class ManifestEdits(_ManifestEditsInternal):
                         obj.sheet["step"] = home
                         if not record.get("hidden"):
                             moves.append((obj, step, target))
+            if renamed:  # the looks its rows gave it follow the object to its name
+                for table in ("look_settings", "look_takes"):
+                    looks = getattr(step, table)
+                    setattr(step, table, {(renamed.get(n, n), b): v for (n, b), v in looks.items()})
         for obj, home_step, target in moves:
             if self._find(target, obj.name) is None:
                 target.objects.append(obj)
+                for table in ("look_settings", "look_takes"):  # ...and to its step
+                    looks = getattr(home_step, table)
+                    for key in [k for k in looks if k[0] == obj.name]:
+                        getattr(target, table).setdefault(key, looks.pop(key))
             else:  # the step lists that name already (the sheet's since): stale
                 del obj.sheet["step"]
                 home_step.objects.append(obj)
+
+        for step_id, records in self.swaps.items():
+            step = by_id.get(step_id)
+            for row in getattr(step, "rows", None) or ():
+                key = self.row_identity(row)
+                record = next((r for r in records if (r["word"], r["target"], r["sheet"]) == key), None)
+                if record is None:
+                    continue
+                row["sheet"] = dict(row.get("sheet") or {}, **{self.WHERE: key[2]})
+                row["settings"] = dict(row.get("settings") or {}, **{self.WHERE: record["where"]})
 
         hidden = set(self.hidden_steps())
         return [step for step in out if step.step_id not in hidden]

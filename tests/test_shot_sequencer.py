@@ -331,6 +331,19 @@ class TestTopology(_SequencerTest):
         self.assertEqual(tail.objects, ["b"])
         self.assertBounds(("A", 1, 10), ("B", 15, 20), ("B_2", 20, 30), ("C", 35, 50))
 
+    def test_a_split_names_its_tail_the_next_of_its_family(self):
+        """Bug: a split named its tail ``<name>_2``, made unique, so a tail
+        split again, or its head split a second time, was ``B_2_2``
+        (scripts-a6's review of the demo, 2026-11-28). A tail is its family's
+        next, ``<root>_<n>`` from 2: the root the shot's name, less the
+        ``_<n>`` a split gave it while that root still names a shot or the
+        step it links to. A name of its own keeps its number (``SH_2``)."""
+        tail = self.seq.split_shot(self.sid("B"), 20)
+        self.assertEqual(self.seq.split_shot(self.sid("B"), 17).name, "B_3")
+        self.assertEqual(self.seq.split_shot(tail.shot_id, 25).name, "B_4")
+        self.seq.store.update_shot(self.sid("C"), name="SH_2")
+        self.assertEqual(self.seq.split_shot(self.sid("SH_2"), 40).name, "SH_2_2")
+
     def test_split_with_a_gap_ripples_the_tail(self):
         self.seq.split_shot(self.sid("B"), 22, name="B2", gap=4)
         self.assertBounds(("A", 1, 10), ("B", 15, 22), ("B2", 26, 34), ("C", 39, 54))
@@ -360,7 +373,7 @@ class TestTopology(_SequencerTest):
         store = self.seq.store
         self.assertEqual(
             {store.shot_by_id(i).name: step for i, step in store.step_links().items()},
-            {"B01_2": "B01", "B01_2_2": "B01"},
+            {"B01_2": "B01", "B01_3": "B01"},  # its step's family (the head is B)
         )
         clips = store.to_export_view()[SceneRecords.SHOTS.key]["shots"]
         self.assertFalse([c for c in clips if "section" in c])

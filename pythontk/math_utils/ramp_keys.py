@@ -1,6 +1,6 @@
 # !/usr/bin/python
 # coding=utf-8
-"""Render-effect key timelines -- the pulse and fade shapes, as ``(frame, value)`` pairs.
+"""Render-effect key timelines -- the pulse, fade and dip shapes, as ``(frame, value)`` pairs.
 
 Pure and DCC-agnostic: what a keyer WRITES, planned before anything is written.
 mayatk's and blendertk's render-effect writers key exactly these pairs, and the
@@ -91,6 +91,7 @@ class RampKeys:
         lead_in: Optional[float] = None,
         lead_out: Optional[float] = None,
         whole_frames: bool = True,
+        cycles: Optional[int] = None,
     ) -> List[Key]:
         """A repeating bright/dim pulse over ``start..end``, bracketed dim at both ends.
 
@@ -116,6 +117,11 @@ class RampKeys:
                 to :attr:`WHOLE_FRAME_GAP_MIN`. The cycle still advances by the
                 exact *period*, so only each key's placement is rounded and the
                 cadence does not accumulate the rounding error.
+            cycles: How many cycles the train beats before it comes up once
+                more and holds bright to the trail-out; ``None`` or below 0 (no
+                limit): as many as the window holds. 0 holds bright from the
+                lead-in, a steady glow. A count the window cannot hold is cut by
+                it, as an unlimited train is.
 
         Returns:
             ``[(frame, value), ...]`` sorted by frame, one value per frame (a
@@ -145,7 +151,9 @@ class RampKeys:
         keys: Dict[float, float] = {start: 0.0}  # the backward hold is dim
         last = None
         t0 = train_start
-        while t0 < train_end:
+        counted = cycles is not None and cycles >= 0
+        beaten = 0
+        while t0 < train_end and not (counted and beaten >= cycles):
             for offset, value in cycle:
                 (t,) = cls.frames(whole_frames, t0 + offset)
                 if t > train_end:
@@ -153,6 +161,12 @@ class RampKeys:
                 keys[t] = value
                 last = value
             t0 += period
+            beaten += 1
+        if counted and beaten >= cycles and t0 < train_end:
+            # The count beaten inside the window: up once more, as the next beat
+            # would come up, and held there to the trail-out.
+            (t,) = cls.frames(whole_frames, t0)
+            keys[t] = last = 1.0
         # The train's last value is stated at the cut, so the trail-out falls
         # over the gap it was given rather than over whatever is left of the
         # cycle it interrupted.
@@ -185,6 +199,46 @@ class RampKeys:
         start, end = cls.frames(whole_frames, start, end)
         low, high = (0.0, 1.0) if direction == "in" else (1.0, 0.0)
         return [(start, low), (end, high)]
+
+    @classmethod
+    def dip(
+        cls,
+        start: float,
+        end: float,
+        level: float,
+        ramp: float,
+        whole_frames: bool = True,
+    ) -> List[Key]:
+        """Down from 1 to *level* over *ramp* frames, held, and back to 1 by *end*.
+
+        A ghost's shape: the part goes see-through and comes back. Ramps too long
+        for the range meet in its middle (three keys); a range of no length plans
+        nothing. The ends are always 1, the last key included, since a host
+        holds it: on whole frames a ramp takes at least one (a shorter one has
+        no frame for the level), and a range with no frame between its ends
+        stays at 1.
+
+        Parameters:
+            start: First frame (the value is 1 here).
+            end: Last frame (1 again).
+            level: The value held between the ramps.
+            ramp: Frames each ramp takes.
+            whole_frames: Snap the keys to whole frames (the default).
+        """
+        start, end = float(start), float(end)
+        if end <= start:
+            return []
+        ramp = max(0.0, float(ramp))
+        if whole_frames:
+            ramp = max(ramp, 1.0)
+        ramp = min(ramp, (end - start) / 2.0)
+        down, up = cls.frames(whole_frames, start + ramp, end - ramp)
+        start, end = cls.frames(whole_frames, start, end)
+        if end <= start:
+            return []
+        keys: Dict[float, float] = {down: float(level), up: float(level)}
+        keys[start] = keys[end] = 1.0  # the ends win a frame the level rounded onto
+        return sorted(keys.items())
 
     @classmethod
     def fade_loop(

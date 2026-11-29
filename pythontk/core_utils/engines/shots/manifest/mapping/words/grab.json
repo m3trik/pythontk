@@ -1,0 +1,21 @@
+{
+    "cells": [
+        "target"
+    ],
+    "needs": [
+        "target"
+    ],
+    "acts": {
+        "trigger": "select",
+        "effect": "grab"
+    },
+    "when": "user",
+    "says": "Selecting {target} puts it in hand",
+    "former": [
+        "take"
+    ],
+    "aka": [
+        "pick up",
+        "take in hand"
+    ]
+}

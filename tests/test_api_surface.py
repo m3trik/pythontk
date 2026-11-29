@@ -636,6 +636,19 @@ class TestSearchAndDescribe(_PackageCase):
             with self.assertRaises(ValueError):
                 ApiSurface.search("x", packages=["no_such_package_here"])
 
+    def test_a_question_no_symbol_names_whole_finds_those_naming_most_of_it(self):
+        """Bug: a question in plain words ("the area of a box by its width
+        and depth") found nothing where no one summary held every word, so a
+        tool that existed was written again.
+        Fixed: 2026-11-27 (the nearest, when none names every word)."""
+        with self.registered():
+            found = [r["target"] for r in ApiSurface.search("the area of a box by its width and depth")]
+            self.assertEqual(found[0], f"{self.BOX}.measure_box", "the most of its words, filler aside")
+            self.assertIn(f"{self.BOX}.area_of", found)
+            self.assertEqual(ApiSurface.search("zzz qqq"), [], "a question nothing names finds nothing")
+            (box,) = ApiSurface.search("box area width")
+            self.assertEqual(box["target"], f"{self.BOX}.measure_box", "every word named: those alone, as before")
+
     def test_a_default_search_skips_a_registered_package_it_cannot_locate(self):
         """One editable install that is no package here (a single module, a
         distribution named unlike its import) never costs the rest."""

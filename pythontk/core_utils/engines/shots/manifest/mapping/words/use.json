@@ -1,0 +1,111 @@
+{
+    "cells": [
+        "target",
+        "with",
+        "clip",
+        "members"
+    ],
+    "needs": [
+        "target",
+        "clip"
+    ],
+    "needs_if": {
+        "trigger=near": [
+            "with"
+        ]
+    },
+    "acts": {
+        "trigger": "select",
+        "effect": "play"
+    },
+    "take": true,
+    "when": "user",
+    "settings": {
+        "trigger": {
+            "choices": [
+                "select",
+                "hold",
+                "near"
+            ],
+            "default": "select"
+        },
+        "hold": {},
+        "release": {
+            "choices": [
+                "stop",
+                "rewind"
+            ],
+            "default": "stop"
+        }
+    },
+    "says": {
+        "": "Selecting {target}[ with {with} in hand] plays {clip}",
+        "trigger=hold": "Holding {target}[ with {with} in hand] plays {clip}",
+        "trigger=near": "Bringing {with} to {target} plays {clip}"
+    },
+    "aka": [
+        "operate",
+        "act on",
+        "press",
+        "push",
+        "turn"
+    ],
+    "children": [
+        {
+            "name": "click",
+            "title": "Click",
+            "settings": {
+                "trigger": "select"
+            }
+        },
+        {
+            "name": "hold",
+            "title": "Press and hold",
+            "settings": {
+                "trigger": "hold"
+            },
+            "aka": [
+                "press and hold"
+            ]
+        },
+        {
+            "name": "timed hold",
+            "title": "Held for a time",
+            "settings": {
+                "trigger": "hold",
+                "hold": ""
+            },
+            "aka": [
+                "timed press"
+            ]
+        },
+        {
+            "name": "near",
+            "title": "Place a part in its slot",
+            "settings": {
+                "trigger": "near"
+            },
+            "aka": [
+                "place",
+                "insert",
+                "fit",
+                "slot in"
+            ]
+        },
+        {
+            "name": "with a tool",
+            "title": "With a tool in hand",
+            "cells": {
+                "with": ""
+            }
+        },
+        {
+            "name": "rewinds",
+            "title": "Held, rewinding when let go",
+            "settings": {
+                "trigger": "hold",
+                "release": "rewind"
+            }
+        }
+    ]
+}

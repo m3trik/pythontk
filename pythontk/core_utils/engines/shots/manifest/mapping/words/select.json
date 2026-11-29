@@ -1,0 +1,29 @@
+{
+    "cells": [
+        "target",
+        "to"
+    ],
+    "needs": [
+        "target"
+    ],
+    "acts": {
+        "trigger": "select",
+        "effect": "advance"
+    },
+    "when": "user",
+    "says": "Selecting {target} goes on[ to step {to}]",
+    "aka": [
+        "choose",
+        "pick",
+        "click on"
+    ],
+    "children": [
+        {
+            "name": "to a step",
+            "title": "To a named step",
+            "cells": {
+                "to": ""
+            }
+        }
+    ]
+}
