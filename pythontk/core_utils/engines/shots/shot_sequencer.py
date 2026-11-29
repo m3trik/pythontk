@@ -683,7 +683,9 @@ class ShotSequencer(_ShotSequencerHooks):
         its number (``SH_2``'s tail is ``SH_2_2``; ``IN_01``'s, ``IN_01_2``)."""
         root, _, number = shot.name.rpartition("_")
         if root and number.isdigit() and int(number) >= 2 and number[0] != "0":
-            key = lambda name: str(name).casefold()
+            def key(name):
+                return str(name).casefold()
+
             family = {key(s.name) for s in self.store.shots if s is not shot}
             step = (shot.metadata or {}).get("step") or self.store.step_links().get(
                 shot.shot_id
