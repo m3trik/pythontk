@@ -101,8 +101,9 @@
         },
         {
             "name": "rewinds",
-            "title": "Rewinds when let go",
+            "title": "Held, rewinding when let go",
             "settings": {
+                "trigger": "hold",
                 "release": "rewind"
             }
         }

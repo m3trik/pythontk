@@ -144,7 +144,7 @@ chips, the search and this table. A row is a child when it has what the child se
 | | outer shell only; across steps | `inside=off`; `until=` the row's |
 | `select` | to a named step | To, the row's |
 | `use` | click; press and hold; held for a time | `trigger=select`; `trigger=hold`; `trigger=hold` and `hold=` the row's |
-| | place a part in its slot; with a tool in hand; rewinds when let go | `trigger=near`; With, the row's; `release=rewind` |
+| | place a part in its slot; with a tool in hand; held, rewinding when let go | `trigger=near`; With, the row's; `trigger=hold` and `release=rewind` |
 | `button` | next; go to a step; restart; exit; a wrong answer | To `next`; To, the row's; To `restart`; To `exit`; To `retry` |
 | | shown as the step starts | `when=start` |
 | `answer` | one value; any other value | Label, the row's; Label `*` |
