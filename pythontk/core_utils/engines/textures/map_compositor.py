@@ -424,7 +424,8 @@ class MapCompositor(ptk.LoggingMixin):
         counts: Dict[Tuple[int, int, int, int], int] = {}
         for arr in arrays:
             for px in (arr[0, 0], arr[0, -1], arr[-1, 0], arr[-1, -1]):
-                key = tuple(int(v) for v in px)
+                # A transparent corner is transparent whatever RGB lies under it: keyed on alpha alone.
+                key = (0, 0, 0, 0) if int(px[3]) == 0 else tuple(int(v) for v in px)
                 counts[key] = counts.get(key, 0) + 1
         if not counts:
             return None
