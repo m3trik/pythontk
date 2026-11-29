@@ -1,0 +1,21 @@
+{
+    "cells": [
+        "target",
+        "clip"
+    ],
+    "needs": [
+        "target"
+    ],
+    "acts": {
+        "trigger": "start",
+        "effect": "appear"
+    },
+    "when": "start",
+    "settings": {
+        "fade": {
+            "type": "number",
+            "min": 0
+        }
+    },
+    "says": "{target} fades in"
+}

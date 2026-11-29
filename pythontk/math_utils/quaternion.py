@@ -46,6 +46,9 @@ class Quaternion:
     #: Under this ``cos`` of the middle angle an Euler triple is at gimbal
     #: lock (:meth:`matrix_euler`).
     GIMBAL = 1.0e-6
+    #: Under this ``sin`` of the angle between them a forward runs along an
+    #: up (:meth:`look_rotation`): the up then gives no way to turn.
+    ALONG = 1.0e-9
 
     @staticmethod
     def multiply(a: Sequence[float], b: Sequence[float]) -> Quat:
@@ -146,6 +149,50 @@ class Quaternion:
         q = [0.0, 0.0, 0.0, (m[k][j] - m[j][k]) / s]
         q[i], q[j], q[k] = 0.25 * s, (m[j][i] + m[i][j]) / s, (m[k][i] + m[i][k]) / s
         return (q[0], q[1], q[2], q[3])
+
+    @classmethod
+    def look_rotation(
+        cls,
+        forward: Sequence[float],
+        up: Sequence[float] = (0.0, 1.0, 0.0),
+        fallback_up: Optional[Sequence[float]] = None,
+    ) -> Quat:
+        """The rotation turning ``+Z`` to *forward* with ``+Y`` as near *up* as
+        that leaves it (Unity's ``Quaternion.LookRotation``): its ``X`` is
+        ``Y x Z``. Where *forward* runs along *up* (an arrow straight down),
+        *fallback_up* stands in for *up* -- else the world axis least along
+        *forward* -- so the rotation never spins about it. Neither vector
+        need be of unit length. A frame's axes are the columns of
+        :meth:`to_matrix` of the result.
+
+        Raises:
+            ValueError: *forward* has no length.
+        """
+
+        def unit(v: Sequence[float]) -> Optional[List[float]]:
+            n = math.sqrt(sum(c * c for c in v))
+            return None if n < cls.DEGENERATE else [c / n for c in v]
+
+        z = unit(forward)
+        if z is None:
+            raise ValueError("a rotation looks along a forward with a length")
+
+        def level(u: Sequence[float]) -> Optional[List[float]]:
+            u = unit(u)
+            if u is None:
+                return None
+            d = sum(a * b for a, b in zip(u, z))
+            rest = [a - d * b for a, b in zip(u, z)]
+            return unit(rest) if math.sqrt(sum(c * c for c in rest)) >= cls.ALONG else None
+
+        y = level(up)
+        if y is None and fallback_up is not None:
+            y = level(fallback_up)
+        if y is None:
+            least = min(range(3), key=lambda i: abs(z[i]))
+            y = level([1.0 if i == least else 0.0 for i in range(3)])
+        x = [y[1] * z[2] - y[2] * z[1], y[2] * z[0] - y[0] * z[2], y[0] * z[1] - y[1] * z[0]]
+        return cls.from_matrix([[x[r], y[r], z[r]] for r in range(3)])
 
     @classmethod
     def matrix_euler(cls, order: str, m: Sequence[Sequence[float]]) -> Vec:

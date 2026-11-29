@@ -498,6 +498,17 @@ class StrTest(BaseTestCase):
     # truncate Tests
     # -------------------------------------------------------------------------
 
+    def test_counted_says_a_count_with_its_noun_singular_for_one_alone(self):
+        """A count in product copy reads as English, never "1 row(s)" (the Shot Manifest's and
+        Unity's summaries, 2026-11-28). Added: 2026-11-28"""
+        self.assertEqual(StrUtils.counted(1, "row"), "1 row")
+        self.assertEqual(StrUtils.counted(0, "warning"), "0 warnings")
+        self.assertEqual(StrUtils.counted(31, "row"), "31 rows")
+        self.assertEqual(StrUtils.counted(2, "match", "matches"), "2 matches", "an irregular plural given")
+        self.assertEqual(StrUtils.counted(1, "match", "matches"), "1 match")
+        self.assertEqual(StrUtils.counted(3, "local edit"), "3 local edits", "the last word takes the plural")
+        self.assertEqual(StrUtils.counted(1.0, "shot"), "1 shot", "a whole float reads as an integer")
+
     def test_truncate_start(self):
         """Test truncate from start (default)."""
         self.assertEqual(StrUtils.truncate("12345678", 4), "..5678")

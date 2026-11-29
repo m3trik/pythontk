@@ -91,6 +91,7 @@ class RampKeys:
         lead_in: Optional[float] = None,
         lead_out: Optional[float] = None,
         whole_frames: bool = True,
+        cycles: Optional[int] = None,
     ) -> List[Key]:
         """A repeating bright/dim pulse over ``start..end``, bracketed dim at both ends.
 
@@ -116,6 +117,11 @@ class RampKeys:
                 to :attr:`WHOLE_FRAME_GAP_MIN`. The cycle still advances by the
                 exact *period*, so only each key's placement is rounded and the
                 cadence does not accumulate the rounding error.
+            cycles: How many cycles the train beats before it comes up once
+                more and holds bright to the trail-out; ``None`` or below 0 (no
+                limit): as many as the window holds. 0 holds bright from the
+                lead-in, a steady glow. A count the window cannot hold is cut by
+                it, as an unlimited train is.
 
         Returns:
             ``[(frame, value), ...]`` sorted by frame, one value per frame (a
@@ -145,7 +151,9 @@ class RampKeys:
         keys: Dict[float, float] = {start: 0.0}  # the backward hold is dim
         last = None
         t0 = train_start
-        while t0 < train_end:
+        counted = cycles is not None and cycles >= 0
+        beaten = 0
+        while t0 < train_end and not (counted and beaten >= cycles):
             for offset, value in cycle:
                 (t,) = cls.frames(whole_frames, t0 + offset)
                 if t > train_end:
@@ -153,6 +161,12 @@ class RampKeys:
                 keys[t] = value
                 last = value
             t0 += period
+            beaten += 1
+        if counted and beaten >= cycles and t0 < train_end:
+            # The count beaten inside the window: up once more, as the next beat
+            # would come up, and held there to the trail-out.
+            (t,) = cls.frames(whole_frames, t0)
+            keys[t] = last = 1.0
         # The train's last value is stated at the cut, so the trail-out falls
         # over the gap it was given rather than over whatever is left of the
         # cycle it interrupted.

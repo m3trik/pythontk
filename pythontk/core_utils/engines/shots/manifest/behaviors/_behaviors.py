@@ -29,7 +29,7 @@ import logging
 from pathlib import Path
 from typing import Any, Callable, Collection, Dict, Iterable, List, Optional, Tuple
 
-from pythontk import Codec, TemplateSet
+from pythontk import Codec, StrUtils, TemplateSet
 
 from pythontk.core_utils.engines.shots.effect_recipe import EffectRecipe
 from pythontk.core_utils.engines.shots.manifest.behaviors._spec import BehaviorSpec
@@ -368,13 +368,20 @@ class Behaviors(_BehaviorsInternal):
         return entry.get("kind") == "audio" or bool(entry.get("source_path"))
 
     @staticmethod
-    def look_span(shot: Any, take: Optional[str] = None, store: Any = None) -> Tuple[float, float]:
+    def look_span(shot: Any, take: Optional[str] = None, store: Any = None, until: str = "") -> Tuple[float, float]:
         """The frames a look is keyed over: the span of the take its row names in Clip (*take*, as *store* holds it
-        for *shot*), else the shot's own -- for a look naming none, or a take the shot does not hold."""
+        for *shot*), else the shot's own -- for a look naming none, or a take the shot does not hold. A row's span
+        naming a later step (*until*, its ``until`` setting: a ghost that lasts across shots) runs from its shot's
+        start to where that step's shot starts, as a span means in every tool ("until that step starts"); ``step``,
+        or a step with no later shot, is its own."""
         if take and store is not None:
             for name, start, end in store.takes_of(shot) or ():
                 if name == take:
                     return float(start), float(end)
+        if until and until.lower() != "step" and store is not None:
+            later = store.shot_by_name(StrUtils.to_legal_name(until.upper()))
+            if later is not None and float(later.start) > float(shot.start):
+                return float(shot.start), float(later.start)
         return float(shot.start), float(shot.end)
 
     @staticmethod
@@ -404,14 +411,15 @@ class Behaviors(_BehaviorsInternal):
 
     @staticmethod
     def label(name: str) -> str:
-        """A behavior's name as people read it: ``"highlight"`` ->
+        """A behavior's name as people read it, kept short: ``"highlight"`` ->
         ``"Highlight"``; a template of a family (:meth:`family_of`) its
-        family's, then how it sets it -- ``"fade_in"`` -> ``"Fade · in"``."""
+        family's, then how it sets it -- ``"fade_in"`` -> ``"Fade in"`` (as the
+        Unity Manifest's chips read). :meth:`from_cell` reads either back."""
         if not name:
             return ""
         family, variant = Behaviors._family_variant(name)
         if variant:
-            return f"{Behaviors.label(family)} · {variant}"
+            return f"{Behaviors.label(family)} {variant}"
         return name.replace("_", " ").title()
 
     @staticmethod
@@ -885,6 +893,7 @@ class Behaviors(_BehaviorsInternal):
             apply_fn, "", "", 0.0, 0.0, source_path="", anchor_override=0.0
         )
         apply_takes_source = binds(apply_fn, "", "", 0.0, 0.0, source_path="")
+        apply_takes_settings = binds(apply_fn, "", "", 0.0, 0.0, settings={})
 
         def _call_exists(obj_name, entry):
             if exists_takes_entry:
@@ -901,10 +910,12 @@ class Behaviors(_BehaviorsInternal):
             def resolve_fn(name):
                 return name
 
-        def _call_apply(node, behavior, shot, source_path, anchor, span=None):
+        def _call_apply(node, behavior, shot, source_path, anchor, span=None, settings=None):
             """The richest form *apply_fn* takes, over *span* (the shot's when
-            none); returns what it reports keying."""
+            none), with the row's own *settings* where it takes them; returns
+            what it reports keying."""
             start, end = span or (shot.start, shot.end)
+            own = {"settings": settings} if settings and apply_takes_settings else {}
             if anchor is not None and apply_takes_anchor:
                 return apply_fn(
                     node,
@@ -913,10 +924,11 @@ class Behaviors(_BehaviorsInternal):
                     end,
                     source_path=source_path,
                     anchor_override=anchor,
+                    **own,
                 )
             if apply_takes_source:
-                return apply_fn(node, behavior, start, end, source_path=source_path)
-            return apply_fn(node, behavior, start, end)
+                return apply_fn(node, behavior, start, end, source_path=source_path, **own)
+            return apply_fn(node, behavior, start, end, **own)
 
         applied: list = []
         skipped: list = []
@@ -1006,7 +1018,8 @@ class Behaviors(_BehaviorsInternal):
             # Turned-off behaviors still took their place in the anchors.
             keyed = [e for e in non_audio if e["behavior"] not in skip_behaviors]
             # Each look over the take its row names, else over the shot.
-            spans = [Behaviors.look_span(shot, e.get("take"), store) for e in non_audio]
+            spans = [Behaviors.look_span(shot, e.get("take"), store, (e.get("settings") or {}).get("until", ""))
+                     for e in non_audio]
             span_of = {id(e): span for e, span in zip(non_audio, spans)}
             nodes: Dict[str, str] = {}
             blocked: Dict[tuple, bool] = {}
@@ -1058,7 +1071,7 @@ class Behaviors(_BehaviorsInternal):
                     continue  # recorded as failed by its release
                 try:
                     written = _call_apply(
-                        node, behavior, shot, entry.get("source_path") or "", anchor, span
+                        node, behavior, shot, entry.get("source_path") or "", anchor, span, entry.get("settings")
                     )
                 except Exception as exc:
                     # A missing template (an unknown name from a doc column),

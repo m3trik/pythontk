@@ -1,0 +1,43 @@
+{
+    "cells": [
+        "target"
+    ],
+    "needs": [
+        "target"
+    ],
+    "acts": {
+        "trigger": "start",
+        "look": "xray"
+    },
+    "when": "start",
+    "settings": {
+        "until": {
+            "type": "span"
+        },
+        "opacity": {
+            "type": "number",
+            "min": 0.01,
+            "max": 1
+        },
+        "fade": {
+            "type": "number",
+            "min": 0
+        },
+        "edge": {
+            "type": "number",
+            "min": 0,
+            "max": 1
+        },
+        "falloff": {
+            "type": "number",
+            "min": 0,
+            "max": 1,
+            "default": 0.5
+        },
+        "inside": {
+            "type": "flag",
+            "default": "on"
+        }
+    },
+    "says": "{target} is ghosted[ until {until}]"
+}

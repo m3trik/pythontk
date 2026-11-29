@@ -160,7 +160,10 @@ class TestGhost(unittest.TestCase):
         self.assertIn("takes no Clip", text)
         self.assertIn("Z99", text)
 
-    def test_a_linear_ghost_is_keyed_into_its_steps_shot_and_spans_no_other(self):
+    def test_a_linear_ghost_is_keyed_into_its_steps_shot_and_may_span_more(self):
+        """A ghost lasts its own step by default, in a Linear sheet as in a task; its
+        ``until`` may span later steps (the maintainer, 2026-11-27: "Ghosting can span
+        shots but likely not the default"). One word, one declaration, in every template."""
         steps = _read(
             "A01,Open,The cover comes off.,,,ghost,ACCESS_COVER,,,,,,,",
             ",,,,,highlight,FILTER,,,,,,,",
@@ -172,10 +175,35 @@ class TestGhost(unittest.TestCase):
             [("ACCESS_COVER", ["ghost"]), ("FILTER", ["highlight"])],
         )
         steps = _read(
-            "A01,Open,The cover comes off.,,,ghost,ACCESS_COVER,,,,,,until=A01,",
+            "A01,Open,The cover comes off.,,,ghost,ACCESS_COVER,,,,,,until=A02,",
+            "A02,Close,The cover goes back.,,,highlight,FILTER,,,,,,,",
             template="linear",
         )
-        self.assertIn("no setting 'until'", " ".join(i for _, i in _issues(steps)))
+        self.assertEqual(_issues(steps), [], "a span across steps is the row's to say")
+
+    def test_a_look_whose_until_names_a_later_step_is_keyed_until_that_steps_shot_starts(self):
+        """Revision 4.2, phase 4 (2026-11-27): a Linear ghost's ``until`` keys one dip across shots, from its shot's
+        start to where the named step's shot starts (a span means "until that step starts" in every tool)."""
+        from types import SimpleNamespace
+
+        from pythontk.core_utils.engines.shots.manifest.behaviors import Behaviors
+
+        a01, a02, a03 = (SimpleNamespace(name=n, start=s, end=e) for n, s, e in (("A01", 0, 100), ("A02", 110, 200), ("A03", 210, 300)))
+        store = SimpleNamespace(shots=[a01, a02, a03], takes_of=lambda shot: [],
+                                shot_by_name=lambda name: next((s for s in (a01, a02, a03) if s.name == name), None))
+        self.assertEqual(Behaviors.look_span(a01, None, store, "A03"), (0.0, 210.0), "across A02, to A03's start")
+        self.assertEqual(Behaviors.look_span(a01, None, store, "step"), (0.0, 100.0), "its own shot")
+        self.assertEqual(Behaviors.look_span(a01, None, store, "Z99"), (0.0, 100.0), "no such shot: its own")
+        self.assertEqual(Behaviors.look_span(a02, None, store, "A01"), (110.0, 200.0), "a step it is past: its own")
+
+        from pythontk.core_utils.engines.shots.shot_model import ShotBlock
+
+        keyed = []
+        shot = ShotBlock(shot_id=0, name="A01", start=0.0, end=100.0, objects=["COVER"],
+                         metadata={"behaviors": [{"name": "COVER", "behavior": "ghost", "settings": {"until": "A03"}}]})
+        Behaviors.apply_to_shots([shot], lambda obj, behavior, start, end, **kw: keyed.append((behavior, start, end)) or [],
+                                 exists_fn=lambda *a: True, has_keys_fn=lambda *a, **k: False, store=store)
+        self.assertEqual(keyed, [("ghost", 0.0, 210.0)], "the build keys the one dip over the span")
 
     def test_its_behavior_keys_a_span_on_the_presence_channel(self):
         from pythontk.core_utils.engines.shots.manifest.behaviors import Behaviors
@@ -300,15 +328,15 @@ class TestTheDeclarationIsRestatedAlike(unittest.TestCase):
 
         actions = Mapping.load_mapping("interactive")["columns"]["actions"]
         named = re.compile(r"(\*\*)?\b(%s)\b" % "|".join(self.CELLS))
-        family, stated = "", {}
-        for fam, word, happens, cells, settings in self._table(
-            "Family", "Word", "Happens"
+        group, stated = "", {}
+        for grp, word, happens, cells, settings in self._table(
+            "Group", "Word", "Happens"
         ):
-            family = fam.lower() or family
+            group = grp or group
             word = word.strip("`")
             found = named.findall(cells)
             stated[word] = {
-                "family": family,
+                "group": None if group == "(none)" else group,
                 "when": self.MOMENTS[happens],
                 "cells": [self.CELLS[c] for _, c in found],
                 "needs": [self.CELLS[c] for bold, c in found if bold],
@@ -329,7 +357,7 @@ class TestTheDeclarationIsRestatedAlike(unittest.TestCase):
                 )
         declared = {
             word: {
-                "family": d.get("family"),
+                "group": ManifestActions.group_of(d),
                 "when": d.get("when"),
                 "cells": list(d.get("cells") or ()),
                 "needs": list(d.get("needs") or ()),
@@ -346,6 +374,102 @@ class TestTheDeclarationIsRestatedAlike(unittest.TestCase):
             set(re.findall(r"`(\w+)`", linear)),
             set(Mapping.load_mapping("linear")["columns"]["actions"]) - {""},
         )
+
+    def test_each_word_falls_in_exactly_one_group_computed_from_its_primitives(self):
+        """Revision 4.2 (decided 2026-11-27, two /challenge runs): a word's group is
+        computed from where its primitives act, never declared, and every word of every
+        template matches exactly one of the four (a row for people, none)."""
+        expected = {
+            "Placard": ["button", "answer", "checklist", "check", "display"],
+            "Interact": ["select", "take", "use", "return"],
+            "Hints": ["highlight", "arrow", "ghost"],
+            "Scene": ["fade_in", "fade_out", "set", "play", "teleport"],
+        }
+        for template in ("interactive", "linear"):
+            actions = Mapping.load_mapping(template)["columns"]["actions"]
+            self.assertNotIn("family", {k for d in actions.values() for k in d}, "the group is never declared")
+            for word, declared in actions.items():
+                group = ManifestActions.group_of(declared)
+                if word == "":
+                    self.assertIsNone(group, word)
+                else:
+                    self.assertIn(word, expected[group], (template, word, group))
+        found = {}
+        for word, declared in Mapping.load_mapping("interactive")["columns"]["actions"].items():
+            group = ManifestActions.group_of(declared)
+            if group:
+                found.setdefault(group, set()).add(word)
+        self.assertEqual(found, {g: set(w) for g, w in expected.items()})
+        self.assertEqual([g for g, _, _ in ManifestActions.GROUPS], list(expected))
+        with self.assertRaises(ValueError):
+            ManifestActions.group_of({"acts": {"trigger": "start"}})  # acts on nothing it shows or changes: no group
+        with self.assertRaises(ValueError):
+            ManifestActions.group_of({"acts": {"look": "hologram"}})  # a kind no table knows
+
+    def test_a_near_use_names_the_part_it_brings_in_with(self):
+        """Revision 4.2: a variant may need a cell its word does not (``needs_if``): a
+        ``use trigger=near`` brings its With to its Target (the slot), so it names it."""
+        said = [text for _cell, text in _issues(_read("A01,Fit,Fit it.,,,use,SLOT,,A01,,,,trigger=near,"))]
+        self.assertTrue(any("trigger=near needs its With" in t for t in said), said)
+        said = [text for _cell, text in _issues(_read("A01,Fit,Fit it.,,,use,SLOT,PART,A01,,,,trigger=near,"))]
+        self.assertFalse(any("needs its With" in t for t in said), said)
+        said = [text for _cell, text in _issues(_read("A01,Turn,Turn it.,,,use,BOLT,,A01,,,,,"))]
+        self.assertFalse(any("needs its With" in t for t in said), "a select needs no tool")
+
+    def test_an_old_word_is_migrated_once_and_a_sheet_that_still_writes_it_is_told_its_fix(self):
+        """Revision 4.2: one name per word. ``indicate`` is ``arrow``, ``pip`` is
+        ``display``, and a ``note`` row is a comment that goes in Notes: the migration
+        map is read by the converter, never as a synonym a sheet may write."""
+        rows = [
+            {"Step": "A01", "Action": "", "Notes": ""},
+            {"Step": "", "Action": "note", "Target": "", "Notes": "The unit faces the user"},
+            {"Step": "", "Action": "indicate", "Target": "KEY", "Notes": ""},
+            {"Step": "", "Action": "pip", "Target": "LAMP", "Notes": "old sentence"},
+            {"Step": "", "Action": "note", "Target": "", "Notes": "After the lamp"},
+            {"Step": "B01", "Action": "", "Notes": ""},
+        ]
+        out = ManifestActions.migrate(rows)
+        self.assertEqual(
+            [(r["Step"], r["Action"], r.get("Target", ""), r["Notes"]) for r in out],
+            [("A01", "", "", ""), ("", "arrow", "KEY", "The unit faces the user"),
+             ("", "display", "LAMP", "old sentence; After the lamp"), ("B01", "", "", "")],
+            "a note before the step's first action joins it; one after an action joins that one",
+        )
+        self.assertEqual(rows[2]["Action"], "indicate", "the input is left as it was")
+        said = [text for _cell, text in _issues(_read("A01,Open,Open it.,,,indicate,KEY,,,,,,,"))]
+        self.assertTrue(any("'indicate' is now 'arrow'" in t for t in said), said)
+
+    def test_notes_are_carried_for_people_and_an_edit_changes_them(self):
+        """Revision 4.2: a comment is the Notes column, never a word and never read; both
+        manifests show it (a step's own and its rows' that name no object; an object's
+        rows'), and a Local Edit changes it, the sheet's own kept beside."""
+        from pythontk import ManifestEdits
+
+        steps = _read(
+            "A01,Open,Open it.,,,,,,,,,,,The unit faces the user.",
+            ",,,,,highlight,DOOR,,,,,,,The old sentence",
+            ",,,,,button,,,,,Next,next,,Goes on",
+        )
+        self.assertEqual(steps[0].notes, "The unit faces the user.; Goes on")
+        self.assertEqual([(o.name, o.notes) for o in steps[0].objects], [("DOOR", "The old sentence")])
+        self.assertEqual(_issues(steps), [], "a step row's Notes are never read as a row")
+        edits = ManifestEdits()
+        edits.set_step("A01", "notes", "Mine", sheet=steps[0].notes)
+        edits.set_object("A01", "DOOR", "notes", "The door, mine", sheet="The old sentence")
+        edited = edits.apply(steps)
+        self.assertEqual((edited[0].notes, edited[0].sheet["notes"]), ("Mine", "The unit faces the user.; Goes on"))
+        self.assertEqual((edited[0].objects[0].notes, edited[0].objects[0].sheet["notes"]), ("The door, mine", "The old sentence"))
+
+    def test_a_menu_lists_its_words_in_the_groups_in_their_order(self):
+        """Both manifests list words a section a group, in one order; a behavior no sheet
+        writes (the Shot Manifest's audio ``set_clip``) comes last, in none."""
+        self.assertEqual(
+            ManifestActions.in_groups(["fade_out", "highlight", "set_clip", "ghost", "button", "use"]),
+            [("Placard", ["button"]), ("Interact", ["use"]), ("Hints", ["highlight", "ghost"]),
+             ("Scene", ["fade_out"]), (None, ["set_clip"])],
+        )
+        self.assertEqual(ManifestActions.group_named("display"), "Placard")
+        self.assertIsNone(ManifestActions.group_named("indicate"), "an old name has no file: no group")
 
     def test_the_guide_files_each_setting_under_its_one_part(self):
         import re
@@ -412,8 +536,8 @@ class TestRowsReadByCells(unittest.TestCase):
             "A01,Open,Open it.,,,use,DOOR,,A01,,,,hold=long,",
             ",,,,,highlight,DOOR,,,,,,color=bluish,",
             ",,,,,fade_out,DOOR,,,,,,fade=-1,",
-            ",,,,,pip,DOOR,,,,,,until=Z99,",
-            ",,,,,pip,LID,,,,,,until=step,",
+            ",,,,,display,DOOR,,,,,,until=Z99,",
+            ",,,,,display,LID,,,,,,until=step,",
             ",,,,,highlight,LID,,,,,,color=#3399FF; style=steady,",
         )
         texts = [text for _, text in _issues(steps)]
@@ -422,6 +546,21 @@ class TestRowsReadByCells(unittest.TestCase):
         self.assertTrue(any("#RRGGBB" in t for t in texts))
         self.assertTrue(any("is at least 0" in t for t in texts))
         self.assertTrue(any("the sheet has no step Z99" in t for t in texts))
+
+    def test_a_count_is_a_whole_number(self):
+        """``pulses`` is an integer setting: Unity reads it as one (``int.TryParse``), so a
+        2.5 passed as a number would be dropped there, the sheet's check none the wiser."""
+        steps = _read(
+            "A01,Open,Open it.,,,highlight,DOOR,,,,,,pulses=2.5,",
+            ",,,,,highlight,LID,,,,,,pulses=-2,",
+            ",,,,,highlight,KEY,,,,,,pulses=3,",
+            ",,,,,highlight,BOLT,,,,,,pulses=-1,",
+            ",,,,,highlight,PIN,,,,,,pulses=+2,",
+        )
+        texts = [text for _, text in _issues(steps)]
+        self.assertEqual(len(texts), 2, texts)
+        self.assertTrue(any("pulses takes a whole number, not '2.5'" in t for t in texts), texts)
+        self.assertTrue(any("pulses is at least -1, not -2" in t for t in texts), texts)
 
     def test_a_choice_goes_to_a_step_the_sheet_has_or_a_destination(self):
         steps = _read(
@@ -554,9 +693,9 @@ class TestRowsReadByCells(unittest.TestCase):
         steps = _read(
             "A01,Go,Step up.,,,,,,,,,,,",
             ",,,,,teleport,CABINET,,,,,,where=VIEW_FRONT,",
-            ",,,,,indicate,KEY,,,,,,where=KEY_ARROW,",
+            ",,,,,arrow,KEY,,,,,,where=KEY_ARROW,",
             ",,,,,teleport,CABINET,VIEW_BACK,,,,,,",
-            ",,,,,pip,LAMP,,,,,,where=two words,",
+            ",,,,,display,LAMP,,,,,,where=two words,",
             as_written=True,
         )
         issues = [row["issues"] for row in steps[0].rows]
@@ -582,7 +721,7 @@ class TestRowsReadByCells(unittest.TestCase):
         actions = Mapping.load_mapping("interactive")["columns"]["actions"]
         self.assertEqual(
             {w: d.get("places") for w, d in actions.items() if d.get("places")},
-            {"teleport": "stand", "indicate": "point", "pip": "view"},
+            {"teleport": "stand", "arrow": "point", "display": "view"},
         )
 
     def test_every_issue_ends_in_its_fix_after_its_one_last_colon(self):
@@ -596,7 +735,7 @@ class TestRowsReadByCells(unittest.TestCase):
             ",,,,,highlight,DOOR,,,,Look,,color=red; fade,",
             ",,,,,fade_out,DOOR,,,,,,fade=fast,",
             ",,,,,fade_in,DOOR,,,,,,fade=-2,",
-            ",,,,,pip,DOOR,,,,,,until=Z99; where=two words,",
+            ",,,,,display,DOOR,,,,,,until=Z99; where=two words,",
             ",,,,,teleport,,,,,,,,",
             ",,,,,set,LAMP,,,,,,,",
             ",,,,,button,,,,,Go,Next,,",
@@ -616,7 +755,7 @@ class TestRowsReadByCells(unittest.TestCase):
             "use needs its Target: write the part it is about, by its scene name", texts
         )
         self.assertIn(
-            "use has no setting 'speed': clear it, or write one of hold, trigger", texts
+            "use has no setting 'speed': clear it, or write one of hold, release, trigger", texts
         )
 
     def test_two_settings_split_by_a_comma_are_said_as_that(self):
@@ -672,10 +811,10 @@ class TestRowsReadByCells(unittest.TestCase):
     def test_a_span_that_names_a_step_the_sheet_is_past_is_a_warning(self):
         """``until=A01`` on a row of B03 read with nothing said: the picture then never left. Added: 2026-11-25"""
         steps = _read(
-            "A01,Open,Open it.,,,pip,DOOR,,,,,,until=A02,",
-            "A02,Look,Look at it.,,,pip,DOOR,,,,,,until=A01,",
-            ",,,,,pip,LID,,,,,,until=A02,",
-            ",,,,,pip,LAMP,,,,,,until=step,",
+            "A01,Open,Open it.,,,display,DOOR,,,,,,until=A02,",
+            "A02,Look,Look at it.,,,display,DOOR,,,,,,until=A01,",
+            ",,,,,display,LID,,,,,,until=A02,",
+            ",,,,,display,LAMP,,,,,,until=step,",
         )
         self.assertEqual(_issues(steps), [])
         warned = [
@@ -688,6 +827,23 @@ class TestRowsReadByCells(unittest.TestCase):
         self.assertIn(
             "so what the row shows stays: name a later step, or step", warned[0][1]
         )
+
+    def test_a_span_left_empty_is_its_words_default_and_done_ends_only_what_another_word_completes(self):
+        """Revision 4.2 (2026-11-27): a display lasts its step, a checklist until it is done (through the step of its
+        last ``check``), declared in their word files; ``until=done`` on a word nothing completes never ends."""
+        actions = Mapping.load_mapping("interactive")["columns"]["actions"]
+        self.assertEqual(
+            (actions["display"]["settings"]["until"]["default"], actions["checklist"]["settings"]["until"]["default"],
+             actions["checklist"]["done_by"]),
+            (ManifestActions.SPAN_STEP, ManifestActions.SPAN_DONE, "check"),
+        )
+        steps = _read(
+            "A01,List,Do it.,,,checklist,,,,,Open it,,until=done,",
+            ",,,,,display,DOOR,,,,,,until=done,",
+            "A02,One,Open it.,,,check,,,,,Open it,,,",
+        )
+        said = [text for step in steps for row in step.rows for _, text in row["issues"]]
+        self.assertEqual(said, ["nothing completes a display row, so until=done never ends: write a step's ID, or step"])
 
     def test_a_look_that_names_no_take_is_its_steps_and_only_a_sheet_played_through_keys_it(
         self,
@@ -725,6 +881,57 @@ class TestRowsReadByCells(unittest.TestCase):
             ),
             ("leave", "key"),
         )
+
+    def test_a_look_of_its_own_leaves_the_row_to_the_tool_that_runs_the_steps(self):
+        """Bug: the Shot Manifest keyed ``fade_in | DOOR | fade=2`` with the scene's recipe fade
+        and a highlight's ``color`` and ``style`` with the recipe's pulse, silent of the row's own:
+        the delivery carried a look the sheet did not ask for, and the tool that runs the steps,
+        seeing it built, left it so.
+        Fixed: 2026-11-27 (a row naming a look of its own is listed, not keyed, here)."""
+        rows = (
+            "B02,Fit,Fit the new filter.,,,fade_in,NEW_FILTER,,B02,,,,fade=2,",
+            ",,,,,fade_out,OLD_FILTER,,B02,,,,,",
+            ",,,,,highlight,SLOT,,B02,,,,color=#FF0000; style=steady,",
+            ",,,,,highlight,LID,,B02,,,,style=pulse,",  # its word's default (2026-11-28: every highlight pulses, as the recipe's does)
+        )
+        steps = _read(*rows)
+        self.assertEqual(
+            {o.name: o.behaviors for o in steps[0].objects},
+            {"NEW_FILTER": [], "OLD_FILTER": ["fade_out"], "SLOT": [], "LID": ["highlight"]},
+            "interactive: listed, so the take's shot holds them; keyed only as the recipe has the look",
+        )
+        self.assertEqual([(row["looks"], row["left"]) for row in steps[0].rows],
+                         [(["fade"], True), ([], False), (["color", "style"], True), ([], False)],
+                         "a setting written at its word's default is no look of its own")
+
+        linear = _read(*(row.replace(",B02,", ",,") for row in rows), template="linear")
+        self.assertEqual(
+            {o.name: o.behaviors for o in linear[0].objects},
+            {"NEW_FILTER": ["fade_in"], "OLD_FILTER": ["fade_out"], "SLOT": ["highlight"], "LID": ["highlight"]},
+            "linear: no tool runs the steps after this one, so it keys every look, as the recipe has it",
+        )
+        self.assertEqual([(row["looks"], row["left"]) for row in linear[0].rows],
+                         [(["fade"], False), ([], False), (["color", "style"], False), ([], False)],
+                         "what it does not key is named, for the panel to say")
+
+    def test_every_setting_a_keyed_word_declares_is_keyed_here_or_leaves_its_row(self):
+        """The Shot Manifest's twin of the spec test a reader that runs the steps keeps: a keyed word's setting the Shot
+        Manifest does not key (none, today: its looks are the scene's recipe) never goes
+        silent -- a row giving it is left whole to the tool that runs the steps.  A setting a
+        keyed word gains lands here."""
+        from pythontk.core_utils.engines.shots.manifest.behaviors import Behaviors
+
+        actions = Mapping.load_mapping("interactive")["columns"]["actions"]
+        keyed = [w for w in actions if w in set(Behaviors.list_behaviors())]
+        self.assertTrue(keyed, "the template has words this host keys")
+        for word in keyed:
+            for name, setting in (actions[word].get("settings") or {}).items():
+                kind = (setting or {}).get("type")
+                value = "7" if kind in ("number", "integer") else "#123456" if kind == "color" else "x7"
+                with self.subTest(word=word, setting=name):
+                    steps = _read(f"B02,Fit,Fit.,,,{word},PART,,B02,,,,{name}={value},")
+                    self.assertEqual((steps[0].rows[0]["looks"], steps[0].rows[0]["left"]), ([name], True))
+                    self.assertEqual([o.behaviors for o in steps[0].objects], [[]])
 
     def test_a_row_with_no_action_is_read_as_before(self):
         # The cell format is per row: a sheet's older rows keep their sentence's behaviors.
@@ -877,8 +1084,12 @@ class TestSentences(unittest.TestCase):
             "Entering anything else goes to step C10.5",
         )
         self.assertEqual(
-            self._say(word="pip", assets=["LAMP"], settings={"until": "B07"}),
-            "A picture shows LAMP, until B07",
+            self._say(word="display", assets=["LAMP"], settings={"until": "B07"}),
+            "The placard's screen displays LAMP, until B07",
+        )
+        self.assertEqual(
+            self._say(word="display", settings={"video": "intro.mp4"}, label="The old part"),
+            "The placard's screen displays the video intro.mp4, captioned 'The old part'",
         )
         self.assertEqual(
             self._say(
@@ -890,7 +1101,6 @@ class TestSentences(unittest.TestCase):
             self._say(word="teleport", assets=["CABINET"]),
             "The user is brought to face CABINET",
         )
-        self.assertEqual(self._say(word="note"), "")
         self.assertEqual(self._say(word="nothing"), "")
 
 

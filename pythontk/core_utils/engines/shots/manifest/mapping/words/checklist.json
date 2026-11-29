@@ -1,0 +1,18 @@
+{
+    "cells": [
+        "label"
+    ],
+    "acts": {
+        "trigger": "start",
+        "look": "list"
+    },
+    "when": "start",
+    "settings": {
+        "until": {
+            "type": "span",
+            "default": "done"
+        }
+    },
+    "says": "A checklist is shown[: {label}][, until {until}]",
+    "done_by": "check"
+}

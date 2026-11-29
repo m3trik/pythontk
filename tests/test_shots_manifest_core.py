@@ -39,6 +39,7 @@ from pythontk.core_utils.engines.shots.manifest.mapping._mapping import (
 from pythontk.core_utils.engines.shots.manifest import behaviors as beh
 from pythontk.core_utils.engines.shots.manifest import range_resolver as rr
 from pythontk.core_utils.engines.shots.manifest.manifest_engine import ShotManifest
+from pythontk.core_utils.engines.shots.manifest.manifest_edits import ManifestEdits
 from pythontk.core_utils.engines.shots.effect_recipe import EffectRecipe
 from pythontk.core_utils.engines.shots.shot_model import PureShotsHost, ShotStore
 from pythontk.core_utils.engines.shots.shot_sequencer import ShotSequencer
@@ -430,8 +431,8 @@ class TestBehaviorsFromText(unittest.TestCase):
         and ``variant``: fade_in and fade_out read as one Fade, each keeping
         its own name in saved data and deliveries."""
         B = beh.Behaviors
-        self.assertEqual(B.label("fade_in"), "Fade · in")
-        self.assertEqual(B.label("fade_out"), "Fade · out")
+        self.assertEqual(B.label("fade_in"), "Fade in")
+        self.assertEqual(B.label("fade_out"), "Fade out")
         self.assertEqual(B.label("set_clip"), "Set Clip", "no family: its own name")
         self.assertEqual(B.label("wobble"), "Wobble", "no template: its own name")
         self.assertEqual(B.family_of("fade_out"), "fade")
@@ -440,7 +441,8 @@ class TestBehaviorsFromText(unittest.TestCase):
             B.families(["highlight", "fade_out", "wobble", "fade_in"]),
             {"highlight": ["highlight"], "fade": ["fade_out", "fade_in"], "wobble": ["wobble"]},
         )
-        self.assertEqual(B.from_cell("Fade · out, Fade In"), ["fade_out", "fade_in"], "its label reads back")
+        self.assertEqual(B.from_cell("Fade out, Fade In"), ["fade_out", "fade_in"], "its label reads back")
+        self.assertEqual(B.from_cell("Fade · out"), ["fade_out"], "and the dotted one written before")
 
     def test_shipped_templates_validate_with_their_phrases(self):
         for name in beh.Behaviors.list_behaviors():
@@ -1697,11 +1699,41 @@ class TestRangeResolver(unittest.TestCase):
             last_resolved=[],
             default_duration=200,
         )
-        # uniform 200f each, gap 10, anchored at 0
+        # uniform 200f each, gap 10, from the timeline's head frame, where a build puts the first shot
         self.assertEqual(
             [(sid, s, e) for sid, s, e, _ in out],
-            [("A01", 0.0, 200.0), ("A02", 210.0, 410.0), ("A03", 420.0, 620.0)],
+            [("A01", 1.0, 201.0), ("A02", 211.0, 411.0), ("A03", 421.0, 621.0)],
         )
+
+    def test_a_fresh_plan_is_where_its_build_puts_each_shot(self):
+        """The Shot Manifest's plan for a fresh scene said IN_01 0-74 and A01 83.6-185; its Build
+        made 1-75 and 84-185, a gap of 9 (scripts-a6's review of the demo). The plan starts at the
+        head frame and snaps each bound by the store's own rule. Added: 2026-11-28"""
+        lengths = {"vo_A": 73.6, "vo_B": 101.4, "vo_C": 255.9}
+
+        class AudioMani(ShotManifest):
+            def _measure_audio(self, obj):
+                return lengths[obj.name]
+
+        def steps():
+            return [
+                BuilderStep(sid, sid, "t", "", [BuilderObject("vo_" + sid, kind="audio", source_path=sid + ".wav")])
+                for sid in ("A", "B", "C")
+            ]
+
+        store = ShotStore()
+        out = rr.RangeResolver.resolve_ranges(
+            steps(), {}, [], {}, gap=store.gap, use_selected_keys=False, last_resolved=[],
+            default_duration=200, snap=store.snap,
+            duration_fn=lambda objs, fallback=0: max(lengths[o.name] for o in objs),
+        )
+        planned = {sid: (s, e) for sid, s, e, _ in out}
+        AudioMani(store).sync(steps(), ranges=planned, initial_shot_length=200)
+        built = {shot.name: (shot.start, shot.end) for shot in store.sorted_shots()}
+        self.assertEqual(planned, built, "the plan is the build")
+        self.assertEqual(planned["A"][0], 1.0, "from the head frame")
+        shots = store.sorted_shots()
+        self.assertEqual([b.start - a.end for a, b in zip(shots, shots[1:])], [store.gap] * 2, "every gap the store's")
 
     def test_user_range_pins_and_advances_cursor(self):
         steps = self._steps(2)
@@ -3064,6 +3096,29 @@ class TestEditedShotsAreKept(_EngineCase):
         self.store.update_shot(shot.shot_id, objects=door + ["keyed_cube"])
         self.assertTrue(ShotManifest(self.store).edited_by_hand(shot))
 
+    def test_members_the_manifest_re_points_are_no_hands_edit(self):
+        """A sheet that came to name the object inside a group it named before
+        (SCREWDRIVER, not SCREWDRIVER_GRP): the store re-pointed, every built
+        shot read as edited by hand, and Build left them all as they were.
+        Fixed: 2026-11-27 -- ShotManifest.rename_members re-points the build's
+        record with the members; a shot a hand edited before stays edited."""
+        step, shot = self._built("door", "window")
+        door = next(n for n in shot.objects if n.endswith("door"))
+        self.store.rename_members({door: door + "_inner"})
+        self.assertTrue(ShotManifest(self.store).edited_by_hand(self.store.shot_by_name("A01")), "premise: the store alone reads as an edit")
+        self.store.rename_members({door + "_inner": door})
+
+        mani = ShotManifest(self.store)
+        self.assertTrue(mani.rename_members({door: door + "_inner"}))
+        shot = self.store.shot_by_name("A01")
+        self.assertIn(door + "_inner", shot.objects)
+        self.assertFalse(mani.edited_by_hand(shot), "the manifest's own re-pointing: Build still reaches the shot")
+
+        self.store.update_shot(shot.shot_id, objects=shot.objects + ["hand_cube"])
+        self.assertTrue(mani.rename_members({door + "_inner": door}))
+        self.assertTrue(mani.edited_by_hand(self.store.shot_by_name("A01")), "edited by hand before: it stays edited")
+        self.assertFalse(mani.rename_members({"not_held": "x"}), "nothing held: nothing changed")
+
     def test_a_kept_shot_gets_no_behavior_pass(self):
         step, shot = self._built("door")
         self.store.define_shot("B01", 200, 250, metadata={"step": "B01"})
@@ -3456,8 +3511,8 @@ class TestMarkedBehaviors(_EngineCase):
         self.assertEqual(
             got,
             [
-                (shot.start, "Fade · in: door, lamp", ["door", "lamp"]),
-                (shot.end - fade, "Fade · out: door", ["door"]),
+                (shot.start, "Fade in: door, lamp", ["door", "lamp"]),
+                (shot.end - fade, "Fade out: door", ["door"]),
             ],
         )
         (first, _second) = self._marks()
@@ -3840,7 +3895,7 @@ class TestBehaviorStates(unittest.TestCase):
     def test_every_state_says_itself_at_a_status_a_panel_colours(self):
         from pythontk.core_utils.engines.shots.shot_model import SHOT_PALETTE
 
-        for state, (status, words) in StepStatus.BEHAVIOR_STATES.items():
+        for state, (status, words) in StepStatus.CHIP_STATES.items():  # a behavior's, a placing row's object's
             with self.subTest(state=state):
                 self.assertTrue(status is None or status in SHOT_PALETTE, status)
                 self.assertEqual(bool(words), bool(state), "a state has words; none has none")
@@ -4427,6 +4482,29 @@ class TestRecipeOwnership(unittest.TestCase):
             [("vo_track", 100.0), ("vo_track", 140.0)],
         )
         self.assertEqual(host.adopt_placed_clips(), 0)  # claimed now
+
+    def test_a_looks_own_settings_reach_its_keying(self):
+        """User 2026-11-27: "ghost like any behavior needs to have settings
+        defining default behavior that can be changed to fit most needs". A
+        row's Settings (``ghost | DOOR | opacity=0.6; fade=0.5``) ride its
+        behavior entry to the build, which hands them to the host's keying
+        (where ``EffectRecipe.for_row`` puts them over the scene's recipe)."""
+        shot = self.store.define_shot("A01", 100.0, 300.0)
+        self.store.update_shot(
+            shot.shot_id,
+            metadata={"behaviors": [
+                {"name": "DOOR", "behavior": "ghost", "kind": "scene", "settings": {"opacity": 0.6, "fade": 0.5}},
+                {"name": "LID", "behavior": "ghost", "kind": "scene"},
+            ]},
+        )
+        given = {}
+
+        def apply(node, behavior, start, end, settings=None, **_kwargs):
+            given[node] = settings
+            return []
+
+        beh.Behaviors.apply_to_shots(self.store.sorted_shots(), apply_fn=apply, store=self.store)
+        self.assertEqual(given, {"DOOR": {"opacity": 0.6, "fade": 0.5}, "LID": None})
 
     def test_a_look_naming_its_take_is_keyed_over_that_take(self):
         """Bug: every look was keyed over its shot's range, so a fade a row put in the first of a step's takes
@@ -5113,18 +5191,41 @@ class TestThePlacingRowsHelpers(_EngineCase):
     by hand, or left to the tool that runs the steps."""
 
     class _Manifest(ShotManifest):
+        """A scene of named objects: a Target is any but ``GONE``, a helper is made
+        as its plan says, and a pose is what Placement or a person last gave it."""
+
         def __init__(self, store, have=(), **kw):
             super().__init__(store, **kw)
-            self.have, self.made = set(have), []
+            self.have, self.made, self.frames, self.poses = set(have), [], [], {}
 
         def _object_exists(self, name):
             return name in self.have
 
-        def _make_helper(self, name, purpose, target, frame):
-            if target == "GONE":
-                return None
-            self.made.append((name, purpose, target, frame))
+        def _target_problem(self, target):
+            return "it is not one object of the scene" if target == "GONE" else ""
+
+        def _placement_scene(self, frame):
+            from pythontk.core_utils.engines.shots.manifest.manifest_placement import PlacementScene
+
+            self.frames.append(frame)
+            return PlacementScene()
+
+        def _placement_target(self, target, scene):
+            from pythontk.core_utils.engines.shots.manifest.manifest_placement import PlacementTarget
+
+            return PlacementTarget(target, "ROOT", ((-0.1, 1.0, -0.1), (0.1, 1.2, 0.1)), ((-1.0, 0.0, -1.0), (1.0, 2.0, 2.0)))
+
+        def _make_helper(self, name, plan):
+            self.made.append((name, plan.purpose, plan.rides))
+            self.poses[name] = plan.matrix
             return name
+
+        def _pose_helper(self, name, plan):
+            self.poses[name] = plan.matrix
+            return True
+
+        def _helper_pose(self, name):
+            return self.poses.get(name)
 
     @staticmethod
     def _rows(sid, *rows):
@@ -5136,7 +5237,7 @@ class TestThePlacingRowsHelpers(_EngineCase):
         starter = Path(pythontk.__file__).parent / "core_utils/engines/shots/manifest/mapping/starters/interactive.csv"
         steps = mapping_mod.Mapping.resolve(str(starter), name="interactive")
         placing = {r["word"]: r["places"] for s in steps for r in s.rows if r.get("places")}
-        self.assertEqual(placing, {"teleport": "stand", "indicate": "point", "pip": "view"},
+        self.assertEqual(placing, {"teleport": "stand", "arrow": "point", "display": "view"},
                          "as the template declares each word (its 'places'), and nothing else places")
 
     def test_two_rows_of_one_placing_word_and_target_in_a_step_are_told_apart_only_by_a_where(self):
@@ -5208,7 +5309,8 @@ class TestThePlacingRowsHelpers(_EngineCase):
         mani = self._Manifest(self.store, have={"ARROW_BOLT"})
         placed = mani.place_helpers(steps)
         self.assertEqual(placed["made"], ["VIEW_A01", "CAM_A01", "ARROW_A01_LATCH"], "each made once, under the name its row gives")
-        self.assertEqual([(n, p, t) for n, p, t, _ in mani.made][:2], [("VIEW_A01", "stand", "DOOR"), ("CAM_A01", "view", "LATCH")])
+        self.assertEqual(mani.made[:2], [("VIEW_A01", "stand", "ROOT"), ("CAM_A01", "view", "LATCH")],
+                         "a viewpoint rides the delivery, a picture's camera its part")
         self.assertEqual(placed["kept"], ["ARROW_BOLT"], "one the scene has is the truth: never made again, never moved")
         self.assertEqual([name for name, _ in placed["skipped"]], ["CAM_A02", "CAM_NONE"], "what could not be made is said, with why")
 
@@ -5226,6 +5328,125 @@ class TestThePlacingRowsHelpers(_EngineCase):
         self.assertEqual(result["placed"]["made"], ["CAM_A01", "VIEW_A01"], "in the order its rows name them")
         self.assertEqual(ShotManifest(self.store).place_helpers(steps), {"made": [], "kept": ["CAM_A01", "VIEW_A01"], "skipped": []},
                          "with no scene (the pure engine) nothing is missing, so nothing is made")
+
+    def _placing_steps(self):
+        return [self._rows("A01",
+                           {"word": "pip", "places": "view", "assets": ["LATCH"], "settings": {}},  # its own: CAM_A01_LATCH
+                           {"word": "teleport", "places": "stand", "assets": ["DOOR"], "settings": {"where": "VIEW_MINE"}},
+                           {"word": "indicate", "places": "point", "assets": ["GONE"], "settings": {}},
+                           {"word": "highlight", "places": "", "assets": ["LATCH"], "settings": {}}),
+                self._rows("A02",
+                           {"word": "teleport", "places": "stand", "assets": ["DOOR"], "settings": {"where": "VIEW_MINE"}},
+                           {"word": "pip", "places": "view", "assets": [], "settings": {}})]
+
+    def test_each_placing_row_says_the_object_it_happens_at_and_its_state(self):
+        mani = self._Manifest(self.store, have={"VIEW_MINE"})
+        rows = mani.helper_rows(self._placing_steps())
+        self.assertEqual([(r.step_id, r.word, r.name, r.own, r.state) for r in rows],
+                         [("A01", "pip", "CAM_A01_LATCH", True, "to_place"),
+                          ("A01", "teleport", "VIEW_MINE", False, "placed"),
+                          ("A01", "indicate", "ARROW_A01_GONE", True, "unplaceable"),
+                          ("A02", "teleport", "VIEW_MINE", False, "placed"),
+                          ("A02", "pip", "", False, "unplaceable")],
+                         "a row of a word that places nothing has none; one object two rows name is each row's")
+        self.assertEqual(rows[2].why, "it is not one object of the scene", "said as the host says it")
+        self.assertIn("no Target", rows[4].why)
+        self.assertFalse(any(r.swapped or r.made for r in rows))
+        self.assertEqual(set(StepStatus.CHIP_STATES), set(StepStatus.BEHAVIOR_STATES) | set(StepStatus.HELPER_STATES),
+                         "a chip draws a behavior's states and a placing row's object's")
+        off = self._Manifest(self.store, have={"VIEW_MINE"}, disabled_behaviors=["pip"])
+        self.assertEqual([r.state for r in off.helper_rows(self._placing_steps()) if r.word == "pip"], ["off", "off"])
+
+    def test_a_helper_is_planned_once_facing_its_aim_with_its_up_kept_level(self):
+        """Bug: both hosts worked out a helper's turn and parent themselves
+        (one by an aim constraint, the other by a track quaternion), so a fix to
+        one drifted from the other.
+        Fixed: 2026-11-27 (``ManifestPlacement.plan``: one plan, the hosts make it)"""
+        from pythontk.core_utils.engines.shots.manifest.manifest_placement import (
+            ManifestPlacement as P, PlacementScene, PlacementTarget)
+
+        target = PlacementTarget("LATCH", "ROOT", ((-0.1, 1.0, 0.9), (0.1, 1.2, 1.0)), ((-1.0, 0.0, -1.0), (1.0, 2.0, 1.0)))
+        scene = PlacementScene(up=1, unit=1.0, floor=0.0)
+
+        def check(plan, sign, aim):
+            x, y, z = plan.axes
+            dot = lambda a, b: sum(p * q for p, q in zip(a, b))
+            for a, b in ((x, y), (y, z), (z, x)):
+                self.assertAlmostEqual(dot(a, b), 0.0, places=9)
+            cross = (x[1] * y[2] - x[2] * y[1], x[2] * y[0] - x[0] * y[2], x[0] * y[1] - x[1] * y[0])
+            self.assertTrue(all(abs(c - w) < 1e-9 for c, w in zip(cross, z)), "right-handed")
+            way = [a - p for a, p in zip(aim, plan.position)]
+            length = dot(way, way) ** 0.5
+            self.assertTrue(all(abs(sign * c - w / length) < 1e-9 for c, w in zip(z, way)), "its forward on its aim")
+            self.assertGreaterEqual(y[1], 0.0, "its up kept up")
+
+        for purpose, sign in (("stand", 1.0), ("view", -1.0)):
+            plan = P.plan(purpose, target, scene)
+            _, aim = P.first_pose(purpose, target.box, target.whole, up=1, unit=1.0, floor=0.0)
+            self.assertEqual((plan.kind, plan.rides), (P.KINDS[purpose], "ROOT" if purpose == "stand" else "LATCH"))
+            check(plan, sign, aim)
+        self.assertEqual(P.plan("stand", target, scene).axes[2][1], 0.0, "a viewpoint faces level")
+        down = P.axes((0.0, 1.0, 0.0), (0.0, 0.0, 0.0), up=1, forward=1.0, level=(0.0, 0.0, 1.0))
+        self.assertEqual([[round(c, 9) + 0.0 for c in axis] for axis in down], [[1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, -1.0, 0.0]],
+                         "straight down, its up lies along the level way it is given")
+        plan = P.plan("point", target, scene)
+        self.assertEqual(plan.matrix[12:], list(plan.position) + [1.0], "the position last, as a row")
+        self.assertEqual(plan.matrix[3::4][:3], [0.0, 0.0, 0.0])
+        cm = PlacementScene(up=1, unit=100.0, scale=0.01, floor=0.0)  # placed in centimetres, a scene in metres
+        big = PlacementTarget("LATCH", "ROOT", tuple(tuple(c * 100 for c in v) for v in target.box), tuple(tuple(c * 100 for c in v) for v in target.whole))
+        self.assertTrue(all(abs(a - b) < 1e-9 for a, b in zip(P.plan("stand", big, cm).position, P.plan("stand", target, scene).position)),
+                        "measured in the placement's units, made in the scene's")
+        self.assertAlmostEqual(P.plan("stand", big, cm).size, 0.1)
+
+    def test_a_built_helper_is_to_check_until_a_person_moves_or_accepts_it(self):
+        mani = self._Manifest(self.store, have={"VIEW_MINE"})
+        steps = self._placing_steps()
+        self.assertEqual(mani.place_helpers(steps)["made"], ["CAM_A01_LATCH"])
+        self.assertEqual(mani.frames, [None], "the scene measured once for its frame")
+        mani.have.add("CAM_A01_LATCH")
+        state = lambda: {r.name: (r.state, r.made) for r in mani.helper_rows(steps) if r.name}
+        self.assertEqual(state()["CAM_A01_LATCH"], ("to_check", True), "placed by Build, nobody has looked")
+        self.assertEqual(state()["VIEW_MINE"], ("placed", False), "one a person made is theirs: nothing to check")
+        record = self.store.placed_helpers["CAM_A01_LATCH"]
+        self.assertEqual((len(record["pose"]), record["checked"]), (16, False))
+        kept = ShotStore.from_dict(self.store.to_dict()).placed_helpers
+        self.assertEqual(kept, {"CAM_A01_LATCH": record}, "kept with the scene")
+
+        moved = list(mani.poses["CAM_A01_LATCH"])
+        moved[12] += 0.25
+        mani.poses["CAM_A01_LATCH"] = moved
+        self.assertEqual(state()["CAM_A01_LATCH"], ("placed", True), "moving it is looking at it")
+        mani.poses["CAM_A01_LATCH"] = record["pose"]
+        self.assertEqual(mani.accept_helpers(["CAM_A01_LATCH", "VIEW_MINE"]), ["CAM_A01_LATCH"], "only what was to check")
+        self.assertEqual(state()["CAM_A01_LATCH"], ("placed", True))
+        self.assertEqual(mani.accept_helpers(["CAM_A01_LATCH"]), [])
+        self.store.rename_members({"CAM_A01_LATCH": "CAM_LATCH"})
+        self.assertIn("CAM_LATCH", self.store.placed_helpers, "a rename the store follows keeps its record")
+
+    def test_place_again_moves_only_what_placement_placed_and_makes_it_to_check(self):
+        mani = self._Manifest(self.store, have={"VIEW_MINE", "CAM_A01_LATCH"})  # its own helper, made before records
+        steps = self._placing_steps()
+        again = mani.place_again(steps, ["CAM_A01_LATCH", "VIEW_MINE", "ARROW_A01_GONE", "NOT_A_ROWS"])
+        self.assertEqual(again["placed"], ["CAM_A01_LATCH"], "a row's own helper is Placement's to place")
+        self.assertEqual([n for n, _ in again["skipped"]], ["VIEW_MINE", "ARROW_A01_GONE", "NOT_A_ROWS"])
+        why = dict(again["skipped"])
+        self.assertIn("chose it", why["VIEW_MINE"], "an object a person or the sheet chose stands where they put it")
+        self.assertIn("no placing row", why["NOT_A_ROWS"])
+        self.assertEqual({r.name: r.state for r in mani.helper_rows(steps)}["CAM_A01_LATCH"], "to_check", "placed anew: to check again")
+        mani.have.discard("CAM_A01_LATCH")
+        self.assertIn("Build places it", dict(mani.place_again(steps, ["CAM_A01_LATCH"])["skipped"])["CAM_A01_LATCH"])
+
+    def test_a_swapped_row_happens_at_the_chosen_object_and_says_what_the_sheet_has(self):
+        edits = ManifestEdits()
+        sheet = self._placing_steps()
+        edits.set_swap("A01", sheet[0].rows[0], "LOC_DOORWAY")
+        steps = edits.apply(sheet)
+        mani = self._Manifest(self.store, have={"VIEW_MINE", "LOC_DOORWAY"})
+        row = mani.helper_rows(steps)[0]
+        self.assertEqual((row.name, row.own, row.swapped, row.sheet_where, row.state), ("LOC_DOORWAY", False, True, "", "placed"),
+                         "its own helper swapped for an object of the scene")
+        self.assertEqual(mani.place_helpers(steps)["made"], [], "nothing to make: the chosen object is the row's")
+        self.assertIn("chose it", dict(mani.place_again(steps, ["LOC_DOORWAY"])["skipped"])["LOC_DOORWAY"])
 
 
 class TheStatesARowNames(_EngineCase):

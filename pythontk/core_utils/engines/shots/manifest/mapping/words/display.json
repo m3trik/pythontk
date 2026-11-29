@@ -1,0 +1,35 @@
+{
+    "cells": [
+        "target",
+        "label"
+    ],
+    "needs_any": [
+        [
+            "target",
+            "image",
+            "video"
+        ]
+    ],
+    "acts": {
+        "trigger": "start",
+        "look": "screen"
+    },
+    "when": "start",
+    "settings": {
+        "until": {
+            "type": "span",
+            "default": "step"
+        },
+        "where": {
+            "type": "object"
+        },
+        "image": {
+            "type": "text"
+        },
+        "video": {
+            "type": "text"
+        }
+    },
+    "says": "The placard's screen displays[ {target}][ the image {image}][ the video {video}][, captioned '{label}'][, until {until}]",
+    "places": "view"
+}

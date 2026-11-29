@@ -1,0 +1,14 @@
+{
+    "cells": [
+        "label"
+    ],
+    "needs": [
+        "label"
+    ],
+    "acts": {
+        "trigger": "end",
+        "effect": "tick"
+    },
+    "when": "end",
+    "says": "'{label}' is ticked on the checklist"
+}

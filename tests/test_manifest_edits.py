@@ -509,5 +509,59 @@ class TestRebuildThroughEdits(unittest.TestCase):
         self.assertEqual(store.shot_by_name("B01").objects, [])
 
 
+class TestSwaps(unittest.TestCase):
+    """A swap: the object a placing row happens at, chosen here over the sheet's
+    ``where``, kept against what the sheet had then."""
+
+    @staticmethod
+    def _steps(where_b=""):
+        rows = [
+            {"word": "pip", "places": "view", "assets": ["LATCH"], "settings": {}},
+            {"word": "teleport", "places": "stand", "assets": ["DOOR"], "settings": {"where": where_b} if where_b else {}},
+        ]
+        return [BuilderStep("A01", "A", "Access", "Open", rows=rows)]
+
+    def test_a_swap_names_the_rows_object_and_the_sheet_is_left_as_it_was(self):
+        sheet = self._steps()
+        edits = ManifestEdits()
+        edits.set_swap("A01", sheet[0].rows[0], "LOC_LATCH")
+        out = edits.apply(sheet)
+        self.assertEqual(out[0].rows[0]["settings"]["where"], "LOC_LATCH")
+        self.assertEqual(out[0].rows[0]["sheet"], {"where": ""}, "what the sheet has, beside it: its own helper")
+        self.assertNotIn("where", sheet[0].rows[0]["settings"], "the sheet's rows are never changed")
+        self.assertEqual(edits.swap_of("A01", out[0].rows[0]), "LOC_LATCH", "found again from the row it was applied to")
+        self.assertEqual((edits.count(), edits.has_edits), (1, True))
+
+        again = ManifestEdits.from_dict(edits.to_dict())
+        self.assertEqual(again.swaps, edits.swaps, "kept with the scene")
+        self.assertEqual(ManifestEdits.from_dict({"swaps": {"A01": [{"word": "pip"}, "x"]}}).swaps, {}, "a malformed record is dropped")
+
+        with self.assertRaises(ValueError):
+            edits.set_swap("A01", out[0].rows[0], " ")
+        edits.set_swap("A01", out[0].rows[0], "LOC_OTHER")
+        self.assertEqual([r["where"] for r in edits.swaps["A01"]], ["LOC_OTHER"], "a second swap replaces the first")
+        self.assertTrue(edits.revert_swap("A01", out[0].rows[0]))
+        self.assertEqual((edits.swaps, edits.has_edits), ({}, False))
+        self.assertFalse(edits.revert_swap("A01", out[0].rows[0]))
+
+    def test_a_swap_to_the_sheets_own_object_is_no_edit(self):
+        sheet = self._steps(where_b="VIEW_SHEET")
+        edits = ManifestEdits()
+        edits.set_swap("A01", sheet[0].rows[1], "VIEW_SHEET")
+        self.assertEqual(edits.swaps, {})
+
+    def test_a_sheet_that_names_another_object_is_followed_and_the_swap_listed(self):
+        edits = ManifestEdits()
+        edits.set_swap("A01", self._steps()[0].rows[1], "LOC_DOOR")
+        self.assertEqual(edits.stale(self._steps()), [])
+        later = self._steps(where_b="VIEW_NEW")
+        self.assertEqual(edits.apply(later)[0].rows[1]["settings"]["where"], "VIEW_NEW", "the sheet's new object")
+        self.assertEqual(edits.stale(later), ["A01 / teleport DOOR: the sheet's row now names 'VIEW_NEW', so its swap to 'LOC_DOOR' is not used"])
+        gone = [BuilderStep("A01", "A", "Access", "Open", rows=[])]
+        self.assertEqual(edits.stale(gone), ["A01 / teleport DOOR: no such row"])
+        edits.clear()
+        self.assertEqual(edits.swaps, {})
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1,0 +1,44 @@
+{
+    "cells": [
+        "label",
+        "to"
+    ],
+    "needs": [
+        "label",
+        "to"
+    ],
+    "acts": {
+        "trigger": "button",
+        "effect": "advance"
+    },
+    "distinct": [
+        "label"
+    ],
+    "when": "user",
+    "settings": {
+        "when": {
+            "choices": [
+                "end",
+                "start"
+            ],
+            "default": "end"
+        },
+        "reply": {
+            "type": "text"
+        },
+        "wrong": {
+            "choices": [
+                "retry",
+                "reveal"
+            ],
+            "default": "retry"
+        }
+    },
+    "says": {
+        "": "Selecting '{label}' goes to step {to}",
+        "to=next": "Selecting '{label}' goes on",
+        "to=exit": "Selecting '{label}' ends the task",
+        "to=restart": "Selecting '{label}' starts over",
+        "to=retry": "Selecting '{label}' is wrong: the step stays"
+    }
+}

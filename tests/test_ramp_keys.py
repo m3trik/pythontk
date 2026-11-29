@@ -69,6 +69,43 @@ class RampKeysPulseTest(unittest.TestCase):
             any(abs(t - (RampKeys.PULSE_GAP_MIN + 85.8)) < 1e-9 for t in brights)
         )
 
+    def test_a_counted_train_beats_its_count_then_holds_bright(self):
+        """USER 2026-11-28: a highlight setting for how many times it pulses, -1 no limit.
+        The train beats *cycles* times, comes up once more over a ramp and holds bright
+        to the trail-out, as Unity's Highlight holds once its count is beaten."""
+        cadence = dict(bright_fraction=0.6, ramp_fraction=0.2)
+        self.assertEqual(
+            RampKeys.pulse(0, 400, 100, cycles=1, **cadence),
+            [
+                (0.0, 0.0),
+                (20.0, 1.0),
+                (60.0, 1.0),
+                (80.0, 0.0),
+                (100.0, 0.0),
+                (120.0, 1.0),
+                (380.0, 1.0),
+                (400.0, 0.0),
+            ],
+        )
+        unlimited = RampKeys.pulse(0, 400, 100, **cadence)
+        self.assertEqual(RampKeys.pulse(0, 400, 100, cycles=-1, **cadence), unlimited)
+        self.assertEqual(
+            RampKeys.pulse(0, 400, 100, cycles=4, **cadence),
+            unlimited,
+            "a count the window holds exactly beats as an unlimited train does",
+        )
+        self.assertEqual(
+            RampKeys.pulse(0, 400, 100, cycles=9, **cadence),
+            unlimited,
+            "a count past what the window holds is cut by it",
+        )
+
+    def test_a_count_of_none_glows_steady_between_the_leads(self):
+        self.assertEqual(
+            RampKeys.pulse(0, 400, 100, bright_fraction=0.6, ramp_fraction=0.2, cycles=0),
+            [(0.0, 0.0), (20.0, 1.0), (380.0, 1.0), (400.0, 0.0)],
+        )
+
     def test_gap_floors(self):
         self.assertEqual(RampKeys.pulse_gaps(0, 100, 10, 0, 0, gap_min=1.0), (1.0, 1.0))
         self.assertEqual(RampKeys.pulse_gaps(0, 100, 10), (10.0, 10.0))

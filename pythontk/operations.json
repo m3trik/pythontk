@@ -29,7 +29,7 @@
     {
       "id": "api.search",
       "title": "Find a public symbol",
-      "summary": "The public symbols whose target or summary names every word of *query*.",
+      "summary": "The public symbols whose target or summary names every word of *query*; where none does, those naming the most of its words (`FILLER` aside), so a question in plain words (`\"compare values within tolerance\"`) still finds the tool before another is written.",
       "effect": "read",
       "target": "pythontk:ApiSurface.search",
       "dry_run": true,

@@ -5,10 +5,11 @@
 // across -- at a metre and a half it covers a pixel or two of a headset's
 // view, too few for its colour, let alone its blinking, to read, and the
 // look keeps bloom off (it would halo every bright surface, not the lights).
-// So each indicator mesh wears a glow card: a soft camera-facing disc in the
+// So each indicator light wears a glow card (each island of an indicator mesh:
+// one mesh may hold many lights): a soft camera-facing disc in the
 // emission's colour, never smaller on screen than MIN_PIXELS, drawn only
 // while the emission is on, at the light's centre and depth-tested, so what
-// stands before the light hides it. Close up it sits inside the light's own glow; far
+// stands before the light hides it, and as faded as its part. Close up it sits inside the light's own glow; far
 // off it is what says the light is lit. It is the record's rule for every
 // runtime that reads indicators; nothing in the file says to draw it, as an
 // indicator always needs to be seen.
@@ -18,10 +19,14 @@ import { materialsOf } from './model.js';
 import { VISIBILITY } from './records.js';
 import { onBeforeDraw, readExtras } from './scene.js';
 
-/** The least a lit indicator's glow covers on screen, in pixels across. */
-export const MIN_PIXELS = 10;
-/** The glow's width over its light's, close up: a halo just past the lens. */
-const HALO = 2.5;
+/** The least a lit indicator's glow covers on screen, in pixels across:
+ * enough for its colour and its flashing to read from where a person stands,
+ * no more (at 10 a board's LEDs drew as balls several lenses wide). */
+export const MIN_PIXELS = 6;
+/** The glow's width over its light's, close up: a halo just past the lens (at
+ * 2.5 the card reached well past the lens, and the panel a light sits flush in
+ * cut its far half away). */
+const HALO = 1.4;
 /** Below this emission (its largest channel, linear) the light reads as off. */
 const LIT = 0.01;
 
@@ -72,8 +77,61 @@ export function clearIndicators() {
   cards = [];
 }
 
+// Each light *geometry* holds: an island of its triangles (welded by position:
+// a lens's hard edges split its vertices), a sphere in its own space as
+// computeBoundingSphere measures one (its box's centre, its farthest vertex).
+// One mesh may hold many: a board's fourteen lights combined. The rule is
+// Unity's twin's too (IndicatorGlow.Islands).
+function islands(geometry) {
+  const position = geometry.attributes.position;
+  const index = geometry.index ? geometry.index.array : null;
+  const corners = index ? index.length : position.count;
+  const vertex = (k) => (index ? index[k] : k);
+  const welded = new Int32Array(position.count);
+  const at = new Map();
+  for (let i = 0; i < position.count; i++) {
+    const key = `${Math.round(position.getX(i) * 1e5)},${Math.round(position.getY(i) * 1e5)},${Math.round(position.getZ(i) * 1e5)}`;
+    let w = at.get(key);
+    if (w === undefined) {
+      w = at.size;
+      at.set(key, w);
+    }
+    welded[i] = w;
+  }
+  const root = Int32Array.from({ length: at.size }, (_, i) => i);
+  const find = (x) => {
+    while (root[x] !== x) {
+      root[x] = root[root[x]];
+      x = root[x];
+    }
+    return x;
+  };
+  for (let t = 0; t + 2 < corners; t += 3) {
+    const a = find(welded[vertex(t)]);
+    root[find(welded[vertex(t + 1)])] = a;
+    root[find(welded[vertex(t + 2)])] = a;
+  }
+  const point = new THREE.Vector3();
+  const boxes = new Map();
+  for (let k = 0; k < corners; k++) {
+    const v = vertex(k);
+    const island = find(welded[v]);
+    if (!boxes.has(island)) boxes.set(island, new THREE.Box3());
+    boxes.get(island).expandByPoint(point.fromBufferAttribute(position, v));
+  }
+  const far = new Map();
+  const centres = new Map([...boxes].map(([island, box]) => [island, box.getCenter(new THREE.Vector3())]));
+  for (let k = 0; k < corners; k++) {
+    const v = vertex(k);
+    const island = find(welded[v]);
+    const d = centres.get(island).distanceToSquared(point.fromBufferAttribute(position, v));
+    if (d > (far.get(island) ?? -1)) far.set(island, d);
+  }
+  return [...centres].map(([island, centre]) => ({ centre, radius: Math.sqrt(far.get(island)) }));
+}
+
 /**
- * Give each mesh of *parts* wearing an indicator material a glow card.
+ * Give each light of each mesh of *parts* wearing an indicator material a glow card.
  * @param {{gltf: object}[]} parts The loaded parts, each its own record.
  * @param {any} holder Where the cards hang (the scene).
  * @returns {number} How many cards.
@@ -87,17 +145,18 @@ export function setupIndicators(parts, holder) {
       if (!mesh.isMesh) return;
       const material = materialsOf(mesh).find((m) => names.has(m.name) || names.has(m.name.split(':').pop()));
       if (!material) return;
-      if (!mesh.geometry.boundingSphere) mesh.geometry.computeBoundingSphere();
-      // Depth-tested at the light's centre: what stands before the light (the case it sits in) hides the glow.
-      const card = new THREE.Sprite(new THREE.SpriteMaterial({
-        map: glowTexture(), blending: THREE.AdditiveBlending, depthTest: true, depthWrite: false, transparent: true,
-        toneMapped: false, fog: false,
-      }));
-      card.name = `${mesh.name} glow`;
-      card.visible = false;
-      card.renderOrder = 1;  // after the opaque scene: added over it
-      holder.add(card);
-      cards.push({ mesh, material, card, radius: mesh.geometry.boundingSphere.radius, centre: mesh.geometry.boundingSphere.center });
+      for (const { centre, radius } of islands(mesh.geometry)) {
+        // Depth-tested at the light's centre: what stands before the light (the case it sits in) hides the glow.
+        const card = new THREE.Sprite(new THREE.SpriteMaterial({
+          map: glowTexture(), blending: THREE.AdditiveBlending, depthTest: true, depthWrite: false, transparent: true,
+          toneMapped: false, fog: false,
+        }));
+        card.name = `${mesh.name} glow`;
+        card.visible = false;
+        card.renderOrder = 1;  // after the opaque scene: added over it
+        holder.add(card);
+        cards.push({ mesh, material, card, radius, centre });
+      }
     });
   }
   return cards.length;
@@ -138,7 +197,8 @@ function place(renderer, drawn, camera) {
     const least = perspective ? (MIN_PIXELS / height) * perspective * distance : 0;
     card.scale.setScalar(Math.max(size, least));
     card.material.color.setRGB(colour.r, colour.g, colour.b).multiplyScalar(material.emissiveIntensity ?? 1);
-    card.material.opacity = Math.min(1, lit);
+    // A light glows as its part shows: a fade's opacity on its material dims its card too.
+    card.material.opacity = Math.min(1, lit) * Math.min(1, material.opacity ?? 1);
     card.updateMatrixWorld();  // the scene's matrices were updated before this hook
   }
 }

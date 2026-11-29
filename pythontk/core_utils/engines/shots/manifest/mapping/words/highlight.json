@@ -1,0 +1,45 @@
+{
+    "cells": [
+        "target",
+        "clip"
+    ],
+    "needs": [
+        "target"
+    ],
+    "acts": {
+        "trigger": "start",
+        "look": "highlight"
+    },
+    "when": "start",
+    "settings": {
+        "style": {
+            "choices": [
+                "auto",
+                "pulse",
+                "steady"
+            ],
+            "default": "pulse"
+        },
+        "mark": {
+            "choices": [
+                "full",
+                "ring",
+                "border"
+            ],
+            "default": "full"
+        },
+        "color": {
+            "type": "color"
+        },
+        "size": {
+            "type": "number",
+            "min": 0
+        },
+        "pulses": {
+            "type": "integer",
+            "min": -1,
+            "default": -1
+        }
+    },
+    "says": "{target} is highlighted"
+}

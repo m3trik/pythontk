@@ -160,8 +160,10 @@ class TestTable(_Rows):
         )
         self.assertEqual(table[0], ["Step", "Section", "End", "Status"])
         self.assertEqual(table[2], ["A02", "A: Access", "80", "locked"])
-        self.assertEqual(table[3], ["", "", "100", "not in doc"])
-        self.assertEqual(table[4], ["A03", "A: Access", "140.5", "missing shot"])
+        # A status in the panel's words (StepStatus.LABELS), as its Status column says it: the export says what the
+        # table says (scripts-a6's review, 2026-11-28: "missing shot" where the table read "not built").
+        self.assertEqual(table[3], ["", "", "100", "not in sheet"])
+        self.assertEqual(table[4], ["A03", "A: Access", "140.5", "not built"])
 
     def test_an_unknown_layout_is_refused(self):
         with self.assertRaises(ValueError):

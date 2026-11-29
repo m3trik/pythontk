@@ -261,7 +261,7 @@ Maya
   and its strength, aside and the glow is the highlight itself; at rest the map is back
   (`render_effects` v2's contract, for every reader).
 - **An indicator light** (a `render_effects` material entry with `states`: off, green, amber...)
-  wears a glow card while it is lit: a soft disc in its emission's colour, never under 10 px across
+  wears a glow card while it is lit: a soft disc in its emission's colour, never under 6 px across
   (`kernel/indicators.js` `MIN_PIXELS`). A real indicator covers a pixel or two from where a person
   stands, and the look keeps bloom off, so without it neither its colour nor its blinking reads
   from afar; close up the card sits just past the lens. Unity's runtime draws the same (unitytk

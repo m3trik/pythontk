@@ -1070,6 +1070,28 @@ class StrUtils(
         return result
 
     @staticmethod
+    def counted(n: Union[int, float], noun: str, plural: Optional[str] = None) -> str:
+        """*n* and *noun*, as English says a count: the noun as given for one alone,
+        its plural otherwise (``noun + "s"``, or *plural* where the word is irregular).
+
+        Product copy says ``"1 row"`` and ``"31 rows"``, never ``"1 row(s)"``.
+
+        Parameters:
+            n: The count; a whole float reads as an integer (``1.0`` -> ``"1"``).
+            noun: The singular (``"row"``, ``"local edit"``: its last word takes the plural).
+            plural: The plural, where it is not *noun* + ``"s"`` (``"matches"``).
+
+        Returns:
+            str: ``"1 row"``, ``"0 warnings"``, ``"2 matches"``.
+
+        Example:
+            >>> StrUtils.counted(3, "shot")
+            '3 shots'
+        """
+        shown = int(n) if float(n).is_integer() else n
+        return f"{shown} {noun if shown == 1 else plural or noun + 's'}"
+
+    @staticmethod
     @CoreUtils.listify
     def truncate(
         string, length=75, mode="start", insert="..", head=None

@@ -15,8 +15,11 @@ never WHERE: a behavior template places an effect in a shot (``place``), a
 panel keys at the playhead, and a length typed for one keying stays with the
 panel that typed it.
 
-Times are in the unit an artist reasons in. A fade is a frame count, as on
-every sheet. The pulse is in SECONDS, because its cadence was measured in real
+Times are in the unit an artist reasons in. A fade is a frame count, as the
+scene's timeline counts it (a build sheet's own ``fade=`` is seconds, and a row
+naming one is built by the tool that runs the steps, or, where none follows,
+keyed as this recipe has it and said: ``ManifestModel`` ``looks``). The pulse
+is in SECONDS, because its cadence was measured in real
 time on the WebXR reference and must read the same at any frame rate;
 :meth:`EffectRecipe.pulse_cadence` converts once, for the writers, which take
 frames.
@@ -106,6 +109,9 @@ class EffectRecipe(_EffectRecipeInternal):
     pulse_lead_in: float = 0.72
     #: Seconds it takes to fall away at the end.
     pulse_lead_out: float = 0.72
+    #: How many times the pulse beats before it holds bright to its end; -1
+    #: (the default): as long as it shows. A sheet row's ``pulses`` sets its own.
+    pulse_count: int = -1
     #: The pulse's bright colour, read at intensity 1 -- LINEAR light, the
     #: space the attribute, the glTF factor and the Unity controller share.
     #: The linear value OF #0054DD (the production blue, adopted 2026-09-13),
@@ -135,6 +141,7 @@ class EffectRecipe(_EffectRecipeInternal):
             "pulse_ramp",
             "pulse_lead_in",
             "pulse_lead_out",
+            "pulse_count",
         ),
         "clip": ("audio_snap",),
         "ghost": ("fade_frames", "ghost_opacity"),
@@ -151,8 +158,19 @@ class EffectRecipe(_EffectRecipeInternal):
         "pulse_ramp": (0.0, 0.5),
         "pulse_lead_in": (0.0, 3600.0),
         "pulse_lead_out": (0.0, 3600.0),
+        "pulse_count": (-1.0, 100000.0),
         "ghost_opacity": (0.01, 1.0),
     }
+    #: Fields added after scenes had recorded stamps: each enters a
+    #: :meth:`fingerprint` only once set off its default, so the keys a Build
+    #: made before the field existed -- keyed as its default keys -- still
+    #: read as current, and only a scene that sets it re-keys. Each enters the
+    #: saved record (:meth:`to_record`) on the same terms.
+    STAMPED_WHEN_SET: ClassVar[Tuple[str, ...]] = ("pulse_count",)
+    #: The sheet settings a row keys its own look by (:meth:`for_row`): what a
+    #: reader that says which of a row's looks are kept reads; any other look
+    #: setting of a row is not keyed here.
+    ROW_SETTINGS: ClassVar[Tuple[str, ...]] = ("fade", "opacity", "pulses")
     #: The rate the pulse cadence was measured at. Only a reader that needs an
     #: effect's SHAPE and not its length (which channels, which phases) may
     #: stand on it; anything that sizes or keys passes the scene's rate.
@@ -164,6 +182,8 @@ class EffectRecipe(_EffectRecipeInternal):
             if f.name in self.LIMITS:
                 lo, hi = self.LIMITS[f.name]
                 value = self._number(value, f.default, lo, hi)
+                if isinstance(f.default, int):  # a count: whole
+                    value = int(round(value))
             elif isinstance(f.default, tuple):
                 value = self._rgb(value, f.default)
             elif isinstance(f.default, bool):
@@ -186,12 +206,25 @@ class EffectRecipe(_EffectRecipeInternal):
         return cls(**{k: v for k, v in data.items() if k in known})
 
     def to_dict(self) -> Dict[str, Any]:
-        """Plain-dict form for the scene payload (colours as lists)."""
+        """Plain-dict form, every field (colours as lists)."""
         out: Dict[str, Any] = {}
         for f in fields(self):
             value = getattr(self, f.name)
             out[f.name] = list(value) if isinstance(value, tuple) else value
         return out
+
+    def to_record(self) -> Dict[str, Any]:
+        """The scene payload: :meth:`to_dict` less each
+        :attr:`STAMPED_WHEN_SET` field left at its default, so a scene that
+        never sets one saves the bytes it saved before the field existed (the
+        saved record is a contract: ``ShotStoreConformance`` pins it).
+        :meth:`from_dict` reads a missing field as its default."""
+        defaults = {f.name: f.default for f in fields(self)}
+        return {
+            name: value
+            for name, value in self.to_dict().items()
+            if name not in self.STAMPED_WHEN_SET or value != defaults[name]
+        }
 
     def replace(self, **changes: Any) -> "EffectRecipe":
         """A copy with *changes* applied (coerced like a new recipe).
@@ -206,6 +239,29 @@ class EffectRecipe(_EffectRecipeInternal):
                 f"known: {[f.name for f in fields(self)]}"
             )
         return _dataclass_replace(self, **changes)
+
+    def for_row(self, settings: Optional[Dict[str, Any]], fps: float) -> "EffectRecipe":
+        """This recipe with a sheet row's own settings over it: what that row's
+        look is keyed by. The scene's recipe holds the defaults; a row sets
+        ``fade`` (seconds a fade or a ghost's ramp takes, at *fps*),
+        ``opacity`` (the level a ghost holds) and ``pulses`` (how many times a
+        highlight beats, -1 no limit) (:attr:`ROW_SETTINGS`), each held to its
+        field's range. A setting no field answers to is its reader's (``until``,
+        ``where``).
+
+        Parameters:
+            settings: The row's typed settings (``ManifestActions.read_settings``);
+                None or empty: this recipe.
+            fps: The scene's rate, which turns seconds into frames.
+        """
+        changes: Dict[str, Any] = {}
+        if settings and settings.get("fade") is not None:
+            changes["fade_frames"] = float(settings["fade"]) * float(fps)
+        if settings and settings.get("opacity") is not None:
+            changes["ghost_opacity"] = settings["opacity"]
+        if settings and settings.get("pulses") is not None:
+            changes["pulse_count"] = settings["pulses"]
+        return self.replace(**changes) if changes else self
 
     # ---- identity --------------------------------------------------------
 
@@ -225,8 +281,14 @@ class EffectRecipe(_EffectRecipeInternal):
             ValueError: An effect the recipe does not know.
         """
         names = self._fields_of(effect)
+        defaults = {f.name: f.default for f in fields(self)}
         payload = json.dumps(
-            {name: self._stamp_value(getattr(self, name)) for name in names},
+            {
+                name: self._stamp_value(getattr(self, name))
+                for name in names
+                if name not in self.STAMPED_WHEN_SET
+                or getattr(self, name) != defaults[name]
+            },
             sort_keys=True,
         )
         return hashlib.sha1(f"{effect}:{payload}".encode("utf-8")).hexdigest()[:10]
@@ -247,12 +309,12 @@ class EffectRecipe(_EffectRecipeInternal):
         """``(bright, dim)`` -- the pulse's colour ramp."""
         return self.pulse_bright, self.pulse_dim
 
-    def pulse_cadence(self, fps: float) -> Dict[str, float]:
+    def pulse_cadence(self, fps: float) -> Dict[str, Optional[float]]:
         """The pulse as ``RampKeys.pulse`` keyword arguments, in FRAMES at *fps*.
 
         The one seconds-to-frames conversion: the writers, the previews and
         the manifest all take their cadence from here, so none can mean a
-        different pulse.
+        different pulse. ``cycles`` is the count, ``None`` for no limit.
         """
         fps = float(fps)
         return {
@@ -261,6 +323,7 @@ class EffectRecipe(_EffectRecipeInternal):
             "ramp_fraction": self.pulse_ramp,
             "lead_in": self.pulse_lead_in * fps,
             "lead_out": self.pulse_lead_out * fps,
+            "cycles": self.pulse_count if self.pulse_count >= 0 else None,
         }
 
     def plan(
@@ -406,15 +469,17 @@ class EffectRecipe(_EffectRecipeInternal):
         return {}
 
     def pulse_cycles(self, length: float) -> float:
-        """How many cycles a pulse *length* seconds long holds.
+        """How many cycles a pulse *length* seconds long beats.
 
         The train between the leads, fitted as ``RampKeys.pulse`` fits them
         (``pulse_gaps``): counting the whole length overstated it -- at the
-        defaults a 4 s pulse holds one beat, not 1.4.
+        defaults a 4 s pulse holds one beat, not 1.4. No more than
+        :attr:`pulse_count`, where it sets one.
         """
         length = max(0.0, float(length))
         head, tail = RampKeys.pulse_gaps(
             0.0, length, 0.0, self.pulse_lead_in, self.pulse_lead_out, gap_min=0.0
         )
         train = max(0.0, length - head - tail)
-        return train / self.pulse_period if self.pulse_period > 0 else 0.0
+        held = train / self.pulse_period if self.pulse_period > 0 else 0.0
+        return min(held, float(self.pulse_count)) if self.pulse_count >= 0 else held

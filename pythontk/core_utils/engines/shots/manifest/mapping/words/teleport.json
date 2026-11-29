@@ -1,0 +1,37 @@
+{
+    "cells": [
+        "target"
+    ],
+    "acts": {
+        "trigger": "start",
+        "effect": "move",
+        "look": "ring"
+    },
+    "needs_any": [
+        [
+            "target",
+            "where"
+        ]
+    ],
+    "when": "start",
+    "settings": {
+        "when": {
+            "choices": [
+                "start",
+                "end"
+            ],
+            "default": "start"
+        },
+        "ring": {
+            "type": "span"
+        },
+        "where": {
+            "type": "object"
+        }
+    },
+    "says": {
+        "": "The user is brought to {where}[, its ring shown until {ring}]",
+        "where=": "The user is brought to face {target}[, the ring there shown until {ring}]"
+    },
+    "places": "stand"
+}

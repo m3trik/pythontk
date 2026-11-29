@@ -11,7 +11,7 @@ here knows any word: the words are the template's.
 A declaration::
 
     "use": {
-        "family": "animation",
+        "acts": {"trigger": "select", "effect": "play"},
         "cells": ["target", "with", "clip", "members"],
         "needs": ["target", "clip"],
         "take": true,
@@ -105,7 +105,9 @@ class _ManifestActionsInternal(object):
                 name,
                 ", ".join(str(c) for c in choices),
             )
-        if kind == "number":
+        if kind == "integer" and not re.fullmatch(r"[+-]?\d+", value):
+            return "%s takes a whole number, not '%s': write one (3, or -1)" % (name, value)
+        if kind in ("number", "integer"):
             try:
                 number = float(value)
             except ValueError:
@@ -145,6 +147,148 @@ class _ManifestActionsInternal(object):
 
 
 class ManifestActions(_ManifestActionsInternal):
+    #: The words a sheet once wrote, and what each is now: the one migration map, read by the
+    #: converter (:meth:`migrate`) and the loader of a saved manifest. Never a synonym a sheet may
+    #: use: a sheet is written in the words of its template, and an old word is refused with its fix.
+    #: ``note`` (a row for people) is no word: its text belongs in the Notes column.
+    FORMER: Dict[str, str] = {"indicate": "arrow", "pip": "display", "note": ""}
+
+    #: Each primitive kind a word's ``acts`` names, and the surface it acts on, which is what the
+    #: word's group follows from (:meth:`group_of`). A trigger is what starts it, an effect what it
+    #: does, a look what is shown for its span.
+    KINDS: Dict[str, Dict[str, str]] = {
+        "trigger": {"start": "step", "end": "step", "after": "step", "select": "object", "hold": "object",
+                    "near": "object", "button": "placard", "answer": "placard"},
+        "effect": {"appear": "scene", "go": "scene", "state": "scene", "play": "scene", "move": "scene",
+                   "advance": "step", "take": "hand", "return": "hand", "tick": "placard"},
+        "look": {"highlight": "object", "arrow": "object", "xray": "object", "ring": "scene",
+                 "list": "placard", "screen": "placard"},
+    }
+    #: The groups both manifests list the words under, in their order: ``(name, what it holds,
+    #: its rule over the surfaces a word's primitives act on)``. Disjoint: a word matches one.
+    GROUPS: Tuple[Tuple[str, str, Any], ...] = (
+        ("Placard", "what the placard offers and shows",
+         lambda s: "placard" in s.values()),
+        ("Interact", "what the user does to the scene, and the hand",
+         lambda s: "placard" not in s.values() and (s.get("trigger") == "object" or s.get("effect") == "hand")),
+        ("Hints", "marks an object; gone when its span ends",
+         lambda s: s.get("look") == "object" and "effect" not in s),
+        ("Scene", "the scene changes by itself",
+         lambda s: s.get("effect") == "scene" and s.get("trigger") != "object"),
+    )
+
+    @staticmethod
+    def migrate(rows: Sequence[Dict[str, str]], action: str = "Action", notes: str = "Notes",
+                step: str = "Step") -> List[Dict[str, str]]:
+        """A sheet's rows in today's words (:attr:`FORMER`): each old word renamed, and
+        each ``note`` row folded into the Notes of an action row of its step (its own Notes,
+        then its other cells' text, joined with ``; ``): the action row above it, else the
+        next one. Rows are dicts by header, as a CSV reader gives them; the step rows and
+        every other cell are left as they are.
+
+        Parameters:
+            rows: The sheet's rows, in order.
+            action: The Action column's header.
+            notes: The Notes column's header.
+            step: The Step column's header (a row with an ID there is a step's own row).
+
+        Returns:
+            The rows, migrated: a new list; the input is not changed.
+        """
+        out: List[Dict[str, str]] = []
+        last = None  # the step's latest action row (an index into out)
+        waiting: List[str] = []  # note text for the step's next action row
+
+        def join(at: int, texts: List[str]) -> None:
+            out[at][notes] = "; ".join(t for t in [(out[at].get(notes) or "").strip()] + texts if t)
+
+        for row in rows:
+            row = dict(row)
+            if (row.get(step) or "").strip():
+                old = ManifestActions.FORMER.get((row.get(action) or "").strip().lower())
+                if old is not None:
+                    row[action] = old  # a step row holds no action: an old word on one is renamed, a note's goes
+                if waiting and last is None and out:
+                    join(len(out) - 1, waiting)  # a step with no action row: its own row keeps them
+                last, waiting = None, []
+                out.append(row)
+                continue
+            word = (row.get(action) or "").strip()
+            now = ManifestActions.FORMER.get(word.lower())
+            if now == "":
+                said = [row.get(notes) or ""] + [v for k, v in row.items() if k not in (action, notes, step) and v]
+                text = "; ".join(t.strip() for t in said if t and t.strip())
+                if text and last is not None:
+                    join(last, [text])
+                elif text:
+                    waiting.append(text)
+                continue
+            if now:
+                row[action] = now
+            out.append(row)
+            if word:
+                last = len(out) - 1
+                if waiting:
+                    join(last, waiting)
+                    waiting = []
+        if waiting and out:
+            join(len(out) - 1, waiting)  # the last step had no action row: its own row keeps them
+        return out
+
+    @staticmethod
+    def group_named(word: str) -> Optional[str]:
+        """The group of the word named *word*, read from its file (``Mapping.WORDS_DIR``):
+        what a panel sorts its words under. None for a word with no file (a template's
+        own, a behavior no sheet writes)."""
+        from pythontk.core_utils.engines.shots.manifest.mapping import Mapping
+
+        path = Mapping.WORDS_DIR / f"{word}.json"
+        if not word or not path.is_file():
+            return None
+        import json
+
+        return ManifestActions.group_of(json.loads(path.read_text(encoding="utf-8")))
+
+    @staticmethod
+    def in_groups(words: Sequence[str]) -> List[Tuple[Optional[str], List[str]]]:
+        """*words* sorted into :attr:`GROUPS`, in their order, each group's words in the
+        order given, then those in no group (``None``): what a menu lists, a section each."""
+        order = [name for name, _, _ in ManifestActions.GROUPS] + [None]
+        found: Dict[Optional[str], List[str]] = {}
+        for word in words:
+            found.setdefault(ManifestActions.group_named(word), []).append(word)
+        return [(group, found[group]) for group in order if group in found]
+
+    @staticmethod
+    def group_of(declared: Mapping[str, Any]) -> Optional[str]:
+        """The group a word falls in: the one :attr:`GROUPS` rule the surfaces of its
+        primitives (its ``acts``, by :attr:`KINDS`) match. Computed, never declared,
+        so a project's own word lands in a group with no code.
+
+        Parameters:
+            declared: The word's declaration, as its template has it.
+
+        Returns:
+            The group's name; None for a word that acts on nothing (a row for people).
+
+        Raises:
+            ValueError: Its ``acts`` name a kind :attr:`KINDS` lacks, or match no
+                group or several.
+        """
+        acts = declared.get("acts") or {}
+        if not acts:
+            return None
+        surfaces = {}
+        for primitive, kind in acts.items():
+            table = ManifestActions.KINDS.get(primitive) or {}
+            if kind not in table:
+                raise ValueError(f"a {primitive} '{kind}' is none of {sorted(table)}")
+            surfaces[primitive] = table[kind]
+        hits = [name for name, _, rule in ManifestActions.GROUPS if rule(surfaces)]
+        if len(hits) != 1:
+            raise ValueError(f"its primitives {dict(acts)} match {hits or 'no group'}: a word matches one")
+        return hits[0]
+
     """Rows read against a template's declared actions (``ColumnMap.actions``)."""
 
     #: The row cells a word may take or need; Settings and the notes are every word's.
@@ -162,13 +306,16 @@ class ManifestActions(_ManifestActionsInternal):
     WHEN = ("start", "user", "end", "none")
     #: Where a choice may go besides a step: the next step, the first, out, or nowhere (a wrong answer).
     DESTINATIONS = ("next", "restart", "exit", "retry")
-    #: The types a setting may declare (``choices`` alone makes one a choice); ``object`` is one
-    #: object's exact name (a node's, or the end of its path that tells it apart where two share it);
-    #: ``state`` one of its targets' indicator-light states, as the delivery's emissive groups name
-    #: them (``off``, ``amber``), held to them by a reader that knows the delivery.
+    #: The types a setting may declare (``choices`` alone makes one a choice); ``integer`` is a
+    #: whole number, as JSON Schema names it (a count, which a reader takes as an int);
+    #: ``object`` is one object's exact name (a node's, or the end of its path that tells it
+    #: apart where two share it); ``state`` one of its targets' indicator-light states, as the
+    #: delivery's emissive groups name them (``off``, ``amber``), held to them by a reader that
+    #: knows the delivery.
     SETTING_TYPES = (
         "text",
         "number",
+        "integer",
         "flag",
         "choice",
         "color",
@@ -186,6 +333,9 @@ class ManifestActions(_ManifestActionsInternal):
     WHERE = "where"
     #: The span that is its own step's: a shown thing lasts until its step ends.
     SPAN_STEP = "step"
+    #: The span of a word whose rows another word completes (its ``done_by``: a checklist's
+    #: ``check``): it lasts through the step of the last of them, and goes as the next starts.
+    SPAN_DONE = "done"
 
     @staticmethod
     def validate_actions(value: Any) -> List[str]:
@@ -339,7 +489,15 @@ class ManifestActions(_ManifestActionsInternal):
         }
         declared = actions.get(word)
         if declared is None:
-            if word:
+            now = ManifestActions.FORMER.get(word)
+            if now is not None and word:
+                issues.append(
+                    (
+                        head("action"),
+                        "'%s' is now %s" % (word, "'%s': write it" % now if now else "no word: a comment goes in Notes"),
+                    )
+                )
+            elif word:
                 known = ", ".join(sorted(w for w in actions if w))
                 issues.append(
                     (
@@ -382,6 +540,15 @@ class ManifestActions(_ManifestActionsInternal):
                     )
                 )
         given = row.get("settings") or {}
+        # Cells a variant needs beside the word's own (``needs_if``: {"trigger=near": ["with"]}): the part a near
+        # use brings to its slot is its With, so a near row names it.
+        for variant, cells in (declared.get("needs_if") or {}).items():
+            name, _, value = variant.partition("=")
+            chosen = given.get(name, ((declared.get("settings") or {}).get(name) or {}).get("default"))
+            if str(chosen) == value:
+                for key in cells:
+                    if not (filled.get(key) or given.get(key)):
+                        issues.append((head(key), "%s with %s needs its %s" % (shown, variant, head(key))))
         for group in declared.get("needs_any") or ():
             if not any(filled.get(key) or given.get(key) for key in group):
                 named = [head(k) if k in ManifestActions.CELLS else k for k in group]
@@ -592,7 +759,24 @@ class ManifestActions(_ManifestActionsInternal):
                 if (
                     value
                     and setting.get("type") == "span"
-                    and value.lower() != ManifestActions.SPAN_STEP
+                    and value.lower() == ManifestActions.SPAN_DONE
+                    and not declared.get("done_by")
+                ):
+                    out.append(
+                        (
+                            n,
+                            (
+                                head("settings"),
+                                "nothing completes a %s row, so %s=%s never ends: write a step's ID, or %s"
+                                % (row.get("word", ""), name, value, ManifestActions.SPAN_STEP),
+                            ),
+                            False,
+                        )
+                    )
+                elif (
+                    value
+                    and setting.get("type") == "span"
+                    and value.lower() not in (ManifestActions.SPAN_STEP, ManifestActions.SPAN_DONE)
                 ):
                     if legal(value) not in step_ids:
                         out.append(
@@ -779,8 +963,10 @@ class ManifestActions(_ManifestActionsInternal):
             "to": row.get("to") or "",
             "label": ", ".join(ManifestActions.names(row.get("label") or "")),
         }
-        for name in declared.get("settings") or {}:
-            values.setdefault(name, ManifestActions.setting(row, declared, name) or "")
+        for name, setting in (declared.get("settings") or {}).items():
+            # A span is said where the row writes one: its default (its step, done) goes without saying.
+            own = (setting or {}).get("type") == "span"
+            values.setdefault(name, ((row.get("settings") or {}).get(name) if own else ManifestActions.setting(row, declared, name)) or "")
         if isinstance(says, dict):
             chosen = says.get("", "")
             for condition, text in says.items():
