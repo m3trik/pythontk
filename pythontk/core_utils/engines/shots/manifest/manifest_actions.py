@@ -284,7 +284,10 @@ class ManifestActions(_ManifestActionsInternal):
     ) -> str:
         """A row as a chip says it: its block, then what makes it that child (``Use hold``,
         ``Highlight ring``), then its label and where it goes (``Button 'YES' -> B05``). A
-        child made only by a label or a To is said by those values.
+        row that is several children names each, in the block's order, joined by commas
+        (``Ghost opacity, framed, shell``): a child's name may be two words (``after
+        next``), so spaces alone would run them together. A child made only by a label or a
+        To is said by those values.
 
         Parameters:
             word: The row's block.
@@ -295,11 +298,13 @@ class ManifestActions(_ManifestActionsInternal):
         if declared is None:
             declared = ManifestActions.built_in().get(word)
         parts = [word.replace("_", " ").title()] if word else []
-        parts += [
+        named = [
             c["name"]
             for c in ManifestActions.children_of(declared, settings, cells)
             if c.get("settings") and c.get("name")
         ]
+        if named:
+            parts.append(", ".join(named))
         label = str((cells or {}).get("label") or "").strip()
         to = str((cells or {}).get("to") or "").strip()
         if label:

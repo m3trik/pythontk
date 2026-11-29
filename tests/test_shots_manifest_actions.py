@@ -485,6 +485,22 @@ class TestTheDeclarationIsRestatedAlike(unittest.TestCase):
         self.assertEqual(ManifestActions.chip("use", settings={"trigger": "hold", "hold": "2"}), "Use timed hold",
                          "the child that says more wins")
         self.assertEqual(ManifestActions.chip("point"), "Point")
+        # Several children: each named in the block's order, between commas (a name may be two words).
+        self.assertEqual(
+            ManifestActions.chip("ghost", settings={"opacity": "0.3", "edge": "0.8", "inside": "off"}),
+            "Ghost opacity, framed, shell",
+        )
+        self.assertEqual(ManifestActions.chip("travel", settings={"when": "end", "ring": "B05_1"}), "Travel after next, ring")
+        self.assertEqual(
+            ManifestActions.chip("use", settings={"trigger": "hold", "hold": "2", "release": "rewind"}),
+            "Use timed hold, rewinds",
+            "the child another says more of drops out first",
+        )
+        self.assertEqual(
+            ManifestActions.chip("highlight", settings={"mark": "ring", "style": "steady"}, cells={"to": "B05"}),
+            "Highlight ring, steady → B05",
+        )
+        self.assertEqual([n for n, _c in ManifestActions.find("even")], ["ghost"], "a child's former name still finds it")
         self.assertTrue(ManifestActions.ready_made({"settings": {"fade": "0"}}))
         self.assertFalse(ManifestActions.ready_made({"cells": {"to": ""}}), "a step to go to is the row's")
 
