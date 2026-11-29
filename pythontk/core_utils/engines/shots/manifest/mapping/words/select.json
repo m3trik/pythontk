@@ -11,5 +11,19 @@
         "effect": "advance"
     },
     "when": "user",
-    "says": "Selecting {target} goes on[ to step {to}]"
+    "says": "Selecting {target} goes on[ to step {to}]",
+    "aka": [
+        "choose",
+        "pick",
+        "click on"
+    ],
+    "children": [
+        {
+            "name": "to a step",
+            "title": "To a named step",
+            "cells": {
+                "to": ""
+            }
+        }
+    ]
 }

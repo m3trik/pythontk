@@ -16,5 +16,23 @@
         },
         "flash": {}
     },
-    "says": "{target} turns {state}[, flashing every {flash} s]"
+    "says": "{target} turns {state}[, flashing every {flash} s]",
+    "aka": [
+        "state",
+        "led",
+        "indicator light",
+        "status light"
+    ],
+    "children": [
+        {
+            "name": "flashing",
+            "title": "Flashing",
+            "settings": {
+                "flash": ""
+            },
+            "aka": [
+                "flash"
+            ]
+        }
+    ]
 }

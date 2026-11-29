@@ -34,5 +34,64 @@
             "default": -1
         }
     },
-    "says": "{target} is highlighted"
+    "says": "{target} is highlighted",
+    "aka": [
+        "glow",
+        "light up",
+        "emphasize",
+        "blink"
+    ],
+    "children": [
+        {
+            "name": "glow",
+            "title": "Glow",
+            "settings": {
+                "mark": "full"
+            }
+        },
+        {
+            "name": "ring",
+            "title": "A ring around it",
+            "settings": {
+                "mark": "ring"
+            },
+            "aka": [
+                "circle"
+            ]
+        },
+        {
+            "name": "outline",
+            "title": "An outline",
+            "settings": {
+                "mark": "border"
+            },
+            "aka": [
+                "border"
+            ]
+        },
+        {
+            "name": "pulsing",
+            "title": "Pulsing",
+            "settings": {
+                "style": "pulse"
+            },
+            "aka": [
+                "pulse"
+            ]
+        },
+        {
+            "name": "steady",
+            "title": "Steady",
+            "settings": {
+                "style": "steady"
+            }
+        },
+        {
+            "name": "pulses",
+            "title": "A set number of pulses",
+            "settings": {
+                "pulses": ""
+            }
+        }
+    ]
 }

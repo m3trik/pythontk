@@ -14,5 +14,26 @@
     "settings": {
         "fade": {}
     },
-    "says": "{target} disappears"
+    "says": "{target} disappears",
+    "former": [
+        "fade_out"
+    ],
+    "aka": [
+        "fade out",
+        "disappear",
+        "vanish",
+        "remove"
+    ],
+    "children": [
+        {
+            "name": "at once",
+            "title": "At once",
+            "settings": {
+                "fade": "0"
+            },
+            "aka": [
+                "pop out"
+            ]
+        }
+    ]
 }

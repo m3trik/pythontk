@@ -14,5 +14,26 @@
     "settings": {
         "fade": {}
     },
-    "says": "{target} appears"
+    "says": "{target} appears",
+    "former": [
+        "fade_in"
+    ],
+    "aka": [
+        "fade in",
+        "appear",
+        "reveal",
+        "unhide"
+    ],
+    "children": [
+        {
+            "name": "at once",
+            "title": "At once",
+            "settings": {
+                "fade": "0"
+            },
+            "aka": [
+                "pop in"
+            ]
+        }
+    ]
 }

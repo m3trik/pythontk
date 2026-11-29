@@ -61,6 +61,7 @@ class _ManifestEditsInternal(object):
         "animated": bool,
         "behaviors": list,
         "notes": str,
+        "settings": dict,
     }
 
     @classmethod
@@ -79,14 +80,27 @@ class _ManifestEditsInternal(object):
                     continue
                 # A scene saved before a behavior was renamed reads under its name now.
                 value = [ShotStore.BEHAVIOR_RENAMES.get(b, b) for b in value]
+            if key == "settings":
+                value = {
+                    ShotStore.BEHAVIOR_RENAMES.get(str(b), str(b)): {str(k): str(v) for k, v in own.items()}
+                    for b, own in value.items()
+                    if isinstance(own, dict) and own
+                }
+                if not value:
+                    continue
             kept[key] = value
         return kept
 
     @staticmethod
     def _same(value: Any, sheet: Any) -> bool:
-        """Whether an edit to *value* leaves the sheet's *sheet* as it was."""
+        """Whether an edit to *value* leaves the sheet's *sheet* as it was. A settings edit
+        (``{behavior: {name: value}}``) does when each value it sets is the sheet's."""
         if isinstance(value, (list, tuple)) and isinstance(sheet, (list, tuple)):
             return list(value) == list(sheet)
+        if isinstance(value, dict) and isinstance(sheet, dict) and all(isinstance(v, dict) for v in value.values()):
+            return all(
+                str((sheet.get(b) or {}).get(k, "")) == str(v) for b, own in value.items() for k, v in own.items()
+            )
         return value == sheet
 
     @staticmethod
@@ -155,7 +169,9 @@ class ManifestEdits(_ManifestEditsInternal):
             step's or an added step's.
         objects: ``{home_step_id: {sheet_name: {field: value}}}`` for
             :attr:`OBJECT_FIELDS`, keyed where the sheet lists the object
-            (a moved object's ``step`` is where it went).
+            (a moved object's ``step`` is where it went; its ``settings``,
+            ``{behavior: {name: value}}``, a behavior's own look over the
+            sheet's: a child added by hand).
         added: ``[{"step_id", "after"}]`` -- steps the sheet does not have, in
             the order they were added; each goes right after ``after``.
         swaps: ``{step_id: [{"word", "target", "sheet", "where"}]}`` -- the
@@ -177,7 +193,7 @@ class ManifestEdits(_ManifestEditsInternal):
     #: What an edit may change on a step.
     STEP_FIELDS = ("name", "description", "hidden", "animated", "notes")
     #: What an edit may change on an object.
-    OBJECT_FIELDS = ("name", "behaviors", "step", "hidden", "notes")
+    OBJECT_FIELDS = ("name", "behaviors", "step", "hidden", "notes", "settings")
     #: The ID a new step starts from (:meth:`add_step` numbers it unique).
     NEW_STEP_ID = "NEW_STEP"
 
@@ -679,9 +695,11 @@ class ManifestEdits(_ManifestEditsInternal):
         Parameters:
             field: One of :attr:`OBJECT_FIELDS` -- ``name`` (a string),
                 ``behaviors`` (a list of names), ``step`` (the step it moves
-                to; *home* moves it back), ``hidden`` (a bool).
+                to; *home* moves it back), ``hidden`` (a bool), ``settings``
+                (``{behavior: {name: value}}``: each behavior's own look).
             sheet: The sheet's value of *field* -- defaults to *sheet_name*,
-                *home* and ``False``; required for ``behaviors``.
+                *home* and ``False`` (``{}`` for ``settings``: the sheet sets
+                none); required for ``behaviors``.
 
         Raises:
             ValueError: An unknown field, an empty name or step, or no *sheet*
@@ -690,7 +708,7 @@ class ManifestEdits(_ManifestEditsInternal):
         if field not in self.OBJECT_FIELDS:
             raise ValueError(f"Not an object field: {field!r}")
         if sheet is _UNSET:
-            defaults = {"name": sheet_name, "step": home, "hidden": False}
+            defaults = {"name": sheet_name, "step": home, "hidden": False, "settings": {}}
             if field not in defaults:
                 raise ValueError(f"The sheet's {field} is needed to edit it")
             sheet = defaults[field]
@@ -702,6 +720,10 @@ class ManifestEdits(_ManifestEditsInternal):
             value = bool(value)
         elif field == "notes":
             value = str(value)  # as typed: a comment for people
+        elif field == "settings":
+            value = {
+                str(b): {str(k): str(v) for k, v in (own or {}).items()} for b, own in dict(value).items() if own
+            }
         else:
             value = [str(b) for b in value]
         records = self.objects.setdefault(home, {})
@@ -903,6 +925,7 @@ class ManifestEdits(_ManifestEditsInternal):
             by_name: Dict[str, BuilderObject] = {}
             for obj in step.objects:
                 by_name.setdefault(obj.name, obj)
+            renamed: Dict[str, str] = {}
             for sheet_name, record in records.items():
                 obj = by_name.get(sheet_name)
                 if obj is None:
@@ -910,9 +933,15 @@ class ManifestEdits(_ManifestEditsInternal):
                 if "behaviors" in record:
                     obj.sheet["behaviors"] = list(obj.behaviors)
                     obj.behaviors = list(record["behaviors"])
+                own = {b: s for b, s in (record.get("settings") or {}).items() if b in obj.behaviors}
+                if own:
+                    obj.sheet["settings"] = {b: dict(step.look_settings.get((sheet_name, b)) or {}) for b in own}
+                    for b, settings in own.items():
+                        step.look_settings[(sheet_name, b)] = dict(step.look_settings.get((sheet_name, b)) or {}, **settings)
                 if "name" in record:
                     obj.sheet["name"] = obj.name
                     obj.name = record["name"]
+                    renamed[sheet_name] = record["name"]
                 if "notes" in record:
                     obj.sheet["notes"] = obj.notes
                     obj.notes = record["notes"]
@@ -923,9 +952,17 @@ class ManifestEdits(_ManifestEditsInternal):
                         obj.sheet["step"] = home
                         if not record.get("hidden"):
                             moves.append((obj, step, target))
+            if renamed:  # the looks its rows gave it follow the object to its name
+                for table in ("look_settings", "look_takes"):
+                    looks = getattr(step, table)
+                    setattr(step, table, {(renamed.get(n, n), b): v for (n, b), v in looks.items()})
         for obj, home_step, target in moves:
             if self._find(target, obj.name) is None:
                 target.objects.append(obj)
+                for table in ("look_settings", "look_takes"):  # ...and to its step
+                    looks = getattr(home_step, table)
+                    for key in [k for k in looks if k[0] == obj.name]:
+                        getattr(target, table).setdefault(key, looks.pop(key))
             else:  # the step lists that name already (the sheet's since): stale
                 del obj.sheet["step"]
                 home_step.objects.append(obj)

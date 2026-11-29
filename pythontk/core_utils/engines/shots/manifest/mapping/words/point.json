@@ -1,0 +1,59 @@
+{
+    "cells": [
+        "target"
+    ],
+    "needs": [
+        "target"
+    ],
+    "acts": {
+        "trigger": "start",
+        "look": "pointer"
+    },
+    "when": "start",
+    "settings": {
+        "shape": {
+            "choices": [
+                "flat",
+                "solid"
+            ],
+            "default": "flat"
+        },
+        "size": {},
+        "color": {},
+        "where": {}
+    },
+    "says": "{target} is pointed out",
+    "places": "point",
+    "former": [
+        "arrow",
+        "indicate"
+    ],
+    "aka": [
+        "arrow",
+        "pointer",
+        "indicator arrow"
+    ],
+    "children": [
+        {
+            "name": "flat",
+            "title": "Flat arrow",
+            "settings": {
+                "shape": "flat"
+            }
+        },
+        {
+            "name": "solid",
+            "title": "Solid arrow",
+            "settings": {
+                "shape": "solid"
+            }
+        },
+        {
+            "name": "placed",
+            "title": "At a spot an artist placed",
+            "settings": {
+                "where": ""
+            }
+        }
+    ]
+}

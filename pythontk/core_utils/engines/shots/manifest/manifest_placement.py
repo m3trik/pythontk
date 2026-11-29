@@ -2,7 +2,7 @@
 # coding=utf-8
 """ManifestPlacement -- the first pose of a helper a placing row is given where the scene has none.
 
-A word that places something (a build sheet's ``travel``, ``indicate``, ``picture``: its ``places``)
+A word that places something (a build sheet's ``travel``, ``point``, ``picture``: its ``places``)
 happens at an object, named in the row's ``where``: a viewpoint the user stands on, the spot a
 pointer's tip rests at, a picture's camera. That object is the truth, and a person moves it; where a scene has none
 yet, a tool makes it once and this says where: a plain first pose, read from bounds alone, with
@@ -99,7 +99,7 @@ class HelperRow:
 
     Attributes:
         step_id: Its step.
-        word: Its word (``travel``, ``indicate``, ``picture``).
+        word: Its word (``travel``, ``point``, ``picture``).
         purpose: What its word places for (``stand``, ``point``, ``view``).
         target: Its first Target, as the sheet writes it (``""``: none).
         name: Its object's name (``""``: it has none): the ``where`` it names, else its own

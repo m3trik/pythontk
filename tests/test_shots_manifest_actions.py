@@ -404,9 +404,9 @@ class TestTheDeclarationIsRestatedAlike(unittest.TestCase):
         computed from where its primitives act, never declared, and every word of every
         template matches exactly one of the four (a row for people, none)."""
         expected = {
-            "Placard": ["button", "answer", "list", "tick", "picture"],
-            "Interact": ["select", "take", "use", "return"],
-            "Hints": ["highlight", "indicate", "ghost"],
+            "Placard": ["button", "answer", "picture", "list", "check"],
+            "Interact": ["select", "grab", "return", "use"],
+            "Hints": ["highlight", "point", "ghost"],
             "Scene": ["show", "hide", "set", "play", "travel"],
         }
         for template in ("interactive", "linear"):
@@ -430,6 +430,64 @@ class TestTheDeclarationIsRestatedAlike(unittest.TestCase):
         with self.assertRaises(ValueError):
             ManifestActions.group_of({"acts": {"look": "hologram"}})  # a kind no table knows
 
+    def test_every_block_is_one_mechanism_and_every_child_is_declared_under_it(self):
+        """Revision 5 (the user's OK, 2026-11-29): a building block is one mechanism named for what it
+        does; a specific behavior is a child, the block with settings, declared in its file. Each
+        child sets only what its block takes (a choice among its choices), each name is its
+        block's alone, and no child's name, nor any name people use, is accepted as a word."""
+        actions = Mapping.load_mapping("interactive")["columns"]["actions"]
+        self.assertEqual(ManifestActions.validate_actions(actions), [])
+        self.assertEqual(set(actions) - {""}, set(ManifestActions.built_in()), "the template takes every word file")
+        for word, declared in actions.items():
+            for child in ManifestActions.children(declared):
+                with self.subTest(word=word, child=child["name"]):
+                    self.assertTrue(child.get("settings") or child.get("cells"), "a child is its block with settings")
+                    self.assertTrue(set(child.get("settings") or {}) <= set(declared.get("settings") or {}))
+                    self.assertTrue(set(child.get("cells") or {}) <= set(declared.get("cells") or ()))
+                    named = ManifestActions.word(child["name"])
+                    if named not in actions:
+                        said = [t for _c, t in _issues(_read("A01,Do,Do it.,,,%s,KEY,,,,,,," % named))]
+                        self.assertTrue(any("is no word: it is" in t and word in t for t in said), said)
+        hit = ManifestActions.find("press and hold")
+        self.assertEqual([(b, c["name"]) for b, c in hit], [("use", "hold")])
+        said = [t for _c, t in _issues(_read("A01,Do,Do it.,,,press_and_hold,KEY,,,,,,,"))]
+        self.assertTrue(any("write use, and trigger=hold in Settings" in t for t in said), said)
+
+    def test_each_old_name_converts_to_one_block_and_names_read_as_one_thing(self):
+        """The migration map is each word file's ``former`` (revision 5): an old name converts to
+        one block, none is a word of today, and a name that is one block's former word finds no
+        other block."""
+        former = ManifestActions.former()
+        self.assertEqual(
+            {k: v for k, v in former.items() if k != "note"},
+            {"arrow": "point", "indicate": "point", "take": "grab", "tick": "check", "pip": "picture",
+             "display": "picture", "checklist": "list", "fade_in": "show", "fade_out": "hide", "teleport": "travel"},
+        )
+        self.assertEqual(former["note"], "", "a note is no word: its text goes in Notes")
+        errors = ManifestActions.validate_actions(
+            {"point": {"former": ["arrow"]}, "travel": {"former": ["arrow"]}, "show": {"aka": ["point"]}}
+        )
+        self.assertTrue(any("'arrow' is also 'point'" in e for e in errors), errors)
+        self.assertTrue(any("search word 'point' is a word" in e for e in errors), errors)
+        self.assertEqual(
+            ManifestActions.validate_actions({"use": {"settings": {"trigger": {"choices": ["select"]}},
+                                                     "children": [{"name": "x", "title": "X", "settings": {"trigger": "hold"}}]}}),
+            ["'use': its child 'x' sets trigger=hold, not one of ['select']"],
+        )
+
+    def test_a_chip_says_its_block_and_what_makes_it_that_child(self):
+        """Revision 5: a chip is its block and the child it is (``Use hold``), then its label and where it
+        goes (``Button 'YES' -> B05``); a row of the block as declared is its block alone."""
+        self.assertEqual(ManifestActions.chip("use", settings={"trigger": "hold"}), "Use hold")
+        self.assertEqual(ManifestActions.chip("highlight", settings={"mark": "ring"}), "Highlight ring")
+        self.assertEqual(ManifestActions.chip("button", cells={"label": "YES", "to": "B05"}), "Button 'YES' \u2192 B05")
+        self.assertEqual(ManifestActions.chip("show", settings={"fade": "0.0"}), "Show at once", "a number as written")
+        self.assertEqual(ManifestActions.chip("use", settings={"trigger": "hold", "hold": "2"}), "Use timed hold",
+                         "the child that says more wins")
+        self.assertEqual(ManifestActions.chip("point"), "Point")
+        self.assertTrue(ManifestActions.ready_made({"settings": {"fade": "0"}}))
+        self.assertFalse(ManifestActions.ready_made({"cells": {"to": ""}}), "a step to go to is the row's")
+
     def test_a_near_use_names_the_part_it_brings_in_with(self):
         """Revision 4.2: a variant may need a cell its word does not (``needs_if``): a
         ``use trigger=near`` brings its With to its Target (the slot), so it names it."""
@@ -441,10 +499,11 @@ class TestTheDeclarationIsRestatedAlike(unittest.TestCase):
         self.assertFalse(any("needs its With" in t for t in said), "a select needs no tool")
 
     def test_an_old_word_is_migrated_once_and_a_sheet_that_still_writes_it_is_told_its_fix(self):
-        """One name per word: a family's members named for what the family does (``arrow`` is
-        ``indicate``, ``display`` and the older ``pip`` are ``picture``, a fade is ``show`` or
-        ``hide``), and a ``note`` row is a comment that goes in Notes. The migration map is read
-        by the converter, never as a synonym a sheet may write."""
+        """One name per block: its forms named for what the block does (``arrow`` and
+        ``indicate`` are ``point``, ``display`` and the older ``pip`` are ``picture``, a fade is
+        ``show`` or ``hide``, ``take`` is ``grab``, ``tick`` is ``check``), and a ``note`` row is a
+        comment that goes in Notes. The migration map is each word file's ``former``, read by the
+        converter, never as a synonym a sheet may write."""
         rows = [
             {"Step": "A01", "Action": "", "Notes": ""},
             {"Step": "", "Action": "note", "Target": "", "Notes": "The unit faces the user"},
@@ -457,14 +516,17 @@ class TestTheDeclarationIsRestatedAlike(unittest.TestCase):
         out = ManifestActions.migrate(rows)
         self.assertEqual(
             [(r["Step"], r["Action"], r.get("Target", ""), r["Notes"]) for r in out],
-            [("A01", "", "", ""), ("", "indicate", "KEY", "The unit faces the user"),
+            [("A01", "", "", ""), ("", "point", "KEY", "The unit faces the user"),
              ("", "picture", "LAMP", "old sentence; After the lamp"), ("", "hide", "LID", ""), ("B01", "", "", "")],
             "a note before the step's first action joins it; one after an action joins that one",
         )
         self.assertEqual(rows[2]["Action"], "arrow", "the input is left as it was")
-        self.assertNotIn("indicate", ManifestActions.FORMER, "a word of today is no former name")
+        for word in ("point", "grab", "check"):
+            self.assertNotIn(word, ManifestActions.former(), "a word of today is no former name")
         said = [text for _cell, text in _issues(_read("A01,Open,Open it.,,,arrow,KEY,,,,,,,"))]
-        self.assertTrue(any("'arrow' is now 'indicate'" in t for t in said), said)
+        self.assertTrue(any("'arrow' is now 'point'" in t for t in said), said)
+        said = [text for _cell, text in _issues(_read("A01,Open,Open it.,,,tick,,,,,Open it,,,"))]
+        self.assertTrue(any("'tick' is now 'check'" in t for t in said), said)
 
     def test_notes_are_carried_for_people_and_an_edit_changes_them(self):
         """Revision 4.2: a comment is the Notes column, never a word and never read; both
@@ -720,7 +782,7 @@ class TestRowsReadByCells(unittest.TestCase):
         steps = _read(
             "A01,Go,Step up.,,,,,,,,,,,",
             ",,,,,travel,CABINET,,,,,,where=VIEW_FRONT,",
-            ",,,,,indicate,KEY,,,,,,where=KEY_ARROW,",
+            ",,,,,point,KEY,,,,,,where=KEY_ARROW,",
             ",,,,,travel,CABINET,VIEW_BACK,,,,,,",
             ",,,,,picture,LAMP,,,,,,where=two words,",
             as_written=True,
@@ -748,7 +810,7 @@ class TestRowsReadByCells(unittest.TestCase):
         actions = Mapping.load_mapping("interactive")["columns"]["actions"]
         self.assertEqual(
             {w: d.get("places") for w, d in actions.items() if d.get("places")},
-            {"travel": "stand", "indicate": "point", "picture": "view"},
+            {"travel": "stand", "point": "point", "picture": "view"},
         )
 
     def test_every_issue_ends_in_its_fix_after_its_one_last_colon(self):
@@ -857,17 +919,17 @@ class TestRowsReadByCells(unittest.TestCase):
 
     def test_a_span_left_empty_is_its_words_default_and_done_ends_only_what_another_word_completes(self):
         """Revision 4.2 (2026-11-27): a display lasts its step, a checklist until it is done (through the step of its
-        last ``tick``), declared in their word files; ``until=done`` on a word nothing completes never ends."""
+        last ``check``), declared in their word files; ``until=done`` on a word nothing completes never ends."""
         actions = Mapping.load_mapping("interactive")["columns"]["actions"]
         self.assertEqual(
             (actions["picture"]["settings"]["until"]["default"], actions["list"]["settings"]["until"]["default"],
              actions["list"]["done_by"]),
-            (ManifestActions.SPAN_STEP, ManifestActions.SPAN_DONE, "tick"),
+            (ManifestActions.SPAN_STEP, ManifestActions.SPAN_DONE, "check"),
         )
         steps = _read(
             "A01,List,Do it.,,,list,,,,,Open it,,until=done,",
             ",,,,,picture,DOOR,,,,,,until=done,",
-            "A02,One,Open it.,,,tick,,,,,Open it,,,",
+            "A02,One,Open it.,,,check,,,,,Open it,,,",
         )
         said = [text for step in steps for row in step.rows for _, text in row["issues"]]
         self.assertEqual(said, ["nothing completes a picture row, so until=done never ends: write a step's ID, or step"])
@@ -1134,7 +1196,7 @@ class TestSentences(unittest.TestCase):
 class TestShots(unittest.TestCase):
     ROWS = (
         "A01,Unlock,Unlock both latches.,,,highlight,LATCHES,,,,,,,",
-        ",,,,,take,KEY,,,,,,,",
+        ",,,,,grab,KEY,,,,,,,",
         ",,,,,use,LATCH_UPPER,KEY,A01_1,,,,,",
         ",,,,,use,LATCH_LOWER,KEY,A01_2,,,,,",
         "A02,Open,Open the door.,,,highlight,DOOR,,,,,,,",

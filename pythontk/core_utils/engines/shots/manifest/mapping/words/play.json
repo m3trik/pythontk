@@ -17,5 +17,26 @@
         "after": {},
         "speed": {}
     },
-    "says": "{clip} plays by itself[ after {after}]"
+    "says": "{clip} plays by itself[ after {after}]",
+    "aka": [
+        "animate",
+        "animation",
+        "plays by itself"
+    ],
+    "children": [
+        {
+            "name": "after",
+            "title": "After another clip",
+            "settings": {
+                "after": ""
+            }
+        },
+        {
+            "name": "speed",
+            "title": "Faster or slower",
+            "settings": {
+                "speed": ""
+            }
+        }
+    ]
 }

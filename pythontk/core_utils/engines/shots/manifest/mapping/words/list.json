@@ -13,5 +13,21 @@
         }
     },
     "says": "A list is shown[: {label}][, until {until}]",
-    "done_by": "tick"
+    "done_by": "check",
+    "former": [
+        "checklist"
+    ],
+    "aka": [
+        "checklist",
+        "to-do list"
+    ],
+    "children": [
+        {
+            "name": "lasting",
+            "title": "Up until a named step",
+            "settings": {
+                "until": ""
+            }
+        }
+    ]
 }

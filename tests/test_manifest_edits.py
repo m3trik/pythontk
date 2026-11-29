@@ -123,6 +123,52 @@ class TestApply(unittest.TestCase):
         self.assertEqual(obj.behaviors, ["hide"])
         self.assertEqual(obj.sheet, {"behaviors": ["show"]})
 
+    def test_a_behaviors_settings_edit_is_its_look_over_the_sheets(self):
+        """Revision 5: a child added by hand (``show`` at once) is its block with settings, so a
+        Local Edit keeps them with the behavior: over the sheet's own, for that behavior alone,
+        and dropped where they equal the sheet's."""
+        sheet = _sheet()
+        sheet[0].look_settings = {("door", "show"): {"fade": "2", "until": "B01"}}
+        edits = ManifestEdits()
+        edits.set_object("A01", "door", "settings", {"show": {"fade": "0"}}, sheet={"show": {"fade": "2"}})
+        out = edits.apply(sheet)
+        self.assertEqual(out[0].look_settings[("door", "show")], {"fade": "0", "until": "B01"})
+        self.assertEqual(out[0].objects[0].sheet, {"settings": {"show": {"fade": "2", "until": "B01"}}})
+        self.assertEqual(sheet[0].look_settings[("door", "show")]["fade"], "2", "the sheet is never changed")
+        edits.set_object("A01", "door", "settings", {"show": {"fade": "2"}}, sheet={"show": {"fade": "2"}})
+        self.assertEqual(edits.objects, {}, "the sheet's own: no edit")
+
+    def test_settings_for_a_behavior_the_object_lacks_are_left_aside(self):
+        edits = ManifestEdits()
+        edits.set_object("A01", "door", "settings", {"hide": {"fade": "0"}}, sheet={})
+        self.assertNotIn(("door", "hide"), edits.apply(_sheet())[0].look_settings)
+
+    def test_a_saved_settings_edit_reads_back_and_a_malformed_one_is_dropped(self):
+        data = {"objects": {"A01": {"door": {"settings": {"show": {"fade": "0"}, "hide": "loud"}}}}}
+        edits = ManifestEdits.from_dict(data)
+        self.assertEqual(edits.objects["A01"]["door"]["settings"], {"show": {"fade": "0"}})
+        self.assertEqual(ManifestEdits.from_dict(edits.to_dict()).objects, edits.objects)
+        old = ManifestEdits.from_dict({"objects": {"A01": {"door": {"settings": {"fade_in": {"fade": "0"}}}}}})
+        self.assertEqual(old.objects["A01"]["door"]["settings"], {"show": {"fade": "0"}}, "a renamed behavior")
+
+    def test_a_renamed_object_keeps_the_look_its_rows_gave_it(self):
+        """Bug: a rename by Local Edit left the sheet's look settings and takes on the sheet's
+        name, so the renamed object was keyed as the recipe has it, its row's fade and take
+        lost (found 2026-11-29). Fixed: they follow it to its new name."""
+        sheet = _sheet()
+        sheet[0].look_settings = {("door", "show"): {"fade": "2"}}
+        sheet[0].look_takes = {("door", "show"): "A01_2"}
+        edits = ManifestEdits()
+        edits.set_object("A01", "door", "name", "door_LOC")
+        out = edits.apply(sheet)
+        self.assertEqual(out[0].look_settings, {("door_LOC", "show"): {"fade": "2"}})
+        self.assertEqual(out[0].look_takes, {("door_LOC", "show"): "A01_2"})
+        moved = ManifestEdits()
+        moved.set_object("A01", "door", "step", "A02")
+        out = moved.apply(sheet)
+        self.assertEqual((out[0].look_settings, out[1].look_settings), ({}, {("door", "show"): {"fade": "2"}}),
+                         "a moved object takes its look to its new step")
+
     def test_hidden_steps_are_left_out(self):
         edits = ManifestEdits()
         edits.set_step("A02", "hidden", True)

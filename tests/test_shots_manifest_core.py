@@ -5237,7 +5237,7 @@ class TestThePlacingRowsHelpers(_EngineCase):
         starter = Path(pythontk.__file__).parent / "core_utils/engines/shots/manifest/mapping/starters/interactive.csv"
         steps = mapping_mod.Mapping.resolve(str(starter), name="interactive")
         placing = {r["word"]: r["places"] for s in steps for r in s.rows if r.get("places")}
-        self.assertEqual(placing, {"travel": "stand", "indicate": "point", "picture": "view"},
+        self.assertEqual(placing, {"travel": "stand", "point": "point", "picture": "view"},
                          "as the template declares each word (its 'places'), and nothing else places")
 
     def test_two_rows_of_one_placing_word_and_target_in_a_step_are_told_apart_only_by_a_where(self):
@@ -5298,11 +5298,11 @@ class TestThePlacingRowsHelpers(_EngineCase):
             self._rows("A01",
                        {"word": "travel", "places": "stand", "assets": ["DOOR"], "settings": {"where": "VIEW_A01"}},
                        {"word": "picture", "places": "view", "assets": ["LATCH"], "settings": {"where": "CAM_A01", "until": "A02"}},
-                       {"word": "indicate", "places": "point", "assets": ["LATCH"], "settings": {}},  # names none: its own, POINT_A01_LATCH
+                       {"word": "point", "places": "point", "assets": ["LATCH"], "settings": {}},  # names none: its own, POINT_A01_LATCH
                        {"word": "highlight", "places": "", "assets": ["LATCH"], "settings": {}}),
             self._rows("A02",
                        {"word": "travel", "places": "stand", "assets": ["DOOR"], "settings": {"where": "VIEW_A01"}},  # the same viewpoint again
-                       {"word": "indicate", "places": "point", "assets": ["BOLT"], "settings": {"where": "POINT_BOLT"}},
+                       {"word": "point", "places": "point", "assets": ["BOLT"], "settings": {"where": "POINT_BOLT"}},
                        {"word": "picture", "places": "view", "assets": ["GONE"], "settings": {"where": "CAM_A02"}},
                        {"word": "picture", "places": "view", "assets": [], "settings": {"where": "CAM_NONE"}}),
         ]
@@ -5333,7 +5333,7 @@ class TestThePlacingRowsHelpers(_EngineCase):
         return [self._rows("A01",
                            {"word": "pip", "places": "view", "assets": ["LATCH"], "settings": {}},  # its own: CAM_A01_LATCH
                            {"word": "travel", "places": "stand", "assets": ["DOOR"], "settings": {"where": "VIEW_MINE"}},
-                           {"word": "indicate", "places": "point", "assets": ["GONE"], "settings": {}},
+                           {"word": "point", "places": "point", "assets": ["GONE"], "settings": {}},
                            {"word": "highlight", "places": "", "assets": ["LATCH"], "settings": {}}),
                 self._rows("A02",
                            {"word": "travel", "places": "stand", "assets": ["DOOR"], "settings": {"where": "VIEW_MINE"}},
@@ -5345,7 +5345,7 @@ class TestThePlacingRowsHelpers(_EngineCase):
         self.assertEqual([(r.step_id, r.word, r.name, r.own, r.state) for r in rows],
                          [("A01", "pip", "CAM_A01_LATCH", True, "to_place"),
                           ("A01", "travel", "VIEW_MINE", False, "placed"),
-                          ("A01", "indicate", "POINT_A01_GONE", True, "unplaceable"),
+                          ("A01", "point", "POINT_A01_GONE", True, "unplaceable"),
                           ("A02", "travel", "VIEW_MINE", False, "placed"),
                           ("A02", "pip", "", False, "unplaceable")],
                          "a row of a word that places nothing has none; one object two rows name is each row's")
@@ -5521,7 +5521,7 @@ class TestRenamedBehaviors(unittest.TestCase):
         from pythontk.core_utils.engines.shots.shot_model import ShotStore
 
         for old, new in ShotStore.BEHAVIOR_RENAMES.items():
-            self.assertEqual(ManifestActions.FORMER.get(old), new)
+            self.assertEqual(ManifestActions.former().get(old), new)
 
     def test_saved_hand_edits_read_under_todays_names(self):
         from pythontk.core_utils.engines.shots.manifest.manifest_edits import ManifestEdits

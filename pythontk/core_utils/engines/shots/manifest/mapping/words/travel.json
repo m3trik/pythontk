@@ -2,17 +2,17 @@
     "cells": [
         "target"
     ],
-    "acts": {
-        "trigger": "start",
-        "effect": "move",
-        "look": "ring"
-    },
     "needs_any": [
         [
             "target",
             "where"
         ]
     ],
+    "acts": {
+        "trigger": "start",
+        "effect": "move",
+        "look": "ring"
+    },
     "when": "start",
     "settings": {
         "when": {
@@ -29,5 +29,29 @@
         "": "The user is brought to {where}[, its ring shown until {ring}]",
         "where=": "The user is brought to face {target}[, the ring there shown until {ring}]"
     },
-    "places": "stand"
+    "places": "stand",
+    "former": [
+        "teleport"
+    ],
+    "aka": [
+        "teleport",
+        "move the user",
+        "viewpoint"
+    ],
+    "children": [
+        {
+            "name": "after next",
+            "title": "After Next",
+            "settings": {
+                "when": "end"
+            }
+        },
+        {
+            "name": "ring",
+            "title": "With a ring where they will stand",
+            "settings": {
+                "ring": ""
+            }
+        }
+    ]
 }

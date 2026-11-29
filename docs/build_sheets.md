@@ -46,7 +46,7 @@ A sheet is one table with two kinds of row.
 | `A01` | Unlock the latches | Unlock both latches with the key. | | | | | | | |
 | | | | `travel` | `UNIT` | | | | | `where=VIEW_FRONT` |
 | | | | `highlight` | `LATCHES` | | | | | |
-| | | | `take` | `KEY` | | | | | |
+| | | | `grab` | `KEY` | | | | | |
 | | | | `use` | `LATCH_UPPER` | `KEY` | `A01_1` | | | |
 | | | | `use` | `LATCH_LOWER` | `KEY` | `A01_2` | | | |
 | | | | `return` | `KEY` | | | | | |
@@ -91,9 +91,17 @@ To, Settings: a template's `cell_marks`); any other is [a sheet of sentences](#a
 A template declares its words (its `actions`): for each, the cells it takes and needs, its settings,
 the moment it happens at and the sentence a row of it reads as (`ManifestActions`; the declaration's
 reference is `MAPPING_FORMAT.md`, written beside a user's templates). Nothing in code knows a word: a
-project's own template adds its own. A word is named for what its family does at its most general
-(`indicate`, `show`, `travel`, `picture`); one form of it (an arrow, a fade, a teleport) is a setting's
-value or the reader's to build, never a word of its own.
+project's own template adds its own.
+
+The words are one system in three levels: a **category** (computed, below), a **building block** (the
+word: one mechanism, one plain word, one builder in each tool that runs the steps) and its **children**
+(the block with settings). Two rules keep it so:
+
+1. A building block is named for what it does at its most general, in one plain word: `point`, not
+   arrow (the arrow is the shape it draws today); `travel`, not teleport; `list`, not checklist.
+2. A specific behavior is a child, the block with settings, never a word of its own. A new form (a
+   callout in place of an arrow, a glide in place of a jump) adds a setting's value, and a project makes
+   its own children by writing settings.
 
 The Interactive template's seventeen:
 
@@ -101,15 +109,15 @@ The Interactive template's seventeen:
 |:---|:---|:---|:---|:---|
 | Placard | `button` | the user | **Label**, **To** | `when` (end, start), `reply`, `wrong` (retry, reveal) |
 | | `answer` | the user | **Label** (`*`: any other), **To** | |
-| | `list` | start | Label, an item a line | `until` (a span; empty: `done`, through the step of its last `tick`) |
-| | `tick` | end | **Label** | |
 | | `picture` | start | Target, or an `image` or a `video` alone; Label (the caption) | `until` (a span; empty: its step), `where` (the camera), `image`, `video` (a file) |
+| | `list` | start | Label, an item a line | `until` (a span; empty: `done`, through the step of its last `check`) |
+| | `check` | end | **Label** | |
 | Interact | `select` | the user | **Target**, To | |
-| | `take` | the user | **Target** | |
-| | `use` | the user | **Target**, With (the tool in hand; with `trigger=near`, the part brought to its slot, needed), **Clip**, Members | `trigger` (select, hold, near), `hold` (seconds held), `release` (stop, rewind) |
+| | `grab` | the user | **Target** | |
 | | `return` | end | **Target** | |
-| Hints | `highlight` | as the step starts | **Target**, Clip | `style` (pulse, auto, steady), `mark` (full, ring, border), `color`, `size` (a ring's least diameter, metres), `pulses` (times it pulses, then holds lit; -1, no limit) |
-| | `indicate` | start | **Target** | `style` (flat, solid), `size`, `color`, `where` (where its tip rests) |
+| | `use` | the user | **Target**, With (the tool in hand; with `trigger=near`, the part brought to its slot, needed), **Clip**, Members | `trigger` (select, hold, near), `hold` (seconds held), `release` (stop, rewind) |
+| Hints | `highlight` | as the step starts | **Target**, Clip | `style` (pulse, auto, steady), `mark` (full, ring, border), `color`, `size` (a ring's least diameter, meters), `pulses` (times it pulses, then holds lit; -1, no limit) |
+| | `point` | start | **Target** | `shape` (flat, solid), `size`, `color`, `where` (where its tip rests) |
 | | `ghost` | start | **Target** | `opacity` (0.01 to 1; empty: the recipe's), `fade` (seconds), `until` (a span; empty: its step), `edge` (its rim's opacity, 0 to 1; empty: as its middle), `falloff` (0 to 1, 0.5), `inside` (on, off) |
 | Scene | `show` | start | **Target**, Clip | `fade` (seconds; 0: at once) |
 | | `hide` | as the step ends | **Target**, Clip | `fade` |
@@ -122,6 +130,38 @@ shows, and where each acts), never declared: **Placard** holds what the placard 
 **Interact** what the user does to the scene and the hand, **Hints** what marks an object until its
 span ends, **Scene** what the scene does by itself (`ManifestActions.group_of`). A comment for people is no word:
 it goes in the Notes column.
+
+Each block's children, as its file lists them (`children`), read alike by both manifests' + menus, the
+chips, the search and this table. A row is a child when it has what the child sets; a value left open
+(*the row's*) is the row's to give:
+
+| Block | Child | Made by |
+|:---|:---|:---|
+| `highlight` | glow; a ring around it; an outline | `mark=full`; `mark=ring`; `mark=border` |
+| | pulsing; steady; a set number of pulses | `style=pulse`; `style=steady`; `pulses=` the row's |
+| `point` | flat arrow; solid arrow; at a spot an artist placed | `shape=flat`; `shape=solid`; `where=` the row's |
+| `ghost` | even, at an opacity; clear in the middle, framed at its rim | `opacity=` the row's; `edge=` the row's |
+| | outer shell only; across steps | `inside=off`; `until=` the row's |
+| `select` | to a named step | To, the row's |
+| `use` | click; press and hold; held for a time | `trigger=select`; `trigger=hold`; `trigger=hold` and `hold=` the row's |
+| | place a part in its slot; with a tool in hand; rewinds when let go | `trigger=near`; With, the row's; `release=rewind` |
+| `button` | next; go to a step; restart; exit; a wrong answer | To `next`; To, the row's; To `restart`; To `exit`; To `retry` |
+| | shown as the step starts | `when=start` |
+| `answer` | one value; any other value | Label, the row's; Label `*` |
+| `picture` | an image; a video; from a camera an artist placed | `image=`, `video=`, `where=`, each the row's |
+| `list` | up until a named step | `until=` the row's |
+| `show`, `hide` | at once | `fade=0` |
+| `set` | flashing | `flash=` the row's |
+| `play` | after another clip; faster or slower | `after=`, `speed=`, each the row's |
+| `travel` | after Next; with a ring where they will stand | `when=end`; `ring=` the row's |
+
+A chip says a row as its block and the child it is: `Use hold`, `Highlight ring`, `Button 'YES' → B05`
+(`ManifestActions.chip`). A block also lists the words people use for it (`aka`) and the words a sheet
+once wrote for it (`former`): a search finds the block by any of them, a child by its name too
+(`ManifestActions.find`), and a sheet that writes one is told the block and the setting to write. The
+converter (`sheet.convert`) renames a former word in place, once: `arrow` and `indicate` are `point`,
+`take` is `grab`, `tick` is `check`, `teleport` is `travel`, `pip` and `display` are `picture`,
+`checklist` is `list`, and the fades are `show` and `hide`.
 
 The Linear template declares the four the Shot Manifest keys (`highlight`, `show`, `hide`,
 `ghost`), and
@@ -158,7 +198,7 @@ and whether it is required, and the template refuses a word that restates a sett
 | Trigger | `when` (start or end, where a word may move), `trigger` (select, hold, near), `hold` (seconds a press is held), `release` (what a held take does when let go: stop, or rewind to its start) |
 | Requirement | `after` (a take of the step that must finish first); the tool in hand is the row's With |
 | Effect | `state`, `flash` (seconds per flash of that state: lit the first half, dark the second; empty, steady), `speed`, `reply`, `wrong` (what a wrong answer does: retry, the user tries again; reveal, the right answer is marked too) |
-| Look | `until` and `ring` (how long a shown thing lasts: its span), `color`, `size`, `style` (pulse: the mark pulses, whatever its shape, the default; auto: it pulses only on what the user acts on, steady where they only look; steady), `mark` (full: the part itself glows, the default; ring: a ring round a small part; border: an outline round a region), `pulses` (how many times a pulsing mark beats, then holds lit to its span's end; -1, the default: as long as it shows; 0: lit, steady), `fade` (seconds), `opacity` (the level a ghost holds), `edge`, `falloff` and `inside` (a ghost's shape: its rim's opacity, how far in its grade reaches, whether its inside shows), `image` and `video` (what a display shows: a file). The Shot Manifest keys a look by the scene's effect recipe with a row's own fade, opacity and pulses over it (`EffectRecipe.for_row`); a row giving a look setting the recipe has no field for (`color`, `size`, `style`, `mark`, a ghost's `edge`, `falloff` and `inside`) other than its word's default is built, whole, by the tool that runs the steps; on a sheet no such tool follows (linear) it is keyed as the recipe has it, and the Shot Manifest says which of its looks it does not key |
+| Look | `until` and `ring` (how long a shown thing lasts: its span), `color`, `size`, `style` (a highlight's: pulse, the mark pulses, whatever its shape, the default; auto, it pulses only on what the user acts on, steady where they only look; steady), `shape` (a pointer's: flat, solid), `mark` (full: the part itself glows, the default; ring: a ring round a small part; border: an outline round a region), `pulses` (how many times a pulsing mark beats, then holds lit to its span's end; -1, the default: as long as it shows; 0: lit, steady), `fade` (seconds), `opacity` (the level a ghost holds), `edge`, `falloff` and `inside` (a ghost's shape: its rim's opacity, how far in its grade reaches, whether its inside shows), `image` and `video` (what a display shows: a file). The Shot Manifest keys a look by the scene's effect recipe with a row's own fade, opacity and pulses over it (`EffectRecipe.for_row`); a row giving a look setting the recipe has no field for (`color`, `size`, `style`, `shape`, `mark`, a ghost's `edge`, `falloff` and `inside`) other than its word's default is built, whole, by the tool that runs the steps; on a sheet no such tool follows (linear) it is keyed as the recipe has it, and the Shot Manifest says which of its looks it does not key |
 | Place | `where`: the object a placing word happens at (a viewpoint, the spot a pointer's tip rests at, a camera), used exactly as it stands; empty, the row's own helper, made once. Never a position or a hint. Empty, the row's own helper is named from what the step says, alike in every tool (the Shot Manifest makes it under that name; a reader that runs the steps takes the delivered one, else makes its own under it): `CAM_<step>_<target>` for a picture, `VIEW_<step>_<target>` for a viewpoint, `POINT_<step>_<target>` for a pointer's tip, the target by its node's own name, or, where another target of the step ends with that name, by the fewest names of its path no other ends with (`PANEL\|LATCH` beside `DOOR\|LATCH`: `CAM_A01_PANEL_LATCH`). Two rows of one purpose about one target in a step must name theirs. A name the scene does not have yet is made by the Shot Manifest's build under that name: a camera for a picture, a locator for a viewpoint or an arrow's tip, at a plain first pose (beside what the row is about, read from its bounds alone), there to be moved; one the scene has is never moved by a build |
 
 A value is held to its setting's type: text, number, integer (a whole number: `3`, `-1`), flag (`on`, `off`), choice, color (`#rgb` or
@@ -166,7 +206,7 @@ A value is held to its setting's type: text, number, integer (a whole number: `3
 the end of its path where two share it), state (a state of its targets' indicator light, as the delivery's
 emissive groups name them: `off`, `amber`). A **span** says how long a shown
 thing lasts: `step` (while its step runs), a step's ID (until that step starts), or, for a word another
-completes, `done` (a list: through the step of its last `tick`): a picture's `until=B06`, a
+completes, `done` (a list: through the step of its last `check`): a picture's `until=B06`, a
 viewpoint's ring `ring=step`. So no second row is written to hide it. Left empty, a span is its word's
 default: a picture and the hints last their step, a list until it is done.
 

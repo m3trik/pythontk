@@ -65,18 +65,23 @@
     "color": {
         "type": "color",
         "primitive": "look",
-        "help": "the colour it is shown in"
+        "help": "the color it is shown in"
     },
     "size": {
         "type": "number",
         "primitive": "look",
         "min": 0,
-        "help": "how large it is drawn, in metres"
+        "help": "how large it is drawn, in meters"
     },
     "style": {
         "type": "choice",
         "primitive": "look",
-        "help": "how it is drawn"
+        "help": "how a highlight moves: pulsing, steady, or auto (pulsing where the user acts on it, steady where it is only pointed out)"
+    },
+    "shape": {
+        "type": "choice",
+        "primitive": "look",
+        "help": "the shape a pointer is drawn in"
     },
     "mark": {
         "type": "choice",

@@ -38,5 +38,72 @@
         "to=exit": "Selecting '{label}' ends the task",
         "to=restart": "Selecting '{label}' starts over",
         "to=retry": "Selecting '{label}' is wrong: the step stays"
-    }
+    },
+    "aka": [
+        "choice",
+        "option"
+    ],
+    "children": [
+        {
+            "name": "next",
+            "title": "Next",
+            "cells": {
+                "to": "next"
+            },
+            "aka": [
+                "continue",
+                "pause"
+            ]
+        },
+        {
+            "name": "go to",
+            "title": "Go to a step",
+            "cells": {
+                "to": ""
+            },
+            "aka": [
+                "goto",
+                "jump to"
+            ]
+        },
+        {
+            "name": "restart",
+            "title": "Restart",
+            "cells": {
+                "to": "restart"
+            },
+            "aka": [
+                "start over"
+            ]
+        },
+        {
+            "name": "exit",
+            "title": "Exit",
+            "cells": {
+                "to": "exit"
+            },
+            "aka": [
+                "quit",
+                "finish"
+            ]
+        },
+        {
+            "name": "wrong",
+            "title": "A wrong answer",
+            "cells": {
+                "to": "retry"
+            },
+            "aka": [
+                "quiz",
+                "multiple choice"
+            ]
+        },
+        {
+            "name": "at start",
+            "title": "Shown as the step starts",
+            "settings": {
+                "when": "start"
+            }
+        }
+    ]
 }

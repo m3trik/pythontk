@@ -848,7 +848,7 @@ class ShotStore(_ShotStoreInternal):
     #: Declared here, below the manifest that owns the behaviors, because an
     #: export and a panel read a store's behaviors without it. A renamed
     #: behavior adds its row; the sheet's own old words
-    #: (``ManifestActions.FORMER``) restate these, under test.
+    #: (``ManifestActions.former``, each word file's ``former``) restate these, under test.
     BEHAVIOR_RENAMES: ClassVar[Dict[str, str]] = {"fade_in": "show", "fade_out": "hide"}
     #: Keys a shipped metadata value's entries never carry into the record:
     #: the authoring store's machine paths (a ``behaviors`` entry's

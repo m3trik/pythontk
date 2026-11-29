@@ -18,5 +18,27 @@
     "says": {
         "": "Entering '{label}' goes to step {to}",
         "label=*": "Entering anything else goes to step {to}"
-    }
+    },
+    "aka": [
+        "number pad",
+        "keypad",
+        "code",
+        "enter a value"
+    ],
+    "children": [
+        {
+            "name": "value",
+            "title": "One value",
+            "cells": {
+                "label": ""
+            }
+        },
+        {
+            "name": "any other",
+            "title": "Any other value",
+            "cells": {
+                "label": "*"
+            }
+        }
+    ]
 }
