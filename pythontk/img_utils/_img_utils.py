@@ -1801,6 +1801,7 @@ class ImgUtils(
         saturated than *min_saturation* (grays, whites, blacks: metal, a label's white) are left as they are, and a
         band's edge blends over *softness* degrees, so no outline shows where it ends. Every band reads the
         original pixels, so one swap's result is never another's input (red to green beside green to orange).
+        :meth:`replace_color` swaps one flat color for another; this moves a band of hues and keeps the texture.
 
         The map is worked a stripe of rows at a time (:attr:`SWAP_STRIPE_PIXELS`), so a large one costs a stripe's
         memory, and each stripe is a cancel checkpoint.
@@ -1965,7 +1966,11 @@ class ImgUtils(
 
     @staticmethod
     def _hsv_arrays(rgb):
-        """``(hue in degrees, saturation, value)`` arrays of an ``HxWx3`` float RGB array (0-1)."""
+        """``(hue in degrees, saturation, value)`` arrays of an ``HxWx3`` float RGB array (0-1).
+
+        In floats: :meth:`convert_rgb_to_hsv` is Pillow's HSV mode, 8 bits a channel, whose hue steps by about
+        1.4 degrees, which shows as bands across a soft edge.
+        """
         high, low = rgb.max(axis=-1), rgb.min(axis=-1)
         spread = high - low
         saturation = np.where(high > 0, spread / np.where(high > 0, high, 1.0), 0.0)

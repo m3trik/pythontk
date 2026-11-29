@@ -427,8 +427,8 @@ class Behaviors(_BehaviorsInternal):
     @staticmethod
     def label(name: str) -> str:
         """A behavior's name as people read it, its own words: ``"show"`` ->
-        ``"Show"``, ``"set_clip"`` -> ``"Set Clip"``, as the Unity Manifest's chips
-        read. A family (:meth:`family_of`) is how a panel groups its modes, never
+        ``"Show"``, ``"set_clip"`` -> ``"Set Clip"``, as every reader's chips
+        say it. A family (:meth:`family_of`) is how a panel groups its modes, never
         part of a name. :meth:`from_cell` reads a label back."""
         if not name:
             return ""

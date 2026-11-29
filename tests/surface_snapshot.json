@@ -1878,6 +1878,13 @@
   {
     "kind": "function",
     "module": "pythontk.img_utils._img_utils",
+    "name": "swap_bands",
+    "qualname": "ImgUtils.swap_bands",
+    "tier": "bare"
+  },
+  {
+    "kind": "function",
+    "module": "pythontk.img_utils._img_utils",
     "name": "swap_colors",
     "qualname": "ImgUtils.swap_colors",
     "tier": "bare"

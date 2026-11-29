@@ -5697,5 +5697,47 @@ class TestLedgerRecipeStamps(unittest.TestCase):
         self.assertEqual(led.authored_stamps(3, "door", "show"), {""})
 
 
+class TestRenamedBehaviors(unittest.TestCase):
+    """A scene saved before a behavior was renamed reads under its name now (CODE_STANDARD section 5: saved
+    data is published). Found in review: ``fade_in`` / ``fade_out`` became ``show`` / ``hide``, and a saved
+    scene's shot entries, key claims and modes kept the old names, which no reader knows any more."""
+
+    def _saved(self):
+        store = ShotStore()
+        shot = store.define_shot("A01", 0, 30, objects=["DOOR"])
+        shot.metadata["behaviors"] = [
+            {"name": "DOOR", "behavior": "fade_in"},
+            {"name": "DOOR", "behavior": "highlight"},
+            {"name": "LID", "behavior": "fade_out"},
+        ]
+        store.edit_ledger.record_authored("DOOR_visibility", 0.0, shot.shot_id, "fade_in", "DOOR")
+        store.edit_ledger.record_authored("LID_visibility", 30.0, shot.shot_id, "fade_out", "LID")
+        store.manifest_options["sheet.csv"] = {
+            "behaviors": {"key": ["fade_in", "highlight"], "marker": ["fade_out"]}
+        }
+        return store.to_dict(), shot.shot_id
+
+    def test_a_load_reads_each_old_name_as_its_name_now(self):
+        data, shot_id = self._saved()
+        store = ShotStore.from_dict(data)
+        self.assertEqual(
+            [entry["behavior"] for entry in store.shots[0].metadata["behaviors"]],
+            ["show", "highlight", "hide"],
+        )
+        self.assertEqual(
+            store.edit_ledger.authored_pairs(shot_id), {("DOOR", "show"), ("LID", "hide")}
+        )
+        modes = store.manifest_options["sheet.csv"]["behaviors"]
+        self.assertEqual((sorted(modes["key"]), modes["marker"]), (["highlight", "show"], ["hide"]))
+
+    def test_a_name_no_row_lists_is_left_as_it_is(self):
+        store = ShotStore()
+        shot = store.define_shot("A01", 0, 30, objects=["DOOR"])
+        shot.metadata["behaviors"] = [{"name": "DOOR", "behavior": "my_own"}, {"name": "DOOR"}]
+        self.assertFalse(store.rename_behaviors(ShotStore.BEHAVIOR_RENAMES))
+        self.assertTrue(store.rename_behaviors({"my_own": "theirs"}))
+        self.assertEqual(shot.metadata["behaviors"][0]["behavior"], "theirs")
+
+
 if __name__ == "__main__":
     unittest.main()

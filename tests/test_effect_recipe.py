@@ -40,6 +40,27 @@ class TestForRow(unittest.TestCase):
         self.assertEqual(scene.for_row({"pulses": "-1"}, 24.0).pulse_count, -1)
         self.assertIs(scene.for_row({"fade": None}, 24.0), scene)
 
+    def test_a_setting_that_is_no_number_leaves_the_scenes(self):
+        """``fade`` raised on text where ``opacity`` and ``pulses`` fell to the
+        scene's value (found in review): one rule for the three."""
+        from pythontk import EffectRecipe
+
+        scene = EffectRecipe(fade_frames=15.0, ghost_opacity=0.25, pulse_count=2)
+        for name in EffectRecipe.ROW_SETTINGS:
+            with self.subTest(setting=name):
+                own = scene.for_row({name: "abc"}, 24.0)
+                self.assertEqual(
+                    (own.fade_frames, own.ghost_opacity, own.pulse_count), (15.0, 0.25, 2)
+                )
+
+    def test_a_count_between_two_rounds_up(self):
+        """``round`` sends 2.5 to 2 and 3.5 to 4 (banker's); a count rounds half up,
+        as a frame does (``RampKeys.frames``)."""
+        from pythontk import EffectRecipe
+
+        self.assertEqual(EffectRecipe(pulse_count=2.5).pulse_count, 3)
+        self.assertEqual(EffectRecipe(pulse_count=3.5).pulse_count, 4)
+
     def test_the_settings_a_row_keys_its_look_by_are_declared_once(self):
         """A reader that says what a row's look keeps (the Shot Manifest's rows) reads
         ``ROW_SETTINGS``: each changes ``for_row``'s recipe, and a setting outside it

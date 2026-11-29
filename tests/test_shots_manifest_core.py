@@ -5500,5 +5500,37 @@ class TheStatesARowNames(_EngineCase):
         self.assertEqual([(t, s) for t, s, _ in pure["skipped"]], [("LED_A", "off")])
 
 
+class TestRenamedBehaviors(unittest.TestCase):
+    """The store's rows of renamed behaviors (``ShotStore.BEHAVIOR_RENAMES``) against what the manifest keeps:
+    each leads to a behavior there is, the sheet's own old words start from them, and a scene's saved hand
+    edits read under today's names. Found in review, 2026-11-29."""
+
+    def test_every_old_name_leads_to_a_behavior_there_is(self):
+        from pythontk.core_utils.engines.shots.manifest.behaviors import Behaviors
+        from pythontk.core_utils.engines.shots.shot_model import ShotStore
+
+        names = set(Behaviors.list_behaviors())
+        self.assertTrue(ShotStore.BEHAVIOR_RENAMES)
+        for old, new in ShotStore.BEHAVIOR_RENAMES.items():
+            with self.subTest(old=old):
+                self.assertIn(new, names)
+                self.assertNotIn(old, names, "a name in use is no old name")
+
+    def test_the_sheets_old_words_start_from_the_stores_rows(self):
+        from pythontk.core_utils.engines.shots.manifest.manifest_actions import ManifestActions
+        from pythontk.core_utils.engines.shots.shot_model import ShotStore
+
+        for old, new in ShotStore.BEHAVIOR_RENAMES.items():
+            self.assertEqual(ManifestActions.FORMER.get(old), new)
+
+    def test_saved_hand_edits_read_under_todays_names(self):
+        from pythontk.core_utils.engines.shots.manifest.manifest_edits import ManifestEdits
+
+        edits = ManifestEdits.from_dict(
+            {"objects": {"A01": {"DOOR": {"behaviors": ["fade_in", "highlight", "fade_out"]}}}}
+        )
+        self.assertEqual(edits.objects["A01"]["DOOR"]["behaviors"], ["show", "highlight", "hide"])
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

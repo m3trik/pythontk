@@ -72,7 +72,7 @@ class RampKeysPulseTest(unittest.TestCase):
     def test_a_counted_train_beats_its_count_then_holds_bright(self):
         """USER 2026-11-28: a highlight setting for how many times it pulses, -1 no limit.
         The train beats *cycles* times, comes up once more over a ramp and holds bright
-        to the trail-out, as Unity's Highlight holds once its count is beaten."""
+        to the trail-out, as every runtime's highlight holds once its count is beaten."""
         cadence = dict(bright_fraction=0.6, ramp_fraction=0.2)
         self.assertEqual(
             RampKeys.pulse(0, 400, 100, cycles=1, **cadence),
@@ -161,6 +161,24 @@ class RampKeysDipTest(unittest.TestCase):
 
     def test_no_range_is_no_keys(self):
         self.assertEqual(RampKeys.dip(10, 10, 0.25, 15), [])
+
+    def test_the_part_is_whole_again_at_the_end_whatever_the_ramp(self):
+        """A ramp that rounded onto an end's frame left the level as the last
+        key, which holds: the part stayed see-through after the range (found
+        in review). The ends are 1; a ramp shorter than a frame takes one."""
+        held = [(0.0, 1.0), (1.0, 0.25), (99.0, 0.25), (100.0, 1.0)]
+        self.assertEqual(RampKeys.dip(0, 100, 0.25, 0.4), held)
+        self.assertEqual(RampKeys.dip(0, 100, 0.25, 0.0), held)
+        self.assertEqual(RampKeys.dip(0, 2, 0.25, 15), [(0.0, 1.0), (1.0, 0.25), (2.0, 1.0)])
+
+    def test_a_range_with_no_frame_for_the_level_stays_whole(self):
+        self.assertEqual(RampKeys.dip(10, 11, 0.25, 15), [(10.0, 1.0), (11.0, 1.0)])
+
+    def test_between_frames_the_ramp_is_as_given(self):
+        self.assertEqual(
+            RampKeys.dip(0, 10, 0.25, 0.5, whole_frames=False),
+            [(0.0, 1.0), (0.5, 0.25), (9.5, 0.25), (10.0, 1.0)],
+        )
 
 
 if __name__ == "__main__":

@@ -16,11 +16,10 @@ panel keys at the playhead, and a length typed for one keying stays with the
 panel that typed it.
 
 Times are in the unit an artist reasons in. A fade is a frame count, as the
-scene's timeline counts it (a build sheet's own ``fade=`` is seconds, and a row
-naming one is built by the tool that runs the steps, or, where none follows,
-keyed as this recipe has it and said: ``ManifestModel`` ``looks``). The pulse
-is in SECONDS, because its cadence was measured in real
-time on the WebXR reference and must read the same at any frame rate;
+scene's timeline counts it (a build sheet's own ``fade=`` is seconds: a row
+naming one is keyed by :meth:`EffectRecipe.for_row`, which turns it into frames
+at the scene's rate). The pulse is in SECONDS, because its cadence was measured
+in real time on the WebXR reference and must read the same at any frame rate;
 :meth:`EffectRecipe.pulse_cadence` converts once, for the writers, which take
 frames.
 """
@@ -208,10 +207,14 @@ class EffectRecipe(_EffectRecipeInternal):
     #: read as current, and only a scene that sets it re-keys. Each enters the
     #: saved record (:meth:`to_record`) on the same terms.
     STAMPED_WHEN_SET: ClassVar[Tuple[str, ...]] = ("pulse_count",)
-    #: The sheet settings a row keys its own look by (:meth:`for_row`): what a
-    #: reader that says which of a row's looks are kept reads; any other look
-    #: setting of a row is not keyed here.
-    ROW_SETTINGS: ClassVar[Tuple[str, ...]] = ("fade", "opacity", "pulses")
+    #: The sheet settings a row keys its own look by, each with the field it
+    #: sets (:meth:`for_row`): what a reader that says which of a row's looks
+    #: are kept reads; any other look setting of a row is not keyed here.
+    ROW_SETTINGS: ClassVar[Dict[str, str]] = {
+        "fade": "fade_frames",
+        "opacity": "ghost_opacity",
+        "pulses": "pulse_count",
+    }
     #: The rate the pulse cadence was measured at. Only a reader that needs an
     #: effect's SHAPE and not its length (which channels, which phases) may
     #: stand on it; anything that sizes or keys passes the scene's rate.
@@ -223,8 +226,8 @@ class EffectRecipe(_EffectRecipeInternal):
             if f.name in self.LIMITS:
                 lo, hi = self.LIMITS[f.name]
                 value = self._number(value, f.default, lo, hi)
-                if isinstance(f.default, int):  # a count: whole
-                    value = int(round(value))
+                if isinstance(f.default, int):  # a count: whole, half up as a frame is
+                    value = int(RampKeys.frames(True, value)[0])
             elif isinstance(f.default, tuple):
                 value = self._rgb(value, f.default)
             elif isinstance(f.default, bool):
@@ -287,8 +290,8 @@ class EffectRecipe(_EffectRecipeInternal):
         ``fade`` (seconds a fade or a ghost's ramp takes, at *fps*),
         ``opacity`` (the level a ghost holds) and ``pulses`` (how many times a
         highlight beats, -1 no limit) (:attr:`ROW_SETTINGS`), each held to its
-        field's range. A setting no field answers to is its reader's (``until``,
-        ``where``).
+        field's range; one that is no number leaves the scene's. A setting no
+        field answers to is its reader's (``until``, ``where``).
 
         Parameters:
             settings: The row's typed settings (``ManifestActions.read_settings``);
@@ -296,12 +299,14 @@ class EffectRecipe(_EffectRecipeInternal):
             fps: The scene's rate, which turns seconds into frames.
         """
         changes: Dict[str, Any] = {}
-        if settings and settings.get("fade") is not None:
-            changes["fade_frames"] = float(settings["fade"]) * float(fps)
-        if settings and settings.get("opacity") is not None:
-            changes["ghost_opacity"] = settings["opacity"]
-        if settings and settings.get("pulses") is not None:
-            changes["pulse_count"] = settings["pulses"]
+        for setting, field in self.ROW_SETTINGS.items():
+            value = (settings or {}).get(setting)
+            if value is None:
+                continue
+            number = self._number(value, math.nan, -math.inf, math.inf)
+            if math.isnan(number):
+                continue
+            changes[field] = number * float(fps) if setting == "fade" else number
         return self.replace(**changes) if changes else self
 
     # ---- identity --------------------------------------------------------

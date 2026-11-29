@@ -575,8 +575,8 @@ class TestRowsReadByCells(unittest.TestCase):
         self.assertTrue(any("the sheet has no step Z99" in t for t in texts))
 
     def test_a_count_is_a_whole_number(self):
-        """``pulses`` is an integer setting: Unity reads it as one (``int.TryParse``), so a
-        2.5 passed as a number would be dropped there, the sheet's check none the wiser."""
+        """``pulses`` is an integer setting: a reader that parses it as one drops a 2.5
+        passed as a number, the sheet's check none the wiser."""
         steps = _read(
             "A01,Open,Open it.,,,highlight,DOOR,,,,,,pulses=2.5,",
             ",,,,,highlight,LID,,,,,,pulses=-2,",

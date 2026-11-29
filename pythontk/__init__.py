@@ -713,8 +713,8 @@ MOVED_NAMES = {
     "Op": ("pythontk.MapOptimizer.Op", "0.19.0"),
     # Aliased off the root while the released extapps imported them (from 2026-10-29, due
     # out at 0.20.0); no extapps release since 0.9.0 does, so the window closed 2026-11-28.
-    "Call": ("pythontk.RpcJob.Call", "0.19.0"),
-    "Result": ("pythontk.RpcJob.Result", "0.19.0"),
+    "Call": ("pythontk.RpcJob.Call", "0.27.0"),
+    "Result": ("pythontk.RpcJob.Result", "0.27.0"),
     # Removed with the "speedrun" translation (2026-10-27, no replacement): a
     # retired template name now raises FileNotFoundError in load_mapping.
     "Mapping.retired": (

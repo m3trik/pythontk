@@ -499,8 +499,8 @@ class StrTest(BaseTestCase):
     # -------------------------------------------------------------------------
 
     def test_counted_says_a_count_with_its_noun_singular_for_one_alone(self):
-        """A count in product copy reads as English, never "1 row(s)" (the Shot Manifest's and
-        Unity's summaries, 2026-11-28). Added: 2026-11-28"""
+        """A count in product copy reads as English, never "1 row(s)" (the panels' summaries,
+        2026-11-28). Added: 2026-11-28"""
         self.assertEqual(StrUtils.counted(1, "row"), "1 row")
         self.assertEqual(StrUtils.counted(0, "warning"), "0 warnings")
         self.assertEqual(StrUtils.counted(31, "row"), "31 rows")

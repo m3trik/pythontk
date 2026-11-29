@@ -210,7 +210,8 @@ class ProbeRays:
     def inside(self, at: Sequence[float]) -> bool:
         """Whether *at* is inside a closed mesh: a ray each way along an axis
         meets a face turned away from it (the mesh's inside), as the boxes
-        read a point within one. A room's walls, seen from in it, face it."""
+        read a point within one. A room's walls, seen from in it, face it: a
+        room whose walls face outward reads as solid, every spot in it taken."""
         for sign in (1.0, -1.0):
             way = (sign, 0.0, 0.0)
             hit = self.cast(at, way)

@@ -1143,6 +1143,23 @@ class DeprecationRosterTest(BaseTestCase):
         )
 
 
+class ClosedWindowTest(BaseTestCase):
+    """A name whose alias window closed answers with its home and the release
+    it stopped resolving in (CODE_STANDARD section 5)."""
+
+    def test_the_rpc_aliases_off_the_root_name_their_home(self):
+        import pythontk as ptk
+        from pythontk.core_utils.module_resolver import MovedNameError
+
+        for name in ("Call", "Result"):
+            with self.subTest(name=name):
+                with self.assertRaises(MovedNameError) as caught:
+                    getattr(ptk, name)
+                self.assertEqual(caught.exception.new_home, f"pythontk.RpcJob.{name}")
+                self.assertEqual(caught.exception.version, "0.27.0")
+                self.assertTrue(hasattr(ptk.RpcJob, name), "the home it names holds it")
+
+
 class PythontkRetirementDebtTest(BaseTestCase):
     """The live gate over pythontk's own surface.
 

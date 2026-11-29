@@ -23,6 +23,7 @@ from pythontk.core_utils.engines.shots.manifest.manifest_model import (
     BuilderObject,
     BuilderStep,
 )
+from pythontk.core_utils.engines.shots.shot_model import ShotStore
 from pythontk.net_utils.remote_file import RemoteFile
 
 __all__ = ["ManifestEdits"]
@@ -73,8 +74,11 @@ class _ManifestEditsInternal(object):
                 continue
             if key in ("name", "step") and not value.strip():
                 continue
-            if key == "behaviors" and not all(isinstance(b, str) for b in value):
-                continue
+            if key == "behaviors":
+                if not all(isinstance(b, str) for b in value):
+                    continue
+                # A scene saved before a behavior was renamed reads under its name now.
+                value = [ShotStore.BEHAVIOR_RENAMES.get(b, b) for b in value]
             kept[key] = value
         return kept
 

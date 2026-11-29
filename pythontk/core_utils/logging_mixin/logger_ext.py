@@ -27,22 +27,36 @@ from pythontk.core_utils.color import Palette
 from pythontk.core_utils.logging_mixin._text_layout import TextLayout
 
 
+class _PlainRecord:
+    """A record's message as plain text for one formatting, then as it was (other
+    handlers need the HTML).
+
+    The MESSAGE is stripped, never its ``%`` template: an entity decoded there
+    (``&percnt;``) would read as a conversion, the format would raise and the
+    handler drop the line. An argument's own markup is stripped with it.
+    """
+
+    def __init__(self, record):
+        self.record = record
+        self.saved = (record.msg, record.args)
+
+    def __enter__(self):
+        record = self.record
+        if isinstance(record.msg, str):
+            record.msg, record.args = LoggerExt.strip_html(record.getMessage()), None
+        return record
+
+    def __exit__(self, *exc):
+        self.record.msg, self.record.args = self.saved
+        return False
+
+
 class StripHtmlFormatter(internal_logging.Formatter):
     """Formatter that strips HTML tags from the message."""
 
     def format(self, record):
-        # Save original message
-        original_msg = record.msg
-        if isinstance(original_msg, str):
-            # Strip tags (and decode entities) for this formatting operation
-            record.msg = LoggerExt.strip_html(original_msg)
-
-        # Format with stripped message
-        formatted = super().format(record)
-
-        # Restore original message (in case other handlers need the HTML)
-        record.msg = original_msg
-        return formatted
+        with _PlainRecord(record):
+            return super().format(record)
 
 
 class LevelAwareFormatter(internal_logging.Formatter):
@@ -80,12 +94,8 @@ class LevelAwareFormatter(internal_logging.Formatter):
         self._style._fmt = fmt
 
         if self._strip_html:
-            original = record.msg
-            if isinstance(original, str):
-                record.msg = LoggerExt.strip_html(original)
-            result = super().format(record)
-            record.msg = original
-            return result
+            with _PlainRecord(record):
+                return super().format(record)
 
         return super().format(record)
 

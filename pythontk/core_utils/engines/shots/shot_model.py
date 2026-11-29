@@ -842,6 +842,14 @@ class ShotStore(_ShotStoreInternal):
     MANIFEST_FIELDS: ClassVar[frozenset] = frozenset(
         ("section", "section_title", "csv_objects", "behaviors", "voice_text", "step")
     )
+    #: Behavior names a scene was saved under, and each one's name now: read at
+    #: load (:meth:`from_dict`, through :meth:`rename_behaviors`), so a scene
+    #: saved before a rename is read under today's names by every reader.
+    #: Declared here, below the manifest that owns the behaviors, because an
+    #: export and a panel read a store's behaviors without it. A renamed
+    #: behavior adds its row; the sheet's own old words
+    #: (``ManifestActions.FORMER``) restate these, under test.
+    BEHAVIOR_RENAMES: ClassVar[Dict[str, str]] = {"fade_in": "show", "fade_out": "hide"}
     #: Keys a shipped metadata value's entries never carry into the record:
     #: the authoring store's machine paths (a ``behaviors`` entry's
     #: ``source_path``, the author's audio file).  The shot keeps them -- the
@@ -2981,6 +2989,35 @@ class ShotStore(_ShotStoreInternal):
             names |= getattr(self, attr)
         return names
 
+    def rename_behaviors(self, renames: Dict[str, str]) -> bool:
+        """Re-point every behavior name the store holds: ``{old: new}``.
+
+        A shot's ``behaviors`` entries, the ledger's key claims and each
+        sheet's modes (:attr:`manifest_options`). In memory, as an older
+        ledger is brought up to date: the next save writes today's names.
+
+        Parameters:
+            renames: ``{old name: new name}``; a name it does not list stays.
+
+        Returns:
+            ``True`` if anything was re-pointed.
+        """
+        changed = bool(self.edit_ledger.rename_behaviors(renames))
+        for shot in self.shots:
+            for entry in (shot.metadata or {}).get("behaviors") or ():
+                name = entry.get("behavior") if isinstance(entry, dict) else None
+                if isinstance(name, str) and name in renames:
+                    entry["behavior"] = renames[name]
+                    changed = True
+        for record in self.manifest_options.values():
+            modes = record.get("behaviors") if isinstance(record, dict) else None
+            for mode, names in list(modes.items()) if isinstance(modes, dict) else ():
+                renamed = [renames.get(name, name) for name in names]
+                if renamed != names:
+                    modes[mode] = renamed
+                    changed = True
+        return changed
+
     def rename_members(self, renames: Dict[str, str]) -> bool:
         """Re-point every name the store holds an object by: ``{old: new}``.
 
@@ -3863,6 +3900,8 @@ class ShotStore(_ShotStoreInternal):
         # re-keys format-1 claims by their curve's identity), in memory only.
         if store.edit_ledger.source_version < store.edit_ledger.FORMAT_VERSION:
             store.host.migrate_ledger(store)
+        # A scene saved before a behavior was renamed reads under its name now.
+        store.rename_behaviors(cls.BEHAVIOR_RENAMES)
         return store
 
     # ---- persistence convenience -----------------------------------------

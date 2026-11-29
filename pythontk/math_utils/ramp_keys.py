@@ -213,7 +213,10 @@ class RampKeys:
 
         A ghost's shape: the part goes see-through and comes back. Ramps too long
         for the range meet in its middle (three keys); a range of no length plans
-        nothing.
+        nothing. The ends are always 1, the last key included, since a host
+        holds it: on whole frames a ramp takes at least one (a shorter one has
+        no frame for the level), and a range with no frame between its ends
+        stays at 1.
 
         Parameters:
             start: First frame (the value is 1 here).
@@ -225,12 +228,16 @@ class RampKeys:
         start, end = float(start), float(end)
         if end <= start:
             return []
-        ramp = min(max(0.0, float(ramp)), (end - start) / 2.0)
-        level = float(level)
-        times = cls.frames(whole_frames, start, start + ramp, end - ramp, end)
-        keys: Dict[float, float] = {}
-        for frame, value in zip(times, (1.0, level, level, 1.0)):
-            keys.setdefault(frame, value)
+        ramp = max(0.0, float(ramp))
+        if whole_frames:
+            ramp = max(ramp, 1.0)
+        ramp = min(ramp, (end - start) / 2.0)
+        down, up = cls.frames(whole_frames, start + ramp, end - ramp)
+        start, end = cls.frames(whole_frames, start, end)
+        if end <= start:
+            return []
+        keys: Dict[float, float] = {down: float(level), up: float(level)}
+        keys[start] = keys[end] = 1.0  # the ends win a frame the level rounded onto
         return sorted(keys.items())
 
     @classmethod

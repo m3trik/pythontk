@@ -224,8 +224,8 @@ class RenamePlan(LoggingMixin):
 
         mode = " (DRY RUN)" if dry_run else ""
 
-        def plural(n):
-            return unit if n == 1 else f"{unit}s"
+        def counted(n):
+            return StrUtils.counted(n, unit)
 
         if changed:
             items = [
@@ -236,7 +236,7 @@ class RenamePlan(LoggingMixin):
             if hidden > 0:
                 items.append(f"… +{hidden} more")
             group_title = (
-                f"{title}{mode} — {len(changed)} of {len(plan)} {plural(len(plan))} "
+                f"{title}{mode} — {len(changed)} of {counted(len(plan))} "
                 f"{'would change' if dry_run else 'renamed'}"
             )
             if hasattr(log, "log_group"):
@@ -257,7 +257,7 @@ class RenamePlan(LoggingMixin):
             cls._emit(
                 log,
                 "notice",
-                f"Dry run — {len(changed)} {plural(len(changed))} would be renamed; "
+                f"Dry run — {counted(len(changed))} would be renamed; "
                 "nothing was changed.",
             )
         elif changed:
@@ -265,7 +265,7 @@ class RenamePlan(LoggingMixin):
             cls._emit(
                 log,
                 "result",
-                f"{title}: renamed {len(changed)} {plural(len(changed))}{tail}.",
+                f"{title}: renamed {counted(len(changed))}{tail}.",
             )
         elif failed:
             log.error(f"{title}: all {failed} renames failed.")
@@ -273,7 +273,7 @@ class RenamePlan(LoggingMixin):
             cls._emit(
                 log,
                 "result",
-                f"{title}: all {len(plan)} {plural(len(plan))} already conform.",
+                f"{title}: all {counted(len(plan))} already conform.",
             )
 
 

@@ -2389,5 +2389,32 @@ class RunLogTest(BaseTestCase):
         )
 
 
+class PlainTextFormatterTest(unittest.TestCase):
+    """The plain-text formatters strip the MESSAGE, never its ``%`` template: an
+    entity decoded there (``&percnt;``) read as a conversion, the format raised
+    and the handler dropped the line (found in review)."""
+
+    def _record(self, msg, *args):
+        return logging.LogRecord("plain", logging.INFO, __file__, 1, msg, args, None)
+
+    def _formatters(self):
+        from pythontk.core_utils.logging_mixin.logger_ext import StripHtmlFormatter
+
+        return (StripHtmlFormatter("%(message)s"), LevelAwareFormatter(strip_html=True))
+
+    def test_an_entity_that_decodes_to_a_percent_sign_is_text(self):
+        for formatter in self._formatters():
+            with self.subTest(formatter=type(formatter).__name__):
+                record = self._record("100&percnt; of %s", "abc")
+                self.assertTrue(formatter.format(record).endswith("100% of abc"))
+                self.assertEqual((record.msg, record.args), ("100&percnt; of %s", ("abc",)))
+
+    def test_markup_in_an_argument_is_stripped_too(self):
+        for formatter in self._formatters():
+            with self.subTest(formatter=type(formatter).__name__):
+                shown = formatter.format(self._record("moved %s", "<b>a &amp; b</b>"))
+                self.assertTrue(shown.endswith("moved a & b"), shown)
+
+
 if __name__ == "__main__":
     unittest.main(exit=False)

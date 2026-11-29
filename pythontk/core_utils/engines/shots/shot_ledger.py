@@ -557,6 +557,18 @@ class ShotEditLedger(_ShotEditLedgerInternal):
         """Curve names carrying at least one behavior claim."""
         return sorted(self._authored)
 
+    def rename_behaviors(self, renames: Dict[str, str]) -> int:
+        """Re-point every behavior claim named by a key of *renames* at its value:
+        a behavior was renamed while the keys it wrote still stand. Returns how
+        many claims changed."""
+        changed = 0
+        for recs in self._authored.values():
+            for rec in recs:
+                if len(rec) > 2 and rec[2] in renames:
+                    rec[2] = renames[rec[2]]
+                    changed += 1
+        return changed
+
     def authored_stamps(self, owner: int, obj: str, behavior: str) -> set:
         """The recipe stamps of the keys *behavior* wrote on shot *owner*'s
         *obj* -- one when they were all keyed in one pass, ``""`` for a key

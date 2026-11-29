@@ -80,8 +80,8 @@ export function clearIndicators() {
 // Each light *geometry* holds: an island of its triangles (welded by position:
 // a lens's hard edges split its vertices), a sphere in its own space as
 // computeBoundingSphere measures one (its box's centre, its farthest vertex).
-// One mesh may hold many: a board's fourteen lights combined. The rule is
-// Unity's twin's too (IndicatorGlow.Islands).
+// One mesh may hold many: a board's fourteen lights combined. A twin in
+// another runtime keeps this rule.
 function islands(geometry) {
   const position = geometry.attributes.position;
   const index = geometry.index ? geometry.index.array : null;
