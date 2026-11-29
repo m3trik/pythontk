@@ -12,10 +12,7 @@
     },
     "when": "start",
     "settings": {
-        "fade": {
-            "type": "number",
-            "min": 0
-        }
+        "fade": {}
     },
-    "says": "{target} fades in"
+    "says": "{target} appears"
 }

@@ -101,9 +101,9 @@
         },
         "words": [
             "highlight",
-            "arrow",
-            "fade_in",
-            "fade_out",
+            "indicate",
+            "show",
+            "hide",
             "ghost",
             "set",
             "take",
@@ -113,10 +113,10 @@
             "button",
             "select",
             "answer",
-            "teleport",
-            "display",
-            "checklist",
-            "check"
+            "travel",
+            "picture",
+            "list",
+            "tick"
         ],
         "cell_marks": [
             "Target",

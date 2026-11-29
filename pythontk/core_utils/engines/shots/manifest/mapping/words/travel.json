@@ -22,12 +22,8 @@
             ],
             "default": "start"
         },
-        "ring": {
-            "type": "span"
-        },
-        "where": {
-            "type": "object"
-        }
+        "ring": {},
+        "where": {}
     },
     "says": {
         "": "The user is brought to {where}[, its ring shown until {ring}]",

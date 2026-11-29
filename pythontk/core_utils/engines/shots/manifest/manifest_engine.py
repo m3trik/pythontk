@@ -1226,7 +1226,7 @@ class ShotManifest(_ShotManifestInternal):
         from pythontk.core_utils.engines.shots.manifest.behaviors import Behaviors
 
         effect = Behaviors.effect_of(behavior)
-        if effect not in ("fade_in", "fade_out", "pulse", "ghost"):
+        if not self.recipe.is_ramp(effect):
             return False
         stamps = self.store.edit_ledger.authored_stamps(shot_id, obj, behavior)
         current = self.recipe.fingerprint(effect)
@@ -1406,7 +1406,7 @@ class ShotManifest(_ShotManifestInternal):
         object's state: what a manifest shows of it, and what a build places.
 
         A row of a word that places something (its ``places``: a viewpoint the
-        user stands on, an arrow's tip, a picture's camera) happens at the
+        user stands on, a pointer's tip, a picture's camera) happens at the
         object its ``where`` names -- a swap (``ManifestEdits.set_swap``)
         applied over the sheet's -- else at its own helper
         (:meth:`ManifestPlacement.helper_name`: ``CAM_<step>_<target>``, the

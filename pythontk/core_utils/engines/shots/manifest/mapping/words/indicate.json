@@ -1,0 +1,27 @@
+{
+    "cells": [
+        "target"
+    ],
+    "needs": [
+        "target"
+    ],
+    "acts": {
+        "trigger": "start",
+        "look": "pointer"
+    },
+    "when": "start",
+    "settings": {
+        "style": {
+            "choices": [
+                "flat",
+                "solid"
+            ],
+            "default": "flat"
+        },
+        "size": {},
+        "color": {},
+        "where": {}
+    },
+    "says": "{target} is pointed out",
+    "places": "point"
+}

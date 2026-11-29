@@ -76,8 +76,8 @@
         },
         "words": [
             "highlight",
-            "fade_in",
-            "fade_out",
+            "show",
+            "hide",
             "ghost"
         ],
         "actions": {

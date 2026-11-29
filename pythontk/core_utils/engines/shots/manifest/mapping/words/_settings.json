@@ -1,0 +1,139 @@
+{
+    "when": {
+        "type": "choice",
+        "primitive": "trigger",
+        "help": "the moment it happens at: as its step starts or as it ends"
+    },
+    "trigger": {
+        "type": "choice",
+        "primitive": "trigger",
+        "help": "what sets it off: a selection, a press held, or the part brought near"
+    },
+    "hold": {
+        "type": "number",
+        "primitive": "trigger",
+        "min": 0,
+        "help": "seconds a press is held"
+    },
+    "release": {
+        "type": "choice",
+        "primitive": "trigger",
+        "help": "what a held take does when let go: stops, or rewinds to its start"
+    },
+    "after": {
+        "type": "clip",
+        "primitive": "requirement",
+        "help": "a take of the step that finishes first"
+    },
+    "state": {
+        "type": "state",
+        "primitive": "effect",
+        "help": "the state its target's indicator light switches to"
+    },
+    "flash": {
+        "type": "number",
+        "primitive": "effect",
+        "min": 0,
+        "help": "seconds per flash of that state, lit the first half (empty: steady)"
+    },
+    "speed": {
+        "type": "number",
+        "primitive": "effect",
+        "min": 0,
+        "help": "how fast a take plays: 1 as animated"
+    },
+    "reply": {
+        "type": "text",
+        "primitive": "effect",
+        "help": "what a wrong answer says"
+    },
+    "wrong": {
+        "type": "choice",
+        "primitive": "effect",
+        "help": "what a wrong answer does: the user tries again, or the right one is shown"
+    },
+    "until": {
+        "type": "span",
+        "primitive": "look",
+        "help": "how long a shown thing lasts: its step, or until a named step starts"
+    },
+    "ring": {
+        "type": "span",
+        "primitive": "look",
+        "help": "how long the ring where the user stands is shown"
+    },
+    "color": {
+        "type": "color",
+        "primitive": "look",
+        "help": "the colour it is shown in"
+    },
+    "size": {
+        "type": "number",
+        "primitive": "look",
+        "min": 0,
+        "help": "how large it is drawn, in metres"
+    },
+    "style": {
+        "type": "choice",
+        "primitive": "look",
+        "help": "how it is drawn"
+    },
+    "mark": {
+        "type": "choice",
+        "primitive": "look",
+        "help": "what marks the part: itself glowing, a ring round it, or an outline round it"
+    },
+    "pulses": {
+        "type": "integer",
+        "primitive": "look",
+        "min": -1,
+        "help": "how many times it pulses, then holds lit (-1: as long as it shows)"
+    },
+    "fade": {
+        "type": "number",
+        "primitive": "look",
+        "min": 0,
+        "help": "seconds it takes to appear or go (0: at once)"
+    },
+    "opacity": {
+        "type": "number",
+        "primitive": "look",
+        "min": 0.01,
+        "max": 1,
+        "help": "how opaque a ghosted part stays"
+    },
+    "edge": {
+        "type": "number",
+        "primitive": "look",
+        "min": 0,
+        "max": 1,
+        "help": "a ghost's rim opacity (empty: as its middle)"
+    },
+    "falloff": {
+        "type": "number",
+        "primitive": "look",
+        "min": 0,
+        "max": 1,
+        "help": "how far in from its rim a ghost's grade reaches, a share of the way"
+    },
+    "inside": {
+        "type": "flag",
+        "primitive": "look",
+        "help": "whether a ghost's inside shows through it"
+    },
+    "image": {
+        "type": "text",
+        "primitive": "look",
+        "help": "an image file shown in place of a camera's view"
+    },
+    "video": {
+        "type": "text",
+        "primitive": "look",
+        "help": "a video file shown in place of a camera's view"
+    },
+    "where": {
+        "type": "object",
+        "primitive": "place",
+        "help": "the object it happens at, used as it stands"
+    }
+}

@@ -23,9 +23,7 @@
             ],
             "default": "end"
         },
-        "reply": {
-            "type": "text"
-        },
+        "reply": {},
         "wrong": {
             "choices": [
                 "retry",

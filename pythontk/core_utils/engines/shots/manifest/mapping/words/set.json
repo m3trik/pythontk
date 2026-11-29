@@ -12,13 +12,9 @@
     "when": "start",
     "settings": {
         "state": {
-            "type": "state",
             "required": true
         },
-        "flash": {
-            "type": "number",
-            "min": 0
-        }
+        "flash": {}
     },
     "says": "{target} turns {state}[, flashing every {flash} s]"
 }

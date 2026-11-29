@@ -5,7 +5,7 @@ import os as _os
 from pythontk.core_utils.module_resolver import bootstrap_package
 
 __package__ = "pythontk"
-__version__ = "0.26.0"
+__version__ = "0.27.0"
 
 """Expose toolkit utilities with explicit resolver include maps for clarity."""
 
@@ -933,6 +933,10 @@ MOVED_NAMES = {
     "MeshConvert.SHADOW_WEB_NODE_FIELDS": ("pythontk.SceneRecords.SHADOWS.nodes", "0.26.0"),
     "MeshConvert.ARTICULATION_WEB_NODE_FIELDS": ("pythontk.SceneRecords.ARTICULATION.nodes", "0.26.0"),
     "HELD_UNTIL_0_22": ("pythontk.MOVED_NAMES (its rows moved there)", "0.26.0"),
+    # The build sheet's words named for their family at its most general: a
+    # placing row's pointer is a pointer, whatever is drawn at it.
+    "ManifestPlacement.ARROW": ("pythontk.ManifestPlacement.POINTER", "0.27.0"),
+    "SpotPlacement.ARROW": ("pythontk.SpotPlacement.POINTER", "0.27.0"),
 }
 
 bootstrap_package(globals(), include=DEFAULT_INCLUDE, moved=MOVED_NAMES)

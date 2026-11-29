@@ -10,5 +10,5 @@
         "effect": "tick"
     },
     "when": "end",
-    "says": "'{label}' is ticked on the checklist"
+    "says": "'{label}' is ticked on the list"
 }

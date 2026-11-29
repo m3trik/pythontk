@@ -24,7 +24,7 @@ Example ``my_project.json``::
         },
         "default_behaviors": {
             "audio": ["set_clip"],
-            "scene": ["fade_in"]
+            "scene": ["show"]
         }
     }
 
@@ -126,6 +126,18 @@ class _MappingInternal(object):
 
         post = _MappingInternal._chain(processors) if processors else None
         return col_map, post
+
+    @staticmethod
+    def _resolved(data: Dict[str, Any]) -> Dict[str, Any]:
+        """*data* with each word's settings declared whole (``ManifestActions.resolve``), so
+        a reader of the parsed mapping reads one declaration per setting; *data* is not changed."""
+        from pythontk.core_utils.engines.shots.manifest.manifest_actions import ManifestActions
+
+        columns = (data or {}).get("columns") or {}
+        if not columns.get("actions"):
+            return data
+        resolved = ManifestActions.resolve(columns["actions"], columns.get("settings") or {})
+        return dict(data, columns=dict(columns, actions=resolved))
 
     @staticmethod
     def _build_column_map(columns: Dict[str, Any]) -> ColumnMap:
@@ -376,7 +388,7 @@ class _MappingInternal(object):
 
         ``cfg`` maps object kinds to behavior name lists::
 
-            {"audio": ["set_clip"], "scene": ["fade_in", "fade_out"]}
+            {"audio": ["set_clip"], "scene": ["show", "hide"]}
 
         Only behaviors not already present on the object are added.
         """
@@ -535,22 +547,27 @@ class Mapping(_MappingInternal):
         MappingSpec.validate(data).raise_or_warn(
             prefix=f"mapping {name!r}: ", logger=log
         )
-        return data
+        return _MappingInternal._resolved(data)
 
     #: Where each word is declared, one file per word (``<word>.json``): the template selects
     #: words (``columns.words``) and never redeclares one.
     WORDS_DIR: Path = Path(__file__).resolve().parent / "words"
+    #: The settings every word takes, each declared once (its type, primitive, bounds and help);
+    #: a word file gives only its own choices, default and whether it is required.
+    SETTINGS_FILE: Path = WORDS_DIR / "_settings.json"
 
     @staticmethod
     def _with_words(data: Dict[str, Any]) -> Dict[str, Any]:
         """*data* with the words its template selects (``columns.words``) read from their
         files (:attr:`WORDS_DIR`) into ``columns.actions``, beside the words the template
-        declares itself (the empty word; a project's own). A template that selects none is
-        returned as it is.
+        declares itself (the empty word; a project's own), and the settings those words take,
+        each declared once (:attr:`SETTINGS_FILE`), into ``columns.settings``, beside any the
+        template adds for words of its own. A template that selects none is returned as it is.
 
         Raises:
             FileNotFoundError: A selected word has no file.
-            ValueError: A word is both selected and declared by the template.
+            ValueError: A word is both selected and declared by the template, or a setting
+                both declared for every word and by the template.
         """
         columns = (data or {}).get("columns") or {}
         names = columns.get("words")
@@ -566,9 +583,17 @@ class Mapping(_MappingInternal):
         twice = sorted(set(own) & set(actions))
         if twice:
             raise ValueError(f"declared twice, in its file and the template: {twice}")
+        shared = json.loads(Mapping.SETTINGS_FILE.read_text(encoding="utf-8"))
+        added = columns.get("settings") or {}
+        twice = sorted(set(added) & set(shared))
+        if twice:
+            raise ValueError(f"settings declared twice, for every word and by the template: {twice}")
+        words = {**own, **actions}
+        taken = {n for w in words.values() if isinstance(w, dict) for n in (w.get("settings") or {})}
         data = dict(data)
         data["columns"] = {k: v for k, v in columns.items() if k != "words"}
-        data["columns"]["actions"] = {**own, **actions}
+        data["columns"]["actions"] = words
+        data["columns"]["settings"] = {**{n: d for n, d in shared.items() if n in taken}, **added}
         return data
 
     @staticmethod

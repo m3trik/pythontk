@@ -29,10 +29,7 @@
             ],
             "default": "select"
         },
-        "hold": {
-            "type": "number",
-            "min": 0
-        },
+        "hold": {},
         "release": {
             "choices": [
                 "stop",

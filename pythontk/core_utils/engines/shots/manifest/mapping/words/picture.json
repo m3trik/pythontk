@@ -17,19 +17,12 @@
     "when": "start",
     "settings": {
         "until": {
-            "type": "span",
             "default": "step"
         },
-        "where": {
-            "type": "object"
-        },
-        "image": {
-            "type": "text"
-        },
-        "video": {
-            "type": "text"
-        }
+        "where": {},
+        "image": {},
+        "video": {}
     },
-    "says": "The placard's screen displays[ {target}][ the image {image}][ the video {video}][, captioned '{label}'][, until {until}]",
+    "says": "A picture shows[ {target}][ the image {image}][ the video {video}][, captioned '{label}'][, until {until}]",
     "places": "view"
 }

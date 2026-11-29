@@ -266,11 +266,11 @@ class SpotPlacementTest(unittest.TestCase):
         way = [t - a for t, a in zip(tip, aim)]
         length = math.sqrt(sum(w * w for w in way))
         unit = [c / length for c in way]
-        tail = [tip[i] + unit[i] * SpotPlacement.ARROW for i in range(3)]
+        tail = [tip[i] + unit[i] * SpotPlacement.POINTER for i in range(3)]
         rays = self._scene_of(name)
         self.assertFalse(
             rays.occupied_capsule(
-                [tip[i] + unit[i] * 0.01 for i in range(3)], tail, SpotPlacement.ARROW * 0.3
+                [tip[i] + unit[i] * 0.01 for i in range(3)], tail, SpotPlacement.POINTER * 0.3
             ),
             "its body in free space, never in the filter or the unit",
         )

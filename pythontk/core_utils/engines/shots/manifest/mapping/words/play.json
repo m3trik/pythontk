@@ -14,13 +14,8 @@
     "take": true,
     "when": "start",
     "settings": {
-        "after": {
-            "type": "clip"
-        },
-        "speed": {
-            "type": "number",
-            "min": 0
-        }
+        "after": {},
+        "speed": {}
     },
     "says": "{clip} plays by itself[ after {after}]"
 }

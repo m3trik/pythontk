@@ -28,16 +28,9 @@
             ],
             "default": "full"
         },
-        "color": {
-            "type": "color"
-        },
-        "size": {
-            "type": "number",
-            "min": 0
-        },
+        "color": {},
+        "size": {},
         "pulses": {
-            "type": "integer",
-            "min": -1,
             "default": -1
         }
     },
