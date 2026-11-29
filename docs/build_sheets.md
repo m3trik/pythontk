@@ -93,32 +93,50 @@ the moment it happens at and the sentence a row of it reads as (`ManifestActions
 reference is `MAPPING_FORMAT.md`, written beside a user's templates). Nothing in code knows a word: a
 project's own template adds its own.
 
-The Interactive template's seventeen:
+The Interactive template's eighteen:
 
-| Family | Word | Happens | Cells (needed in bold) | Settings |
+| Group | Word | Happens | Cells (needed in bold) | Settings |
 |:---|:---|:---|:---|:---|
-| Attention | `highlight` | as the step starts | **Target**, Clip | `style` (auto, pulse, steady), `color` |
-| | `indicate` | start | **Target** | `size`, `color`, `where` (the arrow) |
-| Visibility | `fade_in` | start | **Target**, Clip | `fade` (seconds) |
-| | `fade_out` | as the step ends | **Target**, Clip | `fade` |
-| State | `set` | start | **Target** | `state` (required) |
-| Hand | `take` | the user | **Target** | |
-| | `return` | end | **Target** | |
-| Animation | `use` | the user | **Target**, With (the tool in hand), **Clip**, Members | `trigger` (select, hold, near), `hold` (seconds held) |
-| | `play` | start | **Clip**, **Members** | `after` (the take it follows), `speed` |
-| Flow | `button` | the user | **Label**, **To** | `when` (end, start), `reply` |
-| | `select` | the user | **Target**, To | |
+| Placard | `button` | the user | **Label**, **To** | `when` (end, start), `reply`, `wrong` (retry, reveal) |
 | | `answer` | the user | **Label** (`*`: any other), **To** | |
-| Movement | `teleport` | start | Target, what the user is brought to face; or `where` alone | `when` (start, end), `ring` (a span), `where` (the viewpoint) |
-| Screen | `pip` | start | **Target**, Label | `until` (a span), `where` (the camera) |
-| | `checklist` | start | Label, an item a line | `until` (a span: the step it leaves the placard at) |
+| | `checklist` | start | Label, an item a line | `until` (a span; empty: `done`, through the step of its last `check`) |
 | | `check` | end | **Label** | |
-| Note | `note` | never | | |
+| | `display` | start | Target, or an `image` or a `video` alone; Label (the caption) | `until` (a span; empty: its step), `where` (the camera), `image`, `video` (a file) |
+| Interact | `select` | the user | **Target**, To | |
+| | `take` | the user | **Target** | |
+| | `use` | the user | **Target**, With (the tool in hand; with `trigger=near`, the part brought to its slot, needed), **Clip**, Members | `trigger` (select, hold, near), `hold` (seconds held), `release` (stop, rewind) |
+| | `return` | end | **Target** | |
+| Hints | `highlight` | as the step starts | **Target**, Clip | `style` (pulse, auto, steady), `mark` (full, ring, border), `color`, `size` (a ring's least diameter, metres), `pulses` (times it pulses, then holds lit; -1, no limit) |
+| | `arrow` | start | **Target** | `size`, `color`, `where` (the arrow) |
+| | `ghost` | start | **Target** | `opacity` (0.01 to 1; empty: the recipe's), `fade` (seconds), `until` (a span; empty: its step), `edge` (its rim's opacity, 0 to 1; empty: as its middle), `falloff` (0 to 1, 0.5), `inside` (on, off) |
+| Scene | `fade_in` | start | **Target**, Clip | `fade` (seconds) |
+| | `fade_out` | as the step ends | **Target**, Clip | `fade` |
+| | `set` | start | **Target** | `state` (required), `flash` (seconds per flash) |
+| | `play` | start | **Clip**, **Members** | `after` (the take it follows), `speed` |
+| | `teleport` | start | Target, what the user is brought to face; or `where` alone | `when` (start, end), `ring` (a span), `where` (the viewpoint) |
 
-The Linear template declares the three the Shot Manifest keys (`highlight`, `fade_in`, `fade_out`), and
+Each word's group is computed from its primitives (its `acts`: what starts it, what it does, what it
+shows, and where each acts), never declared: **Placard** holds what the placard offers and shows,
+**Interact** what the user does to the scene and the hand, **Hints** what marks an object until its
+span ends, **Scene** what the scene does by itself (`ManifestActions.group_of`). A comment for people is no word:
+it goes in the Notes column.
+
+The Linear template declares the four the Shot Manifest keys (`highlight`, `fade_in`, `fade_out`,
+`ghost`), and
 a row with a Target and no Action lists a member of the step's shot that nothing is keyed on. A word a
-reader does not build is left alone: the Shot Manifest keys the three and reads the rest as the step's
+reader does not build is left alone: the Shot Manifest keys the four and reads the rest as the step's
 script.
+
+A **ghost** (`ghost | DOOR`, technical illustration's ghosted view) makes a part see-through for its
+span so that what is behind it shows, as a part explained before the user reaches it: the door
+ghosted while the filter behind it is highlighted. The part stays present, at its row's `opacity` (by
+default the effect recipe's `ghost_opacity`, 0.25), ramping there and back over its `fade` (by default the
+recipe's fade). Given an `edge`, its rim holds that opacity as its middle holds `opacity`, the grade
+running over the outer `falloff` of the way in (a share, 0.5 by default; 1: from the very middle), so a
+door clears in the middle and stays framed, and the user looks in; `inside=off` shows its nearest
+surface alone, so its inner skin and panels never show through it. In a task its span is its step or, with
+`until`, until a named step starts; it names no take, since it shows what the user is about to do. In a
+Linear sheet it is keyed into its step's shot.
 
 Every row is also said back as a sentence made from its cells (`row["says"]`: "Selecting LATCH_UPPER
 with KEY in hand plays A01_1"), which is what the Shot Manifest shows as the step's description, so a
@@ -133,18 +151,20 @@ thing in every word:
 
 | Part | Its settings |
 |:---|:---|
-| Trigger | `when` (start or end, where a word may move), `trigger` (select, hold, near), `hold` (seconds a press is held) |
+| Trigger | `when` (start or end, where a word may move), `trigger` (select, hold, near), `hold` (seconds a press is held), `release` (what a held take does when let go: stop, or rewind to its start) |
 | Requirement | `after` (a take of the step that must finish first); the tool in hand is the row's With |
-| Effect | `until` and `ring` (how long a shown thing lasts), `state`, `speed`, `reply` |
-| Look | `color`, `size`, `style`, `fade` (seconds) |
+| Effect | `state`, `flash` (seconds per flash of that state: lit the first half, dark the second; empty, steady), `speed`, `reply`, `wrong` (what a wrong answer does: retry, the user tries again; reveal, the right answer is marked too) |
+| Look | `until` and `ring` (how long a shown thing lasts: its span), `color`, `size`, `style` (pulse: the mark pulses, whatever its shape, the default; auto: it pulses only on what the user acts on, steady where they only look; steady), `mark` (full: the part itself glows, the default; ring: a ring round a small part; border: an outline round a region), `pulses` (how many times a pulsing mark beats, then holds lit to its span's end; -1, the default: as long as it shows; 0: lit, steady), `fade` (seconds), `opacity` (the level a ghost holds), `edge`, `falloff` and `inside` (a ghost's shape: its rim's opacity, how far in its grade reaches, whether its inside shows), `image` and `video` (what a display shows: a file). The Shot Manifest keys a look by the scene's effect recipe with a row's own fade, opacity and pulses over it (`EffectRecipe.for_row`); a row giving a look setting the recipe has no field for (`color`, `size`, `style`, `mark`, a ghost's `edge`, `falloff` and `inside`) other than its word's default is built, whole, by the tool that runs the steps; on a sheet no such tool follows (linear) it is keyed as the recipe has it, and the Shot Manifest says which of its looks it does not key |
 | Place | `where`: the object a placing word happens at (a viewpoint, an arrow, a camera), used exactly as it stands; empty, the row's own helper, made once. Never a position or a hint. Empty, the row's own helper is named from what the step says, alike in every tool (the Shot Manifest makes it under that name; a reader that runs the steps takes the delivered one, else makes its own under it): `CAM_<step>_<target>` for a picture, `VIEW_<step>_<target>` for a viewpoint, `ARROW_<step>_<target>` for an arrow, the target by its node's own name, or, where another target of the step ends with that name, by the fewest names of its path no other ends with (`PANEL\|LATCH` beside `DOOR\|LATCH`: `CAM_A01_PANEL_LATCH`). Two rows of one purpose about one target in a step must name theirs. A name the scene does not have yet is made by the Shot Manifest's build under that name: a camera for a picture, a locator for a viewpoint or an arrow's tip, at a plain first pose (beside what the row is about, read from its bounds alone), there to be moved; one the scene has is never moved by a build |
 
-A value is held to its setting's type: text, number, flag (`on`, `off`), choice, color (`#rgb` or
+A value is held to its setting's type: text, number, integer (a whole number: `3`, `-1`), flag (`on`, `off`), choice, color (`#rgb` or
 `#rrggbb`), clip (a take its step plays), step (a step's ID), span, object (one object's exact name, or
 the end of its path where two share it), state (a state of its targets' indicator light, as the delivery's
 emissive groups name them: `off`, `amber`). A **span** says how long a shown
-thing lasts: `step` (while its step runs) or a step's ID (until that step starts): a picture's
-`until=B06`, a viewpoint's ring `ring=step`. So no second row is written to hide it.
+thing lasts: `step` (while its step runs), a step's ID (until that step starts), or, for a word another
+completes, `done` (a checklist: through the step of its last `check`): a picture's `until=B06`, a
+viewpoint's ring `ring=step`. So no second row is written to hide it. Left empty, a span is its word's
+default: a display and the hints last their step, a checklist until it is done.
 
 ## Steps and sections
 
@@ -156,7 +176,8 @@ as do `INTRO`, `OUTRO` and `QUIZ` rows.
 
 A step with no `button`, `select` or `answer` row goes on by itself once done, to its step row's To
 (empty: the next step): a wrong-answer step `B04A` whose To is `B04` needs no button. A quiz question is
-a step whose buttons go `next` (right) or `retry` (wrong: the step stays and says the row's `reply`).
+a step whose buttons go `next` (right) or `retry` (wrong: the step stays and says the row's `reply` under the
+question, the wrong button dimmed; with `wrong=reveal` the right one is marked too).
 
 ## Order within a step
 

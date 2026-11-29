@@ -916,6 +916,12 @@ class ShotStore(_ShotStoreInternal):
         # template and its options travel with the scene, so a reopen reads
         # the sheet the way it was built (``ManifestEdits.sheet_options``).
         self.manifest_options: Dict[str, Dict[str, Any]] = {}
+        # The helpers a Shot Manifest build placed (``ShotManifest.place_helpers``),
+        # ``{name: {"pose": 16 floats, "checked": bool}}``: the pose it placed
+        # each at, under its parent, and whether a person has looked at it
+        # since (moved it, or accepted it).  What says a helper is to check, and
+        # that Placement placed it (Place Again's to move); the scene's own.
+        self.placed_helpers: Dict[str, Dict[str, Any]] = {}
         # A stable id per name the store holds an object by (Maya: the node
         # UUID), captured as it is saved (:meth:`_capture_member_ids`) -- what
         # finds a member a rename the store was not told of left behind
@@ -3011,6 +3017,9 @@ class ShotStore(_ShotStoreInternal):
                 if renames.keys() & held:
                     setattr(self, attr, {renames.get(n, n) for n in held})
                     changed = True
+            if renames.keys() & self.placed_helpers.keys():
+                self.placed_helpers = {renames.get(n, n): rec for n, rec in self.placed_helpers.items()}
+                changed = True
         if changed:
             self.mark_dirty()
         return changed
@@ -3039,8 +3048,10 @@ class ShotStore(_ShotStoreInternal):
         return out
 
     def to_dict(self) -> Dict[str, Any]:
-        """Serialise shots and settings to a plain dict."""
-        return {
+        """Serialise shots and settings to a plain dict.  The helpers a build
+        placed (:attr:`placed_helpers`) are written only where there are any:
+        a scene with none saves the bytes it always did."""
+        out = {
             "shots": [
                 {
                     "shot_id": s.shot_id,
@@ -3083,9 +3094,15 @@ class ShotStore(_ShotStoreInternal):
             "drop_stale_shots": self.drop_stale_shots,
             "shipped_metadata": sorted(self.shipped_metadata),
             "edit_ledger": self.edit_ledger.to_dict(),
-            "effect_recipe": self.effect_recipe.to_dict(),
+            "effect_recipe": self.effect_recipe.to_record(),
             "member_ids": self._capture_member_ids(),
         }
+        if self.placed_helpers:
+            out["placed_helpers"] = {
+                k: {"pose": list(v.get("pose") or []), "checked": bool(v.get("checked"))}
+                for k, v in self.placed_helpers.items()
+            }
+        return out
 
     def stale_shots(self) -> List[ShotBlock]:
         """The shots that no longer describe anything in the scene, in order.
@@ -3338,10 +3355,11 @@ class ShotStore(_ShotStoreInternal):
         A shot bound to a step (``metadata["step"]``) is that step's own and
         is not listed.  Any other shot is linked by the link the split wrote
         (:attr:`STEP_LINK`), or -- a tail split before the split wrote one --
-        by its name: the split names a tail ``<name>_2`` (numbered on, when
-        taken), so ``<step>_<n>`` where ``<step>`` is a step some shot is
-        bound to links it there, one ``_<n>`` stripped at a time (a tail
-        split again, ``A01_2_2``, finds ``A01``).  Derived on every read,
+        by its name: the split names a tail its family's next ``<step>_<n>``
+        (``ShotSequencer._tail_name``), so ``<step>_<n>`` where ``<step>`` is a
+        step some shot is bound to links it there, one ``_<n>`` stripped at a
+        time (a tail split again by an earlier split, ``A01_2_2``, finds
+        ``A01``).  Derived on every read,
         never stamped on the scene, so opening a scene changes nothing
         (maintainer 2026-10-11; a production scene's 8 tails, A01_2 ...
         E02_2, carry no link).
@@ -3810,6 +3828,16 @@ class ShotStore(_ShotStoreInternal):
             str(name): uid
             for name, uid in (ids.items() if isinstance(ids, dict) else ())
             if isinstance(uid, str) and uid
+        }
+        placed = data.get("placed_helpers")
+        store.placed_helpers = {
+            str(name): {
+                "pose": [float(c) for c in rec["pose"]] if isinstance(rec.get("pose"), list) and all(
+                    isinstance(c, (int, float)) for c in rec["pose"]) else [],
+                "checked": bool(rec.get("checked")),
+            }
+            for name, rec in (placed.items() if isinstance(placed, dict) else ())
+            if isinstance(rec, dict)
         }
         store.auto_publish_export = bool(data.get("auto_publish_export", False))
         strat = data.get("clip_name_strategy")

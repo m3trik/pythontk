@@ -1,0 +1,22 @@
+{
+    "cells": [
+        "label",
+        "to"
+    ],
+    "needs": [
+        "label",
+        "to"
+    ],
+    "acts": {
+        "trigger": "answer",
+        "effect": "advance"
+    },
+    "distinct": [
+        "label"
+    ],
+    "when": "user",
+    "says": {
+        "": "Entering '{label}' goes to step {to}",
+        "label=*": "Entering anything else goes to step {to}"
+    }
+}

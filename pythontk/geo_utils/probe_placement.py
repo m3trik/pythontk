@@ -207,17 +207,28 @@ class ProbeRays:
             index,
         )
 
+    def inside(self, at: Sequence[float]) -> bool:
+        """Whether *at* is inside a closed mesh: a ray each way along an axis
+        meets a face turned away from it (the mesh's inside), as the boxes
+        read a point within one. A room's walls, seen from in it, face it."""
+        for sign in (1.0, -1.0):
+            way = (sign, 0.0, 0.0)
+            hit = self.cast(at, way)
+            if hit is None or hit.normal[0] * sign <= 0.0:
+                return False
+        return True
+
     def occupied_sphere(self, at: Sequence[float], radius: float) -> bool:
         """Whether a sphere at *at* overlaps a mesh, read by rays: one out
-        along each axis, either way, as far as *radius* (a point inside a
-        closed mesh meets its inside, both-sided as the hosts intersect)."""
+        along each axis, either way, as far as *radius* (both-sided, as the
+        hosts intersect), or it lies wholly in one (:meth:`inside`)."""
         for axis in range(3):
             for sign in (1.0, -1.0):
                 way = [0.0, 0.0, 0.0]
                 way[axis] = sign
                 if self.cast(at, way, radius) is not None:
                     return True
-        return False
+        return self.inside(at)
 
     def occupied_capsule(
         self, a: Sequence[float], b: Sequence[float], radius: float
@@ -228,7 +239,8 @@ class ProbeRays:
         it meets however thin (a shelf reaching into its side); and out from
         its axis eight ways square to it at each of its
         :meth:`~pythontk.SpotPlacement.stations` (the rule the boxes read it
-        by), which a wall beside it meets."""
+        by), which a wall beside it meets; or it lies wholly in one
+        (:meth:`inside`)."""
         from pythontk.geo_utils.spot_placement import SpotPlacement
         from pythontk.math_utils._math_utils import MathUtils
 
@@ -262,7 +274,7 @@ class ProbeRays:
             for out in rounds:
                 if self.cast(point, out, radius) is not None:
                     return True
-        return False
+        return self.inside(a)
 
 
 @dataclass

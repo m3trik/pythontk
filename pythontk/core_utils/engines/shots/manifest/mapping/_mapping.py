@@ -531,9 +531,44 @@ class Mapping(_MappingInternal):
             except KeyError as exc:
                 raise FileNotFoundError(str(exc)) from exc
 
+        data = Mapping._with_words(data)
         MappingSpec.validate(data).raise_or_warn(
             prefix=f"mapping {name!r}: ", logger=log
         )
+        return data
+
+    #: Where each word is declared, one file per word (``<word>.json``): the template selects
+    #: words (``columns.words``) and never redeclares one.
+    WORDS_DIR: Path = Path(__file__).resolve().parent / "words"
+
+    @staticmethod
+    def _with_words(data: Dict[str, Any]) -> Dict[str, Any]:
+        """*data* with the words its template selects (``columns.words``) read from their
+        files (:attr:`WORDS_DIR`) into ``columns.actions``, beside the words the template
+        declares itself (the empty word; a project's own). A template that selects none is
+        returned as it is.
+
+        Raises:
+            FileNotFoundError: A selected word has no file.
+            ValueError: A word is both selected and declared by the template.
+        """
+        columns = (data or {}).get("columns") or {}
+        names = columns.get("words")
+        if not names:
+            return data
+        actions: Dict[str, Any] = {}
+        for name in names:
+            path = Mapping.WORDS_DIR / f"{name}.json"
+            if not path.is_file():
+                raise FileNotFoundError(f"the word {name!r} has no file: {path}")
+            actions[name] = json.loads(path.read_text(encoding="utf-8"))
+        own = columns.get("actions") or {}
+        twice = sorted(set(own) & set(actions))
+        if twice:
+            raise ValueError(f"declared twice, in its file and the template: {twice}")
+        data = dict(data)
+        data["columns"] = {k: v for k, v in columns.items() if k != "words"}
+        data["columns"]["actions"] = {**own, **actions}
         return data
 
     @staticmethod

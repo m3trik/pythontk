@@ -69,6 +69,43 @@ class RampKeysPulseTest(unittest.TestCase):
             any(abs(t - (RampKeys.PULSE_GAP_MIN + 85.8)) < 1e-9 for t in brights)
         )
 
+    def test_a_counted_train_beats_its_count_then_holds_bright(self):
+        """USER 2026-11-28: a highlight setting for how many times it pulses, -1 no limit.
+        The train beats *cycles* times, comes up once more over a ramp and holds bright
+        to the trail-out, as Unity's Highlight holds once its count is beaten."""
+        cadence = dict(bright_fraction=0.6, ramp_fraction=0.2)
+        self.assertEqual(
+            RampKeys.pulse(0, 400, 100, cycles=1, **cadence),
+            [
+                (0.0, 0.0),
+                (20.0, 1.0),
+                (60.0, 1.0),
+                (80.0, 0.0),
+                (100.0, 0.0),
+                (120.0, 1.0),
+                (380.0, 1.0),
+                (400.0, 0.0),
+            ],
+        )
+        unlimited = RampKeys.pulse(0, 400, 100, **cadence)
+        self.assertEqual(RampKeys.pulse(0, 400, 100, cycles=-1, **cadence), unlimited)
+        self.assertEqual(
+            RampKeys.pulse(0, 400, 100, cycles=4, **cadence),
+            unlimited,
+            "a count the window holds exactly beats as an unlimited train does",
+        )
+        self.assertEqual(
+            RampKeys.pulse(0, 400, 100, cycles=9, **cadence),
+            unlimited,
+            "a count past what the window holds is cut by it",
+        )
+
+    def test_a_count_of_none_glows_steady_between_the_leads(self):
+        self.assertEqual(
+            RampKeys.pulse(0, 400, 100, bright_fraction=0.6, ramp_fraction=0.2, cycles=0),
+            [(0.0, 0.0), (20.0, 1.0), (380.0, 1.0), (400.0, 0.0)],
+        )
+
     def test_gap_floors(self):
         self.assertEqual(RampKeys.pulse_gaps(0, 100, 10, 0, 0, gap_min=1.0), (1.0, 1.0))
         self.assertEqual(RampKeys.pulse_gaps(0, 100, 10), (10.0, 10.0))
@@ -106,6 +143,24 @@ class RampKeysFadeTest(unittest.TestCase):
 
     def test_no_hold_collapses_the_duplicate_frames(self):
         self.assertEqual(RampKeys.fade_loop(10), [(0.0, 0.0), (10.0, 1.0)])
+
+
+class RampKeysDipTest(unittest.TestCase):
+    """A dip: down to a level, held, back up (a ghost). Added: 2026-11-27"""
+
+    def test_down_held_and_back(self):
+        self.assertEqual(
+            RampKeys.dip(0, 100, 0.25, 15),
+            [(0.0, 1.0), (15.0, 0.25), (85.0, 0.25), (100.0, 1.0)],
+        )
+
+    def test_ramps_that_cannot_fit_meet_in_the_middle(self):
+        self.assertEqual(
+            RampKeys.dip(0, 20, 0.5, 15), [(0.0, 1.0), (10.0, 0.5), (20.0, 1.0)]
+        )
+
+    def test_no_range_is_no_keys(self):
+        self.assertEqual(RampKeys.dip(10, 10, 0.25, 15), [])
 
 
 if __name__ == "__main__":

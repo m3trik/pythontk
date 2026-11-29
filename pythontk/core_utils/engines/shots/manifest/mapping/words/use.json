@@ -1,0 +1,49 @@
+{
+    "cells": [
+        "target",
+        "with",
+        "clip",
+        "members"
+    ],
+    "needs": [
+        "target",
+        "clip"
+    ],
+    "needs_if": {
+        "trigger=near": [
+            "with"
+        ]
+    },
+    "acts": {
+        "trigger": "select",
+        "effect": "play"
+    },
+    "take": true,
+    "when": "user",
+    "settings": {
+        "trigger": {
+            "choices": [
+                "select",
+                "hold",
+                "near"
+            ],
+            "default": "select"
+        },
+        "hold": {
+            "type": "number",
+            "min": 0
+        },
+        "release": {
+            "choices": [
+                "stop",
+                "rewind"
+            ],
+            "default": "stop"
+        }
+    },
+    "says": {
+        "": "Selecting {target}[ with {with} in hand] plays {clip}",
+        "trigger=hold": "Holding {target}[ with {with} in hand] plays {clip}",
+        "trigger=near": "Bringing {with} to {target} plays {clip}"
+    }
+}

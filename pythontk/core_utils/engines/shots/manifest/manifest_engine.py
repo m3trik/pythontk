@@ -157,12 +157,18 @@ class ShotManifest(_ShotManifestInternal):
             {"name": o.name, "kind": o.kind} for o in step.objects
         ],
         "behaviors": lambda step: [
-            {
-                "name": o.name,
-                "behavior": b,
-                "kind": o.kind,
-                "source_path": o.source_path,
-            }
+            dict(
+                {
+                    "name": o.name,
+                    "behavior": b,
+                    "kind": o.kind,
+                    "source_path": o.source_path,
+                },
+                # The take a row keys the look into (Behaviors.look_span), where it names one.
+                **({"take": step.look_takes[(o.name, b)]} if (o.name, b) in step.look_takes else {}),
+                # Its row's own settings over the scene's recipe (EffectRecipe.for_row).
+                **({"settings": step.look_settings[(o.name, b)]} if (o.name, b) in step.look_settings else {}),
+            )
             for o in step.objects
             for b in o.behaviors
         ],
@@ -1220,7 +1226,7 @@ class ShotManifest(_ShotManifestInternal):
         from pythontk.core_utils.engines.shots.manifest.behaviors import Behaviors
 
         effect = Behaviors.effect_of(behavior)
-        if effect not in ("fade_in", "fade_out", "pulse"):
+        if effect not in ("fade_in", "fade_out", "pulse", "ghost"):
             return False
         stamps = self.store.edit_ledger.authored_stamps(shot_id, obj, behavior)
         current = self.recipe.fingerprint(effect)
@@ -1395,68 +1401,259 @@ class ShotManifest(_ShotManifestInternal):
                 )
         return out
 
-    def place_helpers(self, steps: List[BuilderStep]) -> Dict[str, list]:
-        """Make the helper each placing row of *steps* names, where the scene has none.
+    def helper_rows(self, steps: List[BuilderStep]) -> list:
+        """Each placing row of *steps* and the object it happens at, with that
+        object's state: what a manifest shows of it, and what a build places.
 
         A row of a word that places something (its ``places``: a viewpoint the
         user stands on, an arrow's tip, a picture's camera) happens at the
-        object its ``where`` names, else at its own helper
+        object its ``where`` names -- a swap (``ManifestEdits.set_swap``)
+        applied over the sheet's -- else at its own helper
         (:meth:`ManifestPlacement.helper_name`: ``CAM_<step>_<target>``, the
-        name every reader of the sheet gives it).  One the scene has is the truth: it is
-        used as it stands and never moved.  One it lacks is made under that
-        name (:meth:`_make_helper`: a camera for a picture, a locator for a
-        viewpoint or an arrow), riding what :attr:`ManifestPlacement.RIDES`
-        says, with a plain first pose (:meth:`ManifestPlacement.first_pose`)
-        as the scene stands at its step's shot's first frame -- there to be
-        moved.  A row whose word is turned off (:attr:`disabled_behaviors`)
-        is left to the tool that runs the steps, which makes its own under the
-        same name.
+        name every reader of the sheet gives it).  Its state: ``placed`` where
+        the scene has it (the truth: used as it stands), ``to_check`` where a
+        build placed it and nobody has looked since (:attr:`ShotStore.placed_helpers`:
+        moving it is looking), ``to_place`` where Build makes it,
+        ``unplaceable`` (with why) where none can be made, ``off`` where its
+        word is turned off (:attr:`disabled_behaviors`: left to the tool that
+        runs the steps, which makes its own under the same name).  One object
+        several rows name is each row's; one name two rows derive is the first
+        row's alone.
 
         Returns:
-            ``{"made": [name], "kept": [name], "skipped": [(name, why)]}``.
+            One ``ptk.HelperRow`` per placing row, in sheet order.
         """
         from pythontk.core_utils.engines.shots.manifest.manifest_actions import ManifestActions
-        from pythontk.core_utils.engines.shots.manifest.manifest_placement import ManifestPlacement
+        from pythontk.core_utils.engines.shots.manifest.manifest_placement import (
+            HelperRow,
+            ManifestPlacement,
+        )
 
-        out: Dict[str, list] = {"made": [], "kept": [], "skipped": []}
+        records = getattr(self.store, "placed_helpers", None) or {}
+        out: list = []
         shots = None
-        seen = set()
+        firsts: Dict[str, Any] = {}
         for step in steps:
             rows = list(step.rows or ())
-            for row, own in zip(rows, ManifestPlacement.helper_names(step.step_id, rows)):
+            for index, (row, own) in enumerate(zip(rows, ManifestPlacement.helper_names(step.step_id, rows))):
                 purpose = row.get("places")
-                if not purpose or row.get("word") in self.disabled_behaviors:
-                    continue
-                where = own or str((row.get("settings") or {}).get(ManifestActions.WHERE) or "").strip()
-                if not where:
-                    continue
-                if where in seen:
-                    if own:  # one written twice is one object; a name two rows derive is two rows' helpers
-                        out["skipped"].append(
-                            (where, "an earlier row of step %s names its own helper so too: give this one its own "
-                                    "object (where=<name>)" % step.step_id)
-                        )
-                    continue
-                seen.add(where)
-                if self._object_exists(where):
-                    out["kept"].append(where)
+                if not purpose:
                     continue
                 targets = list(row.get("assets") or ())
+                named = str((row.get("settings") or {}).get(ManifestActions.WHERE) or "").strip()
+                sheet = row.get("sheet") or {}
+                helper = HelperRow(
+                    step_id=step.step_id,
+                    word=str(row.get("word") or ""),
+                    purpose=purpose,
+                    target=str(targets[0]) if targets else "",
+                    name=own or named,
+                    own=bool(own),
+                    sheet_where=sheet.get(ManifestActions.WHERE) if ManifestActions.WHERE in sheet else None,
+                    index=index,
+                )
+                out.append(helper)
+                if helper.word in self.disabled_behaviors:
+                    helper.state = "off"
+                    continue
+                if not helper.name:
+                    helper.state, helper.why = "unplaceable", "its row names no Target to place it by, and no where"
+                    continue
+                first = firsts.get(helper.name)
+                if first is not None and own:
+                    helper.state = "unplaceable"
+                    helper.why = (
+                        "an earlier row of step %s names its own helper so too: give this one its own object "
+                        "(where=<name>)" % first.step_id
+                    )
+                    continue
+                firsts.setdefault(helper.name, helper)
+                if self._object_exists(helper.name):
+                    record = records.get(helper.name)
+                    helper.made = isinstance(record, dict)
+                    unlooked = helper.made and not record.get("checked") and self._same_pose(
+                        record.get("pose"), self._helper_pose(helper.name)
+                    )
+                    helper.state = "to_check" if unlooked else "placed"
+                    continue
                 if purpose not in ManifestPlacement.KINDS:
-                    out["skipped"].append((where, "no helper is made for a row that places for %r" % purpose))
+                    helper.state, helper.why = "unplaceable", "no helper is made for a row that places for %r" % purpose
                     continue
-                if not targets:
-                    out["skipped"].append((where, "its row names no Target to place it by"))
+                problem = self._target_problem(helper.target) if helper.target else "its row names no Target to place it by"
+                if problem:
+                    helper.state, helper.why = "unplaceable", problem
                     continue
+                helper.state = "to_place"
                 if shots is None:
                     shots = self.pair(steps).shots
                 shot = shots.get(step.step_id)
-                made = self._make_helper(where, purpose, targets[0], None if shot is None else shot.start)
-                if made:
-                    out["made"].append(made)
-                else:
-                    out["skipped"].append((where, "it could not be made by '%s' in this scene" % targets[0]))
+                helper.frame = None if shot is None else shot.start
         return out
+
+    def place_helpers(self, steps: List[BuilderStep]) -> Dict[str, list]:
+        """Make the helper each placing row of *steps* names, where the scene has none
+        (:meth:`helper_rows`' ``to_place``).
+
+        Made under its name, as the scene stands at its step's shot's first
+        frame: what :meth:`ManifestPlacement.plan` says (a camera for a
+        picture, a locator for a viewpoint or an arrow; its first pose, its
+        axes, what it rides), measured once per frame
+        (:meth:`_placement_scene`) and made by the host
+        (:meth:`_make_helper`) -- there to be moved, and recorded as to check
+        (:attr:`ShotStore.placed_helpers`) until a person moves or accepts it.
+        One the scene has is the truth: it is used as it stands and never moved.
+
+        Returns:
+            ``{"made": [name], "kept": [name], "skipped": [(name, why)]}``: a
+            name once, in the order its rows name it.
+        """
+        out: Dict[str, list] = {"made": [], "kept": [], "skipped": []}
+        todo: List[Any] = []
+        seen = set()
+        order: Dict[str, int] = {}
+        for helper in self.helper_rows(steps):
+            if helper.state == "off" or not helper.name:
+                continue
+            order.setdefault(helper.name, len(order))
+            if helper.name in seen:
+                if helper.state == "unplaceable":  # a name two rows derive
+                    out["skipped"].append((helper.name, helper.why))
+                continue
+            seen.add(helper.name)
+            if helper.state in ("placed", "to_check"):
+                out["kept"].append(helper.name)
+            elif helper.state == "unplaceable":
+                out["skipped"].append((helper.name, helper.why))
+            else:
+                todo.append(helper)
+        def make(helper, plan, why):
+            made = self._make_helper(helper.name, plan) if plan is not None else None
+            if made:
+                out["made"].append(made)
+                self._record_placed(made)
+            else:
+                out["skipped"].append((helper.name, why or "it could not be made by '%s' in this scene" % helper.target))
+
+        self._each_plan(todo, make)
+        # In the order the rows name them: the plans are made frame by frame.
+        out["made"].sort(key=lambda name: order.get(name, len(order)))
+        out["skipped"].sort(key=lambda pair: order.get(pair[0], len(order)))
+        return out
+
+    def place_again(self, steps: List[BuilderStep], names: Iterable[str]) -> Dict[str, list]:
+        """Place the helpers *names* anew, as a build first placed them
+        (:meth:`ManifestPlacement.plan` at their row's frame): a person's move
+        of them goes, and each is to check again.  Only one Placement placed
+        (``HelperRow.placeable``: made by a build, or a row's own helper) is
+        moved; an object a person or the sheet chose is theirs, and said.
+
+        Parameters:
+            steps: The manifest's steps (their rows say what each helper is for).
+            names: The helpers to place again.
+
+        Returns:
+            ``{"placed": [name], "skipped": [(name, why)]}``.
+        """
+        wanted = list(dict.fromkeys(names))
+        rows: Dict[str, Any] = {}
+        for helper in self.helper_rows(steps):
+            if helper.name in wanted and helper.name not in rows and helper.state != "unplaceable":
+                rows[helper.name] = helper
+        out: Dict[str, list] = {"placed": [], "skipped": []}
+        todo = []
+        shots = None
+        for name in wanted:
+            helper = rows.get(name)
+            if helper is None:
+                out["skipped"].append((name, "no placing row of the manifest happens at it"))
+            elif not helper.placeable:
+                why = (
+                    "it is not in the scene: Build places it"
+                    if helper.state == "to_place"
+                    else "a person or the sheet chose it, so it stands where they put it: swap the row back to its "
+                    "own helper to have one placed"
+                )
+                out["skipped"].append((name, why))
+            elif not helper.target:
+                out["skipped"].append((name, "its row names no Target to place it by"))
+            else:
+                if shots is None:
+                    shots = self.pair(steps).shots
+                shot = shots.get(helper.step_id)
+                helper.frame = None if shot is None else shot.start
+                todo.append(helper)
+        def pose(helper, plan, why):
+            if plan is not None and self._pose_helper(helper.name, plan):
+                out["placed"].append(helper.name)
+                self._record_placed(helper.name)
+            else:
+                out["skipped"].append((helper.name, why or "its Target '%s' is not one object of the scene" % helper.target))
+
+        self._each_plan(todo, pose)
+        return out
+
+    def accept_helpers(self, names: Iterable[str]) -> List[str]:
+        """Mark the helpers *names* looked at: no longer to check
+        (:attr:`ShotStore.placed_helpers`).  Moving one does the same.
+
+        Returns:
+            The names that were to check.
+        """
+        records = getattr(self.store, "placed_helpers", None)
+        if records is None:
+            return []
+        accepted = [n for n in dict.fromkeys(names) if isinstance(records.get(n), dict) and not records[n].get("checked")]
+        for name in accepted:
+            records[name] = dict(records[name], checked=True)
+        if accepted:
+            self.store.mark_dirty()
+        return accepted
+
+    def _each_plan(self, helpers: List[Any], act: Callable[[Any, Any, str], None]) -> None:
+        """Call ``act(helper, plan, why)`` for each of *helpers* (``HelperRow``\\ s
+        with a Target) as the scene stands at the helper's frame -- where a
+        helper riding a moving part is made or moved, so it rides it from there
+        -- the scene measured once per frame (:meth:`_placement_scene`), all
+        inside one :meth:`_placing`: *plan* is :meth:`ManifestPlacement.plan`,
+        ``None`` (and *why*) where the Target cannot be found then."""
+        from pythontk.core_utils.engines.shots.manifest.manifest_placement import ManifestPlacement
+
+        if not helpers:
+            return
+        by_frame: Dict[Optional[float], List[Any]] = {}
+        for helper in helpers:
+            by_frame.setdefault(helper.frame, []).append(helper)
+        with self._placing():
+            for frame, group in by_frame.items():
+                scene = self._placement_scene(frame)
+                for helper in group:
+                    target = self._placement_target(helper.target, scene) if scene is not None else None
+                    if target is None:
+                        act(helper, None, "it could not be made by '%s' in this scene" % helper.target)
+                    else:
+                        act(helper, ManifestPlacement.plan(helper.purpose, target, scene), "")
+
+    def _record_placed(self, name: str) -> None:
+        """Record helper *name* as placed by Placement and to check, at its
+        pose now (:meth:`_helper_pose`)."""
+        records = getattr(self.store, "placed_helpers", None)
+        if records is None:
+            return
+        pose = self._helper_pose(name)
+        records[name] = {"pose": list(pose) if pose else [], "checked": False}
+        self.store.mark_dirty()
+
+    #: How far two poses' values may differ and be one pose (a scene's float
+    #: noise): a move by hand is more.
+    POSE_TOLERANCE = 1e-4
+
+    @classmethod
+    def _same_pose(cls, a: Any, b: Any) -> bool:
+        """Whether poses *a* and *b* (16 floats each) are one -- a missing one is
+        none (``False``)."""
+        from pythontk.core_utils._core_utils import CoreUtils
+
+        return bool(a) and bool(b) and CoreUtils.are_similar(list(a), list(b), cls.POSE_TOLERANCE)
 
     #: The setting a row names an indicator's state in (the effect's: one meaning in every word).
     STATE = "state"
@@ -1513,21 +1710,58 @@ class ShotManifest(_ShotManifestInternal):
         """
         return "skipped", "this host keeps no emission states: left to the tool that runs the steps"
 
-    def _make_helper(self, name: str, purpose: str, target: str, frame: Optional[float]) -> Optional[str]:
-        """Make the helper *name* a row placing for *purpose* names, by *target* (hook).
+    def _placing(self):
+        """A context the helpers of one call are placed in (hook): a host
+        restores there what placing changes in passing -- the playhead, the
+        selection.  Pure default: nothing to restore."""
+        import contextlib
 
-        A host makes what :attr:`ManifestPlacement.KINDS` says (a camera, a
-        locator) under exactly that name, as a child of what
-        :attr:`ManifestPlacement.RIDES` says, at
-        :meth:`ManifestPlacement.first_pose` of *target*'s bounds as the scene
-        stands at *frame* (``None``: now), its forward (a camera's view)
-        turned to the pose's aim.  Pure default: ``None`` -- no scene to make
-        it in.
+        return contextlib.nullcontext()
+
+    def _placement_scene(self, frame: Optional[float]) -> Optional[Any]:
+        """The scene as it stands at *frame* (``None``: now), measured once for
+        every helper placed there (hook): a ``ptk.PlacementScene`` -- its up
+        axis, its units, its floor, the rays through what it shows.  A host
+        moves the playhead there (:meth:`_placing` puts it back).  Pure
+        default: ``None`` -- no scene to place in."""
+        return None
+
+    def _placement_target(self, target: str, scene: Any) -> Optional[Any]:
+        """*target* as *scene* finds it (hook): a ``ptk.PlacementTarget`` -- its
+        node, its delivery's root, their bounds in *scene*'s placement units,
+        the ray owners that are it.  ``None`` where it is not one node of the
+        scene.  Pure default: ``None``."""
+        return None
+
+    def _target_problem(self, target: str) -> str:
+        """Why no helper can be placed by *target* (hook): it is not one object
+        of the scene.  ``""`` where one can.  Pure default: ``""`` -- no scene
+        to say otherwise."""
+        return ""
+
+    def _make_helper(self, name: str, plan: Any) -> Optional[str]:
+        """Make helper *name* as *plan* (a ``ptk.HelperPlan``) says (hook): what
+        it is (a camera, a locator of its size), under exactly that name, with
+        its world position and axes, a child of what it rides, that pose kept.
+        A camera's lens gives :attr:`ManifestPlacement.VIEW_ANGLE`.  Pure
+        default: ``None`` -- no scene to make it in.
 
         Returns:
-            The made object's name, or ``None`` where it could not be made
-            (*target* is not in the scene).
+            The made object's name, or ``None`` where it could not be made.
         """
+        return None
+
+    def _pose_helper(self, name: str, plan: Any) -> bool:
+        """Put helper *name* where *plan* (a ``ptk.HelperPlan``) says (hook):
+        its world position and axes, under whatever it is a child of now.
+        Pure default: ``False`` -- no scene."""
+        return False
+
+    def _helper_pose(self, name: str) -> Optional[List[float]]:
+        """Helper *name*'s pose under its parent (hook): 16 floats, a row an
+        axis, the position last.  It rides its part, so its part's motion
+        leaves this alone; only a move of the helper itself changes it.  Pure
+        default: ``None``."""
         return None
 
     def place_markers(self) -> List[Dict[str, Any]]:
@@ -1687,6 +1921,9 @@ class ShotManifest(_ShotManifestInternal):
                         dur = self._new_shot_duration(
                             step, initial_shot_length, fit_mode
                         )
+                    # The start snapped first, as the store writes it: an end snapped
+                    # from a part-frame start (a planned range) fell a frame short of its clip.
+                    start = self.store.snap(start)
                     end = self.store.snap(start + dur)  # as the grow below: the cursor stays whole
 
                 scene_objs = [o for o in step.objects if o.kind != "audio"]
@@ -1923,6 +2160,34 @@ class ShotManifest(_ShotManifestInternal):
             record = dict(record, **{field: sorted(built)})
             current[field] = sorted(n for n in fold(current[field]) if n in built or n not in tagged)
         return record != current
+
+    def rename_members(self, renames: Dict[str, str]) -> bool:
+        """Re-point the names the store holds objects by (``{old: new}``,
+        ``ShotStore.rename_members``) and the build's record of each shot it
+        re-points (:attr:`BUILT`), so a name the manifest follows -- a sheet
+        that came to name the object inside a group it named before
+        (``SCREWDRIVER``, not ``SCREWDRIVER_GRP``) -- is no hand's edit, and
+        Build still reaches the shot.  A shot a hand edited before stays
+        edited: its record is left as it was.
+
+        Parameters:
+            renames: ``{old name: new name}``, as the store holds them.
+
+        Returns:
+            Whether a name the store holds changed.
+        """
+        old = set(renames)
+        followed = [
+            s.shot_id
+            for s in self.store.shots
+            if old & set(s.objects or ())
+            and self.BUILT in (s.metadata or {})
+            and not self.edited_by_hand(s)
+        ]
+        changed = self.store.rename_members(renames)
+        if changed:
+            self._record_build(followed)
+        return changed
 
     def _built_metadata(
         self, step: BuilderStep, meta: Optional[Dict[str, Any]] = None
@@ -2384,17 +2649,20 @@ class ShotManifest(_ShotManifestInternal):
                             if not self._marker_placed(shot, obj.name, b, anchor):
                                 failed.append(b)
                             continue
+                        # Over the take its row names, as Build keyed it (Behaviors.look_span).
+                        start, end = Behaviors.look_span(shot, step.look_takes.get((obj.name, b)), self.store,
+                                                         (step.look_settings.get((obj.name, b)) or {}).get("until", ""))
                         try:
                             ok = verify_fn(
                                 node,
                                 b,
-                                shot.start,
-                                shot.end,
+                                start,
+                                end,
                                 anchor_override=anchor,
                             )
                         except TypeError:
                             # Caller-supplied 4-arg verify_fn (old seam).
-                            ok = verify_fn(node, b, shot.start, shot.end)
+                            ok = verify_fn(node, b, start, end)
                         if not ok:
                             failed.append(b)
                     broken.extend(failed)

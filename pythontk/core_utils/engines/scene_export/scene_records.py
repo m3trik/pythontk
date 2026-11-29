@@ -116,14 +116,11 @@ class NodeNames:
         the first disagreement. Only the tail can be compared: an export may
         root the file under a node the scene never had (FBX2glTF's
         ``RootNode``) or drop ancestors it was not given, but it cannot rename
-        the parents it keeps.
+        the parents it keeps (``HierarchyPath.shared_tail``, namespace-blind).
         """
-        score = 0
-        for mine, theirs in zip(reversed(list(hierarchy)), reversed(list(lineage))):
-            if str(mine).rsplit(":", 1)[-1] != str(theirs).rsplit(":", 1)[-1]:
-                break
-            score += 1
-        return score
+        from pythontk.core_utils.hierarchy_utils.hierarchy_path import HierarchyPath
+
+        return HierarchyPath.shared_tail(list(hierarchy), list(lineage), namespace_separator=":")
 
     @classmethod
     def ends(cls, name: str, lineage: Sequence[str]) -> bool:

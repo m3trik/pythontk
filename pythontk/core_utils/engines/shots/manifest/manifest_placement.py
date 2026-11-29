@@ -2,22 +2,144 @@
 # coding=utf-8
 """ManifestPlacement -- the first pose of a helper a placing row is given where the scene has none.
 
-A word that places something (a build sheet's ``teleport``, ``indicate``, ``pip``: its ``places``)
+A word that places something (a build sheet's ``teleport``, ``arrow``, ``display``: its ``places``)
 happens at an object, named in the row's ``where``: a viewpoint the user stands on, an arrow's
 tip, a picture's camera. That object is the truth, and a person moves it; where a scene has none
 yet, a tool makes it once and this says where: a plain first pose, read from bounds alone, with
-no line of sight and no guess at what a part is. Declared once here, host-free; each host answers
-one question (an object's bounds) and makes the object.
+no line of sight and no guess at what a part is. Declared once here, host-free; each host measures
+its scene (:class:`PlacementScene`, :class:`PlacementTarget`), and makes or moves the object a
+:class:`HelperPlan` describes -- the pose, its axes and what it rides are worked out here, once.
 """
 
 import math
 import re
-from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
+from dataclasses import dataclass
+from typing import Any, Dict, List, Mapping, NamedTuple, Optional, Sequence, Tuple
 
 from pythontk.geo_utils.spot_placement import SpotPlacement
+from pythontk.math_utils.quaternion import Quaternion
 
 Vector = Tuple[float, float, float]
 Bounds = Tuple[Sequence[float], Sequence[float]]
+
+
+class PlacementScene(NamedTuple):
+    """What a host measured of its scene at one frame, for every helper placed there
+    (:meth:`ManifestPlacement.plan`).
+
+    Attributes:
+        up: The up axis's index (1: ``Y``; 2: ``Z``).
+        unit: The placement's units in a metre: the units the bounds, the floor and the rays are
+            given in.
+        scale: The scene's units in one of the placement's (a host may place in an internal
+            unit, its rays', while its scene is in another); 1 where they are one.
+        floor: The floor's height on the up axis, in the placement's units; ``None``: the
+            delivery's lowest point.
+        rays: What the scene casts rays through (``ptk.ProbeRays``); ``None``: bounds alone.
+    """
+
+    up: int = 1
+    unit: float = 1.0
+    scale: float = 1.0
+    floor: Optional[float] = None
+    rays: Any = None
+
+
+class PlacementTarget(NamedTuple):
+    """What a row is about, as the host found it at the row's frame.
+
+    Attributes:
+        node: Its node, as the host names it: what an arrow or a picture's camera rides.
+        delivery: Its delivery's root (its topmost parent): what a viewpoint rides.
+        box: Its bounds ``(low, high)`` in the placement's units; a node with no shape under it
+            a point where it stands.
+        whole: The delivery's bounds: its middle says which side is outer.
+        owners: The ray set's owners that are it (a line that reaches them sees it).
+    """
+
+    node: str
+    delivery: str
+    box: Bounds
+    whole: Bounds
+    owners: Sequence[Any] = ()
+
+
+class HelperPlan(NamedTuple):
+    """A helper as a host makes it, or moves one Placement made, in the scene's units.
+
+    Attributes:
+        purpose: What it is placed for (``stand``, ``point``, ``view``).
+        kind: What it is (:attr:`ManifestPlacement.KINDS`: ``camera``, ``locator``).
+        position: Where it stands, in world space.
+        axes: The world directions of its own ``X``, ``Y`` and ``Z``, each of length 1
+            (:meth:`ManifestPlacement.axes`): its forward along its aim, its up kept level.
+        rides: The node it is made a child of (:attr:`ManifestPlacement.RIDES`).
+        size: A locator's size (:attr:`ManifestPlacement.LOCATOR_SIZE`).
+    """
+
+    purpose: str
+    kind: str
+    position: Vector
+    axes: Tuple[Vector, Vector, Vector]
+    rides: str
+    size: float
+
+    @property
+    def matrix(self) -> List[float]:
+        """Its world matrix: 16 floats, an axis a row and the position last (row vectors); a host
+        whose matrices hold an axis a column reads it transposed."""
+        rows = [list(axis) + [0.0] for axis in self.axes]
+        return [c for row in rows for c in row] + list(self.position) + [1.0]
+
+
+@dataclass
+class HelperRow:
+    """One placing row of a step and the object it happens at, as a manifest shows it
+    (``ShotManifest.helper_rows``).
+
+    Attributes:
+        step_id: Its step.
+        word: Its word (``teleport``, ``arrow``, ``display``).
+        purpose: What its word places for (``stand``, ``point``, ``view``).
+        target: Its first Target, as the sheet writes it (``""``: none).
+        name: Its object's name (``""``: it has none): the ``where`` it names, else its own
+            helper's (:meth:`ManifestPlacement.helper_name`).
+        own: Whether that is its own helper: the row names none.
+        sheet_where: Where a Local Edit swapped its object, the ``where`` the sheet's row has
+            (``""``: none, its own helper); ``None`` where nothing swapped it.
+        state: A ``StepStatus.CHIP_STATES`` key: ``to_place`` (Build makes it), ``to_check``
+            (a build placed it and nobody has looked), ``placed``, ``unplaceable`` (*why*)
+            (``StepStatus.HELPER_STATES``), or ``off`` (its word turned off).
+        why: Its state in a person's words, where the state alone does not say it.
+        frame: Where in the timeline its row's step starts (its shot's first frame), as the
+            scene is placed by; ``None`` before its step has a shot.
+        made: Whether Placement made it (the scene's record of it): Place Again's to move.
+        index: Its row's place in its step's ``rows``: what a swap of it edits.
+    """
+
+    step_id: str
+    word: str
+    purpose: str
+    target: str
+    name: str
+    own: bool = False
+    sheet_where: Optional[str] = None
+    state: str = ""
+    why: str = ""
+    frame: Optional[float] = None
+    made: bool = False
+    index: int = -1
+
+    @property
+    def swapped(self) -> bool:
+        """Whether a Local Edit chose its object (:attr:`sheet_where` says what the sheet has)."""
+        return self.sheet_where is not None
+
+    @property
+    def placeable(self) -> bool:
+        """Whether Place Again may move its object: one Placement made, or the row's own helper
+        (named by the rule only Placement names by), standing in the scene."""
+        return self.state in ("placed", "to_check") and (self.made or self.own)
 
 
 class ManifestPlacement:
@@ -191,9 +313,86 @@ class ManifestPlacement:
         place = SpotPlacement(rays=rays, up=up, unit=unit)
         if purpose == "stand":
             return place.stand(target, delivery, floor=floor, owners=owners)
+        # Placed for the eyes of the viewpoint this build makes: on the host's floor, never a guessed one.
+        eyes = place.eyes(target, delivery, floor=floor, owners=owners)
         if purpose == "view":
-            return place.view(target, delivery, owners=owners)
-        return place.point(target, delivery, owners=owners)
+            return place.view(target, delivery, eyes=eyes, owners=owners)
+        return place.point(target, delivery, eyes=eyes, owners=owners)
+
+    #: Which way a helper faces, along its own ``Z``, by what it is: a camera looks down its
+    #: ``-Z`` (as the hosts' cameras do), a locator faces its ``+Z``.
+    FORWARD: Dict[str, float] = {"camera": -1.0, "locator": 1.0}
+    #: A locator helper's size, in metres.
+    LOCATOR_SIZE = 0.1
+
+    @staticmethod
+    def axes(
+        position: Sequence[float],
+        aim: Sequence[float],
+        up: int = 1,
+        forward: float = 1.0,
+        level: Optional[Sequence[float]] = None,
+    ) -> Tuple[Vector, Vector, Vector]:
+        """The world directions of the own ``X``, ``Y`` and ``Z`` of a helper standing at
+        *position* and facing *aim* (``ptk.Quaternion.look_rotation``, its matrix's columns):
+        its forward (``Z`` times *forward*: -1 for a camera) along the way to *aim*, its ``Y``
+        as near the up axis as that leaves it -- *level* where the way is straight up or down
+        (an arrow over its part), so it never spins about it.
+
+        Parameters:
+            position: Where it stands.
+            aim: The point it faces.
+            up: The up axis's index (1: ``Y``; 2: ``Z``).
+            forward: Along which way of its ``Z`` it faces (:attr:`FORWARD`).
+            level: A level direction for a way straight up or down; ``None``: the world axis
+                least along it.
+
+        Raises:
+            ValueError: *aim* is where it stands.
+        """
+        way = [forward * (a - p) for a, p in zip(aim, position)]
+        upward = [1.0 if i == up else 0.0 for i in range(3)]
+        try:
+            m = Quaternion.to_matrix(Quaternion.look_rotation(way, upward, fallback_up=level))
+        except ValueError:
+            raise ValueError("a helper faces a point other than where it stands") from None
+        return tuple(tuple(m[r][c] for r in range(3)) for c in range(3))
+
+    @classmethod
+    def plan(cls, purpose: str, target: PlacementTarget, scene: PlacementScene) -> HelperPlan:
+        """The helper a row placing for *purpose* is given, by *target* in *scene*: its first pose
+        (:meth:`first_pose`), the axes that face it there (:meth:`axes`; level where it looks
+        straight down, the delivery's outer way), what it rides (:attr:`RIDES`) and its size, in
+        the scene's units -- what each host makes (or Place Again moves), never works out.
+
+        Parameters:
+            purpose: ``stand``, ``point`` or ``view``.
+            target: What the row is about, as the host found it (:class:`PlacementTarget`).
+            scene: The scene at the row's frame (:class:`PlacementScene`).
+
+        Raises:
+            ValueError: *purpose* places no helper (:attr:`KINDS`).
+        """
+        position, aim = cls.first_pose(
+            purpose,
+            target.box,
+            target.whole,
+            up=scene.up,
+            unit=scene.unit,
+            floor=scene.floor,
+            rays=scene.rays,
+            owners=target.owners,
+        )
+        kind = cls.KINDS[purpose]
+        axes = cls.axes(position, aim, scene.up, cls.FORWARD[kind], cls.outer(target.box, target.whole, scene.up))
+        return HelperPlan(
+            purpose=purpose,
+            kind=kind,
+            position=tuple(c * scene.scale for c in position),
+            axes=axes,
+            rides=target.node if cls.RIDES[purpose] == "target" else target.delivery,
+            size=cls.LOCATOR_SIZE * scene.unit * scene.scale,
+        )
 
     @classmethod
     def focal_length(cls, aperture_height: float) -> float:

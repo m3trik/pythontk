@@ -1,0 +1,15 @@
+{
+    "cells": [
+        "target",
+        "to"
+    ],
+    "needs": [
+        "target"
+    ],
+    "acts": {
+        "trigger": "select",
+        "effect": "advance"
+    },
+    "when": "user",
+    "says": "Selecting {target} goes on[ to step {to}]"
+}

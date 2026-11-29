@@ -59,10 +59,16 @@ class RangeResolver:
         from_step_idx: int = 0,
         default_duration: float = 0,
         duration_fn: Optional[Callable[..., float]] = None,
+        snap: Optional[Callable[[float], float]] = None,
+        head: float = 1.0,
     ) -> List[Tuple[str, float, Optional[float], bool]]:
         """Compute a resolved ``(start, end)`` for every step.
 
         Merges user-entered ranges with gap-detected auto-fill boundaries.
+        Placed one after another, the first starts at *head* -- the timeline's
+        head frame, where a build puts the first shot -- and every bound it
+        places is snapped by *snap* (the store's rule), so the plan is where
+        Build puts each shot; a range the user typed stands as typed.
 
         Parameters
         ----------
@@ -94,6 +100,13 @@ class RangeResolver:
             content-driven duration.  ``None`` (default) uses the pure
             :func:`behaviors.compute_duration`; a DCC caller passes one bound to
             an audio-measurement provider so audio steps size to their clip length.
+        snap
+            The store's frame rule (``ShotStore.snap``), applied to every bound
+            it places.  ``None`` (default) keeps them as computed.
+        head
+            Where the first step placed one after another starts: the timeline's
+            head frame (``1.0``, as ``ShotSequencer.insert_placement`` places a
+            build's first shot).
 
         Returns
         -------
@@ -127,7 +140,8 @@ class RangeResolver:
         # uniform placement so steps get sensible ranges (e.g. 200f each).
         use_default = default_duration > 0 and not gap_starts and not use_selected_keys
 
-        cursor = 0.0 if use_default else 1.0  # start at 0 for default ranges
+        snap = snap or (lambda frame: float(frame))
+        cursor = float(head)
         cursor_forced = False  # True once a user range advances cursor
 
         def _step_duration(objs: List) -> float:
@@ -190,7 +204,7 @@ class RangeResolver:
                 # boundary, place the step at the cursor instead so
                 # downstream steps never overlap with earlier ranges.
                 raw_start = gap_starts[gap_idx]
-                start = max(raw_start, cursor) if cursor_forced else raw_start
+                start = snap(max(raw_start, cursor) if cursor_forced else raw_start)
                 # Preserve the detected end (e.g. from zero_as_end mode)
                 # so that gaps aren't collapsed to next_start - gap.
                 # However, if the step was pushed past its detected end,
@@ -198,12 +212,14 @@ class RangeResolver:
                 detected_end = gap_end_map.get(raw_start)
                 if detected_end is not None and start > detected_end:
                     detected_end = None
+                if detected_end is not None:
+                    detected_end = snap(detected_end)
                 gap_idx += 1
                 resolved.append((step.step_id, start, detected_end, False))
                 if detected_end is not None:
                     cursor = detected_end + gap
                 else:
-                    cursor = start + duration_fn(step.objects) + gap
+                    cursor = snap(start + duration_fn(step.objects)) + gap
             else:
                 # In selected-keys mode, do not fabricate ranges for
                 # steps that have no corresponding detected region.
@@ -211,9 +227,9 @@ class RangeResolver:
                     continue
                 # Sequential placement from cursor.  In use_default mode the
                 # caller opts into uniform sizing (see _step_duration).
-                start = cursor
+                start = snap(cursor)
                 resolved.append((step.step_id, start, None, False))
-                cursor = start + _step_duration(step.objects) + gap
+                cursor = snap(start + _step_duration(step.objects)) + gap
 
         # Second pass: resolve None ends as next_start - gap (or last key)
         step_by_id = {s.step_id: s for s in steps}
@@ -224,10 +240,14 @@ class RangeResolver:
                     # Clamp: a next step pinned at or before start + gap
                     # would otherwise produce an inverted range (end < start).
                     end = max(start, resolved[i + 1][1] - gap)
+                    if not is_user:
+                        end = snap(end)
                 else:
                     step_obj = step_by_id.get(step_id)
                     objs = step_obj.objects if step_obj else []
                     end = start + _step_duration(objs)
+                    if not is_user:
+                        end = snap(end)
             resolved[i] = (step_id, start, end, is_user)
 
         return resolved

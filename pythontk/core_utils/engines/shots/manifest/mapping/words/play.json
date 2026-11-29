@@ -1,0 +1,26 @@
+{
+    "cells": [
+        "clip",
+        "members"
+    ],
+    "needs": [
+        "clip",
+        "members"
+    ],
+    "acts": {
+        "trigger": "start",
+        "effect": "play"
+    },
+    "take": true,
+    "when": "start",
+    "settings": {
+        "after": {
+            "type": "clip"
+        },
+        "speed": {
+            "type": "number",
+            "min": 0
+        }
+    },
+    "says": "{clip} plays by itself[ after {after}]"
+}

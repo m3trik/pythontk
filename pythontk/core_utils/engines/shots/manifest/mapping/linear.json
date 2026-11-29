@@ -74,6 +74,12 @@
                 "Settings"
             ]
         },
+        "words": [
+            "highlight",
+            "fade_in",
+            "fade_out",
+            "ghost"
+        ],
         "actions": {
             "": {
                 "cells": [
@@ -84,64 +90,6 @@
                 ],
                 "when": "none",
                 "says": "{target} is in the shot"
-            },
-            "highlight": {
-                "family": "attention",
-                "cells": [
-                    "target"
-                ],
-                "needs": [
-                    "target"
-                ],
-                "when": "start",
-                "settings": {
-                    "style": {
-                        "choices": [
-                            "auto",
-                            "pulse",
-                            "steady"
-                        ],
-                        "default": "auto"
-                    },
-                    "color": {
-                        "type": "color"
-                    }
-                },
-                "says": "{target} is highlighted"
-            },
-            "fade_in": {
-                "family": "visibility",
-                "cells": [
-                    "target"
-                ],
-                "needs": [
-                    "target"
-                ],
-                "when": "start",
-                "settings": {
-                    "fade": {
-                        "type": "number",
-                        "min": 0
-                    }
-                },
-                "says": "{target} fades in"
-            },
-            "fade_out": {
-                "family": "visibility",
-                "cells": [
-                    "target"
-                ],
-                "needs": [
-                    "target"
-                ],
-                "when": "end",
-                "settings": {
-                    "fade": {
-                        "type": "number",
-                        "min": 0
-                    }
-                },
-                "says": "{target} fades out"
             }
         },
         "cell_marks": [

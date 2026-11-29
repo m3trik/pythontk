@@ -674,6 +674,26 @@ class ShotSequencer(_ShotSequencerHooks):
         if error:
             raise ValueError(error)
 
+    def _tail_name(self, shot) -> str:
+        """The name a split gives *shot*'s tail (:meth:`split_shot`): its
+        family's next, ``<root>_<n>`` from 2 (``ShotStore.unique_name``).  The
+        root is the shot's name, less the ``_<n>`` a split gave it while that
+        root still names a shot of the store or the step the shot is with:
+        B01's tails are B01_2, B01_3, never B01_2_2.  A name of its own keeps
+        its number (``SH_2``'s tail is ``SH_2_2``; ``IN_01``'s, ``IN_01_2``)."""
+        root, _, number = shot.name.rpartition("_")
+        if root and number.isdigit() and int(number) >= 2 and number[0] != "0":
+            key = lambda name: str(name).casefold()
+            family = {key(s.name) for s in self.store.shots if s is not shot}
+            step = (shot.metadata or {}).get("step") or self.store.step_links().get(
+                shot.shot_id
+            )
+            if step:
+                family.add(key(step))
+            if key(root) in family:
+                return self.store.unique_name(root, first=2)
+        return self.store.unique_name(shot.name, first=2)
+
     def detect_next_shot(
         self,
         gap_threshold: float = 5.0,
@@ -4142,7 +4162,8 @@ class ShotSequencer(_ShotSequencerHooks):
         Parameters:
             shot_id: The shot to split.
             at_frame: Frame to cut on.  Must lie strictly inside the shot.
-            name: Name for the tail.  Defaults to a unique ``<name>_2``.
+            name: Name for the tail.  Defaults to its family's next
+                (``<name>_2``, then ``_3``; :meth:`_tail_name`).
             gap: Frames to open between the halves (0 = contiguous).
 
         Returns:
@@ -4165,7 +4186,7 @@ class ShotSequencer(_ShotSequencerHooks):
             )
 
         tail_end = shot.end
-        tail_name = name or self.store.unique_name(f"{shot.name}_2")
+        tail_name = name or self._tail_name(shot)
         self._refuse_name(tail_name)
         return self._split_at(shot, at, tail_name, tail_end, gap)
 

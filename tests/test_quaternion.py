@@ -186,6 +186,32 @@ class QuaternionTest(unittest.TestCase):
             for u in (0.0, 0.25, 0.5, 0.9, 1.0):
                 self.assertEqual(arc(u), Q.slerp(a, b, u))
 
+    def test_look_rotation_turns_z_to_forward_with_y_kept_up(self):
+        def axes(q):
+            m = Q.to_matrix(q)
+            return [[m[r][c] for r in range(3)] for c in range(3)]
+
+        def close(a, b):
+            return all(abs(x - y) < 1e-9 for x, y in zip(a, b))
+
+        x, y, z = axes(Q.look_rotation((3.0, 0.0, 4.0)))
+        self.assertTrue(close(z, (0.6, 0.0, 0.8)), "its Z along forward, of any length")
+        self.assertTrue(close(y, (0.0, 1.0, 0.0)), "its Y up, forward being level")
+        self.assertTrue(close(x, (0.8, 0.0, -0.6)), "its X is Y x Z")
+        self.assertEqual(Q.look_rotation((0.0, 0.0, 1.0)), Q.IDENTITY, "+Z with +Y up: no turn")
+
+        _, y, z = axes(Q.look_rotation((0.0, 0.0, 1.0), up=(0.0, 1.0, 1.0)))
+        self.assertTrue(close(y, (0.0, 1.0, 0.0)), "an up leaning along forward is levelled against it")
+
+        _, y, z = axes(Q.look_rotation((0.0, -2.0, 0.0), fallback_up=(0.0, 0.0, -1.0)))
+        self.assertTrue(close(z, (0.0, -1.0, 0.0)) and close(y, (0.0, 0.0, -1.0)),
+                        "straight down its up: the fallback stands in, so it never spins about it")
+        _, y, _ = axes(Q.look_rotation((0.0, 1.0, 1e-12)))
+        self.assertTrue(abs(y[1]) < 1e-9 and abs(math.hypot(y[0], y[2]) - 1.0) < 1e-9,
+                        "near enough along it (under ALONG), the world axis least along forward")
+        with self.assertRaises(ValueError):
+            Q.look_rotation((0.0, 0.0, 0.0))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -253,14 +253,15 @@ Maya
 - **Animated materials** are the materials a fade, highlight or animated-emission track drives. A
   track that is not being driven looks like an object that simply pops, so the count is how you
   know they are. A faded material is **opaque at rest**: the file keeps its authored alpha mode,
-  and the page blends it only for the frames its alpha is below 1 (writing no depth then), back to
+  and the page blends it only for the frames its alpha is below 1 (writing no depth then: a ghost,
+  held see-through for its span, shows what is behind it the whole time), back to
   opaque -- sorted, writing depth -- at full opacity; at 0 its node is hidden by the file's own
   stepped scale. A **highlight over an emissive map** keeps the map in the file: for the spans the
   channel states its highlight is above 0 (`extras.render_effects.active`) the page sets the map,
   and its strength, aside and the glow is the highlight itself; at rest the map is back
   (`render_effects` v2's contract, for every reader).
 - **An indicator light** (a `render_effects` material entry with `states`: off, green, amber...)
-  wears a glow card while it is lit: a soft disc in its emission's colour, never under 10 px across
+  wears a glow card while it is lit: a soft disc in its emission's colour, never under 6 px across
   (`kernel/indicators.js` `MIN_PIXELS`). A real indicator covers a pixel or two from where a person
   stands, and the look keeps bloom off, so without it neither its colour nor its blinking reads
   from afar; close up the card sits just past the lens. Unity's runtime draws the same (unitytk

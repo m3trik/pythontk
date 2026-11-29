@@ -20,7 +20,7 @@ This module is the single home for these operations —
 packages (mayatk's hierarchy-sync previously duplicated these).
 """
 
-from typing import List
+from typing import List, Optional, Sequence, Union
 
 
 class HierarchyPath:
@@ -217,6 +217,43 @@ class HierarchyPath:
         if len(suffix_components) > len(path_components):
             return False
         return path_components[-len(suffix_components) :] == suffix_components
+
+    @staticmethod
+    def shared_tail(
+        a: Union[str, Sequence[str]],
+        b: Union[str, Sequence[str]],
+        path_separator: str = "|",
+        namespace_separator: Optional[str] = None,
+    ) -> int:
+        """How many trailing components two paths share, compared from the
+        leaf up and stopped at the first that differs: ``"x|grp|leaf"`` and
+        ``"grp|leaf"`` share 2, ``"a|leaf"`` and ``"b|leaf"`` 1.
+
+        Parameters:
+            a: A hierarchy path, or its components.
+            b: Another, either form.
+            path_separator: Character separating a string path's components.
+            namespace_separator: Compare components namespace-blind by it
+                (``"ns:leaf"`` is ``"leaf"``); ``None``: as written.
+
+        Returns:
+            The count of shared trailing components (0: not even the leaf).
+        """
+
+        def components(path) -> List[str]:
+            if isinstance(path, str):
+                return HierarchyPath.split(path, path_separator)
+            return [str(c) for c in path]
+
+        def clean(name: str) -> str:
+            return HierarchyPath.clean_namespace(name, namespace_separator) if namespace_separator else name
+
+        count = 0
+        for mine, theirs in zip(reversed(components(a)), reversed(components(b))):
+            if clean(mine) != clean(theirs):
+                break
+            count += 1
+        return count
 
 
 # --------------------------------------------------------------------------------------------

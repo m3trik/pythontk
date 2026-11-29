@@ -121,6 +121,19 @@ class _ManifestModelInternal(object):
         return names
 
     @staticmethod
+    def _keep_notes(step: "BuilderStep", record: Dict[str, Any]) -> None:
+        """*record*'s Notes (a cell row's text: for people, never read) onto what shows
+        it: each object its row names (``BuilderObject.notes``), else its step
+        (``BuilderStep.notes``), joined with ``; ``."""
+        text = (record.get("text") or "").strip() if record.get("cells") else ""
+        if not text:
+            return
+        names = [name for name, _ in record.get("shot") or ()]
+        owners = [o for o in step.objects if o.name in names] or [step]
+        for owner in owners:
+            owner.notes = "; ".join(t for t in (owner.notes, text) if t)
+
+    @staticmethod
     def _reads_by_cells(row: List[str], cols: "_ResolvedColumns", actions: Dict[str, Any]) -> bool:
         """Whether *row*, of a sheet written in cells (``ColumnMap.cell_marks``), is read by
         its cells: its Action cell is filled, the template declares what a row with none is
@@ -155,6 +168,14 @@ class _ManifestModelInternal(object):
         to key (*step_looks* is ``key``) and with none where they are left to the tool that
         runs the steps (``leave``); a row with no word lists its Target; any other row lists
         nothing.
+
+        A row of a word this host keys that gives one of its word's own settings (a look of
+        its own: ``fade=``, ``color=``, ``style=``) at other than the word's default names
+        them in ``looks``: this host keys a look only as the scene's effect recipe has it.
+        Where the template leaves a step's looks to the tool that runs the steps (*step_looks*
+        is ``leave``) the row is that tool's, whole -- listed, not keyed, ``left`` true -- so it
+        is built as written, never keyed otherwise here; where no tool follows (``key``: a
+        linear production) it is keyed as the recipe has it, its ``looks`` said, not built.
         """
         from pythontk.core_utils.engines.shots.manifest.manifest_actions import ManifestActions
 
@@ -177,14 +198,26 @@ class _ManifestModelInternal(object):
         record["places"] = declared.get("places") or ""
         record["issues"] = ManifestActions.check_row(record, actions, headers)
         record["says"] = ManifestActions.sentence(record, actions)
+        own = declared.get("settings") or {}
+        record["looks"] = (
+            [
+                name
+                for name, value in settings.items()
+                if name in own and str(value).strip().casefold() != str((own[name] or {}).get("default", "")).casefold()
+            ]
+            if word in keyed
+            else []
+        )
+        record["left"] = bool(record["looks"]) and step_looks == "leave"
+        keys = [] if record["left"] else [word]
         if record["take"]:
             shot = [[name, []] for name in ManifestActions.members(record)]
         elif not word and word in actions:
             shot = [[name, []] for name in record["assets"]]
         elif word in keyed and word in actions and record.get("clip"):
-            shot = [[name, [word]] for name in record["assets"]]  # keyed into the take it names
+            shot = [[name, keys] for name in record["assets"]]  # keyed into the take it names
         elif word in keyed and word in actions and shots == "every":
-            shot = [[name, [word] if step_looks == "key" else []] for name in record["assets"]]
+            shot = [[name, keys if step_looks == "key" else []] for name in record["assets"]]
         else:
             shot = []
         record["shot"] = shot
@@ -427,13 +460,14 @@ class _ManifestModelInternal(object):
                 else None
             )
             # A step row is the step alone: its To and Settings are the step's own, and it holds no action.
+            # In a sheet in cells that is every step row, one with only Notes too: Notes are never read.
             own = None
-            if cells and step_match and row_record is not None:
+            if step_match and row_record is not None and (cells or (actions and in_cells)):
                 acts = bool(row_record["assets"]) or any(
                     row_record.get(key) for key in ("action", "with", "clip", "members", "label")
                 )
                 if not acts:
-                    own = (row_record.get("to", ""), row_record.get("settings", ""))
+                    own = (row_record.get("to", ""), row_record.get("settings", ""), description)
                     row_record = None
                     description = ""
             if cells and row_record is not None:
@@ -487,6 +521,7 @@ class _ManifestModelInternal(object):
                 del stray[:]
                 if own is not None:
                     current_step.to = own[0]
+                    current_step.notes = own[2]  # its own Notes, for people: never read
                     current_step.settings, errors = ManifestActions.read_settings(own[1])
                     own_cells[step_id] = (errors, dict(headers))
                 clip_header[step_id] = "clip" in cols.row_pass
@@ -504,6 +539,7 @@ class _ManifestModelInternal(object):
                         cell_rows[step_id].append(row_record)
                         for name, behaviors in row_record["shot"]:
                             _add_object(current_step, name, behaviors)
+                        _ManifestModelInternal._keep_notes(current_step, row_record)
                     step_behaviors = []
                     continue
                 if asset:
@@ -531,6 +567,7 @@ class _ManifestModelInternal(object):
                         cell_rows.setdefault(current_step.step_id, []).append(row_record)
                         for name, behaviors in row_record["shot"]:
                             _add_object(current_step, name, behaviors)
+                        _ManifestModelInternal._keep_notes(current_step, row_record)
                     continue
 
                 if asset:
@@ -596,6 +633,24 @@ class _ManifestModelInternal(object):
                 step.takes = list(dict.fromkeys(
                     StrUtils.to_legal_name(row["clip"]) for row in cell_rows.get(step.step_id, ()) if row.get("take")
                 ))
+                step.look_takes = {
+                    (name, behavior): StrUtils.to_legal_name(row["clip"])
+                    for row in cell_rows.get(step.step_id, ())
+                    if row.get("clip") and not row.get("take")
+                    for name, behaviors in row.get("shot") or ()
+                    for behavior in behaviors
+                }
+
+        for step in steps:
+            # Each look's own settings (a row's Settings cell), handed to its keying.
+            if step.step_id in celled:
+                step.look_settings = {
+                    (name, behavior): dict(row["settings"])
+                    for row in cell_rows.get(step.step_id, ())
+                    if row.get("settings")
+                    for name, behaviors in row.get("shot") or ()
+                    for behavior in behaviors
+                }
 
         if col_map.shots == "clip":
             # Only a step one of whose rows names a clip plays animation, read
@@ -850,6 +905,9 @@ class BuilderObject:
     #: ``behaviors``; ``step`` -- the step the sheet lists it under, when it
     #: was moved) -- filled by ``ManifestEdits.apply``, empty when unedited.
     sheet: Dict[str, Any] = field(default_factory=dict)
+    #: The Notes of the sheet's rows that name it: for people, never read; shown and
+    #: edited in the manifests' Notes column (a Local Edit: ``ManifestEdits``).
+    notes: str = ""
 
 
 @dataclass
@@ -877,6 +935,9 @@ class BuilderStep:
     #: The sheet's own value of each field an edit changed (``name``,
     #: ``description``) -- filled by ``ManifestEdits.apply``.
     sheet: Dict[str, Any] = field(default_factory=dict)
+    #: The step row's own Notes, and those of its rows that name no object: for people,
+    #: never read; shown and edited in the manifests' Notes column (a Local Edit).
+    notes: str = ""
     #: Each row's step-contents cell as the sheet writes it, in order (the
     #: step row's own first, then each continuation row's; a blank cell left
     #: out): what :attr:`description` joins, kept apart for a reader that acts
@@ -911,6 +972,14 @@ class BuilderStep:
     #: step only speaks. ``None``: the sheet names no takes (a sheet of sentences, a
     #: template with no word that plays one), and the step's shot is its own take.
     takes: Optional[List[str]] = None
+    #: The take each look a row keys into one names in Clip: ``{(object, behavior): take}`` (a fade put
+    #: in the step's first take). A look not listed belongs to the step's whole shot.
+    look_takes: Dict[Tuple[str, str], str] = field(default_factory=dict)
+    #: Each look's own settings, as its row writes them in Settings: ``{(object,
+    #: behavior): {name: value}}`` (``fade``, ``opacity``...), over the scene's
+    #: recipe where its keys are written (``EffectRecipe.for_row``). A look not
+    #: listed is keyed as the recipe has it.
+    look_settings: Dict[Tuple[str, str], Dict[str, Any]] = field(default_factory=dict)
 
     def sheet_issues(self) -> List[Tuple[str, str]]:
         """What the sheet's own check found in the step, ``[(status, text)]`` in sheet order:
@@ -1208,6 +1277,14 @@ class StepStatus:
     #: (a question, a line of narration) is in order, never ``no_objects``.
     celled: bool = False
 
+    #: What an edit wears in every manifest panel (a value a person set over
+    #: the sheet's or the build's: a Local Edit's redline, a part moved in the
+    #: scene): this colour (a chip's edge, a cell's or a tooltip's words in
+    #: italic), beside the severities and never one of them -- the row keeps
+    #: its own mark. A hue no severity has (steel-blue
+    #: info, sage success, gold warn, coral error): routine, never an alarm.
+    EDIT_COLOR = "#B0A0D4"
+
     #: What a Build does for each of :attr:`updates`, as a panel says it.
     UPDATES = {
         "name": "renames its shot",
@@ -1257,7 +1334,7 @@ class StepStatus:
         "sheet": "The sheet's own check found a problem in this step's rows -- its fix is the sheet's; no Build resolves it.",
         "sheet_warning": "The sheet's own check has a warning for this step's rows -- read anyway.",
         "missing_shot": "No shot yet -- Build creates it.",
-        "missing_object": "Not found in the scene -- an artist's to add; Build never creates objects.",
+        "missing_object": "Not found in the scene -- an artist's to add; Build never makes the objects a row acts on.",
         "ambiguous_object": "Several scene objects answer to this name -- rename one, or write its path in the doc.",
         "not_in_shot": "In the scene but not a member of this step's shot -- Build adds it.",
         "behavior_conflict": "Animator keys sit on this behavior's channels -- Build leaves them; resolve by hand.",
@@ -1400,6 +1477,17 @@ class StepStatus:
         "built": ("valid", "built"),
         "marked": ("valid", "marked on the timeline"),
     }
+
+    #: The states of the object a placing row happens at (``ShotManifest.helper_rows``;
+    #: ``off`` is :attr:`BEHAVIOR_STATES`'), each as a behavior's: its status and its words.
+    HELPER_STATES = {
+        "to_place": ("missing_shot", "not in the scene yet -- Build places it"),
+        "to_check": ("shot_update", "placed by Build, not looked at yet -- move it where it belongs, or Accept it"),
+        "placed": ("valid", "in the scene: where every tool has the row happen"),
+        "unplaceable": ("missing_object", "no helper can be placed for it"),
+    }
+    #: Every state a manifest's chip draws: a behavior's and a placing row's object's.
+    CHIP_STATES = {**BEHAVIOR_STATES, **HELPER_STATES}
 
     #: An object's own status that says what each of its behaviors is: Assess
     #: checked none of them (:meth:`behavior_states`).

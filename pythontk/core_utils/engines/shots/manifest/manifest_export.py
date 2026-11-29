@@ -53,9 +53,17 @@ class _ManifestExportInternal(object):
             "voice": record.get("voice", ""),
             "start": frame(record.get("start")),
             "end": frame(record.get("end")),
-            "status": record.get("status", "").replace("_", " "),
+            "status": _ManifestExportInternal._status_words(record.get("status", "")),
             "issues": "\n".join(record.get("issues") or ()),
         }
+
+    @staticmethod
+    def _status_words(status: str) -> str:
+        """*status* as a panel's Status column says it: a status's few words (``StepStatus.LABELS``: ``missing_shot``
+        is "not built"), words a panel gave as they are, any other status spelled out (``valid``)."""
+        from pythontk.core_utils.engines.shots.manifest.manifest_model import StepStatus
+
+        return StepStatus.LABELS.get(status) or (status or "").replace("_", " ")
 
     @staticmethod
     def _object_cells(obj: Dict[str, Any]) -> Dict[str, str]:
@@ -112,7 +120,10 @@ class ManifestExport(_ManifestExportInternal):
             ranges: ``{step_id: (start, end)}`` for a step with no shot yet --
                 where it would go.  A shot's own frames win.
             statuses: ``{step_id: status}`` from an assessment
-                (``StepStatus.status``).  Without one, a step's status is
+                (``StepStatus.status``), or the words a panel's Status column
+                shows (``"to update"``), written as they are; a status is
+                written in its few words (``StepStatus.LABELS``).  Without
+                one, a step's status is
                 ``missing_shot``, ``locked`` or ``built``; a shot no step
                 pairs with is ``not_in_doc``.
             object_name: How an object's name is written (a host's leaf

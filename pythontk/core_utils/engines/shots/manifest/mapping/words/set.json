@@ -1,0 +1,24 @@
+{
+    "cells": [
+        "target"
+    ],
+    "needs": [
+        "target"
+    ],
+    "acts": {
+        "trigger": "start",
+        "effect": "state"
+    },
+    "when": "start",
+    "settings": {
+        "state": {
+            "type": "state",
+            "required": true
+        },
+        "flash": {
+            "type": "number",
+            "min": 0
+        }
+    },
+    "says": "{target} turns {state}[, flashing every {flash} s]"
+}

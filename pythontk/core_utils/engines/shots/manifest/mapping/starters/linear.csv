@@ -13,3 +13,4 @@ A03,Remove the panel,Lift the panel away.,,,,,
 SECTION B: Fit the new filter,,,,,,,
 B01,Fit the filter,Slide the new filter into place.,,,,,
 ,,,,fade_in,NEW_FILTER,,
+,,,,ghost,UNIT_BODY,,The slot shows through the unit

@@ -285,6 +285,17 @@ class TestProbeRays(unittest.TestCase):
         self.assertTrue(rays.occupied_capsule((0.2, -1, 0), (0.2, 1, 0), 0.35))
         self.assertFalse(rays.occupied_capsule((-0.2, -1, 0), (-0.2, 1, 0), 0.35))
 
+    def test_a_capsule_or_a_sphere_wholly_inside_a_solid_is_room_taken_as_the_boxes_read_it(self):
+        """Bug: room was read by rays a radius long, so a capsule deep in a closed mesh met no face and read free
+        (the boxes read it taken): an arrow stood buried in a cabinet's body. Inside is where a ray each way along an
+        axis meets a face turned away (Fixed: 2026-11-28); a room's walls, seen from in it, face it."""
+        body = _Boxes({"body": ((-0.5, -0.3, 0.0), (0.5, 0.3, 2.0), False)})
+        self.assertTrue(body.occupied_capsule((0.25, -0.25, 1.18), (0.3, -0.2, 1.25), 0.036))
+        self.assertTrue(body.occupied_sphere((0.0, 0.0, 1.0), 0.05))
+        room = _Boxes({"room": ((-3.0, -3.0, 0.0), (3.0, 3.0, 3.0), True)})
+        self.assertFalse(room.occupied_capsule((0.0, 0.0, 1.0), (0.0, 0.0, 1.5), 0.05))
+        self.assertFalse(room.occupied_sphere((0.0, 0.0, 1.0), 0.05))
+
     def test_a_slab_thinner_than_a_capsule_reaching_into_its_side_is_room_taken(self):
         """REGRESSION: a capsule was read at its ends and middle alone, so a shelf
         between those heights reaching into its side was missed: a viewpoint
