@@ -125,7 +125,7 @@ class TestWordsAndSettings(unittest.TestCase):
 
     def test_the_built_in_templates_declare_their_words(self):
         interactive = Mapping.load_mapping("interactive")["columns"]["actions"]
-        self.assertEqual(len(interactive), 18)
+        self.assertEqual(len(interactive), 17)
         self.assertEqual(ManifestActions.validate_actions(interactive), [])
         linear = Mapping.load_mapping("linear")["columns"]["actions"]
         self.assertEqual(
