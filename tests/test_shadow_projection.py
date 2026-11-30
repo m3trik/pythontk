@@ -65,6 +65,30 @@ class TestProject(unittest.TestCase):
         np.testing.assert_allclose(y_up, z_up, atol=1e-9)
 
 
+class TestDefaultSource(unittest.TestCase):
+    """Where a new source stands: above the occluder at a key light's angle, at any scale or up axis."""
+
+    def test_a_first_source_stands_above_the_occluder_at_a_key_lights_angle(self):
+        """Bug: a source was created at (5, 10, 5) whatever it shadowed, 10 cm off the floor in a centimeter scene,
+        under a 1 m cart's top: the first preview fanned the legs' shadows across the room, pixelated. Fixed:
+        2026-11-30."""
+        for scale in (0.01, 1.0, 100.0):  # meters, a unit scene, centimeters
+            with self.subTest(scale=scale):
+                low, high = np.array([-0.4, 0.0, -0.3]) * scale, np.array([0.4, 1.0, 0.3]) * scale
+                source = np.array(ShadowProjection.default_source(low, high))
+                top_center = np.array([0.0, high[1], 0.0])
+                rise = source[1] - high[1]
+                run = math.hypot(source[0] - top_center[0], source[2] - top_center[2])
+                self.assertGreater(rise, 0.0, "above the occluder's top")
+                self.assertTrue(40.0 <= math.degrees(math.atan2(rise, run)) <= 70.0, "a key light's elevation")
+                self.assertGreater(rise, high[1] - low[1] - 1e-9, "as far above as the occluder is tall, or more")
+
+    def test_its_up_axis_is_the_hosts(self):
+        """Z up (Blender): the source rises along Z."""
+        source = ShadowProjection.default_source((-1.0, -1.0, 0.0), (1.0, 1.0, 2.0), up=2)
+        self.assertGreater(source[2], 2.0)
+
+
 class TestModel(unittest.TestCase):
     R, H = 0.5, 2.0  # a 1-wide, 2-tall cylinder on the origin
 

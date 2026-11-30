@@ -166,6 +166,31 @@ class ShadowProjection:
         """The two horizontal axis indices, in order, for the vertical *up*."""
         return tuple(i for i in range(3) if i != int(up))  # type: ignore[return-value]
 
+    @classmethod
+    def default_source(cls, low, high, up: int = 1) -> Tuple[float, float, float]:
+        """Where a new source stands for an occluder whose world bounds are
+        *low* to *high*: above its top, off to one side, at a key light's
+        elevation (about 55 degrees), as far out as the occluder is large. In
+        the scene's own units and *up* axis, so the first shadow reads as a cast
+        shadow at any scale: a fixed spot sat under a 1 m cart's top in a
+        centimeter scene and fanned its legs' shadows across the room.
+
+        Parameters:
+            low, high: The occluder's world bounding box corners.
+            up: The vertical axis index (1: Y up, 2: Z up).
+
+        Returns:
+            The source's world position.
+        """
+        low, high = np.asarray(low, dtype=float), np.asarray(high, dtype=float)
+        center, extent = (low + high) / 2.0, high - low
+        reach = max(float(extent.max()), cls.EPS)
+        source = center.copy()
+        for axis in cls.horizontal_axes(up):
+            source[axis] += reach / 2.0
+        source[int(up)] = high[int(up)] + reach
+        return tuple(float(v) for v in source)
+
     @staticmethod
     def _unit(vec) -> np.ndarray:
         v = np.asarray(vec, dtype=float).reshape(3)
