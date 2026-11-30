@@ -858,6 +858,19 @@ class TestSeedMasks(unittest.TestCase, _LoggerCaptureMixin):
             (0, 0, 0, 255),
         )
 
+    def test_a_transparent_bg_is_found_whatever_rgb_lies_under_it(self):
+        """Bug (found recording the app's demo, 11-29): a transparent background is keyed on alpha alone, as the
+        docstring says, since exporters write arbitrary RGB under alpha 0 (a Painter export with "Dilation +
+        transparent" padding writes the dilated colours there). The corners were counted by their whole RGBA, so
+        four transparent corners with four colours under them pooled into nothing and no background was found."""
+        a = np.zeros((10, 10, 4), dtype=np.uint8)
+        a[2:8, 2:8] = (200, 40, 40, 255)  # an island, 36%
+        for i, (y, x) in enumerate([(0, 0), (0, 9), (9, 0), (9, 9)]):
+            a[y, x, :3] = (10 * i, 20 * i, 30 * i)  # a different colour under each transparent corner
+        b = a.copy()
+        b[1, 1, :3] = (90, 90, 90)
+        self.assertEqual(MapCompositor._solid_background([a, b]), (0, 0, 0, 0))
+
     def test_solid_bg_rejects_minor_corner_colour(self):
         # 3 corners share a colour that covers only 3 pixels — content, not bg.
         a = Image.new("RGB", (10, 10), (0, 0, 0))

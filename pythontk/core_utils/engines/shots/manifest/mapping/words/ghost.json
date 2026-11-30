@@ -32,11 +32,14 @@
     ],
     "children": [
         {
-            "name": "even",
-            "title": "Even, at an opacity",
+            "name": "opacity",
+            "title": "At the opacity the row gives",
             "settings": {
                 "opacity": ""
-            }
+            },
+            "aka": [
+                "even"
+            ]
         },
         {
             "name": "framed",

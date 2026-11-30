@@ -5819,7 +5819,7 @@ export default function probe(viewer) {
         self.assertTrue(lit["visible"], "lit: its glow")
         for got, value in zip(lit["colour"], [0.0, 1.0, 0.0]):
             self.assertAlmostEqual(got, value, places=3)
-        self.assertGreaterEqual(lit["pixels"], 6 - 0.01, "never under MIN_PIXELS across")
+        self.assertGreaterEqual(lit["pixels"], 8 - 0.01, "never under MIN_PIXELS across")
 
     def test_an_authored_highlight_drives_the_materials_emissive(self):
         """The second channel of the pointer table plays like the first.

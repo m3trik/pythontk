@@ -140,7 +140,7 @@ chips, the search and this table. A row is a child when it has what the child se
 | `highlight` | glow; a ring around it; an outline | `mark=full`; `mark=ring`; `mark=border` |
 | | pulsing; steady; a set number of pulses | `style=pulse`; `style=steady`; `pulses=` the row's |
 | `point` | flat arrow; solid arrow; at a spot an artist placed | `shape=flat`; `shape=solid`; `where=` the row's |
-| `ghost` | even, at an opacity; clear in the middle, framed at its rim | `opacity=` the row's; `edge=` the row's |
+| `ghost` | at an opacity; clear in the middle, framed at its rim | `opacity=` the row's; `edge=` the row's |
 | | outer shell only; across steps | `inside=off`; `until=` the row's |
 | `select` | to a named step | To, the row's |
 | `use` | click; press and hold; held for a time | `trigger=select`; `trigger=hold`; `trigger=hold` and `hold=` the row's |
@@ -155,8 +155,10 @@ chips, the search and this table. A row is a child when it has what the child se
 | `play` | after another clip; faster or slower | `after=`, `speed=`, each the row's |
 | `travel` | after Next; with a ring where they will stand | `when=end`; `ring=` the row's |
 
-A chip says a row as its block and the child it is: `Use hold`, `Highlight ring`, `Button 'YES' → B05`
-(`ManifestActions.chip`). A block also lists the words people use for it (`aka`) and the words a sheet
+A chip says a row as its block, the take it plays where its Clip names one, and the child it is: `Use A01_1`,
+`Use A07 hold`, `Highlight ring`, `Button 'YES' → B05`
+(`ManifestActions.chip`). A row that is several children names each in the block's order, between commas,
+since a child's name can be two words: `Travel after next, ring`. A block also lists the words people use for it (`aka`) and the words a sheet
 once wrote for it (`former`): a search finds the block by any of them, a child by its name too
 (`ManifestActions.find`), and a sheet that writes one is told the block and the setting to write. The
 converter (`sheet.convert`) renames a former word in place, once: `arrow` and `indicate` are `point`,

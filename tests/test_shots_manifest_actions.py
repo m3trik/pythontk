@@ -485,6 +485,31 @@ class TestTheDeclarationIsRestatedAlike(unittest.TestCase):
         self.assertEqual(ManifestActions.chip("use", settings={"trigger": "hold", "hold": "2"}), "Use timed hold",
                          "the child that says more wins")
         self.assertEqual(ManifestActions.chip("point"), "Point")
+        # The take a row plays is said right after its block: which clip a row sets off is never left to a tooltip.
+        self.assertEqual(ManifestActions.chip("use", cells={"clip": "A01_1"}), "Use A01_1")
+        self.assertEqual(ManifestActions.chip("use", settings={"trigger": "hold"}, cells={"clip": "A07"}), "Use A07 hold")
+        self.assertEqual(ManifestActions.chip("play", settings={"after": "B06_1"}, cells={"clip": "B06_2"}), "Play B06_2 after")
+        self.assertEqual(ManifestActions.chip("use", cells={"clip": "  "}), "Use", "an empty Clip cell says nothing")
+        # A word whose Clip only times its row (it shows during that take) plays nothing: its chip names no take.
+        for word in ("show", "highlight", "hide"):
+            self.assertEqual(ManifestActions.chip(word, cells={"clip": "A01_1"}), word.title(), word)
+        self.assertEqual(ManifestActions.chip("highlight", settings={"mark": "ring"}, cells={"clip": "A01_1"}), "Highlight ring")
+        # Several children: each named in the block's order, between commas (a name may be two words).
+        self.assertEqual(
+            ManifestActions.chip("ghost", settings={"opacity": "0.3", "edge": "0.8", "inside": "off"}),
+            "Ghost opacity, framed, shell",
+        )
+        self.assertEqual(ManifestActions.chip("travel", settings={"when": "end", "ring": "B05_1"}), "Travel after next, ring")
+        self.assertEqual(
+            ManifestActions.chip("use", settings={"trigger": "hold", "hold": "2", "release": "rewind"}),
+            "Use timed hold, rewinds",
+            "the child another says more of drops out first",
+        )
+        self.assertEqual(
+            ManifestActions.chip("highlight", settings={"mark": "ring", "style": "steady"}, cells={"to": "B05"}),
+            "Highlight ring, steady → B05",
+        )
+        self.assertEqual([n for n, _c in ManifestActions.find("even")], ["ghost"], "a child's former name still finds it")
         self.assertTrue(ManifestActions.ready_made({"settings": {"fade": "0"}}))
         self.assertFalse(ManifestActions.ready_made({"cells": {"to": ""}}), "a step to go to is the row's")
 

@@ -522,12 +522,12 @@ class SceneExporterBase(LoggingMixin):
             self._progress_current += 1
         self._progress_open = True
         if not self._emit_progress(message):
-            raise ptk.OperationCancelled(f"cancelled before {message}")
+            raise ptk.OperationCancelled(f"canceled before {message}")
 
     def _progress_note(self, message: str) -> None:
         """Narrate inside a phase without moving the count."""
         if not self._emit_progress(message):
-            raise ptk.OperationCancelled(f"cancelled before {message}")
+            raise ptk.OperationCancelled(f"canceled before {message}")
 
     def _progress_finish(self, message: str) -> None:
         """The last tick, snapped to the total (skipped checks leave a gap)."""
@@ -1002,7 +1002,7 @@ class SceneExporterBase(LoggingMixin):
         handler = getattr(self, "file_handler", None)
         if handler is not None:
             if getattr(self, "_export_cancelled", False):
-                outcome = "Export cancelled"
+                outcome = "Export canceled"
             else:
                 outcome = "Export succeeded" if succeeded else "Export failed"
             self.close_file_handlers(footer=outcome)

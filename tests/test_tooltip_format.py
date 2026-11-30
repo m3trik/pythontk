@@ -135,6 +135,108 @@ class TestFmt(unittest.TestCase):
         self.assertIn("Undo", html)
 
 
+class TestHelpSpec(unittest.TestCase):
+    """A panel's help is declared once, as ``fmt``'s keywords (``HELP_SPEC``), and rendered twice: ``fmt`` for its
+    card, ``markdown`` for the block its guide shares (``sync_tool_help.py``)."""
+
+    def test_a_kbd_tag_is_drawn_as_the_key_chip(self):
+        html = TooltipFormat.fmt(steps=["Press <kbd>Ctrl</kbd> + <kbd>Z</kbd> to undo."])
+        self.assertIn(TooltipFormat.kbd("Ctrl"), html)
+        self.assertIn(TooltipFormat.kbd("Z"), html)
+        self.assertNotIn("<kbd>", html)
+
+    def test_markdown_renders_each_part(self):
+        text = TooltipFormat.markdown(
+            title="Light Rigs",
+            body="Saves a scene's lights as a <b>rig</b>.",
+            bullets=["Shared by every scene."],
+            steps=["Pick a rig.", "Press <b>Apply</b>."],
+            rows=[("Swap Back", "the rig Apply replaced")],
+            sections=[("Modes", ["<i>send_to</i> opens it."])],
+            notes=["A locked plug is left alone."],
+            hint="Click: its menu.",
+        )
+        self.assertEqual(
+            text,
+            "**Light Rigs**\n\n"
+            "Saves a scene's lights as a **rig**.\n\n"
+            "- Shared by every scene.\n\n"
+            "1. Pick a rig.\n2. Press **Apply**.\n\n"
+            "- **Swap Back:** the rig Apply replaced\n\n"
+            "**Modes**\n\n- *send\\_to* opens it.\n\n"
+            "> A locked plug is left alone.\n\n"
+            "*Click: its menu.*\n",
+        )
+
+    def test_markdown_escapes_text_and_maps_the_inline_tags(self):
+        # ``__KEY__`` as text would render bold on GitHub; in <code> it is a code span, as the card shows it.
+        text = TooltipFormat.markdown(
+            body="Writes <code>__KEY__</code>, not __KEY__; 2 * 3 &lt;Enter&gt; [x]<br>"
+            "<kbd>Ctrl</kbd> with <code>a`b</code>."
+        )
+        self.assertEqual(
+            text,
+            "Writes `__KEY__`, not \\_\\_KEY\\_\\_; 2 \\* 3 \\<Enter\\> \\[x\\]<br>"
+            "<kbd>Ctrl</kbd> with ``a`b``.\n",
+        )
+
+    def test_markdown_refuses_a_tag_outside_the_whitelist(self):
+        # A styled span (``hl``) has no markdown form: a help spec keeps to the tags both renderers draw.
+        with self.assertRaises(ValueError) as refused:
+            TooltipFormat.markdown(body=f"Status: {TooltipFormat.hl('On')}")
+        self.assertIn("span", str(refused.exception))
+
+    def test_markdown_refuses_a_code_span_it_cannot_draw(self):
+        """Bug: an unclosed <code> dropped its text, and a tag inside one wrote its delimiter ahead of the span
+        (``****`ab```). Fixed: 2026-11-29. Markdown's code span holds no markup, so either is the spec's error."""
+        for body in ("Run <code>x", "Run <code>a<b>b</b></code>."):
+            with self.subTest(body=body), self.assertRaises(ValueError):
+                TooltipFormat.markdown(body=body)
+
+    def test_markdown_refuses_a_tag_left_open_or_closed_unopened(self):
+        """Bug: only <code> was held to its pair, so ``Run <b>x now`` wrote ``Run **x now``, a stray
+        ``</code>`` an empty span and an open <kbd> passed silently. Fixed: 2026-11-29. Each of these is the
+        spec's error, as a guide would draw what the card does not."""
+        for body in ("Run <b>x now", "a </b> b", "Run x</code> now", "Press <kbd>Esc", "<i>a<b>b</i></b>"):
+            with self.subTest(body=body), self.assertRaises(ValueError):
+                TooltipFormat.markdown(body=body)
+        self.assertEqual(TooltipFormat.markdown(body="<b><i>a</i></b> <br> b"), "***a*** <br> b\n")
+
+    def test_both_renderers_read_a_kbd_tag_in_any_case(self):
+        """Bug: ``markdown`` lowercased <KBD> to a key, ``fmt`` left it unchipped. Fixed: 2026-11-29."""
+        self.assertIn(TooltipFormat.kbd("Esc"), TooltipFormat.fmt(steps=["Press <KBD>Esc</KBD>."]))
+        self.assertEqual(TooltipFormat.markdown(steps=["Press <KBD>Esc</KBD>."]), "1. Press <kbd>Esc</kbd>.\n")
+
+    def test_fmt_takes_a_value_that_is_not_text(self):
+        """Bug: the key chips made ``fmt`` raise on a row's or bullet's number. Fixed: 2026-11-29."""
+        html = TooltipFormat.fmt(rows=[("Count", 3)], bullets=[4])
+        self.assertIn("3", html)
+        self.assertIn("4", html)
+
+    def test_fill_puts_in_the_terms_it_is_given_and_nothing_else(self):
+        spec = {
+            "title": "Texture Combine",
+            "body": "Repacks the {uv} set; names follow {scene}_v{n:02d}.",
+            "steps": ["Pick the {uv} set."],
+            "rows": [("{uv}", "the set")],
+            "sections": [("On {uv}", ["Each {uv} island."])],
+        }
+        filled = TooltipFormat.fill(spec, {"uv": "map1"})
+        self.assertEqual(filled["body"], "Repacks the map1 set; names follow {scene}_v{n:02d}.")
+        self.assertEqual(filled["steps"], ["Pick the map1 set."])
+        self.assertEqual(filled["rows"], [("map1", "the set")])
+        self.assertEqual(filled["sections"], [("On map1", ["Each map1 island."])])
+        self.assertEqual(spec["steps"], ["Pick the {uv} set."], "the declared spec is left as declared")
+
+    def test_both_renderers_take_the_same_keywords(self):
+        import inspect
+
+        self.assertEqual(
+            list(inspect.signature(TooltipFormat.fmt).parameters),
+            list(inspect.signature(TooltipFormat.markdown).parameters),
+        )
+
+
 class TestPlaceholderPreview(unittest.TestCase):
     """Tests for placeholder_preview() live resolved-token tooltip builder."""
 

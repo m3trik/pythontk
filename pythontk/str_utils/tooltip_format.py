@@ -65,6 +65,73 @@ class _TooltipFormatInternal:
     where the soft-width rule says so. Nothing else in the text is touched.
     """
 
+    #: The inline tags a help spec may hold, the ones both its renderers draw (:meth:`TooltipFormat.fmt` for the card,
+    #: :meth:`TooltipFormat.markdown` for its guide), each with its markdown delimiter (``None``: drawn by rule).
+    _HELP_INLINE = {"b": "**", "i": "*", "code": None, "kbd": None, "br": None}
+    _KBD_RE = re.compile(r"<kbd>(.*?)</kbd>", re.S | re.I)
+    _TERM_RE = re.compile(r"\{(\w+)\}")
+    _MD_SPECIAL_RE = re.compile(r"([\\`*_\[\]<>])")
+
+    @classmethod
+    def _chips(cls, text):
+        """*text* with each ``<kbd>`` drawn as :meth:`TooltipFormat.kbd`'s chip (a value that is not text as given)."""
+        if not isinstance(text, str) or "<kbd>" not in text.lower():
+            return text
+        return cls._KBD_RE.sub(lambda match: cls.kbd(match.group(1)), text)
+
+    @classmethod
+    def _md_inline(cls, text) -> str:
+        """*text*'s inline tags (:data:`_HELP_INLINE`) as markdown, its text escaped so markdown shows it as
+        written (``__KEY__`` would read as bold). A tag with no markdown form, a tag inside ``<code>`` (a code
+        span holds no markup), a tag left open, or one closed that is not the innermost open one raises
+        ``ValueError``: a guide would draw what the card does not."""
+        out, code, open_tags = [], None, []  # code: an open <code>'s text, gathered raw
+        for index, part in enumerate(_TAG_SPLIT_RE.split(str(text))):
+            if not part:
+                continue
+            if index % 2 == 0:
+                plain = _html.unescape(part)
+                if code is not None:
+                    code.append(plain)
+                else:
+                    out.append(cls._MD_SPECIAL_RE.sub(r"\\\1", plain))
+                continue
+            match = _TAG_NAME_RE.match(part)
+            name = match.group(2).lower() if match else part
+            closing = bool(match and match.group(1))
+            if name not in cls._HELP_INLINE:
+                raise ValueError(
+                    f"<{name}> has no markdown form: a help's inline tags are {', '.join(cls._HELP_INLINE)}"
+                )
+            if code is not None and not (name == "code" and closing):
+                raise ValueError(f"<{name}> inside <code>: a code span holds no markup")
+            if name != "br":
+                if not closing:
+                    open_tags.append(name)
+                elif not open_tags or open_tags[-1] != name:
+                    held = f"<{open_tags[-1]}> is open" if open_tags else "none is open"
+                    raise ValueError(f"</{name}> closes no open <{name}>: {held}")
+                else:
+                    open_tags.pop()
+            if name == "code":
+                if not closing:
+                    code = []
+                    continue
+                raw = "".join(code or [])
+                fence = "`" * (max((len(run) for run in re.findall(r"`+", raw)), default=0) + 1)
+                pad = " " if raw.startswith("`") or raw.endswith("`") else ""
+                out.append(f"{fence}{pad}{raw}{pad}{fence}")
+                code = None
+            elif name == "br":
+                out.append("<br>")
+            elif name == "kbd":
+                out.append("</kbd>" if closing else "<kbd>")
+            else:
+                out.append(cls._HELP_INLINE[name])
+        if open_tags:
+            raise ValueError(f"an unclosed <{open_tags[-1]}>")
+        return "".join(out)
+
     #: Opens the container a wrapped rich tooltip is emitted in. Qt squeezes rich
     #: text under four lines to half, then a quarter, of its wrap width and
     #: re-wraps it there; ``nowrap`` (inherited by every block inside) makes it
@@ -371,9 +438,13 @@ class TooltipFormat(_TooltipFormatInternal):
         Returns:
             An HTML string that Qt's tooltip engine renders as rich text.
 
+        A ``<kbd>`` in any string is drawn as :meth:`kbd`'s chip, so a help spec
+        writes a key as a plain tag both renderers read (:meth:`markdown`).
+
         See also:
             :meth:`TooltipFormat.kbd` for keyboard-shortcut chips.
             :meth:`TooltipFormat.hl` for inline color highlights.
+            :meth:`TooltipFormat.markdown` for the same keywords as markdown.
 
         Example::
 
@@ -401,6 +472,13 @@ class TooltipFormat(_TooltipFormatInternal):
                 ],
             )
         """
+        chip = TooltipFormat._chips
+        title, body, hint = chip(title), chip(body), chip(hint)
+        bullets = [chip(b) for b in bullets] if bullets else bullets
+        steps = [chip(s) for s in steps] if steps else steps
+        rows = [(chip(k), chip(v)) for k, v in rows] if rows else rows
+        sections = [(chip(t), [chip(i) for i in items]) for t, items in sections] if sections else sections
+        notes = [chip(n) for n in notes] if notes else notes
         parts = []
         if title:
             parts.append(
@@ -440,6 +518,81 @@ class TooltipFormat(_TooltipFormatInternal):
         if hint:
             parts.append(f"<p style='margin:6px 0 0 0; color:{_C_MUTED}'>{hint}</p>")
         return "".join(parts)
+
+    @classmethod
+    def markdown(
+        cls,
+        title: str = None,
+        body: str = None,
+        bullets: list = None,
+        steps: list = None,
+        rows: list = None,
+        sections: list = None,
+        notes: list = None,
+        hint: str = None,
+    ) -> str:
+        """:meth:`fmt`'s keywords as markdown: a panel's help, declared once
+        (``HELP_SPEC``), as its guide shares it (``sync_tool_help.py``).
+
+        Parts stack in :meth:`fmt`'s order, one block each: the title bold,
+        the body a paragraph, bullets and steps lists, a row ``- **key:** value``,
+        a section a bold line over its list, a note a quote, the hint italic.
+        Inline tags map to markdown (``<b>`` bold, ``<i>`` italic, ``<code>`` a
+        code span; ``<kbd>`` and ``<br>`` kept, which GitHub draws), and text is
+        escaped so it shows as written. Built here, not on html2text or
+        markdownify: five tags is the whole of it, and the core stays free of
+        dependencies.
+
+        Raises:
+            ValueError: A tag other than ``b``, ``i``, ``code``, ``kbd`` or
+                ``br`` (a styled ``span`` from :meth:`hl` has no markdown form),
+                an unclosed ``<code>``, or a tag inside one.
+        """
+        md = cls._md_inline
+        blocks = []
+        if title:
+            blocks.append(f"**{md(title)}**")
+        if body:
+            blocks.append(md(body))
+        if bullets:
+            blocks.append("\n".join(f"- {md(b)}" for b in bullets))
+        if steps:
+            blocks.append("\n".join(f"{n}. {md(s)}" for n, s in enumerate(steps, 1)))
+        if rows:
+            blocks.append("\n".join(f"- **{md(k)}:** {md(v)}" for k, v in rows))
+        for section_title, items in sections or ():
+            blocks.append(f"**{md(section_title)}**")
+            blocks.append("\n".join(f"- {md(item)}" for item in items))
+        blocks.extend(f"> {md(note)}" for note in notes or ())
+        if hint:
+            blocks.append(f"*{md(hint)}*")
+        return "\n\n".join(blocks) + "\n" if blocks else ""
+
+    @classmethod
+    def fill(cls, spec: dict, terms: dict) -> dict:
+        """*spec* (:meth:`fmt`'s keywords) with each ``{name}`` that *terms*
+        holds put in: a host's own words in a help declared once (a UV set's
+        name, a menu path). Any other brace is left as written (``{n:02d}`` in a
+        name pattern the help describes); the declared *spec* is not changed.
+
+        Parameters:
+            spec: A help's keywords (``HELP_SPEC``).
+            terms: ``{name: words}`` for the host the help is shown in.
+
+        Returns:
+            (dict) A new spec.
+        """
+
+        def put(value):
+            if isinstance(value, str):
+                return cls._TERM_RE.sub(
+                    lambda m: str(terms[m.group(1)]) if m.group(1) in terms else m.group(0), value
+                )
+            if isinstance(value, (list, tuple)):
+                return type(value)(put(item) for item in value)
+            return value
+
+        return {key: put(value) for key, value in spec.items()} if terms else dict(spec)
 
     @staticmethod
     def placeholder_preview(
