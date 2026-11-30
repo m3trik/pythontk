@@ -175,16 +175,28 @@ class ShadowProjection:
         shadow at any scale: a fixed spot sat under a 1 m cart's top in a
         centimeter scene and fanned its legs' shadows across the room.
 
+        Its own rule, not ``SpotPlacement``'s: that one frames a camera or a
+        spot on what it looks at, where this one stands a light where it casts.
+
         Parameters:
-            low, high: The occluder's world bounding box corners.
+            low, high: The occluder's world bounding box corners (either way round).
             up: The vertical axis index (1: Y up, 2: Z up).
 
         Returns:
             The source's world position.
+
+        Raises:
+            ValueError: A corner that is not finite, or a box with no size at
+                all (a point: it casts nothing a source could be placed for).
         """
-        low, high = np.asarray(low, dtype=float), np.asarray(high, dtype=float)
+        a, b = np.asarray(low, dtype=float), np.asarray(high, dtype=float)
+        if not (np.all(np.isfinite(a)) and np.all(np.isfinite(b))):
+            raise ValueError("ShadowProjection.default_source: a corner is not finite.")
+        low, high = np.minimum(a, b), np.maximum(a, b)
         center, extent = (low + high) / 2.0, high - low
-        reach = max(float(extent.max()), cls.EPS)
+        reach = float(extent.max())
+        if reach <= cls.EPS:
+            raise ValueError("ShadowProjection.default_source: the occluder has no size.")
         source = center.copy()
         for axis in cls.horizontal_axes(up):
             source[axis] += reach / 2.0

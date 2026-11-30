@@ -83,6 +83,18 @@ class TestDefaultSource(unittest.TestCase):
                 self.assertTrue(40.0 <= math.degrees(math.atan2(rise, run)) <= 70.0, "a key light's elevation")
                 self.assertGreater(rise, high[1] - low[1] - 1e-9, "as far above as the occluder is tall, or more")
 
+    def test_a_box_given_either_way_round_or_flat_places_it_and_a_point_is_refused(self):
+        """Corners swapped are the same box; a flat one (a plane) still places a source; a point or a non-finite
+        corner cannot, and says so for the caller's default (the second review, 2026-11-30)."""
+        self.assertEqual(
+            ShadowProjection.default_source((1.0, 1.0, 1.0), (-1.0, 0.0, -1.0)),
+            ShadowProjection.default_source((-1.0, 0.0, -1.0), (1.0, 1.0, 1.0)),
+        )
+        self.assertEqual(ShadowProjection.default_source((0.0, 0.0, 0.0), (100.0, 0.0, 100.0)), (100.0, 100.0, 100.0))
+        for low, high in (((10.0, 20.0, 30.0), (10.0, 20.0, 30.0)), ((0.0, float("nan"), 0.0), (1.0, 1.0, 1.0))):
+            with self.subTest(low=low), self.assertRaises(ValueError):
+                ShadowProjection.default_source(low, high)
+
     def test_its_up_axis_is_the_hosts(self):
         """Z up (Blender): the source rises along Z."""
         source = ShadowProjection.default_source((-1.0, -1.0, 0.0), (1.0, 1.0, 2.0), up=2)
