@@ -166,6 +166,43 @@ class ShadowProjection:
         """The two horizontal axis indices, in order, for the vertical *up*."""
         return tuple(i for i in range(3) if i != int(up))  # type: ignore[return-value]
 
+    @classmethod
+    def default_source(cls, low, high, up: int = 1) -> Tuple[float, float, float]:
+        """Where a new source stands for an occluder whose world bounds are
+        *low* to *high*: above its top, off to one side, at a key light's
+        elevation (about 55 degrees), as far out as the occluder is large. In
+        the scene's own units and *up* axis, so the first shadow reads as a cast
+        shadow at any scale: a fixed spot sat under a 1 m cart's top in a
+        centimeter scene and fanned its legs' shadows across the room.
+
+        Its own rule, not ``SpotPlacement``'s: that one frames a camera or a
+        spot on what it looks at, where this one stands a light where it casts.
+
+        Parameters:
+            low, high: The occluder's world bounding box corners (either way round).
+            up: The vertical axis index (1: Y up, 2: Z up).
+
+        Returns:
+            The source's world position.
+
+        Raises:
+            ValueError: A corner that is not finite, or a box with no size at
+                all (a point: it casts nothing a source could be placed for).
+        """
+        a, b = np.asarray(low, dtype=float), np.asarray(high, dtype=float)
+        if not (np.all(np.isfinite(a)) and np.all(np.isfinite(b))):
+            raise ValueError("ShadowProjection.default_source: a corner is not finite.")
+        low, high = np.minimum(a, b), np.maximum(a, b)
+        center, extent = (low + high) / 2.0, high - low
+        reach = float(extent.max())
+        if reach <= cls.EPS:
+            raise ValueError("ShadowProjection.default_source: the occluder has no size.")
+        source = center.copy()
+        for axis in cls.horizontal_axes(up):
+            source[axis] += reach / 2.0
+        source[int(up)] = high[int(up)] + reach
+        return tuple(float(v) for v in source)
+
     @staticmethod
     def _unit(vec) -> np.ndarray:
         v = np.asarray(vec, dtype=float).reshape(3)
