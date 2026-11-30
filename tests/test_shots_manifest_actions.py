@@ -485,6 +485,11 @@ class TestTheDeclarationIsRestatedAlike(unittest.TestCase):
         self.assertEqual(ManifestActions.chip("use", settings={"trigger": "hold", "hold": "2"}), "Use timed hold",
                          "the child that says more wins")
         self.assertEqual(ManifestActions.chip("point"), "Point")
+        # The take a row plays is said right after its block: which clip a row sets off is never left to a tooltip.
+        self.assertEqual(ManifestActions.chip("use", cells={"clip": "A01_1"}), "Use A01_1")
+        self.assertEqual(ManifestActions.chip("use", settings={"trigger": "hold"}, cells={"clip": "A07"}), "Use A07 hold")
+        self.assertEqual(ManifestActions.chip("play", settings={"after": "B06_1"}, cells={"clip": "B06_2"}), "Play B06_2 after")
+        self.assertEqual(ManifestActions.chip("use", cells={"clip": "  "}), "Use", "an empty Clip cell says nothing")
         # Several children: each named in the block's order, between commas (a name may be two words).
         self.assertEqual(
             ManifestActions.chip("ghost", settings={"opacity": "0.3", "edge": "0.8", "inside": "off"}),

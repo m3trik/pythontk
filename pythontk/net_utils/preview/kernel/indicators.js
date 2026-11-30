@@ -21,8 +21,9 @@ import { onBeforeDraw, readExtras } from './scene.js';
 
 /** The least a lit indicator's glow covers on screen, in pixels across:
  * enough for its colour and its flashing to read from where a person stands,
- * no more (at 10 a board's LEDs drew as balls several lenses wide). */
-export const MIN_PIXELS = 6;
+ * no more (at 10 a board's LEDs drew as balls several lenses wide; at 6 they read
+ * as specks, a step too small: the user, 2026-11-29). */
+export const MIN_PIXELS = 8;
 /** The glow's width over its light's, close up: a halo just past the lens (at
  * 2.5 the card reached well past the lens, and the panel a light sits flush in
  * cut its far half away). */

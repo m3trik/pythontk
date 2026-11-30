@@ -282,8 +282,9 @@ class ManifestActions(_ManifestActionsInternal):
         settings: Optional[Mapping[str, Any]] = None,
         cells: Optional[Mapping[str, Any]] = None,
     ) -> str:
-        """A row as a chip says it: its block, then what makes it that child (``Use hold``,
-        ``Highlight ring``), then its label and where it goes (``Button 'YES' -> B05``). A
+        """A row as a chip says it: its block, the take it plays where its Clip cell names one
+        (``Use A01_1``), then what makes it that child (``Use A07 hold``, ``Highlight ring``),
+        then its label and where it goes (``Button 'YES' -> B05``). A
         row that is several children names each, in the block's order, joined by commas
         (``Ghost opacity, framed, shell``): a child's name may be two words (``after
         next``), so spaces alone would run them together. A child made only by a label or a
@@ -293,11 +294,14 @@ class ManifestActions(_ManifestActionsInternal):
             word: The row's block.
             declared: Its declaration; None reads the word's file (:meth:`built_in`).
             settings: The row's settings.
-            cells: The row's cells (``label``, ``to``, ...).
+            cells: The row's cells (``clip``, ``label``, ``to``, ...).
         """
         if declared is None:
             declared = ManifestActions.built_in().get(word)
         parts = [word.replace("_", " ").title()] if word else []
+        clip = str((cells or {}).get("clip") or "").strip()
+        if clip:
+            parts.append(clip)
         named = [
             c["name"]
             for c in ManifestActions.children_of(declared, settings, cells)
