@@ -68,21 +68,22 @@ class _TooltipFormatInternal:
     #: The inline tags a help spec may hold, the ones both its renderers draw (:meth:`TooltipFormat.fmt` for the card,
     #: :meth:`TooltipFormat.markdown` for its guide), each with its markdown delimiter (``None``: drawn by rule).
     _HELP_INLINE = {"b": "**", "i": "*", "code": None, "kbd": None, "br": None}
-    _KBD_RE = re.compile(r"<kbd>(.*?)</kbd>", re.S)
+    _KBD_RE = re.compile(r"<kbd>(.*?)</kbd>", re.S | re.I)
     _TERM_RE = re.compile(r"\{(\w+)\}")
     _MD_SPECIAL_RE = re.compile(r"([\\`*_\[\]<>])")
 
     @classmethod
     def _chips(cls, text):
-        """*text* with each ``<kbd>`` drawn as :meth:`TooltipFormat.kbd`'s chip."""
-        if not text or "<kbd>" not in text:
+        """*text* with each ``<kbd>`` drawn as :meth:`TooltipFormat.kbd`'s chip (a value that is not text as given)."""
+        if not isinstance(text, str) or "<kbd>" not in text.lower():
             return text
         return cls._KBD_RE.sub(lambda match: cls.kbd(match.group(1)), text)
 
     @classmethod
     def _md_inline(cls, text) -> str:
         """*text*'s inline tags (:data:`_HELP_INLINE`) as markdown, its text escaped so markdown shows it as
-        written (``__KEY__`` would read as bold). A tag with no markdown form raises ``ValueError``."""
+        written (``__KEY__`` would read as bold). A tag with no markdown form, an unclosed ``<code>`` or a tag
+        inside one (a code span holds no markup) raises ``ValueError``."""
         out, code = [], None  # code: an open <code>'s text, gathered raw
         for index, part in enumerate(_TAG_SPLIT_RE.split(str(text))):
             if not part:
@@ -101,6 +102,8 @@ class _TooltipFormatInternal:
                 raise ValueError(
                     f"<{name}> has no markdown form: a help's inline tags are {', '.join(cls._HELP_INLINE)}"
                 )
+            if code is not None and not (name == "code" and closing):
+                raise ValueError(f"<{name}> inside <code>: a code span holds no markup")
             if name == "code":
                 if not closing:
                     code = []
@@ -116,6 +119,8 @@ class _TooltipFormatInternal:
                 out.append("</kbd>" if closing else "<kbd>")
             else:
                 out.append(cls._HELP_INLINE[name])
+        if code is not None:
+            raise ValueError("an unclosed <code>")
         return "".join(out)
 
     #: Opens the container a wrapped rich tooltip is emitted in. Qt squeezes rich
@@ -525,11 +530,14 @@ class TooltipFormat(_TooltipFormatInternal):
         a section a bold line over its list, a note a quote, the hint italic.
         Inline tags map to markdown (``<b>`` bold, ``<i>`` italic, ``<code>`` a
         code span; ``<kbd>`` and ``<br>`` kept, which GitHub draws), and text is
-        escaped so it shows as written.
+        escaped so it shows as written. Built here, not on html2text or
+        markdownify: five tags is the whole of it, and the core stays free of
+        dependencies.
 
         Raises:
             ValueError: A tag other than ``b``, ``i``, ``code``, ``kbd`` or
-                ``br`` (a styled ``span`` from :meth:`hl` has no markdown form).
+                ``br`` (a styled ``span`` from :meth:`hl` has no markdown form),
+                an unclosed ``<code>``, or a tag inside one.
         """
         md = cls._md_inline
         blocks = []

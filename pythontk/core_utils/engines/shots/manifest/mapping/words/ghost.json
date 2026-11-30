@@ -33,7 +33,7 @@
     "children": [
         {
             "name": "opacity",
-            "title": "At an opacity of the row's",
+            "title": "At the opacity the row gives",
             "settings": {
                 "opacity": ""
             },

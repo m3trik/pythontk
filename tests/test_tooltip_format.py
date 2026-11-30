@@ -186,6 +186,24 @@ class TestHelpSpec(unittest.TestCase):
             TooltipFormat.markdown(body=f"Status: {TooltipFormat.hl('On')}")
         self.assertIn("span", str(refused.exception))
 
+    def test_markdown_refuses_a_code_span_it_cannot_draw(self):
+        """Bug: an unclosed <code> dropped its text, and a tag inside one wrote its delimiter ahead of the span
+        (``****`ab```). Fixed: 2026-11-29. Markdown's code span holds no markup, so either is the spec's error."""
+        for body in ("Run <code>x", "Run <code>a<b>b</b></code>."):
+            with self.subTest(body=body), self.assertRaises(ValueError):
+                TooltipFormat.markdown(body=body)
+
+    def test_both_renderers_read_a_kbd_tag_in_any_case(self):
+        """Bug: ``markdown`` lowercased <KBD> to a key, ``fmt`` left it unchipped. Fixed: 2026-11-29."""
+        self.assertIn(TooltipFormat.kbd("Esc"), TooltipFormat.fmt(steps=["Press <KBD>Esc</KBD>."]))
+        self.assertEqual(TooltipFormat.markdown(steps=["Press <KBD>Esc</KBD>."]), "1. Press <kbd>Esc</kbd>.\n")
+
+    def test_fmt_takes_a_value_that_is_not_text(self):
+        """Bug: the key chips made ``fmt`` raise on a row's or bullet's number. Fixed: 2026-11-29."""
+        html = TooltipFormat.fmt(rows=[("Count", 3)], bullets=[4])
+        self.assertIn("3", html)
+        self.assertIn("4", html)
+
     def test_fill_puts_in_the_terms_it_is_given_and_nothing_else(self):
         spec = {
             "title": "Texture Combine",
