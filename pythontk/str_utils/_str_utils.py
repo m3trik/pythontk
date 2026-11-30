@@ -1072,24 +1072,39 @@ class StrUtils(
     @staticmethod
     def counted(n: Union[int, float], noun: str, plural: Optional[str] = None) -> str:
         """*n* and *noun*, as English says a count: the noun as given for one alone,
-        its plural otherwise (``noun + "s"``, or *plural* where the word is irregular).
+        its plural otherwise, by English's regular rules (``-s``, ``-x``, ``-z``,
+        ``-ch``, ``-sh`` take ``"es"``; a consonant and ``y``, ``"ies"``; the rest
+        ``"s"``), or *plural* where the word is irregular.
 
         Product copy says ``"1 row"`` and ``"31 rows"``, never ``"1 row(s)"``.
+        The rules read a lowercase ending: an uppercase noun is an acronym and
+        takes ``"s"`` (``"FBXs"``). Irregular and Latin plurals (``"vertices"``,
+        ``"matrices"``, ``"leaves"``, ``"quizzes"``) are given as *plural*: a full
+        inflection library (``inflect``) would be the core's first dependency for
+        the handful of words product copy counts.
 
         Parameters:
             n: The count; a whole float reads as an integer (``1.0`` -> ``"1"``).
             noun: The singular (``"row"``, ``"local edit"``: its last word takes the plural).
-            plural: The plural, where it is not *noun* + ``"s"`` (``"matches"``).
+            plural: The plural, where the rules miss it (``"matrices"``).
 
         Returns:
-            str: ``"1 row"``, ``"0 warnings"``, ``"2 matches"``.
+            str: ``"1 row"``, ``"0 warnings"``, ``"2 meshes"``, ``"3 entries"``.
 
         Example:
             >>> StrUtils.counted(3, "shot")
             '3 shots'
         """
         shown = int(n) if float(n).is_integer() else n
-        return f"{shown} {noun if shown == 1 else plural or noun + 's'}"
+        if shown == 1:
+            return f"{shown} {noun}"
+        if plural:
+            return f"{shown} {plural}"
+        if noun.endswith(("s", "x", "z", "ch", "sh")):
+            return f"{shown} {noun}es"
+        if len(noun) > 1 and noun.endswith("y") and noun[-2] not in "aeiou":
+            return f"{shown} {noun[:-1]}ies"
+        return f"{shown} {noun}s"
 
     @staticmethod
     @CoreUtils.listify

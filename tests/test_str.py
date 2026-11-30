@@ -509,6 +509,17 @@ class StrTest(BaseTestCase):
         self.assertEqual(StrUtils.counted(3, "local edit"), "3 local edits", "the last word takes the plural")
         self.assertEqual(StrUtils.counted(1.0, "shot"), "1 shot", "a whole float reads as an integer")
 
+    def test_counted_takes_the_regular_plurals_english_spells(self):
+        """Bug: "11 meshs" (Texture Combine's report). Fixed: 2026-11-30. -s, -x, -z, -ch and -sh take "es", a
+        consonant and y "ies"; a vowel and y, and every other ending, "s"; an irregular plural is still given."""
+        for noun, plural in (("mesh", "meshes"), ("match", "matches"), ("box", "boxes"), ("status", "statuses"),
+                             ("class", "classes"), ("buzz", "buzzes"), ("entry", "entries"), ("key", "keys"),
+                             ("day", "days"), ("map", "maps"), ("local batch", "local batches"), ("y", "ys"),
+                             ("FBX", "FBXs"), ("KEY", "KEYs")):
+            with self.subTest(noun=noun):
+                self.assertEqual(StrUtils.counted(2, noun), "2 " + plural)
+        self.assertEqual(StrUtils.counted(2, "matrix", "matrices"), "2 matrices")
+
     def test_truncate_start(self):
         """Test truncate from start (default)."""
         self.assertEqual(StrUtils.truncate("12345678", 4), "..5678")
