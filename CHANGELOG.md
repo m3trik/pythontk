@@ -1,6 +1,8 @@
 # pythontk — Changelog
 
 ## 2026
+- **2026-11-30 -- Fixed: a count takes English's regular plurals (`str_utils/_str_utils.py` `StrUtils.counted`).** It added "s" alone, so "11 meshs" and "3 entrys"; `-s`, `-x`, `-z`, `-ch` and `-sh` now take "es", a consonant and `y` "ies", the rest "s"; an irregular plural is still given (`plural=`).
+  - Test(s): `tests/test_str.py` new `test_counted_takes_the_regular_plurals_english_spells` (red first); affected, 762 passed.
 - **2026-11-29 -- Fixed: a chip names a take only where its row plays one (`core_utils/engines/shots/manifest/manifest_actions.py` `ManifestActions.chip`).** Found reviewing the chip that says its take: `show`, `highlight` and `hide` take a Clip that only times their row (it shows during that take), and their chips named it as if they played it (`Highlight A01_1`). The take follows the block only for a word that plays one (its `take`): `Use A01_1`, `Highlight`.
   - Test(s): `tests/test_shots_manifest_actions.py` `test_a_chip_says_its_block_and_what_makes_it_that_child` (four new cases, red first: "Show A01_1" for "Show"); the module, 60 passed.
 - **2026-11-29 -- Fixed: a help spec's tag left open, or closed out of order, is the spec's error (`str_utils/tooltip_format.py` `TooltipFormat._md_inline`).** Only `<code>` was held to its pair, so `Run <b>x now` wrote `Run **x now` into a guide, a stray `</code>` an empty span, and an open `<kbd>` passed silently. Each now raises `ValueError` naming the tag; every panel's card in the workspace still renders.
