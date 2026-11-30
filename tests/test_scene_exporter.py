@@ -338,7 +338,7 @@ class TestRunLog(unittest.TestCase):
     def test_a_cancelled_run_says_so(self):
         self.exporter._export_cancelled = True
         self._export("hero")
-        self.assertIn("Export cancelled", self._read_log())
+        self.assertIn("Export canceled", self._read_log())
 
     def test_the_panel_gets_a_link_to_the_log(self):
         import io
