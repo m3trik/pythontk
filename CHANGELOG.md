@@ -1,6 +1,8 @@
 # pythontk — Changelog
 
 ## 2026
+- **2026-11-29 -- Fixed: a chip names a take only where its row plays one (`core_utils/engines/shots/manifest/manifest_actions.py` `ManifestActions.chip`).** Found reviewing the chip that says its take: `show`, `highlight` and `hide` take a Clip that only times their row (it shows during that take), and their chips named it as if they played it (`Highlight A01_1`). The take follows the block only for a word that plays one (its `take`): `Use A01_1`, `Highlight`.
+  - Test(s): `tests/test_shots_manifest_actions.py` `test_a_chip_says_its_block_and_what_makes_it_that_child` (four new cases, red first: "Show A01_1" for "Show"); the module, 60 passed.
 - **2026-11-29 -- Fixed: a help spec's tag left open, or closed out of order, is the spec's error (`str_utils/tooltip_format.py` `TooltipFormat._md_inline`).** Only `<code>` was held to its pair, so `Run <b>x now` wrote `Run **x now` into a guide, a stray `</code>` an empty span, and an open `<kbd>` passed silently. Each now raises `ValueError` naming the tag; every panel's card in the workspace still renders.
   - Test(s): `tests/test_tooltip_format.py` new `test_markdown_refuses_a_tag_left_open_or_closed_unopened` (red first); the module, 80 passed.
 - **2026-11-29 -- The Scene Exporter's log ends on "Export canceled" (`core_utils/engines/scene_export/scene_exporter.py`), and a cancel reads "canceled before ...".** American spelling, as the guide quotes it; `export_cancelled` and `OperationCancelled` keep their public names.

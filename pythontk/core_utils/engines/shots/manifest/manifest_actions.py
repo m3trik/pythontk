@@ -283,7 +283,8 @@ class ManifestActions(_ManifestActionsInternal):
         cells: Optional[Mapping[str, Any]] = None,
     ) -> str:
         """A row as a chip says it: its block, the take it plays where its Clip cell names one
-        (``Use A01_1``), then what makes it that child (``Use A07 hold``, ``Highlight ring``),
+        (``Use A01_1``; a word that plays none, whose Clip only times its row, names none),
+        then what makes it that child (``Use A07 hold``, ``Highlight ring``),
         then its label and where it goes (``Button 'YES' -> B05``). A
         row that is several children names each, in the block's order, joined by commas
         (``Ghost opacity, framed, shell``): a child's name may be two words (``after
@@ -300,7 +301,7 @@ class ManifestActions(_ManifestActionsInternal):
             declared = ManifestActions.built_in().get(word)
         parts = [word.replace("_", " ").title()] if word else []
         clip = str((cells or {}).get("clip") or "").strip()
-        if clip:
+        if clip and (declared or {}).get("take"):
             parts.append(clip)
         named = [
             c["name"]
