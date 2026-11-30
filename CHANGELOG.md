@@ -1,6 +1,8 @@
 # pythontk — Changelog
 
 ## 2026
+- **2026-11-30 -- `StrUtils.counted`: its rules read a lowercase ending (`str_utils/_str_utils.py`).** An uppercase noun is an acronym and takes "s" ("FBXs"), irregular and Latin plurals are given (`plural=`), and the docstring says why a full inflection library was not taken (the core's first dependency). Visible: Texture Combine's "N meshes", "N source meshes".
+  - Test(s): `tests/test_str.py` `test_counted_takes_the_regular_plurals_english_spells` adds "class", "buzz", "y", "FBX", "KEY"; the module, 248 passed.
 - **2026-11-30 -- Fixed: a count takes English's regular plurals (`str_utils/_str_utils.py` `StrUtils.counted`).** It added "s" alone, so "11 meshs" and "3 entrys"; `-s`, `-x`, `-z`, `-ch` and `-sh` now take "es", a consonant and `y` "ies", the rest "s"; an irregular plural is still given (`plural=`).
   - Test(s): `tests/test_str.py` new `test_counted_takes_the_regular_plurals_english_spells` (red first); affected, 762 passed.
 - **2026-11-29 -- Fixed: a chip names a take only where its row plays one (`core_utils/engines/shots/manifest/manifest_actions.py` `ManifestActions.chip`).** Found reviewing the chip that says its take: `show`, `highlight` and `hide` take a Clip that only times their row (it shows during that take), and their chips named it as if they played it (`Highlight A01_1`). The take follows the block only for a word that plays one (its `take`): `Use A01_1`, `Highlight`.

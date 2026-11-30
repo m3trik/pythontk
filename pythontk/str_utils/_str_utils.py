@@ -1077,6 +1077,11 @@ class StrUtils(
         ``"s"``), or *plural* where the word is irregular.
 
         Product copy says ``"1 row"`` and ``"31 rows"``, never ``"1 row(s)"``.
+        The rules read a lowercase ending: an uppercase noun is an acronym and
+        takes ``"s"`` (``"FBXs"``). Irregular and Latin plurals (``"vertices"``,
+        ``"matrices"``, ``"leaves"``, ``"quizzes"``) are given as *plural*: a full
+        inflection library (``inflect``) would be the core's first dependency for
+        the handful of words product copy counts.
 
         Parameters:
             n: The count; a whole float reads as an integer (``1.0`` -> ``"1"``).
@@ -1097,7 +1102,7 @@ class StrUtils(
             return f"{shown} {plural}"
         if noun.endswith(("s", "x", "z", "ch", "sh")):
             return f"{shown} {noun}es"
-        if len(noun) > 1 and noun.endswith("y") and noun[-2].lower() not in "aeiou":
+        if len(noun) > 1 and noun.endswith("y") and noun[-2] not in "aeiou":
             return f"{shown} {noun[:-1]}ies"
         return f"{shown} {noun}s"
 

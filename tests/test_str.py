@@ -513,8 +513,9 @@ class StrTest(BaseTestCase):
         """Bug: "11 meshs" (Texture Combine's report). Fixed: 2026-11-30. -s, -x, -z, -ch and -sh take "es", a
         consonant and y "ies"; a vowel and y, and every other ending, "s"; an irregular plural is still given."""
         for noun, plural in (("mesh", "meshes"), ("match", "matches"), ("box", "boxes"), ("status", "statuses"),
-                             ("entry", "entries"), ("key", "keys"), ("day", "days"), ("map", "maps"),
-                             ("local batch", "local batches")):
+                             ("class", "classes"), ("buzz", "buzzes"), ("entry", "entries"), ("key", "keys"),
+                             ("day", "days"), ("map", "maps"), ("local batch", "local batches"), ("y", "ys"),
+                             ("FBX", "FBXs"), ("KEY", "KEYs")):
             with self.subTest(noun=noun):
                 self.assertEqual(StrUtils.counted(2, noun), "2 " + plural)
         self.assertEqual(StrUtils.counted(2, "matrix", "matrices"), "2 matrices")
