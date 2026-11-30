@@ -193,6 +193,15 @@ class TestHelpSpec(unittest.TestCase):
             with self.subTest(body=body), self.assertRaises(ValueError):
                 TooltipFormat.markdown(body=body)
 
+    def test_markdown_refuses_a_tag_left_open_or_closed_unopened(self):
+        """Bug: only <code> was held to its pair, so ``Run <b>x now`` wrote ``Run **x now``, a stray
+        ``</code>`` an empty span and an open <kbd> passed silently. Fixed: 2026-11-29. Each of these is the
+        spec's error, as a guide would draw what the card does not."""
+        for body in ("Run <b>x now", "a </b> b", "Run x</code> now", "Press <kbd>Esc", "<i>a<b>b</i></b>"):
+            with self.subTest(body=body), self.assertRaises(ValueError):
+                TooltipFormat.markdown(body=body)
+        self.assertEqual(TooltipFormat.markdown(body="<b><i>a</i></b> <br> b"), "***a*** <br> b\n")
+
     def test_both_renderers_read_a_kbd_tag_in_any_case(self):
         """Bug: ``markdown`` lowercased <KBD> to a key, ``fmt`` left it unchipped. Fixed: 2026-11-29."""
         self.assertIn(TooltipFormat.kbd("Esc"), TooltipFormat.fmt(steps=["Press <KBD>Esc</KBD>."]))

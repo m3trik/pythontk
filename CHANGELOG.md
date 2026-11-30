@@ -1,6 +1,8 @@
 # pythontk — Changelog
 
 ## 2026
+- **2026-11-29 -- Fixed: a help spec's tag left open, or closed out of order, is the spec's error (`str_utils/tooltip_format.py` `TooltipFormat._md_inline`).** Only `<code>` was held to its pair, so `Run <b>x now` wrote `Run **x now` into a guide, a stray `</code>` an empty span, and an open `<kbd>` passed silently. Each now raises `ValueError` naming the tag; every panel's card in the workspace still renders.
+  - Test(s): `tests/test_tooltip_format.py` new `test_markdown_refuses_a_tag_left_open_or_closed_unopened` (red first); the module, 80 passed.
 - **2026-11-29 -- The Scene Exporter's log ends on "Export canceled" (`core_utils/engines/scene_export/scene_exporter.py`), and a cancel reads "canceled before ...".** American spelling, as the guide quotes it; `export_cancelled` and `OperationCancelled` keep their public names.
   - Test(s): `tests/test_scene_exporter.py`, 44 passed.
 - **2026-11-29 -- Help specs: what a renderer cannot draw is the spec's error, and both renderers read a key tag alike (`str_utils/tooltip_format.py` `TooltipFormat.markdown`, `fmt`; `mapping/words/ghost.json`).** `markdown` dropped an unclosed `<code>`'s text and wrote a tag's delimiter ahead of a code span; it raises `ValueError` for either now, as it does for a tag with no markdown form. `fmt` chips `<KBD>` as `markdown` reads it, and takes a row's or bullet's value that is not text again (the key chips made it raise). Ghost's `opacity` child reads "At the opacity the row gives" in the "+" menu (it was "At an opacity of the row's").

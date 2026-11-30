@@ -82,9 +82,10 @@ class _TooltipFormatInternal:
     @classmethod
     def _md_inline(cls, text) -> str:
         """*text*'s inline tags (:data:`_HELP_INLINE`) as markdown, its text escaped so markdown shows it as
-        written (``__KEY__`` would read as bold). A tag with no markdown form, an unclosed ``<code>`` or a tag
-        inside one (a code span holds no markup) raises ``ValueError``."""
-        out, code = [], None  # code: an open <code>'s text, gathered raw
+        written (``__KEY__`` would read as bold). A tag with no markdown form, a tag inside ``<code>`` (a code
+        span holds no markup), a tag left open, or one closed that is not the innermost open one raises
+        ``ValueError``: a guide would draw what the card does not."""
+        out, code, open_tags = [], None, []  # code: an open <code>'s text, gathered raw
         for index, part in enumerate(_TAG_SPLIT_RE.split(str(text))):
             if not part:
                 continue
@@ -104,6 +105,14 @@ class _TooltipFormatInternal:
                 )
             if code is not None and not (name == "code" and closing):
                 raise ValueError(f"<{name}> inside <code>: a code span holds no markup")
+            if name != "br":
+                if not closing:
+                    open_tags.append(name)
+                elif not open_tags or open_tags[-1] != name:
+                    held = f"<{open_tags[-1]}> is open" if open_tags else "none is open"
+                    raise ValueError(f"</{name}> closes no open <{name}>: {held}")
+                else:
+                    open_tags.pop()
             if name == "code":
                 if not closing:
                     code = []
@@ -119,8 +128,8 @@ class _TooltipFormatInternal:
                 out.append("</kbd>" if closing else "<kbd>")
             else:
                 out.append(cls._HELP_INLINE[name])
-        if code is not None:
-            raise ValueError("an unclosed <code>")
+        if open_tags:
+            raise ValueError(f"an unclosed <{open_tags[-1]}>")
         return "".join(out)
 
     #: Opens the container a wrapped rich tooltip is emitted in. Qt squeezes rich
