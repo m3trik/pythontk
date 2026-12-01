@@ -183,6 +183,17 @@ class TestApply(unittest.TestCase):
         self.assertEqual([o.name for o in edits.apply(_sheet())[1].objects], ["latch"], "reverted: gone")
         with self.assertRaises(ValueError):
             edits.add_object("A02", "lever", [])
+        # The review: an object the sheet lists with an edit of its own is never overwritten.
+        edits.set_object("A02", "latch", "hidden", True)
+        with self.assertRaises(ValueError):
+            edits.add_object("A02", "latch", ["show"])
+        self.assertEqual(edits.object_record("A02", "latch"), {"hidden": True})
+        # One in a step added here is no stale edit; one left with no behavior goes.
+        sid = edits.add_step("A01")
+        edits.add_object(sid, "lever", ["highlight"])
+        self.assertEqual(edits.stale(_sheet()), [])
+        edits.set_object(sid, "lever", "behaviors", [], sheet=[])
+        self.assertNotIn(sid, edits.objects, "nothing to do: gone")
 
     def test_hidden_steps_are_left_out(self):
         edits = ManifestEdits()

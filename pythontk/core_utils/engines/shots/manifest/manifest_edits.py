@@ -600,9 +600,9 @@ class ManifestEdits(_ManifestEditsInternal):
             step = by_id.get(home)
             for name, record in records.items():
                 if record.get("added"):
-                    if step is None:
+                    if home not in known:
                         out.append(f"{home} / {name}: no such step to add it to")
-                    elif any(o.name == name and not o.sheet.get("added") for o in step.objects):
+                    elif step is not None and any(o.name == name and not o.sheet.get("added") for o in step.objects):
                         out.append(f"{home} / {name}: the sheet lists it now")
                     continue
                 if step is None or self._find(step, name) is None:
@@ -740,6 +740,8 @@ class ManifestEdits(_ManifestEditsInternal):
             record.pop(field, None)
         else:
             record[field] = value
+        if record.get("added") and field == "behaviors" and not record.get("behaviors"):
+            record.clear()  # an object added here with nothing to do goes
         if not record:
             del records[sheet_name]
         if not records:
@@ -751,14 +753,18 @@ class ManifestEdits(_ManifestEditsInternal):
         :meth:`revert_object` takes it away again.
 
         Raises:
-            ValueError: An empty name or step, or no behavior.
+            ValueError: An empty name or step, no behavior, or an object of that name the sheet lists there with edits
+                of its own (hidden, moved: show it again, or edit it, instead).
         """
         step_id, name = str(step_id).strip(), str(name).strip()
         if not step_id or not name:
             raise ValueError("An added object needs its step and its name")
         if not behaviors:
             raise ValueError("Give the added object a behavior: what it does in the step")
-        self.objects.setdefault(step_id, {})[name] = {"added": True, "behaviors": [str(b) for b in behaviors]}
+        records = self.objects.setdefault(step_id, {})
+        if records.get(name) and not records[name].get("added"):
+            raise ValueError(f"The sheet lists '{name}' in {step_id} with edits of its own: show it again, or edit it")
+        records[name] = {"added": True, "behaviors": [str(b) for b in behaviors]}
 
     def revert_step(self, step_id: str, field: Optional[str] = None) -> bool:
         """Drop *step_id*'s edit of *field* (every field when ``None``).

@@ -1,6 +1,8 @@
 # pythontk — Changelog
 
 ## 2026
+- **2026-12-01 -- Fixed, from the review: an added object never overwrites the edits of an object the sheet lists (`ManifestEdits.add_object` raises); one in a step added here is no stale edit; one left with no behavior goes (`manifest_edits.py`).**
+  - Test(s): `tests/test_manifest_edits.py` `test_an_added_object_joins_its_step_its_behaviors_each_added`; the module, 46 passed.
 - **2026-12-01 -- Changed: a step's Description is its own column; Notes are production notes (`core_utils/engines/shots/manifest/manifest_model.py` new `ColumnMap.notes`, the cell format's reader; `mapping/interactive.json`, `linear.json` and their starters: `Description` after Step Name, `Notes` its own field; `docs/build_sheets.md`).** The user (2026-12-01): the template read Notes as the description, so a sheet's long shot description sat in the production notes. A sheet in cells writes the shot's description on a step's row (`BuilderStep.description`, for people: a step that writes none says its rows back); `Step Contents` heads the same column; Notes are a column of their own, never read.
   - Test(s): `tests/test_shots_manifest_actions.py` new `test_a_steps_description_is_its_own_column_and_notes_stay_notes`; the manifest modules, 1339 passed.
 - **2026-12-01 -- Added: an object added to a step, a Local Edit (`core_utils/engines/shots/manifest/manifest_edits.py` new `ManifestEdits.add_object`, field `added`).** The Shot Manifest's Add Object: an object the sheet does not list, given to a step with its behaviors (each an added one); `stale` never flags it, `revert_object` takes it away.
