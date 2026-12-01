@@ -13,6 +13,9 @@
         "effect": "move",
         "look": "ring"
     },
+    "distinct": [
+        "where"
+    ],
     "when": "start",
     "settings": {
         "when": {

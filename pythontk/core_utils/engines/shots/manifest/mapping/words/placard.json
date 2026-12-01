@@ -1,0 +1,16 @@
+{
+    "made": "write its words in the step's Placard cell",
+    "cells": [],
+    "acts": {
+        "trigger": "start",
+        "look": "page"
+    },
+    "when": "start",
+    "settings": {},
+    "says": "The placard shows the step's page",
+    "aka": [
+        "page",
+        "on-screen text",
+        "instructions"
+    ]
+}

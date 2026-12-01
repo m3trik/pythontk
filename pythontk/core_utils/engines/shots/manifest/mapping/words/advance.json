@@ -1,0 +1,19 @@
+{
+    "made": "a step that offers no choice goes on by itself; for one that waits, add a button",
+    "hidden": true,
+    "cells": [
+        "to"
+    ],
+    "acts": {
+        "trigger": "end",
+        "effect": "advance"
+    },
+    "when": "end",
+    "settings": {},
+    "says": "The step goes on by itself once done and heard[ to {to}]",
+    "aka": [
+        "auto advance",
+        "goes on",
+        "next step"
+    ]
+}

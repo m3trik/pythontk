@@ -11,6 +11,9 @@
         "trigger": "start",
         "effect": "play"
     },
+    "distinct": [
+        "clip"
+    ],
     "take": true,
     "when": "start",
     "settings": {

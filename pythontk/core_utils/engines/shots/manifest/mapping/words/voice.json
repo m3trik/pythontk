@@ -1,0 +1,16 @@
+{
+    "made": "write its words in the step's Voice cell, its file in Audio",
+    "cells": [],
+    "acts": {
+        "trigger": "start",
+        "effect": "speak"
+    },
+    "when": "start",
+    "settings": {},
+    "says": "The step's narration plays",
+    "aka": [
+        "narration",
+        "voice over",
+        "audio"
+    ]
+}

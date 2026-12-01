@@ -5243,15 +5243,18 @@ class TestThePlacingRowsHelpers(_EngineCase):
     def test_two_rows_of_one_placing_word_and_target_in_a_step_are_told_apart_only_by_a_where(self):
         from pythontk.core_utils.engines.shots.manifest.manifest_actions import ManifestActions
 
-        actions = {"picture": {"places": "view", "settings": {"where": {"type": "object"}}}, "highlight": {}}
+        actions = {"picture": {"places": "view", "distinct": ["where"], "settings": {"where": {"type": "object"}}}, "highlight": {}}
         rows = [{"word": "picture", "assets": ["DIALS"], "settings": {}},
                 {"word": "picture", "assets": ["DIALS"], "settings": {}},
                 {"word": "picture", "assets": ["DIALS"], "settings": {"where": "CAM_WIDE"}},
                 {"word": "highlight", "assets": ["DIALS"], "settings": {}},
                 {"word": "highlight", "assets": ["DIALS"], "settings": {}}]
         found = [(n, issue[1]) for n, issue, warn in ManifestActions.check_step(rows, actions, {}, "A01", ["A01"]) if not warn]
-        self.assertEqual([n for n, _ in found], [1], "the second unnamed picture of one target; a named one, or a word that places nothing, is fine")
+        # The maintainer (2026-11-30, "a row has a key"): a word with no key is one to an object in a step, so the
+        # second highlight is said too, once (by the key, not the helper).
+        self.assertEqual([n for n, _ in found], [1, 4], "the second unnamed picture of one target, and the second highlight; a named picture is fine")
         self.assertIn("where=<name>", found[0][1])
+        self.assertIn("one to an object in a step", found[1][1])
 
     def test_the_check_keys_on_the_helpers_name_so_two_rows_sharing_one_are_said(self):
         """Bug: the check keyed on the Target as written while the helper kept

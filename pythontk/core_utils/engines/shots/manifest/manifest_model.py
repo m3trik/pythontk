@@ -623,6 +623,14 @@ class _ManifestModelInternal(object):
                     "(each row's issues name its cell and the fix)."
                 )
 
+        if cell_rows:
+            # The rows each step written in cells makes of its own cells and rows (its page, its voice, its going on).
+            made = ManifestActions.step_rows(
+                [step for step in steps if step.step_id in celled], actions, getattr(col_map, "every_page", False)
+            )
+            for step in steps:
+                step.made = made.get(step.step_id, [])
+
         if any(spec.get("take") for spec in actions.values()):
             # A template with a word that plays a take: each step names the takes its rows
             # play, in row order (none for a step that only speaks). A sheet of sentences
@@ -987,6 +995,10 @@ class BuilderStep:
     #: recipe where its keys are written (``EffectRecipe.for_row``). A look not
     #: listed is keyed as the recipe has it.
     look_settings: Dict[Tuple[str, str], Dict[str, Any]] = field(default_factory=dict)
+    #: The rows the step makes of its own cells and rows (``ManifestActions.step_rows``: its
+    #: ``placard``, ``voice`` and ``advance``), each ``{"word", "settings", "assets", ...}``: shown
+    #: and built beside :attr:`rows`, never written back to a sheet. Empty for a sheet of sentences.
+    made: List[Dict[str, Any]] = field(default_factory=list)
 
     def sheet_issues(self) -> List[Tuple[str, str]]:
         """What the sheet's own check found in the step, ``[(status, text)]`` in sheet order:
@@ -1878,9 +1890,11 @@ class ColumnMap(SchemaSpec):
     actions: Dict[str, Dict[str, Any]] = SchemaSpec.spec_field(
         help=(
             "The words an Action cell (the `action` column of `row_pass`) may hold, "
-            "each declared: `{word: {family, cells, needs, needs_any, distinct, take, when, places, settings, says}}` "
+            "each declared: `{word: {family, cells, needs, needs_any, distinct, take, when, places, settings, says, made, hidden}}` "
             "(`ManifestActions`): `needs_any` groups cells or settings of which one is filled; `distinct` lists "
-            "the cells no two rows of the word share in one step (two buttons of one Label); `places` says "
+            "the cells or settings that tell two rows of the word apart in one step (two buttons of one Label; "
+            "none: one row of it to an object, or to the step); `made`: a step makes its row of its own cells, "
+            "never written in Action; `hidden`: the manifests' tables hide its chips until one needs a look; `places` says "
             "what a word that places something places it for (`stand`, `point`, `view`, `hold`), its object "
             "named by its `where` setting (type `object`). A template that declares them is in the cell format: a "
             "row with an Action is read by its cells (Target, and the `with`, `clip`, "
@@ -1935,6 +1949,15 @@ class ColumnMap(SchemaSpec):
         choices=_ManifestModelInternal.STEP_LOOKS,
         example="leave",
         default="key",
+    )
+    every_page: bool = SchemaSpec.spec_field(
+        help=(
+            "Every step shows a page on the placard, whatever it holds: each gets its `placard` row "
+            "(ManifestActions.step_rows). Off: a step shows one where its Placard cell is filled, a "
+            "row of it is triggered from the placard, or a list is up over it. The `pages` option sets it."
+        ),
+        example=True,
+        default=False,
     )
     step_pattern: Tuple[str, ...] = SchemaSpec.spec_field(
         help=(
