@@ -6,10 +6,12 @@
             "Number"
         ],
         "description": [
-            "Step Contents",
             "Description",
+            "Step Contents",
             "Contents",
-            "Details",
+            "Details"
+        ],
+        "notes": [
             "Notes"
         ],
         "assets": [

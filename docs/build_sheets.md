@@ -20,7 +20,7 @@ templates folder the Shot Manifest's column picker opens.
 
 | Template | For | Columns |
 |:---|:---|:---|
-| `linear` | Animated procedures: rendered video, a web click-through | Step, Step Name, Voice, Audio, Action, Target, Settings, Notes |
+| `linear` | Animated procedures: rendered video, a web click-through | Step, Step Name, Description, Voice, Audio, Action, Target, Settings, Notes |
 | `interactive` | A step-by-step task in desktop or VR (work instructions, a demo, a walk-through) | Linear's, plus Placard, With, Clip, Members, Label and To |
 | `default` | Any sheet, including one written before this format | Whatever it finds; object names inferred from the prose where none are listed |
 
@@ -36,8 +36,8 @@ and never replaces a file (`Mapping.new_sheet`; the starter itself: `Mapping.sta
 
 A sheet is one table with two kinds of row.
 
-- A **step row** has a Step ID and is the step alone: its name, its narration, what the user reads,
-  and where it goes by itself. It holds no action.
+- A **step row** has a Step ID and is the step alone: its name, its description, its narration, what
+  the user reads, and where it goes by itself. It holds no action.
 - An **action row** has no Step ID, belongs to the step above it, and says one thing that happens: one
   word in Action, and the cells that word takes.
 
@@ -64,6 +64,7 @@ issue (*a step's row holds no action: write this one on the row below it*).
 |:---|:---|:---|
 | Step | step | The step's ID; a row with none belongs to the step above |
 | Step Name | step | Its title |
+| Description | step | What happens in the step, for people: the shot's description. Never read; a step that writes none says its rows back. A sheet's older `Step Contents` header reads as it |
 | Voice | step | The narration, as spoken |
 | Placard | step | (Interactive) what the user reads; empty: nothing shown |
 | Audio | step | The narration's clip file, where one exists |
@@ -75,7 +76,7 @@ issue (*a step's row holds no action: write this one on the row below it*).
 | Label | action | The words it shows: a button's, a typed answer, a list item, a caption |
 | To | both | Where it goes: `next`, a step's ID, `restart`, `exit`, `retry`. On a step row: where the step goes by itself once done (empty: the next step) |
 | Settings | both | `name=value; name=value`, over the word's defaults. On a step row: the step's own, where its template declares any (`step_settings`) |
-| Notes | both | Comments for people. Never read; a sheet may leave the column out |
+| Notes | both | Production notes for people (a step's, an object's). Never read; a sheet may leave the column out |
 
 Step Name, Voice and Placard are what a viewer meets: free prose, never parsed, the columns a client
 reviews and rewords. Header aliases are template data, so a sheet that calls its narration "Narration" or
