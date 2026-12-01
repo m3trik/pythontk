@@ -149,7 +149,8 @@ class TestWordsAndSettings(unittest.TestCase):
 
     def test_the_built_in_templates_declare_their_words(self):
         interactive = Mapping.load_mapping("interactive")["columns"]["actions"]
-        self.assertEqual(len(interactive), 17)
+        self.assertEqual(len(interactive), 20, "the 17 words a sheet writes and the 3 its steps make")
+        self.assertEqual(sorted(w for w, d in interactive.items() if d.get("made")), ["advance", "placard", "voice"])
         self.assertEqual(ManifestActions.validate_actions(interactive), [])
         linear = Mapping.load_mapping("linear")["columns"]["actions"]
         self.assertEqual(
@@ -304,7 +305,8 @@ class TestTheDeclarationIsRestatedAlike(unittest.TestCase):
             with self.subTest(name):
                 sheet = str(Mapping.starter_sheet(name))
                 steps = Mapping.resolve(sheet, name=name)
-                declared = set(Mapping.load_mapping(name)["columns"]["actions"])
+                # Every word a sheet writes; one its steps make (made) is never written in Action.
+                declared = {w for w, d in Mapping.load_mapping(name)["columns"]["actions"].items() if not d.get("made")}
                 self.assertEqual(
                     {row.get("word", "") for step in steps for row in step.rows},
                     declared,
@@ -404,10 +406,10 @@ class TestTheDeclarationIsRestatedAlike(unittest.TestCase):
         computed from where its primitives act, never declared, and every word of every
         template matches exactly one of the four (a row for people, none)."""
         expected = {
-            "Placard": ["button", "answer", "picture", "list", "check"],
+            "Placard": ["button", "answer", "picture", "list", "check", "placard"],
             "Interact": ["select", "grab", "return", "use"],
             "Hints": ["highlight", "point", "ghost"],
-            "Scene": ["show", "hide", "set", "play", "travel"],
+            "Scene": ["show", "hide", "set", "play", "travel", "voice", "advance"],
         }
         for template in ("interactive", "linear"):
             actions = Mapping.load_mapping(template)["columns"]["actions"]
@@ -869,7 +871,7 @@ class TestRowsReadByCells(unittest.TestCase):
             "use needs its Target: write the part it is about, by its scene name", texts
         )
         self.assertIn(
-            "use has no setting 'speed': clear it, or write one of hold, release, trigger", texts
+            "use has no setting 'speed': clear it, or write one of after, hold, release, trigger", texts
         )
 
     def test_two_settings_split_by_a_comma_are_said_as_that(self):
@@ -916,11 +918,141 @@ class TestRowsReadByCells(unittest.TestCase):
                 ),
             ],
         )
+
+    def test_a_steps_own_rows_are_made_from_its_cells_and_its_rows(self):
+        """The maintainer (2026-11-30, revision 7): "no behind the scenes magic that can't be
+        adjusted". A step's page, narration and going on were built with no row behind them, so
+        nothing on its line could be clicked or set. The reader makes them rows of their own:
+        ``placard`` where the step's Placard cell is filled, a row of it is triggered from the
+        placard (a button, an answer) or a list is up over it; ``voice`` where its Voice or
+        Audio cell is filled; ``advance`` where no row of it is triggered from the placard.
+        Added: 2026-11-30"""
+        steps = _read(
+            "S01,Intro,Welcome.,Read this,,button,,,,,Begin,next,,",
+            "S02,Look,Look at the lamp.,,,highlight,LAMP,,,,,,,",
+            'S03,List,Check both.,,,list,,,,,"Lamp\nDoor",,,',
+            "S04,Lamp,The lamp.,,,check,,,,,Lamp,,,",
+            "S05,Door,,,,check,,,,,Door,,,",
+            "S06,After,Done.,,,highlight,LAMP,,,,,,,",
+        )
+        actions = Mapping.load_mapping("interactive")["columns"]["actions"]
+        made = ManifestActions.step_rows(steps, actions)
+        self.assertEqual(
+            {sid: [(r["word"], r.get("placard", "")) for r in rows] for sid, rows in made.items()},
+            {
+                "S01": [("placard", "Read this"), ("voice", "")],
+                "S02": [("voice", ""), ("advance", "")],
+                "S03": [("placard", ""), ("voice", ""), ("advance", "")],
+                "S04": [("placard", ""), ("voice", ""), ("advance", "")],
+                "S05": [("placard", ""), ("advance", "")],
+                "S06": [("voice", ""), ("advance", "")],
+            },
+            "a list is up over S03 through S05, the step of its last check; S05 has no Voice",
+        )
+        every = ManifestActions.step_rows(steps, actions, every_page=True)
+        self.assertTrue(all(rows[0]["word"] == "placard" for rows in every.values()), "a page on every step, where the course asks")
+        self.assertEqual(ManifestActions.chip("advance", actions["advance"], {}, {"to": "B05"}), "Advance → B05")
+
+        written = _read("S01,Intro,Welcome.,,,placard,,,,,Read this,,,")
+        self.assertEqual(
+            _issues(written),
+            [
+                (
+                    "Action",
+                    "'placard' is made from its step, never written in Action: write its words in the step's Placard cell",
+                )
+            ],
+        )
+
+    def test_a_clash_is_found_whatever_the_order_of_a_steps_rows(self):
+        """The release review (2026-12-01): a row naming two objects registered only those up to
+        its first clash, so a later row's clash on its second object read clean. Added: 2026-12-01"""
+        actions = Mapping.load_mapping("interactive")["columns"]["actions"]
+        for order in (["DOOR"], ["DOOR", "LID"], ["LID"]), (["LID"], ["DOOR", "LID"], ["DOOR"]):
+            rows = [{"word": "highlight", "assets": list(a), "settings": {}} for a in order]  # a row naming two (its Members)
+            flagged = [i for i, _issue, _warn in ManifestActions.check_step(rows, actions, {}, "C01", ["C01"])]
+            self.assertEqual(flagged, [1, 2], order)
+
+    def test_a_row_is_its_object_its_block_and_its_blocks_key_and_no_two_share_one(self):
+        """The maintainer (2026-11-30), on a Fable run's proposal: "Adopt it". A row is told from
+        its step's others by its object, its block and the values of what its block declares
+        ``distinct``; a block that declares nothing is one to an object in a step. Two arrows at one
+        part from two sides (each its own ``where``) and one handle used twice in turn (``after``)
+        read clean; two highlights of one door, two arrows at one spot and two uses of one handle
+        at once did read with nothing said. Added: 2026-11-30"""
+        steps = _read(
+            "B02,Pump,Pump the handle.,,,use,HANDLE,,B02_1,,,,,",
+            ",,,,,use,HANDLE,,B02_2,,,,after=B02_1,",
+            ",,,,,point,VALVE,,,,,,where=VALVE_BACK,",
+            ",,,,,point,VALVE,,,,,,where=VALVE_FRONT,",
+            ",,,,,highlight,DOOR,,,,,,,",
+            ",,,,,highlight,DOOR,,,,,,mark=ring,",
+            ",,,,,highlight,LID,,,,,,,",
+            ",,,,,point,LAMP,,,,,,where=LAMP_TIP,",
+            ",,,,,point,LAMP,,,,,,where=lamp_tip,",
+            "B03,Twice,Use it.,,,use,LEVER,,B03_1,,,,,",
+            ",,,,,use,LEVER,,B03_2,,,,,",
+            ",,,,,list,,,,,,,,",
+            ",,,,,list,,,,,,,,",
+        )
+        self.assertEqual(
+            _issues(steps),
+            [
+                (
+                    "Action",
+                    "DOOR has an earlier highlight row in this step, and a highlight is one to an "
+                    "object in a step: keep one row and write its settings there, or move this one "
+                    "to a later step",
+                ),
+                (
+                    "Settings",
+                    "another point row of the step at LAMP has the same Where 'lamp_tip': give "
+                    "this one its own (where=<name>)",
+                ),
+                (
+                    "Settings",
+                    "another use row of the step at LEVER has no After either: give this one its "
+                    "own (after=<take>)",
+                ),
+                (
+                    "Action",
+                    "the step has an earlier list row, and a list is one to a step: keep one row "
+                    "and write its settings there, or move this one to a later step",
+                ),
+            ],
+        )
         actions = Mapping.load_mapping("interactive")["columns"]["actions"]
         self.assertEqual(
             {w: d["distinct"] for w, d in actions.items() if d.get("distinct")},
-            {"button": ["label"], "answer": ["label"]},
+            {
+                "answer": ["label"],
+                "button": ["label"],
+                "check": ["label"],
+                "picture": ["where", "image", "video"],
+                "play": ["clip"],
+                "point": ["where"],
+                "travel": ["where"],
+                "use": ["after"],
+            },
         )
+
+    def test_a_chip_says_its_rows_key(self):
+        """A chip tells two rows of one block on a line apart by their key: ``Point VALVE_BACK``,
+        ``Use B02_2 after B02_1``. Added: 2026-11-30"""
+        self.assertEqual(
+            ManifestActions.chip("point", settings={"where": "VALVE_BACK"}, cells={}),
+            "Point VALVE_BACK",
+        )
+        self.assertEqual(
+            ManifestActions.chip("use", settings={"after": "B02_1"}, cells={"clip": "B02_2"}),
+            "Use B02_2 after B02_1",
+        )
+        self.assertEqual(
+            ManifestActions.chip("play", settings={"after": "S01_1"}, cells={"clip": "S01_2"}),
+            "Play S01_2 after",
+            "play's key is its take, said already; its after stays a child",
+        )
+        self.assertEqual(ManifestActions.chip("point", settings={}, cells={}), "Point")
 
     def test_a_span_that_names_a_step_the_sheet_is_past_is_a_warning(self):
         """``until=A01`` on a row of B03 read with nothing said: the picture then never left. Added: 2026-11-25"""

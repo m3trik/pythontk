@@ -116,7 +116,10 @@
             "hide",
             "set",
             "play",
-            "travel"
+            "travel",
+            "placard",
+            "voice",
+            "advance"
         ],
         "cell_marks": [
             "Target",
@@ -280,6 +283,29 @@
                 "section": {
                     "label": "By section",
                     "tooltip": "Each section its own color, in sheet order."
+                }
+            }
+        },
+        "pages": {
+            "kind": "choice",
+            "section": "Sheet",
+            "label": "Pages",
+            "tooltip": "Which steps show a page on the placard.",
+            "default": "needed",
+            "choices": {
+                "needed": {
+                    "label": "Where a step shows one",
+                    "tooltip": "A step with Placard text, a button or an answer, or a list up over it.",
+                    "set": {}
+                },
+                "every": {
+                    "label": "On every step",
+                    "tooltip": "Every step shows a page: its Placard text, else its Voice line.",
+                    "set": {
+                        "columns": {
+                            "every_page": true
+                        }
+                    }
                 }
             }
         }

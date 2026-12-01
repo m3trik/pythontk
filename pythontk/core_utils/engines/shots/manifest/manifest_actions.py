@@ -57,7 +57,7 @@ import functools
 import json
 import re
 from types import MappingProxyType
-from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
 __all__ = ["ManifestActions"]
 
@@ -180,9 +180,9 @@ class ManifestActions(_ManifestActionsInternal):
         "trigger": {"start": "step", "end": "step", "after": "step", "select": "object", "hold": "object",
                     "near": "object", "button": "placard", "answer": "placard"},
         "effect": {"appear": "scene", "go": "scene", "state": "scene", "play": "scene", "move": "scene",
-                   "advance": "step", "grab": "hand", "return": "hand", "check": "placard"},
+                   "speak": "scene", "advance": "step", "grab": "hand", "return": "hand", "check": "placard"},
         "look": {"highlight": "object", "pointer": "object", "xray": "object", "ring": "scene",
-                 "list": "placard", "screen": "placard"},
+                 "list": "placard", "screen": "placard", "page": "placard"},
     }
     #: The groups both manifests list the words under, in their order: ``(name, what it holds,
     #: its rule over the surfaces a word's primitives act on)``. Disjoint: a word matches one.
@@ -193,8 +193,8 @@ class ManifestActions(_ManifestActionsInternal):
          lambda s: "placard" not in s.values() and (s.get("trigger") == "object" or s.get("effect") == "hand")),
         ("Hints", "marks an object; gone when its span ends",
          lambda s: s.get("look") == "object" and "effect" not in s),
-        ("Scene", "the scene changes by itself",
-         lambda s: s.get("effect") == "scene" and s.get("trigger") != "object"),
+        ("Scene", "the scene changes, and the task goes on, by itself",
+         lambda s: "placard" not in s.values() and s.get("trigger") != "object" and s.get("effect") in ("scene", "step")),
     )
 
     @staticmethod
@@ -209,6 +209,16 @@ class ManifestActions(_ManifestActionsInternal):
             if not path.stem.startswith("_"):
                 out[path.stem] = json.loads(path.read_text(encoding="utf-8"))
         return MappingProxyType(out)
+
+    @staticmethod
+    @functools.lru_cache(maxsize=None)
+    def shared_settings() -> Mapping[str, Mapping[str, Any]]:
+        """The settings every word takes, each as ``_settings.json`` declares it once (its type,
+        primitive, bounds and help), by name, read once: what a word file's own ``{}`` for a
+        setting means, where no template has merged them (:meth:`built_in`'s readers)."""
+        from pythontk.core_utils.engines.shots.manifest.mapping import Mapping as _Mapping
+
+        return MappingProxyType(json.loads(_Mapping.SETTINGS_FILE.read_text(encoding="utf-8")))
 
     @staticmethod
     @functools.lru_cache(maxsize=None)
@@ -284,8 +294,11 @@ class ManifestActions(_ManifestActionsInternal):
     ) -> str:
         """A row as a chip says it: its block, the take it plays where its Clip cell names one
         (``Use A01_1``; a word that plays none, whose Clip only times its row, names none),
-        then what makes it that child (``Use A07 hold``, ``Highlight ring``),
-        then its label and where it goes (``Button 'YES' -> B05``). A
+        then what makes it that child (``Use A07 hold``, ``Highlight ring``), then the values of
+        its key (``distinct``) that no cell says, which tell it from the line's other rows of its
+        block (``Point VALVE_BACK``, an object by its name; ``Use B02_2 after B02_1``), a child
+        only a key's setting makes said by that value, then its label and where it goes
+        (``Button 'YES' -> B05``). A
         row that is several children names each, in the block's order, joined by commas
         (``Ghost opacity, framed, shell``): a child's name may be two words (``after
         next``), so spaces alone would run them together. A child made only by a label or a
@@ -303,13 +316,26 @@ class ManifestActions(_ManifestActionsInternal):
         clip = str((cells or {}).get("clip") or "").strip()
         if clip and (declared or {}).get("take"):
             parts.append(clip)
+        own = (declared or {}).get("settings") or {}
+        keyed: Dict[str, str] = {}
+        for key in (declared or {}).get("distinct") or ():
+            value = str((settings or {}).get(key) or "").strip()
+            kind = (own.get(key) or {}).get("type") or (ManifestActions.shared_settings().get(key) or {}).get("type")
+            if key in own and value:
+                keyed[key] = value if kind == "object" else "%s %s" % (key, value)
         named = [
             c["name"]
             for c in ManifestActions.children_of(declared, settings, cells)
-            if c.get("settings") and c.get("name")
+            if c.get("settings")
+            and c.get("name")
+            and not (
+                set(c["settings"]) <= set(keyed)
+                and all(str(v) == "" for v in c["settings"].values())
+            )
         ]
         if named:
             parts.append(", ".join(named))
+        parts.extend(keyed.values())
         label = str((cells or {}).get("label") or "").strip()
         to = str((cells or {}).get("to") or "").strip()
         if label:
@@ -551,9 +577,13 @@ class ManifestActions(_ManifestActionsInternal):
                     "%r: a word is lower case with underscores (%r)"
                     % (word, ManifestActions.word(word))
                 )
+            own_settings = list(declared.get("settings") or {})
             for key in ("cells", "needs", "distinct"):
                 unknown = [
-                    c for c in declared.get(key) or () if c not in ManifestActions.CELLS
+                    c
+                    for c in declared.get(key) or ()
+                    if c not in ManifestActions.CELLS
+                    and not (key == "distinct" and c in own_settings)
                 ]
                 if unknown:
                     errors.append(
@@ -587,10 +617,17 @@ class ManifestActions(_ManifestActionsInternal):
                     c
                     for c in declared.get(key) or ()
                     if c not in (declared.get("cells") or ())
+                    and not (key == "distinct" and c in own_settings)
                 ]
                 if missing:
                     errors.append(
-                        "%r: %s %s, which its cells do not list" % (word, key, missing)
+                        "%r: %s %s, which its cells do not list%s"
+                        % (
+                            word,
+                            key,
+                            missing,
+                            " (nor its settings)" if key == "distinct" else "",
+                        )
                     )
             if declared.get("when") not in (None,) + ManifestActions.WHEN:
                 errors.append(
@@ -860,6 +897,14 @@ class ManifestActions(_ManifestActionsInternal):
             "to": bool(row.get("to")),
         }
         declared = actions.get(word)
+        if declared is not None and declared.get("made"):
+            issues.append(
+                (
+                    head("action"),
+                    "'%s' is made from its step, never written in Action: %s" % (word, declared["made"]),
+                )
+            )
+            return issues
         if declared is None:
             now = ManifestActions.former().get(word)
             found = ManifestActions.find(word, actions) if word and now is None else []
@@ -996,8 +1041,8 @@ class ManifestActions(_ManifestActionsInternal):
         """What is wrong between one step's rows and the sheet: ``[(row index, issue, is a warning)]``.
 
         A take two rows play, an effect row or an ``after`` naming a take its step lacks, a choice
-        going to a step the sheet lacks, two rows of a word sharing a cell the word declares
-        ``distinct`` (two buttons of one Label), two rows whose own helpers would share a name
+        going to a step the sheet lacks, two rows of a word on one object (or the step) sharing what the
+        word declares ``distinct`` (two buttons of one Label; a word declaring none: two rows at all), two rows whose own helpers would share a name
         (``ManifestPlacement.helper_names``); and, as a warning, a take not named for its step (its
         ID, or its ID and ``_<n>``) and a span that names a step the sheet has passed (what it
         shows would stay).
@@ -1211,23 +1256,184 @@ class ManifestActions(_ManifestActionsInternal):
                         False,
                     )
                 )
-        seen: Dict[Tuple[str, str, str], int] = {}
+        out.extend(ManifestActions._keyed(rows, actions, head, {n for n, _, warned in out if not warned}))
+        return out
+
+    @staticmethod
+    def _keyed(
+        rows: Sequence[Mapping[str, Any]],
+        actions: Mapping[str, Any],
+        head,
+        said: Set[int],
+    ) -> List[Tuple[int, Issue, bool]]:
+        """Two rows of a step that are one row: a row is its object, its block and the values of
+        what its block declares ``distinct`` (cells or settings), and no two rows of a step share
+        that. A block that declares nothing is one to an object in a step (one to a step, where it
+        names no object), on each object it names. The key's own primitive says how two stand together: a label, the
+        options of a choice; a ``where``, side by side, a helper each; a take, each its own;
+        ``after``, in turn. A row an earlier check of the step already refused (*said*) is left to
+        what it said.
+        """
+        out: List[Tuple[int, Issue, bool]] = []
+        seen: Dict[Tuple[Any, ...], int] = {}
         for n, row in enumerate(rows):
             word = row.get("word", "")
-            for key in (actions.get(word) or {}).get("distinct") or ():
-                said = " ".join(str(row.get(key) or "").split()).lower()
-                if said and seen.setdefault((word, key, said), n) != n:
-                    out.append(
+            declared = actions.get(word)
+            if not word or declared is None or n in said:
+                continue
+            keys = list(declared.get("distinct") or ())
+            cells = declared.get("cells") or ()
+            own = declared.get("settings") or {}
+
+            def value(key: str) -> str:
+                raw = row.get(key) if key in cells else (row.get("settings") or {}).get(key)
+                return " ".join(str(raw or "").split())
+
+            # A line is one object (a row naming several stands on each of theirs), or the step.
+            key = tuple(value(k).lower() for k in keys)
+            clashes = [a for a in row.get("assets") or [""] if seen.setdefault((word, a) + key, n) != n]  # each registered
+            target = clashes[0] if clashes else None
+            if target is None:
+                continue
+            at = " at %s" % target if target else ""
+            if not keys:
+                one = "one to an object in a step" if target else "one to a step"
+                text = "%s an earlier %s row%s, and a %s is %s: keep one row and write its settings there, or move this one to a later step" % (
+                    "%s has" % target if target else "the step has",
+                    word,
+                    " in this step" if target else "",
+                    word,
+                    one,
+                )
+                out.append((n, (head("action"), text), False))
+            elif all(k in cells for k in keys):
+                # A cell names it (two buttons of one Label): each needs its own.
+                out.append(
+                    (
+                        n,
                         (
-                            n,
-                            (
-                                head(key),
-                                "another %s row of the step has the %s '%s': give each its own"
-                                % (word, head(key), row.get(key)),
-                            ),
-                            False,
-                        )
+                            head(keys[0]),
+                            "another %s row of the step%s has the %s '%s': give each its own"
+                            % (word, at, " and ".join(head(k) for k in keys), " ".join(value(k) for k in keys)),
+                        ),
+                        False,
                     )
+                )
+            else:
+                names = " and ".join(k.title() for k in keys)
+                fix = ", ".join(
+                    "%s=<%s>"
+                    % (
+                        k,
+                        {"object": "name", "clip": "take"}.get(
+                            (own.get(k) or {}).get("type") or "", (own.get(k) or {}).get("type") or "value"
+                        ),
+                    )
+                    for k in keys
+                    if k not in cells
+                )
+                values = [value(k) for k in keys]
+                same = (
+                    "has the same %s '%s'" % (names, " ".join(v for v in values if v))
+                    if any(values)
+                    else "has no %s either" % names
+                )
+                out.append(
+                    (
+                        n,
+                        (
+                            head("settings"),
+                            "another %s row of the step%s %s: give this one its own (%s)" % (word, at, same, fix),
+                        ),
+                        False,
+                    )
+                )
+        return out
+
+    @staticmethod
+    def step_rows(
+        steps: Sequence[Any], actions: Mapping[str, Any], every_page: bool = False
+    ) -> Dict[str, List[Dict[str, Any]]]:
+        """The rows each step makes of its own cells and rows: the words a template declares
+        ``made``, by step ID, in the template's order of them. What both manifests show and build
+        beside the rows the sheet writes; never written in Action, never written back to a sheet.
+
+        - ``placard`` where the step's Placard cell is filled (its words in the row's ``placard``), a
+          row of the step is triggered from the placard (a button, an answer), or a list is up over
+          the step: from the list's step to the one before its span ends (``done``: through the step
+          of the last row that completes it; ``step``: it goes as its own step ends, and puts up no
+          page); on every step where *every_page*.
+        - ``voice`` where the step's Voice or Audio cell is filled.
+        - ``advance`` where no row of the step is triggered from the placard; its ``to`` is the
+          step row's To.
+
+        Parameters:
+            steps: The steps as the reader made them (``BuilderStep``): their ``rows`` (each read,
+                its ``word`` and ``settings``), ``audio`` (the Voice cell), ``to``, and the
+                pass-through ``placard_text`` and ``audio_file``.
+            actions: The template's declarations.
+            every_page: A page on every step (the course's option).
+        """
+        made = [w for w, d in actions.items() if w and (d or {}).get("made")]
+        if not made:
+            return {}
+
+        def surfaces(word: str) -> Dict[str, str]:
+            acts = (actions.get(word) or {}).get("acts") or {}
+            return {kind: ManifestActions.KINDS.get(kind, {}).get(name, "") for kind, name in acts.items()}
+
+        def rows_of(step: Any) -> List[Mapping[str, Any]]:
+            return [r for r in getattr(step, "rows", None) or () if r.get("word")]
+
+        ids = [getattr(step, "step_id", "") for step in steps]
+        up: set = set()  # the steps a list is up over
+        for i, step in enumerate(steps):
+            for row in rows_of(step):
+                declared = actions.get(row["word"]) or {}
+                done_by = declared.get("done_by")
+                if not done_by or surfaces(row["word"]).get("look") != "placard":
+                    continue
+                span = str(ManifestActions.setting(row, declared, "until") or "").strip()
+                if span.lower() == ManifestActions.SPAN_STEP:
+                    continue
+                end = len(steps)  # no end: up to the task's end
+                if span.lower() == ManifestActions.SPAN_DONE:
+                    last = -1
+                    for j in range(i, len(steps)):
+                        later = rows_of(steps[j])
+                        if j > i and any(r["word"] == row["word"] for r in later):
+                            break
+                        if any(r["word"] == done_by for r in later):
+                            last = j
+                    end = last + 1 if last >= 0 else len(steps)
+                elif span:
+                    named = [n for n, sid in enumerate(ids) if sid.upper() == span.upper().replace(".", "_")]
+                    end = named[0] if named else len(steps)
+                up.update(ids[i:max(end, i)])
+
+        out: Dict[str, List[Dict[str, Any]]] = {}
+        for step in steps:
+            sid = getattr(step, "step_id", "")
+            columns = step.pass_through if hasattr(step, "pass_through") else {}
+            chooses = any(surfaces(r["word"]).get("trigger") == "placard" for r in rows_of(step))
+            text = str(columns.get("placard_text") or "").strip()
+            wanted = {
+                "placard": every_page or bool(text) or chooses or sid in up,
+                "voice": bool(str(getattr(step, "audio", "") or "").strip() or str(columns.get("audio_file") or "").strip()),
+                "advance": not chooses,
+            }
+            rows = []
+            for word in made:
+                if not wanted.get(word):
+                    continue
+                row: Dict[str, Any] = {"word": word, "settings": {}, "assets": []}
+                if word == "placard" and text:
+                    row["placard"] = text
+                if word == "advance" and getattr(step, "to", ""):
+                    row["to"] = step.to
+                rows.append(row)
+            if rows:
+                out[sid] = rows
         return out
 
     @staticmethod

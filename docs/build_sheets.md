@@ -103,7 +103,7 @@ word: one mechanism, one plain word, one builder in each tool that runs the step
    callout in place of an arrow, a glide in place of a jump) adds a setting's value, and a project makes
    its own children by writing settings.
 
-The Interactive template's seventeen:
+The Interactive template's twenty: seventeen a sheet writes in Action, and three each step makes of its own cells and rows (`made`):
 
 | Group | Word | Happens | Cells (needed in bold) | Settings |
 |:---|:---|:---|:---|:---|
@@ -112,10 +112,11 @@ The Interactive template's seventeen:
 | | `picture` | start | Target, or an `image` or a `video` alone; Label (the caption) | `until` (a span; empty: its step), `where` (the camera), `image`, `video` (a file) |
 | | `list` | start | Label, an item a line | `until` (a span; empty: `done`, through the step of its last `check`) |
 | | `check` | end | **Label** | |
+| | `placard` | start | made from the step (below) | |
 | Interact | `select` | the user | **Target**, To | |
 | | `grab` | the user | **Target** | |
 | | `return` | end | **Target** | |
-| | `use` | the user | **Target**, With (the tool in hand; with `trigger=near`, the part brought to its slot, needed), **Clip**, Members | `trigger` (select, hold, near), `hold` (seconds held), `release` (stop, rewind) |
+| | `use` | the user | **Target**, With (the tool in hand; with `trigger=near`, the part brought to its slot, needed), **Clip**, Members | `trigger` (select, hold, near), `hold` (seconds held), `release` (stop, rewind), `after` (the take of its step it waits for) |
 | Hints | `highlight` | as the step starts | **Target**, Clip | `style` (pulse, auto, steady), `mark` (full, ring, border), `color`, `size` (a ring's least diameter, meters), `pulses` (times it pulses, then holds lit; -1, no limit) |
 | | `point` | start | **Target** | `shape` (flat, solid), `size`, `color`, `where` (where its tip rests) |
 | | `ghost` | start | **Target** | `opacity` (0.01 to 1; empty: the recipe's), `fade` (seconds), `until` (a span; empty: its step), `edge` (its rim's opacity, 0 to 1; empty: as its middle), `falloff` (0 to 1, 0.5), `inside` (on, off) |
@@ -124,6 +125,8 @@ The Interactive template's seventeen:
 | | `set` | start | **Target** | `state` (required), `flash` (seconds per flash) |
 | | `play` | start | **Clip**, **Members** | `after` (the take it follows), `speed` |
 | | `travel` | start | Target, what the user is brought to face; or `where` alone | `when` (start, end), `ring` (a span), `where` (the viewpoint) |
+| | `voice` | start | made from the step (below) | |
+| | `advance` | end | made from the step (below): its To is the step row's; its chip `hidden` in both manifests' tables until it needs a look | |
 
 Each word's group is computed from its primitives (its `acts`: what starts it, what it does, what it
 shows, and where each acts), never declared: **Placard** holds what the placard offers and shows,
@@ -144,7 +147,7 @@ chips, the search and this table. A row is a child when it has what the child se
 | | outer shell only; across steps | `inside=off`; `until=` the row's |
 | `select` | to a named step | To, the row's |
 | `use` | click; press and hold; held for a time | `trigger=select`; `trigger=hold`; `trigger=hold` and `hold=` the row's |
-| | place a part in its slot; with a tool in hand; held, rewinding when let go | `trigger=near`; With, the row's; `trigger=hold` and `release=rewind` |
+| | place a part in its slot; with a tool in hand; held, rewinding when let go; after another take of its step | `trigger=near`; With, the row's; `trigger=hold` and `release=rewind`; `after=` the row's |
 | `button` | next; go to a step; restart; exit; a wrong answer | To `next`; To, the row's; To `restart`; To `exit`; To `retry` |
 | | shown as the step starts | `when=start` |
 | `answer` | one value; any other value | Label, the row's; Label `*` |
@@ -155,8 +158,9 @@ chips, the search and this table. A row is a child when it has what the child se
 | `play` | after another clip; faster or slower | `after=`, `speed=`, each the row's |
 | `travel` | after Next; with a ring where they will stand | `when=end`; `ring=` the row's |
 
-A chip says a row as its block, the take it plays where its Clip names one, and the child it is: `Use A01_1`,
-`Use A07 hold`, `Highlight ring`, `Button 'YES' → B05`
+A chip says a row as its block, the take it plays where its Clip names one, the child it is, and the
+key that tells it from the line's other rows of its block (below): `Use A01_1`, `Use A07 hold`,
+`Highlight ring`, `Point VALVE_BACK`, `Use B02_2 after B02_1`, `Button 'YES' → B05`
 (`ManifestActions.chip`). A row that is several children names each in the block's order, between commas,
 since a child's name can be two words: `Travel after next, ring`. A block also lists the words people use for it (`aka`) and the words a sheet
 once wrote for it (`former`): a search finds the block by any of them, a child by its name too
@@ -277,6 +281,41 @@ stands: Build joins a step's take shots into the step's one shot, each take keep
 (`ShotManifest.join_takes`). Where another shot stands between them, or one is locked, they are left as
 they are and it says so.
 
+## Rows a step makes
+
+Three words are never written in Action: each step makes them of its own cells and rows
+(`ManifestActions.step_rows`), and both manifests show them (the Unity Manifest builds them) beside the rows the sheet
+writes, so nothing a build makes stands without a row a person can see, set or turn off.
+
+| Word | A step has one where | It builds |
+|:---|:---|:---|
+| `placard` | its Placard cell is filled, a row of it is triggered from the placard (a button, an answer), or a list is up over it (from the list's step to the one before its span ends) | the step's page on the placard, its words the Placard cell's |
+| `voice` | its Voice or Audio cell is filled | the step's narration |
+| `advance` | no row of it is triggered from the placard | the step going on by itself once done and heard, to its step row's To |
+
+A course whose every step shows a page says so in its settings file, and every step then has a `placard`.
+Written in Action, one of the three is refused with the cell to write instead.
+
+## A row has a key
+
+In a step, a row is its object, its block and the values of what its block declares `distinct` (a
+cell or a setting), and no two rows of a step share them: a row naming several objects is a row on
+each. A block that declares nothing is one to an object in a step (one to a step, where it names no
+object). The key's own primitive says how two rows of a block stand together on one line, so a
+second one is configuration, never a new word:
+
+| Key | Blocks | Two on one line |
+|:---|:---|:---|
+| Label | `button`, `answer`, `check` | a choice's options, an entry's values, the items checked |
+| Clip | `play` | each its own take |
+| `where` | `point`, `travel` | side by side, each at its own helper (two arrows at one part, from two sides) |
+| `where`, `image`, `video` | `picture` | each its own view or file |
+| `after` | `use` | in turn: one object used twice in a step, the second after the first's take |
+| none | `highlight`, `ghost`, `show`, `hide`, `set`, `select`, `grab`, `return`, `list` | one: a look or a state is one row with its settings |
+
+The Unity Manifest keeps a person's edits to a row under that key (the Shot Manifest's Local Edits are an object's), never under the row's place among its
+step's rows, so a row written above it in the sheet moves no edit onto its neighbor.
+
 ## What the check says
 
 One check holds a sheet to its template (`ManifestActions.check_row`, `check_step`, `check_step_row`),
@@ -287,9 +326,8 @@ header, with its fix.
   sheet's words need and its header lacks (said once, for the sheet).
 - A setting the word does not have; a value its type refuses; a required setting missing; two
   settings split by a comma (a `;` or a line splits them).
-- A choice (To) going to no step; a step row going to no step; two rows of a word sharing a cell the
-  word declares `distinct` (two buttons of one Label, two answers taking any other value); two rows
-  whose own helpers would share a name (one purpose, one target: give one its `where`).
+- A choice (To) going to no step; a step row going to no step; two rows that are one row (below); two
+  rows whose own helpers would share a name (one purpose, one target: give one its `where`).
 - A take two rows play; a look or an `after` naming a take its step does not play; and, as a warning, a
   take not named for its step (its ID, or its ID and `_<n>`), and a span (`until`, `ring`) naming a step the sheet is past by then
   (what the row shows would stay).

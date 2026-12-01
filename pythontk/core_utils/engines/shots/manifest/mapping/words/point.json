@@ -9,6 +9,9 @@
         "trigger": "start",
         "look": "pointer"
     },
+    "distinct": [
+        "where"
+    ],
     "when": "start",
     "settings": {
         "shape": {

@@ -9,6 +9,9 @@
         "trigger": "end",
         "effect": "check"
     },
+    "distinct": [
+        "label"
+    ],
     "when": "end",
     "says": "'{label}' is checked off the list",
     "former": [

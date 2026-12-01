@@ -18,6 +18,9 @@
         "trigger": "select",
         "effect": "play"
     },
+    "distinct": [
+        "after"
+    ],
     "take": true,
     "when": "user",
     "settings": {
@@ -36,12 +39,13 @@
                 "rewind"
             ],
             "default": "stop"
-        }
+        },
+        "after": {}
     },
     "says": {
-        "": "Selecting {target}[ with {with} in hand] plays {clip}",
-        "trigger=hold": "Holding {target}[ with {with} in hand] plays {clip}",
-        "trigger=near": "Bringing {with} to {target} plays {clip}"
+        "": "Selecting {target}[ with {with} in hand] plays {clip}[, once {after} has played]",
+        "trigger=hold": "Holding {target}[ with {with} in hand] plays {clip}[, once {after} has played]",
+        "trigger=near": "Bringing {with} to {target} plays {clip}[, once {after} has played]"
     },
     "aka": [
         "operate",
@@ -106,6 +110,18 @@
                 "trigger": "hold",
                 "release": "rewind"
             }
+        },
+        {
+            "name": "after",
+            "title": "After another take of its step",
+            "settings": {
+                "after": ""
+            },
+            "aka": [
+                "in turn",
+                "then",
+                "next use"
+            ]
         }
     ]
 }
