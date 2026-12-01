@@ -169,6 +169,32 @@ class TestApply(unittest.TestCase):
         self.assertEqual((out[0].look_settings, out[1].look_settings), ({}, {("door", "show"): {"fade": "2"}}),
                          "a moved object takes its look to its new step")
 
+    def test_an_added_object_joins_its_step_its_behaviors_each_added(self):
+        """The Shot Manifest's Add Object (2026-12-01): an object the sheet does not list, given to a step here."""
+        edits = ManifestEdits()
+        edits.add_object("A02", "lever", ["highlight"])
+        steps = edits.apply(_sheet())
+        lever = steps[1].objects[-1]
+        self.assertEqual((lever.name, lever.behaviors, lever.sheet), ("lever", ["highlight"], {"added": True, "behaviors": []}))
+        self.assertEqual(edits.stale(_sheet()), [], "nothing stale: the sheet need not list it")
+        again = ManifestEdits.from_dict(edits.to_dict())
+        self.assertEqual(again.objects, edits.objects, "kept with the scene")
+        self.assertTrue(edits.revert_object("A02", "lever"))
+        self.assertEqual([o.name for o in edits.apply(_sheet())[1].objects], ["latch"], "reverted: gone")
+        with self.assertRaises(ValueError):
+            edits.add_object("A02", "lever", [])
+        # The review: an object the sheet lists with an edit of its own is never overwritten.
+        edits.set_object("A02", "latch", "hidden", True)
+        with self.assertRaises(ValueError):
+            edits.add_object("A02", "latch", ["show"])
+        self.assertEqual(edits.object_record("A02", "latch"), {"hidden": True})
+        # One in a step added here is no stale edit; one left with no behavior goes.
+        sid = edits.add_step("A01")
+        edits.add_object(sid, "lever", ["highlight"])
+        self.assertEqual(edits.stale(_sheet()), [])
+        edits.set_object(sid, "lever", "behaviors", [], sheet=[])
+        self.assertNotIn(sid, edits.objects, "nothing to do: gone")
+
     def test_hidden_steps_are_left_out(self):
         edits = ManifestEdits()
         edits.set_step("A02", "hidden", True)

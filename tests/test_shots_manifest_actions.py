@@ -576,6 +576,31 @@ class TestTheDeclarationIsRestatedAlike(unittest.TestCase):
         self.assertEqual((edited[0].notes, edited[0].sheet["notes"]), ("Mine", "The unit faces the user.; Goes on"))
         self.assertEqual((edited[0].objects[0].notes, edited[0].objects[0].sheet["notes"]), ("The door, mine", "The old sentence"))
 
+    def test_a_steps_description_is_its_own_column_and_notes_stay_notes(self):
+        """A step row's Description is the step's description (the shot's, for people); its Notes
+        are production notes; neither is read as a row. A step that writes no Description says its
+        rows back; the old sheets' Step Contents heads the same column."""
+        for head in ("Description", "Step Contents"):
+            fd, path = tempfile.mkstemp(suffix=".csv")
+            with os.fdopen(fd, "w", encoding="utf-8", newline="") as handle:
+                writer = csv.writer(handle, lineterminator="\n")
+                writer.writerow(["Step", "Step Name", head, "Action", "Target", "Settings", "Notes"])
+                writer.writerow(["A01", "Open", "The user opens the red door.", "", "", "", "Model the hinge"])
+                writer.writerow(["", "", "", "highlight", "DOOR", "", "Ring it"])
+                writer.writerow(["B01", "Close", "", "", "", "", ""])
+                writer.writerow(["", "", "", "highlight", "LID", "", ""])
+            try:
+                steps = Mapping.resolve(path, name="interactive")
+            finally:
+                os.remove(path)
+            self.assertEqual(
+                [(s.step_id, s.description, s.notes) for s in steps],
+                [("A01", "The user opens the red door.", "Model the hinge"), ("B01", "LID is highlighted", "")],
+                head,
+            )
+            self.assertEqual([(o.name, o.notes) for o in steps[0].objects], [("DOOR", "Ring it")], head)
+            self.assertEqual(_issues(steps), [], head)
+
     def test_a_menu_lists_its_words_in_the_groups_in_their_order(self):
         """Both manifests list words a section a group, in one order; a behavior no sheet
         writes (the Shot Manifest's audio ``set_clip``) comes last, in none."""

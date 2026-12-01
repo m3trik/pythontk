@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import copy
 import os
-from typing import Any, Dict, Iterable, List, Optional, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from pythontk.core_utils.engines.shots.manifest.manifest_model import (
     BuilderObject,
@@ -62,6 +62,7 @@ class _ManifestEditsInternal(object):
         "behaviors": list,
         "notes": str,
         "settings": dict,
+        "added": bool,
     }
 
     @classmethod
@@ -162,7 +163,7 @@ class _ManifestEditsInternal(object):
 
 class ManifestEdits(_ManifestEditsInternal):
     """A build sheet's edits: renamed, re-described, hidden and added steps;
-    renamed, re-behaviored, hidden and moved objects.
+    renamed, re-behaviored, hidden, moved and added objects.
 
     Attributes:
         steps: ``{step_id: {field: value}}`` for :attr:`STEP_FIELDS` -- a sheet
@@ -171,7 +172,8 @@ class ManifestEdits(_ManifestEditsInternal):
             :attr:`OBJECT_FIELDS`, keyed where the sheet lists the object
             (a moved object's ``step`` is where it went; its ``settings``,
             ``{behavior: {name: value}}``, a behavior's own look over the
-            sheet's: a child added by hand).
+            sheet's: a child added by hand; ``added``: an object the sheet does
+            not list, given to the step here, :meth:`add_object`).
         added: ``[{"step_id", "after"}]`` -- steps the sheet does not have, in
             the order they were added; each goes right after ``after``.
         swaps: ``{step_id: [{"word", "target", "sheet", "where"}]}`` -- the
@@ -193,7 +195,7 @@ class ManifestEdits(_ManifestEditsInternal):
     #: What an edit may change on a step.
     STEP_FIELDS = ("name", "description", "hidden", "animated", "notes")
     #: What an edit may change on an object.
-    OBJECT_FIELDS = ("name", "behaviors", "step", "hidden", "notes", "settings")
+    OBJECT_FIELDS = ("name", "behaviors", "step", "hidden", "notes", "settings", "added")
     #: The ID a new step starts from (:meth:`add_step` numbers it unique).
     NEW_STEP_ID = "NEW_STEP"
 
@@ -597,6 +599,12 @@ class ManifestEdits(_ManifestEditsInternal):
         for home, records in self.objects.items():
             step = by_id.get(home)
             for name, record in records.items():
+                if record.get("added"):
+                    if home not in known:
+                        out.append(f"{home} / {name}: no such step to add it to")
+                    elif step is not None and any(o.name == name and not o.sheet.get("added") for o in step.objects):
+                        out.append(f"{home} / {name}: the sheet lists it now")
+                    continue
                 if step is None or self._find(step, name) is None:
                     out.append(f"{home} / {name}: no such object")
                 elif record.get("step") and record["step"] not in known:
@@ -708,7 +716,7 @@ class ManifestEdits(_ManifestEditsInternal):
         if field not in self.OBJECT_FIELDS:
             raise ValueError(f"Not an object field: {field!r}")
         if sheet is _UNSET:
-            defaults = {"name": sheet_name, "step": home, "hidden": False, "settings": {}}
+            defaults = {"name": sheet_name, "step": home, "hidden": False, "settings": {}, "added": False}
             if field not in defaults:
                 raise ValueError(f"The sheet's {field} is needed to edit it")
             sheet = defaults[field]
@@ -716,7 +724,7 @@ class ManifestEdits(_ManifestEditsInternal):
             value = str(value).strip()
             if not value:
                 raise ValueError(f"An object needs a {field}")
-        elif field == "hidden":
+        elif field in ("hidden", "added"):
             value = bool(value)
         elif field == "notes":
             value = str(value)  # as typed: a comment for people
@@ -732,10 +740,31 @@ class ManifestEdits(_ManifestEditsInternal):
             record.pop(field, None)
         else:
             record[field] = value
+        if record.get("added") and field == "behaviors" and not record.get("behaviors"):
+            record.clear()  # an object added here with nothing to do goes
         if not record:
             del records[sheet_name]
         if not records:
             del self.objects[home]
+
+    def add_object(self, step_id: str, name: str, behaviors: Sequence[str]) -> None:
+        """Give step *step_id* the object *name*, which the sheet does not list there, with *behaviors* (the
+        Shot Manifest's Add Object): an edit, its behaviors each added (the sheet gives it none);
+        :meth:`revert_object` takes it away again.
+
+        Raises:
+            ValueError: An empty name or step, no behavior, or an object of that name the sheet lists there with edits
+                of its own (hidden, moved: show it again, or edit it, instead).
+        """
+        step_id, name = str(step_id).strip(), str(name).strip()
+        if not step_id or not name:
+            raise ValueError("An added object needs its step and its name")
+        if not behaviors:
+            raise ValueError("Give the added object a behavior: what it does in the step")
+        records = self.objects.setdefault(step_id, {})
+        if records.get(name) and not records[name].get("added"):
+            raise ValueError(f"The sheet lists '{name}' in {step_id} with edits of its own: show it again, or edit it")
+        records[name] = {"added": True, "behaviors": [str(b) for b in behaviors]}
 
     def revert_step(self, step_id: str, field: Optional[str] = None) -> bool:
         """Drop *step_id*'s edit of *field* (every field when ``None``).
@@ -928,6 +957,11 @@ class ManifestEdits(_ManifestEditsInternal):
             renamed: Dict[str, str] = {}
             for sheet_name, record in records.items():
                 obj = by_name.get(sheet_name)
+                if obj is None and record.get("added"):  # an object given here: the sheet gives it nothing
+                    obj = BuilderObject(name=sheet_name, origin="column")
+                    obj.sheet["added"] = True
+                    step.objects.append(obj)
+                    by_name[sheet_name] = obj
                 if obj is None:
                     continue
                 if "behaviors" in record:

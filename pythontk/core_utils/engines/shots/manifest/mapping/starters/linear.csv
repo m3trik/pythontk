@@ -1,16 +1,16 @@
-Step,Step Name,Voice,Audio,Action,Target,Settings,Notes
-SECTION A: Remove the access panel,,,,,,,
-A01,Find the panel,Locate the access panel on the side of the unit.,,,,,
-,,,,highlight,ACCESS_PANEL,,
-A02,Remove the screws,Remove both screws.,,,,,
-,,,,highlight,"SCREW_UPPER
+Step,Step Name,Description,Voice,Audio,Action,Target,Settings,Notes
+SECTION A: Remove the access panel,,,,,,,,
+A01,Find the panel,,Locate the access panel on the side of the unit.,,,,,
+,,,,,highlight,ACCESS_PANEL,,
+A02,Remove the screws,,Remove both screws.,,,,,
+,,,,,highlight,"SCREW_UPPER
 SCREW_LOWER",,
-,,,,hide,"SCREW_UPPER
+,,,,,hide,"SCREW_UPPER
 SCREW_LOWER",,
-A03,Remove the panel,Lift the panel away.,,,,,
-,,,,hide,ACCESS_PANEL,,
-,,,,,UNIT_BODY,,"In the shot, with nothing keyed on it"
-SECTION B: Fit the new filter,,,,,,,
-B01,Fit the filter,Slide the new filter into place.,,,,,
-,,,,show,NEW_FILTER,,
-,,,,ghost,UNIT_BODY,,The slot shows through the unit
+A03,Remove the panel,,Lift the panel away.,,,,,
+,,,,,hide,ACCESS_PANEL,,
+,,,,,,UNIT_BODY,,"In the shot, with nothing keyed on it"
+SECTION B: Fit the new filter,,,,,,,,
+B01,Fit the filter,,Slide the new filter into place.,,,,,
+,,,,,show,NEW_FILTER,,
+,,,,,ghost,UNIT_BODY,,The slot shows through the unit

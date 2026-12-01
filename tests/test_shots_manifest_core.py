@@ -244,7 +244,7 @@ A02,Auto Advance,,,
         made = mapping_mod.Mapping.new_sheet(out, "interactive")
         with open(out, encoding="utf-8") as written, open(mapping_mod.Mapping.starter_sheet("interactive"), encoding="utf-8") as starter:
             self.assertEqual(written.read(), starter.read())
-        self.assertEqual((made["sheet"], made["template"], made["columns"][:3]), (out, "interactive", ["Step", "Step Name", "Voice"]))
+        self.assertEqual((made["sheet"], made["template"], made["columns"][:3]), (out, "interactive", ["Step", "Step Name", "Description"]))
         with self.assertRaises(FileExistsError):
             mapping_mod.Mapping.new_sheet(out, "linear")
         with self.assertRaises(ValueError) as refused:

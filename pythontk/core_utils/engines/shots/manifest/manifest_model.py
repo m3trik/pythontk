@@ -57,7 +57,7 @@ class _ManifestModelInternal(object):
 
         A header written in cells (one of ``col_map.cell_marks`` among its columns, under a
         template that declares its actions) needs no description column: a cell row is read
-        by its cells, and its notes column is for people.
+        by its cells, a step row's Description is the step's own, and the notes column is for people.
 
         Raises:
             ValueError: If a required column cannot be found.
@@ -91,6 +91,7 @@ class _ManifestModelInternal(object):
             assets=_find(col_map.assets, "assets"),
             audio=_find_optional(col_map.audio) if col_map.audio else None,
             behaviors=_find_optional(col_map.behaviors) if col_map.behaviors else None,
+            notes=_find_optional(col_map.notes) if col_map.notes else None,
         )
         for key, aliases in col_map.metadata_pass.items():
             idx = _find_optional(aliases)
@@ -115,14 +116,14 @@ class _ManifestModelInternal(object):
         names = {"target": at(cols.assets), "step": at(cols.step_id)}
         names.update({key: at(index) for key, index in cols.metadata_pass.items()})
         names.update({key: at(index) for key, index in cols.row_pass.items()})
-        for key in ("description", "audio", "behaviors"):
+        for key in ("description", "audio", "behaviors", "notes"):
             if getattr(cols, key) is not None:
                 names[key] = at(getattr(cols, key))
         return names
 
     @staticmethod
     def _keep_notes(step: "BuilderStep", record: Dict[str, Any]) -> None:
-        """*record*'s Notes (a cell row's text: for people, never read) onto what shows
+        """*record*'s Notes (a cell row's text, its notes column: for people, never read) onto what shows
         it: each object its row names (``BuilderObject.notes``), else its step
         (``BuilderStep.notes``), joined with ``; ``."""
         text = (record.get("text") or "").strip() if record.get("cells") else ""
@@ -289,6 +290,7 @@ class _ManifestModelInternal(object):
         keyed = set(Behaviors.list_behaviors()) if actions else set()
         headers: Dict[str, str] = {}
         in_cells = False  # whether the header above says the sheet is written in cells
+        described: Dict[str, List[str]] = {}  # each step's Description cells (a sheet in cells)
         marks = {m.strip().lower() for m in col_map.cell_marks}
         cell_rows: Dict[str, List[Dict[str, Any]]] = {}
         celled: set = set()  # the steps under a header that says the sheet is in cells
@@ -441,6 +443,16 @@ class _ManifestModelInternal(object):
                 if cols.behaviors is not None and len(row) > cols.behaviors
                 else ""
             )
+            note = (
+                _ManifestModelInternal._strip_cell(row[cols.notes])
+                if cols.notes is not None and len(row) > cols.notes
+                else ""
+            )
+            # A sheet in cells: a row's text is its Notes (for people), and the Description cell is its
+            # step's own description, never read for behaviors. A sheet of sentences reads its description.
+            written = ""
+            if actions and in_cells:
+                written, description = description, note
             cells = bool(actions) and in_cells and _ManifestModelInternal._reads_by_cells(row, cols, actions)
             if cells:
                 row_behaviors, speaks = [], True  # its cells say what it does; its notes are never read
@@ -462,12 +474,14 @@ class _ManifestModelInternal(object):
             # A step row is the step alone: its To and Settings are the step's own, and it holds no action.
             # In a sheet in cells that is every step row, one with only Notes too: Notes are never read.
             own = None
-            if step_match and row_record is not None and (cells or (actions and in_cells)):
-                acts = bool(row_record["assets"]) or any(
+            if step_match and (row_record is not None or written) and (cells or (actions and in_cells)):
+                acts = row_record is not None and (bool(row_record["assets"]) or any(
                     row_record.get(key) for key in ("action", "with", "clip", "members", "label")
-                )
-                if not acts:
-                    own = (row_record.get("to", ""), row_record.get("settings", ""), description)
+                ))
+                if row_record is None:  # a Description alone
+                    own = ("", "", "")
+                elif not acts:
+                    own = (row_record.get("to", ""), row_record.get("settings", ""), description)  # its Notes
                     row_record = None
                     description = ""
             if cells and row_record is not None:
@@ -519,6 +533,8 @@ class _ManifestModelInternal(object):
                 current_step.headers = headers
                 current_step.issues.extend(stray)
                 del stray[:]
+                if written:
+                    described[step_id] = [written]
                 if own is not None:
                     current_step.to = own[0]
                     current_step.notes = own[2]  # its own Notes, for people: never read
@@ -552,6 +568,8 @@ class _ManifestModelInternal(object):
 
             # --- continuation row (belongs to previous step) ---
             if current_step is not None:
+                if written:  # a Description written on under its step's row: still the step's
+                    described.setdefault(current_step.step_id, []).append(written)
                 if row_record:
                     current_step.rows.append(row_record)
                 # Merge continuation description into the parent step
@@ -592,6 +610,9 @@ class _ManifestModelInternal(object):
                      "under its step" % (row_idx + 1))
                 )
 
+        for step in steps:  # a step's Description is its description; one that writes none says its rows back
+            if described.get(step.step_id):
+                step.description = "\n".join(described[step.step_id])
         if stray and steps:  # rows after the last step's section header
             steps[-1].issues.extend(stray)
         elif stray:
@@ -938,7 +959,9 @@ class BuilderStep:
     step_id: str  # e.g. "A04"
     section: str  # e.g. "A"
     section_title: str  # e.g. "AILERON RIGGING"
-    description: str  # merged step-contents text (used for behavior detection)
+    #: A sheet of sentences: its rows' step contents, merged (read for behaviors). A sheet in cells: its
+    #: Description cells, for people (the shot's description), else its rows said back.
+    description: str
     objects: List[BuilderObject] = field(default_factory=list)
     audio: str = ""  # narration/voice-over text from CSV
     # Extra columns copied verbatim into shot metadata (first-row-wins); filled
@@ -950,8 +973,8 @@ class BuilderStep:
     #: The sheet's own value of each field an edit changed (``name``,
     #: ``description``) -- filled by ``ManifestEdits.apply``.
     sheet: Dict[str, Any] = field(default_factory=dict)
-    #: The step row's own Notes, and those of its rows that name no object: for people,
-    #: never read; shown and edited in the manifests' Notes column (a Local Edit).
+    #: The step row's own Notes (its production notes), and those of its rows that name no object:
+    #: for people, never read; shown and edited in the manifests' Notes column (a Local Edit).
     notes: str = ""
     #: Each row's step-contents cell as the sheet writes it, in order (the
     #: step row's own first, then each continuation row's; a blank cell left
@@ -1793,9 +1816,17 @@ class ColumnMap(SchemaSpec):
         default=("Step",),
     )
     description: Tuple[str, ...] = SchemaSpec.spec_field(
-        help="Header alias(es) for the step description / contents column.",
+        help=(
+            "Header alias(es) for the step description / contents column: a sheet of sentences reads "
+            "it for behaviors; a sheet in cells writes it on a step's row, the shot's description."
+        ),
         example=["Step Contents", "Contents"],
         default=("Step Contents", "Contents"),
+    )
+    notes: Tuple[str, ...] = SchemaSpec.spec_field(
+        help="Header alias(es) for the production-notes column (optional): for people, never read.",
+        example=["Notes"],
+        default=(),
     )
     assets: Tuple[str, ...] = SchemaSpec.spec_field(
         help="Header alias(es) for the assets / object-names column.",
@@ -1993,7 +2024,10 @@ class ColumnMap(SchemaSpec):
     def unmapped(self, header: List[str]) -> List[str]:
         """The cells of *header* no field takes, in order (a blank cell aside):
         a column the sheet calls by a name the template does not know."""
-        taken = {a.strip().lower() for a in self.step_id + self.description + self.assets + self.audio + self.behaviors}
+        taken = {
+            a.strip().lower()
+            for a in self.step_id + self.description + self.assets + self.audio + self.behaviors + self.notes
+        }
         for aliases in list(self.metadata_pass.values()) + list(self.row_pass.values()):
             taken |= {a.strip().lower() for a in aliases}
         return [c.strip() for c in header if c.strip() and c.strip().lower() not in taken]
@@ -2061,5 +2095,6 @@ class _ResolvedColumns:
     assets: int
     audio: Optional[int] = None
     behaviors: Optional[int] = None
+    notes: Optional[int] = None  # the production-notes column
     metadata_pass: Dict[str, int] = field(default_factory=dict)
     row_pass: Dict[str, int] = field(default_factory=dict)
