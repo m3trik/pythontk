@@ -51,14 +51,12 @@ def _record_world(record, index):
 
 
 def _node_paths(record, root="product"):
-    """Each node's prim path: its name per level as a USD identifier, under the
-    asset's ``geo`` scope (the fixture's sibling names are unique)."""
-    from pxr import Tf
-
+    """Each node's prim path: its name per level, under the asset's ``geo``
+    scope (the fixture's names are valid identifiers, unique among siblings)."""
     paths = {}
     for index, node in enumerate(record["nodes"]):
         parent = f"/{root}/geo" if node["parent"] is None else paths[node["parent"]]
-        paths[index] = f"{parent}/{Tf.MakeValidIdentifier(node['name'])}"
+        paths[index] = f"{parent}/{node['name']}"
     return paths
 
 
@@ -301,6 +299,110 @@ class TestPlacementColour(unittest.TestCase):
     def test_a_face_with_its_own_colour_keeps_it_under_a_placement_colour(self):
         housing = self._by_node(self.blue_housing)
         self.assertEqual(TestCadAsset._colours(self, housing), {(1.0, 1.0, 0.0), (0.1, 0.3, 0.9)})
+
+
+def _reordered(record):
+    """*record* with its parts reversed and every node's children in reverse
+    order (parents still first): the same product, read in another order."""
+    nodes = record["nodes"]
+    children = {}
+    for index, node in enumerate(nodes):
+        children.setdefault(node["parent"], []).append(index)
+    order = []
+
+    def walk(parent):
+        for index in reversed(children.get(parent, [])):
+            order.append(index)
+            walk(index)
+
+    walk(None)
+    remap = {old: new for new, old in enumerate(order)}
+    out = copy.deepcopy(record)
+    out["nodes"] = [dict(nodes[i], parent=None if nodes[i]["parent"] is None else remap[nodes[i]["parent"]]) for i in order]
+    out["parts"] = list(reversed(out["parts"]))
+    return out
+
+
+@unittest.skipUnless(_HAVE, "needs OpenCascade (pythontk[cad]) and pxr (pythontk[usd])")
+class TestIdentity(unittest.TestCase):
+    """A prim path is what a later revision is matched by: it must depend on
+    the record's identities alone, never on file order."""
+
+    @classmethod
+    def setUpClass(cls):
+        from test_cad_import import _build_fixture
+
+        cls.out = _out_dir("identity")
+        step = _build_fixture(os.path.join(cls.out, "product.step"))
+        cls.record_path = CadImport.convert(step, os.path.join(cls.out, "converted"), profiles=("realtime",))
+        with open(cls.record_path, encoding="utf-8") as fh:
+            cls.record = json.load(fh)
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.out, ignore_errors=True)
+
+    def _write(self, record, name):
+        path = os.path.join(os.path.dirname(self.record_path), f"{name}.cad.json")
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump(record, fh)
+        from pxr import Usd
+
+        stage = Usd.Stage.Open(UsdAsset.write(path, dst=os.path.join(self.out, name)))
+        return {
+            str(p.GetPath()): dict(p.GetCustomDataByKey("cad") or {})
+            for p in stage.Traverse()
+            if p.GetCustomDataByKey("cad")
+        }
+
+    def test_a_prim_name_is_a_function_of_the_id_alone(self):
+        self.assertEqual(UsdAsset._prim_name("Screw_M4"), "Screw_M4")  # a valid id stays as it is
+        self.assertNotEqual(UsdAsset._prim_name("91274A118"), UsdAsset._prim_name("81274A118"))
+        self.assertNotEqual(UsdAsset._prim_name("HX-100.2"), UsdAsset._prim_name("HX_100-2"))
+        self.assertEqual(UsdAsset._prim_name("HX-100.2"), UsdAsset._prim_name("HX-100.2"))
+
+    def test_the_same_product_read_in_another_order_keeps_every_path(self):
+        first = self._write(self.record, "a")
+        self.assertTrue(first)  # the comparison below compares something
+        self.assertEqual(first, self._write(_reordered(self.record), "b"))
+
+    def test_removing_one_of_same_named_placements_keeps_the_others(self):
+        record = copy.deepcopy(self.record)
+        screws = [n for n in record["nodes"] if n["part"] == "Screw_M4"]
+        for node in screws:
+            node["name"] = "Screw M4"  # unnamed instances take their part's name
+        before = self._write(record, "same_names")
+        removed = record["nodes"].index(screws[1])
+        record["nodes"] = [
+            dict(n, parent=None if n["parent"] is None else n["parent"] - (n["parent"] > removed))
+            for i, n in enumerate(record["nodes"])
+            if i != removed
+        ]
+        after = self._write(record, "one_removed")
+        self.assertEqual(len(after), len(before) - 1)
+        self.assertTrue(set(after) <= set(before), sorted(set(after) - set(before)))
+
+    def test_part_numbers_that_sanitize_alike_stay_two_parts(self):
+        record = copy.deepcopy(self.record)
+        renames = {"Screw_M4": "91274A118", "Pin": "81274A118"}
+        for part in record["parts"]:
+            part["id"] = renames.get(part["id"], part["id"])
+        for node in record["nodes"]:
+            node["part"] = renames.get(node["part"], node["part"])
+        facts = self._write(record, "numeric")
+        self.assertEqual(sorted({f["part"] for f in facts.values() if f.get("part") in renames.values()}), sorted(renames.values()))
+
+    def test_the_records_facts_ride_the_usd(self):
+        from pxr import Usd
+
+        facts = self._write(self.record, "facts")
+        screw = next(f for f in facts.values() if f.get("part") == "Screw_M4")
+        part = next(p for p in self.record["parts"] if p["id"] == "Screw_M4")
+        self.assertEqual(screw.get("fingerprint"), part.get("fingerprint"))
+        self.assertEqual(screw.get("name"), next(n["name"] for n in self.record["nodes"] if n["part"] == "Screw_M4"))
+        stage = Usd.Stage.Open(os.path.join(self.out, "facts", "product.usda"))  # held: its layer dies with it
+        self.assertEqual(stage.GetRootLayer().customLayerData["cad"]["sha256"], self.record["source"]["sha256"])
+        self.assertEqual(Usd.ModelAPI(stage.GetDefaultPrim()).GetAssetInfo()["name"], "product")
 
 
 @unittest.skipUnless(UsdLayers.available(), "needs pxr (pythontk[usd])")

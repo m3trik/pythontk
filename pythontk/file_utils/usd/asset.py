@@ -35,6 +35,7 @@ siblings would meet. The record is the contract this reads, not the CAD file,
 so any backend that writes one writes this asset too.
 """
 
+import hashlib
 import json
 import os
 from typing import Any, Dict, List, Optional, Sequence, Tuple
@@ -109,16 +110,35 @@ class _UsdAssetInternal:
         return {k: tuple(v) for k, v in found.items()}
 
     @staticmethod
-    def _identifier(name: str, taken: set) -> str:
-        """*name* as a USD identifier no sibling in *taken* holds (added to it)."""
+    def _prim_name(text: str) -> str:
+        """*text* as a USD prim name, a function of *text* alone: itself when it
+        is a valid identifier, else its sanitized form and eight hex digits of
+        its SHA-1 -- so no two ids meet (``Tf.MakeValidIdentifier`` alone turns
+        ``91274A118`` and ``81274A118`` into one name), and a name never
+        depends on what else the record holds or in what order."""
         from pxr import Tf
 
-        base = Tf.MakeValidIdentifier(name or "_")
-        candidate, n = base, 1
-        while candidate in taken:
-            candidate, n = f"{base}_{n}", n + 1
-        taken.add(candidate)
-        return candidate
+        text = str(text or "")
+        if text and Tf.IsValidIdentifier(text):
+            return text
+        digest = hashlib.sha1(text.encode("utf-8")).hexdigest()[:8]
+        return f"{Tf.MakeValidIdentifier(text or '_')}_{digest}"
+
+    @staticmethod
+    def _claim(name: str, taken: set, what: str) -> str:
+        """*name*, added to *taken*; a second claim raises rather than renumbers,
+        since a renumbered name would move with the record's order."""
+        if name in taken:
+            raise ValueError(f"two {what} would be one USD prim, {name!r}: give them distinct ids or names")
+        taken.add(name)
+        return name
+
+    @staticmethod
+    def _placement_key(matrix: Sequence[float]) -> str:
+        """Six hex digits of a placement, to 0.001 mm: what tells same-named
+        siblings apart by where they are, not by their order in the file."""
+        text = ",".join(f"{round(float(v), 3) + 0.0:.3f}" for v in matrix)
+        return hashlib.sha1(text.encode("ascii")).hexdigest()[:6]
 
     @staticmethod
     def _new_stage(path: str, root: str):
@@ -202,7 +222,7 @@ class UsdAsset(HelpMixin, _UsdAssetInternal):
         cls._write_look(os.path.join(folder, "look.usda"), root, data, parts, paths)
         cls._write_payload(os.path.join(folder, "payload.usda"), root)
         interface = os.path.join(folder, f"{root}.usda")
-        cls._write_interface(interface, root)
+        cls._write_interface(interface, root, data)
         return interface
 
     # ------------------------------------------------------------ the record, read
@@ -213,12 +233,35 @@ class UsdAsset(HelpMixin, _UsdAssetInternal):
 
     @classmethod
     def _node_paths(cls, data: Dict[str, Any], root: str) -> Dict[int, str]:
-        """Each node's prim path under the ``geo`` scope, by its index."""
+        """Each node's prim path under the ``geo`` scope, by its index: its name
+        (:meth:`_prim_name`), and where siblings share one, that name and where
+        each stands (:meth:`_placement_key`) -- so a revision that reorders the
+        file, or adds or removes one of the siblings, moves no other's path.
+        Siblings alike in name and placement are numbered: they are one thing
+        twice."""
+        nodes = data["nodes"]
+        children: Dict[Any, List[int]] = {}
+        for index, node in enumerate(nodes):
+            children.setdefault(node["parent"], []).append(index)
         paths: Dict[int, str] = {}
-        taken: Dict[str, set] = {}
-        for index, node in enumerate(data["nodes"]):
-            parent = f"/{root}/{cls.GEO}" if node["parent"] is None else paths[node["parent"]]
-            paths[index] = f"{parent}/{cls._identifier(node['name'], taken.setdefault(parent, set()))}"
+        pending = [(None, f"/{root}/{cls.GEO}")]
+        while pending:
+            parent, parent_path = pending.pop()
+            by_name: Dict[str, List[int]] = {}
+            for index in children.get(parent, []):
+                by_name.setdefault(cls._prim_name(nodes[index]["name"]), []).append(index)
+            taken: set = set()
+            for name, members in by_name.items():
+                seen: Dict[str, int] = {}
+                for index in members:
+                    key = name
+                    if len(members) > 1:
+                        key = f"{name}_{cls._placement_key(nodes[index]['matrix'])}"
+                        count = seen.get(key, 0)
+                        seen[key] = count + 1
+                        key = key if not count else f"{key}_{count}"
+                    paths[index] = f"{parent_path}/{cls._claim(key, taken, 'placements')}"
+                    pending.append((index, paths[index]))
         return paths
 
     @classmethod
@@ -232,7 +275,7 @@ class UsdAsset(HelpMixin, _UsdAssetInternal):
         prototypes: set = set()
         parts: Dict[str, Dict[str, Any]] = {}
         for part in data["parts"]:
-            prim = cls._identifier(part["id"], taken)
+            prim = cls._claim(cls._prim_name(part["id"]), taken, "parts")
             # The profile's chord orders the levels: a mesh made again tighter to
             # stay within budget keeps its profile's place.
             meshes = sorted(part.get("meshes") or [], key=lambda m: (chord.get(m["profile"], m["chord"]), m["chord"]))
@@ -255,9 +298,12 @@ class UsdAsset(HelpMixin, _UsdAssetInternal):
                 )
             for index, level in enumerate(levels):
                 level["name"] = LodChain.level_name(prim, index) if len(levels) > 1 else None
-                level["proto"] = cls._identifier(level["name"] or prim, prototypes)
+                level["proto"] = cls._claim(level["name"] or prim, prototypes, "tessellations")
             parts[part["id"]] = {
                 "prim": prim,
+                "facts": {
+                    k: part[k] for k in ("id", "part_number", "fingerprint") if part.get(k) not in (None, "")
+                },
                 "own": CadImport._material_name(part.get("color")),
                 "levels": levels,
             }
@@ -316,6 +362,13 @@ class UsdAsset(HelpMixin, _UsdAssetInternal):
             local = convert @ np.array(node["matrix"], float).reshape(4, 4) @ inverse
             xform.AddTransformOp().Set(Gf.Matrix4d(local.T.tolist()))  # USD's rows are column vectors' columns
             part = parts[node["part"]] if node["part"] else None
+            # The record's identity of the occurrence and its part, for a reader
+            # that matches revisions or shows what a prim is (its name is only
+            # a USD spelling of it).
+            facts = {"name": node["name"]}
+            if part:
+                facts.update({("part" if k == "id" else k): v for k, v in part["facts"].items()})
+            xform.GetPrim().SetCustomDataByKey("cad", facts)
             if not part or not part["levels"]:
                 continue
             group, shared = f"{paths[index]}/{part['prim']}", not node.get("color")
@@ -417,11 +470,18 @@ class UsdAsset(HelpMixin, _UsdAssetInternal):
         stage.GetRootLayer().Save()
 
     @classmethod
-    def _write_interface(cls, path: str, root: str) -> None:
-        from pxr import Kind, Usd, UsdGeom
+    def _write_interface(cls, path: str, root: str, data: Dict[str, Any]) -> None:
+        from pxr import Kind, Sdf, Usd, UsdGeom
 
         stage = cls._new_stage(path, root)
+        source = data["source"]
+        # Which revision of which file this asset was made from: what a reader
+        # compares to tell a stale asset from a current one.
+        stage.GetRootLayer().customLayerData = {
+            "cad": {"source": source["file"], "sha256": source["sha256"], "record": int(data["version"])}
+        }
         prim = UsdGeom.Xform.Define(stage, f"/{root}").GetPrim()
         Usd.ModelAPI(prim).SetKind(Kind.Tokens.component)
+        Usd.ModelAPI(prim).SetAssetInfo({"name": root, "identifier": Sdf.AssetPath(f"./{root}.usda")})
         prim.GetPayloads().AddPayload("./payload.usda")
         stage.GetRootLayer().Save()
