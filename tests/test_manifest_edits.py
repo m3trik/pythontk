@@ -169,6 +169,19 @@ class TestApply(unittest.TestCase):
         self.assertEqual((out[0].look_settings, out[1].look_settings), ({}, {("door", "show"): {"fade": "2"}}),
                          "a moved object takes its look to its new step")
 
+    def test_a_steps_title_is_an_edit_over_its_sheets_step_name(self):
+        """Both manifests' Name cell (2026-12-01): a step's title, its sheet's Step Name, edited here."""
+        sheet = _sheet()
+        sheet[0]._pass_through["step_name"] = "Open"
+        edits = ManifestEdits()
+        edits.set_step("A01", "title", "Open the door", sheet="Open")
+        step = edits.apply(sheet)[0]
+        self.assertEqual((step.pass_through["step_name"], step.sheet["title"]), ("Open the door", "Open"))
+        edits.set_step("A01", "title", "Open", sheet="Open")
+        self.assertEqual(edits.steps, {}, "the sheet's again: no edit")
+        with self.assertRaises(ValueError):
+            edits.set_step("A01", "title", " ", sheet="Open")
+
     def test_an_added_object_joins_its_step_its_behaviors_each_added(self):
         """The Shot Manifest's Add Object (2026-12-01): an object the sheet does not list, given to a step here."""
         edits = ManifestEdits()
