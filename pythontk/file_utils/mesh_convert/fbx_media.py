@@ -3080,40 +3080,11 @@ class FbxMedia(_FbxMediaInternal):
             sections = {record.name: record for record in roots}
             report["named"] = cls._dependency_names(roots)
             inside = {name.casefold() for name, _r in cls._video_records(roots)}
-            found: List[Tuple[str, str]] = []
-            for name in report["named"]:
-                if name.casefold() in inside:
-                    report["present"].append(name)
-                    continue
-                # A packed metal / roughness image the export's producer wrote
-                # first: a delivery file of the pack store, in no scene folder
-                # (``MaterialFamilies.packed_file``), and fresher than any
-                # same-named file a folder holds.
-                path = MaterialFamilies.packed_file(name) or next(
-                    (
-                        p
-                        for d in dirs
-                        for p in [os.path.join(d, name)]
-                        if os.path.isfile(p)
-                    ),
-                    None,
-                )
-                if path is None:
-                    report["missing"].append(name)
-                else:
-                    found.append((name, path))
-            twins: Dict[str, int] = {}
-            if report["missing"] and walk_root:
-                hits: Dict[str, List[str]] = {}
-                for hit in FileDependencies.find_files(report["missing"], walk_root):
-                    hits.setdefault(os.path.basename(hit).casefold(), []).append(hit)
-                for name in list(report["missing"]):
-                    paths = hits.get(name.casefold()) or []
-                    if len(paths) == 1:
-                        report["missing"].remove(name)
-                        found.append((name, paths[0]))
-                    elif paths:
-                        twins[name] = len(paths)
+            report["present"] = [n for n in report["named"] if n.casefold() in inside]
+            located, report["missing"], twins = MaterialFamilies.locate(
+                [n for n in report["named"] if n.casefold() not in inside], dirs, walk_root
+            )
+            found: List[Tuple[str, str]] = list(located.items())
             hlen = cls._header_fmt(version >= 7500)[1]
             extra = [cls._named(path) for path in files]
             added = cls._add_media(sections, [*found, *extra], hlen)

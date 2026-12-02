@@ -923,5 +923,28 @@ class TestTheValidatorReadsIt(unittest.TestCase):
         self.assertGreater(report["issues"]["numErrors"], 0)
 
 
+
+class TestLocate(unittest.TestCase):
+    """Where the files a record names are: a search folder, else one copy
+    under the walk root, never a guess between two."""
+
+    def test_a_name_is_found_in_a_folder_or_once_under_the_root_or_not_at_all(self):
+        root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, root, True)
+        for rel in ("near/albedo.png", "deep/a/normal.png", "deep/b/twin.png", "deep/c/twin.png"):
+            path = os.path.join(root, rel)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "wb") as fh:
+                fh.write(b"x")
+        found, missing, twins = MaterialFamilies.locate(
+            ["albedo.png", "normal.png", "twin.png", "gone.png"], [os.path.join(root, "near")], root
+        )
+        self.assertEqual(found, {
+            "albedo.png": os.path.join(root, "near", "albedo.png"),
+            "normal.png": os.path.join(root, "deep", "a", "normal.png"),
+        })
+        self.assertEqual(missing, ["twin.png", "gone.png"])
+        self.assertEqual(twins, {"twin.png": 2})
+
 if __name__ == "__main__":
     unittest.main()

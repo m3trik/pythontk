@@ -120,6 +120,7 @@ class UsdMaterials(HelpMixin, _UsdMaterialsInternal):
         document: Mapping[str, Any],
         scope: Optional[str] = None,
         uv_sets: Sequence[str] = ("st",),
+        only_existing: bool = False,
     ) -> Dict[str, str]:
         """Author every material of the glTF *document* (its ``materials``,
         ``textures``, ``images`` and ``samplers``) into the layer at
@@ -138,6 +139,8 @@ class UsdMaterials(HelpMixin, _UsdMaterialsInternal):
             scope: Where a new Material prim goes.
             uv_sets: The UV primvar each ``texCoord`` reads, by index; one
                 past the list reads ``st<n>``.
+            only_existing: Write only over Material prims the stage holds
+                (a host's export, its meshes bound to them); define none.
 
         Returns:
             ``{material name: Material prim path}``.
@@ -148,12 +151,14 @@ class UsdMaterials(HelpMixin, _UsdMaterialsInternal):
         if layer is None:
             raise FileNotFoundError(f"no USD layer at {usd_path}")
         stage = Usd.Stage.Open(layer)
-        written = cls._author(stage, document, scope, uv_sets)
+        written = cls._author(stage, document, scope, uv_sets, only_existing)
         layer.Save()
         return written
 
     @classmethod
-    def _author(cls, stage, document: Mapping[str, Any], scope: Optional[str], uv_sets: Sequence[str]) -> Dict[str, str]:
+    def _author(
+        cls, stage, document: Mapping[str, Any], scope: Optional[str], uv_sets: Sequence[str], only_existing: bool = False
+    ) -> Dict[str, str]:
         """Write *document*'s materials on *stage*'s edit target; see :meth:`write`."""
         from pxr import Tf, UsdShade
 
@@ -161,11 +166,13 @@ class UsdMaterials(HelpMixin, _UsdMaterialsInternal):
         if scope is None:
             root = stage.GetDefaultPrim()
             scope = f"{root.GetPath()}/mtl" if root else "/mtl"
-        if not stage.GetPrimAtPath(scope):
+        if not only_existing and not stage.GetPrimAtPath(scope):
             stage.DefinePrim(scope, "Scope")
         written: Dict[str, str] = {}
         for material in document.get("materials") or []:
             name = Tf.MakeValidIdentifier(material.get("name") or "material")
+            if only_existing and name not in existing:
+                continue
             path = existing.get(name) or f"{scope}/{name}"
             cls._material(stage, str(path), material, document, uv_sets)
             written[material.get("name") or name] = str(path)

@@ -50,6 +50,8 @@ The end-to-end DCC → GLB → headset pipeline this serves is documented in [Li
 ptk.UsdAsset.write(ptk.CadImport.convert("product.step", profiles=("hero", "realtime")))
 ```
 
+`UsdMaterials` states glTF materials -- the `materials` record -- as `UsdPreviewSurface` networks (`write`, over a host's Material prim of the same name) and reads them back (`read`): both Scene Exporters' USD and `UsdAsset` write theirs through it.
+
 A placement with a colour of its own is the one that is not instanced: its colour replaces its part's, and a face with a colour of its own keeps it.
 
 ## Mesh processing (`mesh_ops.py`)

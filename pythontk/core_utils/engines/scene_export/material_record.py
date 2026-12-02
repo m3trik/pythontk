@@ -914,6 +914,50 @@ class MaterialFamilies:
         return names
 
     @classmethod
+    def locate(
+        cls, names: Iterable[str], search_dirs: Iterable[str] = (), walk_root: str = ""
+    ) -> Tuple[Dict[str, str], List[str], Dict[str, int]]:
+        """Where the files a record names (by FILE NAME) are now: each a pack
+        the latest write made (:meth:`packed_file`, fresher than any same-named
+        file a folder holds), else the first of *search_dirs* holding it, else
+        the one file of that name under *walk_root* (never a guess between
+        same-named copies). The rule every delivery that references or embeds
+        a record's maps resolves them by (``FbxMedia.embed_dependencies``, a
+        USD write's materials).
+
+        Returns:
+            ``({name: path}, [names found nowhere], {name: copies found under
+            walk_root, where more than one})``.
+        """
+        from pythontk.file_utils.file_dependencies import FileDependencies
+
+        dirs = [d for d in search_dirs if d]
+        found: Dict[str, str] = {}
+        missing: List[str] = []
+        for name in names:
+            path = cls.packed_file(name) or next(
+                (p for d in dirs for p in [os.path.join(d, name)] if os.path.isfile(p)),
+                None,
+            )
+            if path is None:
+                missing.append(name)
+            else:
+                found[name] = path
+        twins: Dict[str, int] = {}
+        if missing and walk_root and os.path.isdir(walk_root):
+            hits: Dict[str, List[str]] = {}
+            for hit in FileDependencies.find_files(missing, walk_root):
+                hits.setdefault(os.path.basename(hit).casefold(), []).append(hit)
+            for name in list(missing):
+                paths = hits.get(name.casefold()) or []
+                if len(paths) == 1:
+                    missing.remove(name)
+                    found[name] = paths[0]
+                elif paths:
+                    twins[name] = len(paths)
+        return found, missing, twins
+
+    @classmethod
     def material_files(
         cls, record: Optional[Mapping[str, Any]], material: Mapping[str, Any]
     ) -> Dict[str, str]:
