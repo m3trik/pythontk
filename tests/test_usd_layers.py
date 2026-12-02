@@ -118,6 +118,36 @@ class TestLodVariants(unittest.TestCase):
     def test_a_layer_without_lod_variant_sets_expands_to_none(self):
         self.assertIsNone(UsdLayers.expand_lod_variants(self.path))
 
+    def test_a_set_behind_a_payload_and_a_sublayer_is_expanded_where_it_is_stated(self):
+        """An asset's shape: root -> payload -> sublayer, the set in the sublayer."""
+        from pxr import Sdf, Usd, UsdGeom
+
+        UsdLayers.author_lod_variants(self.path, self.PLAN)
+        payload = os.path.join(self.out, "payload.usda")
+        layer = Sdf.Layer.CreateNew(payload)
+        layer.subLayerPaths.append("./nested.usda")
+        layer.defaultPrim = "car"
+        layer.Save()
+        root_path = os.path.join(self.out, "asset.usda")
+        stage = Usd.Stage.CreateNew(root_path)
+        UsdGeom.Xform.Define(stage, "/car").GetPrim().GetPayloads().AddPayload("./payload.usda")
+        stage.GetRootLayer().Save()
+
+        expanded = UsdLayers.expand_lod_variants(root_path, os.path.join(self.out, "flat", "asset.usda"))
+        composed = Usd.Stage.Open(expanded)  # held: a temporary stage expires mid-read
+        car = composed.GetPrimAtPath("/car")
+        self.assertEqual(sorted(c.GetName() for c in car.GetChildren()), ["car_LOD0", "car_LOD1"])
+        self.assertFalse(car.GetVariantSets().HasVariantSet("LOD"))
+        self.assertTrue(composed.GetPrimAtPath("/car/car_LOD0/wheel/wheel_LOD1").IsValid())
+        # The source is left as it was, and the copy names no source layer it copied.
+        source = Usd.Stage.Open(root_path)
+        self.assertTrue(source.GetPrimAtPath("/car").GetVariantSets().HasVariantSet("LOD"))
+        (payload_arc,) = Sdf.Layer.FindOrOpen(expanded).GetPrimAtPath("/car").payloadList.GetAddedOrExplicitItems()
+        self.assertEqual(
+            os.path.normcase(os.path.dirname(os.path.abspath(payload_arc.assetPath))),
+            os.path.normcase(os.path.join(self.out, "flat")),
+        )
+
 
 @unittest.skipUnless(_HAVE, "pxr is not importable (pythontk[usd])")
 class TestSkinningMethods(unittest.TestCase):

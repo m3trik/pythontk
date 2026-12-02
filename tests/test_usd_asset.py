@@ -138,9 +138,17 @@ class TestCadAsset(unittest.TestCase):
             want = _TO_ASSET @ _record_world(self.record, index) @ np.linalg.inv(_TO_ASSET)
             np.testing.assert_allclose(_usd_world(placements[index]), want, atol=1e-9, err_msg=str(index))
 
+    def _levels(self, part, level="Screw_M4_LOD0"):
+        """The *level* prim of every placement of *part*, by node index."""
+        paths = _node_paths(self.record)
+        return {
+            i: self.stage.GetPrimAtPath(f"{paths[i]}/{part}/{level}")
+            for i, n in enumerate(self.record["nodes"])
+            if n["part"] == part
+        }
+
     def test_a_part_is_tessellated_once_and_instanced_where_it_repeats(self):
-        placements = self._placements()
-        screws = [p for i, p in placements.items() if self.record["nodes"][i]["part"] == "Screw_M4"]
+        screws = list(self._levels("Screw_M4").values())
         self.assertEqual(len(screws), 4)
         self.assertTrue(all(p.IsInstance() for p in screws))
         self.assertEqual(len({p.GetPrototype().GetPath() for p in screws}), 1)
@@ -156,18 +164,37 @@ class TestCadAsset(unittest.TestCase):
 
     def test_the_profiles_are_lod_levels_finest_chord_first(self):
         self.stage.SetEditTarget(self.stage.GetSessionLayer())  # the asset's layers stay as written
-        prototype = self.stage.GetPrimAtPath("/product/prototypes/Screw_M4")  # under an over: GetAllChildren
-        variants = prototype.GetVariantSets().GetVariantSet("LOD")
+        index = next(i for i, n in enumerate(self.record["nodes"]) if n["part"] == "Screw_M4")
+        group = self.stage.GetPrimAtPath(f"{_node_paths(self.record)[index]}/Screw_M4")
+        variants = group.GetVariantSets().GetVariantSet("LOD")
         self.assertEqual(variants.GetVariantNames(), ["LOD0", "LOD1"])
         self.assertEqual(variants.GetVariantSelection(), "LOD0")
         triangles = {}
-        for name in ("LOD0", "LOD1"):
+        for number, name in enumerate(("LOD0", "LOD1")):
             variants.SetVariantSelection(name)
-            (mesh,) = [c for c in prototype.GetAllChildren() if c.GetTypeName() == "Mesh"]
+            (level,) = group.GetAllChildren()  # no other level, not even an empty over
+            self.assertEqual(level.GetName(), f"Screw_M4_LOD{number}")
+            mesh = self.stage.GetPrimAtPath(level.GetPath().AppendChild("mesh"))  # an instance proxy
             triangles[name] = len(mesh.GetAttribute("faceVertexCounts").Get())
         screw = next(p for p in self.record["parts"] if p["id"] == "Screw_M4")
         by_profile = {m["profile"]: m["triangles"] for m in screw["meshes"]}
         self.assertEqual(triangles, {"LOD0": by_profile["hero"], "LOD1": by_profile["realtime"]})
+
+    def test_an_expanded_copy_brings_every_level_and_keeps_the_instancing(self):
+        """What a host import reads (:meth:`UsdLayers.expand_lod_variants`): each
+        placement's part group over both levels, still instanced, still bound."""
+        from pxr import Usd
+
+        expanded = UsdLayers.expand_lod_variants(
+            self.interface, os.path.join(self.out, "expanded", "product.usda")
+        )
+        stage = Usd.Stage.Open(expanded)
+        paths = _node_paths(self.record)
+        screws = [stage.GetPrimAtPath(paths[i]) for i, n in enumerate(self.record["nodes"]) if n["part"] == "Screw_M4"]
+        group = screws[0].GetChild("Screw_M4")
+        self.assertEqual(sorted(c.GetName() for c in group.GetChildren()), ["Screw_M4_LOD0", "Screw_M4_LOD1"])
+        self.assertTrue(all(c.IsInstance() for s in screws for c in s.GetChild("Screw_M4").GetChildren()))
+        self.assertEqual(TestCadAsset._colours(self, screws[0]), {(0.8, 0.1, 0.1)})
 
     def test_the_geometry_crate_is_one_the_oldest_host_reads(self):
         version = UsdFile.crate_version(os.path.join(os.path.dirname(self.interface), "geo.usdc"))
@@ -228,7 +255,8 @@ class TestPlacementColour(unittest.TestCase):
 
         cls.out = _out_dir("colour")
         step = _build_fixture(os.path.join(cls.out, "product.step"))
-        record_path = CadImport.convert(step, os.path.join(cls.out, "converted"), profiles=("realtime",))
+        # Two profiles: the override is bound inside each level's variant.
+        record_path = CadImport.convert(step, os.path.join(cls.out, "converted"), profiles=("realtime", "hero"))
         with open(record_path, encoding="utf-8") as fh:
             record = json.load(fh)
         cls.green = next(i for i, n in enumerate(record["nodes"]) if n["name"] == "Screw_M4_2")
@@ -257,7 +285,7 @@ class TestPlacementColour(unittest.TestCase):
 
     def test_the_placement_takes_its_own_colour_and_is_not_instanced(self):
         screw = self._by_node(self.green)
-        self.assertFalse(screw.IsInstance())
+        self.assertFalse(self.stage.GetPrimAtPath(f"{self.paths[self.green]}/Screw_M4/Screw_M4_LOD0").IsInstance())
         self.assertEqual(TestCadAsset._colours(self, screw), {(0.0, 1.0, 0.0)})
 
     def test_the_other_placements_keep_the_parts_colour(self):
@@ -267,7 +295,7 @@ class TestPlacementColour(unittest.TestCase):
         self.assertEqual(len(others), 3)
         for index in others:
             prim = self._by_node(index)
-            self.assertTrue(prim.IsInstance())
+            self.assertTrue(self.stage.GetPrimAtPath(f"{self.paths[index]}/Screw_M4/Screw_M4_LOD0").IsInstance())
             self.assertEqual(TestCadAsset._colours(self, prim), {(0.8, 0.1, 0.1)})
 
     def test_a_face_with_its_own_colour_keeps_it_under_a_placement_colour(self):

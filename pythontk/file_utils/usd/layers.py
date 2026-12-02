@@ -29,7 +29,97 @@ from pythontk.file_utils.temp_artifacts import TempArtifacts
 USD_CORE_PYPI_URL = "https://pypi.org/project/usd-core/"
 
 
-class UsdLayers(HelpMixin):
+class _UsdLayersInternal:
+    """The spec-level work :meth:`UsdLayers.expand_lod_variants` does per layer."""
+
+    _LEVEL = re.compile(r"^LOD(\d+)$")
+
+    @staticmethod
+    def _key(path: str) -> str:
+        """*path* as one spelling per file, to match a layer's to a resolved asset path."""
+        return os.path.normcase(os.path.normpath(os.path.abspath(path)))
+
+    @classmethod
+    def _levels_of(cls, spec) -> Optional[List[Tuple[int, Any]]]:
+        """``[(n, variant spec)]`` of *spec*'s ``LOD`` set, LOD0 first, or None
+        when it states none, or one whose variants are not all ``LOD<n>`` within
+        :attr:`LodChain.MAX_LEVELS`."""
+        set_name = LodChain.USD_VARIANT_SET
+        if spec is None or set_name not in spec.variantSets:
+            return None
+        variants = spec.variantSets[set_name].variants
+        indices = {name: cls._LEVEL.match(name) for name in variants.keys()}
+        if not indices or not all(indices.values()):
+            return None
+        levels = sorted((int(m.group(1)), variants[name]) for name, m in indices.items())
+        return levels if levels[-1][0] < LodChain.MAX_LEVELS else None
+
+    @classmethod
+    def _lod_sets(cls, layer) -> List[Any]:
+        """The prim paths of *layer* whose spec states a ``LOD`` level set."""
+        from pxr import Sdf
+
+        found: List[Any] = []
+        layer.Traverse(
+            Sdf.Path.absoluteRootPath,
+            lambda path: found.append(path)
+            if path.IsPrimPath()
+            and not path.ContainsPrimVariantSelection()
+            and cls._levels_of(layer.GetPrimAtPath(path))
+            else None,
+        )
+        return found
+
+    @classmethod
+    def _expand_lod_sets(cls, layer) -> int:
+        """Expand every ``LOD`` level set *layer* states into plain children,
+        in place, a group nested in another's level too; return how many."""
+        expanded, found = 0, cls._lod_sets(layer)
+        while found:  # an inner group sits inside its outer one's variant until that is expanded
+            cls._expand_found(layer, found)
+            expanded += len(found)
+            found = cls._lod_sets(layer)
+        return expanded
+
+    @classmethod
+    def _expand_found(cls, layer, found: List[Any]) -> None:
+        """Expand the ``LOD`` level sets at the prim paths *found* of *layer*."""
+        from pxr import Sdf
+
+        set_name = LodChain.USD_VARIANT_SET
+        for path in found:
+            spec = layer.GetPrimAtPath(path)
+            taken = set(spec.nameChildren.keys())
+            for index, variant in cls._levels_of(spec):
+                children = list(variant.primSpec.nameChildren.values())
+                for child in children:
+                    if len(children) == 1:
+                        target = LodChain.level_name(path.name, index)
+                    else:
+                        target = child.name if child.name not in taken else f"{child.name}_LOD{index}"
+                    if target in taken:
+                        continue  # a direct child of that name stays as authored
+                    taken.add(target)
+                    Sdf.CopySpec(layer, child.path, layer, path.AppendChild(target))
+            del spec.variantSets[set_name]
+            if set_name in spec.variantSelections:
+                del spec.variantSelections[set_name]
+            names = spec.variantSetNameList
+            for items in (names.explicitItems, names.prependedItems, names.appendedItems):
+                if set_name in items:
+                    items.remove(set_name)
+
+    @classmethod
+    def _relocated(cls, source, asset: str, copies: Dict[str, str]) -> str:
+        """*asset*, as the layer *source* names it, for a copy of *source*: the
+        copy of a layer the stage depends on, else the source's file, absolute."""
+        if not asset:
+            return asset
+        resolved = asset if os.path.isabs(asset) else source.ComputeAbsolutePath(asset)
+        return copies.get(cls._key(resolved), resolved).replace("\\", "/")
+
+
+class UsdLayers(HelpMixin, _UsdLayersInternal):
     """Operations on USD layers on disk, over the interpreter's own ``pxr``.
 
     LOD groups as variant sets (:meth:`author_lod_variants`, and back with
@@ -153,87 +243,64 @@ class UsdLayers(HelpMixin):
             layer.Save()
         return stated
 
-    @staticmethod
-    def expand_lod_variants(usd_path: str, dst: Optional[str] = None) -> Optional[str]:
-        """A copy of the layer at *usd_path* with every ``LOD`` variant set
+    @classmethod
+    def expand_lod_variants(cls, usd_path: str, dst: Optional[str] = None) -> Optional[str]:
+        """A copy of the stage at *usd_path* with every ``LOD`` variant set
         expanded into its levels as plain children, for a host import that
         would otherwise read the selected variant alone.
+
+        Every layer the stage depends on is copied (its sublayers, payloads and
+        references, however deep: a layered asset keeps its sets behind its
+        interface), each set expanded in the copy of the layer that states it,
+        and each copy's asset paths pointed at the other copies, or at the
+        source's own files (textures, layers it does not depend on), absolute,
+        so the copy reads from anywhere; the rest of the composition --
+        instancing included -- is kept.
 
         A set is expanded only when every variant is named ``LOD<n>`` within
         :attr:`LodChain.MAX_LEVELS` (any other set called ``LOD`` is no level
         set, and stays). A variant holding one prim gives it the level's name,
         ``<group>_LOD<n>``; one holding several keeps their names, each name
         another variant already took getting ``_LOD<n>`` -- so no level
-        overwrites another. Read off the layer's own specs (no stage is
-        composed), written to *dst* (default a :class:`TempArtifacts` file),
-        its asset paths made absolute so the copy reads the source's textures
-        and sublayers from anywhere.
+        overwrites another. Read off the layers' own specs.
+
+        Parameters:
+            usd_path: The stage's root layer.
+            dst: The expanded root's path (default a :class:`TempArtifacts`
+                file); the other copies are written beside it,
+                ``<dst stem>_<n>_<name>``.
 
         Returns:
-            The expanded copy's path, or None when the layer states no LOD
+            The expanded root's path, or None when no layer states a LOD
             variant set (import the source as it is).
         """
         from pxr import Sdf
         from pxr import UsdUtils as PxrUsdUtils
 
-        layer = Sdf.Layer.FindOrOpen(str(usd_path))
-        if layer is None:
+        root = Sdf.Layer.FindOrOpen(str(usd_path))
+        if root is None:
             return None
-        named = re.compile(r"^LOD(\d+)$")
-        set_name = LodChain.USD_VARIANT_SET
-
-        def levels_of(spec) -> Optional[List[Tuple[int, Any]]]:
-            if spec is None or set_name not in spec.variantSets:
-                return None
-            variants = spec.variantSets[set_name].variants
-            indices = {name: named.match(name) for name in variants.keys()}
-            if not indices or not all(indices.values()):
-                return None
-            levels = sorted((int(m.group(1)), variants[name]) for name, m in indices.items())
-            return levels if levels[-1][0] < LodChain.MAX_LEVELS else None
-
-        found: List[Any] = []
-        layer.Traverse(
-            Sdf.Path.absoluteRootPath,
-            lambda path: found.append(path)
-            if path.IsPrimPath()
-            and not path.ContainsPrimVariantSelection()
-            and levels_of(layer.GetPrimAtPath(path))
-            else None,
-        )
-        if not found:
+        layers = [root] + [
+            layer
+            for layer in PxrUsdUtils.ComputeAllDependencies(str(usd_path))[0]
+            if layer.realPath and cls._key(layer.realPath) != cls._key(root.realPath)
+        ]
+        if not any(cls._lod_sets(layer) for layer in layers):
             return None
-        copy = Sdf.Layer.CreateAnonymous(".usda")
-        copy.TransferContent(layer)
-        for path in found:
-            spec = copy.GetPrimAtPath(path)
-            taken = set(spec.nameChildren.keys())
-            for index, variant in levels_of(spec):
-                children = list(variant.primSpec.nameChildren.values())
-                for child in children:
-                    if len(children) == 1:
-                        target = LodChain.level_name(path.name, index)
-                    else:
-                        target = child.name if child.name not in taken else f"{child.name}_LOD{index}"
-                    if target in taken:
-                        continue  # a direct child of that name stays as authored
-                    taken.add(target)
-                    Sdf.CopySpec(copy, child.path, copy, path.AppendChild(target))
-            del spec.variantSets[set_name]
-            if set_name in spec.variantSelections:
-                del spec.variantSelections[set_name]
-            names = spec.variantSetNameList
-            for items in (names.explicitItems, names.prependedItems, names.appendedItems):
-                if set_name in items:
-                    items.remove(set_name)
-        PxrUsdUtils.ModifyAssetPaths(
-            copy,
-            lambda asset: layer.ComputeAbsolutePath(asset)
-            if asset and not os.path.isabs(asset)
-            else asset,
-        )
         dst = dst or TempArtifacts("usd_lods").path(extension=".usda")
-        copy.Export(dst)
+        stem = os.path.splitext(dst)[0]
+        copies = {cls._key(root.realPath): dst}
+        for index, layer in enumerate(layers[1:], 1):
+            copies[cls._key(layer.realPath)] = f"{stem}_{index}_{os.path.basename(layer.realPath)}"
+        for layer in layers:
+            copy = Sdf.Layer.CreateAnonymous(os.path.splitext(layer.realPath)[1] or ".usda")
+            copy.TransferContent(layer)
+            cls._expand_lod_sets(copy)
+            PxrUsdUtils.ModifyAssetPaths(
+                copy,
+                lambda asset, layer=layer: cls._relocated(layer, asset, copies),
+            )
+            copy.Export(copies[cls._key(layer.realPath)])
         return dst
 
     # ------------------------------------------------------------ skinning
