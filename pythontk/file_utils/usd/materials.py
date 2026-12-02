@@ -1,0 +1,443 @@
+# !/usr/bin/python
+# coding=utf-8
+"""glTF 2.0 materials as USD ``UsdPreviewSurface`` networks, and back.
+
+The pipeline states every material once, as literal glTF (the ``materials``
+record): a GLB's materials ARE those, and an FBX carries them by name. This
+module makes USD a third container of the same statement: :meth:`UsdMaterials.write`
+authors each glTF material as the network every USD reader takes, and
+:meth:`UsdMaterials.read` reads such networks back into glTF, so a USD file
+states its materials as the record does and hands them on as one.
+
+The mapping, glTF on the left::
+
+    baseColorFactor / -Texture      diffuseColor (rgb), opacity (a); the factor is
+                                    the texture's ``scale``
+    metallicRoughnessTexture        ONE texture: ``g`` roughness, ``b`` metallic,
+                                    the factors its ``scale``
+    normalTexture (+ scale)         normal: scale (2s, 2s, 2), bias (-s, -s, -1)
+    occlusionTexture (+ strength)   occlusion (``r``): scale s, bias 1 - s
+    emissiveFactor / -Texture       emissiveColor, the factor times
+    + KHR_materials_emissive_strength  the strength (a texture's ``scale``)
+    alphaMode MASK / BLEND          opacityThreshold = alphaCutoff / opacity
+    KHR_texture_transform           a ``UsdTransform2d`` before the texture, its
+                                    values turned from glTF's top-left UV origin
+                                    to USD's bottom-left one
+    texCoord n                      the n-th of *uv_sets* (``st``, ``st1``, ...)
+    sampler wrapS / wrapT           the texture's ``wrapS`` / ``wrapT``
+
+What a preview surface cannot state rides as the Material prim's custom data
+``gltf`` (``alphaMode`` when the network leaves it open, ``doubleSided``,
+``unlit``), read back by :meth:`read` and ignored by every other reader; an
+unlit material is also drawn unlit there (its colour as emission, over black).
+
+Adopted, not built, where something fit: ``UsdPreviewSurface`` is USD's own
+interchange surface. Weighed 2026-12-02 and not adopted: carrying the record as
+JSON inside the USD (lossless for our readers only, every other reader still
+sees a host's lossy network), Adobe's glTF file-format plugin (C++, a build
+per host), NVIDIA's usd-exchange material helpers (they bundle their own USD),
+Google's gltf2usd (unmaintained).
+"""
+
+import math
+from typing import Any, Dict, List, Mapping, Optional, Sequence
+
+import numpy as np
+
+from pythontk.core_utils.help_mixin import HelpMixin
+
+_WRAP_TO_USD = {33071: "clamp", 33648: "mirror", 10497: "repeat"}
+_WRAP_TO_GLTF = {v: k for k, v in _WRAP_TO_USD.items()}
+_UNLIT = "KHR_materials_unlit"
+_STRENGTH = "KHR_materials_emissive_strength"
+_TRANSFORM = "KHR_texture_transform"
+#: glTF's UV v points down from the top-left; USD's up from the bottom-left.
+_FLIP_V = np.array([[1.0, 0.0, 0.0], [0.0, -1.0, 1.0], [0.0, 0.0, 1.0]])
+
+
+class _UsdMaterialsInternal:
+    """UV-transform arithmetic and the network's pieces."""
+
+    @staticmethod
+    def _gltf_matrix(t: Mapping[str, Any]) -> np.ndarray:
+        """``KHR_texture_transform`` as its 3 x 3 matrix (the extension's own:
+        translation x rotation x scale, its rotation ``[[c, s], [-s, c]]``)."""
+        ox, oy = t.get("offset", (0.0, 0.0))
+        sx, sy = t.get("scale", (1.0, 1.0))
+        r = t.get("rotation", 0.0)
+        c, s = math.cos(r), math.sin(r)
+        return (
+            np.array([[1, 0, ox], [0, 1, oy], [0, 0, 1]], float)
+            @ np.array([[c, s, 0], [-s, c, 0], [0, 0, 1]], float)
+            @ np.array([[sx, 0, 0], [0, sy, 0], [0, 0, 1]], float)
+        )
+
+    @staticmethod
+    def _decompose(m: np.ndarray, ccw: bool) -> Dict[str, Any]:
+        """*m* as translation, rotation (radians, counter-clockwise when *ccw*,
+        else glTF's sense) and scale; the scale's sign rides on y."""
+        sx = float(np.hypot(m[0, 0], m[1, 0]))
+        angle = math.atan2(m[1, 0], m[0, 0]) if ccw else math.atan2(-m[1, 0], m[0, 0])
+        sy = float(np.linalg.det(m[:2, :2]) / sx) if sx else float(np.hypot(m[0, 1], m[1, 1]))
+        return {"translation": [float(m[0, 2]), float(m[1, 2])], "rotation": angle, "scale": [sx, sy]}
+
+    @classmethod
+    def _to_usd_transform(cls, t: Mapping[str, Any]) -> Dict[str, Any]:
+        """A glTF texture transform as ``UsdTransform2d``'s inputs (degrees)."""
+        d = cls._decompose(_FLIP_V @ cls._gltf_matrix(t) @ _FLIP_V, ccw=True)
+        return {"translation": d["translation"], "rotation": math.degrees(d["rotation"]), "scale": d["scale"]}
+
+    @classmethod
+    def _to_gltf_transform(cls, translation, rotation_deg, scale) -> Dict[str, Any]:
+        """``UsdTransform2d``'s inputs as a glTF texture transform."""
+        r = math.radians(rotation_deg)
+        c, s = math.cos(r), math.sin(r)
+        m = (
+            np.array([[1, 0, translation[0]], [0, 1, translation[1]], [0, 0, 1]], float)
+            @ np.array([[c, -s, 0], [s, c, 0], [0, 0, 1]], float)
+            @ np.array([[scale[0], 0, 0], [0, scale[1], 0], [0, 0, 1]], float)
+        )
+        d = cls._decompose(_FLIP_V @ m @ _FLIP_V, ccw=False)
+        return {"offset": d["translation"], "rotation": d["rotation"], "scale": d["scale"]}
+
+    @staticmethod
+    def _close(a: Sequence[float], b: Sequence[float], tol: float = 1e-6) -> bool:
+        return all(abs(x - y) <= tol for x, y in zip(a, b))
+
+
+class UsdMaterials(HelpMixin, _UsdMaterialsInternal):
+    """glTF materials written as ``UsdPreviewSurface`` networks and read back
+    (module docstring for the mapping)."""
+
+    #: The texture slots, as the network names their shaders.
+    SLOTS = ("baseColor", "metallicRoughness", "normal", "occlusion", "emissive")
+
+    # ------------------------------------------------------------ write
+    @classmethod
+    def write(
+        cls,
+        usd_path: str,
+        document: Mapping[str, Any],
+        scope: Optional[str] = None,
+        uv_sets: Sequence[str] = ("st",),
+    ) -> Dict[str, str]:
+        """Author every material of the glTF *document* (its ``materials``,
+        ``textures``, ``images`` and ``samplers``) into the layer at
+        *usd_path*, in place.
+
+        A Material prim of the material's name (made a USD identifier) the
+        stage already holds is the one written -- its network replaced, so the
+        bindings a host's exporter made keep working; else one is defined under
+        *scope* (default ``/<default prim>/mtl``). Each image's ``uri`` is
+        written as the asset path, so a file name finds the file beside the
+        layer.
+
+        Parameters:
+            usd_path: The layer to author into (saved).
+            document: The glTF document; the ``materials`` record's payload is one.
+            scope: Where a new Material prim goes.
+            uv_sets: The UV primvar each ``texCoord`` reads, by index; one
+                past the list reads ``st<n>``.
+
+        Returns:
+            ``{material name: Material prim path}``.
+        """
+        from pxr import Sdf, Usd
+
+        layer = Sdf.Layer.FindOrOpen(str(usd_path))
+        if layer is None:
+            raise FileNotFoundError(f"no USD layer at {usd_path}")
+        stage = Usd.Stage.Open(layer)
+        written = cls._author(stage, document, scope, uv_sets)
+        layer.Save()
+        return written
+
+    @classmethod
+    def _author(cls, stage, document: Mapping[str, Any], scope: Optional[str], uv_sets: Sequence[str]) -> Dict[str, str]:
+        """Write *document*'s materials on *stage*'s edit target; see :meth:`write`."""
+        from pxr import Tf, UsdShade
+
+        existing = {p.GetName(): p.GetPath() for p in stage.Traverse() if p.IsA(UsdShade.Material)}
+        if scope is None:
+            root = stage.GetDefaultPrim()
+            scope = f"{root.GetPath()}/mtl" if root else "/mtl"
+        if not stage.GetPrimAtPath(scope):
+            stage.DefinePrim(scope, "Scope")
+        written: Dict[str, str] = {}
+        for material in document.get("materials") or []:
+            name = Tf.MakeValidIdentifier(material.get("name") or "material")
+            path = existing.get(name) or f"{scope}/{name}"
+            cls._material(stage, str(path), material, document, uv_sets)
+            written[material.get("name") or name] = str(path)
+        return written
+
+    @classmethod
+    def _material(cls, stage, path: str, material: Mapping[str, Any], document: Mapping[str, Any], uv_sets) -> None:
+        from pxr import Gf, Sdf, UsdShade
+
+        mat = UsdShade.Material.Define(stage, path)
+        for child in list(mat.GetPrim().GetChildren()):  # a host's network gives way
+            stage.RemovePrim(child.GetPath())
+        surface = UsdShade.Shader.Define(stage, f"{path}/surface")
+        surface.CreateIdAttr("UsdPreviewSurface")
+        mat.CreateSurfaceOutput().ConnectToSource(surface.ConnectableAPI(), "surface")
+        ext = material.get("extensions") or {}
+        pbr = material.get("pbrMetallicRoughness") or {}
+        unlit = _UNLIT in ext
+        base = list(pbr.get("baseColorFactor") or (1.0, 1.0, 1.0, 1.0))
+        mode = material.get("alphaMode", "OPAQUE")
+        readers: Dict[int, Any] = {}
+
+        def texture(slot: str, info: Mapping[str, Any], color_space: str, scale, bias=None):
+            tex = UsdShade.Shader.Define(stage, f"{path}/{slot}")
+            tex.CreateIdAttr("UsdUVTexture")
+            gltf_tex = document["textures"][info["index"]]
+            image = document["images"][gltf_tex["source"]]
+            tex.CreateInput("file", Sdf.ValueTypeNames.Asset).Set(image["uri"])
+            tex.CreateInput("sourceColorSpace", Sdf.ValueTypeNames.Token).Set(color_space)
+            sampler = (document.get("samplers") or [{}])[gltf_tex["sampler"]] if "sampler" in gltf_tex else {}
+            for key in ("wrapS", "wrapT"):
+                tex.CreateInput(key, Sdf.ValueTypeNames.Token).Set(_WRAP_TO_USD.get(sampler.get(key, 10497), "repeat"))
+            tex.CreateInput("scale", Sdf.ValueTypeNames.Float4).Set(Gf.Vec4f(*scale))
+            if bias is not None:
+                tex.CreateInput("bias", Sdf.ValueTypeNames.Float4).Set(Gf.Vec4f(*bias))
+            transform = (info.get("extensions") or {}).get(_TRANSFORM)
+            coord = (transform or {}).get("texCoord", info.get("texCoord", 0))
+            if coord not in readers:
+                reader = UsdShade.Shader.Define(stage, f"{path}/uv{coord}")
+                reader.CreateIdAttr("UsdPrimvarReader_float2")
+                varname = uv_sets[coord] if coord < len(uv_sets) else f"st{coord}"
+                reader.CreateInput("varname", Sdf.ValueTypeNames.String).Set(varname)  # a string, as the reader declares it
+                readers[coord] = reader.CreateOutput("result", Sdf.ValueTypeNames.Float2)
+            st = readers[coord]
+            if transform:
+                values = cls._to_usd_transform(transform)
+                node = UsdShade.Shader.Define(stage, f"{path}/{slot}_transform")
+                node.CreateIdAttr("UsdTransform2d")
+                node.CreateInput("in", Sdf.ValueTypeNames.Float2).ConnectToSource(st)
+                node.CreateInput("translation", Sdf.ValueTypeNames.Float2).Set(Gf.Vec2f(*values["translation"]))
+                node.CreateInput("rotation", Sdf.ValueTypeNames.Float).Set(values["rotation"])
+                node.CreateInput("scale", Sdf.ValueTypeNames.Float2).Set(Gf.Vec2f(*values["scale"]))
+                st = node.CreateOutput("result", Sdf.ValueTypeNames.Float2)
+            tex.CreateInput("st", Sdf.ValueTypeNames.Float2).ConnectToSource(st)
+            return tex
+
+        def connect(name: str, kind, tex, output: str, out_kind):
+            surface.CreateInput(name, kind).ConnectToSource(tex.ConnectableAPI(), output)
+            tex.CreateOutput(output, out_kind)
+
+        colour_input = "emissiveColor" if unlit else "diffuseColor"
+        if "baseColorTexture" in pbr:
+            tex = texture("baseColor", pbr["baseColorTexture"], "sRGB", base)
+            connect(colour_input, Sdf.ValueTypeNames.Color3f, tex, "rgb", Sdf.ValueTypeNames.Float3)
+            if mode != "OPAQUE":
+                connect("opacity", Sdf.ValueTypeNames.Float, tex, "a", Sdf.ValueTypeNames.Float)
+        else:
+            surface.CreateInput(colour_input, Sdf.ValueTypeNames.Color3f).Set(Gf.Vec3f(*base[:3]))
+            if mode != "OPAQUE":
+                surface.CreateInput("opacity", Sdf.ValueTypeNames.Float).Set(float(base[3]))
+        if unlit:
+            surface.CreateInput("diffuseColor", Sdf.ValueTypeNames.Color3f).Set(Gf.Vec3f(0, 0, 0))
+        if mode == "MASK":
+            surface.CreateInput("opacityThreshold", Sdf.ValueTypeNames.Float).Set(float(material.get("alphaCutoff", 0.5)))
+
+        metal = float(pbr.get("metallicFactor", 1.0))
+        rough = float(pbr.get("roughnessFactor", 1.0))
+        if "metallicRoughnessTexture" in pbr:
+            tex = texture("metallicRoughness", pbr["metallicRoughnessTexture"], "raw", (1.0, rough, metal, 1.0))
+            connect("roughness", Sdf.ValueTypeNames.Float, tex, "g", Sdf.ValueTypeNames.Float)
+            connect("metallic", Sdf.ValueTypeNames.Float, tex, "b", Sdf.ValueTypeNames.Float)
+        else:
+            surface.CreateInput("metallic", Sdf.ValueTypeNames.Float).Set(metal)
+            surface.CreateInput("roughness", Sdf.ValueTypeNames.Float).Set(rough)
+
+        if "normalTexture" in material:
+            info = material["normalTexture"]
+            s = float(info.get("scale", 1.0))
+            tex = texture("normal", info, "raw", (2 * s, 2 * s, 2.0, 1.0), (-s, -s, -1.0, 0.0))
+            connect("normal", Sdf.ValueTypeNames.Normal3f, tex, "rgb", Sdf.ValueTypeNames.Float3)
+        if "occlusionTexture" in material:
+            info = material["occlusionTexture"]
+            s = float(info.get("strength", 1.0))
+            tex = texture("occlusion", info, "raw", (s, s, s, 1.0), (1 - s, 1 - s, 1 - s, 0.0))
+            connect("occlusion", Sdf.ValueTypeNames.Float, tex, "r", Sdf.ValueTypeNames.Float)
+
+        strength = float((ext.get(_STRENGTH) or {}).get("emissiveStrength", 1.0))
+        emissive = [c * strength for c in (material.get("emissiveFactor") or (0.0, 0.0, 0.0))]
+        if unlit:
+            pass  # glTF's unlit surface emits nothing of its own: its colour is the emission
+        elif "emissiveTexture" in material:
+            tex = texture("emissive", material["emissiveTexture"], "sRGB", (*emissive, 1.0))
+            connect("emissiveColor", Sdf.ValueTypeNames.Color3f, tex, "rgb", Sdf.ValueTypeNames.Float3)
+        elif any(emissive):
+            surface.CreateInput("emissiveColor", Sdf.ValueTypeNames.Color3f).Set(Gf.Vec3f(*emissive))
+
+        extra: Dict[str, Any] = {}
+        if mode == "BLEND" and "baseColorTexture" not in pbr and base[3] >= 1.0:
+            extra["alphaMode"] = "BLEND"  # an opacity of 1 alone reads as opaque
+        if material.get("doubleSided"):
+            extra["doubleSided"] = True
+        if unlit:
+            extra["unlit"] = True
+        if extra:
+            mat.GetPrim().SetCustomDataByKey("gltf", extra)
+
+    # ------------------------------------------------------------ read
+    @classmethod
+    def read(cls, usd_path: str, uv_sets: Sequence[str] = ("st",)) -> Dict[str, Any]:
+        """The glTF document the stage at *usd_path* states its materials as:
+        every Material prim whose surface is a ``UsdPreviewSurface``, by its
+        prim name, its maps by the asset paths they read. The inverse of
+        :meth:`write` (*uv_sets* as it took them).
+
+        Returns:
+            ``{"asset", "materials", "textures", "images", "samplers"}`` (glTF 2.0).
+        """
+        from pxr import Usd, UsdShade
+
+        stage = Usd.Stage.Open(str(usd_path))
+        doc: Dict[str, Any] = {"asset": {"version": "2.0"}, "materials": [], "textures": [], "images": [], "samplers": []}
+        if stage is None:
+            return doc
+        seen = set()
+        for prim in stage.Traverse(Usd.TraverseInstanceProxies()):
+            if not prim.IsA(UsdShade.Material) or prim.GetName() in seen:
+                continue
+            source = UsdShade.Material(prim).ComputeSurfaceSource()[0]
+            if not source or source.GetIdAttr().Get() != "UsdPreviewSurface":
+                continue
+            seen.add(prim.GetName())
+            doc["materials"].append(cls._read_material(prim, source, doc, uv_sets))
+        for key in ("textures", "images", "samplers"):
+            if not doc[key]:
+                del doc[key]
+        used = sorted({e for m in doc["materials"] for e in cls._used(m)})
+        if used:
+            doc["extensionsUsed"] = used
+        return doc
+
+    @staticmethod
+    def _used(material: Mapping[str, Any]) -> List[str]:
+        found = list((material.get("extensions") or {}).keys())
+        for value in list(material.values()) + list((material.get("pbrMetallicRoughness") or {}).values()):
+            if isinstance(value, dict) and _TRANSFORM in (value.get("extensions") or {}):
+                found.append(_TRANSFORM)
+        return found
+
+    @classmethod
+    def _read_material(cls, prim, surface, doc: Dict[str, Any], uv_sets) -> Dict[str, Any]:
+        from pxr import UsdShade
+
+        extra = prim.GetCustomDataByKey("gltf") or {}
+        unlit = bool(extra.get("unlit"))
+        out: Dict[str, Any] = {"name": prim.GetName()}
+        pbr: Dict[str, Any] = {}
+
+        def source(name: str):
+            """``(texture shader, output name)`` an input reads, or ``(None, value)``."""
+            inp = surface.GetInput(name)
+            if not inp:
+                return None, None
+            if inp.HasConnectedSource():
+                connected, output, _ = inp.GetConnectedSource()
+                return UsdShade.Shader(connected.GetPrim()), output
+            return None, inp.Get()
+
+        def info(tex) -> Dict[str, Any]:
+            """The glTF texture info a texture shader states (index, texCoord, transform)."""
+            wrap = {k: _WRAP_TO_GLTF.get(str(tex.GetInput(k).Get()) if tex.GetInput(k) else "repeat", 10497) for k in ("wrapS", "wrapT")}
+            sampler = {"wrapS": wrap["wrapS"], "wrapT": wrap["wrapT"]}
+            if sampler not in doc["samplers"]:
+                doc["samplers"].append(sampler)
+            uri = str(tex.GetInput("file").Get().path)
+            images = [i["uri"] for i in doc["images"]]
+            if uri not in images:
+                doc["images"].append({"uri": uri})
+            texture = {"source": images.index(uri) if uri in images else len(doc["images"]) - 1, "sampler": doc["samplers"].index(sampler)}
+            if texture not in doc["textures"]:
+                doc["textures"].append(texture)
+            entry: Dict[str, Any] = {"index": doc["textures"].index(texture)}
+            st = tex.GetInput("st")
+            node = UsdShade.Shader(st.GetConnectedSource()[0].GetPrim()) if st and st.HasConnectedSource() else None
+            transform = None
+            if node and node.GetIdAttr().Get() == "UsdTransform2d":
+                get = lambda n, d: node.GetInput(n).Get() if node.GetInput(n) else d  # noqa: E731
+                transform = cls._to_gltf_transform(list(get("translation", (0, 0))), float(get("rotation", 0.0)), list(get("scale", (1, 1))))
+                inp = node.GetInput("in")
+                node = UsdShade.Shader(inp.GetConnectedSource()[0].GetPrim()) if inp and inp.HasConnectedSource() else None
+            coord = 0
+            if node and node.GetInput("varname"):
+                varname = str(node.GetInput("varname").Get())
+                if varname in uv_sets:
+                    coord = list(uv_sets).index(varname)
+                elif varname.startswith("st") and varname[2:].isdigit():
+                    coord = int(varname[2:])
+            if coord:
+                entry["texCoord"] = coord
+            if transform and not (cls._close(transform["offset"], (0, 0)) and abs(transform["rotation"]) < 1e-9 and cls._close(transform["scale"], (1, 1))):
+                entry["extensions"] = {_TRANSFORM: transform}
+            return entry
+
+        def scale_of(tex, default=(1.0, 1.0, 1.0, 1.0)) -> List[float]:
+            inp = tex.GetInput("scale")
+            return list(inp.Get()) if inp and inp.Get() is not None else list(default)
+
+        colour_tex, colour = source("emissiveColor" if unlit else "diffuseColor")
+        opacity_tex, opacity = source("opacity")
+        threshold = source("opacityThreshold")[1]
+        if colour_tex:
+            pbr["baseColorTexture"] = info(colour_tex)
+            pbr["baseColorFactor"] = scale_of(colour_tex)
+        else:
+            rgb = list(colour) if colour is not None else [0.18, 0.18, 0.18]
+            pbr["baseColorFactor"] = rgb[:3] + [float(opacity) if opacity is not None else 1.0]
+        if threshold:
+            out["alphaMode"], out["alphaCutoff"] = "MASK", float(threshold)
+        elif opacity_tex or (opacity is not None and opacity < 1.0) or extra.get("alphaMode") == "BLEND":
+            out["alphaMode"] = "BLEND"
+
+        rough_tex, rough = source("roughness")
+        metal_tex, metal = source("metallic")
+        if rough_tex or metal_tex:
+            tex = rough_tex or metal_tex
+            scale = scale_of(tex)
+            pbr["metallicRoughnessTexture"] = info(tex)
+            pbr["roughnessFactor"], pbr["metallicFactor"] = scale[1], scale[2]
+        else:
+            pbr["metallicFactor"] = float(metal) if metal is not None else 0.0
+            pbr["roughnessFactor"] = float(rough) if rough is not None else 0.5
+
+        normal_tex, _ = source("normal")
+        if normal_tex:
+            entry = info(normal_tex)
+            s = scale_of(normal_tex)[0] / 2.0
+            if abs(s - 1.0) > 1e-6:
+                entry["scale"] = s
+            out["normalTexture"] = entry
+        occlusion_tex, _ = source("occlusion")
+        if occlusion_tex:
+            entry = info(occlusion_tex)
+            s = scale_of(occlusion_tex)[0]
+            if abs(s - 1.0) > 1e-6:
+                entry["strength"] = s
+            out["occlusionTexture"] = entry
+
+        emissive_tex, emissive = (None, None) if unlit else source("emissiveColor")
+        value = scale_of(emissive_tex)[:3] if emissive_tex else (list(emissive) if emissive is not None else [0.0, 0.0, 0.0])
+        if emissive_tex:
+            out["emissiveTexture"] = info(emissive_tex)
+        peak = max(value) if value else 0.0
+        extensions: Dict[str, Any] = {}
+        if peak > 1.0:
+            out["emissiveFactor"] = [c / peak for c in value]
+            extensions[_STRENGTH] = {"emissiveStrength": peak}
+        elif any(value):
+            out["emissiveFactor"] = list(value)
+        if unlit:
+            extensions[_UNLIT] = {}
+        if extensions:
+            out["extensions"] = extensions
+        if extra.get("doubleSided"):
+            out["doubleSided"] = True
+        out["pbrMetallicRoughness"] = pbr
+        return out

@@ -4817,6 +4817,13 @@
   },
   {
     "kind": "class",
+    "module": "pythontk.file_utils.usd.materials",
+    "name": "UsdMaterials",
+    "qualname": "UsdMaterials",
+    "tier": "root"
+  },
+  {
+    "kind": "class",
     "module": "pythontk.file_utils.usd._usd",
     "name": "UsdMeshWriter",
     "qualname": "UsdMeshWriter",

@@ -14,4 +14,6 @@ declares none of its own and importing it loads nothing:
               a host's, or the optional ``pythontk[usd]`` extra
     asset -- ``UsdAsset``: a CAD import's record written as one layered USD
              asset (interface, payload, look, geometry), over ``layers``
+    materials -- ``UsdMaterials``: glTF materials (the ``materials`` record) as
+                 ``UsdPreviewSurface`` networks, and read back
 """

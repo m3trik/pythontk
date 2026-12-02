@@ -46,6 +46,7 @@ from pythontk.file_utils.cad_import._cad_import import CadImport
 from pythontk.file_utils.cad_import.cad_record import CadRecord
 from pythontk.file_utils.lod_chain import LodChain
 from pythontk.file_utils.usd.layers import UsdLayers
+from pythontk.file_utils.usd.materials import UsdMaterials
 
 #: The record's up axis -> the rotation onto +Y up (column vectors).
 _UP_TO_Y = {
@@ -341,25 +342,34 @@ class UsdAsset(HelpMixin, _UsdAssetInternal):
         parts: Dict[str, Dict[str, Any]],
         paths: Dict[int, str],
     ) -> None:
-        from pxr import Gf, Sdf, UsdGeom, UsdShade
+        from pxr import UsdShade
 
         stage = cls._new_stage(path, root)
         stage.OverridePrim(f"/{root}")
         scope = f"/{root}/{cls.LOOK}"
-        UsdGeom.Scope.Define(stage, scope)
-        materials: Dict[str, Any] = {}
+        # Every colour the asset wears, as glTF materials (a CAD colour is a dull
+        # dielectric: metal 0, roughness 0.5), written by the one USD writer.
+        colours: Dict[str, Sequence[float]] = {}
+        for part in parts.values():
+            for level in part["levels"]:
+                for name, _ in level["groups"]:
+                    colours.setdefault(name, level["colors"].get(name, (0.8, 0.8, 0.8, 1.0)))
+        for node in data["nodes"]:
+            if node["part"] and node.get("color"):
+                colours.setdefault(CadImport._material_name(node["color"]), node["color"])
+        document = {
+            "materials": [
+                dict(
+                    {"name": name, "pbrMetallicRoughness": {"baseColorFactor": list(rgba), "metallicFactor": 0.0, "roughnessFactor": 0.5}},
+                    **({"alphaMode": "BLEND"} if rgba[3] < 1.0 else {}),
+                )
+                for name, rgba in colours.items()
+            ]
+        }
+        written = UsdMaterials._author(stage, document, scope, ("st",))
 
-        def material(name: str, rgba: Sequence[float]):
-            if name not in materials:
-                mat = UsdShade.Material.Define(stage, f"{scope}/{name}")
-                shader = UsdShade.Shader.Define(stage, f"{scope}/{name}/surface")
-                shader.CreateIdAttr("UsdPreviewSurface")
-                shader.CreateInput("diffuseColor", Sdf.ValueTypeNames.Color3f).Set(Gf.Vec3f(*rgba[:3]))
-                if rgba[3] < 1.0:
-                    shader.CreateInput("opacity", Sdf.ValueTypeNames.Float).Set(float(rgba[3]))
-                mat.CreateSurfaceOutput().ConnectToSource(shader.ConnectableAPI(), "surface")
-                materials[name] = mat
-            return materials[name]
+        def material(name: str, rgba: Sequence[float] = None):
+            return UsdShade.Material(stage.GetPrimAtPath(written[name]))
 
         def bind(at: str, mat) -> None:
             UsdShade.MaterialBindingAPI.Apply(stage.OverridePrim(at)).Bind(mat)

@@ -90,6 +90,8 @@ DEFAULT_INCLUDE = {
     # A CAD import's record as one layered USD asset (interface, payload,
     # look, geometry), parts instanced, profiles as LOD variants.
     "file_utils.usd.asset": ["UsdAsset"],
+    # glTF materials (the materials record) as UsdPreviewSurface networks, and back.
+    "file_utils.usd.materials": ["UsdMaterials"],
     "file_utils.temp_artifacts": ["TempArtifacts", "CachedArtifact", "ScratchTwins"],
     # Batch-rename executor (dry-run + one-record report) shared by the file
     # tenant here and the mayatk / blendertk scene-naming engines.
