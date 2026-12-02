@@ -138,6 +138,8 @@ class UsdAsset(HelpMixin, _UsdAssetInternal):
 
     #: The asset's own scopes under its root prim.
     GEO, LOOK, PROTOTYPES = "geo", "mtl", "prototypes"
+    #: The asset's own layers beside its interface (``<name>.usda``).
+    LAYERS = ("payload", "look", "geo")
 
     @classmethod
     def write(cls, record: str, dst: Optional[str] = None, name: Optional[str] = None) -> str:
@@ -149,14 +151,16 @@ class UsdAsset(HelpMixin, _UsdAssetInternal):
             record: The record's path; its meshes are read beside it.
             dst: The asset's folder; default ``<stem>_usd`` beside the record,
                 ``<stem>`` its source file's name without the extension.
-            name: The root prim, and the interface layer's file name; default
-                ``<stem>`` as a USD identifier.
+            name: The root prim, and the interface layer's file name, made a
+                USD identifier; default ``<stem>``. Never one of the asset's
+                own layers (``payload``, ``look``, ``geo``).
 
         Returns:
             The interface layer's path: the file a scene references.
 
         Raises:
-            ValueError: The record is not of :attr:`CadRecord.VERSION`, or fails its schema.
+            ValueError: The record is not of :attr:`CadRecord.VERSION`, or fails
+                its schema; or *name* is one of the asset's own layers.
             FileNotFoundError: A mesh the record names is missing.
         """
         UsdLayers.resolve()
@@ -174,7 +178,12 @@ class UsdAsset(HelpMixin, _UsdAssetInternal):
         from pxr import Tf
 
         stem = os.path.splitext(data["source"]["file"])[0]
-        root = name or Tf.MakeValidIdentifier(stem)
+        root = Tf.MakeValidIdentifier(name or stem)
+        if root.lower() in cls.LAYERS:
+            raise ValueError(
+                f"the asset's name {root!r} is one of its own layers ({', '.join(cls.LAYERS)}): "
+                "pass another name="
+            )
         folder = os.path.abspath(dst or os.path.join(os.path.dirname(os.path.abspath(record)), f"{stem}_usd"))
         os.makedirs(folder, exist_ok=True)
         source_dir = os.path.dirname(os.path.abspath(record))
@@ -220,24 +229,24 @@ class UsdAsset(HelpMixin, _UsdAssetInternal):
             # stay within budget keeps its profile's place.
             meshes = sorted(part.get("meshes") or [], key=lambda m: (chord.get(m["profile"], m["chord"]), m["chord"]))
             levels = []
-            for index, mesh in enumerate(meshes):
+            for mesh in meshes:
                 path = os.path.join(source_dir, mesh["path"])
                 if not os.path.isfile(path):
                     raise FileNotFoundError(f"the record names a mesh that is missing: {path}")
                 obj = cls._read_obj(path)
                 if not obj["groups"]:
-                    continue
+                    continue  # no face: no level, and the next takes its number
                 mtl = os.path.splitext(path)[0] + ".mtl"
-                colors = cls._read_mtl(mtl) if os.path.isfile(mtl) else {}
                 levels.append(
                     {
-                        "name": LodChain.level_name(prim, index) if len(meshes) > 1 else "mesh",
                         "points": obj["points"] @ frame.T,
                         "normals": obj["normals"] @ rotation.T,
                         "groups": obj["groups"],
-                        "colors": colors,
+                        "colors": cls._read_mtl(mtl) if os.path.isfile(mtl) else {},
                     }
                 )
+            for index, level in enumerate(levels):
+                level["name"] = LodChain.level_name(prim, index) if len(levels) > 1 else "mesh"
             parts[part["id"]] = {
                 "prim": prim,
                 "own": CadImport._material_name(part.get("color")),

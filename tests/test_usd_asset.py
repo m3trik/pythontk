@@ -196,6 +196,19 @@ class TestCadAsset(unittest.TestCase):
         screw = next(p for i, p in self._placements().items() if self.record["nodes"][i]["part"] == "Screw_M4")
         self.assertEqual(self._colours(screw), {(0.8, 0.1, 0.1)})
 
+    def test_a_given_name_is_made_a_usd_identifier(self):
+        folder = os.path.join(self.out, "named")
+        interface = UsdAsset.write(self.record_path, dst=folder, name="my asset 2")
+        self.assertEqual(os.path.basename(interface), "my_asset_2.usda")
+        from pxr import Usd
+
+        stage = Usd.Stage.Open(interface)
+        self.assertEqual(stage.GetDefaultPrim().GetName(), "my_asset_2")
+
+    def test_a_name_that_is_one_of_the_assets_own_layers_is_refused(self):
+        with self.assertRaises(ValueError):
+            UsdAsset.write(self.record_path, dst=os.path.join(self.out, "clash"), name="payload")
+
     def test_the_asset_passes_the_usd_compliance_checker(self):
         from pxr import UsdUtils
 
