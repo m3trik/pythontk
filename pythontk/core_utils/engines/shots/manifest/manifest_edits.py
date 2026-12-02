@@ -75,7 +75,7 @@ class _ManifestEditsInternal(object):
         for key, value in record.items():
             if key not in fields or not isinstance(value, cls._FIELD_TYPES[key]):
                 continue
-            if key in ("name", "step") and not value.strip():
+            if key in ("name", "step", "title") and not value.strip():
                 continue
             if key == "behaviors":
                 if not all(isinstance(b, str) for b in value):
@@ -682,7 +682,7 @@ class ManifestEdits(_ManifestEditsInternal):
             sheet = defaults[field]
         if field in ("name", "title"):
             value = str(value).strip()
-            if not value:
+            if not value and not (field == "title" and self._same(value, sheet)):  # the sheet's own (none): the edit goes
                 raise ValueError(f"A step needs a {field}")
         elif field in ("hidden", "animated"):
             value = bool(value)

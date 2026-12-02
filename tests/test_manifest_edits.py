@@ -181,6 +181,13 @@ class TestApply(unittest.TestCase):
         self.assertEqual(edits.steps, {}, "the sheet's again: no edit")
         with self.assertRaises(ValueError):
             edits.set_step("A01", "title", " ", sheet="Open")
+        # The review: a sheet with no Step Name: an empty title is its own (Sheet's), so the edit goes.
+        edits.set_step("A02", "title", "Unhook it", sheet="")
+        edits.set_step("A02", "title", "", sheet="")
+        self.assertEqual(edits.steps, {})
+        edits.set_step("A01", "title", "Open the door", sheet="Open")
+        self.assertEqual(ManifestEdits.from_dict(edits.to_dict()).steps, edits.steps, "kept with the scene")
+        self.assertEqual(ManifestEdits.from_dict({"steps": {"A01": {"title": "  "}}}).steps, {}, "a blank title saved: not kept")
 
     def test_an_added_object_joins_its_step_its_behaviors_each_added(self):
         """The Shot Manifest's Add Object (2026-12-01): an object the sheet does not list, given to a step here."""

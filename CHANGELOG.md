@@ -1,6 +1,8 @@
 # pythontk — Changelog
 
 ## 2026
+- **2026-12-01 -- Fixed, from the review: a step's title the sheet leaves empty goes back to it (an empty title equal to the sheet's drops the edit); a saved blank title is not kept (`manifest_edits.py`).**
+  - Test(s): `tests/test_manifest_edits.py` `test_a_steps_title_is_an_edit_over_its_sheets_step_name`; the module, 47 passed.
 - **2026-12-01 -- Added: a step's title is a Local Edit (`core_utils/engines/shots/manifest/manifest_edits.py` `STEP_FIELDS` gains `title`: its sheet's Step Name, carried as its pass-through `step_name`).** The manifests' Name cell, edited in the Shot Manifest as in the Unity Manifest.
   - Test(s): `tests/test_manifest_edits.py` new `test_a_steps_title_is_an_edit_over_its_sheets_step_name`; the module, 47 passed.
 - **2026-12-01 -- Fixed, from the review: an added object never overwrites the edits of an object the sheet lists (`ManifestEdits.add_object` raises); one in a step added here is no stale edit; one left with no behavior goes (`manifest_edits.py`).**
