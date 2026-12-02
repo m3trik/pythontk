@@ -984,7 +984,9 @@ class TestUsdMaterials(unittest.TestCase):
         exporter = _Exporter()
         exporter.task_manager._scene_snapshot = _Snapshot({"materials": record})
         # The scene's own file for the map (its statement's sources), no folder searched.
-        written = exporter._state_usd_materials(path, [{"sources": {"albedo.png": self.albedo}}], ("st",))
+        written = exporter._state_usd_materials(
+            path, ("st",), lambda: ([{"sources": {"albedo.png": self.albedo}}], [], "")
+        )
 
         self.assertEqual(written, {"painted": "/scene/mtl/painted"})
         self.assertTrue(os.path.isfile(os.path.join(self.out, "deliver", "textures", "albedo.png")))
@@ -1001,12 +1003,66 @@ class TestUsdMaterials(unittest.TestCase):
         exporter.task_manager._scene_snapshot = _Snapshot(
             {"materials": {"materials": [{"name": "m"}], "images": []}}
         )
-        self.assertEqual(exporter._state_usd_materials("no_such_layer.usd", [], ("st",)), {})
+        no_inputs = lambda: ([], [], "")  # noqa: E731
+        self.assertEqual(exporter._state_usd_materials("no_such_layer.usd", ("st",), no_inputs), {})
         broken = os.path.join(self.out, "deliver", "broken.usda")
         with open(broken, "w", encoding="utf-8") as fh:
             fh.write("#usda 1.0\n(\n  not usd at all")
         with self.assertLogs(exporter.logger, level="WARNING"):
-            self.assertEqual(exporter._state_usd_materials(broken, [], ("st",)), {})
+            self.assertEqual(exporter._state_usd_materials(broken, ("st",), no_inputs), {})
+
+    def _layer(self):
+        from pxr import Usd, UsdGeom, UsdShade
+
+        path = os.path.join(self.out, "deliver", "scene.usda")
+        stage = Usd.Stage.CreateNew(path)
+        UsdGeom.Xform.Define(stage, "/scene")
+        UsdShade.Material.Define(stage, "/scene/mtl/painted")
+        stage.GetRootLayer().Save()
+        return path
+
+    def _exporter(self):
+        exporter = _Exporter()
+        exporter.task_manager._scene_snapshot = _Snapshot(
+            {
+                "materials": {
+                    "asset": {"version": "2.0"},
+                    "images": [{"uri": "albedo.png"}],
+                    "textures": [{"source": 0}],
+                    "materials": [{"name": "painted", "pbrMetallicRoughness": {"baseColorTexture": {"index": 0}}}],
+                }
+            }
+        )
+        return exporter
+
+    def test_a_map_that_cannot_be_copied_keeps_the_copy_beside_and_the_write_goes_on(self):
+        """A re-export over a read-only map (a checked-out texture) is no failed export."""
+        import stat
+
+        path = self._layer()
+        kept = os.path.join(self.out, "deliver", "textures", "albedo.png")
+        os.makedirs(os.path.dirname(kept))
+        with open(kept, "wb") as fh:
+            fh.write(b"older")
+        os.chmod(kept, stat.S_IREAD)
+        self.addCleanup(os.chmod, kept, stat.S_IWRITE | stat.S_IREAD)
+        exporter = self._exporter()
+        with self.assertLogs(exporter.logger, level="WARNING") as logs:
+            written = exporter._state_usd_materials(
+                path, ("st",), lambda: ([{"sources": {"albedo.png": self.albedo}}], [], "")
+            )
+        self.assertEqual(written, {"painted": "/scene/mtl/painted"})
+        self.assertTrue(any("albedo.png" in line for line in logs.output))
+
+    def test_inputs_that_cannot_be_read_are_no_failed_export(self):
+        path = self._layer()
+
+        def read_inputs():
+            raise RuntimeError("the scene could not be read")
+
+        exporter = self._exporter()
+        with self.assertLogs(exporter.logger, level="WARNING"):
+            self.assertEqual(exporter._state_usd_materials(path, ("st",), read_inputs), {})
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

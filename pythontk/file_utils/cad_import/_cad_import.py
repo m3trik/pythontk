@@ -610,8 +610,8 @@ class CadImport(HelpMixin, LoggingMixin, _CadImportInternal):
                 system wrote it: ``"Part Number"``), or a callable taking the
                 part's facts (``name``, ``part_number``, ``fingerprint``,
                 ``properties``) and returning a string or None. Ids are made
-                file-safe; parts that share one are numbered, and named in a
-                warning.
+                file-safe; products that share one are told apart by revision,
+                else by shape, and named in a warning.
 
         Returns:
             The record's path: ``<output_dir>/<stem>.cad.json``.

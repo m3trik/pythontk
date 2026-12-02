@@ -1,8 +1,9 @@
 # !/usr/bin/python
 # coding=utf-8
-"""Tests for ``pythontk.file_utils.usd.layers`` -- ``UsdLayers``, the module that
-calls ``pxr``: the optional ``pythontk[usd]`` extra on a bare interpreter, a
-host's own USD inside it.
+"""Tests for ``pythontk.file_utils.usd.layers`` -- ``UsdLayers``, work on written
+layers, which with ``asset`` and ``materials`` is the part of pythontk that calls
+``pxr``: the optional ``pythontk[usd]`` extra on a bare interpreter, a host's own
+USD inside it.
 
 The pxr paths skip where no ``pxr`` imports, and fail instead under CI, which
 installs the extra (``test_ci_runs_the_pxr_paths``).
@@ -114,6 +115,19 @@ class TestLodVariants(unittest.TestCase):
         car = stage.GetPrimAtPath("/car")
         self.assertEqual(sorted(c.GetName() for c in car.GetChildren()), ["car_LOD0", "car_LOD1"])
         self.assertFalse(car.GetVariantSets().HasVariantSet("LOD"))
+
+    def test_a_package_expands_into_plain_layers(self):
+        """A ``.usdz`` (what a USD export packages to) is read and its copy
+        written as plain layers: no package format is writable in place."""
+        from pxr import Usd, UsdUtils
+
+        UsdLayers.author_lod_variants(self.path, self.PLAN)
+        package = os.path.join(self.out, "car.usdz")
+        self.assertTrue(UsdUtils.CreateNewUsdzPackage(self.path, package))
+        expanded = UsdLayers.expand_lod_variants(package, os.path.join(self.out, "from_package.usda"))
+        stage = Usd.Stage.Open(expanded)  # held: a temporary stage expires mid-read
+        car = stage.GetPrimAtPath("/car")
+        self.assertEqual(sorted(c.GetName() for c in car.GetChildren()), ["car_LOD0", "car_LOD1"])
 
     def test_a_layer_without_lod_variant_sets_expands_to_none(self):
         self.assertIsNone(UsdLayers.expand_lod_variants(self.path))

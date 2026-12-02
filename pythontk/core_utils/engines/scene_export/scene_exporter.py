@@ -983,10 +983,8 @@ class SceneExporterBase(LoggingMixin):
     def _state_usd_materials(
         self,
         written: str,
-        entries: Iterable[Dict[str, Any]],
         uv_sets: Iterable[str],
-        search_dirs: Iterable[str] = (),
-        walk_root: str = "",
+        read_inputs: Callable[[], Tuple[Iterable[Dict[str, Any]], Iterable[str], str]],
     ) -> Dict[str, str]:
         """Write the ``materials`` record this run ships into the USD layer it
         wrote, as ``UsdPreviewSurface`` networks over the host's own Material
@@ -995,15 +993,14 @@ class SceneExporterBase(LoggingMixin):
         normal map, a packed map) and reads the same from either host. Each map
         the record names is copied into ``textures/`` beside the layer, which
         names it there: a pack the write made, else the file the scene itself
-        uses (the ``sources`` of *entries*, the host's statements), else found
-        as the FBX delivery finds a name (``ptk.MaterialFamilies.locate`` over
-        *search_dirs* and *walk_root*); *uv_sets* is the UV primvar each
-        ``texCoord`` reads. A
+        uses (the ``sources`` of the host's statements), else found as the FBX
+        delivery finds a name (``ptk.MaterialFamilies.locate``). *read_inputs*
+        returns the host's ``(statements, search folders, walk root)``, called
+        inside the step's guard; *uv_sets* is the UV primvar each ``texCoord``
+        reads. Nothing here fails the export: the deliverable has shipped, so a
+        failure, or a map that cannot be copied, is said and left. A
         ``.usdz`` is packaged already: said, left as the host wrote it.
         Returns ``{material name: Material prim path}``."""
-        import copy
-        import shutil
-
         snapshot = getattr(self.task_manager, "_scene_snapshot", None)
         record = snapshot.record("materials") if snapshot is not None else None
         if not record or not record.get("materials"):
@@ -1013,6 +1010,21 @@ class SceneExporterBase(LoggingMixin):
                 "USD: the .usdz keeps the materials its host wrote (a packaged layer)."
             )
             return {}
+        if not os.path.isfile(str(written)):
+            return {}
+        try:
+            return self._write_usd_materials(written, record, tuple(uv_sets), read_inputs)
+        except Exception as error:  # noqa: BLE001 -- the deliverable already shipped
+            self.logger.warning(f"USD: the materials record was not written into the layer: {error}")
+            self.logger.debug("USD materials step failed.", exc_info=True)
+            return {}
+
+    def _write_usd_materials(self, written: str, record: Dict[str, Any], uv_sets, read_inputs) -> Dict[str, str]:
+        """:meth:`_state_usd_materials`' work, inside its guard."""
+        import copy
+        import shutil
+
+        entries, search_dirs, walk_root = read_inputs()
         names = [i.get("uri") for i in record.get("images") or [] if i.get("uri")]
         used = {
             name.casefold(): path
@@ -1032,31 +1044,30 @@ class SceneExporterBase(LoggingMixin):
         files.update(found)
         document = copy.deepcopy(record)
         folder = os.path.join(os.path.dirname(os.path.abspath(written)), "textures")
-        missing = []
+        missing, placed = [], 0
         for image in document.get("images") or []:
             uri = image.get("uri")
             source = files.get(uri)
             if not source:
                 missing.append(uri)
                 continue
-            os.makedirs(folder, exist_ok=True)
             target = os.path.join(folder, ptk.MaterialFamilies.file_name(uri))
-            if os.path.normcase(os.path.abspath(source)) != os.path.normcase(target):
-                shutil.copy2(source, target)
+            try:
+                os.makedirs(folder, exist_ok=True)
+                if os.path.normcase(os.path.abspath(source)) != os.path.normcase(target):
+                    shutil.copyfile(source, target)  # no permission bits: a read-only source stays rewritable
+            except OSError as error:
+                if not os.path.isfile(target):
+                    self.logger.warning(f"USD: {uri} could not be copied beside the layer ({error}).")
+                    missing.append(uri)
+                    continue
+                self.logger.warning(f"USD: {uri} could not be copied ({error}); the copy already there is kept.")
             image["uri"] = "./textures/" + ptk.MaterialFamilies.file_name(uri)
-        if not os.path.isfile(str(written)):
-            return {}
-        try:
-            written_materials = ptk.UsdMaterials.write(
-                written, document, uv_sets=tuple(uv_sets), only_existing=True
-            )
-        except Exception as error:  # noqa: BLE001 -- the deliverable already shipped
-            self.logger.warning(f"USD: the materials record was not written into the layer: {error}")
-            self.logger.debug("USD materials step failed.", exc_info=True)
-            return {}
+            placed += 1
+        written_materials = ptk.UsdMaterials.write(written, document, uv_sets=uv_sets, only_existing=True)
         self.logger.info(
             f"USD: {len(written_materials)} material(s) written from the materials "
-            f"record as UsdPreviewSurface, {len(files)} map(s) in textures/."
+            f"record as UsdPreviewSurface, {placed} map(s) in textures/."
         )
         skipped = [
             m.get("name") for m in document["materials"] if m.get("name") not in written_materials
@@ -1068,7 +1079,7 @@ class SceneExporterBase(LoggingMixin):
             )
         if missing:
             self.logger.warning(
-                f"USD: {len(missing)} map(s) the record names were found nowhere"
+                f"USD: {len(missing)} map(s) the record names were not found, or not copied"
                 + (f" ({len(twins)} under {walk_root} more than once)" if twins else "")
                 + f", so the layer names them as the record does: {', '.join(map(str, missing))}."
             )

@@ -12,12 +12,12 @@ own layer::
         payload.usda   the look layer over the geometry layer
         look.usda      the zones' materials, and nothing else
         geo.usdc       the parts, the assembly tree and its placements, each
-                       face bound to its colour zone
+                       face bound to its color zone
 
 The geometry layer holds each tessellation once, under ``prototypes`` (a
 ``class``: abstract, so no traversal draws it, and what USD and Omniverse's
 validator expect of prims that exist to be referenced): one ``mesh`` per part and profile, its faces of
-each colour a material subset. Each placement holds its part as the LOD
+each color a material subset. Each placement holds its part as the LOD
 convention every host reads -- a group named for the part over its levels
 ``<part>_LOD0..n``, one per profile, the finest chord first, in a variant set
 ``LOD`` -- and each level is an instanceable reference to its tessellation, so a
@@ -25,26 +25,34 @@ fastener placed a hundred times is one mesh per profile. The group and its
 levels are plain hierarchy, outside every prototype, because hosts' importers
 keep that and not a prototype's own hierarchy (measured 2026-12-02: one folds a
 prototype's levels into loose meshes drawn over one another). A part of one
-profile is its group, the instance itself. Faces are bound to colour ZONES, ``/<root>/mtl/<zone>``, by the geometry layer;
+profile is its group, the instance itself. Faces are bound to color ZONES, ``/<root>/mtl/<zone>``, by the geometry layer;
 the look layer only states each zone's material, so a finish (a variant on the
 interface) re-states a zone and every face of it, instanced or not, takes it, and
-either layer is written without the other. A zone is one CAD colour by default.
-A placement with a colour of its own is not instanced: its faces of the part's
-colour are bound to that colour's zone (a face with a colour of its own keeps
+either layer is written without the other. A zone is one CAD color by default.
+A placement with a color of its own is not instanced: its faces of the part's
+color are bound to that color's zone (a face with a color of its own keeps
 it, as the record states).
 
-Lengths are metres and +Y is up by default, the frame of the record's own GLBs
-and of the scene records (+Z on request: SimReady's and Isaac's frame): the record's millimetres and axes are converted into the points
+Lengths are meters and +Y is up by default, the frame of the record's own GLBs
+and of the scene records (+Z on request: SimReady's and Isaac's frame): the record's millimeters and axes are converted into the points
 and placements, so no reader converts anything. Names are the record's, each
 a USD prim name (:meth:`UsdAsset._prim_name`), the record's own spelling
 kept as each prim's ``displayName``; a placed part is kind ``subcomponent``. The record is the contract this reads, not the CAD file,
-so any backend that writes one writes this asset too.
+so any backend that writes one writes this asset too (a placement's own color
+is named by the import's color-zone rule, ``CadImport._material_name``).
+
+The meshes are read from the record's OBJ files with their ``usemtl`` groups,
+each a color zone; ``UsdMeshWriter``'s reader merges a file into one mesh and
+drops its groups, so this module reads them itself. Weighed (2026-12-02):
+writing the asset from the importer's in-memory meshes (the record, not the
+importer, is the contract a later backend writes), and NVIDIA's OpenUSD
+Exchange SDK for the prims (its wheels bundle their own USD).
 """
 
 import hashlib
 import json
 import os
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 import numpy as np
 
@@ -143,11 +151,13 @@ class _UsdAssetInternal:
         return name
 
     @staticmethod
-    def _placement_key(matrix: Sequence[float]) -> str:
-        """Six hex digits of a placement, to 0.001 mm: what tells same-named
-        siblings apart by where they are, not by their order in the file."""
-        text = ",".join(f"{round(float(v), 3) + 0.0:.3f}" for v in matrix)
-        return hashlib.sha1(text.encode("ascii")).hexdigest()[:6]
+    def _placement_key(node: Mapping[str, Any]) -> str:
+        """Six hex digits of what a placement is -- its part, its own color and
+        where it stands, to 0.001 mm: what tells same-named siblings apart,
+        never their order in the file."""
+        where = ",".join(f"{round(float(v), 3) + 0.0:.3f}" for v in node["matrix"])
+        text = f"{node.get('part') or ''}|{node.get('color') or ''}|{where}"
+        return hashlib.sha1(text.encode("utf-8")).hexdigest()[:6]
 
     @staticmethod
     def _new_stage(path: str, root: str, up_axis: str = "y"):
@@ -217,6 +227,7 @@ class UsdAsset(HelpMixin, _UsdAssetInternal):
         errors = CadRecord.validate(data).errors
         if errors:
             raise ValueError(f"{record}: not a valid CadRecord: {errors}")
+        cls._check_tree(data, record)
 
         from pxr import Tf
 
@@ -243,6 +254,22 @@ class UsdAsset(HelpMixin, _UsdAssetInternal):
 
     # ------------------------------------------------------------ the record, read
     @staticmethod
+    def _check_tree(data: Dict[str, Any], record: str) -> None:
+        """Refuse a record whose nodes name a part it does not hold, or whose
+        parents do not form a tree, before anything is written."""
+        ids = {p["id"] for p in data["parts"]}
+        nodes = data["nodes"]
+        for index, node in enumerate(nodes):
+            if node["part"] and node["part"] not in ids:
+                raise ValueError(f"{record}: node {node['name']!r} places a part the record does not hold, {node['part']!r}")
+            seen, parent = {index}, node["parent"]
+            while parent is not None:
+                if not 0 <= parent < len(nodes) or parent in seen:
+                    raise ValueError(f"{record}: node {node['name']!r} has no root above it (its parents loop or run out)")
+                seen.add(parent)
+                parent = nodes[parent]["parent"]
+
+    @staticmethod
     def _frame(source_up: str, up_axis: str = "y") -> np.ndarray:
         """The 3 x 3 linear map from the record's frame (mm, its axes) to the asset's."""
         onto_y = _UP_TO_Y[source_up]
@@ -251,11 +278,12 @@ class UsdAsset(HelpMixin, _UsdAssetInternal):
     @classmethod
     def _node_paths(cls, data: Dict[str, Any], root: str) -> Dict[int, str]:
         """Each node's prim path under the ``geo`` scope, by its index: its name
-        (:meth:`_prim_name`), and where siblings share one, that name and where
-        each stands (:meth:`_placement_key`) -- so a revision that reorders the
-        file, or adds or removes one of the siblings, moves no other's path.
-        Siblings alike in name and placement are numbered: they are one thing
-        twice."""
+        (:meth:`_prim_name`), and where siblings share one, that name and what
+        each is (:meth:`_placement_key`: part, color, placement). Reordering
+        the file moves no path; adding or removing one of several same-named
+        siblings moves none of the others (a lone one keeps the plain name, so
+        a second arriving renames it). Siblings alike in all of that are
+        numbered: they are one thing twice."""
         nodes = data["nodes"]
         children: Dict[Any, List[int]] = {}
         for index, node in enumerate(nodes):
@@ -273,7 +301,7 @@ class UsdAsset(HelpMixin, _UsdAssetInternal):
                 for index in members:
                     key = name
                     if len(members) > 1:
-                        key = f"{name}_{cls._placement_key(nodes[index]['matrix'])}"
+                        key = f"{name}_{cls._placement_key(nodes[index])}"
                         count = seen.get(key, 0)
                         seen[key] = count + 1
                         key = key if not count else f"{key}_{count}"
@@ -283,7 +311,7 @@ class UsdAsset(HelpMixin, _UsdAssetInternal):
 
     @classmethod
     def _read_parts(cls, data: Dict[str, Any], source_dir: str, frame: np.ndarray) -> Dict[str, Dict[str, Any]]:
-        """Per part id: its prim name, its own colour's material, and its levels --
+        """Per part id: its prim name, its own color's material, and its levels --
         each ``{"name", "points", "normals", "groups", "colors"}`` in the asset's
         frame -- the finest chord first."""
         rotation = frame / np.linalg.norm(frame[0])
@@ -316,12 +344,25 @@ class UsdAsset(HelpMixin, _UsdAssetInternal):
             for index, level in enumerate(levels):
                 level["name"] = LodChain.level_name(prim, index) if len(levels) > 1 else None
                 level["proto"] = cls._claim(level["name"] or prim, prototypes, "tessellations")
+            # The zone of the part's own color, by the color its meshes state
+            # (any backend's names), else the import's name for "no color".
+            own = next(
+                (
+                    name
+                    for level in levels[:1]
+                    for name, rgba in level["colors"].items()
+                    if part.get("color") and all(abs(a - b) < 1e-4 for a, b in zip(rgba, part["color"]))
+                ),
+                CadImport._material_name(part.get("color")),
+            )
             parts[part["id"]] = {
                 "prim": prim,
                 "facts": {
-                    k: part[k] for k in ("id", "part_number", "fingerprint") if part.get(k) not in (None, "")
+                    k: part[k]
+                    for k in ("id", "part_number", "revision", "fingerprint")
+                    if part.get(k) not in (None, "")
                 },
-                "own": CadImport._material_name(part.get("color")),
+                "own": own,
                 "levels": levels,
             }
         return parts
@@ -414,18 +455,18 @@ class UsdAsset(HelpMixin, _UsdAssetInternal):
             if not part or not part["levels"]:
                 continue
             group, shared = f"{paths[index]}/{part['prim']}", not node.get("color")
-            # A placement's own colour: its faces of the part's colour take that
-            # colour's zone (the placement is not instanced, so they are its own).
+            # A placement's own color: its faces of the part's color take that
+            # color's zone (the placement is not instanced, so they are its own).
             own = None if shared else CadImport._material_name(node["color"])
 
-            def recolour(mesh: str, level: Dict[str, Any]) -> None:
+            def recolor(mesh: str, level: Dict[str, Any]) -> None:
                 for at, zone in zones_of(mesh, level):
                     if own and zone == part["own"]:
                         bind(at, own)
 
             if len(part["levels"]) == 1:
                 instance(group, part["levels"][0], shared)
-                recolour(f"{group}/mesh", part["levels"][0])
+                recolor(f"{group}/mesh", part["levels"][0])
                 continue
             prim = UsdGeom.Xform.Define(stage, group).GetPrim()
             variants = prim.GetVariantSets().AddVariantSet(LodChain.USD_VARIANT_SET)
@@ -434,7 +475,7 @@ class UsdAsset(HelpMixin, _UsdAssetInternal):
                 variants.SetVariantSelection(f"LOD{number}")
                 with variants.GetVariantEditContext():
                     instance(f"{group}/{level['name']}", level, shared)
-                    recolour(f"{group}/{level['name']}/mesh", level)
+                    recolor(f"{group}/{level['name']}/mesh", level)
             variants.SetVariantSelection("LOD0")  # what a reader without LOD support composes
         # Abstract: referenced, never drawn (Define made it a def).
         stage.GetRootLayer().GetPrimAtPath(holder).specifier = Sdf.SpecifierClass
@@ -453,24 +494,24 @@ class UsdAsset(HelpMixin, _UsdAssetInternal):
         stage = cls._new_stage(path, root, up_axis)
         stage.OverridePrim(f"/{root}")
         scope = f"/{root}/{cls.LOOK}"
-        # Every zone the geometry binds -- one per colour the asset wears -- as
-        # glTF materials (a CAD colour is a dull dielectric: metal 0, roughness
+        # Every zone the geometry binds -- one per color the asset wears -- as
+        # glTF materials (a CAD color is a dull dielectric: metal 0, roughness
         # 0.5), written by the one USD writer. The look addresses no geometry.
-        colours: Dict[str, Sequence[float]] = {}
+        colors: Dict[str, Sequence[float]] = {}
         for part in parts.values():
             for level in part["levels"]:
                 for name, _ in level["groups"]:
-                    colours.setdefault(name, level["colors"].get(name, (0.8, 0.8, 0.8, 1.0)))
+                    colors.setdefault(name, level["colors"].get(name, (0.8, 0.8, 0.8, 1.0)))
         for node in data["nodes"]:
             if node["part"] and node.get("color"):
-                colours.setdefault(CadImport._material_name(node["color"]), node["color"])
+                colors.setdefault(CadImport._material_name(node["color"]), node["color"])
         document = {
             "materials": [
                 dict(
                     {"name": name, "pbrMetallicRoughness": {"baseColorFactor": list(rgba), "metallicFactor": 0.0, "roughnessFactor": 0.5}},
                     **({"alphaMode": "BLEND"} if rgba[3] < 1.0 else {}),
                 )
-                for name, rgba in colours.items()
+                for name, rgba in colors.items()
             ]
         }
         UsdMaterials._author(stage, document, scope, ("st",))

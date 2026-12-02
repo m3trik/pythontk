@@ -1,6 +1,7 @@
 # !/usr/bin/python
 # coding=utf-8
-"""Work on written USD layers that needs ``pxr``: the module of pythontk that calls it.
+"""Work on written USD layers that needs ``pxr``; with ``asset`` and ``materials``, the
+part of pythontk that calls it (each public entry point says how to install it).
 
 ``pxr`` is whichever USD the running interpreter has: a host application's own,
 inside it, or ``usd-core`` on a bare interpreter (the optional ``pythontk[usd]``
@@ -109,6 +110,17 @@ class _UsdLayersInternal:
                 if set_name in items:
                     items.remove(set_name)
 
+    @staticmethod
+    def _copy_name(real_path: str) -> str:
+        """A file name for a copy of the layer at *real_path*: its own name,
+        its format kept, but a package (``.usdz``) or a layer inside one
+        (``pkg.usdz[inner.usdc]``) written as a crate file."""
+        inner = real_path.rsplit("[", 1)[-1].rstrip("]")
+        stem, ext = os.path.splitext(os.path.basename(inner))
+        if "[" in real_path or ext.lower() == ".usdz":
+            ext = ".usdc"
+        return re.sub(r"[^\w.-]", "_", stem) + (ext or ".usda")
+
     @classmethod
     def _relocated(cls, source, asset: str, copies: Dict[str, str]) -> str:
         """*asset*, as the layer *source* names it, for a copy of *source*: the
@@ -182,6 +194,7 @@ class UsdLayers(HelpMixin, _UsdLayersInternal):
         Returns:
             The groups stated, by prim path.
         """
+        UsdLayers.resolve()
         from pxr import Sdf
 
         layer = Sdf.Layer.Find(str(usd_path))
@@ -262,7 +275,10 @@ class UsdLayers(HelpMixin, _UsdLayersInternal):
         set, and stays). A variant holding one prim gives it the level's name,
         ``<group>_LOD<n>``; one holding several keeps their names, each name
         another variant already took getting ``_LOD<n>`` -- so no level
-        overwrites another. Read off the layers' own specs.
+        overwrites another. Read off the layers' own specs. Every layer the stage
+        depends on is copied once any of them states a set, so a large stack
+        costs its size in IO; a layer inside a package (``.usdz``) is copied out
+        as a crate file.
 
         Parameters:
             usd_path: The stage's root layer.
@@ -274,6 +290,7 @@ class UsdLayers(HelpMixin, _UsdLayersInternal):
             The expanded root's path, or None when no layer states a LOD
             variant set (import the source as it is).
         """
+        cls.resolve()
         from pxr import Sdf
         from pxr import UsdUtils as PxrUsdUtils
 
@@ -291,9 +308,9 @@ class UsdLayers(HelpMixin, _UsdLayersInternal):
         stem = os.path.splitext(dst)[0]
         copies = {cls._key(root.realPath): dst}
         for index, layer in enumerate(layers[1:], 1):
-            copies[cls._key(layer.realPath)] = f"{stem}_{index}_{os.path.basename(layer.realPath)}"
+            copies[cls._key(layer.realPath)] = f"{stem}_{index}_{cls._copy_name(layer.realPath)}"
         for layer in layers:
-            copy = Sdf.Layer.CreateAnonymous(os.path.splitext(layer.realPath)[1] or ".usda")
+            copy = Sdf.Layer.CreateAnonymous(".usda")  # a working copy: no package format may be one
             copy.TransferContent(layer)
             cls._expand_lod_sets(copy)
             PxrUsdUtils.ModifyAssetPaths(
@@ -317,6 +334,7 @@ class UsdLayers(HelpMixin, _UsdLayersInternal):
             raises its ``Tf.ErrorException`` (a ``RuntimeError``) -- measured on
             damaged, truncated and empty layers alike.
         """
+        UsdLayers.resolve()
         from pxr import Usd, UsdSkel
 
         stage = Usd.Stage.Open(str(usd_path))

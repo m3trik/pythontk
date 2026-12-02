@@ -142,6 +142,16 @@ class TestTransformArithmetic(_Close):
             got = m_usd @ (_FLIP_V @ gltf_uv)
             np.testing.assert_allclose(got, want, atol=1e-12)
 
+    def test_a_scale_alone_moves_the_origin_by_hand(self):
+        """glTF scales about its top-left origin: v' = 3v. Said in USD's V
+        (1 - v), v_usd' = 1 - 3(1 - v_usd) = 3 v_usd - 2, so translation (0, -2)."""
+        usd = UsdMaterials._to_usd_transform({"scale": [2.0, 3.0]})
+        self.assertJsonClose(usd, {"translation": [0.0, -2.0], "rotation": 0.0, "scale": [2.0, 3.0]}, places=9)
+
+    def test_an_offset_alone_runs_the_other_way_in_v_by_hand(self):
+        usd = UsdMaterials._to_usd_transform({"offset": [0.1, 0.2]})
+        self.assertJsonClose(usd, {"translation": [0.1, -0.2], "rotation": 0.0, "scale": [1.0, 1.0]}, places=9)
+
     def test_the_transform_reads_back_as_written(self):
         t = {"offset": [0.1, 0.2], "rotation": 0.3, "scale": [2.0, -3.0]}
         usd = UsdMaterials._to_usd_transform(t)
@@ -212,6 +222,109 @@ class TestRoundTrip(_Close):
         self.assertEqual(str(bound.GetPath()), "/root/Looks/painted_metal")
         self.assertFalse(stage.GetPrimAtPath("/root/Looks/painted_metal/Principled_BSDF"))
         self.assertTrue(bound.ComputeSurfaceSource()[0].GetInput("diffuseColor").HasConnectedSource())
+
+    def test_a_write_reaches_the_file_on_disk_when_this_session_holds_the_layer(self):
+        """A host re-exported the layer while this process held its last read:
+        the write must start from the file, never save the stale copy over it."""
+        from pxr import Sdf, Usd, UsdShade
+
+        held = Usd.Stage.Open(self.path)  # noqa: F841 -- the session's hold on the layer
+        newer = Sdf.Layer.CreateAnonymous(".usda")
+        newer.ImportFromString(Sdf.Layer.FindOrOpen(self.path).ExportToString())
+        stage = Usd.Stage.Open(newer)
+        UsdShade.Material.Define(stage, "/root/Looks/glass")
+        with open(self.path, "w", encoding="utf-8") as fh:  # the re-export, behind pxr's back
+            fh.write(newer.ExportToString())
+
+        written = UsdMaterials.write(self.path, DOCUMENT, only_existing=True)
+        self.assertEqual(written, {"glass": "/root/Looks/glass"})
+        with open(self.path, encoding="utf-8") as fh:
+            self.assertIn("Looks", fh.read())
+
+    def test_a_network_another_renderer_reads_is_kept(self):
+        from pxr import Gf, Sdf, Usd, UsdShade
+
+        stage = Usd.Stage.Open(self.path)
+        host = UsdShade.Material.Define(stage, "/root/Looks/glass")
+        preview = UsdShade.Shader.Define(stage, "/root/Looks/glass/Principled_BSDF")
+        preview.CreateIdAttr("UsdPreviewSurface")
+        host.CreateSurfaceOutput().ConnectToSource(preview.ConnectableAPI(), "surface")
+        mtlx = UsdShade.Shader.Define(stage, "/root/Looks/glass/standard_surface")
+        mtlx.CreateIdAttr("ND_standard_surface_surfaceshader")
+        mtlx.CreateInput("base_color", Sdf.ValueTypeNames.Color3f).Set(Gf.Vec3f(0.9, 0.9, 1.0))
+        host.CreateSurfaceOutput("mtlx").ConnectToSource(mtlx.ConnectableAPI(), "out")
+        stage.GetRootLayer().Save()
+
+        UsdMaterials.write(self.path, DOCUMENT, only_existing=True)
+        stage = Usd.Stage.Open(self.path)
+        material = UsdShade.Material(stage.GetPrimAtPath("/root/Looks/glass"))
+        self.assertFalse(stage.GetPrimAtPath("/root/Looks/glass/Principled_BSDF"))  # the preview network gives way
+        self.assertTrue(stage.GetPrimAtPath("/root/Looks/glass/standard_surface"))
+        self.assertEqual(
+            str(material.GetSurfaceOutput("mtlx").GetConnectedSource()[0].GetPath()),
+            "/root/Looks/glass/standard_surface",
+        )
+        self.assertEqual(material.ComputeSurfaceSource()[0].GetIdAttr().Get(), "UsdPreviewSurface")
+
+    def test_values_on_a_materials_interface_are_read_through(self):
+        """USD's own shading tutorial (and Omniverse) put a material's values
+        on its interface inputs and connect the shaders to them."""
+        from pxr import Sdf, Usd, UsdShade
+
+        stage = Usd.Stage.Open(self.path)
+        material = UsdShade.Material.Define(stage, "/root/Looks/frame")
+        file_in = material.CreateInput("diffuseTexture", Sdf.ValueTypeNames.Asset)
+        file_in.Set("./albedo.png")
+        rough_in = material.CreateInput("roughness", Sdf.ValueTypeNames.Float)
+        rough_in.Set(0.25)
+        st_in = material.CreateInput("frame:stPrimvarName", Sdf.ValueTypeNames.String)
+        st_in.Set("lightmap")
+        surface = UsdShade.Shader.Define(stage, "/root/Looks/frame/surface")
+        surface.CreateIdAttr("UsdPreviewSurface")
+        reader = UsdShade.Shader.Define(stage, "/root/Looks/frame/reader")
+        reader.CreateIdAttr("UsdPrimvarReader_float2")
+        reader.CreateInput("varname", Sdf.ValueTypeNames.String).ConnectToSource(st_in)
+        texture = UsdShade.Shader.Define(stage, "/root/Looks/frame/albedo")
+        texture.CreateIdAttr("UsdUVTexture")
+        texture.CreateInput("file", Sdf.ValueTypeNames.Asset).ConnectToSource(file_in)
+        texture.CreateInput("st", Sdf.ValueTypeNames.Float2).ConnectToSource(reader.ConnectableAPI(), "result")
+        surface.CreateInput("diffuseColor", Sdf.ValueTypeNames.Color3f).ConnectToSource(texture.ConnectableAPI(), "rgb")
+        surface.CreateInput("roughness", Sdf.ValueTypeNames.Float).ConnectToSource(rough_in)
+        material.CreateSurfaceOutput().ConnectToSource(surface.ConnectableAPI(), "surface")
+        stage.GetRootLayer().Save()
+
+        doc = UsdMaterials.read(self.path, uv_sets=("st", "lightmap"))
+        (frame,) = [m for m in doc["materials"] if m["name"] == "frame"]
+        pbr = frame["pbrMetallicRoughness"]
+        self.assertEqual(doc["images"][doc["textures"][pbr["baseColorTexture"]["index"]]["source"]]["uri"], "./albedo.png")
+        self.assertEqual(pbr["baseColorTexture"].get("texCoord"), 1)
+        self.assertAlmostEqual(pbr["roughnessFactor"], 0.25)
+
+    def test_an_input_that_reads_no_texture_file_reads_as_no_texture(self):
+        from pxr import Gf, Sdf, Usd, UsdShade
+
+        stage = Usd.Stage.Open(self.path)
+        material = UsdShade.Material.Define(stage, "/root/Looks/odd")
+        surface = UsdShade.Shader.Define(stage, "/root/Looks/odd/surface")
+        surface.CreateIdAttr("UsdPreviewSurface")
+        blank = UsdShade.Shader.Define(stage, "/root/Looks/odd/blank")  # a texture naming no file
+        blank.CreateIdAttr("UsdUVTexture")
+        surface.CreateInput("diffuseColor", Sdf.ValueTypeNames.Color3f).ConnectToSource(blank.ConnectableAPI(), "rgb")
+        graph = UsdShade.NodeGraph.Define(stage, "/root/Looks/odd/graph")  # a source that is no shader
+        graph.CreateOutput("out", Sdf.ValueTypeNames.Float).Set(0.5)
+        surface.CreateInput("roughness", Sdf.ValueTypeNames.Float).ConnectToSource(graph.ConnectableAPI(), "out")
+        surface.CreateInput("emissiveColor", Sdf.ValueTypeNames.Color3f).Set(Gf.Vec3f(0.1, 0.2, 0.3))
+        material.CreateSurfaceOutput().ConnectToSource(surface.ConnectableAPI(), "surface")
+        stage.GetRootLayer().Save()
+
+        (odd,) = UsdMaterials.read(self.path)["materials"]
+        self.assertNotIn("baseColorTexture", odd["pbrMetallicRoughness"])
+        self.assertNotIn("metallicRoughnessTexture", odd["pbrMetallicRoughness"])
+        self.assertJsonClose(odd["emissiveFactor"], [0.1, 0.2, 0.3])
+
+    def test_a_layer_that_is_not_there_reads_as_no_materials(self):
+        doc = UsdMaterials.read(os.path.join(self.out, "missing.usda"))
+        self.assertEqual(doc["materials"], [])
 
     def test_the_layer_passes_the_usd_compliance_checker(self):
         from pxr import UsdUtils

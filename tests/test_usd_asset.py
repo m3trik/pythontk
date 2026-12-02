@@ -4,7 +4,7 @@
 record written as one layered USD asset (interface, payload, look, geometry).
 
 The fixture is ``test_cad_import``'s assembly, converted at two profiles: a
-housing of two colours, four screws (one part placed four times) and a hinge
+housing of two colors, four screws (one part placed four times) and a hinge
 sub-assembly placed twice, each holding a pin. Needs OpenCascade (the record)
 and ``pxr`` (the asset); skipped without either, and failing instead under CI,
 which installs both extras (their own modules' CI guards).
@@ -13,6 +13,7 @@ which installs both extras (their own modules' CI guards).
 import copy
 import json
 import os
+import re
 import shutil
 import unittest
 
@@ -26,7 +27,7 @@ from pythontk.file_utils.usd.layers import UsdLayers
 _HAVE = CadImport.available() and UsdLayers.available()
 _HERE = os.path.dirname(os.path.abspath(__file__))
 
-#: Z-up millimetres (the fixture's) to Y-up metres (the asset's).
+#: Z-up millimeters (the fixture's) to Y-up meters (the asset's).
 _TO_ASSET = np.array(
     [[0.001, 0, 0, 0], [0, 0, 0.001, 0], [0, -0.001, 0, 0], [0, 0, 0, 1]], float
 )
@@ -115,7 +116,7 @@ class TestCadAsset(unittest.TestCase):
         self.assertEqual(Usd.ModelAPI(root).GetKind(), "component")
         self.assertTrue(root.HasPayload())
 
-    def test_the_stage_states_metres_and_y_up(self):
+    def test_the_stage_states_meters_and_y_up(self):
         from pxr import UsdGeom
 
         self.assertEqual(UsdGeom.GetStageMetersPerUnit(self.stage), 1.0)
@@ -151,7 +152,7 @@ class TestCadAsset(unittest.TestCase):
         self.assertTrue(all(p.IsInstance() for p in screws))
         self.assertEqual(len({p.GetPrototype().GetPath() for p in screws}), 1)
 
-    def test_a_mesh_is_in_metres_in_the_asset_frame(self):
+    def test_a_mesh_is_in_meters_in_the_asset_frame(self):
         """The housing, a 60 x 40 x 10 mm box standing on Z, is 0.06 x 0.01 x 0.04 m on Y."""
         from pxr import Usd, UsdGeom
 
@@ -192,15 +193,15 @@ class TestCadAsset(unittest.TestCase):
         group = screws[0].GetChild("Screw_M4")
         self.assertEqual(sorted(c.GetName() for c in group.GetChildren()), ["Screw_M4_LOD0", "Screw_M4_LOD1"])
         self.assertTrue(all(c.IsInstance() for s in screws for c in s.GetChild("Screw_M4").GetChildren()))
-        self.assertEqual(TestCadAsset._colours(self, screws[0]), {(0.8, 0.1, 0.1)})
+        self.assertEqual(TestCadAsset._colors(self, screws[0]), {(0.8, 0.1, 0.1)})
 
     def test_the_geometry_crate_is_one_the_oldest_host_reads(self):
         version = UsdFile.crate_version(os.path.join(os.path.dirname(self.interface), "geo.usdc"))
         self.assertLessEqual(version, (0, 8, 0))
 
     # ---------------------------------------------------------------- look
-    def _colours(self, prim):
-        """The diffuse colour of each material bound under *prim* (subsets included), rounded."""
+    def _colors(self, prim):
+        """The diffuse color of each material bound under *prim* (subsets included), rounded."""
         from pxr import Usd, UsdGeom, UsdShade
 
         found = set()
@@ -215,11 +216,28 @@ class TestCadAsset(unittest.TestCase):
             found.add(tuple(round(c, 4) for c in shader.GetInput("diffuseColor").Get()))
         return found
 
-    def test_a_part_keeps_its_colours_face_by_face(self):
+    def test_a_part_keeps_its_colors_face_by_face(self):
         housing = next(p for i, p in self._placements().items() if self.record["nodes"][i]["part"] == "Housing")
-        self.assertEqual(self._colours(housing), {(0.5, 0.5, 0.55), (0.1, 0.3, 0.9)})
+        self.assertEqual(self._colors(housing), {(0.5, 0.5, 0.55), (0.1, 0.3, 0.9)})
         screw = next(p for i, p in self._placements().items() if self.record["nodes"][i]["part"] == "Screw_M4")
-        self.assertEqual(self._colours(screw), {(0.8, 0.1, 0.1)})
+        self.assertEqual(self._colors(screw), {(0.8, 0.1, 0.1)})
+
+    def test_every_face_winds_toward_its_normals(self):
+        """The frame change is a rotation: a mirror would turn every face
+        inside out against the normals carried beside it."""
+        from pxr import Usd, UsdGeom
+
+        holder = self.stage.GetPrimAtPath("/product/prototypes")
+        meshes = [p for p in Usd.PrimRange(holder, Usd.PrimAllPrimsPredicate) if p.IsA(UsdGeom.Mesh)]
+        self.assertTrue(meshes)
+        for prim in meshes:
+            mesh = UsdGeom.Mesh(prim)
+            points = np.array(mesh.GetPointsAttr().Get(), float)
+            normals = np.array(mesh.GetNormalsAttr().Get(), float)
+            faces = np.array(mesh.GetFaceVertexIndicesAttr().Get(), int).reshape(-1, 3)
+            winding = np.cross(points[faces[:, 1]] - points[faces[:, 0]], points[faces[:, 2]] - points[faces[:, 0]])
+            agree = np.einsum("ij,ij->i", winding, normals[faces].sum(axis=1)) > 0
+            self.assertGreater(agree.mean(), 0.99, str(prim.GetPath()))
 
     def test_a_given_name_is_made_a_usd_identifier(self):
         folder = os.path.join(self.out, "named")
@@ -262,7 +280,7 @@ class TestCadAsset(unittest.TestCase):
             shader.CreateInput("diffuseColor", Sdf.ValueTypeNames.Color3f).Set(Gf.Vec3f(0.0, 1.0, 0.0))
         try:
             for screw in self._levels("Screw_M4").values():
-                self.assertEqual(TestCadAsset._colours(self, screw.GetParent()), {(0.0, 1.0, 0.0)})
+                self.assertEqual(TestCadAsset._colors(self, screw.GetParent()), {(0.0, 1.0, 0.0)})
         finally:
             self.stage.GetRootLayer().Reload(True)  # the asset on disk is left as written
 
@@ -331,20 +349,32 @@ class TestZUp(unittest.TestCase):
         size = UsdGeom.Imageable(housing).ComputeLocalBound(Usd.TimeCode.Default(), "default").ComputeAlignedRange().GetSize()
         np.testing.assert_allclose([size[0], size[1], size[2]], [0.06, 0.04, 0.01], atol=1e-6)
 
+    def test_each_frame_is_a_rotation_onto_the_assets_up_in_meters(self):
+        cases = {
+            ("z", "y"): [[1, 0, 0], [0, 0, 1], [0, -1, 0]],  # Z up onto Y up: y' = z, z' = -y
+            ("y", "z"): [[1, 0, 0], [0, 0, -1], [0, 1, 0]],  # Y up onto Z up: z' = y, y' = -z
+            ("y", "y"): np.eye(3),
+            ("z", "z"): np.eye(3),
+        }
+        for (source, up), want in cases.items():
+            frame = UsdAsset._frame(source, up)
+            np.testing.assert_allclose(frame, 0.001 * np.array(want, float), atol=1e-15, err_msg=f"{source}->{up}")
+            self.assertGreater(np.linalg.det(frame), 0, f"{source}->{up}")
+
     def test_an_unknown_up_axis_is_refused(self):
         with self.assertRaises(ValueError):
             UsdAsset.write(self.record_path, dst=os.path.join(self.out, "x"), up_axis="x")
 
 
 @unittest.skipUnless(_HAVE, "needs OpenCascade (pythontk[cad]) and pxr (pythontk[usd])")
-class TestPlacementColour(unittest.TestCase):
-    """A colour the record states on one placement alone, over its part's."""
+class TestPlacementColor(unittest.TestCase):
+    """A color the record states on one placement alone, over its part's."""
 
     @classmethod
     def setUpClass(cls):
         from test_cad_import import _build_fixture
 
-        cls.out = _out_dir("colour")
+        cls.out = _out_dir("color")
         step = _build_fixture(os.path.join(cls.out, "product.step"))
         # Two profiles: the override is bound inside each level's variant.
         record_path = CadImport.convert(step, os.path.join(cls.out, "converted"), profiles=("realtime", "hero"))
@@ -352,15 +382,37 @@ class TestPlacementColour(unittest.TestCase):
             record = json.load(fh)
         cls.green = next(i for i, n in enumerate(record["nodes"]) if n["name"] == "Screw_M4_2")
         cls.blue_housing = next(i for i, n in enumerate(record["nodes"]) if n["part"] == "Housing")
-        coloured = copy.deepcopy(record)
-        coloured["nodes"][cls.green]["color"] = [0.0, 1.0, 0.0, 1.0]
-        coloured["nodes"][cls.blue_housing]["color"] = [1.0, 1.0, 0.0, 1.0]
-        cls.record_path = os.path.join(os.path.dirname(record_path), "coloured.cad.json")
+        colored = copy.deepcopy(record)
+        colored["nodes"][cls.green]["color"] = [0.0, 1.0, 0.0, 1.0]
+        colored["nodes"][cls.blue_housing]["color"] = [1.0, 1.0, 0.0, 1.0]
+        cls.record_path = os.path.join(os.path.dirname(record_path), "colored.cad.json")
         with open(cls.record_path, "w", encoding="utf-8") as fh:
-            json.dump(coloured, fh)
-        cls.paths = _node_paths(coloured)
-        cls.nodes = coloured["nodes"]
+            json.dump(colored, fh)
+        cls.paths = _node_paths(colored)
+        cls.nodes = colored["nodes"]
         cls.interface = UsdAsset.write(cls.record_path)
+        # The same record, its color zones named as another backend would name
+        # them: the part's own zone is found by its color, not its name.
+        renamed = os.path.join(cls.out, "renamed")
+        shutil.copytree(os.path.dirname(record_path), renamed)
+        names = {}
+        for folder, _, files in os.walk(renamed):
+            for file in sorted(files):
+                if file.endswith((".mtl", ".obj")):
+                    path = os.path.join(folder, file)
+                    with open(path, encoding="utf-8") as fh:
+                        text = fh.read()
+                    text = re.sub(
+                        r"^(newmtl|usemtl) (cad_\w+)$",
+                        lambda m: f"{m.group(1)} {names.setdefault(m.group(2), f'paint_{len(names)}')}",
+                        text,
+                        flags=re.M,
+                    )
+                    with open(path, "w", encoding="utf-8") as fh:
+                        fh.write(text)
+        cls.renamed_interface = UsdAsset.write(
+            os.path.join(renamed, os.path.basename(cls.record_path)), dst=os.path.join(cls.out, "renamed_asset")
+        )
 
     @classmethod
     def tearDownClass(cls):
@@ -374,12 +426,12 @@ class TestPlacementColour(unittest.TestCase):
     def _by_node(self, index):
         return self.stage.GetPrimAtPath(self.paths[index])
 
-    def test_the_placement_takes_its_own_colour_and_is_not_instanced(self):
+    def test_the_placement_takes_its_own_color_and_is_not_instanced(self):
         screw = self._by_node(self.green)
         self.assertFalse(self.stage.GetPrimAtPath(f"{self.paths[self.green]}/Screw_M4/Screw_M4_LOD0").IsInstance())
-        self.assertEqual(TestCadAsset._colours(self, screw), {(0.0, 1.0, 0.0)})
+        self.assertEqual(TestCadAsset._colors(self, screw), {(0.0, 1.0, 0.0)})
 
-    def test_the_other_placements_keep_the_parts_colour(self):
+    def test_the_other_placements_keep_the_parts_color(self):
         others = [
             i for i, n in enumerate(self.nodes) if n["part"] == "Screw_M4" and i != self.green
         ]
@@ -387,11 +439,18 @@ class TestPlacementColour(unittest.TestCase):
         for index in others:
             prim = self._by_node(index)
             self.assertTrue(self.stage.GetPrimAtPath(f"{self.paths[index]}/Screw_M4/Screw_M4_LOD0").IsInstance())
-            self.assertEqual(TestCadAsset._colours(self, prim), {(0.8, 0.1, 0.1)})
+            self.assertEqual(TestCadAsset._colors(self, prim), {(0.8, 0.1, 0.1)})
 
-    def test_a_face_with_its_own_colour_keeps_it_under_a_placement_colour(self):
+    def test_the_parts_own_zone_is_found_by_its_color_whatever_it_is_named(self):
+        from pxr import Usd
+
+        stage = Usd.Stage.Open(self.renamed_interface)  # held: a temporary stage expires mid-read
+        self.assertTrue(stage.GetPrimAtPath("/product/mtl/paint_0"))  # the backend's names are the zones
+        self.assertEqual(TestCadAsset._colors(self, stage.GetPrimAtPath(self.paths[self.green])), {(0.0, 1.0, 0.0)})
+
+    def test_a_face_with_its_own_color_keeps_it_under_a_placement_color(self):
         housing = self._by_node(self.blue_housing)
-        self.assertEqual(TestCadAsset._colours(self, housing), {(1.0, 1.0, 0.0), (0.1, 0.3, 0.9)})
+        self.assertEqual(TestCadAsset._colors(self, housing), {(1.0, 1.0, 0.0), (0.1, 0.3, 0.9)})
 
 
 def _reordered(record):
@@ -459,6 +518,18 @@ class TestIdentity(unittest.TestCase):
         self.assertTrue(first)  # the comparison below compares something
         self.assertEqual(first, self._write(_reordered(self.record), "b"))
 
+    def test_same_named_siblings_at_one_place_are_told_apart_by_part(self):
+        """Two parts named alike at one placement are two things, not one twice."""
+        nodes = [
+            {"name": "asm", "parent": None, "part": "", "matrix": list(np.eye(4).ravel())},
+            {"name": "Bracket", "parent": 0, "part": "Bracket_A", "matrix": list(np.eye(4).ravel())},
+            {"name": "Bracket", "parent": 0, "part": "Bracket_B", "matrix": list(np.eye(4).ravel())},
+        ]
+        one = UsdAsset._node_paths({"nodes": nodes}, "product")
+        two = UsdAsset._node_paths({"nodes": [nodes[0], nodes[2], nodes[1]]}, "product")
+        self.assertEqual({one[1], one[2]}, {two[1], two[2]})  # file order moves no path
+        self.assertEqual(one[1], two[2])
+
     def test_removing_one_of_same_named_placements_keeps_the_others(self):
         record = copy.deepcopy(self.record)
         screws = [n for n in record["nodes"] if n["part"] == "Screw_M4"]
@@ -508,6 +579,10 @@ class TestIdentity(unittest.TestCase):
         screw = next(f for f in facts.values() if f.get("part") == "Screw_M4")
         part = next(p for p in self.record["parts"] if p["id"] == "Screw_M4")
         self.assertEqual(screw.get("fingerprint"), part.get("fingerprint"))
+        revised = copy.deepcopy(self.record)
+        next(p for p in revised["parts"] if p["id"] == "Screw_M4")["revision"] = "C"
+        screw = next(f for f in self._write(revised, "revised").values() if f.get("part") == "Screw_M4")
+        self.assertEqual(screw.get("revision"), "C")
         self.assertEqual(screw["name"], next(n["name"] for n in self.record["nodes"] if n["part"] == "Screw_M4"))  # its displayName
         stage = Usd.Stage.Open(os.path.join(self.out, "facts", "product.usda"))  # held: its layer dies with it
         self.assertEqual(stage.GetRootLayer().customLayerData["cad"]["sha256"], self.record["source"]["sha256"])
@@ -516,6 +591,40 @@ class TestIdentity(unittest.TestCase):
 
 @unittest.skipUnless(UsdLayers.available(), "needs pxr (pythontk[usd])")
 class TestRefusals(unittest.TestCase):
+    def _refused(self, nodes, parts=()):
+        """True when a record of *nodes* and *parts* is refused before anything is written."""
+        out = _out_dir("refuse_tree")
+        try:
+            path = os.path.join(out, "bad.cad.json")
+            record = {
+                "version": 1,
+                "source": {"file": "bad.step", "format": "step", "unit": "mm", "sha256": "0" * 64, "up_axis": "z"},
+                "profiles": [{"name": "realtime", "chord": 0.1, "angle": 0.5, "budget": 0}],
+                "nodes": nodes,
+                "parts": list(parts),
+            }
+            with open(path, "w", encoding="utf-8") as fh:
+                json.dump(record, fh)
+            try:
+                UsdAsset.write(path, dst=os.path.join(out, "asset"))
+            except ValueError:
+                return not os.path.isdir(os.path.join(out, "asset")) or not os.listdir(os.path.join(out, "asset"))
+            return False
+        finally:
+            shutil.rmtree(out, ignore_errors=True)
+
+    def test_a_node_placing_a_part_the_record_lacks_is_refused(self):
+        eye = list(np.eye(4).ravel())
+        self.assertTrue(self._refused([{"name": "a", "parent": None, "part": "ghost", "matrix": eye}]))
+
+    def test_parents_that_loop_are_refused(self):
+        eye = list(np.eye(4).ravel())
+        nodes = [
+            {"name": "a", "parent": 1, "part": "", "matrix": eye},
+            {"name": "b", "parent": 0, "part": "", "matrix": eye},
+        ]
+        self.assertTrue(self._refused(nodes))
+
     def test_a_record_of_another_version_is_refused(self):
         out = _out_dir("refuse")
         try:
