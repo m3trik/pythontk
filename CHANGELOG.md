@@ -1,6 +1,8 @@
 # pythontk — Changelog
 
 ## 2026
+- **2026-12-01 -- Fixed, from the review: a step read from the scene's shots keeps its Step Name (`manifest_model.py` `from_shots`, its shot's `step_name`); the export says the table's Name, its Step Name, beside its Shot Name (`manifest_export.py` new column `title`, `name` headed Shot Name).**
+  - Test(s): `tests/test_manifest_export.py`; the manifest modules, 482 passed.
 - **2026-12-01 -- Changed: every built-in template reads a Notes column apart from the description (`mapping/default.json` gains `notes`; `manifest_model.py`: a sheet of sentences keeps its Notes on its step, for people).** The default mappings in the final design: Description, Notes and Step Name in each.
   - Test(s): `tests/test_shots_manifest_actions.py` new `test_every_built_in_template_reads_notes_apart_from_the_description`; the module, 66 passed.
 - **2026-12-01 -- Fixed, from the review: a step's title the sheet leaves empty goes back to it (an empty title equal to the sheet's drops the edit); a saved blank title is not kept (`manifest_edits.py`).**

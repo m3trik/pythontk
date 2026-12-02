@@ -1155,17 +1155,18 @@ class BuilderStep:
             # A shot bound to a doc step IS that step (``ShotManifest.pair``),
             # whatever it has been renamed since.
             step_id = meta.get("step") or shot.name
-            steps.append(
-                cls(
-                    step_id=step_id,
-                    section=meta.get("section", ""),
-                    section_title=meta.get("section_title", ""),
-                    description=shot.description,
-                    objects=objects,
-                    audio=meta.get("voice_text", ""),
-                    name=shot.name if shot.name != step_id else "",
-                )
+            step = cls(
+                step_id=step_id,
+                section=meta.get("section", ""),
+                section_title=meta.get("section_title", ""),
+                description=shot.description,
+                objects=objects,
+                audio=meta.get("voice_text", ""),
+                name=shot.name if shot.name != step_id else "",
             )
+            if meta.get("step_name"):  # its sheet's Step Name, as the build kept it: the Name column's
+                step._pass_through["step_name"] = str(meta["step_name"])
+            steps.append(step)
             ranges[step_id] = (shot.start, shot.end)
         return steps, ranges
 

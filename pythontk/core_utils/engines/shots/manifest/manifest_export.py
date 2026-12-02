@@ -84,7 +84,8 @@ class ManifestExport(_ManifestExportInternal):
     #: Each column's key and header, in table order.
     COLUMNS: Tuple[Tuple[str, str], ...] = (
         ("step", "Step"),
-        ("name", "Name"),
+        ("title", "Name"),
+        ("name", "Shot Name"),
         ("shot", "Shot"),
         ("section", "Section"),
         ("description", "Description"),
@@ -151,6 +152,7 @@ class ManifestExport(_ManifestExportInternal):
                 out.append(
                     {
                         "step": None,
+                        "title": "",
                         "name": "",
                         "shot": shot.name,
                         "section": "",
@@ -175,6 +177,7 @@ class ManifestExport(_ManifestExportInternal):
             out.append(
                 {
                     "step": step.step_id,
+                    "title": step.pass_through.get("step_name", ""),  # the table's Name: its sheet's Step Name
                     "name": step.shot_name,
                     "shot": shot.name if shot is not None else "",
                     "section": step.section,
