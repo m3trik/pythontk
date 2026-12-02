@@ -36,8 +36,8 @@ it, as the record states).
 Lengths are metres and +Y is up by default, the frame of the record's own GLBs
 and of the scene records (+Z on request: SimReady's and Isaac's frame): the record's millimetres and axes are converted into the points
 and placements, so no reader converts anything. Names are the record's, each
-made a USD identifier (``Tf.MakeValidIdentifier``) and numbered where two
-siblings would meet. The record is the contract this reads, not the CAD file,
+a USD prim name (:meth:`UsdAsset._prim_name`), the record's own spelling
+kept as each prim's ``displayName``; a placed part is kind ``subcomponent``. The record is the contract this reads, not the CAD file,
 so any backend that writes one writes this asset too.
 """
 
@@ -338,7 +338,7 @@ class UsdAsset(HelpMixin, _UsdAssetInternal):
         frame: np.ndarray,
         up_axis: str = "y",
     ) -> None:
-        from pxr import Gf, Sdf, UsdGeom, Vt
+        from pxr import Gf, Kind, Sdf, Usd, UsdGeom, Vt
 
         stage = cls._new_stage(path, root, up_axis)
         UsdGeom.Xform.Define(stage, f"/{root}")
@@ -399,13 +399,18 @@ class UsdAsset(HelpMixin, _UsdAssetInternal):
             local = convert @ np.array(node["matrix"], float).reshape(4, 4) @ inverse
             xform.AddTransformOp().Set(Gf.Matrix4d(local.T.tolist()))  # USD's rows are column vectors' columns
             part = parts[node["part"]] if node["part"] else None
-            # The record's identity of the occurrence and its part, for a reader
-            # that matches revisions or shows what a prim is (its name is only
-            # a USD spelling of it).
-            facts = {"name": node["name"]}
+            # Standards first: the record's name is USD's displayName (a prim
+            # name is only a USD spelling of it), and a placed part is kind
+            # subcomponent, USD's kind for a meaningful part of a component.
+            # USD states no part number or fingerprint, so those ride custom
+            # data `cad`, for a reader that matches revisions.
+            prim = xform.GetPrim()
+            prim.SetDisplayName(str(node["name"]))
             if part:
-                facts.update({("part" if k == "id" else k): v for k, v in part["facts"].items()})
-            xform.GetPrim().SetCustomDataByKey("cad", facts)
+                Usd.ModelAPI(prim).SetKind(Kind.Tokens.subcomponent)
+                prim.SetCustomDataByKey(
+                    "cad", {("part" if k == "id" else k): v for k, v in part["facts"].items()}
+                )
             if not part or not part["levels"]:
                 continue
             group, shared = f"{paths[index]}/{part['prim']}", not node.get("color")

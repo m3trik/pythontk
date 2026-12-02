@@ -443,7 +443,7 @@ class TestIdentity(unittest.TestCase):
 
         stage = Usd.Stage.Open(UsdAsset.write(path, dst=os.path.join(self.out, name)))
         return {
-            str(p.GetPath()): dict(p.GetCustomDataByKey("cad") or {})
+            str(p.GetPath()): dict(p.GetCustomDataByKey("cad") or {}, name=p.GetDisplayName())
             for p in stage.Traverse()
             if p.GetCustomDataByKey("cad")
         }
@@ -485,6 +485,22 @@ class TestIdentity(unittest.TestCase):
         facts = self._write(record, "numeric")
         self.assertEqual(sorted({f["part"] for f in facts.values() if f.get("part") in renames.values()}), sorted(renames.values()))
 
+    def test_names_and_parts_use_usds_own_metadata(self):
+        """Standards first: the record's name of each placement is USD's
+        ``displayName`` (what Omniverse and USD tools show), and a placed part
+        is kind ``subcomponent``, USD's kind for a meaningful part of a
+        component asset."""
+        from pxr import Kind, Usd
+
+        self._write(self.record, "standard")
+        stage = Usd.Stage.Open(os.path.join(self.out, "standard", "product.usda"))
+        paths = _node_paths(self.record)
+        for index, node in enumerate(self.record["nodes"]):
+            prim = stage.GetPrimAtPath(paths[index])
+            self.assertEqual(prim.GetDisplayName(), node["name"])
+            kind = Usd.ModelAPI(prim).GetKind()
+            self.assertEqual(kind, Kind.Tokens.subcomponent if node["part"] else "")
+
     def test_the_records_facts_ride_the_usd(self):
         from pxr import Usd
 
@@ -492,7 +508,7 @@ class TestIdentity(unittest.TestCase):
         screw = next(f for f in facts.values() if f.get("part") == "Screw_M4")
         part = next(p for p in self.record["parts"] if p["id"] == "Screw_M4")
         self.assertEqual(screw.get("fingerprint"), part.get("fingerprint"))
-        self.assertEqual(screw.get("name"), next(n["name"] for n in self.record["nodes"] if n["part"] == "Screw_M4"))
+        self.assertEqual(screw["name"], next(n["name"] for n in self.record["nodes"] if n["part"] == "Screw_M4"))  # its displayName
         stage = Usd.Stage.Open(os.path.join(self.out, "facts", "product.usda"))  # held: its layer dies with it
         self.assertEqual(stage.GetRootLayer().customLayerData["cad"]["sha256"], self.record["source"]["sha256"])
         self.assertEqual(Usd.ModelAPI(stage.GetDefaultPrim()).GetAssetInfo()["name"], "product")
