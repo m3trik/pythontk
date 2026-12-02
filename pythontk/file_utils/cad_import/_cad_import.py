@@ -133,24 +133,63 @@ class _CadImportInternal:
         ``HX-100`` and ``HX_100`` stay two parts."""
         return _UNSAFE_ID.sub("_", name).strip("._") or "Part"
 
+    #: The properties a CAD system states a part's revision in (NX writes
+    #: ``Revision``); OpenCascade's product reading keeps no revision of its own.
+    REVISION_KEYS = ("Revision", "REVISION", "revision", "Rev", "REV")
+
     @classmethod
-    def _part_ids(cls, names: Iterable[str]) -> List[str]:
-        """Each name made file-safe, numbered where two would collide.
+    def _revision(cls, properties: Mapping[str, Any]) -> Optional[str]:
+        """The revision *properties* state, or None."""
+        for key in cls.REVISION_KEYS:
+            value = properties.get(key)
+            if value is not None and str(value).strip():
+                return str(value).strip()
+        return None
+
+    @classmethod
+    def _part_ids(
+        cls,
+        names: Iterable[str],
+        facts: Optional[Sequence[Mapping[str, Any]]] = None,
+        parts: Optional[Sequence[Mapping[str, Any]]] = None,
+    ) -> List[str]:
+        """Each name made file-safe; where products share one, told apart the
+        way STEP and PLM identify a part -- by revision, else by shape (eight
+        hex of the fingerprint) -- so an id never depends on the file's order.
+        Pieces split from one product share its name by design and are
+        numbered in that product's own order; whatever still meets (one shape
+        defined twice) is numbered, its copies being alike.
 
         Compared ignoring case: the ids name files, and "Bolt" and "bolt" are
         one file on a case-insensitive filesystem.
         """
-        ids: List[str] = []
+        bases = [cls._file_safe(name) for name in names]
+        facts = list(facts or [{} for _ in bases])
+        parts = list(parts or [{} for _ in bases])
+        groups: Dict[str, List[int]] = {}
+        for index, base in enumerate(bases):
+            groups.setdefault(base.casefold(), []).append(index)
+        ids = list(bases)
+        for members in groups.values():
+            products = {parts[i].get("product") for i in members}
+            if len(members) < 2 or (len(products) == 1 and None not in products):
+                continue
+            revisions = {facts[i].get("revision") for i in members}
+            for i in members:
+                tag = facts[i].get("revision") if len(revisions) > 1 else None
+                tag = tag or (facts[i].get("fingerprint") or "")[:8]
+                if tag:
+                    ids[i] = cls._file_safe(f"{bases[i]}_{tag}")
+        final: List[str] = []
         taken = set()
-        for name in names:
-            base = cls._file_safe(name)
-            candidate, n = base, 1
+        for candidate in ids:
+            base, n = candidate, 1
             while candidate.casefold() in taken:
                 n += 1
                 candidate = f"{base}_{n}"
             taken.add(candidate.casefold())
-            ids.append(candidate)
-        return ids
+            final.append(candidate)
+        return final
 
     @classmethod
     def _part_key(cls, part_id: Union[PartKey, Sequence[PartKey]]) -> List[PartKey]:
@@ -228,8 +267,9 @@ class _CadImportInternal:
                     f"{parts[i]['name']!r} as {ids[i]!r}" for i in members
                 )
                 cls.logger.warning(
-                    f"{len(members)} parts share the id {values[members[0]]!r}, numbered in file order: "
-                    f"{named}. Choose a key that tells them apart with part_id."
+                    f"{len(members)} parts of different products share the id {values[members[0]]!r}, "
+                    f"told apart by revision or shape: {named}. Choose a key that tells them apart "
+                    "with part_id, or give each its own revision."
                 )
 
     @staticmethod
@@ -617,13 +657,14 @@ class CadImport(HelpMixin, LoggingMixin, _CadImportInternal):
                 {
                     "name": occ_part["name"],
                     "part_number": occ_part["part_number"],
+                    "revision": cls._revision(occ_part["properties"] or {}),
                     "fingerprint": cls._fingerprint(figures),
                     "properties": occ_part["properties"],
                     "figures": figures,
                 }
             )
         values = cls._identify(facts, chain)
-        ids = cls._part_ids(values)
+        ids = cls._part_ids(values, facts, doc.parts)
         cls._report_shared_ids(doc.parts, values, ids)
         parts = []
         for pid, occ_part, fact in zip(ids, doc.parts, facts):
@@ -636,7 +677,7 @@ class CadImport(HelpMixin, LoggingMixin, _CadImportInternal):
                 "volume": figures["volume"],
                 "meshes": [],
             }
-            for key in ("part_number", "fingerprint"):
+            for key in ("part_number", "revision", "fingerprint"):
                 if fact[key] is not None:
                     part[key] = fact[key]
             if fact["properties"]:

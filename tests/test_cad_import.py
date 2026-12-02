@@ -1240,6 +1240,30 @@ class TestIdentity(unittest.TestCase):
             ("Pin", BRepPrimAPI_MakeCylinder(1.0, 5.0).Shape()),
         ]
 
+    def _shared(self, order, revisions=None):
+        """Housing and Pin under one part number, in *order*; *revisions* maps a
+        name to the Revision property its CAD system writes."""
+        pair = dict(self._pair())
+        self.PROPERTIES = {n: {"Revision": r} for n, r in (revisions or {}).items()}
+        try:
+            return self._convert([(n, pair[n]) for n in order], {"Housing": "HX-100", "Pin": "HX-100"})
+        finally:
+            del self.PROPERTIES  # back to the class's
+
+    def test_a_shared_part_number_is_told_apart_by_shape_not_by_file_order(self):
+        """STEP/PLM identity is the part number (and revision); where two
+        different shapes share both, the id must not depend on which the file
+        lists first (it was ``HX-100`` / ``HX-100_2`` by order)."""
+        first = {n: p["id"] for n, p in self._shared(("Housing", "Pin")).items()}
+        second = {n: p["id"] for n, p in self._shared(("Pin", "Housing")).items()}
+        self.assertEqual(first, second)
+        self.assertEqual(len(set(first.values())), 2)
+
+    def test_a_shared_part_number_is_told_apart_by_its_revision(self):
+        parts = self._shared(("Housing", "Pin"), {"Housing": "A", "Pin": "B"})
+        self.assertEqual({n: p["id"] for n, p in parts.items()}, {"Housing": "HX-100_A", "Pin": "HX-100_B"})
+        self.assertEqual({n: p.get("revision") for n, p in parts.items()}, {"Housing": "A", "Pin": "B"})
+
     def test_the_part_number_and_the_cad_properties_are_recorded(self):
         parts = self._convert(self._pair(), {"Housing": "HX-100-A"})
         housing = parts["Housing"]
@@ -1277,10 +1301,13 @@ class TestIdentity(unittest.TestCase):
         self.assertEqual(parts["Housing"]["id"], "Housing")
         self.assertTrue(any("PartNumbr" in line for line in logs.output), logs.output)
 
-    def test_parts_sharing_an_id_are_numbered_and_named(self):
+    def test_parts_sharing_an_id_are_told_apart_and_named(self):
+        """The housing states revision C (the class's properties), the pin none:
+        the revision tells the housing apart, the pin's shape the pin."""
         with self.assertLogs(CadImport.logger, level="WARNING") as logs:
             parts = self._convert(self._pair(), {"Housing": "X-1", "Pin": "X-1"})
-        self.assertEqual(sorted(p["id"] for p in parts.values()), ["X-1", "X-1_2"])
+        self.assertEqual(parts["Housing"]["id"], "X-1_C")
+        self.assertRegex(parts["Pin"]["id"], r"^X-1_[0-9a-f]{8}$")
         self.assertTrue(
             any("Housing" in line and "Pin" in line for line in logs.output),
             logs.output,

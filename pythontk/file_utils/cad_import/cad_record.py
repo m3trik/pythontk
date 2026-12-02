@@ -165,7 +165,8 @@ class CadPart(SchemaSpec):
         help=(
             "The part's identifier, unique in the record and file-safe: by default its "
             "part number, else its name (the conversion's `part_id` picks the key). "
-            "Parts sharing one are numbered in file order."
+            "Products sharing one are told apart by revision, else by shape (the "
+            "fingerprint's first eight hex digits), never by the file's order."
         ),
         required=True,
         example="Screw_M4",
@@ -182,6 +183,14 @@ class CadPart(SchemaSpec):
             "property); absent when blank or for IGES."
         ),
         example="91274A118",
+    )
+    revision: str = _field(
+        help=(
+            "The revision its CAD system states (a `Revision` property), when it "
+            "states one: with the part number, a part's identity across releases, "
+            "as STEP and PLM identify a part."
+        ),
+        example="C",
     )
     properties: Dict[str, Union[str, float, int]] = _field(
         help=(
