@@ -2,8 +2,9 @@
 # coding=utf-8
 """Zero-dependency USD (OpenUSD) file utilities.
 
-Pure-Python mechanism only — **no** ``pxr`` import, per the pythontk charter
-(zero-dep, DCC-agnostic). Three composable primitives:
+Pure-Python mechanism only — **no** ``pxr`` import, so it runs on any
+interpreter (work that needs ``pxr`` is :mod:`.layers`'). Three composable
+primitives:
 
 - :class:`UsdFile` — format sniffing (``usda``/``usdc``/``usdz`` by magic bytes,
   extension fallback) and USDZ package inspection.
@@ -14,13 +15,11 @@ Pure-Python mechanism only — **no** ``pxr`` import, per the pythontk charter
 - :class:`UsdMeshWriter` — authors a single textured mesh as a ``.usda`` text
   layer (points / faces / UVs / normals + a ``UsdPreviewSurface`` material),
   plus a minimal OBJ/MTL reader. Composed by :func:`obj_to_usd` /
-  :func:`obj_to_usdz` — the no-DCC publish path (e.g. photogrammetry: Metashape
-  exports OBJ, this publishes a QuickLook-ready USDZ without Maya/Blender or a
-  license).
+  :func:`obj_to_usdz` — the publish path with no host application (a
+  photogrammetry solver's OBJ becomes a QuickLook-ready USDZ, no license).
 
-DCC-side USD I/O (the full-fidelity path) lives downstream in
-``mayatk.env_utils.usd`` / ``blendertk.env_utils.usd`` over each app's native
-USD runtime; this module is the shared, dependency-free floor beneath them.
+A host application's own USD import and export (the full-fidelity path) is its
+host library's; this module is the shared, dependency-free floor beneath them.
 """
 
 from __future__ import annotations
@@ -80,6 +79,23 @@ class UsdFile:
         if ext == ".usdz":
             return "usdz"
         return None
+
+    @staticmethod
+    def crate_version(path: str) -> Optional[Tuple[int, int, int]]:
+        """The crate (binary ``.usdc``) format version *path* is written in, as
+        ``(major, minor, patch)`` -- the three bytes after ``PXR-USDC`` -- or
+        ``None`` for a file that is no crate (a text layer, a package, a missing
+        file). A reader opens only the versions it knows: USD 23.11, the oldest
+        a host in the ecosystem ships, reads up to 0.8.0, what usd-core 26.5 and 26.11 write for meshes, subsets,
+        instanceable references and variant sets."""
+        try:
+            with open(str(path), "rb") as fh:
+                head = fh.read(11)
+        except OSError:
+            return None
+        if len(head) < 11 or not head.startswith(_USDC_MAGIC):
+            return None
+        return (head[8], head[9], head[10])
 
     @staticmethod
     def list_package(path: str) -> List[str]:
@@ -259,9 +275,8 @@ class UsdzPackager(_UsdzPackagerInternal):
         left untouched (composition arcs are out of scope here — flatten the
         stage DCC-side first) and logged.
 
-        The DCC wrappers (``mayatk``/``blendertk`` ``env_utils.usd``) compose
-        this for their ``.usdz`` export paths: export a temp ``.usda``, then
-        package it here.
+        A host library's ``.usdz`` export composes this: export a temp
+        ``.usda``, then package it here.
 
         Parameters:
             layer_path: Source ``.usda`` (text) layer.

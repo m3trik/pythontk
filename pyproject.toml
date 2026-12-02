@@ -52,6 +52,12 @@ mesh = ["pymeshlab>=2023.12"]
 # OCCT renamed calls between majors, and every call sits in cad_import/_occ.py.
 # Its wheels need Python 3.11+; on Linux it links the system's libGL and libX11.
 cad = ["cadquery-ocp-novtk>=8.0.1,<9; python_version >= '3.11'"]
+# Pixar's USD backs only UsdLayers and UsdAsset (file_utils/usd/), on a bare
+# interpreter. Inside a host application its own USD serves: never install
+# this there (the host's plug-ins are built against its own USD). No marker:
+# pip takes the newest wheel an interpreter has (26.11 needs Python 3.11+).
+# TOST-1.0 licensed (Apache 2.0 with another trademarks section).
+usd = ["usd-core>=26.5"]
 # The MCP server for the operation catalog (python -m pythontk ops mcp).
 mcp = ["mcp>=2.3,<3; python_version >= '3.10'"]
 

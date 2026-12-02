@@ -955,8 +955,8 @@ class SceneExporterBase(LoggingMixin):
         self, written: str, plan: List[Dict[str, Any]], author: Callable[[str, List[Dict[str, Any]]], List[str]]
     ) -> List[str]:
         """State a written USD layer's LOD groups (*plan*: ``LodChain.variant_plan``)
-        as variant sets ``LOD`` through the host's *author* (its
-        ``UsdUtils.author_lod_variants``), and say what came of it -- the one
+        as variant sets ``LOD`` through *author* (``UsdLayers.author_lod_variants``,
+        over the host's own USD), and say what came of it -- the one
         report every host's exporter gives. A ``.usdz`` is packaged already
         (and AR Quick Look reads no LOD): said, left as is. Returns the groups
         stated, by prim path."""

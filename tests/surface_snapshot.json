@@ -4803,6 +4803,13 @@
   },
   {
     "kind": "class",
+    "module": "pythontk.file_utils.usd.layers",
+    "name": "UsdLayers",
+    "qualname": "UsdLayers",
+    "tier": "root"
+  },
+  {
+    "kind": "class",
     "module": "pythontk.file_utils.usd._usd",
     "name": "UsdMeshWriter",
     "qualname": "UsdMeshWriter",

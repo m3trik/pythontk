@@ -9,4 +9,7 @@ declares none of its own and importing it loads nothing:
             (spec-compliant ``.usdz`` writing) and ``UsdMeshWriter`` (one
             textured mesh as a ``.usda`` text layer, the OBJ converters): no
             ``pxr``, so they run on any interpreter
+    layers -- ``UsdLayers``: work on written layers that needs ``pxr`` (LOD
+              variant sets, skinning methods), over the interpreter's own USD:
+              a host's, or the optional ``pythontk[usd]`` extra
 """

@@ -1,0 +1,177 @@
+# !/usr/bin/python
+# coding=utf-8
+"""Tests for ``pythontk.file_utils.usd.layers`` -- ``UsdLayers``, the module that
+calls ``pxr``: the optional ``pythontk[usd]`` extra on a bare interpreter, a
+host's own USD inside it.
+
+The pxr paths skip where no ``pxr`` imports, and fail instead under CI, which
+installs the extra (``test_ci_runs_the_pxr_paths``).
+"""
+
+import os
+import shutil
+import unittest
+
+import pythontk as ptk
+from pythontk.file_utils.usd._usd import UsdFile
+from pythontk.file_utils.usd.layers import UsdLayers
+
+_HAVE = UsdLayers.available()
+_HERE = os.path.dirname(os.path.abspath(__file__))
+
+#: The newest crate (``.usdc``) version USD 23.11 reads, the oldest a host ships.
+OLDEST_READER_CRATE = (0, 8, 0)
+
+
+def _out_dir(name):
+    path = os.path.join(_HERE, "temp_tests", f"usd_layers_{name}")
+    shutil.rmtree(path, ignore_errors=True)
+    os.makedirs(path)
+    return path
+
+
+class TestContract(unittest.TestCase):
+    """What holds whether or not pxr imports."""
+
+    def test_the_root_registers_it(self):
+        self.assertIs(ptk.UsdLayers, UsdLayers)
+
+    def test_install_note_names_the_extra(self):
+        self.assertIn("pythontk[usd]", UsdLayers._install_note())
+
+    def test_available_matches_resolve(self):
+        self.assertEqual(
+            UsdLayers.available(), UsdLayers.resolve(required=False) is not None
+        )
+
+    def test_ci_runs_the_pxr_paths(self):
+        # Without pxr every authoring test skips: in CI that would pass by not
+        # running, so there it fails instead.
+        if os.environ.get("CI"):
+            self.assertTrue(
+                _HAVE, "CI installs pythontk[usd]; " + UsdLayers._install_note()
+            )
+
+
+@unittest.skipUnless(_HAVE, "pxr is not importable (pythontk[usd])")
+class TestLodVariants(unittest.TestCase):
+    """A car whose LOD0 holds a wheel that is a LOD group of its own."""
+
+    PLAN = [
+        {"group": "car", "levels": ["car_LOD0", "car_LOD1"], "variants": ["LOD0", "LOD1"]},
+        {"group": "wheel", "levels": ["wheel_LOD0", "wheel_LOD1"], "variants": ["LOD0", "LOD1"]},
+    ]
+
+    def setUp(self):
+        from pxr import Usd, UsdGeom
+
+        self.out = _out_dir("lods")
+        self.path = os.path.join(self.out, "nested.usda")
+        stage = Usd.Stage.CreateNew(self.path)
+        for path in ("/car", "/car/car_LOD0", "/car/car_LOD1", "/car/car_LOD0/wheel"):
+            UsdGeom.Xform.Define(stage, path)
+        for path in (
+            "/car/car_LOD0/body",
+            "/car/car_LOD1/body",
+            "/car/car_LOD0/wheel/wheel_LOD0",
+            "/car/car_LOD0/wheel/wheel_LOD1",
+        ):
+            UsdGeom.Mesh.Define(stage, path)
+        stage.GetRootLayer().Save()
+
+    def tearDown(self):
+        shutil.rmtree(self.out, ignore_errors=True)
+
+    def test_nested_groups_are_both_stated(self):
+        stated = UsdLayers.author_lod_variants(self.path, self.PLAN)
+        self.assertEqual(sorted(stated), ["/car", "/car/car_LOD0/wheel"])
+
+    def test_the_selected_variant_composes_one_level(self):
+        from pxr import Usd
+
+        UsdLayers.author_lod_variants(self.path, self.PLAN)
+        stage = Usd.Stage.Open(self.path)
+        car = stage.GetPrimAtPath("/car")
+        variants = car.GetVariantSets().GetVariantSet("LOD")
+        self.assertEqual(variants.GetVariantNames(), ["LOD0", "LOD1"])
+        self.assertEqual(variants.GetVariantSelection(), "LOD0")
+        self.assertEqual([c.GetName() for c in car.GetChildren()], ["car_LOD0"])
+        variants.SetVariantSelection("LOD1")
+        self.assertEqual([c.GetName() for c in car.GetChildren()], ["car_LOD1"])
+
+    def test_a_group_found_nowhere_is_left_out(self):
+        plan = [{"group": "ghost", "levels": ["ghost_LOD0", "ghost_LOD1"], "variants": ["LOD0", "LOD1"]}]
+        self.assertEqual(UsdLayers.author_lod_variants(self.path, plan), [])
+
+    def test_expand_gives_every_level_back_as_plain_children(self):
+        from pxr import Usd
+
+        UsdLayers.author_lod_variants(self.path, self.PLAN)
+        expanded = UsdLayers.expand_lod_variants(
+            self.path, os.path.join(self.out, "expanded.usda")
+        )
+        stage = Usd.Stage.Open(expanded)  # held: a temporary stage expires mid-read
+        car = stage.GetPrimAtPath("/car")
+        self.assertEqual(sorted(c.GetName() for c in car.GetChildren()), ["car_LOD0", "car_LOD1"])
+        self.assertFalse(car.GetVariantSets().HasVariantSet("LOD"))
+
+    def test_a_layer_without_lod_variant_sets_expands_to_none(self):
+        self.assertIsNone(UsdLayers.expand_lod_variants(self.path))
+
+
+@unittest.skipUnless(_HAVE, "pxr is not importable (pythontk[usd])")
+class TestSkinningMethods(unittest.TestCase):
+    def test_reads_the_authored_method_by_prim_path(self):
+        from pxr import Usd, UsdGeom, UsdSkel
+
+        out = _out_dir("skin")
+        try:
+            path = os.path.join(out, "skin.usda")
+            stage = Usd.Stage.CreateNew(path)
+            skinned = UsdGeom.Mesh.Define(stage, "/root/skinned").GetPrim()
+            UsdGeom.Mesh.Define(stage, "/root/plain")
+            UsdSkel.BindingAPI.Apply(skinned).CreateSkinningMethodAttr("dualQuaternion")
+            stage.GetRootLayer().Save()
+            self.assertEqual(
+                UsdLayers.skinning_methods(path), {"/root/skinned": "dualQuaternion"}
+            )
+        finally:
+            shutil.rmtree(out, ignore_errors=True)
+
+
+@unittest.skipUnless(_HAVE, "pxr is not importable (pythontk[usd])")
+class TestCrateVersion(unittest.TestCase):
+    def test_a_written_crate_is_one_the_oldest_host_reads(self):
+        """What a master's geometry layer holds -- meshes, a material subset,
+        an instanceable reference to a prototype, a variant set -- written by
+        this interpreter's USD, in a crate version USD 23.11 reads
+        (usd-core 26.5 and 26.11 both write 0.8.0, measured 2026-12-02)."""
+        from pxr import Gf, Usd, UsdGeom
+
+        out = _out_dir("crate")
+        try:
+            path = os.path.join(out, "geo.usdc")
+            stage = Usd.Stage.CreateNew(path)
+            UsdGeom.Xform.Define(stage, "/root")
+            stage.OverridePrim("/root/Prototypes")
+            mesh = UsdGeom.Mesh.Define(stage, "/root/Prototypes/part/mesh")
+            mesh.CreatePointsAttr([Gf.Vec3f(0, 0, 0), Gf.Vec3f(1, 0, 0), Gf.Vec3f(0, 1, 0)])
+            mesh.CreateFaceVertexCountsAttr([3])
+            mesh.CreateFaceVertexIndicesAttr([0, 1, 2])
+            UsdGeom.Subset.CreateGeomSubset(mesh, "paint", "face", [0], "materialBind")
+            placement = UsdGeom.Xform.Define(stage, "/root/part_1").GetPrim()
+            placement.GetReferences().AddInternalReference("/root/Prototypes/part")
+            placement.SetInstanceable(True)
+            lod = stage.GetPrimAtPath("/root/Prototypes/part").GetVariantSets().AddVariantSet("LOD")
+            lod.AddVariant("LOD0")
+            lod.SetVariantSelection("LOD0")
+            stage.GetRootLayer().Save()
+            version = UsdFile.crate_version(path)
+            self.assertIsNotNone(version)
+            self.assertLessEqual(version, OLDEST_READER_CRATE)
+        finally:
+            shutil.rmtree(out, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    unittest.main()

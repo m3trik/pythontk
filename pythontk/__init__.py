@@ -84,6 +84,9 @@ DEFAULT_INCLUDE = {
         "UsdzPackager",
         "UsdMeshWriter",
     ],
+    # Work on written USD layers over the interpreter's own pxr (a host's, or
+    # the optional pythontk[usd] extra): LOD variant sets, skinning methods.
+    "file_utils.usd.layers": ["UsdLayers"],
     "file_utils.temp_artifacts": ["TempArtifacts", "CachedArtifact", "ScratchTwins"],
     # Batch-rename executor (dry-run + one-record report) shared by the file
     # tenant here and the mayatk / blendertk scene-naming engines.
