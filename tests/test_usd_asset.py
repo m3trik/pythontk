@@ -266,6 +266,28 @@ class TestCadAsset(unittest.TestCase):
         finally:
             self.stage.GetRootLayer().Reload(True)  # the asset on disk is left as written
 
+    def test_usds_validation_framework_finds_no_error(self):
+        try:
+            from pxr import UsdValidation
+        except ImportError:
+            self.skipTest("this USD has no validation framework (before 25.x)")
+        validators = UsdValidation.ValidationRegistry().GetOrLoadAllValidators()
+        errors = UsdValidation.ValidationContext(validators).Validate(self.stage)
+        self.assertEqual([str(e.GetMessage()) for e in errors if e.GetType() == UsdValidation.ValidationErrorType.Error], [])
+
+    def test_omniverses_asset_validator_finds_no_failure(self):
+        """NVIDIA's validator (the Omniverse reference; CI installs it): it caught
+        the prototypes holder as an `over` holding no relationship target."""
+        try:
+            import omni.asset_validator as validator
+        except ImportError:
+            if os.environ.get("CI"):
+                raise
+            self.skipTest("omniverse-asset-validator is not installed")
+        issues = list(validator.ValidationEngine().validate(self.interface).issues())
+        failures = [i for i in issues if str(i.severity) in ("IssueSeverity.FAILURE", "IssueSeverity.ERROR")]
+        self.assertEqual([f"{i.at}: {i.message}" for i in failures], [])
+
     def test_the_asset_passes_the_usd_compliance_checker(self):
         from pxr import UsdUtils
 
@@ -273,6 +295,45 @@ class TestCadAsset(unittest.TestCase):
         checker.CheckCompliance(self.interface)
         self.assertEqual(list(checker.GetErrors()), [])
         self.assertEqual(list(checker.GetFailedChecks()), [])
+
+
+@unittest.skipUnless(_HAVE, "needs OpenCascade (pythontk[cad]) and pxr (pythontk[usd])")
+class TestZUp(unittest.TestCase):
+    """``up_axis="z"``: SimReady's frame, the same product."""
+
+    @classmethod
+    def setUpClass(cls):
+        from test_cad_import import _build_fixture
+
+        cls.out = _out_dir("z_up")
+        step = _build_fixture(os.path.join(cls.out, "product.step"))
+        cls.record_path = CadImport.convert(step, os.path.join(cls.out, "converted"), profiles=("realtime",))
+        with open(cls.record_path, encoding="utf-8") as fh:
+            cls.record = json.load(fh)
+        cls.interface = UsdAsset.write(cls.record_path, up_axis="z")
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.out, ignore_errors=True)
+
+    def test_the_stage_states_z_up_and_the_product_stands_on_it(self):
+        from pxr import Usd, UsdGeom
+
+        stage = Usd.Stage.Open(self.interface)
+        self.assertEqual(UsdGeom.GetStageUpAxis(stage), UsdGeom.Tokens.z)
+        paths = _node_paths(self.record)
+        to_asset = np.diag([0.001, 0.001, 0.001, 1.0])  # the fixture is Z-up already
+        for index, node in enumerate(self.record["nodes"]):
+            if node["part"]:
+                want = to_asset @ _record_world(self.record, index) @ np.linalg.inv(to_asset)
+                np.testing.assert_allclose(_usd_world(stage.GetPrimAtPath(paths[index])), want, atol=1e-9)
+        housing = next(stage.GetPrimAtPath(paths[i]) for i, n in enumerate(self.record["nodes"]) if n["part"] == "Housing")
+        size = UsdGeom.Imageable(housing).ComputeLocalBound(Usd.TimeCode.Default(), "default").ComputeAlignedRange().GetSize()
+        np.testing.assert_allclose([size[0], size[1], size[2]], [0.06, 0.04, 0.01], atol=1e-6)
+
+    def test_an_unknown_up_axis_is_refused(self):
+        with self.assertRaises(ValueError):
+            UsdAsset.write(self.record_path, dst=os.path.join(self.out, "x"), up_axis="x")
 
 
 @unittest.skipUnless(_HAVE, "needs OpenCascade (pythontk[cad]) and pxr (pythontk[usd])")

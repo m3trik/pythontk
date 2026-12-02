@@ -14,8 +14,9 @@ own layer::
         geo.usdc       the parts, the assembly tree and its placements, each
                        face bound to its colour zone
 
-The geometry layer holds each tessellation once, under ``prototypes`` (an
-``over``, so it draws nothing): one ``mesh`` per part and profile, its faces of
+The geometry layer holds each tessellation once, under ``prototypes`` (a
+``class``: abstract, so no traversal draws it, and what USD and Omniverse's
+validator expect of prims that exist to be referenced): one ``mesh`` per part and profile, its faces of
 each colour a material subset. Each placement holds its part as the LOD
 convention every host reads -- a group named for the part over its levels
 ``<part>_LOD0..n``, one per profile, the finest chord first, in a variant set
@@ -32,8 +33,8 @@ A placement with a colour of its own is not instanced: its faces of the part's
 colour are bound to that colour's zone (a face with a colour of its own keeps
 it, as the record states).
 
-Lengths are metres and +Y is up, the frame of the record's own GLBs and of the
-scene records: the record's millimetres and axes are converted into the points
+Lengths are metres and +Y is up by default, the frame of the record's own GLBs
+and of the scene records (+Z on request: SimReady's and Isaac's frame): the record's millimetres and axes are converted into the points
 and placements, so no reader converts anything. Names are the record's, each
 made a USD identifier (``Tf.MakeValidIdentifier``) and numbered where two
 siblings would meet. The record is the contract this reads, not the CAD file,
@@ -53,6 +54,9 @@ from pythontk.file_utils.cad_import.cad_record import CadRecord
 from pythontk.file_utils.lod_chain import LodChain
 from pythontk.file_utils.usd.layers import UsdLayers
 from pythontk.file_utils.usd.materials import UsdMaterials
+
+#: +Y up -> +Z up (column vectors).
+_Y_TO_Z = np.array([[1.0, 0.0, 0.0], [0.0, 0.0, -1.0], [0.0, 1.0, 0.0]])
 
 #: The record's up axis -> the rotation onto +Y up (column vectors).
 _UP_TO_Y = {
@@ -146,7 +150,7 @@ class _UsdAssetInternal:
         return hashlib.sha1(text.encode("ascii")).hexdigest()[:6]
 
     @staticmethod
-    def _new_stage(path: str, root: str):
+    def _new_stage(path: str, root: str, up_axis: str = "y"):
         """A new, empty stage at *path* in the asset's frame, its default prim *root*.
         A layer this session already holds is cleared and reused."""
         from pxr import Sdf, Usd, UsdGeom
@@ -159,7 +163,7 @@ class _UsdAssetInternal:
                 os.remove(path)
             layer = Sdf.Layer.CreateNew(path)
         stage = Usd.Stage.Open(layer)
-        UsdGeom.SetStageUpAxis(stage, UsdGeom.Tokens.y)
+        UsdGeom.SetStageUpAxis(stage, UsdGeom.Tokens.z if up_axis == "z" else UsdGeom.Tokens.y)
         UsdGeom.SetStageMetersPerUnit(stage, 1.0)
         layer.defaultPrim = root
         return stage
@@ -174,7 +178,9 @@ class UsdAsset(HelpMixin, _UsdAssetInternal):
     LAYERS = ("payload", "look", "geo")
 
     @classmethod
-    def write(cls, record: str, dst: Optional[str] = None, name: Optional[str] = None) -> str:
+    def write(
+        cls, record: str, dst: Optional[str] = None, name: Optional[str] = None, up_axis: str = "y"
+    ) -> str:
         """Write the record at *record* (a ``.cad.json``,
         :meth:`CadImport.convert <pythontk.CadImport.convert>`) as a layered USD
         asset, over the interpreter's own ``pxr`` (:class:`UsdLayers`).
@@ -186,6 +192,9 @@ class UsdAsset(HelpMixin, _UsdAssetInternal):
             name: The root prim, and the interface layer's file name, made a
                 USD identifier; default ``<stem>``. Never one of the asset's
                 own layers (``payload``, ``look``, ``geo``).
+            up_axis: ``"y"`` (default, glTF's and the scene records' frame) or
+                ``"z"`` (SimReady's and Isaac's): the axis the asset's points,
+                placements and stage metadata all state as up.
 
         Returns:
             The interface layer's path: the file a scene references.
@@ -196,6 +205,8 @@ class UsdAsset(HelpMixin, _UsdAssetInternal):
             FileNotFoundError: A mesh the record names is missing.
         """
         UsdLayers.resolve()
+        if up_axis not in ("y", "z"):
+            raise ValueError(f"up_axis is 'y' or 'z', not {up_axis!r}")
         with open(record, encoding="utf-8") as fh:
             data = json.load(fh)
         if data.get("version") != CadRecord.VERSION:
@@ -219,22 +230,23 @@ class UsdAsset(HelpMixin, _UsdAssetInternal):
         folder = os.path.abspath(dst or os.path.join(os.path.dirname(os.path.abspath(record)), f"{stem}_usd"))
         os.makedirs(folder, exist_ok=True)
         source_dir = os.path.dirname(os.path.abspath(record))
-        frame = cls._frame(data["source"]["up_axis"])
+        frame = cls._frame(data["source"]["up_axis"], up_axis)
 
         parts = cls._read_parts(data, source_dir, frame)
         paths = cls._node_paths(data, root)
-        cls._write_geo(os.path.join(folder, "geo.usdc"), root, data, parts, paths, frame)
-        cls._write_look(os.path.join(folder, "look.usda"), root, data, parts, paths)
-        cls._write_payload(os.path.join(folder, "payload.usda"), root)
+        cls._write_geo(os.path.join(folder, "geo.usdc"), root, data, parts, paths, frame, up_axis)
+        cls._write_look(os.path.join(folder, "look.usda"), root, data, parts, paths, up_axis)
+        cls._write_payload(os.path.join(folder, "payload.usda"), root, up_axis)
         interface = os.path.join(folder, f"{root}.usda")
-        cls._write_interface(interface, root, data)
+        cls._write_interface(interface, root, data, up_axis)
         return interface
 
     # ------------------------------------------------------------ the record, read
     @staticmethod
-    def _frame(up_axis: str) -> np.ndarray:
+    def _frame(source_up: str, up_axis: str = "y") -> np.ndarray:
         """The 3 x 3 linear map from the record's frame (mm, its axes) to the asset's."""
-        return 0.001 * _UP_TO_Y[up_axis]
+        onto_y = _UP_TO_Y[source_up]
+        return 0.001 * (_Y_TO_Z @ onto_y if up_axis == "z" else onto_y)
 
     @classmethod
     def _node_paths(cls, data: Dict[str, Any], root: str) -> Dict[int, str]:
@@ -324,10 +336,11 @@ class UsdAsset(HelpMixin, _UsdAssetInternal):
         parts: Dict[str, Dict[str, Any]],
         paths: Dict[int, str],
         frame: np.ndarray,
+        up_axis: str = "y",
     ) -> None:
         from pxr import Gf, Sdf, UsdGeom, Vt
 
-        stage = cls._new_stage(path, root)
+        stage = cls._new_stage(path, root, up_axis)
         UsdGeom.Xform.Define(stage, f"/{root}")
         holder = f"/{root}/{cls.PROTOTYPES}"
         stage.OverridePrim(holder)
@@ -418,7 +431,8 @@ class UsdAsset(HelpMixin, _UsdAssetInternal):
                     instance(f"{group}/{level['name']}", level, shared)
                     recolour(f"{group}/{level['name']}/mesh", level)
             variants.SetVariantSelection("LOD0")  # what a reader without LOD support composes
-        stage.GetRootLayer().GetPrimAtPath(holder).specifier = Sdf.SpecifierOver  # Define made it a def
+        # Abstract: referenced, never drawn (Define made it a def).
+        stage.GetRootLayer().GetPrimAtPath(holder).specifier = Sdf.SpecifierClass
         stage.GetRootLayer().Save()
 
     @classmethod
@@ -429,8 +443,9 @@ class UsdAsset(HelpMixin, _UsdAssetInternal):
         data: Dict[str, Any],
         parts: Dict[str, Dict[str, Any]],
         paths: Dict[int, str],
+        up_axis: str = "y",
     ) -> None:
-        stage = cls._new_stage(path, root)
+        stage = cls._new_stage(path, root, up_axis)
         stage.OverridePrim(f"/{root}")
         scope = f"/{root}/{cls.LOOK}"
         # Every zone the geometry binds -- one per colour the asset wears -- as
@@ -457,16 +472,16 @@ class UsdAsset(HelpMixin, _UsdAssetInternal):
         stage.GetRootLayer().Save()
 
     @classmethod
-    def _write_payload(cls, path: str, root: str) -> None:
-        stage = cls._new_stage(path, root)
+    def _write_payload(cls, path: str, root: str, up_axis: str = "y") -> None:
+        stage = cls._new_stage(path, root, up_axis)
         stage.GetRootLayer().subLayerPaths[:] = ["./look.usda", "./geo.usdc"]
         stage.GetRootLayer().Save()
 
     @classmethod
-    def _write_interface(cls, path: str, root: str, data: Dict[str, Any]) -> None:
+    def _write_interface(cls, path: str, root: str, data: Dict[str, Any], up_axis: str = "y") -> None:
         from pxr import Kind, Sdf, Usd, UsdGeom
 
-        stage = cls._new_stage(path, root)
+        stage = cls._new_stage(path, root, up_axis)
         source = data["source"]
         # Which revision of which file this asset was made from: what a reader
         # compares to tell a stale asset from a current one.

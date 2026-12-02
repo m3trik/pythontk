@@ -49,6 +49,9 @@ jobs:
           # cad extra, so its bound lives in pyproject.toml alone. The usd extra
           # likewise backs UsdLayers / UsdAsset (test_usd_layers's CI guard).
           pip install -e ".[cad,usd]"
+          # NVIDIA's asset validator, the Omniverse reference a USD asset is
+          # proven against (test_usd_asset; pure Python, Apache-2.0).
+          pip install "omniverse-asset-validator>=1.18,<2"
 
       - name: Read the pins of the tools the job installs
         # The cache below holds the whole tools folder (the glTF Validator, the
