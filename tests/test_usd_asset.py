@@ -234,6 +234,38 @@ class TestCadAsset(unittest.TestCase):
         with self.assertRaises(ValueError):
             UsdAsset.write(self.record_path, dst=os.path.join(self.out, "clash"), name="payload")
 
+    def test_the_look_layer_addresses_no_geometry(self):
+        """Faces are bound to zones by the geometry layer; the look layer only
+        defines the zones' materials, so either is written without the other."""
+        from pxr import Sdf
+
+        layer = Sdf.Layer.FindOrOpen(os.path.join(os.path.dirname(self.interface), "look.usda"))
+        specs = []
+        layer.Traverse(Sdf.Path.absoluteRootPath, lambda p: specs.append(str(p)) if p.IsPrimPath() else None)
+        stray = [p for p in specs if p not in ("/product", "/product/mtl") and not p.startswith("/product/mtl/")]
+        self.assertEqual(stray, [])
+
+    def test_a_finish_on_the_interface_repaints_a_zone_everywhere(self):
+        """What a finish variant does: re-state a zone's material from the
+        interface, stronger than the payload, and every face of that zone --
+        every instanced screw -- takes it."""
+        from pxr import Gf, Sdf, UsdShade
+
+        self.stage.SetEditTarget(self.stage.GetRootLayer())
+        root = self.stage.GetDefaultPrim()
+        finish = root.GetVariantSets().AddVariantSet("finish")
+        finish.AddVariant("green")
+        finish.SetVariantSelection("green")
+        zone = CadImport._material_name([0.8, 0.1, 0.1, 1.0])  # the screws' red
+        with finish.GetVariantEditContext():
+            shader = UsdShade.Shader(self.stage.OverridePrim(f"/product/mtl/{zone}/surface"))
+            shader.CreateInput("diffuseColor", Sdf.ValueTypeNames.Color3f).Set(Gf.Vec3f(0.0, 1.0, 0.0))
+        try:
+            for screw in self._levels("Screw_M4").values():
+                self.assertEqual(TestCadAsset._colours(self, screw.GetParent()), {(0.0, 1.0, 0.0)})
+        finally:
+            self.stage.GetRootLayer().Reload(True)  # the asset on disk is left as written
+
     def test_the_asset_passes_the_usd_compliance_checker(self):
         from pxr import UsdUtils
 

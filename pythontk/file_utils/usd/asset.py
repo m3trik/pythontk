@@ -10,8 +10,9 @@ own layer::
         <name>.usda    interface: the root prim (kind component, the default
                        prim) and its payload
         payload.usda   the look layer over the geometry layer
-        look.usda      the materials and each mesh's binding
-        geo.usdc       the parts, the assembly tree and its placements
+        look.usda      the zones' materials, and nothing else
+        geo.usdc       the parts, the assembly tree and its placements, each
+                       face bound to its colour zone
 
 The geometry layer holds each tessellation once, under ``prototypes`` (an
 ``over``, so it draws nothing): one ``mesh`` per part and profile, its faces of
@@ -23,9 +24,13 @@ fastener placed a hundred times is one mesh per profile. The group and its
 levels are plain hierarchy, outside every prototype, because hosts' importers
 keep that and not a prototype's own hierarchy (measured 2026-12-02: one folds a
 prototype's levels into loose meshes drawn over one another). A part of one
-profile is its group, the instance itself. A placement with a colour of its own is not instanced: its own colour is
-bound over the part's (a face with a colour of its own keeps it, as the
-record states).
+profile is its group, the instance itself. Faces are bound to colour ZONES, ``/<root>/mtl/<zone>``, by the geometry layer;
+the look layer only states each zone's material, so a finish (a variant on the
+interface) re-states a zone and every face of it, instanced or not, takes it, and
+either layer is written without the other. A zone is one CAD colour by default.
+A placement with a colour of its own is not instanced: its faces of the part's
+colour are bound to that colour's zone (a face with a colour of its own keeps
+it, as the record states).
 
 Lengths are metres and +Y is up, the frame of the record's own GLBs and of the
 scene records: the record's millimetres and axes are converted into the points
@@ -326,6 +331,23 @@ class UsdAsset(HelpMixin, _UsdAssetInternal):
         UsdGeom.Xform.Define(stage, f"/{root}")
         holder = f"/{root}/{cls.PROTOTYPES}"
         stage.OverridePrim(holder)
+
+        def bind(at: str, zone: str) -> None:
+            """Bind the prim at *at* (defined here, or an over) to *zone*'s material."""
+            from pxr import UsdShade
+
+            prim = stage.GetPrimAtPath(at) or stage.OverridePrim(at)
+            UsdShade.MaterialBindingAPI.Apply(prim)
+            prim.CreateRelationship(UsdShade.Tokens.materialBinding, False).SetTargets(
+                [Sdf.Path(f"/{root}/{cls.LOOK}/{zone}")]
+            )
+
+        def zones_of(mesh: str, level: Dict[str, Any]):
+            """``(prim path, zone)`` per binding the level's *mesh* takes."""
+            if len(level["groups"]) == 1:
+                return [(mesh, level["groups"][0][0])]
+            return [(f"{mesh}/{name}", name) for name, _ in level["groups"]]
+
         for part in parts.values():
             for level in part["levels"]:
                 mesh = UsdGeom.Mesh.Define(stage, f"{holder}/{level['proto']}/mesh")
@@ -347,6 +369,8 @@ class UsdAsset(HelpMixin, _UsdAssetInternal):
                         )
                         start += len(ids)
                     UsdGeom.Subset.SetFamilyType(mesh, "materialBind", UsdGeom.Tokens.partition)
+                for at, zone in zones_of(f"{holder}/{level['proto']}/mesh", level):
+                    bind(at, zone)
 
         def instance(at: str, level: Dict[str, Any], shared: bool) -> None:
             prim = UsdGeom.Xform.Define(stage, at).GetPrim()
@@ -372,8 +396,18 @@ class UsdAsset(HelpMixin, _UsdAssetInternal):
             if not part or not part["levels"]:
                 continue
             group, shared = f"{paths[index]}/{part['prim']}", not node.get("color")
+            # A placement's own colour: its faces of the part's colour take that
+            # colour's zone (the placement is not instanced, so they are its own).
+            own = None if shared else CadImport._material_name(node["color"])
+
+            def recolour(mesh: str, level: Dict[str, Any]) -> None:
+                for at, zone in zones_of(mesh, level):
+                    if own and zone == part["own"]:
+                        bind(at, own)
+
             if len(part["levels"]) == 1:
                 instance(group, part["levels"][0], shared)
+                recolour(f"{group}/mesh", part["levels"][0])
                 continue
             prim = UsdGeom.Xform.Define(stage, group).GetPrim()
             variants = prim.GetVariantSets().AddVariantSet(LodChain.USD_VARIANT_SET)
@@ -382,6 +416,7 @@ class UsdAsset(HelpMixin, _UsdAssetInternal):
                 variants.SetVariantSelection(f"LOD{number}")
                 with variants.GetVariantEditContext():
                     instance(f"{group}/{level['name']}", level, shared)
+                    recolour(f"{group}/{level['name']}/mesh", level)
             variants.SetVariantSelection("LOD0")  # what a reader without LOD support composes
         stage.GetRootLayer().GetPrimAtPath(holder).specifier = Sdf.SpecifierOver  # Define made it a def
         stage.GetRootLayer().Save()
@@ -395,13 +430,12 @@ class UsdAsset(HelpMixin, _UsdAssetInternal):
         parts: Dict[str, Dict[str, Any]],
         paths: Dict[int, str],
     ) -> None:
-        from pxr import UsdShade
-
         stage = cls._new_stage(path, root)
         stage.OverridePrim(f"/{root}")
         scope = f"/{root}/{cls.LOOK}"
-        # Every colour the asset wears, as glTF materials (a CAD colour is a dull
-        # dielectric: metal 0, roughness 0.5), written by the one USD writer.
+        # Every zone the geometry binds -- one per colour the asset wears -- as
+        # glTF materials (a CAD colour is a dull dielectric: metal 0, roughness
+        # 0.5), written by the one USD writer. The look addresses no geometry.
         colours: Dict[str, Sequence[float]] = {}
         for part in parts.values():
             for level in part["levels"]:
@@ -419,48 +453,7 @@ class UsdAsset(HelpMixin, _UsdAssetInternal):
                 for name, rgba in colours.items()
             ]
         }
-        written = UsdMaterials._author(stage, document, scope, ("st",))
-
-        def material(name: str, rgba: Sequence[float] = None):
-            return UsdShade.Material(stage.GetPrimAtPath(written[name]))
-
-        def bind(at: str, mat) -> None:
-            UsdShade.MaterialBindingAPI.Apply(stage.OverridePrim(at)).Bind(mat)
-
-        def targets(mesh: str, level: Dict[str, Any]):
-            """``(prim path, material name)`` per binding the level's *mesh* takes."""
-            if len(level["groups"]) == 1:
-                return [(mesh, level["groups"][0][0])]
-            return [(f"{mesh}/{name}", name) for name, _ in level["groups"]]
-
-        holder = f"/{root}/{cls.PROTOTYPES}"
-        for part in parts.values():
-            for level in part["levels"]:
-                for at, name in targets(f"{holder}/{level['proto']}/mesh", level):
-                    bind(at, material(name, level["colors"].get(name, (0.8, 0.8, 0.8, 1.0))))
-        for index, node in enumerate(data["nodes"]):
-            part = parts[node["part"]] if node["part"] else None
-            if not (part and part["levels"] and node.get("color")):
-                continue
-            own = material(CadImport._material_name(node["color"]), node["color"])
-            group = f"{paths[index]}/{part['prim']}"
-            # The part's colour gives way on this placement; a face's own stays.
-            if len(part["levels"]) == 1:
-                for at, name in targets(f"{group}/mesh", part["levels"][0]):
-                    if name == part["own"]:
-                        bind(at, own)
-                continue
-            # Inside each level's variant: a binding exists only while its level
-            # is selected (the geometry layer's selection stands; none here).
-            variants = stage.OverridePrim(group).GetVariantSets().AddVariantSet(LodChain.USD_VARIANT_SET)
-            for number, level in enumerate(part["levels"]):
-                variants.AddVariant(f"LOD{number}")
-                variants.SetVariantSelection(f"LOD{number}")
-                with variants.GetVariantEditContext():
-                    for at, name in targets(f"{group}/{level['name']}/mesh", level):
-                        if name == part["own"]:
-                            bind(at, own)
-            variants.ClearVariantSelection()
+        UsdMaterials._author(stage, document, scope, ("st",))
         stage.GetRootLayer().Save()
 
     @classmethod
