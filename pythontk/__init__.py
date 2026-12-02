@@ -87,6 +87,9 @@ DEFAULT_INCLUDE = {
     # Work on written USD layers over the interpreter's own pxr (a host's, or
     # the optional pythontk[usd] extra): LOD variant sets, skinning methods.
     "file_utils.usd.layers": ["UsdLayers"],
+    # A CAD import's record as one layered USD asset (interface, payload,
+    # look, geometry), parts instanced, profiles as LOD variants.
+    "file_utils.usd.asset": ["UsdAsset"],
     "file_utils.temp_artifacts": ["TempArtifacts", "CachedArtifact", "ScratchTwins"],
     # Batch-rename executor (dry-run + one-record report) shared by the file
     # tenant here and the mayatk / blendertk scene-naming engines.

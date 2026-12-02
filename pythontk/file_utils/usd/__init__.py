@@ -12,4 +12,6 @@ declares none of its own and importing it loads nothing:
     layers -- ``UsdLayers``: work on written layers that needs ``pxr`` (LOD
               variant sets, skinning methods), over the interpreter's own USD:
               a host's, or the optional ``pythontk[usd]`` extra
+    asset -- ``UsdAsset``: a CAD import's record written as one layered USD
+             asset (interface, payload, look, geometry), over ``layers``
 """

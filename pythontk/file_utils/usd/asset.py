@@ -1,0 +1,379 @@
+# !/usr/bin/python
+# coding=utf-8
+"""A product as one layered USD asset, written from a CAD import's record.
+
+The asset is the standard USD shape: a small interface layer a scene references,
+over a payload whose layers each have one source, so a change rewrites only its
+own layer::
+
+    <name>_usd/
+        <name>.usda    interface: the root prim (kind component, the default
+                       prim) and its payload
+        payload.usda   the look layer over the geometry layer
+        look.usda      the materials and each mesh's binding
+        geo.usdc       the parts, the assembly tree and its placements
+
+The geometry layer holds each part once, under ``prototypes`` (an ``over``, so it
+draws nothing): its meshes per profile as LOD levels, the finest chord first
+(variant set ``LOD``, :meth:`UsdLayers.author_lod_variants`), its faces of each
+colour a material subset. Every placement references its part and is
+instanceable, so a fastener placed a hundred times is one mesh. A placement with
+a colour of its own is the exception: not instanced, its own colour bound over
+the part's (a face with a colour of its own keeps it, as the record states).
+
+Lengths are metres and +Y is up, the frame of the record's own GLBs and of the
+scene records: the record's millimetres and axes are converted into the points
+and placements, so no reader converts anything. Names are the record's, each
+made a USD identifier (``Tf.MakeValidIdentifier``) and numbered where two
+siblings would meet. The record is the contract this reads, not the CAD file,
+so any backend that writes one writes this asset too.
+"""
+
+import json
+import os
+from typing import Any, Dict, List, Optional, Sequence, Tuple
+
+import numpy as np
+
+from pythontk.core_utils.help_mixin import HelpMixin
+from pythontk.file_utils.cad_import._cad_import import CadImport
+from pythontk.file_utils.cad_import.cad_record import CadRecord
+from pythontk.file_utils.lod_chain import LodChain
+from pythontk.file_utils.usd.layers import UsdLayers
+
+#: The record's up axis -> the rotation onto +Y up (column vectors).
+_UP_TO_Y = {
+    "y": np.eye(3),
+    "z": np.array([[1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, -1.0, 0.0]]),
+}
+
+
+class _UsdAssetInternal:
+    """The record's parts as plain arrays, and the pxr writing, kept apart."""
+
+    @staticmethod
+    def _read_obj(path: str) -> Dict[str, Any]:
+        """A CAD import's OBJ as arrays: ``points`` and ``normals`` (N, 3), one
+        per vertex (its faces name a normal per vertex, ``a//a``), and
+        ``groups``: ``[(material name, faces (M, 3))]`` in file order."""
+        points: List[str] = []
+        normals: List[str] = []
+        groups: List[Tuple[str, List[str]]] = []
+        with open(path, encoding="utf-8") as fh:
+            for line in fh:
+                if line.startswith("v "):
+                    points.append(line[2:])
+                elif line.startswith("vn "):
+                    normals.append(line[3:])
+                elif line.startswith("usemtl "):
+                    groups.append((line[7:].strip(), []))
+                elif line.startswith("f "):
+                    if not groups:
+                        groups.append(("cad_default", []))
+                    groups[-1][1].append(line[2:].replace("//", " "))
+        out = {
+            "points": np.array(" ".join(points).split(), float).reshape(-1, 3),
+            "normals": np.array(" ".join(normals).split(), float).reshape(-1, 3),
+            "groups": [],
+        }
+        for name, faces in groups:
+            if faces:
+                ids = np.array(" ".join(faces).split(), int).reshape(-1, 6)[:, ::2] - 1
+                out["groups"].append((name, ids))
+        return out
+
+    @staticmethod
+    def _read_mtl(path: str) -> Dict[str, Tuple[float, float, float, float]]:
+        """``{material name: linear RGBA}`` from a CAD import's MTL (``Kd``, ``d``)."""
+        found: Dict[str, List[float]] = {}
+        name = None
+        with open(path, encoding="utf-8") as fh:
+            for line in fh:
+                words = line.split()
+                if not words:
+                    continue
+                if words[0] == "newmtl":
+                    name = words[1]
+                    found[name] = [0.8, 0.8, 0.8, 1.0]
+                elif name and words[0] == "Kd":
+                    found[name][:3] = [float(w) for w in words[1:4]]
+                elif name and words[0] == "d":
+                    found[name][3] = float(words[1])
+        return {k: tuple(v) for k, v in found.items()}
+
+    @staticmethod
+    def _identifier(name: str, taken: set) -> str:
+        """*name* as a USD identifier no sibling in *taken* holds (added to it)."""
+        from pxr import Tf
+
+        base = Tf.MakeValidIdentifier(name or "_")
+        candidate, n = base, 1
+        while candidate in taken:
+            candidate, n = f"{base}_{n}", n + 1
+        taken.add(candidate)
+        return candidate
+
+    @staticmethod
+    def _new_stage(path: str, root: str):
+        """A new, empty stage at *path* in the asset's frame, its default prim *root*.
+        A layer this session already holds is cleared and reused."""
+        from pxr import Sdf, Usd, UsdGeom
+
+        layer = Sdf.Layer.Find(path)
+        if layer is not None:
+            layer.Clear()
+        else:
+            if os.path.exists(path):
+                os.remove(path)
+            layer = Sdf.Layer.CreateNew(path)
+        stage = Usd.Stage.Open(layer)
+        UsdGeom.SetStageUpAxis(stage, UsdGeom.Tokens.y)
+        UsdGeom.SetStageMetersPerUnit(stage, 1.0)
+        layer.defaultPrim = root
+        return stage
+
+
+class UsdAsset(HelpMixin, _UsdAssetInternal):
+    """Write a CAD import's record as one layered USD asset (module docstring)."""
+
+    #: The asset's own scopes under its root prim.
+    GEO, LOOK, PROTOTYPES = "geo", "mtl", "prototypes"
+
+    @classmethod
+    def write(cls, record: str, dst: Optional[str] = None, name: Optional[str] = None) -> str:
+        """Write the record at *record* (a ``.cad.json``,
+        :meth:`CadImport.convert <pythontk.CadImport.convert>`) as a layered USD
+        asset, over the interpreter's own ``pxr`` (:class:`UsdLayers`).
+
+        Parameters:
+            record: The record's path; its meshes are read beside it.
+            dst: The asset's folder; default ``<stem>_usd`` beside the record,
+                ``<stem>`` its source file's name without the extension.
+            name: The root prim, and the interface layer's file name; default
+                ``<stem>`` as a USD identifier.
+
+        Returns:
+            The interface layer's path: the file a scene references.
+
+        Raises:
+            ValueError: The record is not of :attr:`CadRecord.VERSION`, or fails its schema.
+            FileNotFoundError: A mesh the record names is missing.
+        """
+        UsdLayers.resolve()
+        with open(record, encoding="utf-8") as fh:
+            data = json.load(fh)
+        if data.get("version") != CadRecord.VERSION:
+            raise ValueError(
+                f"{record}: a CadRecord of version {data.get('version')!r}; this writer reads "
+                f"version {CadRecord.VERSION}. Convert the CAD file again."
+            )
+        errors = CadRecord.validate(data).errors
+        if errors:
+            raise ValueError(f"{record}: not a valid CadRecord: {errors}")
+
+        from pxr import Tf
+
+        stem = os.path.splitext(data["source"]["file"])[0]
+        root = name or Tf.MakeValidIdentifier(stem)
+        folder = os.path.abspath(dst or os.path.join(os.path.dirname(os.path.abspath(record)), f"{stem}_usd"))
+        os.makedirs(folder, exist_ok=True)
+        source_dir = os.path.dirname(os.path.abspath(record))
+        frame = cls._frame(data["source"]["up_axis"])
+
+        parts = cls._read_parts(data, source_dir, frame)
+        paths = cls._node_paths(data, root)
+        cls._write_geo(os.path.join(folder, "geo.usdc"), root, data, parts, paths, frame)
+        cls._write_look(os.path.join(folder, "look.usda"), root, data, parts, paths)
+        cls._write_payload(os.path.join(folder, "payload.usda"), root)
+        interface = os.path.join(folder, f"{root}.usda")
+        cls._write_interface(interface, root)
+        return interface
+
+    # ------------------------------------------------------------ the record, read
+    @staticmethod
+    def _frame(up_axis: str) -> np.ndarray:
+        """The 3 x 3 linear map from the record's frame (mm, its axes) to the asset's."""
+        return 0.001 * _UP_TO_Y[up_axis]
+
+    @classmethod
+    def _node_paths(cls, data: Dict[str, Any], root: str) -> Dict[int, str]:
+        """Each node's prim path under the ``geo`` scope, by its index."""
+        paths: Dict[int, str] = {}
+        taken: Dict[str, set] = {}
+        for index, node in enumerate(data["nodes"]):
+            parent = f"/{root}/{cls.GEO}" if node["parent"] is None else paths[node["parent"]]
+            paths[index] = f"{parent}/{cls._identifier(node['name'], taken.setdefault(parent, set()))}"
+        return paths
+
+    @classmethod
+    def _read_parts(cls, data: Dict[str, Any], source_dir: str, frame: np.ndarray) -> Dict[str, Dict[str, Any]]:
+        """Per part id: its prim name, its own colour's material, and its levels --
+        each ``{"name", "points", "normals", "groups", "colors"}`` in the asset's
+        frame -- the finest chord first."""
+        rotation = frame / np.linalg.norm(frame[0])
+        chord = {p["name"]: p["chord"] for p in data["profiles"]}
+        taken: set = set()
+        parts: Dict[str, Dict[str, Any]] = {}
+        for part in data["parts"]:
+            prim = cls._identifier(part["id"], taken)
+            # The profile's chord orders the levels: a mesh made again tighter to
+            # stay within budget keeps its profile's place.
+            meshes = sorted(part.get("meshes") or [], key=lambda m: (chord.get(m["profile"], m["chord"]), m["chord"]))
+            levels = []
+            for index, mesh in enumerate(meshes):
+                path = os.path.join(source_dir, mesh["path"])
+                if not os.path.isfile(path):
+                    raise FileNotFoundError(f"the record names a mesh that is missing: {path}")
+                obj = cls._read_obj(path)
+                if not obj["groups"]:
+                    continue
+                mtl = os.path.splitext(path)[0] + ".mtl"
+                colors = cls._read_mtl(mtl) if os.path.isfile(mtl) else {}
+                levels.append(
+                    {
+                        "name": LodChain.level_name(prim, index) if len(meshes) > 1 else "mesh",
+                        "points": obj["points"] @ frame.T,
+                        "normals": obj["normals"] @ rotation.T,
+                        "groups": obj["groups"],
+                        "colors": colors,
+                    }
+                )
+            parts[part["id"]] = {
+                "prim": prim,
+                "own": CadImport._material_name(part.get("color")),
+                "levels": levels,
+            }
+        return parts
+
+    # ------------------------------------------------------------ the layers, written
+    @classmethod
+    def _write_geo(
+        cls,
+        path: str,
+        root: str,
+        data: Dict[str, Any],
+        parts: Dict[str, Dict[str, Any]],
+        paths: Dict[int, str],
+        frame: np.ndarray,
+    ) -> None:
+        from pxr import Gf, Sdf, UsdGeom, Vt
+
+        stage = cls._new_stage(path, root)
+        UsdGeom.Xform.Define(stage, f"/{root}")
+        holder = f"/{root}/{cls.PROTOTYPES}"
+        stage.OverridePrim(holder)
+        plan = []
+        for part in parts.values():
+            prototype = f"{holder}/{part['prim']}"
+            UsdGeom.Xform.Define(stage, prototype)
+            for level in part["levels"]:
+                mesh = UsdGeom.Mesh.Define(stage, f"{prototype}/{level['name']}")
+                faces = np.concatenate([ids for _, ids in level["groups"]])
+                mesh.CreatePointsAttr(Vt.Vec3fArray.FromNumpy(level["points"].astype(np.float32)))
+                mesh.CreateFaceVertexCountsAttr(Vt.IntArray([3] * len(faces)))
+                mesh.CreateFaceVertexIndicesAttr(Vt.IntArray(faces.reshape(-1).tolist()))
+                mesh.CreateNormalsAttr(Vt.Vec3fArray.FromNumpy(level["normals"].astype(np.float32)))
+                mesh.SetNormalsInterpolation(UsdGeom.Tokens.vertex)
+                mesh.CreateSubdivisionSchemeAttr(UsdGeom.Tokens.none)
+                low, high = level["points"].min(axis=0), level["points"].max(axis=0)
+                mesh.CreateExtentAttr(Vt.Vec3fArray([Gf.Vec3f(*low.tolist()), Gf.Vec3f(*high.tolist())]))
+                if len(level["groups"]) > 1:
+                    start = 0
+                    for material, ids in level["groups"]:
+                        UsdGeom.Subset.CreateGeomSubset(
+                            mesh, material, UsdGeom.Tokens.face,
+                            Vt.IntArray(list(range(start, start + len(ids)))), "materialBind",
+                        )
+                        start += len(ids)
+                    UsdGeom.Subset.SetFamilyType(mesh, "materialBind", UsdGeom.Tokens.partition)
+            if len(part["levels"]) > 1:
+                names = [level["name"] for level in part["levels"]]
+                plan.append({"group": part["prim"], "levels": names, "variants": [f"LOD{i}" for i in range(len(names))]})
+
+        convert = np.eye(4)
+        convert[:3, :3] = frame
+        inverse = np.linalg.inv(convert)
+        UsdGeom.Xform.Define(stage, f"/{root}/{cls.GEO}")
+        for index, node in enumerate(data["nodes"]):
+            xform = UsdGeom.Xform.Define(stage, paths[index])
+            local = convert @ np.array(node["matrix"], float).reshape(4, 4) @ inverse
+            xform.AddTransformOp().Set(Gf.Matrix4d(local.T.tolist()))  # USD's rows are column vectors' columns
+            if node["part"]:
+                prim = xform.GetPrim()
+                prim.GetReferences().AddInternalReference(f"{holder}/{parts[node['part']]['prim']}")
+                prim.SetInstanceable(not node.get("color"))
+        stage.GetRootLayer().GetPrimAtPath(holder).specifier = Sdf.SpecifierOver  # Define made it a def
+        stage.GetRootLayer().Save()
+        if plan:
+            UsdLayers.author_lod_variants(path, plan)
+
+    @classmethod
+    def _write_look(
+        cls,
+        path: str,
+        root: str,
+        data: Dict[str, Any],
+        parts: Dict[str, Dict[str, Any]],
+        paths: Dict[int, str],
+    ) -> None:
+        from pxr import Gf, Sdf, UsdGeom, UsdShade
+
+        stage = cls._new_stage(path, root)
+        stage.OverridePrim(f"/{root}")
+        scope = f"/{root}/{cls.LOOK}"
+        UsdGeom.Scope.Define(stage, scope)
+        materials: Dict[str, Any] = {}
+
+        def material(name: str, rgba: Sequence[float]):
+            if name not in materials:
+                mat = UsdShade.Material.Define(stage, f"{scope}/{name}")
+                shader = UsdShade.Shader.Define(stage, f"{scope}/{name}/surface")
+                shader.CreateIdAttr("UsdPreviewSurface")
+                shader.CreateInput("diffuseColor", Sdf.ValueTypeNames.Color3f).Set(Gf.Vec3f(*rgba[:3]))
+                if rgba[3] < 1.0:
+                    shader.CreateInput("opacity", Sdf.ValueTypeNames.Float).Set(float(rgba[3]))
+                mat.CreateSurfaceOutput().ConnectToSource(shader.ConnectableAPI(), "surface")
+                materials[name] = mat
+            return materials[name]
+
+        def bind(at: str, mat) -> None:
+            UsdShade.MaterialBindingAPI.Apply(stage.OverridePrim(at)).Bind(mat)
+
+        def targets(base: str, level: Dict[str, Any]):
+            """``(prim path, material name)`` per binding a level's mesh takes under *base*."""
+            mesh = f"{base}/{level['name']}"
+            if len(level["groups"]) == 1:
+                return [(mesh, level["groups"][0][0])]
+            return [(f"{mesh}/{name}", name) for name, _ in level["groups"]]
+
+        holder = f"/{root}/{cls.PROTOTYPES}"
+        for part in parts.values():
+            for level in part["levels"]:
+                for at, name in targets(f"{holder}/{part['prim']}", level):
+                    bind(at, material(name, level["colors"].get(name, (0.8, 0.8, 0.8, 1.0))))
+        for index, node in enumerate(data["nodes"]):
+            if not (node["part"] and node.get("color")):
+                continue
+            part = parts[node["part"]]
+            own = CadImport._material_name(node["color"])
+            for level in part["levels"]:
+                for at, name in targets(paths[index], level):
+                    if name == part["own"]:  # the part's colour gives way; a face's own stays
+                        bind(at, material(own, node["color"]))
+        stage.GetRootLayer().Save()
+
+    @classmethod
+    def _write_payload(cls, path: str, root: str) -> None:
+        stage = cls._new_stage(path, root)
+        stage.GetRootLayer().subLayerPaths[:] = ["./look.usda", "./geo.usdc"]
+        stage.GetRootLayer().Save()
+
+    @classmethod
+    def _write_interface(cls, path: str, root: str) -> None:
+        from pxr import Kind, Usd, UsdGeom
+
+        stage = cls._new_stage(path, root)
+        prim = UsdGeom.Xform.Define(stage, f"/{root}").GetPrim()
+        Usd.ModelAPI(prim).SetKind(Kind.Tokens.component)
+        prim.GetPayloads().AddPayload("./payload.usda")
+        stage.GetRootLayer().Save()

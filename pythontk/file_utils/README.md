@@ -40,9 +40,17 @@ Where a file belongs, in three tiers: scratch and payloads in the temp root (`Te
 
 The end-to-end DCC → GLB → headset pipeline this serves is documented in [Live WebXR preview](../../docs/webxr_preview.md).
 
-## USD (`usd.py`) — zero-dependency
+## USD (`usd/`)
 
-Pure Python, explicitly no `pxr` import. `UsdFile` sniffs format by magic bytes and inspects USDZ packages; `UsdzPackager` is a spec-compliant `.usdz` writer/verifier over stdlib `zipfile` (stored-never-compressed, 64-byte alignment, default layer first); `UsdMeshWriter` authors a textured mesh as a `.usda` layer with `UsdPreviewSurface`, composed by `obj_to_usd` / `obj_to_usdz` — the no-DCC, no-license publish path (e.g. Metashape OBJ → QuickLook-ready USDZ). The dependency-free floor beneath `mayatk`/`blendertk`'s own USD adapters.
+`_usd.py` is pure Python, no `pxr` import, so it runs on any interpreter. `UsdFile` sniffs format by magic bytes and inspects USDZ packages; `UsdzPackager` is a spec-compliant `.usdz` writer/verifier over stdlib `zipfile` (stored-never-compressed, 64-byte alignment, default layer first); `UsdMeshWriter` authors a textured mesh as a `.usda` layer with `UsdPreviewSurface`, composed by `obj_to_usd` / `obj_to_usdz` — the no-DCC, no-license publish path (e.g. Metashape OBJ → QuickLook-ready USDZ). The dependency-free floor beneath `mayatk`/`blendertk`'s own USD adapters. `UsdFile.crate_version` reads the binary format version a `.usdc` is written in (USD 23.11 reads up to 0.8.0).
+
+`layers.py` and `asset.py` call `pxr`: the interpreter's own USD inside a host, or Pixar's `usd-core` on a bare interpreter (the `pythontk[usd]` extra; never install it into a host). `UsdLayers` works on written layers: LOD groups as a variant set `LOD` and back (`author_lod_variants`, `expand_lod_variants`, the one implementation both Scene Exporters and USD imports call), and the skinning method a layer states. `UsdAsset.write(record)` writes a `CadImport` record as one layered asset a scene references -- `<name>.usda` (the interface: the root prim, kind component, a payload) over `payload.usda` (look over geometry), `look.usda` (a `UsdPreviewSurface` per record colour and each binding) and `geo.usdc` (each part once, its profiles as LOD levels, finest chord first; every placement an instanceable reference to it) -- in metres and +Y up, the frame of the record's GLBs:
+
+```python
+ptk.UsdAsset.write(ptk.CadImport.convert("product.step", profiles=("hero", "realtime")))
+```
+
+A placement with a colour of its own is the one that is not instanced: its colour replaces its part's, and a face with a colour of its own keeps it.
 
 ## Mesh processing (`mesh_ops.py`)
 
@@ -93,7 +101,7 @@ The workspaces under a root folder, measured (scene count, scene-file size, rece
 
 ## Dependency gating
 
-No third-party dependencies: `usd`, `workspace`, `workspace_map`, `temp_artifacts`. Optional, feature-gated: `mesh_ops` (PyMeshLab via the `pythontk[mesh]` extra), `cad_import` (OpenCascade via the `pythontk[cad]` extra), `metadata` (pywin32, sidecar fallback), `mesh_convert` (FBX2glTF binary auto-installed; `toktx` for KTX2), `uv_unwrap` (external CLIs, one auto-installable).
+No third-party dependencies: `usd/_usd`, `workspace`, `workspace_map`, `temp_artifacts`. Optional, feature-gated: `mesh_ops` (PyMeshLab via the `pythontk[mesh]` extra), `cad_import` (OpenCascade via the `pythontk[cad]` extra), `usd/layers` and `usd/asset` (Pixar's USD via the `pythontk[usd]` extra, or a host's own), `metadata` (pywin32, sidecar fallback), `mesh_convert` (FBX2glTF binary auto-installed; `toktx` for KTX2), `uv_unwrap` (external CLIs, one auto-installable).
 
 ## Links
 

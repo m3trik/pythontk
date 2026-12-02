@@ -4796,6 +4796,13 @@
   },
   {
     "kind": "class",
+    "module": "pythontk.file_utils.usd.asset",
+    "name": "UsdAsset",
+    "qualname": "UsdAsset",
+    "tier": "root"
+  },
+  {
+    "kind": "class",
     "module": "pythontk.file_utils.usd._usd",
     "name": "UsdFile",
     "qualname": "UsdFile",

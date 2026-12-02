@@ -1,0 +1,280 @@
+# !/usr/bin/python
+# coding=utf-8
+"""Tests for ``pythontk.file_utils.usd.asset`` -- ``UsdAsset``: a CAD import's
+record written as one layered USD asset (interface, payload, look, geometry).
+
+The fixture is ``test_cad_import``'s assembly, converted at two profiles: a
+housing of two colours, four screws (one part placed four times) and a hinge
+sub-assembly placed twice, each holding a pin. Needs OpenCascade (the record)
+and ``pxr`` (the asset); skipped without either, and failing instead under CI,
+which installs both extras (their own modules' CI guards).
+"""
+
+import copy
+import json
+import os
+import shutil
+import unittest
+
+import numpy as np
+
+from pythontk.file_utils.cad_import._cad_import import CadImport
+from pythontk.file_utils.usd._usd import UsdFile
+from pythontk.file_utils.usd.asset import UsdAsset
+from pythontk.file_utils.usd.layers import UsdLayers
+
+_HAVE = CadImport.available() and UsdLayers.available()
+_HERE = os.path.dirname(os.path.abspath(__file__))
+
+#: Z-up millimetres (the fixture's) to Y-up metres (the asset's).
+_TO_ASSET = np.array(
+    [[0.001, 0, 0, 0], [0, 0, 0.001, 0], [0, -0.001, 0, 0], [0, 0, 0, 1]], float
+)
+
+
+def _out_dir(name):
+    path = os.path.join(_HERE, "temp_tests", f"usd_asset_{name}")
+    shutil.rmtree(path, ignore_errors=True)
+    os.makedirs(path)
+    return path
+
+
+def _record_world(record, index):
+    """A node's placement in the record's frame (mm, its own axes), parents composed."""
+    nodes = record["nodes"]
+    world = np.array(nodes[index]["matrix"], float).reshape(4, 4)
+    parent = nodes[index]["parent"]
+    while parent is not None:
+        world = np.array(nodes[parent]["matrix"], float).reshape(4, 4) @ world
+        parent = nodes[parent]["parent"]
+    return world
+
+
+def _node_paths(record, root="product"):
+    """Each node's prim path: its name per level as a USD identifier, under the
+    asset's ``geo`` scope (the fixture's sibling names are unique)."""
+    from pxr import Tf
+
+    paths = {}
+    for index, node in enumerate(record["nodes"]):
+        parent = f"/{root}/geo" if node["parent"] is None else paths[node["parent"]]
+        paths[index] = f"{parent}/{Tf.MakeValidIdentifier(node['name'])}"
+    return paths
+
+
+def _usd_world(prim):
+    """A prim's world transform as a column-vector 4x4 (USD's is row-vector)."""
+    from pxr import Usd, UsdGeom
+
+    m = UsdGeom.Xformable(prim).ComputeLocalToWorldTransform(Usd.TimeCode.Default())
+    return np.array(m, float).T
+
+
+@unittest.skipUnless(_HAVE, "needs OpenCascade (pythontk[cad]) and pxr (pythontk[usd])")
+class TestCadAsset(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        from test_cad_import import _build_fixture
+
+        cls.out = _out_dir("cad")
+        step = _build_fixture(os.path.join(cls.out, "product.step"))
+        cls.record_path = CadImport.convert(
+            step, os.path.join(cls.out, "converted"), profiles=("realtime", "hero")
+        )
+        with open(cls.record_path, encoding="utf-8") as fh:
+            cls.record = json.load(fh)
+        cls.interface = UsdAsset.write(cls.record_path)
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.out, ignore_errors=True)
+
+    def setUp(self):
+        from pxr import Usd
+
+        self.stage = Usd.Stage.Open(self.interface)  # held: a temporary stage expires mid-read
+
+    def _placements(self):
+        """``{node index: composed prim}`` for every node that places a part."""
+        paths = _node_paths(self.record)
+        return {
+            i: self.stage.GetPrimAtPath(paths[i])
+            for i, node in enumerate(self.record["nodes"])
+            if node["part"]
+        }
+
+    # ---------------------------------------------------------------- layout
+    def test_the_asset_is_four_layers_beside_one_another(self):
+        folder = os.path.dirname(self.interface)
+        self.assertEqual(
+            sorted(os.listdir(folder)), ["geo.usdc", "look.usda", "payload.usda", "product.usda"]
+        )
+        self.assertEqual(folder, os.path.join(os.path.dirname(self.record_path), "product_usd"))
+        root = self.stage.GetDefaultPrim()
+        self.assertEqual(root.GetName(), "product")
+        from pxr import Usd
+
+        self.assertEqual(Usd.ModelAPI(root).GetKind(), "component")
+        self.assertTrue(root.HasPayload())
+
+    def test_the_stage_states_metres_and_y_up(self):
+        from pxr import UsdGeom
+
+        self.assertEqual(UsdGeom.GetStageMetersPerUnit(self.stage), 1.0)
+        self.assertEqual(UsdGeom.GetStageUpAxis(self.stage), UsdGeom.Tokens.y)
+
+    def test_every_layer_names_no_folder_of_this_machine(self):
+        folder = os.path.dirname(self.interface)
+        for name in ("product.usda", "payload.usda", "look.usda"):
+            with open(os.path.join(folder, name), encoding="utf-8") as fh:
+                text = fh.read()
+            self.assertNotIn(os.path.dirname(folder).replace("\\", "/"), text.replace("\\", "/"), name)
+
+    # ---------------------------------------------------------------- geometry
+    def test_every_placement_stands_where_the_record_puts_it(self):
+        placements = self._placements()
+        self.assertTrue(placements and all(p.IsValid() for p in placements.values()))
+        for index in placements:
+            want = _TO_ASSET @ _record_world(self.record, index) @ np.linalg.inv(_TO_ASSET)
+            np.testing.assert_allclose(_usd_world(placements[index]), want, atol=1e-9, err_msg=str(index))
+
+    def test_a_part_is_tessellated_once_and_instanced_where_it_repeats(self):
+        placements = self._placements()
+        screws = [p for i, p in placements.items() if self.record["nodes"][i]["part"] == "Screw_M4"]
+        self.assertEqual(len(screws), 4)
+        self.assertTrue(all(p.IsInstance() for p in screws))
+        self.assertEqual(len({p.GetPrototype().GetPath() for p in screws}), 1)
+
+    def test_a_mesh_is_in_metres_in_the_asset_frame(self):
+        """The housing, a 60 x 40 x 10 mm box standing on Z, is 0.06 x 0.01 x 0.04 m on Y."""
+        from pxr import Usd, UsdGeom
+
+        housing = next(p for i, p in self._placements().items() if self.record["nodes"][i]["part"] == "Housing")
+        box = UsdGeom.Imageable(housing).ComputeLocalBound(Usd.TimeCode.Default(), "default")
+        size = box.ComputeAlignedRange().GetSize()
+        np.testing.assert_allclose([size[0], size[1], size[2]], [0.06, 0.01, 0.04], atol=1e-6)
+
+    def test_the_profiles_are_lod_levels_finest_chord_first(self):
+        self.stage.SetEditTarget(self.stage.GetSessionLayer())  # the asset's layers stay as written
+        prototype = self.stage.GetPrimAtPath("/product/prototypes/Screw_M4")  # under an over: GetAllChildren
+        variants = prototype.GetVariantSets().GetVariantSet("LOD")
+        self.assertEqual(variants.GetVariantNames(), ["LOD0", "LOD1"])
+        self.assertEqual(variants.GetVariantSelection(), "LOD0")
+        triangles = {}
+        for name in ("LOD0", "LOD1"):
+            variants.SetVariantSelection(name)
+            (mesh,) = [c for c in prototype.GetAllChildren() if c.GetTypeName() == "Mesh"]
+            triangles[name] = len(mesh.GetAttribute("faceVertexCounts").Get())
+        screw = next(p for p in self.record["parts"] if p["id"] == "Screw_M4")
+        by_profile = {m["profile"]: m["triangles"] for m in screw["meshes"]}
+        self.assertEqual(triangles, {"LOD0": by_profile["hero"], "LOD1": by_profile["realtime"]})
+
+    def test_the_geometry_crate_is_one_the_oldest_host_reads(self):
+        version = UsdFile.crate_version(os.path.join(os.path.dirname(self.interface), "geo.usdc"))
+        self.assertLessEqual(version, (0, 8, 0))
+
+    # ---------------------------------------------------------------- look
+    def _colours(self, prim):
+        """The diffuse colour of each material bound under *prim* (subsets included), rounded."""
+        from pxr import Usd, UsdGeom, UsdShade
+
+        found = set()
+        for p in Usd.PrimRange(prim, Usd.TraverseInstanceProxies()):
+            if not (p.IsA(UsdGeom.Mesh) or p.IsA(UsdGeom.Subset)):
+                continue
+            if p.IsA(UsdGeom.Mesh) and UsdGeom.Subset.GetAllGeomSubsets(UsdGeom.Mesh(p)):
+                continue  # its subsets carry the bindings
+            material, _ = UsdShade.MaterialBindingAPI(p).ComputeBoundMaterial()
+            self.assertTrue(material, str(p.GetPath()))
+            shader = material.ComputeSurfaceSource()[0]
+            found.add(tuple(round(c, 4) for c in shader.GetInput("diffuseColor").Get()))
+        return found
+
+    def test_a_part_keeps_its_colours_face_by_face(self):
+        housing = next(p for i, p in self._placements().items() if self.record["nodes"][i]["part"] == "Housing")
+        self.assertEqual(self._colours(housing), {(0.5, 0.5, 0.55), (0.1, 0.3, 0.9)})
+        screw = next(p for i, p in self._placements().items() if self.record["nodes"][i]["part"] == "Screw_M4")
+        self.assertEqual(self._colours(screw), {(0.8, 0.1, 0.1)})
+
+    def test_the_asset_passes_the_usd_compliance_checker(self):
+        from pxr import UsdUtils
+
+        checker = UsdUtils.ComplianceChecker()
+        checker.CheckCompliance(self.interface)
+        self.assertEqual(list(checker.GetErrors()), [])
+        self.assertEqual(list(checker.GetFailedChecks()), [])
+
+
+@unittest.skipUnless(_HAVE, "needs OpenCascade (pythontk[cad]) and pxr (pythontk[usd])")
+class TestPlacementColour(unittest.TestCase):
+    """A colour the record states on one placement alone, over its part's."""
+
+    @classmethod
+    def setUpClass(cls):
+        from test_cad_import import _build_fixture
+
+        cls.out = _out_dir("colour")
+        step = _build_fixture(os.path.join(cls.out, "product.step"))
+        record_path = CadImport.convert(step, os.path.join(cls.out, "converted"), profiles=("realtime",))
+        with open(record_path, encoding="utf-8") as fh:
+            record = json.load(fh)
+        cls.green = next(i for i, n in enumerate(record["nodes"]) if n["name"] == "Screw_M4_2")
+        cls.blue_housing = next(i for i, n in enumerate(record["nodes"]) if n["part"] == "Housing")
+        coloured = copy.deepcopy(record)
+        coloured["nodes"][cls.green]["color"] = [0.0, 1.0, 0.0, 1.0]
+        coloured["nodes"][cls.blue_housing]["color"] = [1.0, 1.0, 0.0, 1.0]
+        cls.record_path = os.path.join(os.path.dirname(record_path), "coloured.cad.json")
+        with open(cls.record_path, "w", encoding="utf-8") as fh:
+            json.dump(coloured, fh)
+        cls.paths = _node_paths(coloured)
+        cls.nodes = coloured["nodes"]
+        cls.interface = UsdAsset.write(cls.record_path)
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.out, ignore_errors=True)
+
+    def setUp(self):
+        from pxr import Usd
+
+        self.stage = Usd.Stage.Open(self.interface)
+
+    def _by_node(self, index):
+        return self.stage.GetPrimAtPath(self.paths[index])
+
+    def test_the_placement_takes_its_own_colour_and_is_not_instanced(self):
+        screw = self._by_node(self.green)
+        self.assertFalse(screw.IsInstance())
+        self.assertEqual(TestCadAsset._colours(self, screw), {(0.0, 1.0, 0.0)})
+
+    def test_the_other_placements_keep_the_parts_colour(self):
+        others = [
+            i for i, n in enumerate(self.nodes) if n["part"] == "Screw_M4" and i != self.green
+        ]
+        self.assertEqual(len(others), 3)
+        for index in others:
+            prim = self._by_node(index)
+            self.assertTrue(prim.IsInstance())
+            self.assertEqual(TestCadAsset._colours(self, prim), {(0.8, 0.1, 0.1)})
+
+    def test_a_face_with_its_own_colour_keeps_it_under_a_placement_colour(self):
+        housing = self._by_node(self.blue_housing)
+        self.assertEqual(TestCadAsset._colours(self, housing), {(1.0, 1.0, 0.0), (0.1, 0.3, 0.9)})
+
+
+@unittest.skipUnless(UsdLayers.available(), "needs pxr (pythontk[usd])")
+class TestRefusals(unittest.TestCase):
+    def test_a_record_of_another_version_is_refused(self):
+        out = _out_dir("refuse")
+        try:
+            path = os.path.join(out, "old.cad.json")
+            with open(path, "w", encoding="utf-8") as fh:
+                json.dump({"version": 0, "source": {}, "profiles": [], "nodes": [], "parts": []}, fh)
+            with self.assertRaises(ValueError):
+                UsdAsset.write(path)
+        finally:
+            shutil.rmtree(out, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    unittest.main()

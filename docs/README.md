@@ -121,7 +121,7 @@ The [live WebXR preview](webxr_preview.md) is the pipeline behind the preview bu
 - **Scene export.** The run of fixes and checks both hosts' Scene Exporters share, and [the format](../pythontk/core_utils/engines/scene_export/DELIVERABLE_FORMAT.md) of the records a delivered file carries.
 - **Look match.** Light a baked scene to match a reference image. Each light is baked once as a layer, and light adds, so any mix of them is a weighted sum: predicted in milliseconds and compared with the reference region by region. [Look match](look_match.md).
 - **Narration.** Lines of text spoken into WAV files by an open-source engine on this machine, so a scene's narration is heard before anyone records it and the text goes nowhere: [Narration](narration.md).
-- **Mesh and CAD files.** FBX to GLB with glTF repair (`MeshConvert`), STEP / IGES to per-part meshes and an assembled GLB (`CadImport`), and USDZ written with no USD library (`UsdzPackager`).
+- **Mesh and CAD files.** FBX to GLB with glTF repair (`MeshConvert`), STEP / IGES to per-part meshes and an assembled GLB (`CadImport`), the same record as one layered USD asset with its parts instanced (`UsdAsset`), and USDZ written with no USD library (`UsdzPackager`).
 
 ### One API for scripts and agents
 
