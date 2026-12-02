@@ -55,6 +55,7 @@ class _ManifestEditsInternal(object):
     #: keeps (``name`` / ``step`` non-empty, ``behaviors`` all names).
     _FIELD_TYPES = {
         "name": str,
+        "title": str,
         "description": str,
         "step": str,
         "hidden": bool,
@@ -74,7 +75,7 @@ class _ManifestEditsInternal(object):
         for key, value in record.items():
             if key not in fields or not isinstance(value, cls._FIELD_TYPES[key]):
                 continue
-            if key in ("name", "step") and not value.strip():
+            if key in ("name", "step", "title") and not value.strip():
                 continue
             if key == "behaviors":
                 if not all(isinstance(b, str) for b in value):
@@ -193,7 +194,7 @@ class ManifestEdits(_ManifestEditsInternal):
 
     VERSION = 1
     #: What an edit may change on a step.
-    STEP_FIELDS = ("name", "description", "hidden", "animated", "notes")
+    STEP_FIELDS = ("name", "title", "description", "hidden", "animated", "notes")
     #: What an edit may change on an object.
     OBJECT_FIELDS = ("name", "behaviors", "step", "hidden", "notes", "settings", "added")
     #: The ID a new step starts from (:meth:`add_step` numbers it unique).
@@ -660,8 +661,9 @@ class ManifestEdits(_ManifestEditsInternal):
         (*sheet*) drops the edit instead.
 
         Parameters:
-            field: One of :attr:`STEP_FIELDS`.
-            value: ``name`` / ``description``: a string; ``hidden`` /
+            field: One of :attr:`STEP_FIELDS` (``title``: its sheet's Step Name, the shot's title; ``name``: the shot's
+                name).
+            value: ``name`` / ``title`` / ``description``: a string; ``hidden`` /
                 ``animated`` (the step gets a shot): a bool.
             sheet: The sheet's value of *field* -- default the step ID for
                 ``name``, ``False`` for ``hidden``.  Required for
@@ -678,10 +680,10 @@ class ManifestEdits(_ManifestEditsInternal):
             if field not in defaults:
                 raise ValueError(f"The sheet's {field} is needed to edit it")
             sheet = defaults[field]
-        if field == "name":
+        if field in ("name", "title"):
             value = str(value).strip()
-            if not value:
-                raise ValueError("A step needs a name")
+            if not value and not (field == "title" and self._same(value, sheet)):  # the sheet's own (none): the edit goes
+                raise ValueError(f"A step needs a {field}")
         elif field in ("hidden", "animated"):
             value = bool(value)
         else:
@@ -934,6 +936,9 @@ class ManifestEdits(_ManifestEditsInternal):
             if "name" in record:
                 step.sheet["name"] = step.shot_name
                 step.name = record["name"]
+            if "title" in record:  # its sheet's Step Name: the shot's title, carried as its pass-through
+                step.sheet["title"] = step._pass_through.get("step_name", "")
+                step._pass_through["step_name"] = record["title"]
             if "description" in record:
                 step.sheet["description"] = step.description
                 step.description = record["description"]
