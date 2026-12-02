@@ -875,6 +875,76 @@ class MaterialFamilies:
         return document.payload()
 
     @classmethod
+    def from_gltf(
+        cls,
+        gltf: Mapping[str, Any],
+        names: Optional[Mapping[int, str]] = None,
+        images: Optional[Mapping[int, str]] = None,
+    ) -> Dict[str, Any]:
+        """The record a glTF document's materials state.
+
+        glTF leaves a default unsaid; a record states every value its readers
+        require (:class:`MaterialEntry`), so each material is written out with
+        glTF 2.0's defaults -- base color white, metal and roughness 1, no
+        emission, ``OPAQUE``, single sided, a ``MASK``'s cutoff 0.5 -- its
+        textures and samplers with it, each image by a file name. A texture
+        whose image has no file name is left out. *gltf* is left as it was.
+
+        Parameters:
+            gltf: A glTF 2.0 document (a GLB's JSON, ``UsdMaterials.read``'s).
+            names: ``{material index: name}``: state these materials alone,
+                under these names (a converter's own names for them); every
+                named material under its own name when ``None``.
+            images: ``{image index: file name}`` the delivery carries each
+                image as; an image it does not name takes its ``uri``'s file
+                name, else its ``name``.
+
+        Returns:
+            The record's payload, version stamped (as :meth:`payload`'s).
+        """
+        import copy
+
+        stated_images = []
+        for index, image in enumerate(gltf.get("images") or []):
+            image = image if isinstance(image, Mapping) else {}
+            uri = str(image.get("uri") or "")
+            own = cls.file_name(uri) if uri and not uri.startswith("data:") else str(image.get("name") or "")
+            stated_images.append({"uri": (images or {}).get(index) or own})
+        textures = []
+        for texture in gltf.get("textures") or []:
+            texture = dict(texture) if isinstance(texture, Mapping) else {}
+            carried = texture.pop("extensions", None) or {}
+            if "source" not in texture:  # a KTX2 / WebP source, carried decoded
+                for extension in carried.values():
+                    if isinstance(extension, Mapping) and "source" in extension:
+                        texture["source"] = extension["source"]
+                        break
+            textures.append(texture)
+        like = {"textures": textures, "images": stated_images, "samplers": gltf.get("samplers") or []}
+        materials = gltf.get("materials") or []
+        if names is None:
+            names = {i: m.get("name") for i, m in enumerate(materials) if isinstance(m, Mapping)}
+        document = _Document(None, None)
+        for index, name in names.items():
+            if not name or not 0 <= index < len(materials):
+                continue
+            material = copy.deepcopy(dict(materials[index]))
+            material["name"] = str(name)
+            pbr = material.setdefault("pbrMetallicRoughness", {})
+            pbr["baseColorFactor"] = cls.as_floats(pbr.get("baseColorFactor"), 4, 1.0)
+            pbr["metallicFactor"] = cls.as_float(pbr.get("metallicFactor"), 1.0)
+            pbr["roughnessFactor"] = cls.as_float(pbr.get("roughnessFactor"), 1.0)
+            material["emissiveFactor"] = cls.as_floats(material.get("emissiveFactor"), 3, 0.0)
+            material["alphaMode"] = material.get("alphaMode") or "OPAQUE"
+            if material["alphaMode"] == "MASK":
+                material["alphaCutoff"] = cls.as_float(material.get("alphaCutoff"), 0.5)
+            else:
+                material.pop("alphaCutoff", None)
+            material["doubleSided"] = bool(material.get("doubleSided"))
+            document.add_material(material, like)
+        return document.payload()
+
+    @classmethod
     def materials_by_name(
         cls, record: Optional[Mapping[str, Any]]
     ) -> Dict[str, Dict[str, Any]]:

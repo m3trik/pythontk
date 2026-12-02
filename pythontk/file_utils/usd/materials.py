@@ -323,11 +323,12 @@ class UsdMaterials(HelpMixin, _UsdMaterialsInternal):
 
     # ------------------------------------------------------------ read
     @classmethod
-    def read(cls, usd_path: str, uv_sets: Sequence[str] = ("st",)) -> Dict[str, Any]:
+    def read(cls, usd_path: str, uv_sets: Sequence[str] = ("st",), resolve: bool = False) -> Dict[str, Any]:
         """The glTF document the stage at *usd_path* states its materials as:
         every Material prim whose surface is a ``UsdPreviewSurface``, by its
-        prim name, its maps by the asset paths they read. The inverse of
-        :meth:`write` (*uv_sets* as it took them).
+        prim name, its maps by the asset paths they read -- as authored, or
+        with *resolve* each one's resolved path (a reader that opens the
+        files). The inverse of :meth:`write` (*uv_sets* as it took them).
 
         Returns:
             ``{"asset", "materials", "textures", "images", "samplers"}`` (glTF 2.0).
@@ -350,7 +351,7 @@ class UsdMaterials(HelpMixin, _UsdMaterialsInternal):
             if not source or source.GetIdAttr().Get() != "UsdPreviewSurface":
                 continue
             seen.add(prim.GetName())
-            doc["materials"].append(cls._read_material(prim, source, doc, uv_sets))
+            doc["materials"].append(cls._read_material(prim, source, doc, uv_sets, resolve))
         for key in ("textures", "images", "samplers"):
             if not doc[key]:
                 del doc[key]
@@ -368,7 +369,7 @@ class UsdMaterials(HelpMixin, _UsdMaterialsInternal):
         return found
 
     @classmethod
-    def _read_material(cls, prim, surface, doc: Dict[str, Any], uv_sets) -> Dict[str, Any]:
+    def _read_material(cls, prim, surface, doc: Dict[str, Any], uv_sets, resolve: bool = False) -> Dict[str, Any]:
         from pxr import UsdShade
 
         extra = prim.GetCustomDataByKey("gltf") or {}
@@ -414,7 +415,8 @@ class UsdMaterials(HelpMixin, _UsdMaterialsInternal):
             sampler = {"wrapS": wrap["wrapS"], "wrapT": wrap["wrapT"]}
             if sampler not in doc["samplers"]:
                 doc["samplers"].append(sampler)
-            uri = str(value(tex, "file").path)
+            asset = value(tex, "file")
+            uri = str((resolve and asset.resolvedPath) or asset.path)
             images = [i["uri"] for i in doc["images"]]
             if uri not in images:
                 doc["images"].append({"uri": uri})

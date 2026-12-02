@@ -41,7 +41,7 @@ Both dependencies are declared without a ceiling, so installing into a host's ow
 - `rembg`: background masks (`MaskGenerator`)
 - `PyMeshLab`: mesh measure, repair, remesh, decimate, bake and deviation (`MeshOps`; the `pythontk[mesh]` extra)
 - `OpenCascade`: STEP / IGES to per-part meshes and an assembled GLB (`CadImport`; the `pythontk[cad]` extra)
-- `usd-core` (Pixar's USD): layered USD assets, LOD variant sets, glTF materials in USD (`UsdLayers`, `UsdAsset`, `UsdMaterials`; the `pythontk[usd]` extra; inside a DCC its own USD serves)
+- `usd-core` (Pixar's USD): layered USD assets, LOD variant sets, glTF materials in USD, USD to GLB (`UsdLayers`, `UsdAsset`, `UsdMaterials`, `MeshConvert.usd_to_glb`; the `pythontk[usd]` extra; inside a DCC its own USD serves)
 - `xatlas`: UV island packing (`UvPack`)
 - `toktx` (KTX-Software): KTX2 / Basis Universal encoding (`Ktx2Encoder`)
 - `paramiko`: SSH client · `keyring`: credential storage

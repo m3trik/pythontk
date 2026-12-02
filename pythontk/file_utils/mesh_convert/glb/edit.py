@@ -487,6 +487,16 @@ class GlbEdit:
             cls.write(edit)
 
     @classmethod
+    def new(cls, glb_path: str, gltf: Optional[dict] = None) -> "GlbEdit":
+        """An edit session for a GLB not yet on disk: *gltf* (default an empty
+        glTF 2.0 document), no BIN until a writer appends one
+        (:meth:`append_bin_views`); :meth:`write` creates the file."""
+        edit = cls(glb_path, struct.pack("<I", 2), gltf if gltf is not None else {"asset": {"version": "2.0"}}, 0)
+        edit._rest = b""
+        edit.rest_dirty = edit.dirty = True
+        return edit
+
+    @classmethod
     def read(cls, glb_path: str) -> "GlbEdit":
         """Parse a GLB's container and JSON chunk into an open edit session.
 

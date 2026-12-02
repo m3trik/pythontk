@@ -26,6 +26,8 @@ is read through and hands that job's calls to:
 - ``_images``      -- image embedding, de-duplication and pruning
 - ``_gltf2fbx``    -- the reverse direction with no DCC: glTF -> FBX and its
   manifest (:meth:`~MeshConvert.gltf_to_fbx`), on its builder ``_GltfToFbx``
+- ``_usd2glb``     -- USD -> GLB with no DCC (:meth:`~MeshConvert.usd_to_glb`),
+  its materials read back by ``UsdMaterials``
 
 The facade holds the whole public surface -- each method's signature and
 docstring, each part's constants under the names callers use -- and what
@@ -2660,6 +2662,7 @@ class MeshConvert(HelpMixin):
         manifest: bool = True,
         overwrite: bool = False,
         report: Optional[Dict[str, Any]] = None,
+        records: bool = False,
     ) -> str:
         """Convert a ``.glb`` / ``.gltf`` to a binary FBX -- no DCC involved.
 
@@ -2685,6 +2688,11 @@ class MeshConvert(HelpMixin):
             overwrite: Replace an existing *dst*.
             report: Filled with counts: nodes, meshes, materials, textures,
                 textures_missing, skins, animation, fps, keys, skipped.
+            records: State the glTF's materials as the ``materials`` record on
+                a root ``data_export`` carrier and embed the files its maps
+                were written to: the FBX an engine importer of the scene
+                records reads (a USD's door to it: :meth:`usd_to_glb`, then
+                this).
 
         Returns:
             The FBX path.
@@ -2705,4 +2713,33 @@ class MeshConvert(HelpMixin):
             manifest=manifest,
             overwrite=overwrite,
             report=report,
+            records=records,
         )
+
+    @classmethod
+    def usd_to_glb(cls, src: str, dst: Optional[str] = None, *, lods: bool = True) -> str:
+        """Write the USD stage at *src* as a GLB -- no DCC involved.
+
+        What the stage composes, as glTF states it: meters and +Y up (the
+        stage's ``metersPerUnit`` and up axis conformed on the root nodes),
+        each polygon as triangles wound as USD winds them, each
+        ``materialBind`` subset a primitive wearing its bound material, UVs
+        flipped to glTF's top-left origin, an instance's mesh written once and
+        reused, a transform holding one unmoved mesh as that mesh's node, and
+        each ``LOD`` variant set a ``MSFT_lod`` group. The materials are what
+        ``UsdMaterials.read`` reads back, their maps embedded. Static: time
+        samples, skeletons and point instancers are not carried, and said.
+        Needs ``pxr`` (``pythontk[usd]``, or a host's own).
+
+        Parameters:
+            src: The stage's root layer (any USD format, ``.usdz`` included).
+            dst: The GLB's path (default: beside *src*, ``<stem>.glb``).
+            lods: Expand each ``LOD`` variant set into a ``MSFT_lod`` group;
+                off, the selected variant alone is written.
+
+        Returns:
+            The GLB's path.
+        """
+        from pythontk.file_utils.mesh_convert._usd2glb import _UsdToGlb
+
+        return _UsdToGlb.usd_to_glb(src, dst, lods=lods)

@@ -946,5 +946,68 @@ class TestLocate(unittest.TestCase):
         self.assertEqual(missing, ["twin.png", "gone.png"])
         self.assertEqual(twins, {"twin.png": 2})
 
+
+class TestFromGltf(unittest.TestCase):
+    """A glTF document's materials as the record: glTF leaves a default
+    unsaid, the record states every value its readers require."""
+
+    GLTF = {
+        "asset": {"version": "2.0"},
+        "images": [{"name": "albedo", "uri": "maps/albedo.png"}, {"bufferView": 3, "mimeType": "image/png"}],
+        "samplers": [{"wrapS": 33071, "wrapT": 10497}],
+        "textures": [{"source": 0, "sampler": 0}, {"extensions": {"KHR_texture_basisu": {"source": 1}}}],
+        "materials": [
+            {"name": "bare"},
+            {
+                "name": "full",
+                "pbrMetallicRoughness": {"baseColorTexture": {"index": 0}, "metallicRoughnessTexture": {"index": 1}},
+                "alphaMode": "MASK",
+                "doubleSided": True,
+                "emissiveFactor": [1.0, 0.5, 0.25],
+                "extensions": {"KHR_materials_emissive_strength": {"emissiveStrength": 4.0}},
+            },
+            {"name": "unused"},
+        ],
+    }
+
+    def test_a_bare_material_states_gltfs_defaults(self):
+        record = MaterialFamilies.from_gltf(self.GLTF)
+        self.assertEqual(SceneRecords.problems("materials", record), [])
+        bare = record["materials"][0]
+        self.assertEqual(
+            bare,
+            {
+                "name": "bare",
+                "pbrMetallicRoughness": {"baseColorFactor": [1.0, 1.0, 1.0, 1.0], "metallicFactor": 1.0, "roughnessFactor": 1.0},
+                "emissiveFactor": [0.0, 0.0, 0.0],
+                "alphaMode": "OPAQUE",
+                "doubleSided": False,
+            },
+        )
+
+    def test_maps_are_named_by_the_files_given_or_their_own(self):
+        record = MaterialFamilies.from_gltf(self.GLTF, images={1: "full_ORM.png"})
+        self.assertEqual(SceneRecords.problems("materials", record), [])
+        full = next(m for m in record["materials"] if m["name"] == "full")
+        files = {
+            slot: record["images"][record["textures"][full["pbrMetallicRoughness"][slot]["index"]]["source"]]["uri"]
+            for slot in ("baseColorTexture", "metallicRoughnessTexture")
+        }
+        self.assertEqual(files, {"baseColorTexture": "albedo.png", "metallicRoughnessTexture": "full_ORM.png"})
+        self.assertEqual(full["alphaCutoff"], 0.5)  # MASK's default, said
+        self.assertEqual(record["extensionsUsed"], ["KHR_materials_emissive_strength"])
+
+    def test_only_the_named_materials_are_stated_under_the_names_given(self):
+        record = MaterialFamilies.from_gltf(self.GLTF, names={1: "full_MAT"})
+        self.assertEqual([m["name"] for m in record["materials"]], ["full_MAT"])
+
+    def test_the_source_is_left_as_it_was(self):
+        import copy
+
+        before = copy.deepcopy(self.GLTF)
+        MaterialFamilies.from_gltf(self.GLTF, names={1: "x"}, images={0: "y.png"})
+        self.assertEqual(self.GLTF, before)
+
+
 if __name__ == "__main__":
     unittest.main()
