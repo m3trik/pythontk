@@ -1,7 +1,7 @@
 # pythontk — Changelog
 
 ## 2026
-- **2026-12-02 -- Moved: `file_utils/usd.py` is now the subpackage `file_utils/usd/` (its body verbatim in `usd/_usd.py`), ahead of the `pxr` module that joins it (CODE_STANDARD section 3: a second cohesive module).** `ptk.UsdFile`, `UsdzPackager`, `UsdMeshWriter` and `USD_EXTENSIONS` are unchanged, and the old path `pythontk.file_utils.usd` still resolves them (`lazy_exports`).
+- **2026-12-02 -- Moved: `file_utils/usd.py` is now the subpackage `file_utils/usd/` (its body verbatim in `usd/_usd.py`), ahead of the `pxr` module that joins it (CODE_STANDARD section 3: a second cohesive module).** `ptk.UsdFile`, `UsdzPackager`, `UsdMeshWriter` and `USD_EXTENSIONS` are unchanged at the root, which registers them; the package's `__init__` is a docstring alone (CODE_STANDARD section 4), and the one in-package importer, `core_utils/handoff/app_handoff.py`, names `usd._usd`.
   - Test(s): `tests/test_usd.py`, `test_module_resolver.py` (import footprint empty), `test_surface_snapshot.py` (updated: 15 names' module); 92 passed.
 - **2026-12-01 -- Fixed, from the review: a step read from the scene's shots keeps its Step Name (`manifest_model.py` `from_shots`, its shot's `step_name`); the export says the table's Name, its Step Name, beside its Shot Name (`manifest_export.py` new column `title`, `name` headed Shot Name).**
   - Test(s): `tests/test_manifest_export.py`; the manifest modules, 482 passed.

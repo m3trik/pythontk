@@ -54,7 +54,7 @@ from pythontk.core_utils.app_launcher import AppLauncher
 from pythontk.core_utils.logging_mixin import LoggingMixin
 from pythontk.core_utils.handoff import script_template
 from pythontk.core_utils.handoff.handoff_scope import HandoffScope
-from pythontk.file_utils.usd import USD_EXTENSIONS
+from pythontk.file_utils.usd._usd import USD_EXTENSIONS
 
 if TYPE_CHECKING:  # import-time only: the runtime import is deferred into the body
     from pythontk.file_utils.temp_artifacts import TempArtifacts

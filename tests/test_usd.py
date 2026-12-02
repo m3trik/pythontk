@@ -15,7 +15,7 @@ import tempfile
 import unittest
 import zipfile
 
-from pythontk.file_utils.usd import USD_EXTENSIONS, UsdFile, UsdMeshWriter, UsdzPackager
+from pythontk.file_utils.usd._usd import USD_EXTENSIONS, UsdFile, UsdMeshWriter, UsdzPackager
 
 try:
     from pxr import Usd, UsdGeom  # noqa: F401 — optional deep validation
