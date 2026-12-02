@@ -535,6 +535,8 @@ class _ManifestModelInternal(object):
                 del stray[:]
                 if written:
                     described[step_id] = [written]
+                if note and not (actions and in_cells):  # a sheet of sentences: its Notes, for people, never read
+                    current_step.notes = note
                 if own is not None:
                     current_step.to = own[0]
                     current_step.notes = own[2]  # its own Notes, for people: never read
@@ -570,6 +572,8 @@ class _ManifestModelInternal(object):
             if current_step is not None:
                 if written:  # a Description written on under its step's row: still the step's
                     described.setdefault(current_step.step_id, []).append(written)
+                if note and not (actions and in_cells):  # a sheet of sentences: each row's Notes join its step's
+                    current_step.notes = "; ".join(filter(None, [current_step.notes, note]))
                 if row_record:
                     current_step.rows.append(row_record)
                 # Merge continuation description into the parent step
@@ -1151,17 +1155,18 @@ class BuilderStep:
             # A shot bound to a doc step IS that step (``ShotManifest.pair``),
             # whatever it has been renamed since.
             step_id = meta.get("step") or shot.name
-            steps.append(
-                cls(
-                    step_id=step_id,
-                    section=meta.get("section", ""),
-                    section_title=meta.get("section_title", ""),
-                    description=shot.description,
-                    objects=objects,
-                    audio=meta.get("voice_text", ""),
-                    name=shot.name if shot.name != step_id else "",
-                )
+            step = cls(
+                step_id=step_id,
+                section=meta.get("section", ""),
+                section_title=meta.get("section_title", ""),
+                description=shot.description,
+                objects=objects,
+                audio=meta.get("voice_text", ""),
+                name=shot.name if shot.name != step_id else "",
             )
+            if meta.get("step_name"):  # its sheet's Step Name, as the build kept it: the Name column's
+                step._pass_through["step_name"] = str(meta["step_name"])
+            steps.append(step)
             ranges[step_id] = (shot.start, shot.end)
         return steps, ranges
 
