@@ -5,7 +5,7 @@ import os as _os
 from pythontk.core_utils.module_resolver import bootstrap_package
 
 __package__ = "pythontk"
-__version__ = "0.27.5"
+__version__ = "0.27.6"
 
 """Expose toolkit utilities with explicit resolver include maps for clarity."""
 
