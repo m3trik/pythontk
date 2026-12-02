@@ -601,6 +601,27 @@ class TestTheDeclarationIsRestatedAlike(unittest.TestCase):
             self.assertEqual([(o.name, o.notes) for o in steps[0].objects], [("DOOR", "Ring it")], head)
             self.assertEqual(_issues(steps), [], head)
 
+    def test_every_built_in_template_reads_notes_apart_from_the_description(self):
+        """The user (2026-12-01): the default mappings support the final design: a sheet of sentences under the tolerant
+        template keeps its Notes for people, never in its description or its prose read for behaviors."""
+        fd, path = tempfile.mkstemp(suffix=".csv")
+        with os.fdopen(fd, "w", encoding="utf-8", newline="") as handle:
+            writer = csv.writer(handle, lineterminator="\n")
+            writer.writerow(["Step", "Step Name", "Step Contents", "Asset Names", "Notes"])
+            writer.writerow(["A01", "Open", "Open the door", "DOOR", "Film the hinge"])
+            writer.writerow(["", "", "Highlight the lid", "LID", "Gold"])
+        try:
+            steps = Mapping.resolve(path, name="default")
+        finally:
+            os.remove(path)
+        self.assertEqual((steps[0].notes, steps[0].pass_through["step_name"]), ("Film the hinge; Gold", "Open"))
+        self.assertNotIn("Film", steps[0].description)
+        for name in ("default", "interactive", "linear"):
+            columns = Mapping.load_mapping(name)["columns"]
+            self.assertEqual(columns["notes"], ["Notes"], name)
+            self.assertNotIn("Notes", columns["description"], name)
+            self.assertEqual(columns["metadata_pass"]["step_name"], ["Step Name"], name)
+
     def test_a_menu_lists_its_words_in_the_groups_in_their_order(self):
         """Both manifests list words a section a group, in one order; a behavior no sheet
         writes (the Shot Manifest's audio ``set_clip``) comes last, in none."""

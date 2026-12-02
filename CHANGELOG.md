@@ -1,6 +1,8 @@
 # pythontk — Changelog
 
 ## 2026
+- **2026-12-01 -- Changed: every built-in template reads a Notes column apart from the description (`mapping/default.json` gains `notes`; `manifest_model.py`: a sheet of sentences keeps its Notes on its step, for people).** The default mappings in the final design: Description, Notes and Step Name in each.
+  - Test(s): `tests/test_shots_manifest_actions.py` new `test_every_built_in_template_reads_notes_apart_from_the_description`; the module, 66 passed.
 - **2026-12-01 -- Fixed, from the review: a step's title the sheet leaves empty goes back to it (an empty title equal to the sheet's drops the edit); a saved blank title is not kept (`manifest_edits.py`).**
   - Test(s): `tests/test_manifest_edits.py` `test_a_steps_title_is_an_edit_over_its_sheets_step_name`; the module, 47 passed.
 - **2026-12-01 -- Added: a step's title is a Local Edit (`core_utils/engines/shots/manifest/manifest_edits.py` `STEP_FIELDS` gains `title`: its sheet's Step Name, carried as its pass-through `step_name`).** The manifests' Name cell, edited in the Shot Manifest as in the Unity Manifest.

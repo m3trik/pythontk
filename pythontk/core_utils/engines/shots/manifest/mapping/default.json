@@ -2,6 +2,7 @@
     "columns": {
         "step_id": ["Step", "ID", "Number"],
         "description": ["Description", "Step Contents", "Contents", "Details"],
+        "notes": ["Notes"],
         "assets": ["Assets", "Asset Names", "Asset", "Objects"],
         "audio": ["Audio", "Voice", "Voice Support", "VO"],
         "behaviors": ["Behaviors", "Behavior"],
