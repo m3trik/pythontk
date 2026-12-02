@@ -78,7 +78,7 @@ DEFAULT_INCLUDE = {
     # Zero-dep USD primitives: sniffing, spec-compliant USDZ packaging, and a
     # usda mesh author + OBJ converters (the no-DCC publish path). DCC-native
     # USD I/O lives downstream in mayatk/blendertk ``env_utils.usd``.
-    "file_utils.usd": [
+    "file_utils.usd._usd": [
         "USD_EXTENSIONS",
         "UsdFile",
         "UsdzPackager",

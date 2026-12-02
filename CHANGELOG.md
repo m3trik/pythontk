@@ -1,6 +1,8 @@
 # pythontk — Changelog
 
 ## 2026
+- **2026-12-02 -- Moved: `file_utils/usd.py` is now the subpackage `file_utils/usd/` (its body verbatim in `usd/_usd.py`), ahead of the `pxr` module that joins it (CODE_STANDARD section 3: a second cohesive module).** `ptk.UsdFile`, `UsdzPackager`, `UsdMeshWriter` and `USD_EXTENSIONS` are unchanged, and the old path `pythontk.file_utils.usd` still resolves them (`lazy_exports`).
+  - Test(s): `tests/test_usd.py`, `test_module_resolver.py` (import footprint empty), `test_surface_snapshot.py` (updated: 15 names' module); 92 passed.
 - **2026-12-01 -- Fixed, from the review: a step read from the scene's shots keeps its Step Name (`manifest_model.py` `from_shots`, its shot's `step_name`); the export says the table's Name, its Step Name, beside its Shot Name (`manifest_export.py` new column `title`, `name` headed Shot Name).**
   - Test(s): `tests/test_manifest_export.py`; the manifest modules, 482 passed.
 - **2026-12-01 -- Changed: every built-in template reads a Notes column apart from the description (`mapping/default.json` gains `notes`; `manifest_model.py`: a sheet of sentences keeps its Notes on its step, for people).** The default mappings in the final design: Description, Notes and Step Name in each.

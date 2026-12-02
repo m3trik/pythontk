@@ -4782,7 +4782,7 @@
   },
   {
     "kind": "tuple",
-    "module": "pythontk.file_utils.usd",
+    "module": "pythontk.file_utils.usd._usd",
     "name": "USD_EXTENSIONS",
     "qualname": null,
     "tier": "root"
@@ -4796,21 +4796,21 @@
   },
   {
     "kind": "class",
-    "module": "pythontk.file_utils.usd",
+    "module": "pythontk.file_utils.usd._usd",
     "name": "UsdFile",
     "qualname": "UsdFile",
     "tier": "root"
   },
   {
     "kind": "class",
-    "module": "pythontk.file_utils.usd",
+    "module": "pythontk.file_utils.usd._usd",
     "name": "UsdMeshWriter",
     "qualname": "UsdMeshWriter",
     "tier": "root"
   },
   {
     "kind": "class",
-    "module": "pythontk.file_utils.usd",
+    "module": "pythontk.file_utils.usd._usd",
     "name": "UsdzPackager",
     "qualname": "UsdzPackager",
     "tier": "root"
