@@ -158,6 +158,13 @@ class TestImages(unittest.TestCase):
         self.assertEqual({bound["albedo"], bound["decal"], bound["tiles"]}, {"D:/new/Hull_BaseColor.png"})
         self.assertNotIn("packed", bound)
 
+    def test_the_tiles_of_one_set_are_one_file(self):
+        """A tile set is one image: its second tile is not the decal's file."""
+        files = ["D:/new/Hull_BaseColor.1001.png", "D:/new/Hull_BaseColor.1002.png", "D:/new/Stripe_BaseColor.png"]
+        bound = MaterialGraph.rebind(_doc(), files)
+        self.assertEqual(bound["albedo"], files[0])
+        self.assertEqual(bound["decal"], files[2])
+
     def test_a_file_of_no_type_binds_nothing(self):
         self.assertEqual(MaterialGraph.rebind(_doc(), ["D:/new/crate.png"]), {})
 

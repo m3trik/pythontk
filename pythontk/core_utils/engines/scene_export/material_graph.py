@@ -237,14 +237,20 @@ class MaterialGraph(SchemaSpec):
         named for a lobe keeps its base maps). The images of one map type take
         that type's files in order, so two of a type stay two; where there are
         fewer files than images the rest take the last, as the one file of a
-        type always did. An image whose type no file has is left out.
+        type always did. The tiles of one tile set are one file, the first
+        given (a host tiles an image from one of its tiles). An image whose
+        type no file has is left out.
         """
         from pythontk.core_utils.engines.textures.map_factory import MapFactory
 
         files = [str(t) for t in textures or () if t]
         by_type: Dict[str, List[str]] = {}
+        sets = set()
         for path, map_type in MapFactory.resolve_map_types(files).items():
-            if map_type:
+            token = MapFactory.get_tile_token(path)
+            tile_set = "".join(path.rsplit(token, 1)) if token else path
+            if map_type and tile_set not in sets:
+                sets.add(tile_set)
                 by_type.setdefault(map_type, []).append(path)
         taken: Dict[str, int] = {}
         bound: Dict[str, str] = {}
