@@ -13,6 +13,11 @@
   workspace that publishes this package keeps, by a rule declared and checked
   there.
 
-The root registers every public name (``from pythontk import AgentInstructions``);
-this package declares none of its own (CODE_STANDARD sections 3 and 4).
+The root registers ``AgentInstructions`` (``from pythontk import AgentInstructions``);
+this package path, the module's before it was a package, resolves the same class,
+loading no module until it is first used (``lazy_exports``, CODE_STANDARD section 4).
 """
+
+from pythontk.core_utils.module_resolver import lazy_exports
+
+lazy_exports(globals(), {"_agent_instructions": "AgentInstructions"})

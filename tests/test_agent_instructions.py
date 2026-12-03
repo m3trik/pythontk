@@ -148,6 +148,22 @@ class TestSync(_Tree):
         self.assertEqual(settings["permissions"], {"allow": ["Read"]})
         self.assertEqual(len(settings["hooks"]["SessionStart"]), 1)
 
+    def test_a_settings_file_keeps_its_indent_and_its_letters(self):
+        # The file is the codebase's own: the hook goes in, and nothing else is restyled.
+        self.write("repo/.claude/settings.json", '{\n    "note": "a · b",\n    "env": {\n        "A": "1"\n    }\n}\n')
+        A.sync(str(self.repo), str(self.source), packs=["principles"])
+        text = self.read("repo/.claude/settings.json")
+        self.assertTrue(text.startswith('{\n    "note": "a · b",\n    "env": {\n        "A": "1"\n    },\n    "hooks": {'), text)
+        self.assertIn(A.HOOK_FILE, text)
+
+    def test_a_root_that_is_no_folder_is_refused_and_never_made(self):
+        missing = self.base / "typo" / "repo"
+        with self.assertRaises(ValueError):
+            A.sync(str(missing), str(self.source), packs=["principles"])
+        with self.assertRaises(ValueError):
+            A.init(str(missing))
+        self.assertFalse(missing.parent.exists())
+
     def test_a_path_scoped_pack_is_a_rule_and_skips_the_hook_and_the_imports(self):
         (self.source / "csharp.md").write_text(
             '---\npaths:\n  - "**/*.cs"\n---\n# C#\n- Seal it.\n', encoding="utf-8"
@@ -621,6 +637,40 @@ class TestSection(_Tree):
         standard = self.write("std.md", "## 1. Style\n\n```\n## 2. Not a section\n```\n\nStill style.\n")
         self.assertTrue(A.section(str(standard), 1)["text"].endswith("Still style."))
 
+    def test_a_line_in_a_code_block_that_repeats_a_heading_ends_nothing(self):
+        # A block is told by where it is, never by its lines' text: an example that
+        # quotes the document's own heading cut the section inside the block.
+        text = "## 5. Real\n\nBefore.\n\n```\n## 6. Six\n```\n\nAfter.\n\n## 6. Six\n\nSix.\n"
+        standard = self.write("std.md", text)
+        self.assertTrue(A.section(str(standard), 5)["text"].endswith("After."))
+        self.assertEqual(A.section(str(standard), 6)["text"], "## 6. Six\n\nSix.")
+
+    def test_a_tilde_block_and_a_longer_fence_hide_their_headings(self):
+        text = (
+            "## 7. Seven\n\n~~~\n## 8. In tildes\n~~~\n\n````\n```\n## 9. In a longer fence\n```\n````\n\n"
+            "Still seven.\n\n## 8. Eight\n\nEight.\n"
+        )
+        standard = self.write("std.md", text)
+        self.assertTrue(A.section(str(standard), 7)["text"].endswith("Still seven."))
+        self.assertEqual(A.section(str(standard), 8)["title"], "Eight")
+        with self.assertRaises(ValueError) as raised:
+            A.section(str(standard), 9)
+        self.assertIn("7, 8", str(raised.exception))
+        # check reads the sections a citation may name the same way
+        self.write("repo/AGENTS.md", "# repo\n\n- Cites (§9).\n")
+        self.write("repo/CLAUDE.md", "@AGENTS.md\n")
+        self.assertIn("anchor", self.codes(standard=str(standard)))
+
+    def test_a_decimal_heading_is_no_numbered_section(self):
+        standard = self.write("std.md", "## 1.5 Half\n\nHalf.\n\n## 2. Two\n\nTwo.\n")
+        with self.assertRaises(ValueError) as raised:
+            A.section(str(standard), 1)
+        self.assertIn("it has: 2", str(raised.exception))
+
+    def test_a_document_that_is_not_there_says_so(self):
+        with self.assertRaises(FileNotFoundError):
+            A.section(str(self.base / "gone.md"), 1)
+
 
 class TestCoverage(_Tree):
     """Each rule of the packs names what holds it: a check, review, or both."""
@@ -716,6 +766,32 @@ class TestCoverage(_Tree):
         table = self.TABLE.replace("| principles | Findings: fix now | review |", "| principles | **findings: Fix now.** | review |")
         self.assertEqual(self.cover(table)["problems"], [])
 
+    def test_a_row_with_a_bar_it_did_not_escape_is_reported_and_still_read(self):
+        # The row was dropped without a word, and its rule then read as having no row.
+        table = self.TABLE.replace("| principles | YAGNI | review |", "| principles | YAGNI | `grep a|b` |")
+        found = self.cover(table)
+        self.assertEqual([p["code"] for p in found["problems"]], ["row"])
+        self.assertIn("YAGNI", found["problems"][0]["message"])
+        self.assertEqual({r["rule"]: r["held_by"] for r in found["rules"]}["YAGNI"], ["grep a|b"])
+
+    def test_a_row_too_short_to_name_what_holds_its_rule_is_reported(self):
+        found = self.cover(self.TABLE.replace("| principles | YAGNI | review |", "| principles | YAGNI |"))
+        self.assertEqual(sorted(p["code"] for p in found["problems"]), ["row", "unmapped"])
+
+    def test_a_rule_with_two_rows_is_reported(self):
+        found = self.cover(self.TABLE + "| principles | yagni. | `check_yagni.py` |\n")
+        self.assertEqual([p["code"] for p in found["problems"]], ["duplicate"])
+        self.assertIn("YAGNI", found["problems"][0]["message"])
+
+    def test_a_standard_or_a_packs_folder_that_is_not_there_says_so(self):
+        gone = A.coverage(str(self.base / "docs" / "gone.md"), str(self.source))
+        self.assertEqual([p["code"] for p in gone["problems"]], ["standard"])
+        standard = self.write("docs/std.md", self.TABLE)
+        ctx = OpContext()
+        found = A.coverage(str(standard), str(self.base / "no_packs"), ctx=ctx)
+        self.assertEqual([p["code"] for p in found["problems"]], ["source"])
+        self.assertEqual([i.code for i in ctx.issues], ["instructions.source"])
+
 
 class TestInit(_Tree):
     """A codebase with no packs starts from the set shipped beside the module."""
@@ -757,6 +833,28 @@ class TestInit(_Tree):
         self.assertEqual((made["written"], made["packs"]), ([], ["python"]))
         self.assertEqual(self.read("repo/AGENTS.md"), before)
         self.assertFalse((self.repo / ".agents" / "packs" / "principles.md").exists())
+
+    def test_a_run_that_stopped_half_way_is_finished_by_the_next(self):
+        """The pack is the first file written, so a run stopped after it (a file it
+        could not write, a cancel) left a codebase that "takes packs": the next
+        run returned at once, and the tree stayed without its pointer and its hook."""
+        A.init(str(self.fresh))
+        rest = ("AGENTS.md", "CLAUDE.md", ".agents/session_hook.py", ".claude/settings.json")
+        whole = {relative: self.read(f"fresh/{relative}") for relative in rest}
+        mine = self.write("fresh/.agents/packs/principles.md", "# Principles\n- Ours now.\n")
+        for relative in rest:
+            (self.fresh / relative).unlink()
+        again = A.init(str(self.fresh))
+        self.assertEqual(again["packs"], ["principles"])
+        self.assertEqual({relative: self.read(f"fresh/{relative}") for relative in rest}, whole)
+        self.assertEqual(mine.read_text(encoding="utf-8"), "# Principles\n- Ours now.\n", "its own pack is never written over")
+        self.assertEqual(A.check(str(self.fresh))["problems"], [])
+
+    def test_the_path_the_module_had_still_resolves_the_class(self):
+        # The module became a package; the path it was imported by is published too.
+        from pythontk.core_utils.agent_instructions import AgentInstructions as by_path
+
+        self.assertIs(by_path, A)
 
     def test_rules_a_claude_md_held_are_kept_under_the_pointer(self):
         A.init(str(self.repo))

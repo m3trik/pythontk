@@ -99,7 +99,9 @@ class _AgentInstructionsInternal:
     _BOLD = re.compile(r"\*\*(.+?)\*\*")
     #: What a "Held by" cell names: a link (its text, its target) or a code span.
     _CHECK = re.compile(r"\[([^\]]+)\]\(([^)\s]+)\)|`([^`]+)`")
-    _SECTION = re.compile(r"^##\s+(\d+)\.\s*(.*?)\s*$")
+    _SECTION = re.compile(r"^##\s+(\d+)\.(?!\d)\s*(.*?)\s*$")
+    #: A code block's fence: three or more backticks or tildes, then what follows them.
+    _FENCE = re.compile(r"(`{3,}|~{3,})(.*)")
     _SENTENCE_END = re.compile(r"(?<=[.!?])\s+(?=[A-Z`*\[(\"'])")
     #: The sha1 of each earlier :attr:`AgentInstructions.HOOK_SCRIPT`, as read:
     #: a hook holding one is sync's own and is brought up to date; sync refuses
@@ -194,15 +196,34 @@ class _AgentInstructionsInternal:
     def _imports(cls, text: str) -> List[str]:
         """*text*'s ``@path`` import lines, outside code fences (Claude Code
         expands none inside one)."""
-        refs, fenced = [], False
-        for line in text.splitlines():
-            if line.strip().startswith("```"):
-                fenced = not fenced
-            elif not fenced:
-                match = cls._IMPORT.match(line)
-                if match:
-                    refs.append(match.group(1))
-        return refs
+        matches = (cls._IMPORT.match(line) for _, line in cls._unfenced(text.splitlines()))
+        return [match.group(1) for match in matches if match]
+
+    @classmethod
+    def _unfenced(cls, lines: List[str], start: int = 0) -> Iterator[Tuple[int, str]]:
+        """``(index, line)`` for each of *lines* from *start* outside a code block:
+        one a fence opens (three or more backticks or tildes) and a line of the
+        same mark closes, at least as long and with nothing after it."""
+        fence = ""
+        for index in range(start, len(lines)):
+            mark = cls._FENCE.match(lines[index].strip())
+            if fence:
+                if mark and mark.group(1).startswith(fence) and not mark.group(2).strip():
+                    fence = ""
+            elif mark:
+                fence = mark.group(1)
+            else:
+                yield index, lines[index]
+
+    @classmethod
+    def _heads(cls, lines: List[str]) -> List[Tuple[int, Optional["re.Match[str]"]]]:
+        """``(index, its match as a numbered section or None)`` for each heading of
+        level one or two in *lines*, outside code blocks."""
+        return [
+            (index, cls._SECTION.match(line))
+            for index, line in cls._unfenced(lines)
+            if re.match(r"#{1,2}\s", line)
+        ]
 
     @classmethod
     def _provided(cls, top: Path) -> set:
@@ -380,7 +401,8 @@ class _AgentInstructionsInternal:
             registered[0].update(cls._hook_entry())
         else:
             groups.append({"hooks": [cls._hook_entry()]})
-        return json.dumps(settings, indent=2) + "\n"
+        indent = re.search(r"^([ \t]+)\S", text, re.M)  # the file's own, else two spaces
+        return json.dumps(settings, indent=indent.group(1) if indent else 2, ensure_ascii=False) + "\n"
 
     @classmethod
     def _hook_entry(cls) -> Dict[str, Any]:
@@ -405,17 +427,13 @@ class _AgentInstructionsInternal:
     def _lines(cls, text: str) -> Iterator[str]:
         """The lines of an instruction file outside its frontmatter and its code blocks."""
         lines = text.splitlines()
+        start = 0
         if lines and lines[0].strip() == "---":
             for index, line in enumerate(lines[1:], 1):
                 if line.strip() == "---":
-                    lines = lines[index + 1 :]
+                    start = index + 1
                     break
-        fenced = False
-        for line in lines:
-            if line.strip().startswith("```"):
-                fenced = not fenced
-            elif not fenced:
-                yield line
+        return (line for _, line in cls._unfenced(lines, start))
 
     @classmethod
     def _rules(cls, text: str) -> List[str]:
@@ -466,10 +484,11 @@ class _AgentInstructionsInternal:
         return [cell.replace("\\|", "|").strip() for cell in re.split(r"(?<!\\)\|", inner)]
 
     @classmethod
-    def _coverage_rows(cls, text: str) -> Optional[List[Tuple[str, str, str]]]:
-        """``(pack, rule, held by)`` for each row of the tables in *text* whose
-        columns are :attr:`AgentInstructions.COVERAGE_COLUMNS`; ``None`` with no such table."""
-        rows: Optional[List[Tuple[str, str, str]]] = None
+    def _coverage_rows(cls, text: str) -> Optional[List[List[str]]]:
+        """The cells of each row of the tables in *text* whose columns are
+        :attr:`AgentInstructions.COVERAGE_COLUMNS` (a row may hold more or fewer
+        than three: :meth:`AgentInstructions.coverage` says so); ``None`` with no such table."""
+        rows: Optional[List[List[str]]] = None
         inside = False
         for line in cls._lines(text):
             if not line.strip().startswith("|"):
@@ -478,8 +497,8 @@ class _AgentInstructionsInternal:
             cells = cls._cells(line)
             if tuple(cell.lower() for cell in cells) == cls.COVERAGE_COLUMNS:
                 inside, rows = True, rows or []
-            elif inside and len(cells) == 3 and not all(re.fullmatch(r":?-+:?", c) for c in cells):
-                rows.append((cells[0], cells[1], cells[2]))
+            elif inside and not all(re.fullmatch(r":?-+:?", c) for c in cells):
+                rows.append(cells)
         return rows
 
     @classmethod
@@ -647,10 +666,8 @@ except Exception:  # a hook that fails costs the session its packs, nothing more
 
         sections = None
         if standard:
-            sections = {
-                int(m)
-                for m in re.findall(r"^##\s+(\d+)\.", cls._read(Path(standard)), re.M)
-            }
+            heads = cls._heads(cls._read(Path(standard)).splitlines())
+            sections = {int(match.group(1)) for _, match in heads if match}
         files = 0
         for folder in cls._walk(top):
             agents, stub = folder / cls.SOURCE, folder / cls.STUB
@@ -838,8 +855,8 @@ except Exception:  # a hook that fails costs the session its packs, nothing more
             (or, in a dry run, to be).
 
         Raises:
-            ValueError: An unknown *mode*, a pack name that is not a plain
-                name or has no source, a CLAUDE.md with rules beside an
+            ValueError: An unknown *mode*, a *root* that is no folder, a pack
+                name that is not a plain name or has no source, a CLAUDE.md with rules beside an
                 AGENTS.md (merge them by hand), an instruction file,
                 ``settings.json`` or pack that is not UTF-8, a
                 ``settings.json`` that is not a JSON object, or a hook file
@@ -854,6 +871,8 @@ except Exception:  # a hook that fails costs the session its packs, nothing more
                     f"{name!r} is not a pack name (letters, digits, _ and -)"
                 )
         top = Path(root).resolve()
+        if not top.is_dir():
+            raise ValueError(f"{top} is no folder")
         writes: List[Tuple[Path, str, str]] = []
         likes: Dict[Path, Path] = {}
         removes: List[Tuple[Path, str]] = []
@@ -959,9 +978,10 @@ except Exception:  # a hook that fails costs the session its packs, nothing more
         ``CLAUDE.md`` held move into it), the ``CLAUDE.md`` stub, and the pack
         hook or the root stub's imports. The vendored copies are the
         codebase's own from then on: edit them there, and nothing here
-        overwrites them. A codebase that already takes packs is left as it is,
-        so a second run changes nothing (:meth:`sync` adds a pack to one, from
-        a source folder it names).
+        overwrites them. A codebase that already takes packs keeps them as
+        they are and gets only what its layout lacks, in *mode*: a second run
+        changes nothing, and a run that stopped half way is finished by the
+        next (:meth:`sync` adds a pack to one, from a source folder it names).
 
         Parameters:
             root: The codebase's root folder.
@@ -982,7 +1002,7 @@ except Exception:  # a hook that fails costs the session its packs, nothing more
         top = Path(root).resolve()
         taken = cls._vendored(top)
         if taken:
-            return {"written": [], "removed": [], "packs": sorted(taken)}
+            return dict(cls.sync(str(top), mode=mode, ctx=ctx), packs=sorted(taken))
         held = sorted(path.stem for path in Path(cls.STARTER).glob("*.md"))
         names = held if packs is None else list(packs)
         for name in names:
@@ -1161,8 +1181,11 @@ except Exception:  # a hook that fails costs the session its packs, nothing more
         for (``unmapped``), a row whose rule no pack states (``stale``), a row
         naming neither a check nor review (``empty``), a linked check that is
         not where its link says (``missing``; links out of the tree and
-        anchors are not looked up), and a standard with no such table
-        (``table``).
+        anchors are not looked up), a row that is not three cells (``row``: a
+        bar inside a cell is written ``\\|``; with more, the rest is read as
+        the last cell), a second row for one rule (``duplicate``; the last one
+        counts), a standard with no such table (``table``), and a *standard*
+        or a *source* that is not there (``standard``, ``source``).
 
         Parameters:
             standard: The document holding the table.
@@ -1184,15 +1207,28 @@ except Exception:  # a hook that fails costs the session its packs, nothing more
                 ctx.issue(f"instructions.{code}", message, "warning", str(document))
 
         counts = {"held": 0, "partly": 0, cls.REVIEW: 0}
-        rows = cls._coverage_rows(cls._read(document))
+        rows = None
+        if not document.is_file():
+            report("standard", f"no document at {document}")
+        elif not Path(source).is_dir():
+            report("source", f"no packs folder at {source}")
+        else:
+            rows = cls._coverage_rows(cls._read(document))
+            if rows is None:
+                columns = ", ".join(c.capitalize() for c in cls.COVERAGE_COLUMNS)
+                report("table", f"{document.name} has no table with the columns {columns}")
         if rows is None:
-            columns = ", ".join(c.capitalize() for c in cls.COVERAGE_COLUMNS)
-            report("table", f"{document.name} has no table with the columns {columns}")
             return {"rules": [], "counts": counts, "problems": problems}
 
         answers: Dict[Tuple[str, str], Tuple[List[str], str]] = {}
         named: Dict[Tuple[str, str], str] = {}
-        for pack, rule, held in rows:
+        for cells in rows:
+            if len(cells) != 3:
+                said = " | ".join(cells)[:80]
+                report("row", f"{said}: {len(cells)} cells, not 3 (write a bar inside a cell as \\|)")
+                if len(cells) < 3:
+                    continue
+            pack, rule, held = cells[0], cells[1], "|".join(cells[2:])
             checks = []
             for text, target, code in cls._CHECK.findall(held):
                 checks.append(code or text.replace("`", "").strip())
@@ -1205,8 +1241,10 @@ except Exception:  # a hook that fails costs the session its packs, nothing more
                 report("empty", f"{pack}: {rule}: name its check, or say {cls.REVIEW}")
             status = ("partly" if review else "held") if checks else cls.REVIEW
             key = (pack.strip().lower(), "*" if rule.strip() == "*" else cls._title_key(rule))
+            if key in answers:
+                report("duplicate", f"{pack}: {named[key]}: a second row for the rule (the last one counts)")
             answers[key] = (checks, status if checks or review else "")
-            named[key] = rule
+            named.setdefault(key, rule)
 
         rules: List[Dict[str, Any]] = []
         used: set = set()
@@ -1247,15 +1285,12 @@ except Exception:  # a hook that fails costs the session its packs, nothing more
         Raises:
             ValueError: *standard* has no section *number* (the message lists
                 the ones it has).
+            FileNotFoundError: *standard* is not there.
         """
-        text = cls._read(Path(standard))
-        kept = set(cls._lines(text)) if "```" in text else None
-        lines = text.splitlines()
-        heads = [
-            (index, cls._SECTION.match(line))
-            for index, line in enumerate(lines)
-            if re.match(r"^#{1,2}\s", line) and (kept is None or line in kept)
-        ]
+        if not Path(standard).is_file():
+            raise FileNotFoundError(f"no document at {standard}")
+        lines = cls._read(Path(standard)).splitlines()
+        heads = cls._heads(lines)
         numbers = [int(match.group(1)) for _, match in heads if match]
         for position, (index, match) in enumerate(heads):
             if match and int(match.group(1)) == int(number):
