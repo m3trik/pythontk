@@ -7,6 +7,7 @@ import json
 import functools
 import traceback
 from collections.abc import Mapping
+from contextlib import contextmanager
 from typing import Any, Callable, Iterable, Union, List, Tuple, Optional
 
 # From this package:
@@ -1895,6 +1896,46 @@ class FileUtils(HelpMixin):
                 f"disk: {StrUtils.listed(kept)}."
             )
         return removed
+
+    @staticmethod
+    @contextmanager
+    def held_aside(paths: Iterable[str]):
+        """Hold each file of *paths* out of its folder for the block.
+
+        Its name is free inside the block -- a rebuild writes its new file
+        there, where a free-name rule would have written ``<name>_1`` beside
+        it -- and a clean exit lets the held file go, replaced. A raise puts
+        each back, over whatever the block left at its name, so a failed
+        rebuild hands the old files back, and re-raises the block's error.
+        Held in a scoped :class:`TempArtifacts` store, which keeps (and
+        names) one that could not go back; the others still go.
+
+        Parameters:
+            paths: The files to hold; one not on disk, or repeated, is skipped.
+
+        Yields:
+            list: The paths held, as *paths* spelled them, in their order.
+        """
+        import shutil
+
+        from pythontk.file_utils.temp_artifacts import TempArtifacts
+
+        held = {}
+        with TempArtifacts.scoped("held_aside") as store:
+            try:
+                for path in dict.fromkeys(p for p in paths if p):
+                    if os.path.isfile(path):
+                        temp = store.path(extension=os.path.splitext(path)[1])
+                        shutil.move(path, temp)
+                        held[path] = temp
+                yield list(held)
+            except BaseException:
+                for path, temp in held.items():
+                    try:
+                        shutil.move(temp, path)
+                    except OSError:
+                        pass  # the store keeps it, and names it (its __exit__)
+                raise
 
     @staticmethod
     def move_to_trash(path: str) -> Optional[str]:

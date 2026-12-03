@@ -967,6 +967,13 @@
   },
   {
     "kind": "function",
+    "module": "pythontk.file_utils._file_utils",
+    "name": "held_aside",
+    "qualname": "FileUtils.held_aside",
+    "tier": "bare"
+  },
+  {
+    "kind": "function",
     "module": "pythontk.str_utils._str_utils",
     "name": "illegal_name_chars",
     "qualname": "StrUtils.illegal_name_chars",

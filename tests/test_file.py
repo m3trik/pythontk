@@ -1152,6 +1152,68 @@ class FileTest(BaseTestCase):
         self.assertEqual(FileUtils.remove_files([folder]), [])
         self.assertTrue(os.path.isdir(folder), "a folder is never removed")
 
+    def test_held_aside_frees_the_names_and_puts_them_back_on_a_raise(self):
+        """``held_aside``: inside the block a held file's name is free (a
+        rebuild writes its new file there), a clean exit lets the held file go,
+        and a raise puts each back over what the block left. Added: 2026-12-03"""
+        import pythontk as ptk
+
+        temp = ptk.TempArtifacts("held_aside", policy="scoped")
+        self.addCleanup(temp.cleanup)
+        kept, missing = temp.path(extension=".png"), temp.path(extension=".png")
+
+        def write(data):
+            with open(kept, "wb") as fh:
+                fh.write(data)
+
+        def read():
+            with open(kept, "rb") as fh:
+                return fh.read()
+
+        write(b"old")
+        with FileUtils.held_aside([kept, missing, kept]) as held:
+            self.assertEqual(held, [kept], "a missing or repeated path: skipped")
+            self.assertFalse(os.path.exists(kept))
+            write(b"new")
+        self.assertEqual(read(), b"new")
+
+        with self.assertRaises(RuntimeError):
+            with FileUtils.held_aside([kept]):
+                write(b"half")
+                raise RuntimeError("the rebuild failed")
+        self.assertEqual(read(), b"new")
+
+    def test_held_aside_puts_back_every_file_it_can(self):
+        """A file that could not go back kept every file after it out of its
+        folder too. Each goes back on its own now, the block's error is still
+        the one raised, and the one left waits in the store, which names it.
+        Fixed: 2026-12-03"""
+        import shutil
+        from unittest import mock
+
+        import pythontk as ptk
+
+        temp = ptk.TempArtifacts("held_aside", policy="scoped")
+        self.addCleanup(temp.cleanup)
+        first, second = temp.path(extension=".png"), temp.path(extension=".png")
+        for path in (first, second):
+            with open(path, "wb") as fh:
+                fh.write(b"old")
+        real_move = shutil.move
+
+        def move(src, dst):
+            if dst == first:  # the move back of the first
+                raise OSError("locked")
+            return real_move(src, dst)
+
+        with mock.patch.object(shutil, "move", side_effect=move):
+            with self.assertRaises(RuntimeError):
+                with FileUtils.held_aside([first, second]):
+                    raise RuntimeError("the rebuild failed")
+        self.assertFalse(os.path.exists(first))
+        with open(second, "rb") as fh:
+            self.assertEqual(fh.read(), b"old")
+
     # -------------------------------------------------------------------------
     # describe_unwritable Tests
     # -------------------------------------------------------------------------
