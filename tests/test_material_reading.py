@@ -389,7 +389,7 @@ class TestPlacement(unittest.TestCase):
     def test_the_older_shape_is_placed_as_it_was(self):
         old = {
             "name": "Crate",
-            "shader_type": "maya",
+            "shader_type": "host_shader",  # a host's own type: no family
             "fbx_material": "Crate",
             "objects": [],
             "files": ["C:/t/Crate_Normal.png", "C:/t/crate.png"],
