@@ -573,19 +573,92 @@ class MaterialFamilies:
             notes: Where a sentence about what the record cannot state goes
                 (a glass's transmission); dropped when ``None``.
 
+        The older spelling of :meth:`statement`: a reading whose every map
+        drives its channel with the whole image.
+
         Raises:
             KeyError: *family* is not a :attr:`FAMILIES` key.
         """
+        return cls.statement(
+            {
+                "name": name,
+                "family": family,
+                "props": props or {},
+                "maps": [
+                    {"channel": channel, "file": image}
+                    for channel, image in (maps or {}).items()
+                ],
+                "unlit": unlit,
+            },
+            notes=notes,
+        )
+
+    #: The output of an image glTF itself reads a role from; a role not here
+    #: glTF reads from the whole image.
+    GLTF_OUTPUTS: Dict[str, str] = {
+        "ambientOcclusion": "r",
+        "roughness": "g",
+        "metallic": "b",
+        "opacity": "a",
+    }
+
+    @classmethod
+    def gltf_holds(cls, stated: Mapping[str, Any]) -> bool:
+        """Whether glTF can state a reading's map as the graph has it: read
+        whole, or by the output glTF itself reads that role from (occlusion R,
+        roughness G, metal B, opacity A), with no scale or bias on it -- an
+        inverted map, or a role read from another component, is no glTF map."""
+        if cls.as_float(stated.get("scale"), 1.0) != 1.0:
+            return False
+        if cls.as_float(stated.get("bias"), 0.0) != 0.0:
+            return False
+        output = stated.get("output")
+        return output in (None, "rgb") or output == cls.GLTF_OUTPUTS.get(stated.get("channel"))
+
+    @classmethod
+    def statement(
+        cls, reading: Mapping[str, Any], *, notes: Optional[List[str]] = None
+    ) -> Dict[str, Any]:
+        """The STATEMENT of a material's *reading* (``MaterialReading``: its
+        name, family, values and each image by the channel it drives).
+
+        What a delivery states of it. A map is stated only where glTF holds it
+        as the graph has it (:meth:`gltf_holds`); any other is left out and
+        said in *notes*, and a channel glTF's model has no role for
+        (:attr:`MAP_CHANNELS` aside) is not stated, as it never was. What binds
+        a reading to a scene (its objects, its carrier's name for it) is a
+        hand-off's, and no part of a statement. *reading* is left as it was.
+
+        Parameters:
+            reading: A ``MaterialReading``'s mapping.
+            notes: Where a sentence about what the record cannot state goes;
+                dropped when ``None``.
+
+        Raises:
+            KeyError: Its family is not a :attr:`FAMILIES` key.
+        """
+        family, name = reading.get("family"), reading.get("name")
+        props = reading.get("props") or {}
+        unlit = bool(reading.get("unlit"))
         method = cls.FAMILIES.get(family)
         if method is None:
             raise KeyError(
                 f"{family!r} is no material family (known: {', '.join(cls.FAMILIES)})."
             )
-        given = {
-            channel: str(image)
-            for channel, image in (maps or {}).items()
-            if channel in cls.MAP_CHANNELS and image
-        }
+        given: Dict[str, str] = {}
+        for stated in reading.get("maps") or ():
+            channel, image = stated.get("channel"), stated.get("file")
+            if channel not in cls.MAP_CHANNELS or not image:
+                continue
+            if not cls.gltf_holds(stated):
+                if notes is not None:
+                    notes.append(
+                        f"Material {name}: its {channel} map {cls.file_name(image)} is read "
+                        "in a way glTF cannot state (inverted, scaled, or from another "
+                        "component of the image); it is left out."
+                    )
+                continue
+            given[channel] = str(image)
         files = {channel: cls.file_name(image) for channel, image in given.items()}
         found = getattr(cls, method)(props or {}, files)
         found["name"] = name

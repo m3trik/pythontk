@@ -266,6 +266,7 @@ DEFAULT_INCLUDE = {
     # terms, stated as glTF states it -- what each host's producer and the
     # FBX reader of a record-less file share.
     "core_utils.engines.scene_export.material_record": ["MaterialFamilies"],
+    "core_utils.engines.scene_export.material_reading": ["MaterialReading"],
     "core_utils.engines.scene_export.export_snapshot": [
         "ExportContext",
         "ExportSnapshot",
