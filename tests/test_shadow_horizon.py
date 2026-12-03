@@ -413,6 +413,46 @@ class TestEncoding(HorizonCase):
         self.assertIs(HorizonMap, HeightFieldMap)
 
 
+class TestBakeKey(HorizonCase):
+    """``ShadowHorizon.bake_key``: what a host stamps beside a map and
+    compares before it bakes the map again."""
+
+    def test_the_key_changes_with_each_input_the_bake_reads(self):
+        base = ShadowHorizon.bake_key(self.box(), size=32)
+        self.assertRegex(base, r"^[0-9a-f]{16}$")
+        self.assertEqual(ShadowHorizon.bake_key(self.box(), size=32), base)
+        for label, kwargs in (
+            ("the ground", {"ground": -0.5}),
+            ("the up axis", {"up": 2}),
+            ("the size", {"size": 64}),
+            ("the spans", {"spans": 3}),
+            ("the bounds", {"bounds": (-2.0, 2.0, -2.0, 2.0)}),
+            ("the padding", {"padding": 0.2}),
+        ):
+            with self.subTest(label):
+                key = ShadowHorizon.bake_key(self.box(), **{"size": 32, **kwargs})
+                self.assertNotEqual(key, base)
+        moved = [(pts + (0.0, 0.0, 0.01), tris) for pts, tris in self.box()]
+        self.assertNotEqual(ShadowHorizon.bake_key(moved, size=32), base, "a point")
+        turned = [(pts, tris[:, ::-1]) for pts, tris in self.box()]
+        self.assertNotEqual(ShadowHorizon.bake_key(turned, size=32), base, "the tris")
+
+    def test_float_noise_and_a_signed_zero_are_no_change(self):
+        """Bug: the hosts' key rounded the points but kept the -0.0 the
+        rounding leaves, so a vertex on a mirror plane whose float noise
+        changed sign changed the key, and an unchanged map was baked again.
+        Added: 2026-12-03"""
+        pts = np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]])
+        tris = np.array([[0, 1, 2]])
+        noise = np.array(
+            [[-1e-12, 2e-5, -3e-17], [0.0, -1e-9, 0.0], [-1e-15, 0.0, 1e-7]]
+        )
+        self.assertEqual(
+            ShadowHorizon.bake_key([(pts + noise, tris)], ground=-1e-9),
+            ShadowHorizon.bake_key([(pts, tris)], ground=0.0),
+        )
+
+
 class TestReference(HorizonCase):
     """HeightFieldMap.alpha against the geometry and the exact projection."""
 

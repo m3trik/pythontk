@@ -49,6 +49,7 @@ the footprint resolution until that disagreement is under a threshold.
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import math
 import warnings
@@ -803,6 +804,60 @@ class ShadowHorizon:
             near_hi.astype(np.float32),
             interior.astype(np.float32),
         )
+
+    @classmethod
+    def bake_key(
+        cls,
+        meshes,
+        *,
+        ground: float = 0.0,
+        up: int = 1,
+        size: int = DEFAULT_SIZE,
+        spans: int = DEFAULT_SPANS,
+        bounds=None,
+        padding: float = DEFAULT_PADDING,
+    ) -> str:
+        """A digest of everything :meth:`bake` reads from the same arguments,
+        for a host to stamp beside the map and compare before it bakes again
+        (Recalculate). The map is baked again when anything it is made from
+        changed -- a target edited or moved off its contact, the ground, the
+        size or spans -- and not when a prop is carried whole with its
+        contact, which changes nothing in its frame.
+
+        Floats go in at three decimals of the frame's unit, a -0.0 the
+        rounding leaves read as 0.0: float noise is no change, a vertex on a
+        mirror plane (whose noise can flip sign) included. The map format's
+        marker (:data:`INTERIOR_MARKER`) goes in too, so a map of an older
+        format is baked again.
+
+        Parameters:
+            meshes, ground, up, size, spans, bounds, padding: As :meth:`bake`
+                takes them.
+
+        Returns:
+            16 hex characters.
+        """
+
+        def fixed(value):
+            return round(float(value), 3) + 0.0  # + 0.0: no -0.0
+
+        head = (
+            INTERIOR_MARKER,
+            int(up),
+            int(size),
+            int(spans),
+            fixed(ground),
+            fixed(padding),
+            None if bounds is None else tuple(fixed(v) for v in bounds),
+        )
+        digest = hashlib.sha1(repr(head).encode("utf-8"))
+        for points, tris in meshes:
+            points = np.asarray(points, dtype=float).reshape(-1, 3)
+            tris = np.asarray(tris, dtype=np.int64).reshape(-1, 3)
+            digest.update(repr((len(points), len(tris))).encode("utf-8"))
+            digest.update((np.round(points, 3) + 0.0).tobytes())
+            digest.update(tris.tobytes())
+        return digest.hexdigest()[:16]
 
     @staticmethod
     def _distance_field(
