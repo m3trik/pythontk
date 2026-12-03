@@ -325,6 +325,22 @@ class TestTopology(_SequencerTest):
         with self.assertRaisesRegex(ValueError, "at least two"):
             self.seq.merge_shots([self.sid("A"), 999])
 
+    def test_a_repeated_id_is_one_shot(self):
+        """Bug: each repeat was a shot to fold in, so the keeper removed
+        itself: ``[A, A]`` deleted A and returned ``None``, ``[A, A, B]``
+        deleted both."""
+        with self.assertRaisesRegex(ValueError, "at least two"):
+            self.seq.merge_shots([self.sid("A"), self.sid("A")])
+        merged = self.seq.merge_shots([self.sid("A"), self.sid("A"), self.sid("B")])
+        self.assertEqual((merged.name, merged.start, merged.end), ("A", 1, 30))
+        self.assertBounds(("A", 1, 30), ("C", 35, 50))
+
+    def test_a_merge_over_a_shot_left_out_is_refused(self):
+        """Bug: merging A and C grew A over B, two shots claiming one span."""
+        with self.assertRaisesRegex(ValueError, "'B' lies between"):
+            self.seq.merge_shots([self.sid("A"), self.sid("C")])
+        self.assertBounds(("A", 1, 10), ("B", 15, 30), ("C", 35, 50))
+
     def test_split(self):
         tail = self.seq.split_shot(self.sid("B"), 20)
         self.assertEqual((tail.name, tail.start, tail.end), ("B_2", 20, 30))
@@ -351,6 +367,13 @@ class TestTopology(_SequencerTest):
     def test_split_on_a_bound_is_refused(self):
         with self.assertRaisesRegex(ValueError, "not inside B"):
             self.seq.split_shot(self.sid("B"), 15)
+
+    def test_a_negative_split_gap_is_refused(self):
+        """Bug: the tail rippled back over the head, B [15, 22] and B2
+        [18, 26] claiming the same frames."""
+        with self.assertRaisesRegex(ValueError, "gap"):
+            self.seq.split_shot(self.sid("B"), 22, name="B2", gap=-4)
+        self.assertBounds(("A", 1, 10), ("B", 15, 30), ("C", 35, 50))
 
     def test_split_refuses_a_taken_tail_name_before_trimming(self):
         with self.assertRaises(ValueError):
@@ -405,6 +428,13 @@ class TestSpacing(_SequencerTest):
         )
         self.assertEqual(self.seq.add_shot_space(self.sid("B"), 0), (0.0, 0.0))
         self.assertBounds(("A", 1, 10), ("B", 15, 30), ("C", 35, 50))
+
+    def test_removing_tail_room_of_an_empty_shot_shrinks_it(self):
+        """Nothing is left behind a shrinking end, so its whole span is room."""
+        self.assertEqual(
+            self.seq.add_shot_space(self.sid("A"), -4, edge="trailing"), (0.0, -4.0)
+        )
+        self.assertBounds(("A", 1, 6), ("B", 11, 26), ("C", 31, 46))
 
     def test_respace(self):
         self.seq.respace(gap=2, start_frame=5)
@@ -613,6 +643,97 @@ class _Recording(ShotSequencer):
         return 0
 
 
+class _ContentScene(_Recording):
+    """Each shot's content: its motion (``segments``) and its first and last
+    animator key inside its span (``keys``, a hold's head and tail included)."""
+
+    def __init__(self, *a, **kw):
+        self.keys = {}
+        self.gaps_keyed = False
+        super().__init__(*a, **kw)
+
+    def _key_extent(self, shot, probe_outside, reach=None):
+        first, last = self.keys.get(shot.shot_id, (None, None))
+        return first, last, None, None, []
+
+    def _gaps_keyed(self, windows):
+        return [self.gaps_keyed] * len(windows)
+
+    def _retime_closing_gaps(self, retimes):
+        self.calls.append(("retime_gaps", [(r.lo, r.hi, r.new_width) for r in retimes]))
+        return len(retimes)
+
+
+class TestRemovingRoomStopsAtTheContent(_SequencerTest):
+    """A negative pad takes back only EMPTY room, read as the trim reads
+    content: the sequences a shot plays and its keys inside its span.
+
+    Bug: the tail was not clamped at all.  B [15, 30] with keys to 25, asked
+    for 10 frames back, ended at 20 with its keys still to 25, and C was
+    pulled back onto them.  The head read the motion alone, so a held key
+    before the motion counted as room."""
+
+    SEQUENCER = _ContentScene
+
+    def content(self, name, motion, keys):
+        sid = self.sid(name)
+        start, end = motion
+        self.seq.segments[sid] = [{"obj": name.lower(), "start": start, "end": end}]
+        self.seq.keys[sid] = keys
+
+    def test_a_tail_removal_stops_at_the_last_key(self):
+        self.content("B", (15, 25), (15, 25))
+        self.assertEqual(
+            self.seq.add_shot_space(self.sid("B"), -10, edge="trailing"), (0.0, -5.0)
+        )
+        self.assertBounds(("A", 1, 10), ("B", 15, 25), ("C", 30, 45))
+
+    def test_a_tail_removal_keeps_a_held_tail(self):
+        """The motion ends at 22; the hold's last key at 27 is still content."""
+        self.content("B", (15, 22), (15, 27))
+        self.assertEqual(
+            self.seq.add_shot_space(self.sid("B"), -10, edge="trailing"), (0.0, -3.0)
+        )
+        self.assertBounds(("A", 1, 10), ("B", 15, 27), ("C", 32, 47))
+
+    def test_a_head_removal_keeps_a_held_head(self):
+        """The motion starts at 22; the hold's first key at 18 is content."""
+        self.content("B", (22, 30), (18, 30))
+        self.assertEqual(
+            self.seq.add_shot_space(self.sid("B"), -10, edge="leading"), (0.0, -3.0)
+        )
+        self.assertBounds(("A", 1, 10), ("B", 15, 27), ("C", 32, 47))
+
+    def test_content_end_reads_the_same_content(self):
+        self.content("B", (15, 22), (15, 27.4))
+        self.assertEqual(self.seq.content_end(self.sid("B")), 28)
+
+    def test_a_head_removal_leaves_the_keyed_gap_before_it(self):
+        """Bug: the removal slides the shot back and then puts its start back,
+        and the slide read that as closing the gap before it: A [1, 10]'s
+        keys in the gap [10, 15] were retimed into one frame, and the gap was
+        five frames again once the start went back.  The slide still stops a
+        frame short of A (the closing rule); B's start stays."""
+        self.content("B", (25, 30), (25, 30))
+        self.seq.gaps_keyed = True
+        self.assertEqual(
+            self.seq.add_shot_space(self.sid("B"), -10, edge="leading"), (0.0, -4.0)
+        )
+        self.assertBounds(("A", 1, 10), ("B", 15, 26), ("C", 31, 46))
+        self.assertNotIn("retime_gaps", [c[0] for c in self.seq.calls])
+
+    @unittest.expectedFailure  # BACKLOG 2026-12-03: the head slide is clamped at A
+    def test_a_flush_shot_reclaims_its_head_room(self):
+        """B's start never moves, yet the slide behind the removal stops at
+        the shot before: flush on A, B reclaims none of its ten frames."""
+        self.seq.set_shot_edge(self.sid("A"), new_end=15)  # A [1, 15], flush
+        self.content("B", (25, 30), (25, 30))
+        self.assertEqual(
+            self.seq.add_shot_space(self.sid("B"), -10, edge="leading"), (0.0, -10.0)
+        )
+        self.assertBounds(("A", 1, 15), ("B", 15, 20), ("C", 25, 40))
+
+
 class TestHookContract(_SequencerTest):
     SEQUENCER = _Recording
 
@@ -710,10 +831,10 @@ class TestHookContract(_SequencerTest):
         self.seq._recompute_shot_objects(b)
         self.assertEqual(self.seq.shot_by_id(b).objects, ["x"])
 
-    def test_leading_room_reads_the_sequences(self):
+    def test_empty_room_reads_the_sequences(self):
         b = self.sid("B")
         self.seq.segments[b] = [{"obj": "b", "start": 19, "end": 25}]
-        self.assertEqual(self.seq._leading_room(b), 4.0)
+        self.assertEqual(self.seq._empty_room(self.seq.shot_by_id(b)), (4.0, 5.0))
 
     def test_fit_trims_to_the_sequences(self):
         b = self.sid("B")

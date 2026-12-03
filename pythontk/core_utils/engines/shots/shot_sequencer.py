@@ -1913,15 +1913,31 @@ class ShotSequencer(_ShotSequencerHooks):
         shot = self.shot_by_id(shot_id)
         if shot is None:
             raise ValueError(f"No shot with id {shot_id}")
-        _start, inner_end, _out_start, _out_end, _on_bound = self._key_extent(
-            shot, False
-        )
-        ends = [s["end"] for s in self.collect_shot_sequences(shot_id)]
-        if inner_end is not None:
-            ends.append(inner_end)
-        if not ends:
+        bounds = self._content_bounds(shot)
+        return None if bounds is None else bounds[1]
+
+    def _content_bounds(self, shot: ShotBlock) -> Optional[Tuple[float, float]]:
+        """``(first, last)``: the frames *shot*'s content spans inside its
+        range, read as the trim reads them (:meth:`fit_shot_to_content`): the
+        sequences it plays and every key it holds, a hold's head and tail
+        included (:meth:`_key_extent`), snapped outward.  ``None`` when it
+        holds nothing the sequencer reads.  Behind :meth:`content_end` and
+        the room a negative pad may take back (:meth:`_empty_room`)."""
+        first, last, _out_start, _out_end, _on_bound = self._key_extent(shot, False)
+        sequences = self.collect_shot_sequences(shot.shot_id)
+        starts = [s["start"] for s in sequences]
+        ends = [s["end"] for s in sequences]
+        if first is not None:
+            starts.append(first)
+        if last is not None:
+            ends.append(last)
+        if not starts or not ends:
             return None
-        return self.store.snap(min(shot.end, max(ends)), "up")
+        snap = self.store.snap
+        return (
+            snap(max(shot.start, min(starts)), "down"),
+            snap(min(shot.end, max(ends)), "up"),
+        )
 
     def extend_shot_to_fit(
         self, shot_id: int, edge: str = "both", reach: Optional[float] = None
@@ -2294,9 +2310,14 @@ class ShotSequencer(_ShotSequencerHooks):
         (A [0, 60] still, B [100, 160] moved to 60: 0.5 for 1.0).  The poses
         both bounds play are pinned first (:meth:`_pin_bound_poses`), so
         neither shot plays the retime.  Rippled upstream, the shot before
-        moves with *shot* and the gap keeps its width.  Returns the curves
-        retimed."""
+        moves with *shot* and the gap keeps its width.  An edit that declares
+        the start lands elsewhere (:meth:`pending_bounds`) closes no gap: a
+        head pad's removal puts it back (:meth:`add_shot_space`).  Returns
+        the curves retimed."""
         if direction == "upstream":
+            return 0
+        declared, _end = self._pending_bounds_map.get(shot.shot_id, (None, None))
+        if declared is not None and abs(declared - new_start) > _EPS:
             return 0
         shots = self.sorted_shots()
         idx = next(i for i, s in enumerate(shots) if s.shot_id == shot.shot_id)
@@ -4109,17 +4130,21 @@ class ShotSequencer(_ShotSequencerHooks):
         them declares takes, the merged shot is its own clip, as each was.
 
         Parameters:
-            shot_ids: Two or more ids.  Unknown ids are ignored; order does
-                not matter (the earliest START wins).
+            shot_ids: Two or more ids.  Unknown and repeated ids are
+                ignored; order does not matter (the earliest START wins).
             name: Name for the merged shot.  Defaults to the keeper's.
 
         Returns:
             The surviving :class:`ShotBlock`.
 
         Raises:
-            ValueError: If fewer than two of *shot_ids* resolve to shots.
+            ValueError: If fewer than two of *shot_ids* resolve to shots, or
+                a shot not among them lies between them (the merged shot
+                would swallow it).
         """
-        shots = [s for s in (self.shot_by_id(i) for i in shot_ids) if s is not None]
+        # A repeated id is one shot: each repeat folded in removed the keeper.
+        found = (self.shot_by_id(i) for i in shot_ids)
+        shots = list({s.shot_id: s for s in found if s is not None}.values())
         if len(shots) < 2:
             raise ValueError("merge_shots needs at least two existing shots")
         shots.sort(key=lambda s: (s.start, s.shot_id))
@@ -4127,6 +4152,20 @@ class ShotSequencer(_ShotSequencerHooks):
 
         new_start = min(s.start for s in shots)
         new_end = max(s.end for s in shots)
+        merged_ids = {s.shot_id for s in shots}
+        between = [
+            repr(s.name)
+            for s in self.sorted_shots()
+            if s.shot_id not in merged_ids
+            and s.start < new_end - _EPS
+            and s.end > new_start + _EPS
+        ]
+        if between:
+            raise ValueError(
+                f"merge_shots: {', '.join(between)} "
+                f"{'lies' if len(between) == 1 else 'lie'} between the shots to "
+                "merge, and the merged shot would swallow it"
+            )
         objects: List[str] = []
         for s in shots:  # union, first-seen order, so track order is stable
             for obj in s.objects:
@@ -4228,16 +4267,18 @@ class ShotSequencer(_ShotSequencerHooks):
             at_frame: Frame to cut on.  Must lie strictly inside the shot.
             name: Name for the tail.  Defaults to its family's next
                 (``<name>_2``, then ``_3``; :meth:`_tail_name`).
-            gap: Frames to open between the halves (0 = contiguous).
+            gap: Frames to open between the halves (0 = contiguous); never
+                negative.
 
         Returns:
             The newly created tail :class:`ShotBlock`.
 
         Raises:
             ValueError: If *shot_id* does not exist, *at_frame* is not
-                strictly inside it (a cut on a bound divides nothing), or the
-                store refuses the tail's *name* -- checked before the head is
-                trimmed, so a refused name leaves the shot whole.
+                strictly inside it (a cut on a bound divides nothing), *gap*
+                is negative (the tail would ride back over the head), or the
+                store refuses the tail's *name* -- each checked before the
+                head is trimmed, so a refusal leaves the shot whole.
         """
         shot = self.shot_by_id(shot_id)
         if shot is None:
@@ -4257,7 +4298,15 @@ class ShotSequencer(_ShotSequencerHooks):
     def _split_at(
         self, shot, at: float, tail_name: str, tail_end: float, gap
     ) -> ShotBlock:
-        """The validated half of :meth:`split_shot`: trim, define, ripple."""
+        """The validated half of :meth:`split_shot`: trim, define, ripple.
+        A negative *gap* is refused here, before anything is cut, so every
+        host's ``split_shot`` shares the check."""
+        gap = float(gap)
+        if gap < 0:
+            raise ValueError(
+                f"Split gap {gap:g} is negative: the tail would ride back over "
+                "the head"
+            )
         shot_id = shot.shot_id
         head_takes, tail_takes = self._split_takes(shot, at, tail_name)
         if head_takes is not None:
@@ -4330,18 +4379,23 @@ class ShotSequencer(_ShotSequencerHooks):
 
     # ---- padding / spacing ----------------------------------------------------
 
-    def _leading_room(self, shot_id: int) -> float:
-        """Empty frames between a shot's start and its first piece of content.
+    def _empty_room(self, shot: ShotBlock) -> Tuple[float, float]:
+        """``(head, tail)``: the empty frames before *shot*'s content and
+        after it (:meth:`_content_bounds`), what a negative pad may take back.
+        Past the head room it would drag keys out through the start, a delete
+        dressed up as a pad; past the tail room it strands them behind the
+        end while the next shot is pulled back onto them.
 
-        Zero when the shot is empty — there is no room to reclaim from a shot
-        that holds nothing, and treating its whole span as slack would let a
-        pad silently resize it to a point.
+        A shot that holds nothing has no head room: there is no content to
+        pull back toward its start.  Its whole span is tail room, since a
+        shrinking end leaves nothing behind (:meth:`add_shot_space` still
+        refuses a pad that leaves no shot).
         """
-        sequences = self.collect_shot_sequences(shot_id)
-        if not sequences:
-            return 0.0
-        shot = self.shot_by_id(shot_id)
-        return max(0.0, min(s["start"] for s in sequences) - shot.start)
+        bounds = self._content_bounds(shot)
+        if bounds is None:
+            return 0.0, shot.end - shot.start
+        first, last = bounds
+        return max(0.0, first - shot.start), max(0.0, shot.end - last)
 
     def add_shot_space(
         self, shot_id: int, frames: float, edge: str = "leading"
@@ -4365,7 +4419,9 @@ class ShotSequencer(_ShotSequencerHooks):
         genuinely new room rather than an existing gap being eaten.
 
         A negative *frames* removes that much room, which is how the same
-        control does both directions.
+        control does both directions -- but only EMPTY room, read as the trim
+        reads content (:meth:`_empty_room`): a removal stops at the first
+        key at the head and at the last at the tail.
 
         Parameters:
             shot_id: The shot to pad.
@@ -4392,12 +4448,15 @@ class ShotSequencer(_ShotSequencerHooks):
             return 0.0, 0.0
 
         old_start, old_end = shot.start, shot.end
-        if head < 0:
-            # Removing head room pulls the content back toward the anchored
-            # start, so it may only reclaim room that is actually EMPTY --
-            # past that it would drag keys out through the head and into the
-            # upstream gap, which is a delete dressed up as a pad.
-            head = -min(-head, self._leading_room(shot_id))
+        if head < 0 or tail < 0:
+            # Both rooms are read before anything moves: the head removal
+            # carries the content and the end together, so the tail room
+            # stands.
+            head_room, tail_room = self._empty_room(shot)
+            if head < 0:
+                head = -min(-head, head_room)
+            if tail < 0:
+                tail = -min(-tail, tail_room)
             if abs(head) < _EPS and abs(tail) < _EPS:
                 return 0.0, 0.0
         # A shot may not be padded into nothing; both ends push the tail out,
@@ -4413,9 +4472,18 @@ class ShotSequencer(_ShotSequencerHooks):
                 # while the head holds, which is exactly "empty room at the
                 # front".  ``slide_shot`` owns the ordering that keeps the
                 # pivot's keys out of a neighbour's not-yet-read envelope.
-                self.slide_shot(
-                    shot_id, old_start + head, direction="downstream", _enforce=False
-                )
+                # A removal slides back toward the shot before, which read as
+                # closing the gap to it: declared, the start goes back and
+                # that gap's keys are not retimed into a frame
+                # (:meth:`_retime_closed_gap`).
+                declared = {shot_id: (old_start, None)} if head < 0 else {}
+                with self.pending_bounds(declared):
+                    self.slide_shot(
+                        shot_id,
+                        old_start + head,
+                        direction="downstream",
+                        _enforce=False,
+                    )
                 # The start's claimed samples rode with the content and are
                 # its opening pose now: left to follow the start back, they
                 # stretched the shot's first segment (SOL harness: "A01_2"
