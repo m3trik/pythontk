@@ -1168,5 +1168,126 @@ class TestTheValuesAHandOffCarries(unittest.TestCase):
             self.assertIsNone(values[value], value)
 
 
+class TestGltfProps(unittest.TestCase):
+    """``MaterialFamilies.gltf_props``: a glTF material's factors as the
+    ``pbr`` family's values, the other way of what ``statement`` states."""
+
+    def test_factors_with_no_texture_are_the_values(self):
+        material = {
+            "pbrMetallicRoughness": {"baseColorFactor": [1, 0, 0, 0.25], "metallicFactor": 0.75, "roughnessFactor": 0.35},
+            "emissiveFactor": [0.5, 0.25, 0],
+            "extensions": {"KHR_materials_emissive_strength": {"emissiveStrength": 4.0}},
+        }
+        self.assertEqual(
+            MaterialFamilies.gltf_props(material),
+            {
+                "base_color": [1.0, 0.0, 0.0],
+                "metallic": 0.75,
+                "roughness": 0.35,
+                "emission_color": [0.5, 0.25, 0.0],
+                "emission_weight": 4.0,
+            },
+        )
+
+    def test_a_material_that_says_nothing_is_gltfs_defaults(self):
+        self.assertEqual(
+            MaterialFamilies.gltf_props({}),
+            {
+                "base_color": [1.0, 1.0, 1.0],
+                "metallic": 1.0,
+                "roughness": 1.0,
+                "emission_color": [0.0, 0.0, 0.0],
+                "emission_weight": 1.0,
+            },
+        )
+
+    def test_an_opacity_is_the_alpha_where_the_material_blends(self):
+        pbr = {"baseColorFactor": [1, 1, 1, 0.25]}
+        self.assertEqual(MaterialFamilies.gltf_props({"alphaMode": "BLEND", "pbrMetallicRoughness": pbr})["opacity"], 0.25)
+        self.assertNotIn("opacity", MaterialFamilies.gltf_props({"pbrMetallicRoughness": pbr}))
+
+    def test_a_gray_factor_over_its_texture_is_the_weight(self):
+        """A statement writes a weight over a map as a gray factor (the base
+        weight over a color map, the emission weight over a glow map): read
+        back as no value, a dimmed map crossed at full strength.
+        Fixed: 2026-12-03."""
+        notes = []
+        props = MaterialFamilies.gltf_props(
+            {
+                "pbrMetallicRoughness": {"baseColorFactor": [0.5, 0.5, 0.5, 1], "baseColorTexture": {"index": 0}},
+                "emissiveFactor": [0.25, 0.25, 0.25],
+                "emissiveTexture": {"index": 1},
+                "extensions": {"KHR_materials_emissive_strength": {"emissiveStrength": 2.0}},
+            },
+            notes=notes,
+        )
+        self.assertEqual(props["base_weight"], 0.5)
+        self.assertEqual(props["emission_weight"], 0.5)
+        self.assertNotIn("base_color", props)
+        self.assertNotIn("emission_color", props)
+        self.assertEqual(notes, [])
+
+    def test_it_is_the_other_way_of_the_statement(self):
+        reading = {
+            "name": "M",
+            "family": "pbr",
+            "props": {"base_weight": 0.5, "emission_weight": 0.25, "metallic": 0.0, "roughness": 0.5},
+            "maps": [{"channel": "baseColor", "file": "c.png"}, {"channel": "emission", "file": "e.png"}],
+        }
+        stated = MaterialFamilies.statement(reading)
+        material = {
+            "pbrMetallicRoughness": {
+                "baseColorFactor": stated["baseColorFactor"],
+                "baseColorTexture": {"index": 0},
+                "metallicFactor": stated["metallicFactor"],
+                "roughnessFactor": stated["roughnessFactor"],
+            },
+            "emissiveFactor": stated["emissiveFactor"],
+            "emissiveTexture": {"index": 1},
+        }
+        props = MaterialFamilies.gltf_props(material)
+        self.assertEqual(
+            {name: props[name] for name in ("base_weight", "emission_weight", "metallic", "roughness")},
+            reading["props"],
+        )
+
+    def test_a_glow_texture_with_no_factor_emits_nothing(self):
+        # glTF's default emissive factor is black, whatever the texture holds.
+        self.assertEqual(MaterialFamilies.gltf_props({"emissiveTexture": {"index": 0}})["emission_weight"], 0.0)
+
+    def test_what_a_factor_over_its_texture_cannot_say_is_said(self):
+        """A tint over a texture, and a factor no weight holds: not carried,
+        and said by channel, so a receiver names it."""
+        notes = []
+        props = MaterialFamilies.gltf_props(
+            {
+                "alphaMode": "BLEND",
+                "pbrMetallicRoughness": {
+                    "baseColorFactor": [1, 0.5, 0.25, 0.5],
+                    "baseColorTexture": {"index": 0},
+                    "metallicFactor": 0.5,
+                    "metallicRoughnessTexture": {"index": 1},
+                },
+                "emissiveFactor": [1, 0, 0],
+                "emissiveTexture": {"index": 2},
+            },
+            notes=notes,
+        )
+        # The weight is the factor's peak; no value stands in a map's place.
+        self.assertEqual(props, {"base_weight": 1.0, "emission_weight": 1.0})
+        self.assertEqual([line.split(":")[0] for line in notes], ["baseColor", "opacity", "metallic", "emission"])
+        for line in notes:
+            self.assertIn("over its texture", line)
+
+    def test_every_value_is_one_the_family_carries(self):
+        material = {
+            "alphaMode": "BLEND",
+            "pbrMetallicRoughness": {"baseColorTexture": {"index": 0}},
+            "emissiveTexture": {"index": 1},
+        }
+        for props in (MaterialFamilies.gltf_props({"alphaMode": "BLEND"}), MaterialFamilies.gltf_props(material)):
+            self.assertLessEqual(set(props), set(MaterialFamilies.VALUE_CHANNELS["pbr"]))
+
+
 if __name__ == "__main__":
     unittest.main()

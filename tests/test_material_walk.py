@@ -841,13 +841,14 @@ class TestValuesSet(unittest.TestCase):
             {"Glow": [1.0, 0.0, 0.0], "Old Glow": [1.0, 0.0, 0.0]},
         )
 
-    def test_a_value_on_a_channel_a_map_drives_is_not_set(self):
-        props = {"base_color": [1, 0, 0], "roughness": 0.3}
-        self.assertEqual(MaterialWalk.inputs(self.ROW, props, driven=["baseColor"]), {"Rough": 0.3})
-
-    def test_a_weight_no_channel_holds_is_set_beside_the_map(self):
-        props = {"emission_color": [1, 1, 1], "emission_weight": 2.0}
-        self.assertEqual(MaterialWalk.inputs(self.ROW, props, driven=["emission"]), {"Glow Strength": 2.0})
+    def test_what_a_reading_states_beside_a_map_is_all_there_is_to_set(self):
+        """A reading states no value on a channel one of its maps drives, so
+        its values are set as they come: the weight beside an emission map,
+        and no color under it."""
+        reading = TestValuesRead()._read(
+            {"Glow": [1, 1, 1], "Glow Strength": 2.0}, [("Tex", "Color", "Shader", "Glow")], [_TEX]
+        )
+        self.assertEqual(MaterialWalk.inputs(self.ROW, reading["props"]), {"Glow Strength": 2.0})
 
     def test_a_value_the_shader_has_no_input_for_is_not_set(self):
         self.assertEqual(MaterialWalk.inputs(self.ROW, {"coat_weight": 1.0, "roughness": 0.3}), {"Rough": 0.3})

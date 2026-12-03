@@ -1130,6 +1130,70 @@ class MaterialFamilies:
         return document.payload()
 
     @classmethod
+    def gltf_props(
+        cls, material: Mapping[str, Any], notes: Optional[List[str]] = None
+    ) -> Dict[str, Any]:
+        """A glTF material's factors as the ``pbr`` family's values (a
+        reading's ``props``, :attr:`VALUE_CHANNELS`): the other way of what
+        :meth:`statement` states of them, with glTF 2.0's defaults for what
+        the material leaves unsaid.
+
+        A factor with no texture is the value. A factor over its texture is
+        the weight beside the map where the family holds one, by its peak
+        (a statement writes the base weight over a color map, and the emission
+        weight over a glow map, as a gray factor): never a value in the map's
+        place. The emissive strength multiplies either. An opacity is the
+        base color's alpha where the material blends and no texture gives it
+        (a cutout's is its map's; an opaque material's alpha is ignored, as
+        glTF says). The lobe extensions are not read.
+
+        Parameters:
+            material: One of a glTF 2.0 document's ``materials``.
+            notes: Where a sentence goes, led by its channel, for what a
+                factor over its texture says that no value holds (a tint, a
+                metal, roughness or alpha factor other than 1); dropped when
+                ``None``.
+        """
+        pbr = material.get("pbrMetallicRoughness") or {}
+        base = cls.as_floats(pbr.get("baseColorFactor"), 4, 1.0)
+        glow = cls.as_floats(material.get("emissiveFactor"), 3, 0.0)
+        blends = material.get("alphaMode") == "BLEND"
+        strength = cls.as_float(
+            ((material.get("extensions") or {}).get(cls.STRENGTH_EXTENSION) or {}).get("emissiveStrength"), 1.0
+        )
+        held: Dict[str, Any] = {}
+
+        def unsaid(channel: str, factor: Any) -> None:
+            if notes is not None:
+                notes.append(f"{channel}: its factor over its texture is not carried ({factor})")
+
+        def weight(channel: str, color: List[float]) -> float:
+            """*color*'s peak, as the weight beside a map; a tint is unsaid."""
+            if max(color) - min(color) > 1e-6:
+                unsaid(channel, color)
+            return max(color)
+
+        if pbr.get("baseColorTexture"):
+            held["base_weight"] = weight("baseColor", base[:3])
+            if material.get("alphaMode", "OPAQUE") != "OPAQUE" and abs(base[3] - 1.0) > 1e-6:
+                unsaid("opacity", base[3])
+        else:
+            held["base_color"] = base[:3]
+            if blends:
+                held["opacity"] = base[3]
+        for value, field in (("metallic", "metallicFactor"), ("roughness", "roughnessFactor")):
+            factor = cls.as_float(pbr.get(field), 1.0)
+            if not pbr.get("metallicRoughnessTexture"):
+                held[value] = factor
+            elif abs(factor - 1.0) > 1e-6:
+                unsaid(value, factor)
+        if material.get("emissiveTexture"):
+            held["emission_weight"] = strength * weight("emission", glow)
+        else:
+            held.update(emission_color=glow, emission_weight=strength)
+        return held
+
+    @classmethod
     def materials_by_name(
         cls, record: Optional[Mapping[str, Any]]
     ) -> Dict[str, Dict[str, Any]]:

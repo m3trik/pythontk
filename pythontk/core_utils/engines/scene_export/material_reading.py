@@ -12,9 +12,7 @@ it, the source shader's type, what the reader could not place, the images no
 map states), the entry a hand-off's manifest holds for a material
 (:meth:`MaterialReading.entry`). One shape, declared here, so a delivery and a
 hand-off describe one material in one vocabulary; a receiver asks
-:meth:`MaterialReading.placement` how its engine takes one, and
-:meth:`MaterialReading.driven` which channels what it placed drives, so it sets
-the reading's value on no other.
+:meth:`MaterialReading.placement` how its engine takes one.
 
 Nothing here is a vocabulary of its own:
 
@@ -191,6 +189,7 @@ class MaterialReading(SchemaSpec):
         objects: Optional[Iterable[str]] = None,
         carrier_material: Optional[str] = None,
         shader_type: Optional[str] = None,
+        images: Optional[int] = None,
     ) -> Dict[str, Any]:
         """The entry a hand-off's manifest holds for a material: *reading*,
         bound to the scene it is sent from.
@@ -206,6 +205,10 @@ class MaterialReading(SchemaSpec):
             carrier_material: The material's name in the carrier file; stated
                 only where it is not the material's own.
             shader_type: The source shader's own type.
+            images: How many images the material holds, where the sender
+                counts them. Some, and none of them in the entry (no map, no
+                file, nothing else unread): said in ``unread``, or its values
+                would build the material with no word of them.
         """
         found: Dict[str, Any] = {key: value for key, value in reading.items() if key != "maps"}
         maps: List[Dict[str, Any]] = []
@@ -222,6 +225,8 @@ class MaterialReading(SchemaSpec):
             if file and cls._same_file(file) not in held:
                 held.add(cls._same_file(file))
                 loose.append(str(file))
+        if images and not (maps or loose or unread):
+            unread.append(f"its {images} image(s) are not there to open")
         found["maps"] = maps
         found.update(
             files=loose,
@@ -233,34 +238,6 @@ class MaterialReading(SchemaSpec):
         kept = {key: value for key, value in found.items() if key == "maps" or value not in (None, [], {}, "")}
         order = {key: index for index, key in enumerate(cls._ENTRY_ORDER)}
         return dict(sorted(kept.items(), key=lambda item: order.get(item[0], len(order))))
-
-    @classmethod
-    def driven(
-        cls, maps: Optional[Iterable[Mapping[str, Any]]] = (), files: Optional[Iterable[str]] = ()
-    ) -> List[str]:
-        """The logical channels a receiver's shader takes a map on, of what it
-        placed: each of *maps* (built as stated) by its channel, and each of
-        *files* (placed by name) by every channel its name says it holds
-        (``MapRegistry.channel_reads``; the files read as one set, as an
-        engine reads them). A value of the reading on one of these is the
-        map's to give, never set (``MaterialWalk.inputs``).
-
-        Parameters:
-            maps: The stated maps the receiver built.
-            files: The files it placed by name.
-
-        Returns:
-            Each channel once, the stated maps' first.
-        """
-        from pythontk.core_utils.engines.textures.map_factory._map_factory import MapFactory
-        from pythontk.core_utils.engines.textures.map_registry import MapRegistry
-
-        found = [str(stated["channel"]) for stated in maps or () if stated.get("channel")]
-        named = [str(file) for file in files or () if file]
-        types = MapFactory.resolve_map_types(list(dict.fromkeys(named))) if named else {}
-        for file in named:
-            found.extend(MapRegistry.channel_reads(types.get(file)))
-        return list(dict.fromkeys(found))
 
     @classmethod
     def from_entry(cls, entry: Mapping[str, Any]) -> Dict[str, Any]:

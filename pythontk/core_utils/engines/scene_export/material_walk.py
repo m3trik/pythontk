@@ -55,7 +55,7 @@ says which input of a shader holds which value, so one row reads a shader's
 values (:meth:`MaterialWalk.graph`) and sets them (:meth:`MaterialWalk.inputs`).
 """
 
-from typing import Any, Dict, Iterable, List, Mapping, Optional, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 from pythontk.core_utils.engines.scene_export.material_record import MaterialFamilies
 
@@ -501,8 +501,6 @@ class MaterialWalk:
         cls,
         row: Optional[Mapping[str, Any]],
         props: Optional[Mapping[str, Any]],
-        driven: Iterable[str] = (),
-        family: str = "pbr",
     ) -> Dict[str, Any]:
         """What a shader's inputs hold for a reading's *props*, by the shader's
         row of a host's table: ``{the host's name for an input: its number}``,
@@ -511,25 +509,19 @@ class MaterialWalk:
 
         Parameters:
             row: The shader's row (``{"values": ...}``, :meth:`graph`).
-            props: A reading's values in *family*'s vocabulary.
-            driven: The channels a map of the reading drives: a value of one
-                (``MaterialFamilies.VALUE_CHANNELS``) is left out.
-            family: The family the values are of.
+            props: A reading's values in its family's vocabulary.
 
         A value the row names no input for is left out, but for a base weight:
         it goes into the base color, which is what such a shader shows. Every
         input the row names for a value is listed (two names of one value: a
         host sets the one its version has). A color is three numbers; the
-        host fits the number to the input (a scalar into a color fills it).
+        host fits the number to the input (a scalar into a color fills it),
+        and sets none a node feeds: a reading states no value on a channel
+        one of its maps drives (:meth:`read`), and an input the host fed some
+        other way is the host's to see.
         """
-        channels = MaterialFamilies.VALUE_CHANNELS.get(family) or {}
-        driven = set(driven or ())
         rows = [(name, *cls._value_row(answer)) for name, answer in ((row or {}).get("values") or {}).items()]
-        held = {
-            value: cls._number(number)
-            for value, number in (props or {}).items()
-            if channels.get(value) not in driven
-        }
+        held = {value: cls._number(number) for value, number in (props or {}).items()}
         weight, color = held.get("base_weight"), held.get("base_color")
         takes_weight = any(value == "base_weight" for _, value, _ in rows)
         if not takes_weight and isinstance(weight, float) and isinstance(color, list):

@@ -782,9 +782,10 @@ class Gltf2FbxTestCase(unittest.TestCase):
         self.assertEqual(entries["Mat_A"]["props"]["opacity"], 0.25)
         self.assertNotIn("opacity", entries["Mat_B"]["props"])
 
-    def test_a_factor_over_its_texture_is_not_stated(self):
-        """glTF multiplies a factor into its texture; a reading states the map
-        alone, and a value only where no map drives its channel."""
+    def test_a_factor_over_its_texture_is_its_weight_or_said(self):
+        """glTF multiplies a factor into its texture; a reading states the map,
+        the factor as the weight beside it where it is one
+        (``MaterialFamilies.gltf_props``), and says what it cannot state."""
         entries = self._materials(
             [
                 {
@@ -801,7 +802,9 @@ class Gltf2FbxTestCase(unittest.TestCase):
                 {"name": "Mat B"},
             ]
         )
-        self.assertEqual(entries["Mat_A"]["props"], {"emission_weight": 1.0})
+        self.assertEqual(entries["Mat_A"]["props"], {"base_weight": 0.5, "emission_weight": 1.0})
+        self.assertEqual(len(entries["Mat_A"]["unread"]), 1)
+        self.assertTrue(entries["Mat_A"]["unread"][0].startswith("opacity: "), entries["Mat_A"]["unread"])
         self.assertEqual(
             sorted(m["channel"] for m in entries["Mat_A"]["maps"]),
             ["baseColor", "emission", "metallic", "opacity", "roughness"],

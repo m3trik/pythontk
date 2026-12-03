@@ -939,7 +939,6 @@ class _GltfToFbx(object):
                 continue  # no material of the file's to state
             listed: List[str] = []
             maps: List[Dict[str, Any]] = []
-            driven: List[str] = []
             unread: List[str] = []
             for slot, image, _ in refs.get(index) or ():
                 # Each role glTF reads of the image; a base color's alpha is
@@ -949,7 +948,6 @@ class _GltfToFbx(object):
                     for channel in _SLOT_CHANNELS[slot]
                     if channel != "opacity" or mat.get("alphaMode", "OPAQUE") != "OPAQUE"
                 ]
-                driven.extend(channels)
                 path = files.get(image)
                 if not path:
                     # Said, so a receiver names it; the channel is still the
@@ -976,7 +974,8 @@ class _GltfToFbx(object):
             # The material's reading and what binds it; its objects are
             # added per model in ``_models``. Its values cross here alone: an
             # FBX lambert holds a color and no metal or roughness.
-            reading = {"name": name, "family": "pbr", "props": self._values(mat, driven), "maps": maps}
+            props = MaterialFamilies.gltf_props(mat, notes=unread)
+            reading = {"name": name, "family": "pbr", "props": props, "maps": maps}
             if unread:
                 reading["unread"] = unread
             self.manifest_materials.append(
@@ -988,37 +987,6 @@ class _GltfToFbx(object):
             )
         self.report["textures"] = sum(1 for p in files.values() if p)
         self.report["textures_missing"] = sum(1 for p in files.values() if not p)
-
-    @staticmethod
-    def _values(mat: Dict[str, Any], driven: Sequence[str]) -> Dict[str, Any]:
-        """A glTF material's factors as its reading's values (``props``), in
-        the ``pbr`` family's vocabulary and with glTF's own defaults: each
-        where no texture of the material drives its channel (*driven*).
-
-        glTF multiplies a factor into its texture; a reading states the map
-        alone, so a factor over its texture is not stated. The emissive
-        strength is a weight beside any map. An opacity is the base color's
-        alpha where the material blends (a cutout is its map's; an opaque
-        material's alpha is ignored, as glTF says).
-        """
-        pbr = mat.get("pbrMetallicRoughness") or {}
-        base = [float(v) for v in pbr.get("baseColorFactor") or (1.0, 1.0, 1.0, 1.0)]
-        strength = (
-            (mat.get("extensions") or {})
-            .get("KHR_materials_emissive_strength", {})
-            .get("emissiveStrength", 1.0)
-        )
-        held: Dict[str, Any] = {
-            "base_color": base[:3],
-            "metallic": float(pbr.get("metallicFactor", 1.0)),
-            "roughness": float(pbr.get("roughnessFactor", 1.0)),
-            "emission_color": [float(v) for v in mat.get("emissiveFactor") or (0.0, 0.0, 0.0)],
-            "emission_weight": float(strength),
-        }
-        if mat.get("alphaMode") == "BLEND":
-            held["opacity"] = base[3]
-        channels = MaterialFamilies.VALUE_CHANNELS["pbr"]
-        return {value: number for value, number in held.items() if channels[value] not in driven}
 
     def _write_images(
         self, images: List[int], classified: Dict[int, str]
