@@ -1013,6 +1013,26 @@ class ImgTest(BaseTestCase):
         self.assertEqual(mask.getpixel((1, 1)), 0)  # matched -> background (black)
         self.assertEqual(mask.getpixel((2, 2)), 255)  # unmatched -> foreground
 
+    def test_create_mask_reads_the_corners_like_any_pixel(self):
+        """A shape reaching a corner keeps it: each corner is read as it is,
+        never forced to the background."""
+        im = Image.new("RGB", (4, 4), (200, 200, 200))
+        im.putpixel((1, 1), (10, 20, 30))
+        mask = ImgUtils.create_mask(im, (10, 20, 30))
+        corners = [(0, 0), (3, 0), (0, 3), (3, 3)]
+        self.assertEqual([mask.getpixel(c) for c in corners], [255] * 4)
+        self.assertEqual(mask.getpixel((1, 1)), 0)
+
+    def test_create_mask_takes_rgb_colors(self):
+        """Background and foreground may be RGB, as the docstring says (they
+        raised a broadcast error against the RGBA data)."""
+        im = Image.new("RGB", (4, 4), (200, 200, 200))
+        im.putpixel((1, 1), (10, 20, 30))
+        mask = ImgUtils.create_mask(
+            im, (10, 20, 30), background=(40, 40, 40), foreground=(220, 220, 220)
+        )
+        self.assertEqual((mask.getpixel((1, 1)), mask.getpixel((0, 0))), (40, 220))
+
     # -------------------------------------------------------------------------
     # Fill Tests
     # -------------------------------------------------------------------------
@@ -1023,21 +1043,6 @@ class ImgTest(BaseTestCase):
         bg = ImgUtils.get_background(input_path, "RGB")
         mask = ImgUtils.create_mask(input_path, bg)
         result = ImgUtils.fill_masked_area(input_path, (0, 255, 0), mask)
-        self.assertEqual(result.mode, "RGB")
-
-    def test_fill_solid_color(self):
-        """Test fill fills image with color."""
-        result = ImgUtils.fill(self.im_h.copy(), (127, 127, 127))
-        self.assertEqual(result.mode, "RGB")
-
-    def test_fill_black(self):
-        """Test fill with black color."""
-        result = ImgUtils.fill(self.im_h.copy(), (0, 0, 0))
-        self.assertEqual(result.mode, "RGB")
-
-    def test_fill_white(self):
-        """Test fill with white color."""
-        result = ImgUtils.fill(self.im_h.copy(), (255, 255, 255))
         self.assertEqual(result.mode, "RGB")
 
     # -------------------------------------------------------------------------
@@ -1197,43 +1202,8 @@ class ImgTest(BaseTestCase):
                 ImgUtils.swap_colors(im, [{"from": (40, 160, 60), "to": (30, 60, 200)}])
 
     # -------------------------------------------------------------------------
-    # Contrast Tests
-    # -------------------------------------------------------------------------
-
-    def test_set_contrast(self):
-        """Test set_contrast adjusts image contrast."""
-        result = ImgUtils.set_contrast(
-            os.path.join(self.test_dir, "im_Mixed_AO_L.png"), 255
-        )
-        self.assertEqual(result.mode, "L")
-
-    def test_set_contrast_zero(self):
-        """Test set_contrast with zero value (no contrast)."""
-        result = ImgUtils.set_contrast(
-            os.path.join(self.test_dir, "im_Mixed_AO_L.png"), 0
-        )
-        self.assertEqual(result.mode, "L")
-
-    def test_set_contrast_mid(self):
-        """Test set_contrast with mid value."""
-        result = ImgUtils.set_contrast(
-            os.path.join(self.test_dir, "im_Mixed_AO_L.png"), 128
-        )
-        self.assertEqual(result.mode, "L")
-
-    # -------------------------------------------------------------------------
     # Color Space Conversion Tests
     # -------------------------------------------------------------------------
-
-    def test_convert_rgb_to_gray(self):
-        """Test convert_rgb_to_gray converts to grayscale array."""
-        result = ImgUtils.convert_rgb_to_gray(self.im_h)
-        self.assertEqual(str(type(result)), "<class 'numpy.ndarray'>")
-
-    def test_convert_rgb_to_hsv(self):
-        """Test convert_rgb_to_hsv converts to HSV color space."""
-        result = ImgUtils.convert_rgb_to_hsv(self.im_h)
-        self.assertEqual(result.mode, "HSV")
 
     def test_convert_i_to_l(self):
         """Test convert_i_to_l converts I mode to L mode."""
@@ -1291,18 +1261,6 @@ class ImgTest(BaseTestCase):
                     self.assertEqual(result.mode, "L")
                     self.assertEqual(len(set(data)), 256)
                     self.assertEqual((min(data), max(data)), (0, 255))
-
-    def test_convert_rgb_to_hsv_high_hue(self):
-        """Hues above 255 degrees (blues/violets) must not crash or wrap.
-
-        Regression: the old per-pixel implementation stored 0-360 hues in a
-        uint8 array (OverflowError on numpy >= 2)."""
-        violet = Image.new("RGB", (2, 2), (127, 0, 255))  # hue ~270 degrees
-        result = ImgUtils.convert_rgb_to_hsv(violet)
-        self.assertEqual(result.mode, "HSV")
-        # PIL scales hue to 0-255: 270 degrees -> ~191.
-        h = result.getpixel((0, 0))[0]
-        self.assertAlmostEqual(h, 270 / 360 * 255, delta=2)
 
     def test_generate_mipmaps_returns_chain(self):
         """generate_mipmaps returns the full chain down to 1px (regression:

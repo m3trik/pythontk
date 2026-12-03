@@ -32,7 +32,7 @@ except ImportError as e:
     logging.getLogger(__name__).debug(f"# ImportError: {__file__}\n\t{e}")
     np = None  # type: ignore
 try:
-    from PIL import Image, ImageOps, ImageDraw, ImageMode
+    from PIL import Image, ImageOps, ImageMode
 except ImportError as e:
     logging.getLogger(__name__).debug(f"# ImportError: {__file__}\n\t{e}")
     # Bind EVERY name the ``try`` imports, not just ``Image``. Two reasons, and the
@@ -43,7 +43,7 @@ except ImportError as e:
     # already imported and then rebinds these globals, but it can only repair names
     # that exist. Leaving them out silently broke every ImageOps path in
     # Blender even once Pillow was present.
-    Image = ImageOps = ImageDraw = ImageMode = None  # type: ignore
+    Image = ImageOps = ImageMode = None  # type: ignore
 
 # From this package:
 from pythontk.core_utils._core_utils import CoreUtils
@@ -423,27 +423,6 @@ class ImgUtils(
         "I;32BS": 32,
         "I;32LS": 32,
     }
-
-    @staticmethod
-    def im_help(a=None):
-        """Get help documentation on a specific PIL image attribute
-        or list all available attributes.
-
-        Parameters:
-            a (str): A specific PIL image attribute (ie. 'resize')
-                or if None given; list all available attributes.
-        """
-        im = Image.new("RGB", (32, 32))
-
-        if a is None:
-            for i in dir(im):
-                if i.startswith("_"):
-                    continue
-                print(i)
-        else:
-            print(help(getattr(im, a)))
-
-        del im
 
     #: Pillow's ``MAX_IMAGE_PIXELS`` is one process-wide value, and the map
     #: builders load images on threads: :meth:`_pixel_guard_lifted` counts the
@@ -1712,24 +1691,25 @@ class ImgUtils(
     def create_mask(
         cls, image, mask, background=(0, 0, 0, 255), foreground=(255, 255, 255, 255)
     ) -> Union[Image.Image, List[Image.Image]]:
-        """Create mask(s) from the given image(s).
+        """Create mask(s) from the given image(s): each pixel of the mask color
+        goes to *background*, every other pixel to *foreground*.
 
         Parameters:
-            images (str/obj/list): Image(s) or path(s) to an image.
-            mask (tuple)(image) = The color to isolate as a mask. (RGB) or (RGBA)
-                            or an Image(s) or path(s) to an image. The image's background color will be used.
+            image (str/obj/list): Image(s) or path(s) to an image.
+            mask (tuple/str/obj): The color to isolate, (RGB) or (RGBA); or an
+                image or path to one, whose background color (its uniform
+                corners, :meth:`get_background`) is used.
             background (tuple): Mask background color. (RGB) or (RGBA)
             foreground (tuple): Mask foreground color. (RGB) or (RGBA)
 
         Returns:
-            (obj/list) 'L' mode images. list if 'images' given as a list. else; single image.
+            (obj/list) 'L' mode image(s): a list when *image* is a list.
         """
         if not isinstance(mask, (tuple, list, set)):
             mask = cls.get_background(mask)
 
         im = cls.ensure_image(image)
         im = im.convert("RGBA")
-        width, height = im.size
         data = np.array(im)  # shape (height, width, 4) — rows first.
 
         r1, g1, b1, a1 = mask if len(mask) == 4 else tuple(mask) + (None,)
@@ -1742,14 +1722,9 @@ class ImgUtils(
             else ((r == r1) & (g == g1) & (b == b1))
         )
 
-        data[~matched] = foreground
-        data[matched] = background
-
-        # Force the corners to background color:
-        data[0, 0] = background  # top left
-        data[0, width - 1] = background  # top right
-        data[height - 1, 0] = background  # bottom left
-        data[height - 1, width - 1] = background  # bottom right
+        # The data is RGBA: an RGB color is opaque.
+        data[~matched] = tuple(foreground)[:4] + (255,) * (4 - len(foreground))
+        data[matched] = tuple(background)[:4] + (255,) * (4 - len(background))
 
         return Image.fromarray(data).convert("L")
 
@@ -1771,23 +1746,6 @@ class ImgUtils(
         background = cls.create_image(mode=im.mode, size=im.size, color=color)
 
         return Image.composite(im, background, mask).convert(mode)
-
-    @classmethod
-    def fill(cls, image, color=(0, 0, 0, 0)):
-        """
-        Parameters:
-            image (str/obj): An image or path to an image.
-            color (list): RGB or RGBA color values.
-
-        Returns:
-            (obj) image.
-        """
-        im = cls.ensure_image(image)
-
-        draw = ImageDraw.Draw(im)
-        draw.rectangle([(0, 0), im.size], fill=color)
-
-        return im
 
     @classmethod
     def get_background(cls, image, mode=None, average=False):
@@ -2059,8 +2017,8 @@ class ImgUtils(
     def _hsv_arrays(rgb):
         """``(hue in degrees, saturation, value)`` arrays of an ``HxWx3`` float RGB array (0-1).
 
-        In floats: :meth:`convert_rgb_to_hsv` is Pillow's HSV mode, 8 bits a channel, whose hue steps by about
-        1.4 degrees, which shows as bands across a soft edge.
+        In floats: Pillow's HSV mode (``Image.convert("HSV")``) is 8 bits a channel, whose hue steps by
+        about 1.4 degrees, which shows as bands across a soft edge.
         """
         high, low = rgb.max(axis=-1), rgb.min(axis=-1)
         spread = high - low
@@ -2091,26 +2049,6 @@ class ImgUtils(
         ][int(sector) % 6]
         m = value - chroma
         return np.stack([r + m, g + m, b + m], axis=-1)
-
-    @classmethod
-    def set_contrast(cls, image, level=255):
-        """
-        Parameters:
-            image (str/obj): An image or path to an image.
-            level (int): Contrast level from 0-255.
-
-        Returns:
-            (obj) image.
-        """
-        im = cls.ensure_image(image)
-
-        factor = (259 * (level + 255)) / (255 * (259 - level))
-
-        def adjust_contrast(c):
-            # make sure the contrast filter only return values within the range [0-255].
-            return int(max(0, min(255, 128 + factor * (c - 128))))
-
-        return im.point(adjust_contrast)  # Pass the contrast filter to im.point.
 
     @classmethod
     def gaussian_blur(
@@ -3291,22 +3229,6 @@ class ImgUtils(
             blur_amount=blur_amount,
         )
 
-    @classmethod
-    def convert_rgb_to_gray(cls, data):
-        """Convert an RGB Image data array to grayscale (luma weights).
-
-        Parameters:
-            data (str/PIL.Image.Image/np.ndarray): An image, path to an image,
-                or image data as a numpy array.
-
-        Returns:
-            (np.ndarray) 2D float array of luma values.
-        """
-        if not isinstance(data, np.ndarray):
-            data = np.array(cls.ensure_image(data))
-
-        return np.dot(data[..., :3], [0.2989, 0.5870, 0.1140])
-
     @staticmethod
     def kelvin_to_linear_rgb(
         kelvin: float, normalize: bool = True
@@ -3373,21 +3295,6 @@ class ImgUtils(
             float64, the input's shape without its channel axis.
         """
         return super().luminance(linear)
-
-    @classmethod
-    def convert_rgb_to_hsv(cls, image):
-        """Convert an RGB image to HSV mode.
-
-        Uses PIL's native conversion (H/S/V each 0-255, with H scaled from
-        0-360°). Note: PNG files cannot be saved as HSV.
-
-        Parameters:
-            image (str/obj): An image or path to an image.
-
-        Returns:
-            (PIL.Image.Image) image in "HSV" mode.
-        """
-        return cls.ensure_image(image, mode="RGB").convert("HSV")
 
     @classmethod
     def convert_i_to_l(cls, image):

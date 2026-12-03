@@ -955,6 +955,14 @@ MOVED_NAMES = {
     "ShotStore.detect_and_define": ("pythontk.ShotStore.detect_regions", "0.28.0"),
     "ShotSequencer.expand_shot": ("pythontk.ShotSequencer.resize_shot_bounds", "0.28.0"),
     "ShotSequencer.set_shot_duration": ("pythontk.ShotSequencer.resize_shot", "0.28.0"),
+    # Removed with no caller left (2026-12-03), each a restatement of the
+    # Pillow call named, with defects of its own (fill overwrote the caller's
+    # image; convert_rgb_to_gray misread a grayscale one).
+    "ImgUtils.set_contrast": ("PIL.ImageEnhance.Contrast", "0.28.0"),
+    "ImgUtils.convert_rgb_to_hsv": ("PIL.Image.Image.convert('HSV')", "0.28.0"),
+    "ImgUtils.convert_rgb_to_gray": ("PIL.Image.Image.convert('L')", "0.28.0"),
+    "ImgUtils.fill": ("PIL.Image.new(mode, size, color)", "0.28.0"),
+    "ImgUtils.im_help": ("help(PIL.Image.Image)", "0.28.0"),
 }
 
 bootstrap_package(globals(), include=DEFAULT_INCLUDE, moved=MOVED_NAMES)
