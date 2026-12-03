@@ -23,7 +23,9 @@ is common is the structure:
   space, its tiles, whether it is stored in the scene file, and, when a
   capture keeps files, its ``file``); and a ``tree`` for a group, which is a
   document of its own;
-- each link by named ``output`` and ``input``, never by position.
+- each link by named ``output`` and ``input``, never by position; where a
+  host's plugs have a child per component, an end that is one says which plug
+  it is a component of (``output_of``, ``input_of``).
 
 A host maps this onto the walk's graph (:class:`~pythontk.MaterialWalk`) with a
 small table of its own node types, so the reading of a network and the saving
@@ -95,6 +97,14 @@ class MaterialGraphLink(SchemaSpec):
     output: str = _field(help="That node's output, by name.", required=True)
     target: str = _field(help="The id of the node it enters.", required=True)
     input: str = _field(help="That node's input, by name.", required=True)
+    output_of: List[Any] = _field(
+        help="Where the output is one component of a plug: that plug's name and which component, 0 to 2.",
+        example=["outColor", 1],
+    )
+    input_of: List[Any] = _field(
+        help="Where the input is one component of a plug: that plug's name and which component, 0 to 2.",
+        example=["opacity", 0],
+    )
 
 
 @dataclass

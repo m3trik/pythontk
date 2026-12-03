@@ -80,6 +80,52 @@ class TestPaths(unittest.TestCase):
         )
         self.assertEqual(reading["maps"], [{"channel": "normal", "file": "n.png"}])
 
+    _UNDER = [("hgt", "rgb", "bmp", "in"), ("tex", "rgb", "nrm", "in"), ("nrm", "out", "bmp", "normal")]
+
+    def test_a_bump_over_a_normal_map_states_both(self):
+        """The normal a bump perturbs is still the material's normal map."""
+        reading = self._read(
+            [("hgt", "image", {"file": "h.png"}), ("tex", "image", {"file": "n.png"}), ("nrm", "normal_map", {}), ("bmp", "bump", {})],
+            self._UNDER + [("bmp", "out", "surface", "normal")],
+        )
+        self.assertEqual(reading["maps"], [{"channel": "bump", "file": "h.png"}, {"channel": "normal", "file": "n.png"}])
+        self.assertNotIn("unread", reading)
+
+    def test_the_normal_under_a_bump_is_stated_where_its_height_map_is_not(self):
+        reading = self._read(
+            [("hgt", "image", {}), ("tex", "image", {"file": "n.png"}), ("nrm", "normal_map", {}), ("bmp", "bump", {})],
+            self._UNDER + [("bmp", "out", "surface", "normal")],
+        )
+        self.assertEqual(reading["maps"], [{"channel": "normal", "file": "n.png"}])
+        self.assertIn("bump", reading["unread"][0])
+
+    def test_two_bumps_one_over_the_other_state_no_bump(self):
+        """A channel is one map: two height maps layered are none, and it is said."""
+        reading = self._read(
+            [("a", "image", {"file": "a.png"}), ("b", "image", {"file": "b.png"}), ("over", "bump", {}), ("under", "bump", {})],
+            [
+                ("a", "rgb", "over", "in"),
+                ("b", "rgb", "under", "in"),
+                ("under", "out", "over", "normal"),
+                ("over", "out", "surface", "normal"),
+            ],
+        )
+        self.assertEqual(reading["maps"], [])
+        self.assertIn("bump", reading["unread"][0])
+
+    def test_bumps_that_perturb_each_other_end(self):
+        reading = self._read(
+            [("a", "image", {"file": "a.png"}), ("b", "image", {"file": "b.png"}), ("one", "bump", {}), ("two", "bump", {})],
+            [
+                ("a", "rgb", "one", "in"),
+                ("b", "rgb", "two", "in"),
+                ("two", "out", "one", "normal"),
+                ("one", "out", "two", "normal"),
+                ("one", "out", "surface", "normal"),
+            ],
+        )
+        self.assertEqual(reading["maps"], [])
+
     def test_a_node_of_a_kind_the_walk_does_not_know_is_unread(self):
         reading = self._read(
             [("tex", "image", {"file": "c.png"}), ("odd", "other", {})],
@@ -214,14 +260,14 @@ class TestWiderPaths(unittest.TestCase):
 TABLE = {
     "Picture": {"kind": "image", "outputs": {"Color": "rgb", "Alpha": "a"}},
     "Split": {
-        "kind": {"by": "mode", "kinds": {"RGB": "separate"}},
+        "kind": {"by": "mode", "when": {"RGB": "separate"}},
         "outputs": {"Red": "r", "Green": "g", "Blue": "b"},
         "inputs": {"Color": "in"},
     },
     "Flip": {"kind": "invert", "outputs": {"Color": "out"}, "inputs": {"Color": "in"}},
     "Tangent": {"kind": "normal_map", "outputs": {"Normal": "out"}, "inputs": {"Color": "in"}},
     "Relief": {
-        "kind": {"by": "interp", "kinds": {"1": "normal_map"}, "else": "bump"},
+        "kind": {"by": "interp", "when": {"1": "normal_map"}, "else": "bump"},
         "outputs": {"Normal": "out"},
         "inputs": {"Height": "in", "Normal": "normal"},
     },
@@ -242,6 +288,220 @@ def _document(nodes, links, **more):
     }
 
 
+#: A second host's table: its plugs have a child per component, it reads a
+#: scalar's plain map from the red, and some of its ends carry the inverse of
+#: what the walk names (a clearness for an opacity).
+PLUGS = {
+    "Tex": {
+        "kind": "image",
+        "outputs": {
+            "color": "rgb",
+            "colorR": "r",
+            "colorG": "g",
+            "colorB": "b",
+            "alpha": {"by": "alpha_is_gray", "when": {"True": "rgb"}, "else": "a"},
+            "clear": {
+                "by": "alpha_is_gray",
+                "when": {"True": {"name": "rgb", "invert": True}},
+                "else": {"name": "a", "invert": True},
+            },
+        },
+    },
+    "Negate": {"kind": "invert", "outputs": {"output": "out"}, "inputs": {"input": "in"}},
+    "Blend": {
+        "kind": {"by": "operation", "when": {"2": None}, "else": "mix"},
+        "outputs": {"output": "out"},
+        "inputs": {"first": "a", "second": "b", "amount": "factor"},
+    },
+    "Relief": {
+        "kind": {"by": "interp", "when": {"1": "normal_map"}, "else": "bump"},
+        "outputs": {"normal": "out"},
+        "inputs": {"height": "in"},
+    },
+    "Lit": {
+        "kind": "shader",
+        "inputs": {
+            "base": "baseColor",
+            "rough": "roughness",
+            "metal": "metallic",
+            "normal": "normal",
+            "opacity": "opacity",
+            "clear": {"name": "opacity", "invert": True},
+        },
+        "plain": {"roughness": "r", "metallic": "r"},
+    },
+}
+
+
+def _plugs(nodes, links):
+    """A document of the second host: a link names a child plug as
+    ``parent.N`` (``color.1`` is the second component of ``color``, spelled
+    ``color1`` by the host), which the host's dump states beside the plug."""
+    made = []
+    for source, output, target, slot in links:
+        link = {"source": source, "output": output, "target": target, "input": slot}
+        for key in ("output", "input"):
+            parent, dot, part = link[key].partition(".")
+            if dot:
+                link[key], link[key + "_of"] = parent + part, [parent, int(part)]
+        made.append(link)
+    return {"version": 1, "app": "host", "nodes": nodes, "links": made}
+
+
+class TestWhatATableAsks(unittest.TestCase):
+    def test_the_names_its_choices_follow_are_listed_once(self):
+        self.assertEqual(MaterialWalk.asks(PLUGS), ("alpha_is_gray", "interp", "operation"))
+
+    def test_a_table_of_no_choice_asks_nothing(self):
+        self.assertEqual(MaterialWalk.asks({"Tex": {"kind": "image", "outputs": {"color": "rgb"}}}), ())
+
+
+class TestALinkToNoNode(unittest.TestCase):
+    def test_a_link_from_a_node_the_document_does_not_hold_is_nothing_fed(self):
+        document = {
+            "nodes": [{"id": "lit", "type": "Lit"}],
+            "links": [{"source": "gone", "output": "color", "target": "lit", "input": "base"}],
+        }
+        reading = MaterialWalk.read(MaterialWalk.graph(document, PLUGS))
+        self.assertEqual(reading["maps"], [])
+        self.assertEqual(reading["unread"], ["baseColor: nothing feeds it"])
+
+    def test_a_link_into_a_node_the_document_does_not_hold_is_left_out(self):
+        document = {
+            "nodes": [{"id": "tex", "type": "Tex", "image": {"file": "T.png"}}],
+            "links": [{"source": "tex", "output": "color", "target": "gone", "input": "base"}],
+        }
+        self.assertEqual(MaterialWalk.read(MaterialWalk.graph(document, PLUGS))["maps"], [])
+
+
+class TestAHostOfComponentPlugs(unittest.TestCase):
+    """A host whose plugs have a child per component (``graph``'s
+    ``output_of`` and ``input_of``), which reads a plain scalar map from one
+    component (a shader's ``plain``) and names some ends by their inverse."""
+
+    TEX = {"id": "T", "type": "Tex", "image": {"file": "t.png"}}
+    LIT = {"id": "S", "type": "Lit"}
+
+    def _read(self, nodes, links):
+        return MaterialWalk.read(MaterialWalk.graph(_plugs(nodes, links), PLUGS), name="m")
+
+    def _maps(self, links, *more):
+        return self._read([self.TEX, *more, self.LIT], links)["maps"]
+
+    def test_a_scalar_read_by_the_hosts_plain_component_is_the_whole_image(self):
+        self.assertEqual(self._maps([("T", "colorR", "S", "rough")]), [{"channel": "roughness", "file": "t.png"}])
+
+    def test_another_component_is_stated(self):
+        self.assertEqual(
+            self._maps([("T", "colorG", "S", "rough")]), [{"channel": "roughness", "file": "t.png", "output": "g"}]
+        )
+
+    def test_the_plain_component_is_a_channels_own(self):
+        """Red is the plain read of a roughness, not of an opacity."""
+        self.assertEqual(
+            self._maps([("T", "colorR", "S", "opacity")]), [{"channel": "opacity", "file": "t.png", "output": "r"}]
+        )
+
+    def test_a_child_plug_of_a_shader_input_is_that_input(self):
+        links = [("T", "alpha", "S", f"opacity.{part}") for part in range(3)]
+        self.assertEqual(self._maps(links), [{"channel": "opacity", "file": "t.png", "output": "a"}])
+
+    def test_children_of_one_input_fed_by_two_images_state_no_map(self):
+        other = {"id": "U", "type": "Tex", "image": {"file": "u.png"}}
+        reading = self._read(
+            [self.TEX, other, self.LIT], [("T", "colorR", "S", "base.0"), ("U", "colorR", "S", "base.1")]
+        )
+        self.assertEqual(reading["maps"], [])
+        self.assertIn("baseColor", reading["unread"][0])
+
+    def test_an_output_can_follow_what_the_node_holds(self):
+        gray = dict(self.TEX, values={"alpha_is_gray": True})
+        self.assertEqual(
+            self._read([gray, self.LIT], [("T", "alpha", "S", "opacity")])["maps"],
+            [{"channel": "opacity", "file": "t.png"}],
+        )
+
+    def test_an_end_that_carries_the_inverse_inverts(self):
+        inverted = [{"channel": "opacity", "file": "t.png", "scale": -1.0, "bias": 1.0}]
+        self.assertEqual(self._maps([("T", "color", "S", "clear")]), inverted)
+        self.assertEqual(self._maps([("T", "clear", "S", "opacity")]), [dict(inverted[0], output="a")])
+
+    def test_two_inverse_ends_cancel(self):
+        self.assertEqual(
+            self._maps([("T", "clear", "S", f"clear.{part}") for part in range(3)]),
+            [{"channel": "opacity", "file": "t.png", "output": "a"}],
+        )
+
+    def test_an_output_the_table_does_not_name_is_no_map(self):
+        reading = self._read([self.TEX, self.LIT], [("T", "size", "S", "rough")])
+        self.assertEqual(reading["maps"], [])
+        self.assertIn("Tex.size", reading["unread"][0])
+
+    def test_a_component_of_a_node_fed_whole_is_that_component(self):
+        negate = {"id": "N", "type": "Negate"}
+        inverted = {"channel": "roughness", "file": "t.png", "scale": -1.0, "bias": 1.0}
+        self.assertEqual(
+            self._maps([("T", "color", "N", "input"), ("N", "output.1", "S", "rough")], negate),
+            [dict(inverted, output="g")],
+        )
+        self.assertEqual(
+            self._maps([("T", "color", "N", "input"), ("N", "output.0", "S", "rough")], negate),
+            [inverted],
+            "the red is this host's plain read of a roughness",
+        )
+
+    def test_each_lane_of_a_node_is_read_on_its_own(self):
+        """One node inverting two maps, a component each: neither map is the
+        other's."""
+        other = {"id": "U", "type": "Tex", "image": {"file": "u.png"}}
+        links = [
+            ("T", "alpha", "N", "input.0"),
+            ("U", "colorR", "N", "input.1"),
+            ("N", "output.0", "S", "rough"),
+            ("N", "output.1", "S", "metal"),
+        ]
+        self.assertEqual(
+            self._read([self.TEX, other, {"id": "N", "type": "Negate"}, self.LIT], links)["maps"],
+            [
+                {"channel": "roughness", "file": "t.png", "output": "a", "scale": -1.0, "bias": 1.0},
+                {"channel": "metallic", "file": "u.png", "scale": -1.0, "bias": 1.0},
+            ],
+        )
+
+    def test_a_lane_nothing_feeds_states_nothing(self):
+        links = [("T", "alpha", "N", "input.0"), ("N", "output.1", "S", "rough")]
+        reading = self._read([self.TEX, {"id": "N", "type": "Negate"}, self.LIT], links)
+        self.assertEqual(reading["maps"], [])
+        self.assertIn("roughness", reading["unread"][0])
+
+    def test_a_whole_input_of_a_node_belongs_to_each_of_its_lanes(self):
+        """A mix of one component whose amount a mask drives: the mask is on
+        the node's whole input, and still says the image alone is no map."""
+        mask = {"id": "M", "type": "Tex", "image": {"file": "mask.png"}}
+        blend = {"id": "B", "type": "Blend"}
+        links = [("T", "colorR", "B", "first.0"), ("B", "output.0", "S", "rough")]
+        self.assertEqual(self._read([self.TEX, blend, self.LIT], links)["maps"], [{"channel": "roughness", "file": "t.png"}])
+        reading = self._read([self.TEX, mask, blend, self.LIT], [*links, ("M", "alpha", "B", "amount")])
+        self.assertEqual(reading["maps"], [])
+        self.assertIn("roughness", reading["unread"][0])
+
+    def test_a_choice_can_answer_no_kind(self):
+        blend = {"id": "B", "type": "Blend", "values": {"operation": 2}}
+        reading = self._read([self.TEX, blend, self.LIT], [("T", "color", "B", "first"), ("B", "output", "S", "base")])
+        self.assertEqual(reading["maps"], [])
+        self.assertIn("Blend", reading["unread"][0])
+
+    def test_a_normal_map_reads_its_image_whole(self):
+        """A host may feed its normal-map node from an image's alpha and read
+        the image's color all the same: the map is the image."""
+        relief = {"id": "R", "type": "Relief", "values": {"interp": 1}}
+        links = [("T", "alpha", "R", "height"), ("R", "normal", "S", "normal")]
+        self.assertEqual(self._maps(links, relief), [{"channel": "normal", "file": "t.png"}])
+        self.assertEqual(
+            self._maps(links, {"id": "R", "type": "Relief"}), [{"channel": "bump", "file": "t.png", "output": "a"}]
+        )
+
+
 class TestWhereAMapComesFrom(unittest.TestCase):
     """A host asks which of its own nodes drives a channel (to read that
     node's placement, or to rebind it): the walk names the node."""
@@ -252,6 +512,10 @@ class TestWhereAMapComesFrom(unittest.TestCase):
 
     def test_a_bump_names_its_height_map_under_the_bump_channel(self):
         self.assertEqual(MaterialWalk.images(_graph(MaterialCorpus.case("bump"))), {"bump": "tex"})
+
+    def test_a_bump_over_a_normal_map_names_both_images(self):
+        case = MaterialCorpus.case("bump_over_a_normal_map")
+        self.assertEqual(MaterialWalk.images(_graph(case)), {"bump": "hgt", "normal": "tex"})
 
     def test_a_channel_with_no_map_names_no_node(self):
         self.assertEqual(MaterialWalk.images(_graph(MaterialCorpus.case("mixed"))), {})

@@ -101,6 +101,27 @@ class MaterialCorpus:
             [{"channel": "bump", "file": "T_Height.png"}],
         ),
         _case(
+            "bump_over_a_normal_map",
+            "A height image details a normal map through a bump: two maps, the bump and the normal under it.",
+            [
+                ("hgt", "image", {"file": "T_Detail_Height.png"}),
+                ("tex", "image", {"file": "T_Under_Normal.png"}),
+                ("nrm", "normal_map", {}),
+                ("bmp", "bump", {}),
+                _SURFACE,
+            ],
+            [
+                ("hgt", "rgb", "bmp", "in"),
+                ("tex", "rgb", "nrm", "in"),
+                ("nrm", "out", "bmp", "normal"),
+                ("bmp", "out", "surface", "normal"),
+            ],
+            [
+                {"channel": "bump", "file": "T_Detail_Height.png"},
+                {"channel": "normal", "file": "T_Under_Normal.png"},
+            ],
+        ),
+        _case(
             "packed_by_channel",
             "A packed image, split: its green drives roughness, its blue drives metallic.",
             [("tex", "image", {"file": "T_Packed_ORM.png"}), ("split", "separate", {}), _SURFACE],

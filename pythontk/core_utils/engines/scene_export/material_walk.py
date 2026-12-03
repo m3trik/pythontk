@@ -29,14 +29,20 @@ The walk goes from each input of the shader back to the image that drives it,
 and states how the image reaches the channel in ``UsdUVTexture``'s terms: the
 output read (through a ``separate``, an image's own component output, or its
 alpha) and a scale and bias (an ``invert`` is -1 and 1; two cancel). A
+``normal_map`` reads its image whole, whichever output feeds it. A
 ``bump`` makes its height map the ``bump`` channel, never the ``normal`` (the
-normal's alone: another input fed through a bump has no map). A ``mix`` one
+normal's alone: another input fed through a bump has no map); the normal it
+perturbs is still the normal's, read as a map of its own. A ``mix`` one
 image feeds is that image's map; one two feed, or one whose factor a node
 drives (a mask), is no map. What it
 cannot state as one image on one channel (two images mixed, a kind it does
-not know, an input nothing feeds, a channel two shaders read from different
-files) it lists in the reading's ``unread``, by channel, and states no map
-for.
+not know, an input nothing feeds, a channel read from more than one image) it
+lists in the reading's ``unread``, by channel, and states no map for.
+
+A shader node may hold ``plain``, ``{channel: component}``: the component its
+host reads a plain map of that channel by (a host that feeds a scalar from an
+image's red). A map that reaches the channel by exactly that component is
+stated as the whole image, so the same material reads the same in every host.
 
 A host need not draw this form by hand: :meth:`MaterialWalk.graph` maps its
 capture of a material (a :class:`~pythontk.MaterialGraph` document that kept
@@ -140,27 +146,40 @@ class MaterialWalk:
 
         maps: List[Tuple[Dict[str, Any], Any]] = []
         unread: List[str] = list(graph.get("unread") or ())
-        for src, output, channel in shader_links:
-            found = cls._trace(nodes, feeds, src, output, channel)
+        plain: Dict[str, Any] = {}
+        for node in nodes.values():
+            if node.get("kind") == "shader":
+                plain.update(node.get("plain") or {})
+        # A bump over a normal is two maps: its trace queues the one under it.
+        traces = list(shader_links)
+        for src, output, channel in traces:
+            under: List[Tuple[Any, str]] = []
+            found = cls._trace(nodes, feeds, src, output, channel, plain.get(channel), under)
+            traces.extend(queued for queued in ((s, o, "normal") for s, o in under) if queued not in traces)
             if isinstance(found, str):
-                unread.append(f"{channel}: {found}")
+                # Past a bump with a normal under it, what failed is the bump's height map.
+                unread.append(f"{'bump' if under else channel}: {found}")
             elif found[0] not in [stated for stated, _ in maps]:
                 maps.append(found)
-        # A channel is driven by one map: where two shaders of a graph read it
-        # from different files, neither is the material's.
+        # A channel is driven by one map: where it is read from more than one
+        # (two shaders of a graph, or a component each), none is the material's.
         channels = [stated["channel"] for stated, _ in maps]
         for twice in sorted({c for c in channels if channels.count(c) > 1}):
             maps = [found for found in maps if found[0]["channel"] != twice]
-            unread.append(f"{twice}: more than one shader of the graph reads it, each from its own image")
+            unread.append(f"{twice}: it is read from more than one image, or from one in more than one way")
         return maps, unread
 
     @classmethod
-    def _trace(cls, nodes, feeds, node_id, output: str, channel: str):
+    def _trace(cls, nodes, feeds, node_id, output: str, channel: str, plain: Optional[str] = None, under=None):
         """The map that drives *channel* through ``node_id``'s *output*: a
         ``MaterialMap``'s mapping with the id of its image node, or a sentence
-        saying why there is none."""
+        saying why there is none. *plain* is the component the host reads a
+        plain map of the channel by (a shader's ``plain``). A bump passed on
+        the way to its height map lists in *under* what feeds the normal it
+        perturbs, ``(node, its output)``: the normal's own map, to trace next."""
         component: Optional[str] = None
         scale, bias = 1.0, 0.0
+        whole = False  # past a normal map: the image is the map, whatever feeds it
         seen = set()
         while True:
             if node_id in seen:
@@ -174,7 +193,9 @@ class MaterialWalk:
                 if not node.get("file"):
                     return "its image names no file"
                 stated: Dict[str, Any] = {"channel": channel, "file": node["file"]}
-                if output in ("a", "r", "g", "b"):
+                if whole:
+                    pass
+                elif output in ("a", "r", "g", "b"):
                     if component is not None:
                         return (
                             "a component of an image's alpha is no map"
@@ -184,6 +205,8 @@ class MaterialWalk:
                     stated["output"] = output
                 elif component is not None:
                     stated["output"] = component
+                if plain is not None and stated.get("output") == plain:
+                    del stated["output"]
                 if (scale, bias) != (1.0, 0.0):
                     stated["scale"], stated["bias"] = scale, bias
                 return stated, node_id
@@ -194,14 +217,16 @@ class MaterialWalk:
             elif kind == "invert":
                 scale, bias, slot = -scale, 1.0 - bias, "in"
             elif kind == "normal_map":
-                slot = "in"
+                whole, slot = True, "in"
             elif kind == "bump":
-                # Its height is a bump map; a normal it only perturbs stays the normal.
+                # Its height is a bump map; the normal it perturbs stays the normal.
                 if (node_id, "in") not in feeds:
                     slot = "normal"
                 elif channel != "normal":
                     return "a height map drives it through a bump, and only the normal has a bump channel"
                 else:
+                    if under is not None and (node_id, "normal") in feeds:
+                        under.append(feeds[(node_id, "normal")])
                     channel, slot = "bump", "in"
             elif kind == "pass":
                 slot = "in"
@@ -232,43 +257,60 @@ class MaterialWalk:
 
         Parameters:
             document: A host's capture of one material (a ``MaterialGraph``
-                document whose images kept their files).
-            table: ``{node type: {"kind", "outputs", "inputs"}}``: what a node
-                of that type is (one of :attr:`KINDS`; :attr:`GROUP_INPUT` or
-                :attr:`GROUP_OUTPUT` for the nodes of a group's own tree where
-                it meets the graph around it), and the host's names for its
-                outputs and inputs by this form's (:attr:`OUTPUTS`,
-                :attr:`INPUTS`; a shader's inputs by logical channel). A
-                ``kind`` may follow what the node holds: ``{"by": the name of
-                one of its settings or values, "kinds": {what it holds, as
-                text: kind}, "else": kind}``; no kind found is no kind.
+                document whose images kept their files). A link may say that
+                an end is one component of a plug: ``output_of`` or
+                ``input_of``, ``[the plug, 0, 1 or 2]``, for a host whose
+                plugs have a child per component.
+            table: ``{node type: {"kind", "outputs", "inputs", "plain"}}``:
+                what a node of that type is (one of :attr:`KINDS`;
+                :attr:`GROUP_INPUT` or :attr:`GROUP_OUTPUT` for the nodes of a
+                group's own tree where it meets the graph around it), the
+                host's names for its outputs and inputs by this form's
+                (:attr:`OUTPUTS`, :attr:`INPUTS`; a shader's inputs by logical
+                channel), and for a shader the component its host reads a
+                plain map of a channel by (``plain``, as the walk's graph
+                holds it). A name's answer may be ``{"name": this form's,
+                "invert": True}`` for an end that carries the inverse (a
+                transparency for an opacity). A ``kind``, or a name's answer,
+                may follow what the node holds: ``{"by": the name of one of
+                its settings or values, "when": {what it holds, as text: the
+                answer}, "else": the answer}``; no answer is no kind, or no
+                such end.
             shader: The id of the node the material renders through, where a
                 graph holds more than one of a shader's type; the others are
                 then listed by their type. Absent: each is a shader.
 
         A node the table gives no kind is listed by its own type, so the walk
-        names what it could not pass. A node with a ``tree`` (a group) is
-        opened: its nodes are listed under its id (``wear/grime``) and its
-        links joined to the graph's through the tree's input and output
-        nodes. A link into a shader input the table names no channel for is
-        left out and said in ``unread``. *document* is left as it was.
+        names what it could not pass; so is an output its type's row does not
+        name. A node with a ``tree`` (a group) is opened: its nodes are listed
+        under its id (``wear/grime``) and its links joined to the graph's
+        through the tree's input and output nodes. A link into a shader input
+        the table names no channel for is left out and said in ``unread``.
+
+        A component end is named by its own plug where the row names it (an
+        image's red), else by the plug it is a component of: on a shader's
+        input it is that input; on another node it is a lane of the node, read
+        on its own (one node inverting two maps, a component each), or, where
+        the node is fed whole, that component of what it gives. *document* is
+        left as it was.
         """
         nodes: List[Dict[str, Any]] = []
-        raw: List[Tuple[str, str, str, str]] = []
+        raw: List[Tuple[Any, ...]] = []
         kinds: Dict[str, Optional[str]] = {}
         entries: Dict[str, Mapping[str, Any]] = {}
+        held: Dict[str, Mapping[str, Any]] = {}  # a node's own entry in the document
         owner: Dict[str, Optional[str]] = {}  # a tree's input or output node -> its group
-        cls._open(document, table, "", None, shader, nodes, raw, kinds, entries, owner)
+        cls._open(document, table, "", None, shader, nodes, raw, kinds, entries, held, owner)
 
         opened = "(group)"
-        feeds = {(dst, slot): (src, output) for src, output, dst, slot in raw}
+        feeds = {(dst, slot): (src, output, part) for src, output, part, dst, slot, _ in raw}
         outputs_of: Dict[str, List[str]] = {}
         for node_id, kind in kinds.items():
             if kind == cls.GROUP_OUTPUT and owner.get(node_id):
                 outputs_of.setdefault(owner[node_id], []).append(node_id)
 
-        def source(node_id: str, output: str, depth: int = 0) -> Optional[Tuple[str, str]]:
-            """The node and output behind ``node_id``'s *output*, through any group."""
+        def source(node_id: str, output: str, part: Any, depth: int = 0) -> Optional[Tuple[str, str, Any]]:
+            """The node, output and component behind ``node_id``'s *output*, through any group."""
             kind = kinds.get(node_id)
             if depth > 64:
                 return None
@@ -276,32 +318,97 @@ class MaterialWalk:
                 for out_id in outputs_of.get(node_id, ()):
                     fed = feeds.get((out_id, output))
                     if fed:
-                        return source(fed[0], fed[1], depth + 1)
+                        return source(*fed, depth + 1)
                 return None
             if kind == cls.GROUP_INPUT:  # a tree's input is what feeds its group's input of that name
                 fed = feeds.get((owner.get(node_id), output))
-                return source(fed[0], fed[1], depth + 1) if fed else None
-            return node_id, output
+                return source(*fed, depth + 1) if fed else None
+            return node_id, output, part
 
-        links: List[Tuple[str, str, str, str]] = []
+        def named(node_id: str, names: str, name: str, part: Any) -> Tuple[Optional[str], bool, Optional[int]]:
+            """``(this form's name, inverted, component)`` of an end: its own
+            plug's where the row names it, else the plug's it is a component of."""
+            row = (entries.get(node_id) or {}).get(names) or {}
+            node = held.get(node_id) or {}
+            own = cls._answer(node, row.get(name))
+            component = None
+            if own is None and part:
+                own, component = cls._answer(node, row.get(part[0])), int(part[1])
+            if isinstance(own, Mapping):
+                return own.get("name"), bool(own.get("invert")), component
+            return own, False, component
+
+        steps = ("image", "shader", None)  # kinds with no lanes: a component of theirs is named outright
+        ends: List[Tuple[Tuple[str, str, Optional[int]], bool, Tuple[str, str, Optional[int]], bool]] = []
         unread: List[str] = []
-        for src, output, dst, slot in raw:
-            if kinds.get(dst) in (opened, cls.GROUP_INPUT, cls.GROUP_OUTPUT):
-                continue  # a join: followed from the node it reaches
-            found = source(src, output)
+        for src, output, out_part, dst, slot, in_part in raw:
+            if dst not in kinds or kinds[dst] in (opened, cls.GROUP_INPUT, cls.GROUP_OUTPUT):
+                continue  # into no node, or a join: followed from the node it reaches
+            found = source(src, output, out_part)
             if found is None:
                 continue
-            given = (entries[dst].get("inputs") or {}).get(slot)
-            if kinds.get(dst) == "shader" and given is None:
-                unread.append(f"{slot}: no channel of a reading takes this input of the shader")
-                continue
-            links.append(
-                (
-                    found[0],
-                    (entries[found[0]].get("outputs") or {}).get(found[1], found[1]),
-                    dst,
-                    slot if given is None else given,
-                )
+            src, output, out_part = found
+            given, into_inverse, lane = named(dst, "inputs", slot, in_part)
+            if kinds.get(dst) == "shader":
+                if given is None:
+                    unread.append(f"{slot}: no channel of a reading takes this input of the shader")
+                    continue
+                lane = None
+            elif kinds.get(dst) in steps:
+                lane = None
+            out, from_inverse, component = named(src, "outputs", output, out_part)
+            if out is None:
+                if (entries.get(src) or {}).get("outputs"):
+                    # An output its row does not name: no kind reads it.
+                    unknown = f"{src}.{output}"
+                    if unknown not in kinds:
+                        kinds[unknown] = None
+                        nodes.append({"id": unknown, "kind": f"{held[src].get('type')}.{output}"})
+                    src, out, component = unknown, "out", None
+                else:
+                    out = output
+            if kinds.get(src) == "image":
+                component = None  # an image's components are outputs of their own
+            ends.append(((src, out, component), from_inverse, (dst, slot if given is None else given, lane), into_inverse))
+
+        lanes = {(dst, lane) for _, _, (dst, _, lane), _ in ends if lane is not None}
+        listed = {node["id"]: node for node in nodes}
+        links: List[Tuple[str, str, str, str]] = []
+
+        def made(node_id: str, kind: str, like: Optional[str] = None) -> str:
+            """A node the document does not hold, listed once."""
+            if node_id not in listed:
+                listed[node_id] = dict(listed[like], id=node_id) if like else {"id": node_id, "kind": kind}
+                nodes.append(listed[node_id])
+            return node_id
+
+        for (src, out, component), from_inverse, (dst, slot, lane), into_inverse in ends:
+            if component is not None:
+                if (src, component) in lanes and src in listed:
+                    src = made(f"{src}#{component}", "", like=src)
+                else:  # fed whole: that component of what the node gives
+                    split = made(f"{src}>{component}", "separate")
+                    if (src, out, split, "in") not in links:
+                        links.append((src, out, split, "in"))
+                    src, out = split, "rgb"[component]
+            if from_inverse:
+                flipped = made(f"{src}~{out}", "invert")
+                if (src, out, flipped, "in") not in links:
+                    links.append((src, out, flipped, "in"))
+                src, out = flipped, "out"
+            if lane is not None:
+                dst = made(f"{dst}#{lane}", "", like=dst)
+            if into_inverse:
+                flipped = made(f"{dst}~{slot}~{src}~{out}", "invert")
+                links.append((src, out, flipped, "in"))
+                src, out = flipped, "out"
+            links.append((src, out, dst, slot))
+        # A node's whole inputs are each of its lanes' too (a mix's factor).
+        for node_id, lane in sorted(lanes, key=str):
+            lane_id = f"{node_id}#{lane}"
+            fed = {slot for _, _, dst, slot in links if dst == lane_id}
+            links.extend(
+                (src, out, lane_id, slot) for src, out, dst, slot in list(links) if dst == node_id and slot not in fed
             )
         graph: Dict[str, Any] = {"nodes": nodes, "links": links}
         if unread:
@@ -309,17 +416,17 @@ class MaterialWalk:
         return graph
 
     @classmethod
-    def _open(cls, document, table, prefix, group, shader, nodes, raw, kinds, entries, owner) -> None:
+    def _open(cls, document, table, prefix, group, shader, nodes, raw, kinds, entries, held, owner) -> None:
         """List *document*'s nodes and links under *prefix*, its groups' too."""
         for node in document.get("nodes") or ():
             node_id = f"{prefix}{node.get('id')}"
             entry = table.get(node.get("type")) or {}
-            entries[node_id] = entry
+            entries[node_id], held[node_id] = entry, node
             if isinstance(node.get("tree"), Mapping):
                 kinds[node_id] = "(group)"
-                cls._open(node["tree"], table, f"{node_id}/", node_id, shader, nodes, raw, kinds, entries, owner)
+                cls._open(node["tree"], table, f"{node_id}/", node_id, shader, nodes, raw, kinds, entries, held, owner)
                 continue
-            kind = cls._kind_of(node, entry)
+            kind = cls._answer(node, entry.get("kind"))
             if kind in (cls.GROUP_INPUT, cls.GROUP_OUTPUT):
                 kinds[node_id], owner[node_id] = kind, group
                 continue
@@ -333,21 +440,51 @@ class MaterialWalk:
                     listed["file"] = image["file"]
                 if image.get("tiles"):
                     listed["tiles"] = list(image["tiles"])
+            if kind == "shader" and entry.get("plain"):
+                listed["plain"] = dict(entry["plain"])
             nodes.append(listed)
         for link in document.get("links") or ():
             raw.append(
-                (f"{prefix}{link.get('source')}", link.get("output"), f"{prefix}{link.get('target')}", link.get("input"))
+                (
+                    f"{prefix}{link.get('source')}",
+                    link.get("output"),
+                    link.get("output_of"),
+                    f"{prefix}{link.get('target')}",
+                    link.get("input"),
+                    link.get("input_of"),
+                )
             )
 
+    @classmethod
+    def asks(cls, table: Mapping[str, Mapping[str, Any]]) -> Tuple[str, ...]:
+        """The names *table*'s choices follow (each ``by``), once each,
+        sorted: what a host's listing of a node must state for :meth:`graph`
+        to read it, where stating every value a node holds costs too much."""
+        found = set()
+
+        def within(answer: Any) -> None:
+            if not isinstance(answer, Mapping):
+                return
+            if "by" in answer:
+                found.add(str(answer["by"]))
+                for held in (*(answer.get("when") or {}).values(), answer.get("else")):
+                    within(held)
+
+        for row in table.values():
+            within(row.get("kind"))
+            for names in ("outputs", "inputs"):
+                for answer in (row.get(names) or {}).values():
+                    within(answer)
+        return tuple(sorted(found))
+
     @staticmethod
-    def _kind_of(node: Mapping[str, Any], entry: Mapping[str, Any]) -> Optional[str]:
-        """The kind a table's *entry* gives *node*: its own, or the one that
-        follows what the node holds."""
-        kind = entry.get("kind")
-        if not isinstance(kind, Mapping):
-            return kind
-        name = kind.get("by")
-        held = (node.get("settings") or {}).get(name, (node.get("values") or {}).get(name))
-        if held is None:
-            return kind.get("else")
-        return (kind.get("kinds") or {}).get(str(held), kind.get("else"))
+    def _answer(node: Mapping[str, Any], answer: Any) -> Any:
+        """What a table's *answer* is for *node*: itself, or the one that
+        follows what the node holds (``{"by", "when", "else"}``)."""
+        if not isinstance(answer, Mapping) or "by" not in answer:
+            return answer
+        name = answer.get("by")
+        value = (node.get("settings") or {}).get(name, (node.get("values") or {}).get(name))
+        if value is None:
+            return answer.get("else")
+        return (answer.get("when") or {}).get(str(value), answer.get("else"))

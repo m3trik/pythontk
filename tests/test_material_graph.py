@@ -75,6 +75,13 @@ class TestTheShape(unittest.TestCase):
         doc["links"].append({"source": "ghost", "output": "Color", "target": "surface", "input": "Alpha"})
         self.assertTrue(any("ghost" in line for line in MaterialGraph.problems(doc)))
 
+    def test_a_link_may_say_its_end_is_one_component_of_a_plug(self):
+        document = _doc()
+        document["links"][0].update(output_of=["Color", 1], input_of=["Base", 0])
+        self.assertEqual(MaterialGraph.problems(document), [])
+        document["links"][0]["output_of"] = "Color"
+        self.assertTrue(MaterialGraph.problems(document))
+
     def test_a_parent_that_is_not_there_is_named(self):
         doc = _doc()
         doc["nodes"][1]["parent"] = "nowhere"
