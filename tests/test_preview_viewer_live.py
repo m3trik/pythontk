@@ -2175,7 +2175,7 @@ class TestPreviewViewerLive(unittest.TestCase):
         *probe* gives the bake a reflection probe, as a host's bake records
         one: ``{"image": float (h, w, 3) RGB radiance in the probe's
         equirectangular layout, "position": [x, y, z], "box": [[min], [max]]
-        or None}``, in metres (``unit_scale`` 1); *probe_intensity* publishes
+        or None}``, in meters (``unit_scale`` 1); *probe_intensity* publishes
         the level it plays at (``environment.probeIntensity``). *highlights*
         gives that probe highlight copies as the export ships them
         (``probe.highlights``: each a COMPLETE copy riding as the view of its

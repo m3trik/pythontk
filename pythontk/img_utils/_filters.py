@@ -491,7 +491,7 @@ class _ImgFilterInternal:
         The median absolute Laplacian, scaled to a Gaussian's sigma: robust to
         the edges and gradients a map is made of, since those occupy few
         texels or add almost nothing to a Laplacian. White noise of sigma s
-        gives a 4-neighbour Laplacian of sigma ``s * sqrt(1.25)``. Read on
+        gives a 4-neighbor Laplacian of sigma ``s * sqrt(1.25)``. Read on
         every other row: half a megapixel of 1024^2 samples pins a median as
         well as the whole map does.
         """

@@ -472,7 +472,7 @@ class ImgTest(BaseTestCase):
     def test_resize_image_normal_map_keeps_unit_length(self):
         """A plain 8-bit Lanczos clips its overshoot at a hard crease and
         bends those normals; ``normal_map=True`` resamples in float and
-        renormalises, so every texel decodes to a unit vector."""
+        renormalizes, so every texel decodes to a unit vector."""
         source = hard_edge_normal_map((64, 64))
         self.assertGreater(
             unit_length_error(ImgUtils.resize_image(source, 27, 27)), 0.1
@@ -1309,7 +1309,7 @@ class ImgTest(BaseTestCase):
         self.assertEqual(out.getpixel((0, 0))[0], 128)
 
     def test_ensure_image_scales_a_high_bit_source_to_an_8_bit_mode(self):
-        """The one place a source is normalised to a mode: an 8-bit target
+        """The one place a source is normalized to a mode: an 8-bit target
         takes a 16-bit or float image at its value, never clipped."""
         flat16 = Image.fromarray(np.full((2, 2), 30000, dtype=np.uint16))
         self.assertEqual(ImgUtils.ensure_image(flat16, mode="L").getpixel((0, 0)), 117)
@@ -1592,7 +1592,7 @@ class TestImgUtilsMemory(unittest.TestCase):
         AO, roughness AND metallic inputs reaches the exporter's sidecar as
         three EQUAL path strings that are three DISTINCT objects (the sidecar
         is a JSON round trip). The resolver matched slots to the packed source
-        by identity, so only the first slot was recognised: the other two
+        by identity, so only the first slot was recognized: the other two
         stayed a packed path, were cleared as "carries no channel", and took
         their black fills. Measured on a production delivery: AO intact,
         roughness 0 and metallic 0 at every sampled texel.
@@ -2273,7 +2273,7 @@ class DenoiseImageTest(unittest.TestCase):
     def test_a_bad_sample_is_healed_and_poisons_nothing(self):
         """One NaN or inf texel -- a renderer's rare bad sample -- turned the
         WHOLE map NaN: every statistic it touched went with it, 0 * NaN
-        included. It now reads as absent and is written from its neighbours."""
+        included. It now reads as absent and is written from its neighbors."""
         clean = self._ramp_with_a_shadow()
         noisy = self._noisy(clean)
         for bad in (np.nan, np.inf):
@@ -2314,7 +2314,7 @@ class DenoiseImageTest(unittest.TestCase):
 
     def test_a_zero_channel_barely_tints_its_neighbours(self):
         """A channel at exactly zero sat ~14 log units under its lit
-        neighbours (floored against the MAP's level) and dragged that
+        neighbors (floored against the MAP's level) and dragged that
         channel's window means: the texel two over lost 42% of its blue.
         Floored against its own texel's level it drags half as far."""
         image = self._noisy(np.stack([self._ramp_with_a_shadow()[..., 0]] * 3, 2))
@@ -2791,7 +2791,7 @@ class PackAtlasRectsTest(unittest.TestCase):
         return max(bc0 - ac1, ac0 - bc1, br0 - ar1, ar0 - br1)
 
     def test_every_cell_keeps_its_gutter_at_a_low_resolution(self):
-        """The production report: at a low resolution neighbouring cells met
+        """The production report: at a low resolution neighboring cells met
         with no gutter (the tiled layout's inset shrinks with its cell) and a
         cell under a texel vanished while its object still sampled there. Every
         cell must stay 2 x gutter from every other at every resolution."""
@@ -3188,14 +3188,14 @@ class ResizeIntoCellTest(unittest.TestCase):
     """
 
     def _ramp(self, w=64, h=8):
-        x = np.arange(w, dtype=np.float32) + 0.5  # texel centres
+        x = np.arange(w, dtype=np.float32) + 0.5  # texel centers
         return np.tile(x[None, :], (h, 1)), x
 
     def test_edge_centers_land_source_edges_on_border_texel_centers(self):
         img, _x = self._ramp(64)
         out, cov = ImgUtils.resize_into_cell(img, (9, 4), edge_centers=True)
         self.assertEqual(out.shape, (4, 9))
-        step = 64 / 8  # output centres span the source edge to edge
+        step = 64 / 8  # output centers span the source edge to edge
         # Interior texels: a box mean of a ramp is its centre.
         for i in range(1, 8):
             self.assertAlmostEqual(float(out[0, i]), i * step, places=4)
@@ -3261,7 +3261,7 @@ class ResizeIntoCellTest(unittest.TestCase):
         for x0 in (0.0, panel):
             src = np.tile(field(x0 + u * panel)[None, :], (4, 1)).astype(np.float32)
             cells.append(ImgUtils.resize_into_cell(src, (n, 2), edge_centers=True)[0])
-        # Published: source edges on border-texel centres -> u=1 / u=0 read the
+        # Published: source edges on border-texel centers -> u=1 / u=0 read the
         # border texels themselves.
         a, b = float(cells[0][0, -1]), float(cells[1][0, 0])
         self.assertLess(abs(a - b) / ((a + b) / 2), 0.06)
@@ -3510,7 +3510,7 @@ class AtlasSeamPairsTest(unittest.TestCase):
         self.assertEqual(len(pairs), 0)
 
     def test_a_decal_along_a_border_is_not_matched(self):
-        """Both faces on the SAME side of the edge: a decal, not a neighbour."""
+        """Both faces on the SAME side of the edge: a decal, not a neighbor."""
         rects = [(0.4, 0.4, 0.05, 0.05), (0.4, 0.4, 0.55, 0.05)]
         base, decal = self._quad(0, 1, 0, 1), self._quad(0.5, 1, 0, 1)
         self.assertEqual(len(ImgUtils.atlas_seam_pairs([base, decal], rects, 64)), 0)
@@ -3742,7 +3742,7 @@ class FillEmptyTexelsTest(unittest.TestCase):
             mask.astype(np.float32), mask, iterations=1, return_mask=True
         )
         near = ring & ~mask
-        # One texel out, a neighbour average of a single island IS that island.
+        # One texel out, a neighbor average of a single island IS that island.
         single = np.isclose(approx[near], exact[near], atol=1e-5).all(axis=-1)
         self.assertGreater(float(single.mean()), 0.9)
         self.assertTrue((approx > 0).all())
@@ -4057,7 +4057,7 @@ class GaussianBlurNumpyFallbackTest(unittest.TestCase):
         self.assertEqual(out.shape, (32, 32))
         self.assertEqual(out.dtype, np.uint8)
         self.assertLess(int(out[16, 16]), 255)  # spread the impulse
-        self.assertGreater(int(out[16, 17]), 0)  # energy bled to neighbours
+        self.assertGreater(int(out[16, 17]), 0)  # energy bled to neighbors
 
     def test_rgba_channel_restricted(self):
         rgba = (np.random.RandomState(0).rand(16, 16, 4) * 255).astype(np.uint8)
@@ -4309,7 +4309,7 @@ class TestKelvinToLinearRgb(unittest.TestCase):
     def test_returns_linear_not_srgb(self):
         """The whole point: a light wants linear, and the fit outputs sRGB.
 
-        At 2700K the sRGB green is ~0.66; linearised it must be markedly
+        At 2700K the sRGB green is ~0.66; linearized it must be markedly
         lower. Handing a light the display-referred value makes it too pale.
         """
         self.assertLess(self._fn()(2700)[1], 0.5)
@@ -4564,7 +4564,7 @@ class EffectiveModeTest(unittest.TestCase):
         GIF is always palettised, so ``_CONTAINER_MODE_FALLBACKS`` coerces
         RGB -> P before the write. A bare ``convert("P")`` takes Pillow's
         default 216-colour WEB palette, where the ``GifImagePlugin`` write this
-        fallback replaced quantised ADAPTIVELY. Measured on a gradient:
+        fallback replaced quantized ADAPTIVELY. Measured on a gradient:
         49/255 max (19.4 mean) round-trip error against the plugin's 17/2.76 --
         a visible banding regression from a change meant only to pick the mode.
         """
@@ -4581,7 +4581,7 @@ class EffectiveModeTest(unittest.TestCase):
         back = np.asarray(Image.open(path).convert("RGB"), np.int16)
         error = np.abs(back - ramp.astype(np.int16))
 
-        # The plugin's own adaptive quantisation scores 17 max / 2.76 mean; the
+        # The plugin's own adaptive quantization scores 17 max / 2.76 mean; the
         # WEB palette scores 49 / 19.4. Bound between them, nearer the good one.
         self.assertLess(int(error.max()), 30, "palette looks non-adaptive")
         self.assertLess(float(error.mean()), 6.0, "palette looks non-adaptive")
