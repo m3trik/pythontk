@@ -2639,6 +2639,71 @@ class TestUserPrefs(_ShotTest):
         path = ShotStore._prefs_path()
         self.assertEqual(str(path.parent), self._prefs_tmp)
 
+    def test_an_unreadable_prefs_file_is_said_and_changes_nothing(self):
+        """Bug: an unreadable prefs file was dropped without a word, by a read
+        restated beside ``UserConfig.load_file``, which says so.
+        Fixed: 2026-12-03"""
+        from pythontk.core_utils import user_config
+
+        ShotStore._prefs_path().write_text("{not json", encoding="utf-8")
+        s = ShotStore([])
+        s.detection_mode = "all"
+        with self.assertLogs(user_config.logger, level="WARNING") as caught:
+            s._restore_user_prefs()
+        self.assertEqual(s.detection_mode, "all")
+        self.assertTrue(any("could not read" in m for m in caught.output), caught.output)
+
+    def test_a_prefs_save_that_fails_is_said(self):
+        """Bug: a failed write left the preferences unsaved without a word.
+        Fixed: 2026-12-03"""
+        from unittest import mock
+
+        from pythontk.core_utils.user_config import UserConfig
+
+        s = ShotStore([])
+        with mock.patch.object(UserConfig, "save_file", side_effect=OSError("disk full")):
+            with self.assertLogs(shot_model._log, level="WARNING") as caught:
+                s.save_user_prefs()
+        self.assertTrue(any("preferences" in m for m in caught.output), caught.output)
+
+
+class TestAFailureAStoreOutlivesIsSaid(_ShotTest):
+    """A failure the store goes on past -- a backend's callbacks not removed,
+    the export view not published -- is logged, never raised. Bug: each was
+    passed over in silence, and a callback left behind can write the old
+    store's data into a new scene. Fixed: 2026-12-03"""
+
+    class _Backend:
+        def load(self):
+            return None
+
+        def save(self, data):
+            pass
+
+        def remove_callbacks(self):
+            raise RuntimeError("the scene callback is gone")
+
+    def test_a_backend_whose_callbacks_stay_is_said_on_clear(self):
+        ShotStore._persistence = self._Backend()
+        with self.assertLogs(shot_model._log, level="WARNING") as caught:
+            ShotStore.clear_active()
+        self.assertIsNone(ShotStore._persistence)
+        self.assertTrue(any("callbacks" in m for m in caught.output), caught.output)
+
+    def test_an_export_view_that_fails_is_said_and_the_save_stands(self):
+        from unittest import mock
+
+        backend = self._Backend()
+        backend.save = mock.Mock()
+        s = ShotStore([])
+        s._persistence = backend
+        s.auto_publish_export = True
+        with mock.patch.object(ShotStore, "publish_export_view", side_effect=RuntimeError("no carrier")):
+            with self.assertLogs(shot_model._log, level="WARNING") as caught:
+                s.save()
+        backend.save.assert_called_once()
+        self.assertTrue(any("export view" in m for m in caught.output), caught.output)
+
 
 class TestStoreHooks(_ShotTest):
     """The overridable DCC hooks resolve with pure defaults on BOTH the class

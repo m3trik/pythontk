@@ -1450,14 +1450,29 @@ class ShotStore(_ShotStoreInternal):
                 _log.warning("shot store: unsaved edits not flushed", exc_info=True)
         ShotStore._retire_active()
         ShotStore._persistence = None
-        remove = getattr(persistence, "remove_callbacks", None)
-        if remove is not None:
-            try:
-                remove()
-            except Exception:
-                pass
+        ShotStore._remove_backend_callbacks(persistence)
         if active is not None:
             ShotStore._notify_invalidated()
+
+    @staticmethod
+    def _remove_backend_callbacks(persistence: Any) -> None:
+        """Tear down a backend's scene callbacks (its ``remove_callbacks``).
+
+        Dropping the reference alone leaks them, and a leaked before-save
+        callback can write the old store's data into a new scene: a failure
+        is said, and the store goes on.
+        """
+        remove = getattr(persistence, "remove_callbacks", None)
+        if remove is None:
+            return
+        try:
+            remove()
+        except Exception:
+            _log.warning(
+                "shot store: the backend's scene callbacks were not removed; "
+                "one left can write these shots into the next scene",
+                exc_info=True,
+            )
 
     @classmethod
     def _rehome_active(cls, active: "ShotStore", host: ShotsHost) -> None:
@@ -2200,15 +2215,7 @@ class ShotStore(_ShotStoreInternal):
         cls._retire_active()
         cls._remove_native_undo_sync()
         if cls._persistence is not None:
-            # Tear down the backend's scene callbacks — dropping the
-            # reference alone leaks them, and a leaked before-save
-            # callback can write the OLD store's data into a new scene.
-            remove = getattr(cls._persistence, "remove_callbacks", None)
-            if remove is not None:
-                try:
-                    remove()
-                except Exception:
-                    pass
+            cls._remove_backend_callbacks(cls._persistence)
             cls._persistence = None
 
     # ---- invalidation listeners (class-level) ----------------------------
@@ -2337,13 +2344,13 @@ class ShotStore(_ShotStoreInternal):
         """Apply detection preferences from the cross-scene prefs file.
 
         Called when a fresh store is created (no per-scene persistence) so that
-        ``detection_mode`` etc. survive scene changes.  Silent no-op when the
-        file is absent or unreadable.  With no file, the prefs a host kept
-        before it existed (:meth:`ShotsHost.legacy_prefs`: Maya's QSettings)
-        are applied the same way and written through, so that read runs once
-        — pythontk stays zero-dep.
+        ``detection_mode`` etc. survive scene changes.  An unreadable file
+        changes nothing, and ``UserConfig.load_file`` says so.  With no file,
+        the prefs a host kept before it existed (:meth:`ShotsHost.legacy_prefs`:
+        Maya's QSettings) are applied the same way and written through, so that
+        read runs once — pythontk stays zero-dep.
         """
-        import json
+        from pythontk.core_utils.user_config import UserConfig
 
         try:
             path = self._prefs_path()
@@ -2356,12 +2363,7 @@ class ShotStore(_ShotStoreInternal):
                 self._apply_prefs(legacy)
                 self.save_user_prefs()
             return
-        try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-        except Exception:
-            return
-        if isinstance(data, dict):
-            self._apply_prefs(data)
+        self._apply_prefs(UserConfig.load_file(path))
 
     def _apply_prefs(self, data: Dict[str, Any]) -> None:
         """Take each readable value of a prefs document (the file's keys);
@@ -2412,7 +2414,7 @@ class ShotStore(_ShotStoreInternal):
                 },
             )
         except Exception:
-            pass
+            _log.warning("shot store: preferences not saved", exc_info=True)
 
     # ---- frame snapping --------------------------------------------------
 
@@ -3817,7 +3819,7 @@ class ShotStore(_ShotStoreInternal):
         try:
             cls.running_host().export_producer(True)
         except Exception:  # hooks unavailable -- never block a save
-            pass
+            _log.debug("shot store: export hook not registered", exc_info=True)
 
     @classmethod
     def _unregister_export_preparer(cls) -> None:
@@ -4058,7 +4060,10 @@ class ShotStore(_ShotStoreInternal):
             try:
                 self.publish_export_view()
             except Exception:  # never let export projection break a save
-                pass
+                _log.warning(
+                    "shot store: export view not published; the save stands",
+                    exc_info=True,
+                )
         if self.shots:
             type(self)._register_export_preparer()
 
