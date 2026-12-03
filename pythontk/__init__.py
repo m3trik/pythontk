@@ -949,6 +949,12 @@ MOVED_NAMES = {
     # placing row's pointer is a pointer, whatever is drawn at it.
     "ManifestPlacement.ARROW": ("pythontk.ManifestPlacement.POINTER", "0.27.0"),
     "SpotPlacement.ARROW": ("pythontk.SpotPlacement.POINTER", "0.27.0"),
+    # Removed with no caller left (2026-12-03), each a narrower copy of the
+    # call named: detection's regions are defined one by one (``define_shot``);
+    # an end grown without its keys, and a duration, are bounds given whole.
+    "ShotStore.detect_and_define": ("pythontk.ShotStore.detect_regions", "0.28.0"),
+    "ShotSequencer.expand_shot": ("pythontk.ShotSequencer.resize_shot_bounds", "0.28.0"),
+    "ShotSequencer.set_shot_duration": ("pythontk.ShotSequencer.resize_shot", "0.28.0"),
 }
 
 bootstrap_package(globals(), include=DEFAULT_INCLUDE, moved=MOVED_NAMES)

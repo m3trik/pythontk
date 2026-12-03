@@ -55,14 +55,6 @@ class _SequencerTest(unittest.TestCase):
 
 
 class TestBoundsOnlyEdits(_SequencerTest):
-    def test_expand_ripples_downstream(self):
-        self.assertEqual(self.seq.expand_shot(self.sid("A"), 14), 4.0)
-        self.assertBounds(("A", 1, 14), ("B", 19, 34), ("C", 39, 54))
-
-    def test_expand_never_shrinks(self):
-        self.assertEqual(self.seq.expand_shot(self.sid("A"), 5), 0.0)
-        self.assertBounds(("A", 1, 10), ("B", 15, 30), ("C", 35, 50))
-
     def test_apply_gap_all(self):
         self.assertTrue(self.seq.apply_gap(3))
         self.assertBounds(("A", 1, 10), ("B", 13, 28), ("C", 31, 46))
@@ -129,8 +121,8 @@ class TestBoundsOnlyEdits(_SequencerTest):
         self.seq.set_shot_start(self.sid("B"), 17, ripple=False)
         self.assertBounds(("A", 1, 10), ("B", 17, 32), ("C", 35, 50))
 
-    def test_set_shot_duration_ripples_by_the_delta(self):
-        self.seq.set_shot_duration(self.sid("A"), 20)
+    def test_resize_shot_tail_ripples_by_the_delta(self):
+        self.seq.resize_shot(self.sid("A"), 1, 21)
         self.assertBounds(("A", 1, 21), ("B", 26, 41), ("C", 46, 61))
 
     def test_resize_shot_ripples_both_sides(self):
@@ -159,7 +151,6 @@ class TestBoundsOnlyEdits(_SequencerTest):
 
     def test_missing_ids_raise(self):
         for call in (
-            lambda: self.seq.expand_shot(999, 3),
             lambda: self.seq.slide_shot(999, 3),
             lambda: self.seq.resize_shot_bounds(999, 1, 2),
             lambda: self.seq.delete_shot(999),
@@ -796,7 +787,7 @@ class TestHookContract(_SequencerTest):
 
     def test_ripples_do_not_retime_gaps(self):
         self.seq.calls.clear()
-        self.seq.expand_shot(self.sid("A"), 12)
+        self.seq.resize_shot_bounds(self.sid("A"), 1, 12)
         self.assertEqual(
             [c for c in self.seq.calls if c[0] == "apply_plan"], [("apply_plan", False)]
         )
@@ -1805,16 +1796,6 @@ class TestARetimeKeepsAFrame(_SequencerTest):
         self.assertBounds(("A", 6, 15), ("B", 20, 21), ("C", 26, 41))
         self.assertEqual(self.seq.retimes, [(15, 30, 20, 21)])
 
-    def test_set_shot_duration_of_zero_keeps_a_frame(self):
-        self.seq.set_shot_duration(self.sid("A"), 0)
-        self.assertBounds(("A", 1, 2), ("B", 7, 22), ("C", 27, 42))
-        self.assertEqual(self.seq.retimes, [(1, 10, 1, 2)])
-
-    def test_a_negative_set_shot_duration_keeps_a_frame(self):
-        self.seq.set_shot_duration(self.sid("A"), -5)
-        self.assertBounds(("A", 1, 2), ("B", 7, 22), ("C", 27, 42))
-        self.assertEqual(self.seq.retimes, [(1, 10, 1, 2)])
-
     def test_resize_object_to_a_point_keeps_a_frame(self):
         self.seq.resize_object(self.sid("B"), "b", 15, 30, 20, 20)
         self.assertEqual(self.seq.retimes, [("b", 15, 30, 20, 21)])
@@ -2101,7 +2082,6 @@ class TestTakesKeepTheirContent(_SequencerTest):
         above: a resize that leaves the keys keeps the frames, a retime
         scales them, a move or a ripple carries them."""
         cases = (
-            ("expand_shot", lambda s, a: s.expand_shot(a, 105), [(10, 40), (60, 90)]),
             (
                 "resize_shot_bounds",
                 lambda s, a: s.resize_shot_bounds(a, 5, 95),
@@ -2111,11 +2091,6 @@ class TestTakesKeepTheirContent(_SequencerTest):
                 "resize_shot",
                 lambda s, a: s.resize_shot(a, 0, 200),
                 [(20, 80), (120, 180)],
-            ),
-            (
-                "set_shot_duration",
-                lambda s, a: s.set_shot_duration(a, 50),
-                [(5, 20), (30, 45)],
             ),
             ("move_shot", lambda s, a: s.move_shot(a, 50), [(60, 90), (110, 140)]),
             (
@@ -2171,7 +2146,6 @@ class TestTakesKeepTheirContent(_SequencerTest):
         }
         grows_end = {  # the start stays and the end only grows: every take stays inside
             "_send_sequences_to_shot",
-            "expand_shot",
         }
         replaced = {  # the animation is replaced: the copied one's spans come with it (ShotStore.takes_over)
             "copy_shot_content",

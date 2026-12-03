@@ -2568,7 +2568,11 @@ class TestShotNames(_ShotTest):
         s = ShotStore([], host=Detecting())
         s.define_shot("Shot_1", 0, 10)
         s.define_shot("Shot_2", 20, 30)
-        created = s.detect_and_define()
+        # As the Shot Sequencer's Detect names a found cluster.
+        created = [
+            s.define_shot(s.default_name(c["name"]), c["start"], c["end"])
+            for c in s.detect_regions()
+        ]
         self.assertEqual([c.name for c in created], ["Shot_3", "Shot_4"])
         self.assertEqual(s.default_name("Walk"), "Walk")
         self.assertEqual(s.default_name("Walk Cycle"), "Shot_5")

@@ -4078,46 +4078,6 @@ class ShotStore(_ShotStoreInternal):
         """
         return not bool(self.shots)
 
-    def _overlaps_existing(self, candidate: Dict[str, Any]) -> bool:
-        """True if *candidate* overlaps any existing shot's range."""
-        c_start = candidate["start"]
-        c_end = candidate["end"]
-        for shot in self.shots:
-            if c_start < shot.end and c_end > shot.start:
-                return True
-        return False
-
-    def detect_and_define(self, overwrite: bool = False) -> List[ShotBlock]:
-        """Detect shot regions and define them in the store.
-
-        Convenience method that calls :meth:`detect_regions` and
-        :meth:`define_shot` for each candidate.  Wraps all mutations
-        in :meth:`batch_update` for a single ``BatchComplete`` event.
-
-        Parameters:
-            overwrite: If False (default), candidates that overlap
-                existing shots are skipped.
-
-        Returns:
-            List of newly created :class:`ShotBlock` instances.  Empty in the
-            pure core (``detect_regions`` returns ``[]``) until a host supplies
-            scene acquisition.
-        """
-        candidates = self.detect_regions()
-        created: List[ShotBlock] = []
-        with self.batch_update():
-            for cand in candidates:
-                if not overwrite and self._overlaps_existing(cand):
-                    continue
-                shot = self.define_shot(
-                    name=self.default_name(cand["name"]),
-                    start=cand["start"],
-                    end=cand["end"],
-                    objects=cand.get("objects", []),
-                )
-                created.append(shot)
-        return created
-
     @staticmethod
     def leaf_name(node) -> str:
         """Leaf name with namespace preserved: ``"|grp|ns:obj"`` -> ``"ns:obj"``.

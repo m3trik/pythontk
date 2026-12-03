@@ -2736,38 +2736,6 @@ class ShotSequencer(_ShotSequencerHooks):
 
     # ---- resize -------------------------------------------------------------
 
-    def expand_shot(
-        self,
-        shot_id: int,
-        new_end: float,
-    ) -> float:
-        """Expand a shot's end frame and ripple downstream shots.
-
-        Only expands — if *new_end* is not greater than the current end,
-        no change is made.
-
-        Parameters:
-            shot_id: ID of the shot to expand.
-            new_end: Desired new end frame.
-
-        Returns:
-            The delta by which the shot was expanded (0 if unchanged).
-        """
-        shot = self.shot_by_id(shot_id)
-        if shot is None:
-            raise ValueError(f"No shot with id {shot_id}")
-        if new_end <= shot.end:
-            return 0.0
-        delta = new_end - shot.end
-        old_end = shot.end
-        # Ripple first, then the bound (resize_shot_bounds' order): written
-        # first, a flush neighbour read as no neighbour and its seam was
-        # never split -- see :meth:`add_shot_space`.
-        self.ripple_downstream(shot_id, old_end, delta)
-        shot.end = self.store.snap(new_end)
-        self.reconcile_system_edits()
-        return delta
-
     def resize_object(
         self,
         shot_id: int,
@@ -2823,43 +2791,6 @@ class ShotSequencer(_ShotSequencerHooks):
         shot.end = grown_end
         # One object retimed: the takes keep their frames.
         self.store.rebase_takes(shot, prior_start, prior_end)
-        self.reconcile_system_edits()
-        self.store.mark_dirty()
-
-    def set_shot_duration(self, shot_id: int, new_duration: float) -> None:
-        """Change a shot's duration and ripple-shift all downstream shots.
-
-        The shot's *start* stays fixed; its *end* moves, and every
-        downstream shot shifts by the same delta.
-
-        Parameters:
-            shot_id: ID of the shot to resize.
-            new_duration: Desired duration in frames; under one frame it
-                is one (:meth:`_floored_span`).
-        """
-        shot = self.shot_by_id(shot_id)
-        if shot is None:
-            raise ValueError(f"No shot with id {shot_id}")
-
-        old_end = shot.end
-        _start, new_end = self._floored_span(
-            shot.start, old_end, shot.start, self.store.snap(shot.start + new_duration)
-        )
-        delta = new_end - old_end
-        if abs(delta) < _EPS:
-            return
-
-        # A growing end ripples FIRST and a shrinking one AFTER the scale --
-        # see :meth:`resize_shot` (and its pending bounds).
-        with self.pending_bounds({shot_id: (shot.start, new_end)}):
-            if delta > 0:
-                self.ripple_downstream(shot_id, old_end, delta)
-            self.scale_shot_keys(shot.start, old_end, shot.start, new_end)
-            if delta < 0:
-                self.ripple_downstream(shot_id, old_end, delta)
-        shot.end = new_end
-        # Retimed with the keys.
-        self.store.rebase_takes(shot, shot.start, old_end, scaled=True)
         self.reconcile_system_edits()
         self.store.mark_dirty()
 
