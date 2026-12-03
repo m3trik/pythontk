@@ -3521,6 +3521,11 @@ class ImgUtils(
         reduction for linear light (average the light, then display it).
         Meant for shrinking; enlarging repeats cells.
 
+        Built, not adopted: Pillow's ``BOX`` filter matches it at a whole-number
+        reduction but not at another (100x70 to 33x23: cells off by up to
+        0.125 and the mean moved, measured), and it takes one float band at a
+        time.
+
         Parameters:
             array: HxW or HxWxC numeric array (any channel count).
             size: ``(width, height)`` of the result.
@@ -3543,6 +3548,10 @@ class ImgUtils(
 
         Returns:
             The samples, *px*'s shape (plus C for a channelled array).
+
+        Built, not adopted: SciPy's ``map_coordinates`` (order 1) does this, and
+        SciPy is not a dependency of this package; numpy does it in a dozen
+        lines.
         """
         return super().sample_bilinear(array, px, py)
 
@@ -3562,6 +3571,11 @@ class ImgUtils(
 
         Returns:
             float32 array ``(height, width[, C])``; bilinear, edges clamped.
+
+        Built, not adopted: Pillow's perspective ``transform`` samples one point
+        per output pixel, so a shrinking warp aliases (a one-pixel checker taken
+        from 512 to 30 pixels came out spread 0.17 around its 0.5 mean, against
+        0.0005 here, measured), and it takes one float band at a time.
         """
         return super().warp_quad(array, corners, size, supersample)
 
