@@ -403,6 +403,81 @@ class TestMatchClouds(unittest.TestCase):
         self.assertLess(float(dists.max()), 0.01)
 
 
+class TestMatchOneToOne(unittest.TestCase):
+    """``PointCloud.match_one_to_one``: exact partners outright, the rest by
+    the least total distance. Added: 2026-12-03"""
+
+    def setUp(self):
+        self.np = _np()
+        if self.np is None:
+            self.skipTest("numpy not available")
+
+    def test_a_set_matched_to_its_mirror_never_reaches_the_solver(self):
+        """Every point of a grid has its mirror image in the grid, so each
+        pairs outright: one nearest-neighbor query, where the full assignment
+        built an n x n cost matrix (10,201 points here)."""
+        from unittest import mock
+
+        from pythontk.math_utils._math_utils import MathUtils
+
+        np = self.np
+        u, v = np.meshgrid(np.linspace(0, 1, 101), np.linspace(0, 1, 101))
+        points = np.column_stack([u.ravel(), v.ravel()])
+        mirrored = points * (-1.0, 1.0) + (1.0, 0.0)
+        refused = AssertionError("the solver was handed the matrix")
+        with mock.patch.object(
+            MathUtils, "linear_sum_assignment", side_effect=refused
+        ):
+            slots = PointCloud.match_one_to_one(mirrored, points, tolerance=1e-9)
+        self.assertEqual(sorted(slots), list(range(len(points))))
+        np.testing.assert_allclose(points[slots], mirrored, atol=1e-12)
+
+    def test_the_rest_take_the_least_total_distance_among_themselves(self):
+        import itertools
+
+        np = self.np
+        rng = np.random.default_rng(7)
+        targets = rng.uniform(0, 1, (7, 2))
+        sources = np.vstack([targets[:3], rng.uniform(0, 1, (4, 2))])
+        slots = PointCloud.match_one_to_one(sources, targets)
+        self.assertEqual(slots[:3], [0, 1, 2], "exact partners, outright")
+
+        def cost(rest):
+            return sum(
+                float(((sources[3 + i] - targets[j]) ** 2).sum())
+                for i, j in enumerate(rest)
+            )
+
+        best = min(itertools.permutations(range(3, 7)), key=cost)
+        self.assertAlmostEqual(cost(slots[3:]), cost(best), places=12)
+
+    def test_coincident_points_each_take_their_own_target(self):
+        np = self.np
+        points = np.array([[0.0, 0.0], [0.0, 0.0], [1.0, 0.0]])
+        slots = PointCloud.match_one_to_one(points, points)
+        self.assertEqual(sorted(slots), [0, 1, 2])
+        self.assertEqual(slots[2], 2)
+
+    def test_without_scipy_the_answer_is_the_same(self):
+        import sys
+        from unittest import mock
+
+        np = self.np
+        rng = np.random.default_rng(3)
+        targets = rng.uniform(0, 1, (40, 2))
+        sources = np.vstack([targets[:30], rng.uniform(0, 1, (10, 2))])
+        with_scipy = PointCloud.match_one_to_one(sources, targets)
+        blocked = {"scipy": None, "scipy.spatial": None, "scipy.optimize": None}
+        with mock.patch.dict(sys.modules, blocked):
+            without = PointCloud.match_one_to_one(sources, targets)
+        self.assertEqual(without, with_scipy)
+
+    def test_the_counts_must_match(self):
+        with self.assertRaises(ValueError):
+            PointCloud.match_one_to_one([[0.0, 0.0]], [[0.0, 0.0], [1.0, 1.0]])
+        self.assertEqual(PointCloud.match_one_to_one([], []), [])
+
+
 class TestNnQuery(unittest.TestCase):
     def setUp(self):
         self.np = _np()

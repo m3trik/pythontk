@@ -441,6 +441,61 @@ class PointCloud:
         return out_d, out_i
 
     @staticmethod
+    def match_one_to_one(sources, targets, tolerance: float = 1e-6) -> List[int]:
+        """Pair each of *sources* with a distinct one of *targets* (as many):
+        a source whose nearest target lies within *tolerance* and is no other
+        source's nearest takes it outright, and the rest take the assignment
+        with the least total squared distance among themselves
+        (:meth:`MathUtils.linear_sum_assignment`).
+
+        So a set matched against its own mirror image -- each point's partner
+        in it -- costs one :meth:`nn_query`, not an n x n cost matrix and its
+        solve, which grow at least with the square of the points.
+
+        Parameters:
+            sources, targets: ``(n, d)`` points.
+            tolerance: How near a source's nearest target must lie to be taken
+                outright.
+
+        Returns:
+            For each source, the index of its target; each index once.
+
+        Raises:
+            ValueError: The counts differ.
+        """
+        import numpy as np
+
+        from pythontk.math_utils._math_utils import MathUtils
+
+        src = np.asarray(sources, dtype=float)
+        dst = np.asarray(targets, dtype=float)
+        if len(src) != len(dst):
+            raise ValueError(
+                f"match_one_to_one: {len(src)} sources for {len(dst)} targets."
+            )
+        n = len(src)
+        if not n:
+            return []
+        src, dst = src.reshape(n, -1), dst.reshape(n, -1)
+        dist, nearest = PointCloud.nn_query(dst, src)
+        dist, nearest = dist[:, 0], nearest[:, 0]
+        close = dist <= tolerance
+        claims = np.bincount(nearest[close], minlength=n)
+        sure = close & (claims[nearest] == 1)
+        out = np.full(n, -1, dtype=int)
+        out[sure] = nearest[sure]
+        rest = np.flatnonzero(~sure)
+        if rest.size:
+            free = np.ones(n, dtype=bool)
+            free[out[sure]] = False
+            slots = np.flatnonzero(free)
+            a, b = src[rest], dst[slots]
+            cost = (a * a).sum(1)[:, None] + (b * b).sum(1)[None, :] - 2.0 * a @ b.T
+            rows, cols = MathUtils.linear_sum_assignment(cost.tolist())
+            out[rest[rows]] = slots[cols]
+        return out.tolist()
+
+    @staticmethod
     def match_clouds(
         points_a: "np.ndarray",
         points_b: "np.ndarray",
