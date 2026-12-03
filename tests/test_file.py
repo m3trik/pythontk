@@ -1111,6 +1111,47 @@ class FileTest(BaseTestCase):
         self.addCleanup(os.chmod, path, stat.S_IREAD | stat.S_IWRITE)
         self.assertEqual(FileUtils.describe_lock(path), "read-only")
 
+    @unittest.skipUnless(os.name == "nt", "file locking is a Windows behavior")
+    def test_remove_files_names_what_it_could_not_remove(self):
+        """A cleanup's one call: a free file goes, a missing, empty or repeated
+        path is skipped, and a held one stays, named with its holder in ONE
+        warning -- where a hand-written ``except OSError: pass`` was silent."""
+        import pythontk as ptk
+
+        temp = ptk.TempArtifacts("remove_files", policy="scoped")
+        self.addCleanup(temp.cleanup)
+        free = temp.path(extension=".png")
+        with open(free, "wb") as fh:
+            fh.write(b"png")
+        held = self._locked_file()
+        said = []
+        removed = FileUtils.remove_files(
+            [free, "", held, free, held + ".missing"], warn=said.append
+        )
+        self.assertEqual(removed, [free])
+        self.assertFalse(os.path.exists(free))
+        self.assertTrue(os.path.exists(held))
+        self.assertEqual(len(said), 1, said)
+        self.assertIn(held, said[0])
+        self.assertIn("in use by", said[0])
+
+    def test_remove_files_is_quiet_when_everything_goes(self):
+        import pythontk as ptk
+
+        temp = ptk.TempArtifacts("remove_files", policy="scoped")
+        self.addCleanup(temp.cleanup)
+        paths = [temp.path(extension=".png") for _ in range(2)]
+        for path in paths:
+            with open(path, "wb") as fh:
+                fh.write(b"png")
+        said = []
+        self.assertEqual(FileUtils.remove_files(paths, warn=said.append), paths)
+        self.assertEqual(said, [])
+        self.assertEqual(FileUtils.remove_files(paths), [], "already gone: skipped")
+        folder = temp.dir_path(name="kept_folder")  # made on the call
+        self.assertEqual(FileUtils.remove_files([folder]), [])
+        self.assertTrue(os.path.isdir(folder), "a folder is never removed")
+
     # -------------------------------------------------------------------------
     # describe_unwritable Tests
     # -------------------------------------------------------------------------

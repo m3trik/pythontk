@@ -1852,6 +1852,50 @@ class FileUtils(HelpMixin):
             result["io"] = True
         return result
 
+    @classmethod
+    def remove_files(
+        cls, paths: Iterable[str], warn: Optional[Callable[[str], Any]] = None
+    ) -> List[str]:
+        """Remove each file of *paths* still on disk; return the ones removed.
+
+        A cleanup's one call: a path already gone, empty or repeated is
+        skipped, a folder is never removed, and a file that cannot go -- held
+        open by another program, read-only -- stays, and *warn* gets one
+        message naming each with its reason (:meth:`describe_lock`), where a
+        hand-written ``except OSError: pass`` left it unsaid.
+
+        Parameters:
+            paths: The files to remove.
+            warn: Called once with that message when a file stays (a logger's
+                ``warning``); ``None`` keeps the call quiet.
+
+        Returns:
+            list: The paths removed, as *paths* spelled them, in their order.
+
+        Example:
+            >>> FileUtils.remove_files([])
+            []
+        """
+        removed, kept = [], []
+        for path in dict.fromkeys(p for p in paths if p):
+            if not os.path.isfile(path):
+                continue
+            try:
+                os.remove(path)
+            except OSError as error:
+                why = cls.describe_lock(path) or error.strerror or str(error)
+                kept.append(f"{path} ({why})")
+            else:
+                removed.append(path)
+        if kept and warn is not None:
+            from pythontk.str_utils._str_utils import StrUtils
+
+            warn(
+                f"Not removed, {StrUtils.counted(len(kept), 'file')} left on "
+                f"disk: {StrUtils.listed(kept)}."
+            )
+        return removed
+
     @staticmethod
     def move_to_trash(path: str) -> Optional[str]:
         """Move the file *path* to the platform's trash, where it can be restored.

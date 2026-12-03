@@ -1534,6 +1534,13 @@
   },
   {
     "kind": "function",
+    "module": "pythontk.file_utils._file_utils",
+    "name": "remove_files",
+    "qualname": "FileUtils.remove_files",
+    "tier": "bare"
+  },
+  {
+    "kind": "function",
     "module": "pythontk.img_utils._img_utils",
     "name": "replace_color",
     "qualname": "ImgUtils.replace_color",
