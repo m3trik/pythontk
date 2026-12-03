@@ -1201,6 +1201,24 @@ class HandoffSaveAsTest(unittest.TestCase):
         self.assertIn("SCALE = 1.0", body)  # params ride along as usual
         self.assertFalse(re.findall(r"__[A-Z][A-Z0-9_]*__", body))  # all substituted
 
+    def test_the_file_the_user_gets_is_named_beside_its_staging_sibling(self):
+        """A save-mode script writes a hidden staging sibling (``__OUT_FILE__``),
+        promoted on success, so what it named after its scene -- the folder its
+        media goes to -- came out ``_asset_saving``. ``__ARTIFACT_FILE__`` is the
+        file the user gets. Added: 2026-12-03"""
+        (self.tmp / "_save_scene.py").write_text(
+            "BRIDGE_MODES = ('save_as',)\n"
+            'OUT = r"__OUT_FILE__"\n'
+            'ARTIFACT = r"__ARTIFACT_FILE__"\n',
+            encoding="utf-8",
+        )
+        br = self._bridge()
+        out = self.tmp / "asset.stub"
+        br.save_as(str(out))
+        body = self.runs[0]["script"]
+        self.assertIn(f'ARTIFACT = r"{str(out).replace(chr(92), "/")}"', body)
+        self.assertNotIn("__ARTIFACT_FILE__", body)
+
     @unittest.skipUnless(sys.platform == "win32", "the ANSI code page is Windows'")
     def test_the_paths_a_template_is_handed_are_ones_maya_can_open(self):
         """Maya opens and saves through the ANSI code page: under a folder named in

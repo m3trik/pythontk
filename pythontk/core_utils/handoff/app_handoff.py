@@ -1092,7 +1092,9 @@ class ScriptRunDeliverer(ScriptLaunchDeliverer):
     code is advisory: a DCC that crashes in teardown after saving still succeeded).
 
     The artifact path rides on :attr:`HandoffRequest.extras` under ``"output"``; the
-    rendered template receives it as ``__OUT_FILE__``. That is what turns a one-way
+    rendered template writes it at ``__OUT_FILE__`` (a hidden staging sibling, promoted
+    on success: :meth:`deliver`) and reads its own name as ``__ARTIFACT_FILE__``, for
+    whatever it names after the file the user gets. That is what turns a one-way
     "send" into "write me a file" -- and the file's *destination* is what distinguishes
     the two modes this serves. ``save_as`` hands it to the user (the target app's native
     scene format); ``round_trip`` hands it to :meth:`HandoffBridge._ingest`, which folds
@@ -1122,6 +1124,9 @@ class ScriptRunDeliverer(ScriptLaunchDeliverer):
         output = request.get("output")
         staged = self._staging_path(output) if output else ""
         context["OUT_FILE"] = script_template.ScriptTemplate.child_path(staged)
+        # The file the user gets: what a script names something after (the
+        # folder its media goes to), where the staging sibling's name would do.
+        context["ARTIFACT_FILE"] = script_template.ScriptTemplate.child_path(output)
         return context
 
     @staticmethod
@@ -1266,7 +1271,9 @@ class ScriptRoundTripDeliverer(ScriptRunDeliverer):
         # writes the one payload path, which the base already exposes as
         # __PAYLOAD_PATH__ / __FBX_PATH__.
         context = ScriptLaunchDeliverer._context(self, bridge, payload, request)
-        context["OUT_FILE"] = script_template.ScriptTemplate.child_path(payload.primary)
+        context["OUT_FILE"] = context["ARTIFACT_FILE"] = (
+            script_template.ScriptTemplate.child_path(payload.primary)
+        )
         return context
 
     def deliver(
