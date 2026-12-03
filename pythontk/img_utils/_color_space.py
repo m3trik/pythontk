@@ -82,22 +82,24 @@ class _ImgColorSpaceInternal:
     def _srgb_to_linear_np(arr):
         """Convert sRGB values to linear.
 
-        Accepts a NumPy array or array-like. Values can be either 0-255 or 0-1.
-        Returns float32 in [0,1]. Alpha channel (if present) is preserved.
+        Accepts a NumPy array or array-like, its scale read from its type:
+        integers at their full scale (uint16 0-65535, any other integer 0-255,
+        so a plain list of 8-bit values works) and floats as 0-1, values past
+        1 clipped. Returns float32 in [0,1]; an alpha channel (if present) is
+        scaled with the color and otherwise kept.
         """
         a = np.asarray(arr)
-        # Convert to float32 for calculation
-        if a.dtype != np.float32 and a.dtype != np.float64:
+        # The type, never the values: a dark 8-bit map is not 0-1 data, and a
+        # float one that overshoots 1 (a resample's ringing) is not 0-255.
+        if a.dtype.kind in "ui":
+            a = a.astype(np.float32) / (65535.0 if a.dtype == np.uint16 else 255.0)
+        elif a.dtype != np.float32 and a.dtype != np.float64:
             a = a.astype(np.float32)
 
         alpha = None
         if a.ndim == 3 and a.shape[-1] == 4:
             alpha = a[..., 3:4]
             a = a[..., :3]
-
-        # Normalize to [0,1] if needed
-        if a.max() > 1.0:
-            a = a / 255.0
 
         a = np.clip(a, 0.0, 1.0)
         k0 = 0.04045
@@ -142,12 +144,8 @@ class _ImgColorSpaceInternal:
 
         Alpha channel (if present) is preserved untouched.
         """
-        arr = np.array(img, dtype=np.float32)
         if img.mode in ("L", "RGB", "RGBA"):
-            # Normalize to [0,1] (incl. alpha) before the helper so its
-            # `a.max() > 1.0` re-normalization gate never trips on the RGB
-            # slice and leaves alpha at 0-255 (which then clips to 255).
-            lin = cls._srgb_to_linear_np(arr / 255.0)
+            lin = cls._srgb_to_linear_np(np.asarray(img))  # uint8: alpha scales too
             lin_8 = np.clip(lin * 255.0, 0, 255).astype(np.uint8)
             return Image.fromarray(lin_8, mode=img.mode)
         # For other modes, fall back to converting to RGB

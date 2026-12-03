@@ -840,6 +840,24 @@ class ImgTest(BaseTestCase):
         self.assertEqual(result.mode, "RGBA")
         self.assertEqual(result.getpixel((0, 0))[3], 64)
 
+    def test_srgb_to_linear_reads_the_scale_by_type_not_by_value(self):
+        """Integers are read at their full scale, floats as 0-1, alpha with
+        them. Bug: the scale was guessed from the data's maximum, so an 8-bit
+        map whose brightest value is 1 read as white, and a float one that
+        overshoots 1 (a resample's ringing, a highlight) as 0-255 data: near
+        black. Fixed: 2026-12-03"""
+        dark = ImgUtils.srgb_to_linear(np.array([[0, 1]], np.uint8))
+        self.assertLess(float(dark.max()), 0.001)
+        over = ImgUtils.srgb_to_linear(np.array([0.5, 1.02], np.float32))
+        self.assertAlmostEqual(float(over[0]), 0.21404, places=4)
+        self.assertEqual(float(over[1]), 1.0)
+        deep = ImgUtils.srgb_to_linear(np.array([65535], np.uint16))
+        self.assertAlmostEqual(float(deep[0]), 1.0, places=5)
+        rgba = ImgUtils.srgb_to_linear(np.array([[[255, 255, 255, 51]]], np.uint8))
+        self.assertAlmostEqual(float(rgba[0, 0, 3]), 0.2, places=5)
+        plain = ImgUtils.srgb_to_linear([255, 0, 0])
+        self.assertAlmostEqual(float(plain[0]), 1.0, places=5)
+
     def test_gaussian_blur_preserves_float_array(self):
         """Regression: blurring a float numpy array in [0,1] must preserve its
         magnitude rather than truncating it to uint8 (all-zero) via the PIL path."""
@@ -1367,16 +1385,12 @@ class ImgTest(BaseTestCase):
         self.assertTrue(ImgUtils.are_identical(img1, img2))
 
     def test_are_identical_different_sizes(self):
-        """Test are_identical - WARNING: Only compares overlap region, not full size.
-
-        Note: ImageChops.difference only compares the overlapping region of two images.
-        If the overlapping pixels are identical, it returns True even if sizes differ.
-        """
+        """Images of different sizes are not identical. Bug: only the region
+        they share was compared (``ImageChops.difference``), so a black 50x50
+        matched a black 100x100. Fixed: 2026-12-03"""
         small = ImgUtils.create_image("RGB", (50, 50), (0, 0, 0))
         large = ImgUtils.create_image("RGB", (100, 100), (0, 0, 0))
-        # Both are black, so the overlapping 50x50 region is identical
-        # This is actual behavior - size difference is NOT detected
-        self.assertTrue(ImgUtils.are_identical(small, large))
+        self.assertFalse(ImgUtils.are_identical(small, large))
 
     def test_are_identical_different_sizes_different_colors(self):
         """Test are_identical with different sizes and colors."""
@@ -1385,12 +1399,22 @@ class ImgTest(BaseTestCase):
         self.assertFalse(ImgUtils.are_identical(small, large))
 
     def test_are_identical_different_modes(self):
-        """Test are_identical with different modes raises ValueError."""
+        """Images of different modes are not identical. Bug: the question
+        raised ValueError (``ImageChops.difference`` refuses them).
+        Fixed: 2026-12-03"""
         rgb = ImgUtils.create_image("RGB", (100, 100), (128, 128, 128))
         gray = ImgUtils.create_image("L", (100, 100), 128)
-        # ImageChops.difference raises ValueError when modes don't match
-        with self.assertRaises(ValueError):
-            ImgUtils.are_identical(rgb, gray)
+        self.assertFalse(ImgUtils.are_identical(rgb, gray))
+
+    def test_are_identical_compares_high_bit_maps(self):
+        """A 16-bit or float map is compared too. Bug: ValueError
+        (``ImageChops.difference`` refuses I, I;16 and F). Fixed: 2026-12-03"""
+        for mode, value, other in (("I;16", 30000, 15000), ("F", 0.5, 0.25)):
+            with self.subTest(mode=mode):
+                a, b = Image.new(mode, (4, 4), value), Image.new(mode, (4, 4), value)
+                self.assertTrue(ImgUtils.are_identical(a, b))
+                b.putpixel((3, 3), other)
+                self.assertFalse(ImgUtils.are_identical(a, b))
 
 
 class TestImgUtilsMemory(unittest.TestCase):
@@ -2299,9 +2323,18 @@ class ImageFormatCapabilityTest(unittest.TestCase):
 
     # --- table integrity -------------------------------------------------
     def test_derived_sets_match_table(self):
-        fmts = ImgUtils.image_formats
-        self.assertEqual(ImgUtils.recognized, tuple(fmts))
-        self.assertEqual(ImgUtils.readable, tuple(e for e, f in fmts.items() if f.read))
+        """A format's other spellings (``.tif``) are found and read as it, and
+        never offered as an output choice of their own: output combos persist
+        their choice by index. Fixed: 2026-12-03 (``.tif`` was found by no
+        scan or dialog)."""
+        fmts, aliases = ImgUtils.image_formats, ImgUtils._FORMAT_ALIASES
+        self.assertIn("tif", aliases)
+        self.assertEqual(ImgUtils.recognized, tuple(fmts) + tuple(aliases))
+        self.assertEqual(
+            ImgUtils.readable,
+            tuple(e for e, f in fmts.items() if f.read) + tuple(aliases),
+        )
+        self.assertTrue(all(fmts[target].read for target in aliases.values()))
         self.assertEqual(
             ImgUtils.writable, tuple(e for e, f in fmts.items() if f.write)
         )
@@ -4174,17 +4207,30 @@ class BitDepthAndBlurChannelRegressionTest(unittest.TestCase):
             ("YCbCr", "RGB"),
             ("LAB", "RGB"),
             ("HSV", "RGB"),
-            ("LA", "I;16"),
         ):
             with self.subTest(mode=mode):
                 out = ImgUtils.set_bit_depth(Image.new(mode, (4, 4)), "__unknown__")
                 self.assertEqual(out.mode, expected)
 
     def test_set_bit_depth_leaves_standard_modes_untouched(self):
-        for mode in ("RGB", "RGBA", "L", "1", "P"):
+        for mode in ("RGB", "RGBA", "L", "LA", "1", "P"):
             with self.subTest(mode=mode):
                 out = ImgUtils.set_bit_depth(Image.new(mode, (4, 4)), "__unknown__")
                 self.assertEqual(out.mode, mode)
+
+    def test_set_bit_depth_keeps_alpha_and_scales_high_bit_values(self):
+        """A two-band mode is a band and its alpha, and a float or 32-bit map
+        keeps its values. Bug: LA and PA (16 bits in all) were read as one
+        16-bit band and converted to I;16, their alpha dropped and an 8-bit
+        value left near black; F and I were clipped (a float 0.5 to black).
+        Fixed: 2026-12-03"""
+        pa = Image.new("RGBA", (4, 4), (10, 20, 30, 50)).convert("PA")
+        out = ImgUtils.set_bit_depth(pa, "__unknown__")
+        self.assertEqual((out.mode, out.getpixel((0, 0))), ("RGBA", (10, 20, 30, 50)))
+        la = ImgUtils.set_bit_depth(Image.new("LA", (4, 4), (100, 50)), "__unknown__")
+        self.assertEqual(la.getpixel((0, 0)), (100, 50))
+        half = ImgUtils.set_bit_depth(Image.new("F", (4, 4), 0.5), "__unknown__")
+        self.assertEqual(half.getpixel((0, 0))[:3], (128, 128, 128))
 
     def test_gaussian_blur_la_alpha_pil_path(self):
         """gaussian_blur(channel='A') on an LA image must resolve the alpha band
@@ -4441,6 +4487,35 @@ class EffectiveModeTest(unittest.TestCase):
             path = os.path.join(self.test_dir, f"j_{mode.replace(';', '')}.jpg")
             ImgUtils.save_image(Image.new(mode, (16, 16)), path)
             self.assertTrue(os.path.isfile(path), mode)
+
+    def test_every_mode_saves_to_every_pillow_container(self):
+        """Bug: PA, 32-bit integer, float, CMYK and YCbCr images raised
+        OSError or ValueError on PNG, JPEG, BMP, TGA or GIF writes (a float
+        map from numpy is mode F). Fixed: 2026-12-03"""
+        modes = ("1", "L", "LA", "P", "PA", "RGB", "RGBA", "I", "I;16", "F", "CMYK", "YCbCr")
+        for ext in ("png", "jpg", "bmp", "tga", "gif", "tiff", "webp"):
+            for mode in modes:
+                with self.subTest(ext=ext, mode=mode):
+                    path = os.path.join(self.test_dir, f"e_{mode.replace(';', '')}.{ext}")
+                    ImgUtils.save_image(Image.new(mode, (8, 8)), path)
+                    self.assertTrue(os.path.isfile(path))
+
+    def test_an_alpha_a_container_drops_is_said_unless_opaque(self):
+        """A container with no alpha (JPEG, Radiance HDR) drops it: said when
+        the alpha holds anything but opaque white -- a packed map's data, a
+        mask -- and quiet when it is opaque. Bug: always quiet.
+        Fixed: 2026-12-03"""
+        data = Image.new("RGBA", (8, 8), (10, 20, 30, 128))
+        for ext in ("jpg", "hdr"):
+            with self.subTest(ext=ext):
+                with self.assertLogs(ImgUtils.logger, "WARNING") as caught:
+                    ImgUtils.save_image(data, os.path.join(self.test_dir, f"a.{ext}"))
+                self.assertTrue(any("channel A" in m for m in caught.output), caught.output)
+        opaque = Image.new("RGBA", (8, 8), (10, 20, 30, 255))
+        with self.assertLogs(ImgUtils.logger, "WARNING") as caught:
+            ImgUtils.logger.warning("the only warning")
+            ImgUtils.save_image(opaque, os.path.join(self.test_dir, "o.jpg"))
+        self.assertEqual(len(caught.output), 1, caught.output)
 
     def test_high_entropy_jpeg_survives_optimize(self):
         """Regression: q95 + 4:4:4 + optimize=True overflowed Pillow's buffer.
@@ -4879,6 +4954,15 @@ class ChannelsCarryingDataTest(unittest.TestCase):
     def test_a_band_the_image_does_not_have_is_ignored(self):
         img = ImgUtils.create_image("RGB", (4, 4), (255, 0, 0))
         self.assertEqual(ImgUtils.channels_carrying_data(img, ("A",)), ())
+
+    def test_a_constant_alpha_short_of_opaque_is_data(self):
+        """A packed map's uniform alpha is its constant smoothness: dropped,
+        it reads as opaque, 1.0. Bug: only a VARYING band counted, so a
+        constant 0.5 went without a word. Fixed: 2026-12-03"""
+        for alpha in (0, 128):
+            with self.subTest(alpha=alpha):
+                img = ImgUtils.create_image("RGBA", (4, 4), (255, 0, 0, alpha))
+                self.assertEqual(ImgUtils.channels_carrying_data(img, ("A",)), ("A",))
 
 
 class ComposeRectTest(unittest.TestCase):

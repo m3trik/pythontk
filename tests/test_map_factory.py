@@ -365,6 +365,33 @@ class TestMapFactoryRefactored(unittest.TestCase):
         finally:
             shutil.rmtree(root, ignore_errors=True)
 
+    def test_supplement_finds_a_tif_sibling(self):
+        """Gap-fill finds a map saved as ``.tif``. Bug: the scan's patterns
+        come from ``ImgUtils.texture_file_types``, which spelled TIFF
+        ``tiff`` alone, and ``*.tiff`` never matches the ``.tif`` most tools
+        write. Fixed: 2026-12-03"""
+        root = os.path.join(self.test_dir, "discover_tif")
+        os.makedirs(root, exist_ok=True)
+        try:
+            for fn, mode, color in [
+                ("widget_BaseColor.png", "RGB", (128, 128, 128)),
+                ("widget_Roughness.tif", "L", 128),
+            ]:
+                ImgUtils.save_image(
+                    ImgUtils.create_image(mode, (8, 8), color),
+                    os.path.join(root, fn),
+                )
+            base_color = os.path.join(root, "widget_BaseColor.png")
+            sets = {MapFactory.get_base_texture_name(base_color): [base_color]}
+            result = MapFactory._supplement_sets_from_dir(sets, root)
+
+            types = {
+                MapFactory.resolve_map_type(p) for p in next(iter(result.values()))
+            }
+            self.assertIn("Roughness", types)
+        finally:
+            shutil.rmtree(root, ignore_errors=True)
+
     def test_supplement_does_not_replace_present_type(self):
         """A connected map slot is never replaced by a same-type sibling on disk."""
         base = MapFactory.get_base_texture_name(self.texture_paths[0])

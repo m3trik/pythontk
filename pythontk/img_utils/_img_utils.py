@@ -31,7 +31,7 @@ except ImportError as e:
     logging.getLogger(__name__).debug(f"# ImportError: {__file__}\n\t{e}")
     np = None  # type: ignore
 try:
-    from PIL import Image, ImageOps, ImageFilter, ImageChops, ImageDraw, ImageMode
+    from PIL import Image, ImageOps, ImageDraw, ImageMode
 except ImportError as e:
     logging.getLogger(__name__).debug(f"# ImportError: {__file__}\n\t{e}")
     # Bind EVERY name the ``try`` imports, not just ``Image``. Two reasons, and the
@@ -40,9 +40,9 @@ except ImportError as e:
     # never created is invisible to late provisioning -- blendertk's
     # ``ensure_image_deps`` installs Pillow into Blender's Python *after* pythontk is
     # already imported and then rebinds these globals, but it can only repair names
-    # that exist. Leaving them out silently broke every ImageOps/ImageChops path in
+    # that exist. Leaving them out silently broke every ImageOps path in
     # Blender even once Pillow was present.
-    Image = ImageOps = ImageFilter = ImageChops = ImageDraw = ImageMode = None  # type: ignore
+    Image = ImageOps = ImageDraw = ImageMode = None  # type: ignore
 
 # From this package:
 from pythontk.core_utils._core_utils import CoreUtils
@@ -112,8 +112,16 @@ class ImgUtils(
         "hdr": ImageFormat(True, True, "cv2"),
     }
 
-    recognized = tuple(image_formats)  # discovery / file dialogs
-    readable = tuple(e for e, f in image_formats.items() if f.read)  # load / scan
+    # A format's other spellings, each naming its row above: found and read as
+    # that format, never offered as an output choice of its own. They trail
+    # ``recognized`` / ``readable`` and stay out of ``writable``, whose order
+    # output combos persist by index.
+    _FORMAT_ALIASES: Dict[str, str] = {"tif": "tiff"}
+
+    recognized = tuple(image_formats) + tuple(_FORMAT_ALIASES)  # discovery / dialogs
+    readable = tuple(e for e, f in image_formats.items() if f.read) + tuple(
+        _FORMAT_ALIASES
+    )  # load / scan
     writable = tuple(
         e for e, f in image_formats.items() if f.write
     )  # convert / output menus
@@ -212,16 +220,29 @@ class ImgUtils(
     # that is 24-bit on disk, and its dry run would predict a mode the real run
     # could not produce. Only modes whose stored form DIFFERS are listed.
     _CONTAINER_MODE_FALLBACKS: Dict[str, Dict[str, str]] = {
+        # Holds the rest, 16-bit included; a 32-bit integer band is stored as
+        # the 16 bits Pillow's writer kept of it (its own "I" support is
+        # deprecated), a float one reduced to 8-bit.
+        "png": {"PA": "RGBA", "I": "I;16", "F": "L", "CMYK": "RGB", "YCbCr": "RGB"},
         # No grayscale and no palette; alpha survives.
         "webp": {"L": "RGB", "P": "RGB", "I;16": "RGB", "LA": "RGBA"},
         # No alpha of any kind, no palette, 8-bit only.
-        "jpg": {"LA": "L", "P": "RGB", "RGBA": "RGB", "I;16": "L"},
-        "jpeg": {"LA": "L", "P": "RGB", "RGBA": "RGB", "I;16": "L"},
-        # Writes 24-bit; alpha is dropped and 16-bit grayscale flattened.
-        "bmp": {"LA": "L", "RGBA": "RGB", "I;16": "L"},
-        "tga": {"I;16": "RGB"},
+        "jpg": {"LA": "L", "P": "RGB", "PA": "RGB", "RGBA": "RGB", "I;16": "L", "I": "L", "F": "L"},
+        "jpeg": {"LA": "L", "P": "RGB", "PA": "RGB", "RGBA": "RGB", "I;16": "L", "I": "L", "F": "L"},
+        # Writes 24-bit; alpha is dropped and high-bit grayscale flattened.
+        "bmp": {
+            "LA": "L", "PA": "RGB", "RGBA": "RGB", "I;16": "L", "I": "L", "F": "L",
+            "CMYK": "RGB", "YCbCr": "RGB",
+        },
+        "tga": {
+            "PA": "RGBA", "I;16": "RGB", "I": "RGB", "F": "RGB",
+            "CMYK": "RGB", "YCbCr": "RGB",
+        },
         # Always palettised, whatever goes in.
-        "gif": {"L": "P", "LA": "P", "RGB": "P", "RGBA": "P", "I;16": "P"},
+        "gif": {
+            "L": "P", "LA": "P", "RGB": "P", "RGBA": "P", "I;16": "P",
+            "PA": "P", "CMYK": "P", "YCbCr": "P",
+        },
         # Basis Universal (KTX2) is 8-bit LDR: 16-bit grayscale flattens (a
         # precision loss the optimizer announces), palettes unroll. The encoder
         # stages exactly this stored mode to the PNG toktx reads.
@@ -303,12 +324,14 @@ class ImgUtils(
 
     @classmethod
     def channels_carrying_data(cls, image, bands) -> Tuple[str, ...]:
-        """Which of *bands* actually hold varying data in *image*.
+        """Which of *bands* actually hold data in *image*.
 
         A dropped channel is only a LOSS if something was in it. Alpha that
         is uniformly opaque -- a lightmap, an albedo with no transparency --
         costs nothing, and warning about it trains the reader straight past
-        the line that matters.
+        the line that matters. Any other alpha is data, a constant one too:
+        a packed map's uniform 0.5 is its smoothness, and dropping it reads
+        as opaque, 1.0. Another band is data when it varies.
 
         Parameters:
             image: A PIL image.
@@ -333,7 +356,35 @@ class ImgUtils(
         return tuple(
             b
             for b in bands
-            if isinstance(extrema.get(b), tuple) and extrema[b][0] != extrema[b][1]
+            if isinstance(extrema.get(b), tuple)
+            and (extrema[b] != (255, 255) if b == "A" else extrema[b][0] != extrema[b][1])
+        )
+
+    @classmethod
+    def channel_loss_warning(cls, image, ext: str) -> Optional[str]:
+        """The warning for writing *image* to *ext* when that discards a
+        channel holding data (:meth:`channels_carrying_data`), else None.
+
+        A PACKED map is the case that matters: its alpha is a material input
+        (MSAO keeps Smoothness there), so discarding it changes how the
+        surface renders. The wording lives here, once: :meth:`save_image`
+        says it while writing, and ``MapOptimizer`` in its dry run and before
+        its own widening write.
+
+        Parameters:
+            image: A PIL image.
+            ext: The container, with or without a leading dot.
+
+        Returns:
+            str | None: The warning, or None when nothing of substance is lost.
+        """
+        ext = (ext or "").lower().lstrip(".")
+        carrying = cls.channels_carrying_data(image, cls.dropped_channels(image.mode, ext))
+        if not carrying:
+            return None
+        return (
+            f"channel {'/'.join(carrying)} carries data and is discarded by "
+            f"'{ext}' - use png, tga, tiff, webp or exr to keep it"
         )
 
     # Optional external DDS codec for block formats Pillow can't write (BC7, BC6H).
@@ -901,6 +952,10 @@ class ImgUtils(
             cls._save_dds_compressed(im, name, compression)
             return
 
+        lost = cls.channel_loss_warning(im, ext)
+        if lost:
+            cls.logger.warning(f"{os.path.basename(name)}: {lost}.")
+
         # Route float formats (EXR, HDR) through OpenCV — Pillow cannot write them.
         # Their table rows only reshape bands (never reduce a high-bit source).
         if fmt is not None and fmt.backend == "cv2":
@@ -1418,21 +1473,25 @@ class ImgUtils(
 
     @classmethod
     def are_identical(cls, imageA, imageB):
-        """Check if two images are the same.
+        """Check if two images are the same: size, mode and every pixel.
 
         Parameters:
             imageA (str/obj): An image or path to an image.
             imageB (str/obj): An image or path to an image.
 
         Returns:
-            (bool)
+            (bool) False for images of different sizes or modes. Palette
+            images compare by the colors they show, not their indices.
         """
         imA = cls.ensure_image(imageA)
         imB = cls.ensure_image(imageB)
-
-        if np.sum(np.array(ImageChops.difference(imA, imB))) == 0:
-            return True
-        return False
+        if imA.size != imB.size or imA.mode != imB.mode:
+            return False
+        if imA.mode in ("P", "PA"):
+            imA, imB = imA.convert("RGBA"), imB.convert("RGBA")
+        # Arrays, not ImageChops.difference: it refuses the high-bit modes
+        # (I, I;16, F) and compares only the region two sizes share.
+        return np.array_equal(np.asarray(imA), np.asarray(imB))
 
     @classmethod
     def resize_image(cls, image, x, y, normal_map: bool = False):
@@ -1545,7 +1604,7 @@ class ImgUtils(
             image = cls.enforce_mode(image, target_mode, allow_compatible=allow_palette)
 
         # If the image is already in a standard mode, don't mess with it based on bit depth
-        if image.mode in ("RGB", "RGBA", "L", "1", "P"):
+        if image.mode in ("RGB", "RGBA", "L", "LA", "1", "P"):
             return image
 
         # Adjust bit depth. Map the source's total bit depth to a standard,
@@ -1555,13 +1614,16 @@ class ImgUtils(
         # 'LA'/'F'/'YCbCr' converted to nonsensical targets — raising
         # ValueError ('F'->'I;32LS') or silently corrupting pixels
         # ('YCbCr'->'HSV'). A fixed canonical map avoids that.
+        # A mode with alpha keeps it: PA and La are a band and its alpha, not
+        # one 16-bit band.
         canonical = {1: "1", 8: "L", 16: "I;16", 24: "RGB", 32: "RGBA"}
         depth = cls.bit_depth.get(image.mode, 8)
-        target = canonical.get(depth, "RGB")
+        target = {"PA": "RGBA", "La": "LA"}.get(image.mode) or canonical.get(depth, "RGB")
 
         if image.mode != target:
             try:
-                image = image.convert(target)
+                # Scaled, not clipped: a float or 32-bit map keeps its values.
+                image = cls.convert_mode(image, target)
             except (ValueError, OSError):
                 # Not every source mode converts to every canonical target on
                 # every PIL build (notably 16-bit -> 'I;16'); fall back to a
@@ -1570,7 +1632,7 @@ class ImgUtils(
                 # which made this fallback dead and let the error escape; the
                 # same held for 24-bit's 'RGB' target).
                 fallback = "RGB" if target != "RGB" else "RGBA"
-                image = image.convert(fallback)
+                image = cls.convert_mode(image, fallback)
 
         return image
 
@@ -3473,7 +3535,9 @@ class ImgUtils(
         """Friendly wrapper: accepts PIL Image, numpy array, or list/tuple.
 
         - If Image: returns Image in the same mode (8-bit), converted to linear.
-        - Otherwise: converts input to numpy, applies sRGB->linear, returns numpy array float32 in [0,1].
+        - Otherwise: converts input to numpy, its scale read from its type
+          (integers at full scale: uint16 0-65535, others 0-255; floats 0-1),
+          applies sRGB->linear, returns numpy array float32 in [0,1].
         """
         return super().srgb_to_linear(data)
 

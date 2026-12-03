@@ -1322,32 +1322,18 @@ class MapOptimizer(LoggingMixin, HelpMixin):
 
     @staticmethod
     def channel_loss_warning(image: "Image.Image", ext: str) -> Optional[str]:
-        """Warn when *ext* would discard a channel of *image* that holds data.
+        """Warn when *ext* would discard a channel of *image* that holds data:
+        :meth:`ImgUtils.channel_loss_warning`, whose one wording
+        :meth:`assess` says in a dry run, :meth:`optimize_map` while writing
+        and ``ImgUtils.save_image`` for any other caller.
 
-        A dropped channel is only a loss if something was in it. Alpha that is
-        uniformly opaque — a lightmap, an albedo with no transparency — costs
-        nothing, and shouting about it would train the reader past the line
-        that matters. A PACKED map is the case that matters: its alpha is a
-        material input (MSAO keeps Smoothness there), so discarding it changes
-        how the surface renders.
-
-        The wording lives here, once, for the same reason :class:`Op` carries
-        its own ``description``: :meth:`assess` must warn about this in a dry
-        run and :meth:`optimize_map` must say the same thing while writing.
         Note it is invisible to the plan — a container's limits are not an op,
         so it can never appear in ``reasons``.
 
         Returns:
             str | None: The warning, or None when nothing of substance is lost.
         """
-        lost = ImgUtils.dropped_channels(image.mode, ext)
-        carrying = ImgUtils.channels_carrying_data(image, lost)
-        if not carrying:
-            return None
-        return (
-            f"channel {'/'.join(carrying)} carries data and is discarded by "
-            f"'{ext.lstrip('.').lower()}' - use png/tga/webp to keep it"
-        )
+        return ImgUtils.channel_loss_warning(image, ext)
 
     @staticmethod
     def format_result(
