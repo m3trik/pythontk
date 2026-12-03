@@ -1553,6 +1553,23 @@ class ImgUtils(
             im.mode, [band.resize(size, Image.Resampling.LANCZOS) for band in bands]
         )
 
+    @staticmethod
+    def fit_within(size: Tuple[int, int], max_edge: Optional[int]) -> Tuple[int, int]:
+        """*size* with its longest edge capped at *max_edge*, the other derived
+        from the aspect (rounded, at least 1): the size a texture ceiling
+        resizes to. *size* itself when it already fits, or when *max_edge* is
+        ``0`` or ``None`` (no ceiling).
+
+        Example:
+            >>> ImgUtils.fit_within((4096, 1024), 1024)
+            (1024, 256)
+        """
+        width, height = size
+        if not max_edge or max(width, height) <= max_edge:
+            return width, height
+        scale = max_edge / float(max(width, height))
+        return max(1, round(width * scale)), max(1, round(height * scale))
+
     @classmethod
     def ensure_pot(cls, image: Union[str, Image.Image]) -> Image.Image:
         """Resizes an image to the nearest Power of Two dimensions.

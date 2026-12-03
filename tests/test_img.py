@@ -5277,6 +5277,21 @@ class ResizeKeepsDataInAlphaTest(unittest.TestCase):
         np.testing.assert_allclose(ImgUtils.resize_image(im, 4, 4).getpixel((1, 1)), (180, 2), atol=1)
 
 
+class FitWithinTest(unittest.TestCase):
+    """``fit_within`` caps the longest edge, the other from the aspect: the
+    size every texture ceiling resizes to. Added: 2026-12-03"""
+
+    def test_the_longest_edge_takes_the_ceiling(self):
+        self.assertEqual(ImgUtils.fit_within((4096, 1024), 1024), (1024, 256))
+        self.assertEqual(ImgUtils.fit_within((1000, 3000), 512), (171, 512))
+        self.assertEqual(ImgUtils.fit_within((5000, 2), 100), (100, 1))
+
+    def test_a_size_that_fits_or_no_ceiling_is_kept(self):
+        for ceiling in (2048, 0, None):
+            with self.subTest(ceiling=ceiling):
+                self.assertEqual(ImgUtils.fit_within((2048, 512), ceiling), (2048, 512))
+
+
 class ResizeKeepsACutoutsEdgeTest(unittest.TestCase):
     """A cutout's alpha is coverage: ``alpha_is_transparency=True`` fills each
     hole's color from the nearest visible texel before the straight resample,

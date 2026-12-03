@@ -684,12 +684,8 @@ class _Textures:
                         if max_size
                         else secondary_max_size
                     )
-                if ceiling and max(target) > ceiling and not is_exempt:
-                    scale = ceiling / float(max(target))
-                    target = (
-                        max(1, round(target[0] * scale)),
-                        max(1, round(target[1] * scale)),
-                    )
+                if not is_exempt:
+                    target = ImgUtils.fit_within(target, ceiling)
                 # (codec, srgb) when this job takes a Basis encode, else None.
                 # A lightmap takes one only at the size it already has: it is
                 # never resampled, so only POT edges meet the snap below.

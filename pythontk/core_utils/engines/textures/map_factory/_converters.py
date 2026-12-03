@@ -633,14 +633,14 @@ class _MapConverterInternal:
             metallic = ImgUtils.set_bit_depth(metallic, "Metallic")
             roughness = ImgUtils.set_bit_depth(roughness, "Roughness")
 
-        # Optional downscale to target max dimension while preserving original if not requested
+        # Optional downscale: the longest edge to image_size, aspect kept.
         if isinstance(image_size, int) and image_size > 0:
-            if max(base_color.size) > image_size:
-                base_color = ImgUtils.resize_image(base_color, image_size, image_size)
-            if max(metallic.size) > image_size:
-                metallic = ImgUtils.resize_image(metallic, image_size, image_size)
-            if max(roughness.size) > image_size:
-                roughness = ImgUtils.resize_image(roughness, image_size, image_size)
+            base_color, metallic, roughness = (
+                ImgUtils.resize_image(m, *ImgUtils.fit_within(m.size, image_size))
+                if max(m.size) > image_size
+                else m
+                for m in (base_color, metallic, roughness)
+            )
 
         if not write_files:
             return base_color, metallic, roughness

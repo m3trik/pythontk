@@ -680,6 +680,13 @@
   },
   {
     "kind": "function",
+    "module": "pythontk.img_utils._img_utils",
+    "name": "fit_within",
+    "qualname": "ImgUtils.fit_within",
+    "tier": "bare"
+  },
+  {
+    "kind": "function",
     "module": "pythontk.iter_utils._iter_utils",
     "name": "flatten",
     "qualname": "IterUtils.flatten",

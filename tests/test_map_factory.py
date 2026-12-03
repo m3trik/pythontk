@@ -1473,6 +1473,22 @@ class TestMapFactoryImageInputRegressions(unittest.TestCase):
             sorted(os.listdir(maps)), ["mat_Glossiness.png", "mat_Specular.png"]
         )
 
+    def test_a_spec_gloss_conversion_keeps_its_aspect_under_image_size(self):
+        """``image_size`` caps the longest edge, aspect kept, as documented.
+        Bug: every map was resized to ``image_size`` square, so a 64x32 set
+        came back 16x16. Fixed: 2026-12-03"""
+        from PIL import Image
+
+        spec = Image.new("RGB", (64, 32), (128, 128, 128))
+        gloss = Image.new("L", (64, 32), 128)
+        diffuse = Image.new("RGB", (64, 32), (180, 120, 90))
+        maps = MapFactory.convert_spec_gloss_to_pbr(
+            spec, gloss, diffuse_map=diffuse, image_size=16
+        )
+        self.assertEqual([m.size for m in maps], [(16, 8)] * 3)
+        within = MapFactory.convert_spec_gloss_to_pbr(spec, gloss, image_size=64)
+        self.assertEqual([m.size for m in within], [(64, 32)] * 3)
+
     def test_a_spec_gloss_conversion_names_its_files_where_a_user_sees_it(self):
         """The written maps are the conversion's result: said at RESULT, which
         the class's default handler shows, not at INFO, which it hides."""

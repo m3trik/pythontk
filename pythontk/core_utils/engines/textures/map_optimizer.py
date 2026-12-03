@@ -178,13 +178,6 @@ class MapOptimizer(LoggingMixin, HelpMixin):
     Op = Op
 
     @staticmethod
-    def _fit_within(width: int, height: int, max_size: int) -> Tuple[int, int]:
-        """Cap the longest edge at *max_size*, deriving the other from aspect."""
-        if width >= height:
-            return max_size, max(1, round(height * max_size / width))
-        return max(1, round(width * max_size / height)), max_size
-
-    @staticmethod
     def _snap_pot(
         width: int,
         height: int,
@@ -424,7 +417,7 @@ class MapOptimizer(LoggingMixin, HelpMixin):
         # map to a square (harmless while only an explicit max_size reached it,
         # automatic for every budgeted profile once enforce_budget existed).
         resize_to: Optional[Tuple[int, int]] = (
-            cls._fit_within(width, height, max_size)
+            ImgUtils.fit_within((width, height), max_size)
             if max_size and max(width, height) > max_size
             else None
         )

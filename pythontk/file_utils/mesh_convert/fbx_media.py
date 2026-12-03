@@ -1449,8 +1449,7 @@ class FbxMedia(_FbxMediaInternal):
                     "FbxMedia: %s left at %s (mode %s)", name, image.size, image.mode
                 )
                 return None
-            scale = max_size / float(max(image.size))
-            target = tuple(max(1, round(edge * scale)) for edge in image.size)
+            target = ImgUtils.fit_within(image.size, max_size)
             # Only a filename here, no material slot: the registry classifies
             # it, and resize_image still declines a map whose texels are not
             # unit normals, so a misnamed one only costs the probe. A cutout
