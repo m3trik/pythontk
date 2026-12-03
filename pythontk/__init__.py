@@ -267,6 +267,7 @@ DEFAULT_INCLUDE = {
     # FBX reader of a record-less file share.
     "core_utils.engines.scene_export.material_record": ["MaterialFamilies"],
     "core_utils.engines.scene_export.material_reading": ["MaterialReading"],
+    "core_utils.engines.scene_export.material_corpus": ["MaterialCorpus"],
     "core_utils.engines.scene_export.export_snapshot": [
         "ExportContext",
         "ExportSnapshot",
