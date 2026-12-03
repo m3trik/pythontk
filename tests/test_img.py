@@ -1417,6 +1417,62 @@ class ImgTest(BaseTestCase):
                 self.assertFalse(ImgUtils.are_identical(a, b))
 
 
+class PixelLimitAcrossThreadsTest(unittest.TestCase):
+    """Pillow's ``MAX_IMAGE_PIXELS`` is one process-wide value, and the map
+    builders load images on threads. Each load saved it, raised it and put back
+    what it saved: a load that started inside another's saved the raised value,
+    so when the first finished first, the second opened under the restored cap
+    and was refused, then left the raised cap behind for good."""
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.dir, True)
+        self.path = os.path.join(self.dir, "twenty.png")
+        Image.new("L", (20, 20), 0).save(self.path)  # 400 pixels
+        self.addCleanup(setattr, Image, "MAX_IMAGE_PIXELS", Image.MAX_IMAGE_PIXELS)
+        Image.MAX_IMAGE_PIXELS = 100  # the process's own cap refuses 400 (over 2x)
+
+    def test_overlapping_loads_keep_their_cap_and_restore_the_process_cap(self):
+        import threading
+        from unittest import mock
+
+        real_open = Image.open
+        inside = {"a": threading.Event(), "b": threading.Event()}
+        go = {"a": threading.Event(), "b": threading.Event()}
+        errors = {}
+
+        def held_open(fp, *args, **kwargs):
+            name = threading.current_thread().name
+            inside[name].set()
+            go[name].wait(10)
+            return real_open(fp, *args, **kwargs)
+
+        def load():
+            try:
+                ImgUtils.ensure_image(self.path, max_pixels=1000)
+            except Exception as error:  # noqa: BLE001 -- asserted below
+                errors[threading.current_thread().name] = repr(error)
+
+        with mock.patch.object(Image, "open", held_open):
+            a = threading.Thread(target=load, name="a")
+            a.start()
+            self.assertTrue(inside["a"].wait(10))
+            b = threading.Thread(target=load, name="b")
+            b.start()
+            self.assertTrue(inside["b"].wait(10))
+            go["a"].set()
+            a.join(10)
+            go["b"].set()
+            b.join(10)
+
+        self.assertEqual(errors, {})
+        self.assertEqual(Image.MAX_IMAGE_PIXELS, 100)
+
+    def test_a_load_over_its_cap_is_refused(self):
+        with self.assertRaises(Image.DecompressionBombError):
+            ImgUtils.ensure_image(self.path, max_pixels=150)  # 400 > 2 x 150
+
+
 class TestImgUtilsMemory(unittest.TestCase):
     """Test ImgUtils methods with save=False (in-memory processing)."""
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import math
 import logging
+import threading
 
 # OpenEXR is enabled by the package root (pythontk/__init__.py): a call here
 # made the resolver load this module, PIL and numpy at every import.
@@ -444,30 +445,49 @@ class ImgUtils(
 
         del im
 
+    #: Pillow's ``MAX_IMAGE_PIXELS`` is one process-wide value, and the map
+    #: builders load images on threads: :meth:`_pixel_guard_lifted` counts the
+    #: loads holding it lifted, under this lock.
+    _pixel_guard_lock = threading.Lock()
+    _pixel_guard_holders: int = 0
+    _pixel_guard_saved: Optional[int] = None
+
+    @classmethod
+    @contextmanager
+    def _pixel_guard_lifted(cls):
+        """Lift Pillow's ``MAX_IMAGE_PIXELS`` for the block, so it neither
+        warns nor refuses. Holders on other threads, or nested, are counted:
+        the guard stays lifted while any holds it, and the value the first one
+        found comes back when the last leaves. A save, raise and restore per
+        call let one thread restore the cap under another mid-load (a false
+        refusal), and the last one out left its raised cap for good.
+        """
+        if not hasattr(Image, "MAX_IMAGE_PIXELS"):
+            yield
+            return
+        with cls._pixel_guard_lock:
+            if cls._pixel_guard_holders == 0:
+                cls._pixel_guard_saved = Image.MAX_IMAGE_PIXELS
+                Image.MAX_IMAGE_PIXELS = None
+            cls._pixel_guard_holders += 1
+        try:
+            yield
+        finally:
+            with cls._pixel_guard_lock:
+                cls._pixel_guard_holders -= 1
+                if cls._pixel_guard_holders == 0:
+                    Image.MAX_IMAGE_PIXELS = cls._pixel_guard_saved
+
     @classmethod
     @contextmanager
     def allow_large_images(cls):
-        """Context manager to safely load very large images.
-
-        Temporarily disables Pillow's MAX_IMAGE_PIXELS guard and suppresses
-        DecompressionBombWarning only within the context.
-        Restores original settings afterward.
+        """Context manager to load very large images: Pillow's
+        ``MAX_IMAGE_PIXELS`` guard is lifted inside it (so it neither warns nor
+        refuses) and put back after, safely across threads
+        (:meth:`_pixel_guard_lifted`).
         """
-        import warnings
-
-        # Localize warning filters to this context only
-        with warnings.catch_warnings():
-            if hasattr(Image, "DecompressionBombWarning"):
-                warnings.simplefilter("ignore", category=Image.DecompressionBombWarning)
-
-            orig_max_pixels = getattr(Image, "MAX_IMAGE_PIXELS", None)
-            if hasattr(Image, "MAX_IMAGE_PIXELS"):
-                Image.MAX_IMAGE_PIXELS = None
-            try:
-                yield
-            finally:
-                if hasattr(Image, "MAX_IMAGE_PIXELS"):
-                    Image.MAX_IMAGE_PIXELS = orig_max_pixels
+        with cls._pixel_guard_lifted():
+            yield
 
     @classmethod
     def ensure_image(
@@ -483,10 +503,10 @@ class ImgUtils(
             input_image (str | PIL.Image.Image): Image file path or loaded Image.
             mode (str, optional): Converts the image to the given mode (e.g., "L", "RGB").
             max_pixels (int | None, optional): Combined control for large-image behavior.
-                - > 0: Temporarily set Pillow's MAX_IMAGE_PIXELS to this value and suppress
-                  DecompressionBombWarning while loading (enables large image handling).
-                - 0: Do not override MAX_IMAGE_PIXELS and do not suppress warnings.
-                - None: Keep current global behavior unchanged.
+                - > 0: This load's own cap in place of Pillow's ``MAX_IMAGE_PIXELS``: an
+                  image over twice it is refused (``DecompressionBombError``), as Pillow
+                  refuses over twice its own, and nothing is warned below that.
+                - 0 or None: Pillow's own guard, as the process set it.
 
         Returns:
             PIL.Image.Image: Valid image object, optionally converted to `mode`.
@@ -499,31 +519,24 @@ class ImgUtils(
         if isinstance(input_image, (str, os.PathLike)):
             input_image = str(input_image)
             try:
-                # Manage large image safety at call-site granularity
-                import warnings
-
-                with warnings.catch_warnings():
-                    if (max_pixels is not None and max_pixels > 0) and hasattr(
-                        Image, "DecompressionBombWarning"
-                    ):
-                        warnings.simplefilter(
-                            "ignore", category=Image.DecompressionBombWarning
-                        )
-
-                    orig_max = getattr(Image, "MAX_IMAGE_PIXELS", None)
-                    try:
-                        if max_pixels is not None and hasattr(
-                            Image, "MAX_IMAGE_PIXELS"
-                        ):
-                            # 0 means no override (keep current guard), >0 apply the provided cap
-                            if max_pixels > 0:
-                                Image.MAX_IMAGE_PIXELS = max_pixels
-                            # else leave as-is
+                if max_pixels:
+                    # This call's own cap, checked here as Pillow checks its
+                    # global one (refused over twice the cap), with the global
+                    # lifted: setting it per call raced the other threads'.
+                    with cls._pixel_guard_lifted():
                         image = Image.open(input_image)
+                        pixels = image.size[0] * image.size[1]
+                        if pixels > 2 * max_pixels:
+                            image.close()
+                            raise Image.DecompressionBombError(
+                                f"Image size ({pixels} pixels) exceeds limit of "
+                                f"{2 * max_pixels} pixels, could be decompression "
+                                "bomb DOS attack."
+                            )
                         image.load()  # Force read the image (PIL is lazy)
-                    finally:
-                        if hasattr(Image, "MAX_IMAGE_PIXELS"):
-                            Image.MAX_IMAGE_PIXELS = orig_max
+                else:  # None or 0: Pillow's own guard, as the process set it
+                    image = Image.open(input_image)
+                    image.load()
             except IOError as e:
                 raise IOError(
                     f"Unable to load image from path '{input_image}'. Error: {e}"
