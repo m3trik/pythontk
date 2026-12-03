@@ -193,6 +193,59 @@ class TestTheEntry(unittest.TestCase):
         entry = MaterialReading.entry({"name": "Bare", "family": "pbr", "maps": []}, files=["C:/t/a_Roughness.png"])
         self.assertEqual(entry, {"name": "Bare", "family": "pbr", "maps": [], "files": ["C:/t/a_Roughness.png"]})
 
+    def test_a_readings_values_cross_in_its_entry(self):
+        props = {"base_color": [0.2, 0.4, 0.6], "roughness": 0.45, "coat_weight": 0.5}
+        entry = MaterialReading.entry({"name": "Flat", "family": "pbr", "props": props, "maps": []}, objects=["Box"])
+        self.assertEqual(entry, {"name": "Flat", "family": "pbr", "props": props, "maps": [], "objects": ["Box"]})
+        self.assertEqual(MaterialReading.check(entry), [])
+
+
+class TestTheChannelsAReceiverDrives(unittest.TestCase):
+    """``driven``: the channels a receiver's shader takes a map on, of what it
+    placed. A reading's value of one is not set (``MaterialWalk.inputs``)."""
+
+    def test_a_stated_map_drives_its_channel(self):
+        maps = [
+            {"channel": "baseColor", "file": "C:/t/product.png"},
+            {"channel": "roughness", "file": "C:/t/product.png", "output": "a", "scale": -1.0, "bias": 1.0},
+        ]
+        self.assertEqual(MaterialReading.driven(maps), ["baseColor", "roughness"])
+
+    def test_a_file_placed_by_name_drives_every_channel_its_name_says(self):
+        self.assertEqual(MaterialReading.driven(files=["C:/t/Crate_Roughness.png"]), ["roughness"])
+        self.assertEqual(
+            sorted(MaterialReading.driven(files=["C:/t/Crate_ORM.png"])),
+            ["ambientOcclusion", "metallic", "roughness"],
+        )
+        self.assertEqual(
+            sorted(MaterialReading.driven(files=["C:/t/Crate_Albedo_Transparency.png"])),
+            ["baseColor", "opacity"],
+        )
+
+    def test_a_file_whose_name_says_nothing_drives_none(self):
+        self.assertEqual(MaterialReading.driven(files=["C:/t/product.png"]), [])
+
+    def test_each_channel_is_listed_once_the_stated_first(self):
+        maps = [{"channel": "roughness", "file": "C:/t/product.png", "output": "g"}]
+        files = ["C:/t/Crate_ORM.png", "C:/t/Crate_BaseColor.png"]
+        found = MaterialReading.driven(maps, files)
+        self.assertEqual(found[0], "roughness")
+        self.assertEqual(sorted(found), ["ambientOcclusion", "baseColor", "metallic", "roughness"])
+
+    def test_nothing_placed_drives_nothing(self):
+        self.assertEqual(MaterialReading.driven(), [])
+        self.assertEqual(MaterialReading.driven(None, None), [])
+
+    def test_a_value_of_a_driven_channel_is_not_an_input(self):
+        from pythontk import MaterialWalk
+
+        row = {"values": {"baseColor": "base_color", "specularRoughness": "roughness", "coat": "coat_weight"}}
+        props = {"base_color": [0.2, 0.4, 0.6], "roughness": 0.45, "coat_weight": 0.5}
+        driven = MaterialReading.driven(files=["C:/t/Crate_Roughness.png"])
+        self.assertEqual(
+            MaterialWalk.inputs(row, props, driven), {"baseColor": [0.2, 0.4, 0.6], "coat": 0.5}
+        )
+
 
 class TestTheOlderEntry(unittest.TestCase):
     """The shape hand-offs wrote before the reading, read for one release: its

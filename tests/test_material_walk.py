@@ -733,5 +733,144 @@ class TestFromADocument(unittest.TestCase):
         self.assertEqual(document, before)
 
 
+#: A host's shader whose row says which of its inputs holds which value of the
+#: family: most by the number as it is, one in another unit by its scale, one
+#: under either of two names (a version of the host renamed it), and a color
+#: beside the sampler that takes its map.
+VALUED = {
+    "Picture": TABLE["Picture"],
+    "Glossy": {
+        "kind": "shader",
+        "inputs": {"Tint": "baseColor", "Sampler": "baseColor", "Rough": "roughness", "Glow": "emission"},
+        "values": {
+            "Tint": "base_color",
+            "Rough": "roughness",
+            "Level": {"name": "specular_weight", "scale": 2.0},
+            "Glow": "emission_color",
+            "Old Glow": "emission_color",
+            "Glow Strength": "emission_weight",
+        },
+    },
+}
+
+_TEX = {"id": "Tex", "type": "Picture", "image": {"file": "a.png"}}
+
+
+class TestValuesRead(unittest.TestCase):
+    """A shader row's ``values``: the inputs that hold the family's values,
+    read into the reading's ``props``."""
+
+    def _read(self, values, links=(), nodes=(), shader=None, **kwargs):
+        document = _document([*nodes, {"id": "Shader", "type": "Glossy", "values": values}], list(links))
+        return MaterialWalk.read(MaterialWalk.graph(document, VALUED, shader=shader), name="m", **kwargs)
+
+    def test_each_value_is_read_under_the_familys_name(self):
+        reading = self._read({"Tint": [0.2, 0.4, 0.6], "Rough": 0.25, "Sheen": 3.0})
+        self.assertEqual(reading["props"], {"base_color": [0.2, 0.4, 0.6], "roughness": 0.25})
+        self.assertEqual(MaterialReading.check(reading), [])
+
+    def test_a_value_in_another_unit_is_scaled(self):
+        self.assertEqual(self._read({"Level": 0.25})["props"], {"specular_weight": 0.5})
+
+    def test_a_color_is_three_numbers(self):
+        # A host's color with an alpha, and one its API hands back as a list of one.
+        self.assertEqual(self._read({"Tint": [0.2, 0.4, 0.6, 1.0]})["props"], {"base_color": [0.2, 0.4, 0.6]})
+        self.assertEqual(self._read({"Tint": [[0.2, 0.4, 0.6]]})["props"], {"base_color": [0.2, 0.4, 0.6]})
+
+    def test_what_is_no_number_is_left_out(self):
+        self.assertNotIn("props", self._read({"Tint": "red", "Rough": None, "Level": True, "Glow": [1, "x", 0]}))
+
+    def test_a_shader_with_no_values_states_none(self):
+        self.assertNotIn("props", self._read({}))
+
+    def test_a_value_whose_input_a_node_feeds_is_left_out(self):
+        noise = {"id": "Noise", "type": "Cloud"}
+        reading = self._read({"Tint": [1, 0, 0], "Rough": 0.5}, [("Noise", "Color", "Shader", "Rough")], [noise])
+        self.assertEqual(reading["props"], {"base_color": [1.0, 0.0, 0.0]})
+
+    def test_a_value_one_component_of_whose_input_is_fed_is_left_out(self):
+        link = {"source": "Tex", "output": "Color", "target": "Shader", "input": "TintR", "input_of": ["Tint", 0]}
+        document = _document([_TEX, {"id": "Shader", "type": "Glossy", "values": {"Tint": [1, 0, 0], "Rough": 0.5}}], [])
+        document["links"] = [link]
+        self.assertEqual(MaterialWalk.read(MaterialWalk.graph(document, VALUED))["props"], {"roughness": 0.5})
+
+    def test_a_value_on_a_channel_a_map_drives_is_left_out(self):
+        # The map is on the channel's sampler: the color beside it is not what shows.
+        reading = self._read({"Tint": [1, 0, 0], "Rough": 0.5}, [("Tex", "Color", "Shader", "Sampler")], [_TEX])
+        self.assertEqual(reading["maps"], [{"channel": "baseColor", "file": "a.png"}])
+        self.assertEqual(reading["props"], {"roughness": 0.5})
+
+    def test_a_weight_no_channel_holds_stays_beside_the_map(self):
+        reading = self._read({"Glow": [1, 1, 1], "Glow Strength": 2.0}, [("Tex", "Color", "Shader", "Glow")], [_TEX])
+        self.assertEqual(reading["props"], {"emission_weight": 2.0})
+
+    def test_values_handed_in_stand_over_the_graphs(self):
+        reading = self._read({"Tint": [1, 1, 1], "Rough": 0.25}, props={"roughness": 0.9})
+        self.assertEqual(reading["props"], {"base_color": [1.0, 1.0, 1.0], "roughness": 0.9})
+
+    def test_only_the_materials_shader_states_values(self):
+        other = {"id": "Other", "type": "Glossy", "values": {"Rough": 0.9, "Level": 1.0}}
+        reading = self._read({"Rough": 0.25}, nodes=[other], shader="Shader")
+        self.assertEqual(reading["props"], {"roughness": 0.25})
+
+    def test_a_table_asks_for_the_inputs_its_values_are_read_from(self):
+        self.assertEqual(
+            MaterialWalk.asks(VALUED), ("Glow", "Glow Strength", "Level", "Old Glow", "Rough", "Tint")
+        )
+
+
+class TestValuesSet(unittest.TestCase):
+    """``MaterialWalk.inputs``: a reading's values as a shader's inputs hold
+    them, by the same row they are read by."""
+
+    ROW = VALUED["Glossy"]
+
+    def test_each_value_goes_to_the_input_that_holds_it(self):
+        self.assertEqual(
+            MaterialWalk.inputs(self.ROW, {"base_color": [0.2, 0.4, 0.6], "roughness": 0.25}),
+            {"Tint": [0.2, 0.4, 0.6], "Rough": 0.25},
+        )
+
+    def test_a_scaled_value_is_set_in_the_hosts_unit(self):
+        self.assertEqual(MaterialWalk.inputs(self.ROW, {"specular_weight": 0.5}), {"Level": 0.25})
+
+    def test_every_input_that_holds_a_value_is_named(self):
+        # Two names of one value: the host sets the one its version has.
+        self.assertEqual(
+            MaterialWalk.inputs(self.ROW, {"emission_color": [1, 0, 0]}),
+            {"Glow": [1.0, 0.0, 0.0], "Old Glow": [1.0, 0.0, 0.0]},
+        )
+
+    def test_a_value_on_a_channel_a_map_drives_is_not_set(self):
+        props = {"base_color": [1, 0, 0], "roughness": 0.3}
+        self.assertEqual(MaterialWalk.inputs(self.ROW, props, driven=["baseColor"]), {"Rough": 0.3})
+
+    def test_a_weight_no_channel_holds_is_set_beside_the_map(self):
+        props = {"emission_color": [1, 1, 1], "emission_weight": 2.0}
+        self.assertEqual(MaterialWalk.inputs(self.ROW, props, driven=["emission"]), {"Glow Strength": 2.0})
+
+    def test_a_value_the_shader_has_no_input_for_is_not_set(self):
+        self.assertEqual(MaterialWalk.inputs(self.ROW, {"coat_weight": 1.0, "roughness": 0.3}), {"Rough": 0.3})
+
+    def test_a_base_weight_the_shader_has_no_input_for_goes_into_its_color(self):
+        props = {"base_color": [0.8, 0.4, 0.2], "base_weight": 0.5}
+        self.assertEqual(MaterialWalk.inputs(self.ROW, props), {"Tint": [0.4, 0.2, 0.1]})
+
+    def test_a_base_weight_the_shader_holds_is_set_as_it_is(self):
+        row = {"kind": "shader", "values": {"Tint": "base_color", "Weight": "base_weight"}}
+        props = {"base_color": [0.8, 0.4, 0.2], "base_weight": 0.5}
+        self.assertEqual(MaterialWalk.inputs(row, props), {"Tint": [0.8, 0.4, 0.2], "Weight": 0.5})
+
+    def test_what_is_read_is_what_is_set(self):
+        held = {"Tint": [0.2, 0.4, 0.6], "Rough": 0.25, "Level": 0.3, "Glow": [1.0, 0.5, 0.0], "Glow Strength": 4.0}
+        document = _document([{"id": "Shader", "type": "Glossy", "values": held}], [])
+        props = MaterialWalk.read(MaterialWalk.graph(document, VALUED))["props"]
+        self.assertEqual(MaterialWalk.inputs(self.ROW, props), {**held, "Old Glow": [1.0, 0.5, 0.0]})
+
+    def test_a_row_of_no_values_sets_nothing(self):
+        self.assertEqual(MaterialWalk.inputs({"kind": "shader"}, {"roughness": 0.3}), {})
+        self.assertEqual(MaterialWalk.inputs(self.ROW, None), {})
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -675,7 +675,7 @@ class Gltf2FbxTestCase(unittest.TestCase):
         <material>_Base_Color -- the Blender pull's naming."""
         _, _, manifest, report = self._convert()
         entries = manifest.get(HandoffManifest.MATERIALS)
-        self.assertEqual([e["name"] for e in entries], ["Mat_A"])
+        self.assertEqual([e["name"] for e in entries], ["Mat_A", "Mat_B"])
         entry = entries[0]
         # The entry is the material's reading: each image by the channel it
         # drives and the component glTF reads that role from.
@@ -707,6 +707,106 @@ class Gltf2FbxTestCase(unittest.TestCase):
         )
         self.assertEqual(report["textures"], 2)
 
+    def _materials(self, materials):
+        """The manifest's entries of the test scene converted with *materials*
+        in place of its own two, by name."""
+        builder = scene_builder(animated=False)
+        builder.gltf["materials"] = materials
+        _, _, manifest, _ = self._convert(builder)
+        return {entry["name"]: entry for entry in manifest.get(HandoffManifest.MATERIALS)}
+
+    def test_a_material_with_no_texture_is_an_entry_of_its_values(self):
+        """An untextured material had no entry, so its metal and roughness --
+        which FBX's lambert cannot hold -- never crossed. Its factors are its
+        reading's values (``props``), in glTF's own defaults. Fixed: 2026-12-03."""
+        entries = self._materials(
+            [
+                {"name": "Mat A", "pbrMetallicRoughness": {}},
+                {
+                    "name": "Mat B",
+                    "pbrMetallicRoughness": {
+                        "baseColorFactor": [1, 0, 0, 0.25],
+                        "metallicFactor": 0.75,
+                        "roughnessFactor": 0.35,
+                    },
+                    "emissiveFactor": [0.5, 0.25, 0],
+                    "extensions": {"KHR_materials_emissive_strength": {"emissiveStrength": 4.0}},
+                },
+            ]
+        )
+        self.assertEqual(
+            entries["Mat_B"]["props"],
+            {
+                "base_color": [1.0, 0.0, 0.0],
+                "metallic": 0.75,
+                "roughness": 0.35,
+                "emission_color": [0.5, 0.25, 0.0],
+                "emission_weight": 4.0,
+            },
+        )
+        # glTF's own defaults where the material says nothing.
+        self.assertEqual(
+            entries["Mat_A"]["props"],
+            {
+                "base_color": [1.0, 1.0, 1.0],
+                "metallic": 1.0,
+                "roughness": 1.0,
+                "emission_color": [0.0, 0.0, 0.0],
+                "emission_weight": 1.0,
+            },
+        )
+        for entry in entries.values():
+            self.assertEqual((entry["maps"], entry["shader_type"]), ([], "gltf_pbr"))
+            self.assertEqual(MaterialReading.check(entry), [])
+            self.assertTrue(entry["objects"], "the objects that wear it are bound")
+
+    def test_the_carriers_material_agrees_with_its_entry_on_an_unnamed_color(self):
+        """A material that names no base color is glTF's default, white: the
+        FBX's own material said 0.8 gray where its entry said 1.0, so a
+        receiver that read no manifest got another color. Fixed: 2026-12-03."""
+        builder = scene_builder(animated=False)
+        builder.gltf["materials"] = [{"name": "Mat A"}, {"name": "Mat B"}]
+        _, fbx, manifest, _ = self._convert(builder)
+        stated = {e["name"]: e["props"]["base_color"] for e in manifest.get(HandoffManifest.MATERIALS)}
+        for material in self._objects(fbx, "Material"):
+            self.assertEqual(self._p70(material, "DiffuseColor"), stated[self._name(material)])
+            self.assertEqual(self._p70(material, "DiffuseColor"), [1.0, 1.0, 1.0])
+
+    def test_an_opacity_is_stated_only_where_the_material_blends(self):
+        entries = self._materials(
+            [
+                {"name": "Mat A", "alphaMode": "BLEND", "pbrMetallicRoughness": {"baseColorFactor": [1, 1, 1, 0.25]}},
+                {"name": "Mat B", "pbrMetallicRoughness": {"baseColorFactor": [1, 1, 1, 0.25]}},
+            ]
+        )
+        self.assertEqual(entries["Mat_A"]["props"]["opacity"], 0.25)
+        self.assertNotIn("opacity", entries["Mat_B"]["props"])
+
+    def test_a_factor_over_its_texture_is_not_stated(self):
+        """glTF multiplies a factor into its texture; a reading states the map
+        alone, and a value only where no map drives its channel."""
+        entries = self._materials(
+            [
+                {
+                    "name": "Mat A",
+                    "alphaMode": "BLEND",
+                    "pbrMetallicRoughness": {
+                        "baseColorFactor": [0.5, 0.5, 0.5, 0.5],
+                        "baseColorTexture": {"index": 0},
+                        "metallicRoughnessTexture": {"index": 1},
+                    },
+                    "emissiveFactor": [1, 1, 1],
+                    "emissiveTexture": {"index": 0},
+                },
+                {"name": "Mat B"},
+            ]
+        )
+        self.assertEqual(entries["Mat_A"]["props"], {"emission_weight": 1.0})
+        self.assertEqual(
+            sorted(m["channel"] for m in entries["Mat_A"]["maps"]),
+            ["baseColor", "emission", "metallic", "opacity", "roughness"],
+        )
+
     def test_empties_are_recorded_for_the_locator_repair(self):
         _, _, manifest, _ = self._convert()
         empties = {e["name"] for e in manifest.get(HandoffManifest.EMPTIES)}
@@ -725,6 +825,12 @@ class Gltf2FbxTestCase(unittest.TestCase):
         self.assertEqual(report["textures_missing"], 1)
         self.assertIn("textures (not decoded)", report["skipped"])
         self.assertEqual(len(self._objects(fbx, "Geometry")), 2)
+        # Its entry says so, and states no value in the map's place: the base
+        # color is the image's, which a receiver must not build from a factor.
+        entry = manifest.get(HandoffManifest.MATERIALS)[0]
+        self.assertNotIn("baseColor", [m["channel"] for m in entry["maps"]])
+        self.assertNotIn("base_color", entry["props"])
+        self.assertEqual(entry["unread"], ["baseColor: its image could not be decoded"])
 
     def _webp_builder(self):
         """Texture 0's image as WebP -- what EXT_texture_webp ships, and what

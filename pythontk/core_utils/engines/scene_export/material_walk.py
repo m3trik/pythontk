@@ -44,12 +44,20 @@ host reads a plain map of that channel by (a host that feeds a scalar from an
 image's red). A map that reaches the channel by exactly that component is
 stated as the whole image, so the same material reads the same in every host.
 
+A shader node may hold ``props`` too: its values in its family's vocabulary
+(``MaterialFamilies.VALUE_CHANNELS``), which the reading states where no map
+drives the value's channel.
+
 A host need not draw this form by hand: :meth:`MaterialWalk.graph` maps its
 capture of a material (a :class:`~pythontk.MaterialGraph` document that kept
-its files) onto it, by a table of the host's own node types.
+its files) onto it, by a table of the host's own node types. The same table
+says which input of a shader holds which value, so one row reads a shader's
+values (:meth:`MaterialWalk.graph`) and sets them (:meth:`MaterialWalk.inputs`).
 """
 
-from typing import Any, Dict, List, Mapping, Optional, Tuple
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Tuple
+
+from pythontk.core_utils.engines.scene_export.material_record import MaterialFamilies
 
 
 class MaterialWalk:
@@ -109,16 +117,27 @@ class MaterialWalk:
             name: The material's name.
             family: Its shading family (``MaterialFamilies.FAMILIES``), as the
                 host that dumped it knows it.
-            props: Its values in that family's vocabulary.
+            props: Its values in that family's vocabulary, which stand over
+                those the graph's shader holds.
 
         Returns:
             A ``MaterialReading``'s mapping: ``name``, ``family``, ``maps``,
-            ``props`` when given, and ``unread`` when something was.
+            ``props`` (the shader's own values, less each on a channel a map
+            drives, under those given) when there are any, and ``unread``
+            when something was.
         """
         found, unread = cls._maps(graph)
         reading: Dict[str, Any] = {"name": name, "family": family, "maps": [stated for stated, _ in found]}
-        if props:
-            reading["props"] = dict(props)
+        channels = MaterialFamilies.VALUE_CHANNELS.get(family) or {}
+        driven = {stated["channel"] for stated, _ in found}
+        held: Dict[str, Any] = {}
+        for node in graph.get("nodes") or ():
+            if node.get("kind") == "shader":
+                held.update(node.get("props") or {})
+        held = {value: number for value, number in held.items() if channels.get(value) not in driven}
+        held.update(props or {})
+        if held:
+            reading["props"] = held
         if unread:
             reading["unread"] = unread
         return reading
@@ -261,8 +280,8 @@ class MaterialWalk:
                 an end is one component of a plug: ``output_of`` or
                 ``input_of``, ``[the plug, 0, 1 or 2]``, for a host whose
                 plugs have a child per component.
-            table: ``{node type: {"kind", "outputs", "inputs", "plain"}}``:
-                what a node of that type is (one of :attr:`KINDS`;
+            table: ``{node type: {"kind", "outputs", "inputs", "plain",
+                "values"}}``: what a node of that type is (one of :attr:`KINDS`;
                 :attr:`GROUP_INPUT` or :attr:`GROUP_OUTPUT` for the nodes of a
                 group's own tree where it meets the graph around it), the
                 host's names for its outputs and inputs by this form's
@@ -275,7 +294,13 @@ class MaterialWalk:
                 may follow what the node holds: ``{"by": the name of one of
                 its settings or values, "when": {what it holds, as text: the
                 answer}, "else": the answer}``; no answer is no kind, or no
-                such end.
+                such end. A shader's ``values`` are ``{the host's name for an
+                input: the value of the family it holds}`` (``base_color``),
+                or ``{"name": the value, "scale": what the host's number is
+                multiplied by to state it}`` where the host keeps another
+                unit: its ``props`` are those inputs' numbers, where the
+                document states one and nothing feeds the input (a color is
+                its three components).
             shader: The id of the node the material renders through, where a
                 graph holds more than one of a shader's type; the others are
                 then listed by their type. Absent: each is a shader.
@@ -303,6 +328,17 @@ class MaterialWalk:
         held: Dict[str, Mapping[str, Any]] = {}  # a node's own entry in the document
         owner: Dict[str, Optional[str]] = {}  # a tree's input or output node -> its group
         cls._open(document, table, "", None, shader, nodes, raw, kinds, entries, held, owner)
+        # A shader's values: what its inputs hold, where nothing feeds them
+        # (whole, or by a component).
+        fed: Dict[str, set] = {}
+        for _, _, _, dst, slot, in_part in raw:
+            fed.setdefault(dst, set()).update((slot, in_part[0]) if in_part else (slot,))
+        for stated in nodes:
+            rows = (entries.get(stated["id"]) or {}).get("values")
+            if stated.get("kind") == "shader" and rows:
+                props = cls._props(held[stated["id"]], rows, fed.get(stated["id"], ()))
+                if props:
+                    stated["props"] = props
 
         opened = "(group)"
         feeds = {(dst, slot): (src, output, part) for src, output, part, dst, slot, _ in raw}
@@ -459,11 +495,101 @@ class MaterialWalk:
                 )
             )
 
+    # ------------------------------------------------------------- values
+    @classmethod
+    def inputs(
+        cls,
+        row: Optional[Mapping[str, Any]],
+        props: Optional[Mapping[str, Any]],
+        driven: Iterable[str] = (),
+        family: str = "pbr",
+    ) -> Dict[str, Any]:
+        """What a shader's inputs hold for a reading's *props*, by the shader's
+        row of a host's table: ``{the host's name for an input: its number}``,
+        in the host's unit. The other way of what :meth:`graph` reads by the
+        row's ``values``, so a value read and set by one row is the same number.
+
+        Parameters:
+            row: The shader's row (``{"values": ...}``, :meth:`graph`).
+            props: A reading's values in *family*'s vocabulary.
+            driven: The channels a map of the reading drives: a value of one
+                (``MaterialFamilies.VALUE_CHANNELS``) is left out.
+            family: The family the values are of.
+
+        A value the row names no input for is left out, but for a base weight:
+        it goes into the base color, which is what such a shader shows. Every
+        input the row names for a value is listed (two names of one value: a
+        host sets the one its version has). A color is three numbers; the
+        host fits the number to the input (a scalar into a color fills it).
+        """
+        channels = MaterialFamilies.VALUE_CHANNELS.get(family) or {}
+        driven = set(driven or ())
+        rows = [(name, *cls._value_row(answer)) for name, answer in ((row or {}).get("values") or {}).items()]
+        held = {
+            value: cls._number(number)
+            for value, number in (props or {}).items()
+            if channels.get(value) not in driven
+        }
+        weight, color = held.get("base_weight"), held.get("base_color")
+        takes_weight = any(value == "base_weight" for _, value, _ in rows)
+        if not takes_weight and isinstance(weight, float) and isinstance(color, list):
+            held["base_color"] = [component * weight for component in color]
+        found: Dict[str, Any] = {}
+        for name, value, scale in rows:
+            number = held.get(value)
+            if number is None or not scale:
+                continue
+            found[name] = [component / scale for component in number] if isinstance(number, list) else number / scale
+        return found
+
+    @classmethod
+    def _props(cls, node: Mapping[str, Any], rows: Mapping[str, Any], fed) -> Dict[str, Any]:
+        """The values *node* holds, by its row's ``values`` (*rows*): each
+        input's number under the value it holds, less an input in *fed* (a
+        node feeds it) and one the node states no number for; where two inputs
+        hold one value, the first the row names."""
+        stated = node.get("values") or {}
+        props: Dict[str, Any] = {}
+        for name, answer in rows.items():
+            if name in fed or name not in stated:
+                continue
+            value, scale = cls._value_row(answer)
+            number = cls._number(stated[name], scale)
+            if value and number is not None:
+                props.setdefault(value, number)
+        return props
+
+    @staticmethod
+    def _value_row(answer: Any) -> Tuple[Optional[str], float]:
+        """``(the family's value, the scale that states it)`` of one answer of
+        a row's ``values``."""
+        if isinstance(answer, Mapping):
+            return answer.get("name"), float(answer.get("scale", 1.0))
+        return answer, 1.0
+
+    @staticmethod
+    def _number(value: Any, scale: float = 1.0) -> Any:
+        """*value* times *scale* as a reading states a number: a float, or a
+        color's three; ``None`` for what is neither. A host may hand a
+        compound back as a list of one, and a color with an alpha."""
+
+        def is_number(item: Any) -> bool:
+            return isinstance(item, (int, float)) and not isinstance(item, bool)
+
+        if isinstance(value, (list, tuple)) and len(value) == 1 and isinstance(value[0], (list, tuple)):
+            value = value[0]
+        if is_number(value):
+            return float(value) * scale
+        if isinstance(value, (list, tuple)) and len(value) >= 3 and all(is_number(item) for item in value[:3]):
+            return [float(item) * scale for item in value[:3]]
+        return None
+
     @classmethod
     def asks(cls, table: Mapping[str, Mapping[str, Any]]) -> Tuple[str, ...]:
-        """The names *table*'s choices follow (each ``by``), once each,
-        sorted: what a host's listing of a node must state for :meth:`graph`
-        to read it, where stating every value a node holds costs too much."""
+        """The names *table*'s choices follow (each ``by``) and its shaders'
+        values are read from (each of a row's ``values``), once each, sorted:
+        what a host's listing of a node must state for :meth:`graph` to read
+        it, where stating every value a node holds costs too much."""
         found = set()
 
         def within(answer: Any) -> None:
@@ -479,6 +605,7 @@ class MaterialWalk:
             for names in ("outputs", "inputs"):
                 for answer in (row.get(names) or {}).values():
                     within(answer)
+            found.update(str(name) for name in row.get("values") or ())
         return tuple(sorted(found))
 
     @staticmethod

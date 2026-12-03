@@ -1137,5 +1137,36 @@ class TestFromGltf(unittest.TestCase):
         self.assertEqual(self.GLTF, before)
 
 
+class TestTheValuesAHandOffCarries(unittest.TestCase):
+    """``MaterialFamilies.VALUE_CHANNELS``: a family's values a hand-off
+    carries, each by the channel whose map stands in for it."""
+
+    def test_each_is_a_value_of_its_family(self):
+        for family, values in MaterialFamilies.VALUE_CHANNELS.items():
+            self.assertLessEqual(set(values), set(MaterialFamilies.PROPS[family]), family)
+
+    def test_each_channel_is_one_the_map_registry_names(self):
+        from pythontk.core_utils.engines.textures.map_registry import MapRegistry
+
+        for values in MaterialFamilies.VALUE_CHANNELS.values():
+            for value, channel in values.items():
+                if channel is not None:
+                    self.assertIsNotNone(MapRegistry.resolve_type_from_channel(channel), value)
+
+    def test_a_channel_holds_one_value(self):
+        for values in MaterialFamilies.VALUE_CHANNELS.values():
+            channels = [channel for channel in values.values() if channel is not None]
+            self.assertEqual(len(channels), len(set(channels)))
+
+    def test_the_surface_values_and_the_lobes_a_plain_material_needs(self):
+        values = MaterialFamilies.VALUE_CHANNELS["pbr"]
+        self.assertEqual(values["base_color"], "baseColor")
+        self.assertEqual(values["specular_weight"], "specularWeight")
+        self.assertEqual(values["coat_roughness"], "coatRoughness")
+        # A weight or an index is beside any map: no channel is its own.
+        for value in ("base_weight", "emission_weight", "specular_ior", "coat_ior"):
+            self.assertIsNone(values[value], value)
+
+
 if __name__ == "__main__":
     unittest.main()

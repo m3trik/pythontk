@@ -126,7 +126,7 @@ class TestVersions(_SidecarCase):
     """A reader says which versions it reads, and refuses any other by number."""
 
     def test_the_version_every_producer_writes(self):
-        self.assertEqual(HandoffManifest.VERSION, 3)
+        self.assertEqual(HandoffManifest.VERSION, 4)
         self.assertLessEqual(HandoffManifest.OLDEST, HandoffManifest.VERSION)
 
     def test_a_version_this_reader_reads_is_not_refused(self):

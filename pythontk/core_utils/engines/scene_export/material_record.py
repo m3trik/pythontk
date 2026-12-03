@@ -390,7 +390,10 @@ class MaterialFamilies:
       or the opacity colour: :meth:`opacity_scalar`), ``opacity_driven``,
       ``transmission`` (its weight: the record states none, and says so), and
       optionally ``alpha_mode`` / ``alpha_cutoff``, ``normal_scale`` and
-      ``uv_offset`` / ``uv_scale`` (the maps' UV transform);
+      ``uv_offset`` / ``uv_scale`` (the maps' UV transform); and the lobes'
+      values a hand-off carries and the record does not state, by OpenPBR's
+      own parameter names (``specular_weight``, ``coat_roughness``, ...:
+      :attr:`VALUE_CHANNELS`);
     - ``stingray_pbs`` -- a StingrayPBS by its own attribute names
       (``use_color_map``, ``base_color``, ``emissive_intensity``, the opacity
       graph's ``opacity`` or ``mask_threshold``, ``uv_offset``,
@@ -447,6 +450,13 @@ class MaterialFamilies:
             "double_sided",
             "uv_offset",
             "uv_scale",
+            "specular_weight",
+            "specular_color",
+            "specular_ior",
+            "coat_weight",
+            "coat_color",
+            "coat_roughness",
+            "coat_ior",
         ),
         "stingray_pbs": (
             "use_color_map",
@@ -477,6 +487,45 @@ class MaterialFamilies:
             "Shininess",
         ),
         "unlit": ("color", "opacity", "opacity_driven"),
+    }
+
+    #: Family -> the values a hand-off carries (``MaterialWalk`` reads them off
+    #: a shader by its host's table, and an engine sets them by the same), each
+    #: by the logical channel whose map stands in for it: a value is never read
+    #: from, or set on, a channel a map drives. ``None``: a weight or an index
+    #: no channel of a reading holds, so it is carried beside any map.
+    #:
+    #: Each is in OpenPBR's unit and range, but the emission weight (below).
+    #: The names the family had are kept; a lobe's are OpenPBR's own. Beside
+    #: each: OpenPBR's parameter where the name differs, then the ratified
+    #: glTF property that states the same, and where the two differ.
+    VALUE_CHANNELS: Dict[str, Dict[str, Optional[str]]] = {
+        "pbr": {
+            "base_color": "baseColor",  # baseColorFactor's RGB
+            "base_weight": None,  # glTF has none: its base color is the product
+            "metallic": "metallic",  # base_metalness; metallicFactor
+            "roughness": "roughness",  # specular_roughness; roughnessFactor
+            "emission_color": "emission",  # emissiveFactor
+            # What the emission color is multiplied by, 1 showing it as it
+            # is: Standard Surface's emission weight, a Principled BSDF's
+            # strength, KHR_materials_emissive_strength (a multiplier with no
+            # unit). OpenPBR's emission_luminance is in nits, a thousand of
+            # them rendering as a weight of 1: a host whose shader holds nits
+            # states that scale in its table's row.
+            "emission_weight": None,
+            "opacity": "opacity",  # geometry_opacity; baseColorFactor's alpha
+            # transmission_weight; KHR_materials_transmission.transmissionFactor
+            "transmission": "transmission",
+            # KHR_materials_specular.specularFactor (a texture holds it in its alpha)
+            "specular_weight": "specularWeight",
+            "specular_color": "specular",  # KHR_materials_specular.specularColorFactor
+            "specular_ior": None,  # KHR_materials_ior.ior
+            "coat_weight": "coat",  # KHR_materials_clearcoat.clearcoatFactor
+            "coat_color": "coatColor",  # glTF has none: its coat has no color
+            # KHR_materials_clearcoat.clearcoatRoughnessFactor
+            "coat_roughness": "coatRoughness",
+            "coat_ior": None,  # glTF has none: its coat's index is 1.5
+        },
     }
 
     #: The conversion of FBX's legacy models: FBX2glTF's (Phong and Blinn

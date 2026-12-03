@@ -118,7 +118,9 @@ class HandoffManifest(_HandoffManifestInternal):
     #: a section, which :meth:`carries` already answers without a number.
     #: 3: a :attr:`MATERIALS` entry is a ``MaterialReading`` and what binds it
     #: (``MaterialReading.entry``), where it listed files and a channel for some.
-    VERSION = 3
+    #: 4: a reading states its shader's values (``props``), so a conversion
+    #: cached before it did is no answer for one asked now.
+    VERSION = 4
     #: The oldest version this reader still reads: an older entry shape is read
     #: for one release (``MaterialReading.from_entry``).  A document of any
     #: other number is refused (:attr:`refused`).

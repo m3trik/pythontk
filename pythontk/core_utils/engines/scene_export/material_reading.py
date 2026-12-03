@@ -12,7 +12,9 @@ it, the source shader's type, what the reader could not place, the images no
 map states), the entry a hand-off's manifest holds for a material
 (:meth:`MaterialReading.entry`). One shape, declared here, so a delivery and a
 hand-off describe one material in one vocabulary; a receiver asks
-:meth:`MaterialReading.placement` how its engine takes one.
+:meth:`MaterialReading.placement` how its engine takes one, and
+:meth:`MaterialReading.driven` which channels what it placed drives, so it sets
+the reading's value on no other.
 
 Nothing here is a vocabulary of its own:
 
@@ -231,6 +233,34 @@ class MaterialReading(SchemaSpec):
         kept = {key: value for key, value in found.items() if key == "maps" or value not in (None, [], {}, "")}
         order = {key: index for index, key in enumerate(cls._ENTRY_ORDER)}
         return dict(sorted(kept.items(), key=lambda item: order.get(item[0], len(order))))
+
+    @classmethod
+    def driven(
+        cls, maps: Optional[Iterable[Mapping[str, Any]]] = (), files: Optional[Iterable[str]] = ()
+    ) -> List[str]:
+        """The logical channels a receiver's shader takes a map on, of what it
+        placed: each of *maps* (built as stated) by its channel, and each of
+        *files* (placed by name) by every channel its name says it holds
+        (``MapRegistry.channel_reads``; the files read as one set, as an
+        engine reads them). A value of the reading on one of these is the
+        map's to give, never set (``MaterialWalk.inputs``).
+
+        Parameters:
+            maps: The stated maps the receiver built.
+            files: The files it placed by name.
+
+        Returns:
+            Each channel once, the stated maps' first.
+        """
+        from pythontk.core_utils.engines.textures.map_factory._map_factory import MapFactory
+        from pythontk.core_utils.engines.textures.map_registry import MapRegistry
+
+        found = [str(stated["channel"]) for stated in maps or () if stated.get("channel")]
+        named = [str(file) for file in files or () if file]
+        types = MapFactory.resolve_map_types(list(dict.fromkeys(named))) if named else {}
+        for file in named:
+            found.extend(MapRegistry.channel_reads(types.get(file)))
+        return list(dict.fromkeys(found))
 
     @classmethod
     def from_entry(cls, entry: Mapping[str, Any]) -> Dict[str, Any]:
