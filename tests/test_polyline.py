@@ -263,6 +263,78 @@ class TestOrderPoints(unittest.TestCase):
         self.assertEqual(points, [[0.0, 0, 0], [5.0, 0, 0], [1.0, 0, 0]])
 
 
+class TestOrderPointsFromEnd(unittest.TestCase):
+    """A walk begun mid-path ran to one end and jumped back: an edge path
+    whose first edge sat mid-tube built its chain folded over itself.
+    Added: 2026-12-03"""
+
+    # Along x, the first point in the middle.
+    LINE = [[5, 0, 0], [6, 0, 0], [4, 0, 0], [7, 0, 0], [3, 0, 0], [8, 0, 0], [2, 0, 0]]
+
+    def test_a_walk_begun_mid_path_folds(self):
+        xs = [p[0] for p in Polyline.order_points(self.LINE)]
+        self.assertNotEqual(xs, sorted(xs))
+        self.assertNotEqual(xs, sorted(xs, reverse=True))
+
+    def test_from_end_walks_it_in_order(self):
+        xs = [p[0] for p in Polyline.order_points(self.LINE, from_end=True)]
+        self.assertIn(xs, (sorted(xs), sorted(xs, reverse=True)))
+
+    def test_the_end_nearer_the_first_point_leads(self):
+        line = [[3, 0, 0]] + [[x, 0, 0] for x in range(10) if x != 3]
+        self.assertEqual(Polyline.order_points(line, from_end=True)[0], [0, 0, 0])
+        ends = [[0, 0, 0]] + [[x, 0, 0] for x in range(1, 10)]
+        ordered = Polyline.order_points(ends, from_end=True)
+        self.assertEqual([p[0] for p in ordered], list(range(10)))
+        self.assertEqual(ordered, Polyline.order_points(ends))
+
+    def test_dedupe_consecutive_collapses_near_points(self):
+        pts = [[0, 0, 0], [0, 0, 0.0001], [1, 0, 0], [1, 0, 0], [2, 0, 0]]
+        self.assertEqual(
+            Polyline.dedupe_consecutive(pts), [[0, 0, 0], [1, 0, 0], [2, 0, 0]]
+        )
+        self.assertEqual(Polyline.dedupe_consecutive([]), [])
+
+
+class TestTube(unittest.TestCase):
+    """The tube queries both hosts' Tube Rig ran as copies -- the axis under a
+    wall point, the radius -- written once over an injected closest-point
+    query. One host's edge path skipped the axis and rigged the wall.
+    Added: 2026-12-03"""
+
+    @staticmethod
+    def closest(point):
+        """An open tube of radius 1 along x, from 0 to 10: its nearest wall
+        point and outward normal."""
+        x, y, z = point
+        r = math.hypot(y, z)
+        ny, nz = (y / r, z / r) if r > 1e-12 else (1.0, 0.0)
+        return (min(10.0, max(0.0, x)), ny, nz), (0.0, ny, nz)
+
+    def test_wall_points_move_onto_the_axis(self):
+        seeds = [(2.0, 1.0, 0.0), (5.0, 0.0, 1.0), (8.0, -0.7071068, 0.7071068)]
+        for seed, center in zip(seeds, Polyline.center_in_tube(seeds, self.closest, 1.0)):
+            self.assertAlmostEqual(center[0], seed[0], places=6)
+            self.assertLess(math.hypot(center[1], center[2]), 1e-6, center)
+
+    def test_an_inner_point_moves_onto_the_axis(self):
+        (center,) = Polyline.center_in_tube([(4.0, 0.3, -0.2)], self.closest, 1.0)
+        self.assertLess(math.hypot(center[1], center[2]), 1e-6, center)
+
+    def test_no_answer_leaves_a_seed_where_it_was(self):
+        self.assertEqual(
+            Polyline.center_in_tube([(1, 2, 3)], lambda _p: None, 1.0), [[1.0, 2.0, 3.0]]
+        )
+
+    def test_the_radius_is_read_off_the_interior(self):
+        line = [(float(x), 0.0, 0.0) for x in range(11)]
+        self.assertAlmostEqual(Polyline.tube_radius(line, self.closest, 1.0), 1.0)
+        short = [(0.0, 0.0, 0.0), (1.0, 0.0, 0.0)]
+        self.assertAlmostEqual(Polyline.tube_radius(short, self.closest, 1.0), 1.0)
+        self.assertIsNone(Polyline.tube_radius(line[:1], self.closest, 1.0))
+        self.assertIsNone(Polyline.tube_radius(line, lambda _p: None, 1.0))
+
+
 class TestSimplify(unittest.TestCase):
     def test_simplify_collapses_straight_run(self):
         # collinear points collapse to just the two endpoints

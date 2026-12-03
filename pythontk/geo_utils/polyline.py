@@ -144,12 +144,18 @@ class Polyline:
         points: List[List[float]],
         closed_path: bool = False,
         distance_metric: Optional[Callable[[List[float], List[float]], float]] = None,
+        from_end: bool = False,
     ) -> List[List[float]]:
         """Order scattered points into a continuous path (greedy nearest-neighbor).
 
         Starts at the first point and repeatedly appends the nearest remaining
         one — turning an unordered set into a polyline. Resolving a DCC selection
         into points hands the cloud here to sequence it.
+
+        A walk begun mid-path runs to one end, then jumps back and folds over
+        itself. With *from_end* the path is walked twice: once to find its far
+        end, then from that end, the end nearer the first point leading -- a
+        selection begun mid-tube still comes back in order.
 
         Parameters:
             points (List): The points to order. Each entry may be a plain
@@ -158,6 +164,8 @@ class Polyline:
             closed_path (bool): Append the start point at the end (closed loop).
             distance_metric: Optional callable ``(p1, p2) -> float``. Defaults to
                 Euclidean distance that handles both forms above.
+            from_end (bool): Start at an end of the path rather than at the
+                first point (above); the order of an open path.
 
         Returns:
             List: Ordered points (same element type as the input) forming a
@@ -178,17 +186,139 @@ class Polyline:
                     dx, dy, dz = p1[0] - p2[0], p1[1] - p2[1], p1[2] - p2[2]
                 return (dx * dx + dy * dy + dz * dz) ** 0.5
 
-        sorted_points = [points.pop(0)]
-        while points:
-            last_point = sorted_points[-1]
-            next_point = min(points, key=lambda p: distance_metric(p, last_point))
-            sorted_points.append(next_point)
-            points.remove(next_point)
+        def walk(path: list, rest: list) -> list:
+            while rest:
+                last_point = path[-1]
+                next_point = min(rest, key=lambda p: distance_metric(p, last_point))
+                path.append(next_point)
+                rest.remove(next_point)
+            return path
+
+        first = points.pop(0)
+        sorted_points = walk([first], points)
+        if from_end and len(sorted_points) > 2:
+            sorted_points = walk([sorted_points[-1]], sorted_points[:-1])
+            if distance_metric(sorted_points[-1], first) < distance_metric(
+                sorted_points[0], first
+            ):
+                sorted_points.reverse()
 
         if closed_path:
             sorted_points.append(sorted_points[0])
 
         return sorted_points
+
+    @staticmethod
+    def dedupe_consecutive(points: Sequence, min_dist: float = 0.001) -> list:
+        """*points* without each one closer than *min_dist* to the one kept
+        before it -- a ring's edges, refined onto its center
+        (:meth:`center_in_tube`), collapse to one point. Points keep their own
+        type; each is read by index."""
+        result = []
+        for p in points or ():
+            if not result or Polyline._segment_length(result[-1], p) > min_dist:
+                result.append(p)
+        return result
+
+    @staticmethod
+    def center_in_tube(
+        seeds: Sequence[Sequence[float]],
+        closest: Callable[
+            [Vec], Optional[Tuple[Sequence[float], Sequence[float]]]
+        ],
+        probe: float,
+        iterations: int = 3,
+    ) -> List[List[float]]:
+        """*seeds* moved onto the axis of the tube *closest* describes: each
+        pass averages the nearest wall and the wall across from it.
+
+        A seed on the wall itself (an edge's midpoint), whose nearest wall is
+        itself, first steps inward along the wall's normal by half *probe*.
+        The algorithm is host-free; each host supplies the query.
+
+        Parameters:
+            seeds: Points inside the tube or on its wall, world space; read by
+                index, so a DCC point type passes.
+            closest: ``point -> (wall point, outward wall normal)`` for the
+                nearest point of the tube's surface, or ``None`` for no answer
+                (a host's closest-point-on-mesh query).
+            probe: An upper bound on the tube's radius -- half the smallest
+                dimension of its bounding box.
+            iterations: Refinement passes; 2-3 converge.
+
+        Returns:
+            One ``[x, y, z]`` per seed, in their order.
+        """
+        centers = [[float(p[0]), float(p[1]), float(p[2])] for p in seeds]
+        for _ in range(iterations):
+            refined = []
+            for center in centers:
+                near = closest(tuple(center))
+                if near is None:
+                    refined.append(center)
+                    continue
+                wall, normal = near
+                to_wall = [float(wall[i]) - center[i] for i in range(3)]
+                gap = math.sqrt(sum(v * v for v in to_wall))
+                if gap < 1e-6:
+                    length = math.sqrt(sum(float(v) ** 2 for v in normal))
+                    if length < 1e-6:
+                        refined.append(center)
+                        continue
+                    step = probe * 0.5 / length
+                    refined.append([center[i] - float(normal[i]) * step for i in range(3)])
+                    continue
+                # Past the far wall, so its nearest wall is that one.
+                across = closest(tuple(center[i] - to_wall[i] * 3 for i in range(3)))
+                if across is None:
+                    refined.append(center)
+                    continue
+                refined.append([(float(wall[i]) + float(across[0][i])) / 2 for i in range(3)])
+            centers = refined
+        return centers
+
+    @classmethod
+    def tube_radius(
+        cls,
+        centerline: Sequence[Sequence[float]],
+        closest: Callable[
+            [Vec], Optional[Tuple[Sequence[float], Sequence[float]]]
+        ],
+        probe: float,
+    ) -> Optional[float]:
+        """The radius of the tube *centerline* runs through: the median
+        distance from its points to the wall *closest* finds
+        (:meth:`center_in_tube`'s query).
+
+        Points within *probe* of either end are left out: their nearest wall
+        is the end cap, which reads near zero. A tube too short for interior
+        points is read at its arc midpoint; at most about 15 points are read.
+
+        Returns:
+            The radius, or ``None`` when no point reached a wall.
+        """
+        pts = [[float(p[0]), float(p[1]), float(p[2])] for p in centerline or ()]
+        if len(pts) < 2:
+            return None
+        arc = cls.cumulative_lengths(pts)
+        total = arc[-1]
+        if total < 1e-6:
+            return None
+        interior = [p for p, d in zip(pts, arc) if d >= probe and total - d >= probe]
+        if not interior:  # shorter than ~2 radii: the arc midpoint
+            interior = [cls._point_at_cum(pts, arc, total / 2.0)]
+        dists = []
+        for p in interior[:: max(1, len(interior) // 15)]:
+            near = closest(tuple(p))
+            if near is None:
+                continue
+            gap = cls._segment_length(near[0], p)
+            if gap > 1e-6:
+                dists.append(gap)
+        if not dists:
+            return None
+        dists.sort()
+        return dists[len(dists) // 2]
 
     # ------------------------------------------------------------- measure
 
