@@ -3312,9 +3312,30 @@
   },
   {
     "kind": "class",
+    "module": "pythontk.core_utils.engines.scene_export.material_corpus",
+    "name": "MaterialCorpus",
+    "qualname": "MaterialCorpus",
+    "tier": "root"
+  },
+  {
+    "kind": "class",
     "module": "pythontk.core_utils.engines.scene_export.material_record",
     "name": "MaterialFamilies",
     "qualname": "MaterialFamilies",
+    "tier": "root"
+  },
+  {
+    "kind": "class",
+    "module": "pythontk.core_utils.engines.scene_export.material_reading",
+    "name": "MaterialReading",
+    "qualname": "MaterialReading",
+    "tier": "root"
+  },
+  {
+    "kind": "class",
+    "module": "pythontk.core_utils.engines.scene_export.material_walk",
+    "name": "MaterialWalk",
+    "qualname": "MaterialWalk",
     "tier": "root"
   },
   {

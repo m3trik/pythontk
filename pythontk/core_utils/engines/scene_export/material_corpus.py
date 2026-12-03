@@ -26,6 +26,8 @@ import struct
 import zlib
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
+from pythontk.core_utils.engines.scene_export.material_walk import MaterialWalk
+
 
 def _case(
     name: str,
@@ -54,31 +56,11 @@ class MaterialCorpus:
     """Shading-graph cases, their expected readings, and the rule that judges
     what a reader stated."""
 
-    #: The abstract node kinds a case is drawn in.
-    KINDS = ("image", "separate", "invert", "normal_map", "bump", "mix", "group", "shader")
-
-    #: An output a node of each kind has; a shader has none.
-    OUTPUTS = {
-        "image": ("rgb", "a"),
-        "separate": ("r", "g", "b"),
-        "invert": ("out",),
-        "normal_map": ("out",),
-        "bump": ("out",),
-        "mix": ("out",),
-        "group": ("out",),
-        "shader": (),
-    }
-
-    #: The inputs a node of each kind takes (a shader's are logical channels).
-    INPUTS = {
-        "image": (),
-        "separate": ("in",),
-        "invert": ("in",),
-        "normal_map": ("in",),
-        "bump": ("in",),
-        "mix": ("a", "b"),
-        "group": (),
-    }
+    #: The form a case's graph is drawn in is the walk's own (``MaterialWalk``):
+    #: its node kinds, and each kind's outputs and inputs.
+    KINDS = MaterialWalk.KINDS
+    OUTPUTS = MaterialWalk.OUTPUTS
+    INPUTS = MaterialWalk.INPUTS
 
     #: What a host may or may not be able to build.
     FEATURES = ("group", "packed", "tiles", "split")
