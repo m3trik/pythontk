@@ -1603,6 +1603,87 @@ class TestShotEdge(_SequencerTest):
         self.assertTrue(dirty)
 
 
+class _RetimeRecorder(ShotSequencer):
+    """Bounds only; records each retime handed to the scene."""
+
+    def __init__(self, *a, **kw):
+        self.retimes = []
+        super().__init__(*a, **kw)
+
+    def scale_shot_keys(self, old_start, old_end, new_start, new_end):
+        self.retimes.append((old_start, old_end, new_start, new_end))
+
+    def scale_object_keys(self, obj, old_start, old_end, new_start, new_end):
+        self.retimes.append((obj, old_start, old_end, new_start, new_end))
+
+
+class TestARetimeKeepsAFrame(_SequencerTest):
+    """A retime squeezed under one frame stops at one, as an editor's clip
+    stops at its least length; the edge that moved further gives way.
+
+    Bug: retimed into no span, every key landed on one frame and each curve
+    kept one of them.  A [1, 10] Shift-dragged past its start (a gap's left
+    edge, which the overlay does not hold at the shot's start) was stored
+    [1, 1] and its keys retimed [1, 10] -> [1, 1].
+    """
+
+    SEQUENCER = _RetimeRecorder
+
+    def test_a_shift_end_edge_past_the_start_stops_a_frame_from_it(self):
+        self.assertTrue(self.seq.set_shot_edge(self.sid("A"), new_end=-5, scale=True))
+        self.assertBounds(("A", 1, 2), ("B", 15, 30), ("C", 35, 50))
+        self.assertEqual(self.seq.retimes, [(1, 10, 1, 2)])
+
+    def test_a_shift_start_edge_past_the_end_stops_a_frame_from_it(self):
+        self.assertTrue(self.seq.set_shot_edge(self.sid("B"), new_start=40, scale=True))
+        self.assertBounds(("A", 1, 10), ("B", 29, 30), ("C", 35, 50))
+        self.assertEqual(self.seq.retimes, [(15, 30, 29, 30)])
+
+    def test_both_shift_edges_clamped_onto_a_neighbour_keep_a_frame(self):
+        """The clamp carried both edges onto C's start; the start gives way."""
+        self.seq.set_shot_edge(self.sid("B"), new_start=40, new_end=60, scale=True)
+        self.assertBounds(("A", 1, 10), ("B", 34, 35), ("C", 35, 50))
+        self.assertEqual(self.seq.retimes, [(15, 30, 34, 35)])
+
+    def test_a_bound_only_edge_still_stops_at_zero_duration(self):
+        """No key moves, so nothing collapses (TestShotEdge pins the bounds)."""
+        self.seq.set_shot_edge(self.sid("B"), new_end=3)
+        self.assertBounds(("A", 1, 10), ("B", 15, 15), ("C", 35, 50))
+        self.assertEqual(self.seq.retimes, [])
+
+    def test_resize_shot_to_a_point_keeps_a_frame(self):
+        self.seq.resize_shot(self.sid("B"), 20, 20)
+        self.assertBounds(("A", 6, 15), ("B", 20, 21), ("C", 26, 41))
+        self.assertEqual(self.seq.retimes, [(15, 30, 20, 21)])
+
+    def test_set_shot_duration_of_zero_keeps_a_frame(self):
+        self.seq.set_shot_duration(self.sid("A"), 0)
+        self.assertBounds(("A", 1, 2), ("B", 7, 22), ("C", 27, 42))
+        self.assertEqual(self.seq.retimes, [(1, 10, 1, 2)])
+
+    def test_a_negative_set_shot_duration_keeps_a_frame(self):
+        self.seq.set_shot_duration(self.sid("A"), -5)
+        self.assertBounds(("A", 1, 2), ("B", 7, 22), ("C", 27, 42))
+        self.assertEqual(self.seq.retimes, [(1, 10, 1, 2)])
+
+    def test_resize_object_to_a_point_keeps_a_frame(self):
+        self.seq.resize_object(self.sid("B"), "b", 15, 30, 20, 20)
+        self.assertEqual(self.seq.retimes, [("b", 15, 30, 20, 21)])
+
+    def test_resize_object_normalizes_an_inverted_range(self):
+        """As resize_shot does: a reversed span would play the keys backwards."""
+        self.seq.resize_object(self.sid("B"), "b", 15, 30, 25, 18)
+        self.assertEqual(self.seq.retimes, [("b", 15, 30, 18, 25)])
+
+    def test_a_shot_already_under_a_frame_is_not_grown_by_the_floor(self):
+        """The floor is the shot's own span where that is less: a drag that
+        shrinks never grows it."""
+        self.seq.set_shot_edge(self.sid("B"), new_end=3)  # B [15, 15]
+        self.assertFalse(self.seq.set_shot_edge(self.sid("B"), new_start=20, scale=True))
+        self.assertBounds(("A", 1, 10), ("B", 15, 15), ("C", 35, 50))
+        self.assertEqual(self.seq.retimes, [])
+
+
 class _EdgeScene(_Recording):
     """Objects that MOVE over a frame window each (``movers``)."""
 

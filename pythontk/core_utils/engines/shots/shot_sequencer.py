@@ -78,6 +78,10 @@ _EPS = 1e-6
 _CONTENT_REACH = 1.0e7
 # Frames within which a key is ON a frame: the DCC writers' own tolerance.
 _KEY_TOL = 1.0e-3
+# The least span a retime leaves (frames), as an editor's clip stops at its
+# least length: retimed into none, every key lands on one frame and each curve
+# keeps one of them.
+_RETIME_FLOOR = 1.0
 
 _log = logging.getLogger(__name__)
 
@@ -2757,14 +2761,19 @@ class ShotSequencer(_ShotSequencerHooks):
             old_start: Original first frame of the object segment.
             old_end: Original last frame of the object segment.
             new_start: Desired first frame after the resize.
-            new_end: Desired last frame after the resize.
+            new_end: Desired last frame after the resize.  An inverted
+                range is swapped, and one under a frame keeps a frame
+                (:meth:`_floored_span`).
         """
         shot = self.shot_by_id(shot_id)
         if shot is None:
             raise ValueError(f"No shot with id {shot_id}")
 
-        new_start = self.store.snap(new_start)
-        new_end = self.store.snap(new_end)
+        # Normalized as resize_shot does: a reversed span plays the keys
+        # backwards.
+        snap = self.store.snap
+        new_start, new_end = sorted((snap(new_start), snap(new_end)))
+        new_start, new_end = self._floored_span(old_start, old_end, new_start, new_end)
 
         # Ripple FIRST by however much the shot's envelope has to grow, then
         # scale: a key scaled past the old end into the neighbour's window
@@ -2797,18 +2806,20 @@ class ShotSequencer(_ShotSequencerHooks):
 
         Parameters:
             shot_id: ID of the shot to resize.
-            new_duration: Desired duration in frames.
+            new_duration: Desired duration in frames; under one frame it
+                is one (:meth:`_floored_span`).
         """
         shot = self.shot_by_id(shot_id)
         if shot is None:
             raise ValueError(f"No shot with id {shot_id}")
 
-        delta = new_duration - shot.duration
+        old_end = shot.end
+        _start, new_end = self._floored_span(
+            shot.start, old_end, shot.start, self.store.snap(shot.start + new_duration)
+        )
+        delta = new_end - old_end
         if abs(delta) < _EPS:
             return
-
-        old_end = shot.end
-        new_end = self.store.snap(shot.start + new_duration)
 
         # A growing end ripples FIRST and a shrinking one AFTER the scale --
         # see :meth:`resize_shot` (and its pending bounds).
@@ -2836,7 +2847,8 @@ class ShotSequencer(_ShotSequencerHooks):
         Both edges may move.  Keyframes are scaled from the old range
         into the new one.  Downstream shots are shifted by any change
         in the tail, and upstream shots are shifted by any change in
-        the head.
+        the head.  A range under one frame keeps one, the edge that moved
+        further giving way (:meth:`_floored_span`).
 
         Parameters:
             shot_id: ID of the shot to resize.
@@ -2858,6 +2870,7 @@ class ShotSequencer(_ShotSequencerHooks):
         if new_end < new_start:
             new_start, new_end = new_end, new_start
         old_start, old_end = shot.start, shot.end
+        new_start, new_end = self._floored_span(old_start, old_end, new_start, new_end)
         if abs(new_start - old_start) < _EPS and abs(new_end - old_end) < _EPS:
             return
 
@@ -2912,6 +2925,41 @@ class ShotSequencer(_ShotSequencerHooks):
             # follow it or be cleaned up.
             self.reconcile_system_edits()
         self.store.mark_dirty()
+
+    @staticmethod
+    def _floored_span(
+        old_start: float,
+        old_end: float,
+        new_start: float,
+        new_end: float,
+        room: Tuple[Optional[float], Optional[float]] = (None, None),
+    ) -> Optional[Tuple[float, float]]:
+        """``(new_start, new_end)`` for a retime of ``[old_start, old_end]``,
+        widened to the least span a retime leaves: one frame, or the old span
+        where that is less, so a drag that shrinks never grows a shot.
+        Retimed into none, every key would land on one frame and each curve
+        keep one of them.  The edge that moved further gives way and stops
+        that far from the other, as an editor's clip stops at its least
+        length.
+
+        Parameters:
+            room: ``(lo, hi)``, the neighbours' facing bounds the span may
+                not cross (``None``: open on that side).
+
+        Returns:
+            The span, or ``None`` when *room* cannot hold it either way.
+        """
+        floor = min(_RETIME_FLOOR, max(old_end - old_start, 0.0))
+        if new_end - new_start >= floor - _EPS:
+            return new_start, new_end
+        lo, hi = room
+        tries = [(new_start, new_start + floor), (new_end - floor, new_end)]
+        if abs(new_end - old_end) < abs(new_start - old_start):
+            tries.reverse()  # the start moved further: it gives way
+        for start, end in tries:
+            if (lo is None or start >= lo - _EPS) and (hi is None or end <= hi + _EPS):
+                return start, end
+        return None
 
     def _pin_retimed_seams(self, shot, head_delta: float, tail_delta: float) -> int:
         """Pin the pose every content curve plays on each FLUSH seam of *shot*
@@ -3224,9 +3272,10 @@ class ShotSequencer(_ShotSequencerHooks):
         Behind every edge gesture that moves no other shot -- Ctrl and Shift
         on a gap edge, Ctrl on the active shot's own edge, the inner edge of
         a gap-body drag.  The value is snapped through the store and clamped
-        at the shot's opposite edge (zero duration is the floor): an edge
-        dragged past the far one would store inverted bounds and hand
-        :meth:`scale_shot_keys` an inverted range.
+        at the shot's opposite edge (zero duration is the floor; a retime
+        keeps a frame, :meth:`_floored_span`): an edge dragged past the far
+        one would store inverted bounds and hand :meth:`scale_shot_keys` an
+        inverted range.
 
         ``scale=False`` moves the bound and leaves every key where it is, so
         the frames that change hands take their keys with them: an object
@@ -3326,6 +3375,19 @@ class ShotSequencer(_ShotSequencerHooks):
             # before the shot's own are (maintainer 2026-10-12, "same rule"):
             # left there, the retimed shot was written across them.
             ns, ne = self._closing_edges(shot, prev, nxt, ns, ne, retime=True)
+            floored = self._floored_span(
+                old_s,
+                old_e,
+                ns,
+                ne,
+                room=(
+                    None if prev is None else prev.end,
+                    None if nxt is None else nxt.start,
+                ),
+            )
+            if floored is None:
+                return False
+            ns, ne = floored
         if abs(ns - old_s) < _EPS and abs(ne - old_e) < _EPS:
             return False
 
