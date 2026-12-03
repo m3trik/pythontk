@@ -317,8 +317,8 @@ class ImgUtils(
         # WebP stores an "L" map as RGB, which replicates the single channel
         # rather than truncating it. A band only disappears when the stored
         # mode has no counterpart carrying its data, and widening always has
-        # one — "L"/"P" -> RGB replicate or unroll, "RGB" -> "P" quantises but
-        # keeps colour, "I;16" -> "L" loses precision, not a channel. Across
+        # one — "L"/"P" -> RGB replicate or unroll, "RGB" -> "P" quantizes but
+        # keeps color, "I;16" -> "L" loses precision, not a channel. Across
         # every entry in _CONTAINER_MODE_FALLBACKS that leaves alpha as the one
         # band a container genuinely discards.
         return tuple(b for b in have if b == "A" and b not in kept)
@@ -535,11 +535,11 @@ class ImgUtils(
 
         Pillow implements ``I;16`` / ``I`` -> ``L`` (and every 8-bit mode) as a
         CLIP at 255 and ``F`` -> ``L`` as a truncation, so a 16-bit map of
-        30000 (46% grey) converted to 255 and a float one of 0.5 to 0. Here a
+        30000 (46% gray) converted to 255 and a float one of 0.5 to 0. Here a
         16-bit, 32-bit integer or float grayscale source reaching an 8-bit
         mode is first reduced at its value (:meth:`convert_i_to_l`,
         :meth:`convert_f_to_l`); a conversion between high-bit modes, or from
-        an 8-bit one, is Pillow's own. The one place a source is normalised
+        an 8-bit one, is Pillow's own. The one place a source is normalized
         to a mode: :meth:`ensure_image` with a *mode* goes through it.
 
         Parameters:
@@ -911,7 +911,7 @@ class ImgUtils(
         Raises:
             ValueError: *name* names a format this class can read but not write.
             OSError: an EXR/HDR write failed (see :meth:`_save_via_cv2`), or a
-                16-bit colour TIFF write (:meth:`_save_high_bit_depth`).
+                16-bit color TIFF write (:meth:`_save_high_bit_depth`).
         """
         im = cls.ensure_image(image, mode)  # Now allows optional mode conversion
 
@@ -970,8 +970,8 @@ class ImgUtils(
         effective = cls.effective_mode(im.mode, ext)
         if effective != im.mode:
             if effective == "P" and im.mode in ("RGB", "L"):
-                # ADAPTIVE, not Pillow's default 216-colour WEB palette. This
-                # fallback replaced "let GifImagePlugin quantise on the way
+                # ADAPTIVE, not Pillow's default 216-color WEB palette. This
+                # fallback replaced "let GifImagePlugin quantize on the way
                 # out", which used an adaptive palette -- a bare convert("P")
                 # does not, and measured 49/255 max (19.4 mean) round-trip
                 # error on a gradient against the writer's own 17/2.76. A
@@ -982,7 +982,7 @@ class ImgUtils(
                 # ``quantize()``, which accepts only RGB and L and raises
                 # ``ValueError: image has wrong mode`` on the LA / RGBA / I;16
                 # entries this same table maps to P. Those keep the plain
-                # convert, i.e. exactly their previous behaviour -- the
+                # convert, i.e. exactly their previous behavior -- the
                 # measured regression is on the RGB path.
                 im = im.convert(effective, palette=Image.Palette.ADAPTIVE)
             else:
@@ -1494,14 +1494,14 @@ class ImgUtils(
             x (int): Size in the x coordinate.
             y (int): Size in the y coordinate.
             normal_map (bool): Resample as a tangent-space normal map: in
-                float, renormalised to unit length, then encoded to 8 bits. A
+                float, renormalized to unit length, then encoded to 8 bits. A
                 plain 8-bit Lanczos clips its overshoot at hard edges, which
                 bends those normals -- measured on a production 4K atlas
                 halved, 0.07% of texels off by more than 3 degrees (worst
-                56); renormalised, every texel stays within 0.4 degrees. Only
+                56); renormalized, every texel stays within 0.4 degrees. Only
                 an 8-bit RGB/RGBA map whose texels are outward unit vectors
                 takes this path (alpha resamples as usual); anything else,
-                a two-channel XY map or a mislabelled colour map included,
+                a two-channel XY map or a mislabelled color map included,
                 resizes plainly.
 
         Returns:
@@ -1858,7 +1858,7 @@ class ImgUtils(
         Parameters:
             image (str/obj): An image or path to an image, 8 bits a channel (its alpha is kept).
             swaps (list): The bands, each ``{"hue": 124, "to": 26, "width": 25, "saturation": 1.0, "value": 1.0}``:
-                the band's centre and its new hue in degrees, its half-width in degrees (default 30), and the
+                the band's center and its new hue in degrees, its half-width in degrees (default 30), and the
                 scales on a pixel's own saturation and value (default 1.0: kept), each result clamped to 1. A
                 ``None`` is a band that moves nothing (:meth:`swap_colors` gives one for a From with no hue).
             min_saturation (float): Pixels below this saturation (0-1) are left as they are.
@@ -2134,7 +2134,7 @@ class ImgUtils(
         ``a ~ 0`` -- its mean, the noise averaged away -- and one straddling a
         step many times the noise gets ``a ~ 1``, the step kept. A LINEAR ramp
         (a light's falloff) passes through exactly at any ``a``, because a
-        window's mean of a ramp is its centre. Each texel then averages the
+        window's mean of a ramp is its center. Each texel then averages the
         lines of every window covering it.
 
         Log space, because a path tracer's noise is relative -- it scales with
@@ -2144,14 +2144,14 @@ class ImgUtils(
         (every DCC Python the bakes run in ships it), integral images in numpy
         where it is not -- the same result either way.
 
-        Only *mask* texels are read or written: every box sum is normalised by
+        Only *mask* texels are read or written: every box sum is normalized by
         the count of mask texels in its window, so gutters, background and the
         texels a bake refills are never averaged in, and everything outside
         the mask comes back untouched for the caller to refill from the result.
 
         Lone spikes (a firefly, a sample-starved black texel) are clamped to
-        their 3x3 neighbourhood's median first. The filter alone keeps them:
-        one texel far from its neighbours makes every window holding it look
+        their 3x3 neighborhood's median first. The filter alone keeps them:
+        one texel far from its neighbors makes every window holding it look
         like an edge. The median decides, not a Laplacian, because beside a
         straight shadow edge the median stays on the texel's own side -- an
         edge texel is not a spike.
@@ -2168,7 +2168,7 @@ class ImgUtils(
                 estimates it from the image: the robust spread (MAD) of the
                 Laplacian over the mask's interior, which a smooth signal adds
                 little to and an edge -- a thin line of texels -- cannot move.
-            outliers: How far from its neighbourhood's median, in noise sigmas,
+            outliers: How far from its neighborhood's median, in noise sigmas,
                 a texel must stand to be clamped as a spike; ``0`` disables it.
 
         Returns:
@@ -2198,7 +2198,7 @@ class ImgUtils(
         Nearest-neighbor via cv2's distance transform when available (one
         O(n) pass -- flood-filling a 2048 map by iteration is hundreds of
         full-image passes). Without cv2 (Blender's Python ships none) the
-        near ring is neighbour-averaged and the far field is filled from an
+        near ring is neighbor-averaged and the far field is filled from an
         image pyramid (:meth:`_fill_pyramid`) -- O(log n) passes, where the
         previous iterate-until-filled fallback paid one full-image pass per
         texel of distance.
@@ -2326,7 +2326,7 @@ class ImgUtils(
         item's own aspect and gives every item the SAME texels per unit of
         its extent -- the largest density at which they all fit
         (:meth:`pythontk.RectPacker.fit`). Each cell is a whole number of
-        texels, at least *gutter* texels from every neighbour and from the
+        texels, at least *gutter* texels from every neighbor and from the
         atlas edge (so ``2 * gutter`` between two cells, at every resolution;
         a tiled cell's gutter shrank to nothing when the cell was small), and
         every cell's padded slot lies on whole ``align x align`` blocks, so a
@@ -2706,7 +2706,7 @@ class ImgUtils(
 
         The crop keeps exactly the texels the island TOUCHES -- no pad. A pad
         admits edge-EXTENSION texels, which are not this object's lighting: a
-        point just past a wall panel's edge is coplanar with its neighbour,
+        point just past a wall panel's edge is coplanar with its neighbor,
         so it renders dark (a padded crop measured a 4.23% mean per-side edge
         error against 1.64%). Touched rather than fully covered texels,
         because the bounds must CONTAIN the island: cropping inside it leaves
@@ -2797,7 +2797,7 @@ class ImgUtils(
         Parameters:
             image: ``(H, W)`` or ``(H, W, C)`` atlas.
             pairs: ``(N, 4)`` -- ``(xa, ya, xb, yb)`` pixel positions, texel
-                ``i`` centred at ``i`` (``x = u * W - 0.5``,
+                ``i`` centered at ``i`` (``x = u * W - 0.5``,
                 ``y = (1 - v) * H - 0.5``), that must read the same value.
             iterations: Solver iterations.
             hold: ``(H, W)`` bool -- texels that never change: read, never
@@ -2836,12 +2836,12 @@ class ImgUtils(
         by more than it, their faces facing the same way within *coplanar* (a
         wall meeting a floor shares an edge but not its light) and lying on
         OPPOSITE sides of the edge (a decal along a panel's border is not its
-        neighbour). Each match is sampled twice per atlas texel along the
+        neighbor). Each match is sampled twice per atlas texel along the
         overlap, on the finer side, each sample the same 3D point read through
         both members; a T-junction (one long edge against two short ones)
         matches piecewise. Edges are compared in x-sorted blocks against only
         the edges whose bounds meet the block's, so a large group costs its
-        neighbourhoods, not every pair.
+        neighborhoods, not every pair.
 
         Parameters:
             edges: Per member, its OPEN mesh edges as ``(E, 16)`` rows
@@ -2931,7 +2931,7 @@ class ImgUtils(
     ) -> "np.ndarray":
         """Generate a normalized radial gradient as a 2D numpy array.
 
-        At the centre the value is 1.0 and it falls toward 0.0 at ``max_radius``
+        At the center the value is 1.0 and it falls toward 0.0 at ``max_radius``
         (or further). Useful for shadow/vignette opacity masks where a single
         contact point should be the brightest part and falloff increases with
         distance.
@@ -2940,14 +2940,14 @@ class ImgUtils(
             size: ``(width, height)`` in pixels.
             center: Origin of the gradient in *normalized* image coords
                 ``(u, v)`` where ``(0,0)`` is top-left and ``(1,1)`` is
-                bottom-right. ``(0.5, 1.0)`` = bottom-centre (common for
+                bottom-right. ``(0.5, 1.0)`` = bottom-center (common for
                 ground-contact shadows).
             max_radius: Distance (in pixels) at which the gradient hits 0.
                 ``None`` → image diagonal (full coverage).
             falloff_power: Exponent applied to the normalized distance before
                 inverting. ``1.0`` = linear; ``<1`` = sharper falloff near the
-                centre; ``>1`` = softer, lingers longer.
-            invert: If True, return ``1 - result`` (centre dark, edges bright).
+                center; ``>1`` = softer, lingers longer.
+            invert: If True, return ``1 - result`` (center dark, edges bright).
             dtype: Output dtype. ``None`` → ``float32``. Pass ``np.uint8`` to
                 get a 0-255 mask ready to use as an alpha channel.
 
@@ -3061,7 +3061,7 @@ class ImgUtils(
         Rows run along the second horizontal axis and columns along the first
         (:meth:`ShadowProjection.horizontal_axes`), with no image flip: this is
         data, indexed ``field[ib, ia]``. Triangles are area-filled at pixel
-        centres and their edges are splatted at half-pixel steps, so a member
+        centers and their edges are splatted at half-pixel steps, so a member
         thinner than a pixel (a chair leg, a diagonal brace) still registers
         as a one-pixel line instead of vanishing.
 
@@ -3101,11 +3101,11 @@ class ImgUtils(
         """The solid vertical spans of world meshes per footprint pixel: a
         depth-peeled :meth:`rasterize_height_fields`.
 
-        Per pixel the surface crossings at its centre (every triangle the
-        centre falls in, at the triangle's height there) are sorted and
+        Per pixel the surface crossings at its center (every triangle the
+        center falls in, at the triangle's height there) are sorted and
         paired into solid spans -- a closed mesh enters and leaves -- and the
         *spans* thickest are kept, the rest merged into their nearest
-        neighbour by gap so nothing solid is ever dropped (``spans=1`` is the
+        neighbor by gap so nothing solid is ever dropped (``spans=1`` is the
         hull ``rasterize_height_fields`` returns). Triangle edges are splatted
         at half-pixel steps as one hull span where the fill missed, so a
         member thinner than a pixel still registers. A seat over a stretcher
@@ -3191,7 +3191,7 @@ class ImgUtils(
             canvas: ``(u_lo, u_hi, w_lo, w_hi)`` to draw into a given canvas
                 (a baked plane keeps its rect); None fits the canvas to the
                 projected shadow plus its penumbra and *padding*.
-            contact / radius / height: The model's inputs — the base centre,
+            contact / radius / height: The model's inputs — the base center,
                 footprint radius and height of the occluder's bounding
                 cylinder. Pass the values the live expression reads (its
                 contact handle, its stamped constants) so the canvas
@@ -3233,17 +3233,17 @@ class ImgUtils(
     def kelvin_to_linear_rgb(
         kelvin: float, normalize: bool = True
     ) -> Tuple[float, float, float]:
-        """Blackbody colour temperature -> LINEAR RGB, normalised to max 1.0.
+        """Blackbody color temperature -> LINEAR RGB, normalized to max 1.0.
 
-        Sits with the other colour-space conversions here rather than on the
-        ``Color`` value type: it CONVERTS into a colour, it does not describe
+        Sits with the other color-space conversions here rather than on the
+        ``Color`` value type: it CONVERTS into a color, it does not describe
         one. Deliberately pure stdlib -- no numpy, no Pillow -- so it still
         answers when this module's optional imports degraded to ``None``.
 
-        For authoring light colour, where the value a renderer wants is linear
+        For authoring light color, where the value a renderer wants is linear
         and the number an artist thinks in is Kelvin -- 2700K domestic warm,
         3000K halogen, 3500-4100K office troffer, 5600K daylight, 6500K
-        neutral white. Returned linear, not display-referred: a light colour
+        neutral white. Returned linear, not display-referred: a light color
         picker's "warm white" is an sRGB-encoded value, and feeding that to a
         light makes it markedly too pale.
 
@@ -3255,7 +3255,7 @@ class ImgUtils(
         here and a host-side light set to 5000K are close but not identical.
 
         Parameters:
-            kelvin: Colour temperature.
+            kelvin: Color temperature.
             normalize: Scale so the largest channel is 1.0 (the usual want:
                 temperature sets the HUE and a separate intensity sets the
                 level). ``False`` keeps the fit's own relative magnitudes.
@@ -3267,16 +3267,16 @@ class ImgUtils(
 
     @classmethod
     def kelvin_tint(cls, kelvin: Optional[float]) -> Tuple[float, float, float]:
-        """A light's colour at *kelvin*: linear Rec.709 with unit luminance.
+        """A light's color at *kelvin*: linear Rec.709 with unit luminance.
 
-        Unit luminance keeps level and hue apart: changing a light's colour
-        temperature changes its colour, never how much light it gives (where
-        :meth:`kelvin_to_linear_rgb` normalises the brightest channel to 1, a
+        Unit luminance keeps level and hue apart: changing a light's color
+        temperature changes its color, never how much light it gives (where
+        :meth:`kelvin_to_linear_rgb` normalizes the brightest channel to 1, a
         warm light there gives less light than a neutral one of the same
         intensity).
 
         Parameters:
-            kelvin: Colour temperature; ``None`` or 0 is white.
+            kelvin: Color temperature; ``None`` or 0 is white.
 
         Returns:
             ``(r, g, b)`` linear floats whose :meth:`luminance` is 1.
@@ -3501,7 +3501,7 @@ class ImgUtils(
         """Linear sRGB -> OKLab (L lightness 0..1, a green-red, b blue-yellow).
 
         Bjorn Ottosson's perceptual space: distances and hue angles track what
-        the eye sees, which is what a comparison of two renders' colour wants.
+        the eye sees, which is what a comparison of two renders' color wants.
         Chroma is ``hypot(a, b)``, hue ``atan2(b, a)``.
 
         Parameters:
@@ -3539,15 +3539,15 @@ class ImgUtils(
     def sample_bilinear(cls, array, px, py) -> "np.ndarray":
         """*array* sampled at fractional pixel coordinates, bilinearly, edges clamped.
 
-        Coordinates are pixel CENTRES: ``(0, 0)`` reads the first pixel exactly,
-        ``(0.5, 0)`` halfway to its right neighbour.
+        Coordinates are pixel CENTERS: ``(0, 0)`` reads the first pixel exactly,
+        ``(0.5, 0)`` halfway to its right neighbor.
 
         Parameters:
             array: HxW or HxWxC numeric array.
             px, py: Same-shaped arrays of x (column) and y (row) coordinates.
 
         Returns:
-            The samples, *px*'s shape (plus C for a channelled array).
+            The samples, *px*'s shape (plus C for a channeled array).
 
         Built, not adopted: SciPy's ``map_coordinates`` (order 1) does this, and
         SciPy is not a dependency of this package; numpy does it in a dozen
@@ -3583,7 +3583,7 @@ class ImgUtils(
     def convert_scene_linear(
         cls, image, src, dst="scene-linear Rec.709-sRGB", bgr=False
     ):
-        """Re-express linear light from one colour space's primaries in another's.
+        """Re-express linear light from one color space's primaries in another's.
 
         For renders made in a wide-gamut working space -- Maya renders in ACEScg
         by default, and so does what ``arnoldRenderToTexture`` writes -- whose
@@ -3599,13 +3599,13 @@ class ImgUtils(
         sRGB``, ``Linear Rec.709 (sRGB)``, ...) and every name and alias
         Blender 5.1's config does (``Linear Rec.709``, ``Linear DCI-P3 D65``,
         ``lin_rec709_srgb``, ``Linear ACEScg``, ...), case-insensitive. Nothing
-        is clipped: a colour outside *dst*'s gamut comes back with a negative
+        is clipped: a color outside *dst*'s gamut comes back with a negative
         component (ACEScg's pure red is (1.71, -0.13, -0.02) in Rec.709).
 
         Parameters:
             image: ``(..., C)`` array, ``C >= 3``; channels past the third
                 (alpha) ride through untouched.
-            src: The colour space *image* is in.
+            src: The color space *image* is in.
             dst: The one to return it in. Default linear Rec.709 / sRGB primaries.
             bgr: The first three channels are B, G, R (OpenCV's order).
 
@@ -3627,7 +3627,7 @@ class ImgUtils(
         channels and drawn from a fixed seed: unbiased, so a smooth gradient
         keeps its mean instead of terracing into contour bands; a value already
         on a code stays exactly on it; the grain left is at most half a code
-        and has no colour; and the same input always gives the same bytes.
+        and has no color; and the same input always gives the same bytes.
         Measured on a production room's lightmaps at 2K, rounding to nearest
         terraced the walls' gradients into contour bands 0.5-1% apart.
 
@@ -3685,7 +3685,7 @@ class ImgUtils(
 
         Returns:
             ``(codes, scalar)`` -- uint8 ``(..., 3)``, and the value to multiply
-            the decoded colour by to recover linear intensity.
+            the decoded color by to recover linear intensity.
         """
         return super().encode_hdr_pixels_for_web(rgb, percentile)
 
@@ -3705,7 +3705,7 @@ class ImgUtils(
             percentile: See :meth:`encode_hdr_pixels_for_web` (default: the peak).
 
         Returns:
-            ``(png_bytes, scalar)`` -- multiply the decoded colour by ``scalar`` to
+            ``(png_bytes, scalar)`` -- multiply the decoded color by ``scalar`` to
             recover linear intensity.
 
         Raises:
@@ -3723,7 +3723,7 @@ class ImgUtils(
         light is fifty times its walls and an 8-bit encode would clip exactly
         what a reflection shows. RGBE: three 8-bit mantissas over a shared
         exponent, run-length encoded, which three.js' ``RGBELoader`` and every
-        HDR tool read. Values stay as stored (linear; whatever colour space
+        HDR tool read. Values stay as stored (linear; whatever color space
         and unit the file is in); alpha is dropped, as are non-finite values
         and negatives, which RGBE cannot express.
 
