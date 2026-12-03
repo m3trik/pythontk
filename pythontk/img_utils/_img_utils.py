@@ -1509,11 +1509,10 @@ class ImgUtils(
                 blended surface's), not data. The color under each hole
                 (alpha 0) is never seen, but a filter reads it: resampled
                 straight, the black under a cutout's holes darkens its edge.
-                It is filled from the nearest visible texel first
-                (:meth:`fill_empty_texels`), so the edge keeps its color, as
-                Unity's "Alpha Is Transparency" does. Off, every band
-                resamples straight, its color as found, as a data alpha (a
-                packed smoothness, a mask) needs.
+                It is filled from the nearest visible texel first (alpha
+                dilation, :meth:`fill_empty_texels`), so the edge keeps its
+                color. Off, every band resamples straight, its color as
+                found, as a data alpha (a packed smoothness, a mask) needs.
                 ``MapRegistry.alpha_is_transparency`` says which a map type is.
 
         Returns:

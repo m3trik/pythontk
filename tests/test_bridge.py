@@ -1522,6 +1522,21 @@ class HandoffRoundTripTest(unittest.TestCase):
         payload = self.runs[0]["artifact"].replace("\\", "/")
         self.assertIn(f'OUT = r"{payload}"', script)
 
+    def test_the_artifact_file_is_the_payload_too(self):
+        """``__ARTIFACT_FILE__`` names the file the user gets: on a round trip,
+        the payload, as ``__OUT_FILE__`` is. Added: 2026-12-03"""
+        (self.tmp / "unwrap.py").write_text(
+            "BRIDGE_MODES = ('round_trip',)\n"
+            'FBX = r"__FBX_PATH__"\n'
+            'ARTIFACT = r"__ARTIFACT_FILE__"\n',
+            encoding="utf-8",
+        )
+        br = self._bridge()
+        br.round_trip(objects=["a"], template="unwrap")
+        script = self.runs[0]["script"]
+        payload = self.runs[0]["artifact"].replace("\\", "/")
+        self.assertIn(f'ARTIFACT = r"{payload}"', script)
+
     def test_a_failed_run_is_handled_and_never_ingests(self):
         br = self._bridge()
 

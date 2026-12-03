@@ -5294,11 +5294,11 @@ class FitWithinTest(unittest.TestCase):
 
 class ResizeKeepsACutoutsEdgeTest(unittest.TestCase):
     """A cutout's alpha is coverage: ``alpha_is_transparency=True`` fills each
-    hole's color from the nearest visible texel before the straight resample,
-    so the visible edge keeps its color, as Unity's "Alpha Is Transparency"
-    does. Bug: every band resampled straight (the data-alpha fix above), so
-    the black under the holes bled into the edge: a dark fringe around every
-    cutout resized. Fixed: 2026-12-03"""
+    hole's color from the nearest visible texel before the straight resample
+    (alpha dilation), so the visible edge keeps its color. Bug: every band
+    resampled straight (the data-alpha fix above), so the black under the
+    holes bled into the edge: a dark fringe around every cutout resized.
+    Fixed: 2026-12-03"""
 
     def test_the_edge_keeps_its_color(self):
         from conftest import cutout_map, edge_darkening
