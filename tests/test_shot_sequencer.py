@@ -79,6 +79,30 @@ class TestBoundsOnlyEdits(_SequencerTest):
         self.seq.apply_gap(1, scope="start_end", shot_id=self.sid("B"))
         self.assertBounds(("A", 1, 10), ("B", 11, 26), ("C", 27, 42))
 
+    def test_apply_gap_says_false_when_nothing_moved(self):
+        """Bug: ``"all"`` said True whatever the respace did, and a scoped
+        gap said True once it had asked ``move_shot``, though the shots
+        already sat that far apart."""
+        self.assertFalse(self.seq.apply_gap(5))
+        self.assertFalse(self.seq.apply_gap(5, scope="start_end", shot_id=self.sid("B")))
+        self.assertBounds(("A", 1, 10), ("B", 15, 30), ("C", 35, 50))
+
+    def test_an_unknown_option_is_refused(self):
+        """Bug: each fell through to another behavior unsaid: an unknown
+        scope moved nothing, an unknown edge padded nothing or trimmed both,
+        and an unknown mode fit."""
+        calls = (
+            ("scope", lambda: self.seq.apply_gap(3, scope="both", shot_id=self.sid("B"))),
+            ("edge", lambda: self.seq.add_shot_space(self.sid("A"), 5, edge="tail")),
+            ("mode", lambda: self.seq.fit_shot_to_content(self.sid("A"), mode="shrink")),
+            ("edge", lambda: self.seq.fit_shot_to_content(self.sid("A"), edge="start")),
+        )
+        for option, call in calls:
+            with self.subTest(option=option):
+                with self.assertRaisesRegex(ValueError, f"^{option} must be one of"):
+                    call()
+        self.assertBounds(("A", 1, 10), ("B", 15, 30), ("C", 35, 50))
+
     def test_move_shot_ripples_downstream_both_ways(self):
         self.seq.move_shot(self.sid("B"), 20)
         self.assertBounds(("A", 1, 10), ("B", 20, 35), ("C", 40, 55))
@@ -778,8 +802,12 @@ class TestHookContract(_SequencerTest):
         )
 
     def test_scene_edits_are_batched(self):
+        """Bug: a slide (the band move, a gap handle's slide) moved its
+        ripple and its pivot outside any batch, so Maya re-rendered its
+        derived audio once per step."""
         for op in (
             lambda: self.seq.set_shot_start(self.sid("B"), 18),
+            lambda: self.seq.slide_shot(self.sid("B"), 16),  # B is at 18 now
             lambda: self.seq.add_shot_space(self.sid("A"), 2, edge="trailing"),
         ):
             self.seq.calls.clear()

@@ -1749,10 +1749,16 @@ class ShotSequencer(_ShotSequencerHooks):
 
         Returns:
             ``(head_delta, tail_delta)`` — the amount the start/end moved.
+
+        Raises:
+            ValueError: If *shot_id* does not exist, or *mode* or *edge* is
+                none of its values.
         """
         shot = self.shot_by_id(shot_id)
         if shot is None:
             raise ValueError(f"No shot with id {shot_id}")
+        self._check_choice("mode", mode, ("fit", "trim", "extend"))
+        self._check_choice("edge", edge, ("both", "leading", "trailing"))
 
         sequences = self.collect_shot_sequences(shot_id)
 
@@ -2379,12 +2385,13 @@ class ShotSequencer(_ShotSequencerHooks):
         return {s.shot_id: (snap(s.start + delta), snap(s.end + delta)) for s in moving}
 
     def _slide(self, shot, old_start, old_end, new_start, delta, direction, enforce):
-        """The ordered ripple + content move behind :meth:`slide_shot`, a
-        gap it closes over the shot before retimed first
-        (:meth:`_retime_closed_gap`)."""
-        self._retime_closed_gap(shot, new_start, direction)
-        with self.pending_bounds(self._slid_bounds(shot, delta, direction)):
-            self._slide_moves(shot, old_start, old_end, new_start, delta, direction)
+        """The ordered ripple + content move behind :meth:`slide_shot` and
+        :meth:`set_shot_start`, one content batch, a gap it closes over the
+        shot before retimed first (:meth:`_retime_closed_gap`)."""
+        with self._content_batch():
+            self._retime_closed_gap(shot, new_start, direction)
+            with self.pending_bounds(self._slid_bounds(shot, delta, direction)):
+                self._slide_moves(shot, old_start, old_end, new_start, delta, direction)
         if enforce:
             self._enforce_gap_holds()
         self.store.mark_dirty()
@@ -3536,25 +3543,10 @@ class ShotSequencer(_ShotSequencerHooks):
         delta = new_start - shot.start
         if abs(delta) < _EPS:
             return
-
-        old_end = shot.end
-        slid = self._slid_bounds(shot, delta, direction)
-        self._retime_closed_gap(shot, new_start, direction)
-
-        with self._content_batch(), self.pending_bounds(slid):
-            # Vacate the destination side first for forward moves (see
-            # slide_shot) so the pivot's keys can't be double-shifted.
-            # The pivot carries its own trailing gap; the ripple must not.
-            if ripple and delta > 0:
-                self.ripple_downstream(shot_id, old_end, delta, carry_gap=False)
-                self._move_shot_content(shot, new_start)
-            else:
-                self._move_shot_content(shot, new_start)
-                if ripple:
-                    self.ripple_downstream(shot_id, old_end, delta, carry_gap=False)
-        # reconcile, not just enforce: this moved a shot BOUND, which is exactly
-        # when a boundary sample the system created has to follow it or be
-        # cleaned up.
+        # The slide's own ordered moves; then a reconcile, not just an
+        # enforce: this moved a shot BOUND, which is exactly when a boundary
+        # sample the system created has to follow it or be cleaned up.
+        self._slide(shot, shot.start, shot.end, new_start, delta, direction, False)
         self.reconcile_system_edits()
         self.store.mark_dirty()
 
@@ -4433,19 +4425,19 @@ class ShotSequencer(_ShotSequencerHooks):
             The head delta is always 0 for a leading pad: that is the point.
 
         Raises:
-            ValueError: If *shot_id* does not exist.
+            ValueError: If *shot_id* does not exist, or *edge* is none of
+                the three.
         """
         shot = self.shot_by_id(shot_id)
         if shot is None:
             raise ValueError(f"No shot with id {shot_id}")
+        self._check_choice("edge", edge, ("leading", "trailing", "both"))
         frames = float(frames)
         if abs(frames) < _EPS:
             return 0.0, 0.0
 
         head = frames if edge in ("leading", "both") else 0.0
         tail = frames if edge in ("trailing", "both") else 0.0
-        if head == 0.0 and tail == 0.0:
-            return 0.0, 0.0
 
         old_start, old_end = shot.start, shot.end
         if head < 0 or tail < 0:
@@ -4643,39 +4635,46 @@ class ShotSequencer(_ShotSequencerHooks):
                 ripple never asks -- so it changes nothing for those.
 
         Returns:
-            ``True`` when any shot was repositioned.
+            ``True`` when any shot was repositioned: read from the bounds, so
+            shots already that far apart say ``False``.
+
+        Raises:
+            ValueError: If *scope* is none of the four.
         """
+        self._check_choice("scope", scope, ("all", "start", "end", "start_end"))
         sorted_s = self.sorted_shots()
         if not sorted_s:
             return False
+        before = {s.shot_id: (s.start, s.end) for s in sorted_s}
 
+        idx = next((i for i, s in enumerate(sorted_s) if s.shot_id == shot_id), None)
         if scope == "all":
             self.respace(
                 gap=gap, start_frame=sorted_s[0].start, respect_locks=respect_locks
             )
-            return True
+        elif idx is not None:
+            if scope in ("start", "start_end") and idx > 0:
+                self.move_shot(shot_id, sorted_s[idx - 1].end + gap)
+                # move_shot ripples neighbors — re-derive the ordering before
+                # positioning the successor.
+                sorted_s = self.sorted_shots()
+                idx = next(
+                    (i for i, s in enumerate(sorted_s) if s.shot_id == shot_id),
+                    idx,
+                )
+            if scope in ("end", "start_end") and idx < len(sorted_s) - 1:
+                self.move_shot(sorted_s[idx + 1].shot_id, sorted_s[idx].end + gap)
+        return {s.shot_id: (s.start, s.end) for s in self.sorted_shots()} != before
 
-        if shot_id is None:
-            return False
-        idx = next((i for i, s in enumerate(sorted_s) if s.shot_id == shot_id), None)
-        if idx is None:
-            return False
-
-        moved = False
-        if scope in ("start", "start_end") and idx > 0:
-            self.move_shot(shot_id, sorted_s[idx - 1].end + gap)
-            moved = True
-            # move_shot ripples neighbors — re-derive the ordering before
-            # positioning the successor.
-            sorted_s = self.sorted_shots()
-            idx = next(
-                (i for i, s in enumerate(sorted_s) if s.shot_id == shot_id),
-                idx,
-            )
-        if scope in ("end", "start_end") and idx < len(sorted_s) - 1:
-            self.move_shot(sorted_s[idx + 1].shot_id, sorted_s[idx].end + gap)
-            moved = True
-        return moved
+    @staticmethod
+    def _check_choice(option: str, value: Any, allowed: Tuple[str, ...]) -> None:
+        """Raise ``ValueError`` naming *option*'s *allowed* values when *value*
+        is none of them: an unknown one fell through to another behavior,
+        unsaid (a scope moved nothing, an edge padded nothing or trimmed
+        both, a mode fit)."""
+        if value not in allowed:
+            names = ", ".join(repr(a) for a in allowed)
+            raise ValueError(f"{option} must be one of {names}; got {value!r}")
 
     # ---- serialisation --------------------------------------------------------
 
