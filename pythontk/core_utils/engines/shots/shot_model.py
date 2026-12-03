@@ -436,12 +436,12 @@ class PureShotsHost:
 
 #: The severity each shot status is shown at -- a level of
 #: ``Palette.status()`` (valid, locked, success, info, warn, error) -- so a UI can
-#: mark it by shape as well as colour.  ``SHOT_PALETTE`` colours by it.
+#: mark it by shape as well as color.  ``SHOT_PALETTE`` colors by it.
 SHOT_STATUS_LEVELS: Dict[str, str] = {
     "csv_object": "valid",  # expected — no color
     "scene_discovered": "info",  # found in scene, not in CSV
     "missing_object": "error",  # referenced but missing
-    "missing_behavior": "warn",  # expected behaviour keys absent
+    "missing_behavior": "warn",  # expected behavior keys absent
     "stale_behavior": "info",  # keyed under an older effect recipe
     "user_animated": "info",  # custom user animation detected
     "additional": "warn",  # unexpected scene objects
@@ -779,7 +779,7 @@ class ShotStore(_ShotStoreInternal):
     """Central store for shot data with pluggable persistence.
 
     The one, DCC-agnostic store every host runs (``mtk.ShotStore`` and
-    ``btk.ShotStore`` are this class).  Scene-reaching behaviour goes through
+    ``btk.ShotStore`` are this class).  Scene-reaching behavior goes through
     its host adapter (:attr:`host`, a :class:`ShotsHost`): the scene hooks
     (:meth:`_scene_fps`, :meth:`has_animation`, :meth:`assess`,
     :meth:`_existing_objects`, :meth:`_keyed_windows`,
@@ -861,7 +861,7 @@ class ShotStore(_ShotStoreInternal):
     DEFAULT_FIT_MODE: str = "extend_only"
     DEFAULT_SNAP_WHOLE_FRAMES: bool = True
     #: The gap a NEW store starts with: the production spacing, so a new or
-    #: split-off shot does not share its seam frame with its neighbour
+    #: split-off shot does not share its seam frame with its neighbor
     #: (maintainer 2026-10-11).  A saved scene keeps the gap it saved.
     DEFAULT_GAP: float = 10.0
     #: The gap a saved payload without one reads as -- the default it was
@@ -916,8 +916,8 @@ class ShotStore(_ShotStoreInternal):
         # path, or "" for the scene's own shots): ``ManifestEdits.to_dict``
         # payloads, kept apart from the sheet and composed over it on load.
         self.manifest_edits: Dict[str, Dict[str, Any]] = {}
-        # The Shot Manifest's colour tags, ``{step_id: palette slot}`` per
-        # source, keyed as ``manifest_edits``: how the user organises the
+        # The Shot Manifest's color tags, ``{step_id: palette slot}`` per
+        # source, keyed as ``manifest_edits``: how the user organizes the
         # table, never an edit (``ManifestTags``).
         self.manifest_tags: Dict[str, Dict[str, str]] = {}
         # How the scene reads each sheet, keyed as ``manifest_edits``:
@@ -2432,7 +2432,7 @@ class ShotStore(_ShotStoreInternal):
                 -- a start snaps down, an end up.  Rounded, a start could land
                 up to half a frame past a shot's first key (a retime leaves
                 keys on fractional frames: 984.556 -> 985), putting that key
-                in the span the bound gave up and in the neighbour's envelope
+                in the span the bound gave up and in the neighbor's envelope
                 from the next edit on.
 
         Returns:
@@ -2467,12 +2467,12 @@ class ShotStore(_ShotStoreInternal):
         Outward to whole frames (:meth:`snap`: a start down, an end up) and
         never shrinking. And never onto a contiguous seam: two shots that touch
         share ONE sample, the preceding shot's, so content landing on the frame
-        the grown bound shares with a touching neighbour would take that
-        neighbour's opening pose (measured 2026-09-23: A [0,50], B [50,100],
+        the grown bound shares with a touching neighbor would take that
+        neighbor's opening pose (measured 2026-09-23: A [0,50], B [50,100],
         A's key dragged to 60 -- B opened on A's pose and its own slipped a
         frame). The bound goes one frame past such a landing instead
         (maintainer decision, 2026-09-23): the shots still touch, and the
-        neighbour keeps its pose. Upstream mirrors it.
+        neighbor keeps its pose. Upstream mirrors it.
 
         Parameters:
             shot_id: The shot that grows.
@@ -2480,7 +2480,7 @@ class ShotStore(_ShotStoreInternal):
             seam_keyed: Whether the moving content holds a key ON a seam
                 frame (called with the frame) -- the shared sample a landing
                 would take. With none there nothing is displaced, and a step
-                would only shift the neighbour a frame for no pose. ``None``
+                would only shift the neighbor a frame for no pose. ``None``
                 assumes a key: the side that never loses a pose.
 
         Returns:
@@ -3111,7 +3111,7 @@ class ShotStore(_ShotStoreInternal):
             self.mark_dirty()
         return changed
 
-    # ---- serialisation ---------------------------------------------------
+    # ---- serialization ---------------------------------------------------
 
     @staticmethod
     def _options_record(rec: Any) -> Optional[Dict[str, Any]]:
@@ -3135,7 +3135,7 @@ class ShotStore(_ShotStoreInternal):
         return out
 
     def to_dict(self) -> Dict[str, Any]:
-        """Serialise shots and settings to a plain dict.  The helpers a build
+        """Serialize shots and settings to a plain dict.  The helpers a build
         placed (:attr:`placed_helpers`) are written only where there are any:
         a scene with none saves the bytes it always did."""
         out = {
@@ -3264,8 +3264,8 @@ class ShotStore(_ShotStoreInternal):
         this measure too; the deletes ask first, naming every shot.  A stale
         shot is empty as well (:meth:`stale_shots` is the narrower scope).
 
-        A key ON a bound counts only where no neighbour shares the frame: at
-        a zero gap it is the neighbour's as much as this shot's
+        A key ON a bound counts only where no neighbor shares the frame: at
+        a zero gap it is the neighbor's as much as this shot's
         (:data:`_BOUND_TOL`).  The pure model cannot see keys
         (:meth:`_members_keyed_windows`, :meth:`_keyed_windows`), so it never
         calls a shot empty.
@@ -3829,7 +3829,7 @@ class ShotStore(_ShotStoreInternal):
 
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> "ShotStore":
-        """Restore from serialised data.
+        """Restore from serialized data.
 
         Parameters:
             data: Dict with ``"shots"`` list and optional

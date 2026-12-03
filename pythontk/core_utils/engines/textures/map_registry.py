@@ -708,7 +708,7 @@ class MapRegistry(SingletonMixin):
                 "EmissionMap",
                 # OpenPBR `emission_color` / Substance `emissiveColor`. Without
                 # them the longest match was `Color`: an emission map classified
-                # as the BASE COLOUR and split off into a set of its own.
+                # as the BASE COLOR and split off into a set of its own.
                 "Emissive_Color",
                 "EmissiveColor",
                 "Emission_Color",
@@ -730,9 +730,9 @@ class MapRegistry(SingletonMixin):
         "Emissive_Mask": MapType(
             name="Emissive_Mask",
             # The retired emissive-group gate mask (``_EMask``: per-channel
-            # group coverage, not colour data). Kept as a type so an old
+            # group coverage, not color data). Kept as a type so an old
             # scene's mask still classifies as a linear mask -- never packed,
-            # never wired as an emission colour map -- after its groups
+            # never wired as an emission color map -- after its groups
             # became materials (``EmissiveGroupsModel.convert_legacy``).
             aliases=[
                 "EmissiveMask",
@@ -900,7 +900,7 @@ class MapRegistry(SingletonMixin):
             name="Specular_Color",
             # The specular TINT of OpenPBR / Standard Surface (`specular_color`,
             # neutral white) and Substance's `specularEdgeColor`. Not the
-            # spec/gloss workflow's F0 colour, which is `Specular` and which
+            # spec/gloss workflow's F0 color, which is `Specular` and which
             # the metal/rough conversion consumes.
             aliases=[
                 "SpecularColor",
@@ -955,7 +955,7 @@ class MapRegistry(SingletonMixin):
             name="Transmission",
             # OpenPBR `transmission_weight` / glTF KHR_materials_transmission.
             # No `Translucency` alias: Megascans ships foliage "Translucency"
-            # as an RGB backlight COLOUR, which this mode would flatten.
+            # as an RGB backlight COLOR, which this mode would flatten.
             aliases=[
                 "TransmissionMap",
                 "Transmission_Weight",
@@ -985,8 +985,8 @@ class MapRegistry(SingletonMixin):
             name="Subsurface_Scattering",
             # The subsurface WEIGHT -- OpenPBR `subsurface_weight`, Substance's
             # grayscale `Scattering` channel, Principled `Subsurface Weight`
-            # (which blendertk already wires it to). The colour is
-            # `Subsurface_Color`. Declared sRGB RGB until the colour had a type
+            # (which blendertk already wires it to). The color is
+            # `Subsurface_Color`. Declared sRGB RGB until the color had a type
             # of its own, which sRGB-decoded every weight map read through it.
             aliases=[
                 "SSS",
@@ -1162,8 +1162,8 @@ class MapRegistry(SingletonMixin):
         ),
         "Thin_Film_Thickness": MapType(
             name="Thin_Film_Thickness",
-            # OpenPBR units: 1.0 = 1 micrometre (OpenPBR's default film is
-            # 0.5). Blender's `Thin Film Thickness` takes nanometres.
+            # OpenPBR units: 1.0 = 1 micrometer (OpenPBR's default film is
+            # 0.5). Blender's `Thin Film Thickness` takes nanometers.
             aliases=[
                 "ThinFilmThickness",
                 "Iridescence_Thickness",
@@ -1287,7 +1287,7 @@ class MapRegistry(SingletonMixin):
 
     # A lobe parameter channel -> the WEIGHT channel that switches its lobe on.
     # Every OpenPBR lobe weight defaults to 0 (Principled's too), so a coat
-    # colour, roughness or normal wired onto a coat of weight 0 renders nothing
+    # color, roughness or normal wired onto a coat of weight 0 renders nothing
     # -- connected, correct-looking, invisible. A builder handed a lobe's
     # parameter map but no weight map opens the weight at 1.0, the way an
     # emissive map opens the emission weight. A wired weight map always wins.
@@ -1352,7 +1352,7 @@ class MapRegistry(SingletonMixin):
     # ENCODING membership -- resampled as unit vectors, RDO-capped as a normal,
     # written to a profile's normal-map container. Never the shader's base
     # normal: that choice is NORMAL_TYPES / select_normal_type. Reading
-    # NORMAL_TYPES for encoding would resize and compress a coat normal as colour.
+    # NORMAL_TYPES for encoding would resize and compress a coat normal as color.
     TANGENT_NORMAL_TYPES = NORMAL_TYPES + ("Clearcoat_Normal",)
 
     # Handedness spellings that pair 1:1 across the two tangent-space
@@ -1815,7 +1815,7 @@ class MapRegistry(SingletonMixin):
         **absent** declaration is not an incompatible one -- ``MRAO`` ships with
         an empty list today, and every loose map does -- so a caller warning on
         a mismatch must test ``is False``, not falsiness, or it cries wolf on
-        everything unlabelled.
+        everything unlabeled.
         """
         entry, against = self.get(name), self.get(other)
         if entry is None or against is None:
@@ -1962,7 +1962,7 @@ class MapRegistry(SingletonMixin):
         """True when surface detail for ``name`` requires full resolution.
 
         Unknown names default to True (treat as critical) so callers don't
-        silently downscale maps the registry doesn't recognise.
+        silently downscale maps the registry doesn't recognize.
         """
         m = self._maps.get(name)
         return True if m is None else m.resolution_critical
@@ -1988,7 +1988,7 @@ class MapRegistry(SingletonMixin):
           is a different material.
 
         Unknown names default to False for the same reason
-        :meth:`is_resolution_critical` defaults to True: an unrecognised map
+        :meth:`is_resolution_critical` defaults to True: an unrecognized map
         must not be degraded on a guess.
 
         Parameters:
@@ -2056,7 +2056,7 @@ class MapRegistry(SingletonMixin):
     @classmethod
     def absent_value(cls, map_type: str) -> Optional[float]:
         """The value (0-1) a map of *map_type* that is not there stands for
-        -- its :attr:`MapType.default_background`, read as the grey the
+        -- its :attr:`MapType.default_background`, read as the gray the
         map holds: metallic 0, roughness 1, smoothness 0, occlusion 1. What a
         packing fills its channel with, and what a reader takes for a map it
         was promised and cannot find. ``None`` for an unknown type."""
@@ -2110,7 +2110,7 @@ class MapRegistry(SingletonMixin):
         ``force_packed_maps`` still resolves — True is :attr:`MISSING_FORCE` —
         so configs and scripts written against it keep their behavior.
 
-        Anything unset or unrecognised lands on :attr:`MISSING_SKIP`, the safe
+        Anything unset or unrecognized lands on :attr:`MISSING_SKIP`, the safe
         end: an incomplete set writes nothing rather than a packed map whose
         absent channels are a constant fill, indistinguishable downstream from
         a legitimately flat channel.

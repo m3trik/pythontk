@@ -14,10 +14,10 @@ viewer a look match is judged in) · panel: [extapps `look_match`](https://githu
 
 | Piece | What it is |
 |---|---|
-| `LightLayers`, `LightMix` | The layer store (one linear frame per light, captured alone) and a mix of it: a weight, a colour temperature and a highlight level per layer. `LayerKind` says what a kind of layer is (a light, the scene's emission, a viewer-only panel); `register_kind` adds one. |
+| `LightLayers`, `LightMix` | The layer store (one linear frame per light, captured alone) and a mix of it: a weight, a color temperature and a highlight level per layer. `LayerKind` says what a kind of layer is (a light, the scene's emission, a viewer-only panel); `register_kind` adds one. |
 | `LightPredictor` | A mix's frame: the tinted, weighted sum of its layers, through the viewer's display transform. |
 | `LookTarget`, `LookRegion` | The reference image and the regions measured on both sides (rectangles, ellipses, polygons, quads, lines, painted markers, objects -- `RegionShape` registers a new shape). |
-| `LookScore` | The target's measures on a frame against the reference. `summary()` reads each region the way a person does: within tolerance or not, how much brighter on screen, and a word for a colour that is off. |
+| `LookScore` | The target's measures on a frame against the reference. `summary()` reads each region the way a person does: within tolerance or not, how much brighter on screen, and a word for a color that is off. |
 | `LookFit`, `LookMatch.solve` | Weights fitted to the measures; one layer's weight that brings a region's brightness to the reference's. |
 | `LookSheet` | Comparison sheets a person judges by; `region_row` is one region close up, `difference` where one frame is brighter than another. |
 | `LookMatch` | The facade over a session, and the command line. |
@@ -68,14 +68,14 @@ open usable meanwhile.
   difference (red where A is brighter, blue darker). During a drag the picture follows at half
   size; the full frame, the scores and the close-up follow when the gesture pauses.
 - **The regions** say how many are within tolerance, and for each: ✓ within, ▲ brighter,
-  ▼ darker, ● off in colour; the brightness difference *on screen* (display values after the
-  tone map, not light: +40% reads 40% brighter); and a colour word. Pick one (here or on the
+  ▼ darker, ● off in color; the brightness difference *on screen* (display values after the
+  tone map, not light: +40% reads 40% brighter); and a color word. Pick one (here or on the
   picture) to see it close up -- the same row a sheet exports -- and the lights that own it.
 - **Solve** proposes the weight of one layer (the region's owner, first in the list) that
   matches the region's brightness; **Fit** proposes weights for the layers ticked F, scored on
   the selected region (or all), staying close to where they are and stopping at *good enough*
-  (its option box). Fitting colour temperature works one light at a time -- several at once
-  trade one colour for another. A proposal shows its weights as markers beside the current ones
+  (its option box). Fitting color temperature works one light at a time -- several at once
+  trade one color for another. A proposal shows its weights as markers beside the current ones
   and changes nothing until **Accept** (one undo step); any edit discards it.
 - **Render in WebXR** renders the mix in the real viewer -- highlights and a specular scale
   included -- and shows it as *WebXR frame*. The first render starts a fresh capture service
@@ -90,7 +90,7 @@ open usable meanwhile.
 - **Edit regions** turns the regions pane into an editor: draw a rectangle, an ellipse, a
   polygon (a click per corner, double-click or Enter to close) or a line on the picture and name
   it; double-click a region's name or weight in the table to change it; delete the selected one.
-  **Paint...** writes the reference's area regions as a marker layer (one colour each) with a
+  **Paint...** writes the reference's area regions as a marker layer (one color each) with a
   guide, for any image editor: repaint the layer, save it transparent, and **Reload**. Every
   edit is saved to the session's target at once and scored.
 

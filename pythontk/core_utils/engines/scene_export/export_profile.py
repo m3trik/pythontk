@@ -342,7 +342,7 @@ class ExportProfile:
     #: ``{scene:PATTERN->REPLACEMENT}`` says that explicitly.
     NAME_KEY = "scene"
 
-    #: Retired spellings of :attr:`NAME_KEY`, still honoured (no removal
+    #: Retired spellings of :attr:`NAME_KEY`, still honored (no removal
     #: release is set yet). A consumer keeps them resolvable in its context; they are listed here so a
     #: folded modifier reaches a pattern that still uses one -- a saved
     #: ``{name}_x`` must keep getting the RegEx it has always had.
@@ -382,7 +382,7 @@ class ExportProfile:
     def fold_legacy_regex(cls, name_regex: Optional[str]) -> Optional[str]:
         """The retired free-standing RegEx field's text as an inline modifier spec.
 
-        DEPRECATED input, honoured so a saved field keeps shaping the name it
+        DEPRECATED input, honored so a saved field keeps shaping the name it
         always did. The field grew its own three-delimiter grammar; the token
         system's modifier (:meth:`StrUtils.split_regex_modifier`) takes ``->`` /
         ``=>`` only, because ``|`` is regex ALTERNATION -- splitting on it makes
@@ -934,7 +934,7 @@ class ExportProfile:
         "Max 1024": 1024,
         "Max 2048": 2048,
     }
-    #: KTX2 UASTC RDO -- rate-distortion optimisation for the GLB's UASTC
+    #: KTX2 UASTC RDO -- rate-distortion optimization for the GLB's UASTC
     #: (normal / data) encodes: the blocks are steered toward what Zstandard
     #: compresses at a controlled quality cost. Measured on a 4K production
     #: set: ORM packs -30% at lambda 1 (PSNR 50/44/48 dB), a noisy normal map
@@ -947,7 +947,7 @@ class ExportProfile:
         "Strong (lambda 2)": 2.0,
     }
     #: GLB Key Tolerance -- the GLB half of Optimize Keys. FBX2glTF bakes a
-    #: key on every frame, so the DCC-side optimisation never reaches the
+    #: key on every frame, so the DCC-side optimization never reaches the
     #: deliverable; its clips are reduced to this bound instead (the motion
     #: needs ~7% of the keys). The value is the ``glb_key_tolerance`` mode:
     #: the deviation any original sample may show, in scene units (meters)
@@ -1042,7 +1042,7 @@ class ExportProfile:
 
         The Scene Exporter's own tables -- same labels, same values, same
         order, so a choice in one panel is found under the same name in the
-        other -- minus the entries such a producer cannot honour, because a
+        other -- minus the entries such a producer cannot honor, because a
         row offering what the push will not do is a row that lies:
 
         - **Texture File Type** keeps Original and the containers a GLB can
@@ -1086,7 +1086,7 @@ class ExportProfile:
 
     @classmethod
     def frame_rate_options(cls) -> Dict[str, Optional[str]]:
-        """Frame Rate check -- every ``VidUtils.FRAME_RATES`` entry labelled
+        """Frame Rate check -- every ``VidUtils.FRAME_RATES`` entry labeled
         with its fps, behind an OFF sentinel."""
         from pythontk.iter_utils._iter_utils import IterUtils
         from pythontk.vid_utils._vid_utils import VidUtils
@@ -1424,7 +1424,7 @@ class ExportRun:
         preset saved before the rename carries
         ``optimize_textures_write_back``), the verification row, the rig-helper
         row (inert on a USD run, with a note), the audio row, the size
-        dial and the three GLB optimisation dials (secondary map size, UASTC
+        dial and the three GLB optimization dials (secondary map size, UASTC
         RDO, key reduction -- each None when off; the key reduction rides
         Optimize Keys and is inert without it). The retired Baked Reflections
         row, which a saved preset or template may still carry, is dropped with
@@ -1534,7 +1534,7 @@ class ExportRun:
         optimize = tasks.get("optimize_textures")
         template = tasks.get("convert_textures")
         # GLB Key Tolerance rides Optimize Keys: the converter resamples every
-        # frame, so the DCC-side optimisation never reaches the GLB and the
+        # frame, so the DCC-side optimization never reaches the GLB and the
         # tolerance is the GLB half of ONE choice. Read BEFORE the GLB-only
         # gate below pops the task.
         key_tolerance = cls._dial(tasks.pop("glb_key_tolerance", None), float)
@@ -1667,7 +1667,7 @@ class ExportRun:
             ``(run, notes)`` -- notes as :meth:`from_tasks` gives them, plus a
             warning naming any key that is not a GLB row (a misspelt one would
             otherwise leave its setting at the default with nothing saying
-            why). An ``"error"`` note means the values cannot be honoured.
+            why). An ``"error"`` note means the values cannot be honored.
         """
         values = dict(values or {})
         unknown = sorted(set(values) - set(ExportProfile.GLB_ROWS))

@@ -25,7 +25,7 @@ bending each cell's SHAPE away from its content's: a square lightmap layout
 pushed into a 2:1 cell gets two texel densities, and the cell is only as good
 as the coarser one (a production floor: 0.6 x 1.2 cm per texel). Its gutter
 is an inset that a small cell cannot afford, so at a low resolution
-neighbouring cells meet with no gutter at all, and a cell under one texel
+neighboring cells meet with no gutter at all, and a cell under one texel
 vanished while its object still sampled the atlas there.
 
 Mechanics (all integers, image orientation: ``x`` right, ``y`` DOWN from the
@@ -39,7 +39,7 @@ top row):
 - **Padding** is free space reserved around every rectangle on every side:
   two rectangles are at least ``2 * padding`` apart and each is at least
   ``padding`` from the bin's edge. It is the room a dilation fills so
-  bilinear taps and mip levels read the rectangle's own colour.
+  bilinear taps and mip levels read the rectangle's own color.
 - **Align**: every SLOT (rectangle plus padding) starts on, and spans, whole
   ``align x align`` blocks. Block-compressed formats (BC6H, BC7, ASTC, UASTC)
   encode 4 x 4 texel blocks; a block shared by two rectangles mixes them in

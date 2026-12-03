@@ -455,7 +455,7 @@ class _ImgAtlasInternal:
         """Each output texel's box footprint ``(lo, hi)`` in source-texel units."""
         i = np.arange(n_out, dtype=np.float64)
         if edge_centers:
-            # Centres span the source edge to edge; the border boxes are clipped
+            # Centers span the source edge to edge; the border boxes are clipped
             # to the half that lies inside it.
             step = n_in / (n_out - 1)
             return (
@@ -536,7 +536,7 @@ class _ImgAtlasInternal:
     def _bilinear_taps(xs, ys, h: int, w: int):
         """The four texels and weights a bilinear read at ``(xs, ys)`` takes.
 
-        Pixel-centre convention (texel ``i`` is at ``x == i``); taps past the
+        Pixel-center convention (texel ``i`` is at ``x == i``); taps past the
         frame are clamped onto it, as a clamped sampler reads them.
         """
         x0 = np.floor(xs).astype(np.int64)

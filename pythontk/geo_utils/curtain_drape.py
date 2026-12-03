@@ -416,7 +416,7 @@ class CurtainDrape(_CurtainDrapeInternal):
 
         Returns ``(u0, length, amp, spread, half_width)`` per fork. Unlike the
         belly (one in/out bulge per span) these apex *on* a hang point (``u0``)
-        and fan **out and down** into the neighbouring spans, interrupting that
+        and fan **out and down** into the neighboring spans, interrupting that
         plain in/out cycle the way a heavy gathered drape forks below each hook.
         Only a random ~1/4–1/2 of the (interior) hang points are chosen; lengths
         vary (some stop high, some run nearly to the hem) as do width/depth

@@ -38,8 +38,8 @@ class FitResult:
         evaluations: Frames rendered.
         changes: ``{layer: (before, after)}`` weight, for every free layer.
         seconds: Wall-clock time.
-        kelvins: ``{layer: (before, after)}`` colour temperature, for every
-            layer whose colour was fitted.
+        kelvins: ``{layer: (before, after)}`` color temperature, for every
+            layer whose color was fitted.
     """
 
     mix: LightMix
@@ -95,7 +95,7 @@ class LookFit:
         self.bounds = (float(bounds[0]), float(bounds[1]))
         self.region_weights = dict(region_weights or {})
 
-    #: Colour temperatures a fit may reach (kelvin), and its step in mireds.
+    #: Color temperatures a fit may reach (kelvin), and its step in mireds.
     KELVIN_BOUNDS = (1800.0, 12000.0)
     MIRED_STEP = 4.0
     #: How far a mired is from a log-weight step, for the pull toward the start.
@@ -109,21 +109,21 @@ class LookFit:
         step: float = 0.05,
         kelvin: Sequence[str] = (),
     ) -> FitResult:
-        """Fit *free* layers' weights -- and *kelvin* layers' colour temperatures --
+        """Fit *free* layers' weights -- and *kelvin* layers' color temperatures --
         starting from *mix*.
 
-        A colour temperature is solved in mireds (1e6 / kelvin: even steps of
-        perceived colour) within :attr:`KELVIN_BOUNDS`. Every varied layer is
+        A color temperature is solved in mireds (1e6 / kelvin: even steps of
+        perceived color) within :attr:`KELVIN_BOUNDS`. Every varied layer is
         held white in the basis and tinted per evaluation (a tint is per
-        channel), so a colour costs no more than a weight.
+        channel), so a color costs no more than a weight.
 
         Parameters:
             mix: The start; layers not in *free* keep their weights, and not in
-                *kelvin* their colour.
+                *kelvin* their color.
             free: The layers whose weight to fit (each must be in the store).
             max_iter: The most steps to try.
             step: The finite-difference step, in log weight (0.05 ~ 5%).
-            kelvin: Light layers whose colour temperature to fit.
+            kelvin: Light layers whose color temperature to fit.
 
         Raises:
             KeyError: a layer the store lacks.

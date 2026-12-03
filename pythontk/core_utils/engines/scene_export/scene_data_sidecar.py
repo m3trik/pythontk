@@ -655,7 +655,7 @@ class SceneDataSidecarBase:
         # tmp-then-replace is not just atomicity: a hidden file rejects
         # open('w') outright on Windows, so the manifest can never be written
         # in place once _set_hidden has run (atomic_write_text replaces it).
-        # Serialised here rather than by FileUtils.write_json, which takes
+        # Serialized here rather than by FileUtils.write_json, which takes
         # only indent/encoding/sort_keys: the manifest is indented so it can
         # be read by eye, so it keeps non-ASCII names unescaped
         # (ensure_ascii=False), and a rare non-JSON-native channel value is

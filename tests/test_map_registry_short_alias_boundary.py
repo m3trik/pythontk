@@ -436,7 +436,7 @@ class LongAliasBoundaryTest(_RegistryTestCase):
                 )
 
     def test_camelcase_glued_long_aliases_still_resolve(self):
-        """The counterweight: a capitalised glued alias IS a suffix.
+        """The counterweight: a capitalized glued alias IS a suffix.
 
         This is what rules out the 'require a non-alphabetic predecessor'
         alternative -- every one of these has a lowercase letter in front of

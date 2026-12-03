@@ -215,7 +215,7 @@ class _ApiSurfaceInternal(_SourceReader, _CSharpReader):
     def _keeps_on_disk(source: Path) -> bool:
         """Whether a read of *source* is kept in the per-user cache: not one of
         a tree under a temp folder (the system's, or the ``$PYTHONTK_TEMP_ROOT``
-        that :meth:`TempArtifacts.root <pythontk.TempArtifacts.root>` honours) --
+        that :meth:`TempArtifacts.root <pythontk.TempArtifacts.root>` honors) --
         a test's sandbox, a release copied out -- which is gone long before its
         entry would be swept. Such a read is kept in the process alone."""
         here = os.path.normcase(os.path.realpath(source))

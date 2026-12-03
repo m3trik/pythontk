@@ -377,7 +377,7 @@ class _Sidecar:
         # A file whose ONLY generator claim is a previous stamp of ours has no
         # separator to split on, so the whole string would come back as "prior"
         # and the next pass would append ours to itself. Our stamp always names
-        # this package, which is what makes it recognisable across versions.
+        # this package, which is what makes it recognizable across versions.
         if "pythontk " in prior:
             prior = ""
         asset["generator"] = f"{prior}{self._GENERATOR_SEP}{ours}" if prior else ours
@@ -393,7 +393,7 @@ class _Sidecar:
     def _requirement_note(required: Sequence[str]) -> str:
         """:meth:`verify_glb`'s note naming a file's ``extensionsRequired``.
 
-        One definition, because :class:`ExportVerifier` recognises it by value:
+        One definition, because :class:`ExportVerifier` recognizes it by value:
         its extension gate states a declared requirement, so its envelope gate
         must not restate the same fact as a warning.
         """

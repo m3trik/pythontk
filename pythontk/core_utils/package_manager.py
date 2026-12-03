@@ -814,7 +814,7 @@ class PackageManager(
         The single subprocess seam for this class: :meth:`pip` keeps its public
         string-command signature on top of it, and :meth:`install_targeted` uses
         the *python_flags* / *env* it adds (interpreter flags land before ``-c``,
-        which is the only place ``-s`` is honoured).
+        which is the only place ``-s`` is honored).
 
         pip's arguments travel in the environment
         (:meth:`pythontk.AppLauncher.python_args_via_env`), never on the command

@@ -205,8 +205,8 @@ class _ImgCodecInternal:
         can't be honored (unsupported depth or container) — the caller then falls
         back to an 8-bit save. Either way the degrade is announced, never silent.
 
-        Grayscale uses Pillow's ``I;16``; a colour PNG is written by
-        :meth:`_write_png16` (standard library), a colour TIFF through OpenCV
+        Grayscale uses Pillow's ``I;16``; a color PNG is written by
+        :meth:`_write_png16` (standard library), a color TIFF through OpenCV
         ``uint16`` (:meth:`cv2_write`). 8-bit sources are promoted (value*257);
         existing 16-bit data is preserved.
 
@@ -232,7 +232,7 @@ class _ImgCodecInternal:
             Image.fromarray(arr).save(name)  # uint16 array → "I;16" natively
             return True
 
-        # RGB / RGBA — Pillow has no 16-bit colour mode. A PNG is written with
+        # RGB / RGBA — Pillow has no 16-bit color mode. A PNG is written with
         # the standard library (a data map a GPU must not sRGB-decode needs 16
         # bits on any machine, OpenCV or not); a TIFF through OpenCV uint16.
         rgb = im.convert("RGBA") if im.mode == "RGBA" else im.convert("RGB")

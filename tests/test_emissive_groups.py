@@ -502,7 +502,7 @@ class TestStates(_ModelCase):
         self.assertIn("tinted", str(raised.exception))
 
     def test_a_group_that_cannot_be_tinted_takes_its_weights_states(self):
-        """Review (2026-11-24): the indicator defaults are coloured, so a group
+        """Review (2026-11-24): the indicator defaults are colored, so a group
         over a mapped colour refused every state, off included. Its defaults
         are its weight's: off and on."""
         self.model.add_group("lamp", {"hull": [0]})  # metal: a mapped emission colour

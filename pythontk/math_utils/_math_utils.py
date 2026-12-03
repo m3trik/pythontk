@@ -155,17 +155,17 @@ class MathUtils(
     def metres_per_unit(
         cls, unit: str, default: Optional[float] = None
     ) -> Optional[float]:
-        """Metres in one *unit* (a :attr:`LENGTH_UNIT_FACTORS` key, any case).
+        """Meters in one *unit* (a :attr:`LENGTH_UNIT_FACTORS` key, any case).
 
         The scale a record's DCC lengths travel beside (``unit_scale``), so a
-        reader in metres -- glTF, a game engine -- multiplies them back.
+        reader in meters -- glTF, a game engine -- multiplies them back.
 
         Parameters:
             unit (str): mm, cm, m, km, in, ft, yd or mi.
             default (float, optional): What an unknown unit answers.
 
         Returns:
-            float | None: Metres per *unit*, or *default*.
+            float | None: Meters per *unit*, or *default*.
 
         Example:
             MathUtils.metres_per_unit("cm")  -> 0.01
@@ -211,7 +211,7 @@ class MathUtils(
 
         Half the island gutter (:meth:`calculate_uv_padding`), because the
         border is shared: an island inset by half on each side of a tile
-        seam still clears a full gutter from its neighbour across it. Like
+        seam still clears a full gutter from its neighbor across it. Like
         the normalized gutter it is map-size-invariant, so a layout built
         at one resolution stays correct at another.
 
@@ -346,12 +346,12 @@ class MathUtils(
     ) -> Optional[float]:
         """Offset that parks a box in the next gap along an axis — one rule, every nudger.
 
-        Walks a box past its neighbours instead of over a fixed grid: the
+        Walks a box past its neighbors instead of over a fixed grid: the
         landing spots considered are one *margin* short of each blocker's near
         edge and one *margin* past its far edge, and the nearest spot **strictly
         ahead whose landed box overlaps nothing** wins. Because each spot is
         validated for fit, a gap too small for the box is skipped rather than
-        landed in, so repeated calls step cleanly from neighbour to neighbour.
+        landed in, so repeated calls step cleanly from neighbor to neighbor.
 
         Blockers that do not overlap the box on the perpendicular axis are not
         in its lane and are ignored entirely — moving along *axis* never changes
@@ -1935,7 +1935,7 @@ class MathUtils(
         value is a hold: the two slopes facing into it are pinned to zero
         (so the hold never drifts) and the key's tangent is broken -- its
         other side stays fitted.  Everywhere else a key's in and out slopes
-        are unified.  A key the samples cannot constrain (its neighbours are
+        are unified.  A key the samples cannot constrain (its neighbors are
         adjacent samples) falls back to the sampled finite difference.
 
         Parameters:

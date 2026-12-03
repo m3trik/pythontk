@@ -538,7 +538,7 @@ class TestFbxToGlb(unittest.TestCase):
         The applier has always taken *search_dirs*; ``fbx_to_glb`` had no way
         to offer them, so every exporter and preview that converts through it
         was stuck with whatever authoring directory the bake recorded. A
-        reorganised project then bound nothing, and the deliverable shipped
+        reorganized project then bound nothing, and the deliverable shipped
         unlit -- measured on a delivered room.
         """
         seen = {}
@@ -1390,7 +1390,7 @@ def _glb_pointer_channels(path):
 
     Every clip is listed, those without a pointer channel as ``[]``, so a
     lookup of a clip the file lacks raises instead of reading as empty. Values
-    are sized by the output accessor's type (VEC3 emissive, VEC4 base colour).
+    are sized by the output accessor's type (VEC3 emissive, VEC4 base color).
     """
     with MeshConvert.open_glb(path) as edit:
         gltf, blob = edit.gltf, edit.bin_data
@@ -1866,7 +1866,7 @@ class TestGlbEditSession(unittest.TestCase):
         """TGA is everywhere in game art, and glTF cannot hold it natively.
 
         Rejecting it by extension silently downgraded the material to
-        colour-only; with Pillow present it must arrive as an embedded PNG.
+        color-only; with Pillow present it must arrive as an embedded PNG.
         """
         from PIL import Image
 
@@ -2789,15 +2789,15 @@ class TestGlbEditSession(unittest.TestCase):
         self.assertEqual(summaries[0]["images"], len(payloads))
 
     def test_optimize_encodes_lightmaps_lossless(self):
-        """Lightmaps re-encode LOSSLESS (VP8L), colour sources stay lossy (VP8).
+        """Lightmaps re-encode LOSSLESS (VP8L), color sources stay lossy (VP8).
 
         Lossy WebP is YUV 4:2:0 -- on a lightmap's near-black texels the
         chroma quantization reads as magenta/green blotching, and the 2x2
         chroma blocks smear color across atlas rect borders. The exemption
         must therefore cover the ENCODE, not just the resize.
 
-        The source is bound as BASE COLOUR, because the lossy encoder is
-        reserved for colour slots (`LOSSY_SAFE_SEMANTICS`): an image no slot
+        The source is bound as BASE COLOR, because the lossy encoder is
+        reserved for color slots (`LOSSY_SAFE_SEMANTICS`): an image no slot
         samples has no semantic and is kept lossless on purpose, the way
         KTX2's ``None`` row takes UASTC.
         """
@@ -3057,7 +3057,7 @@ class TestGlbEditSession(unittest.TestCase):
         path, geometry = _converted_orm_glb(self.tmp)
         with MeshConvert.open_glb(path) as session:
             gltf = session.gltf
-            # A second, LIVE image on the same view, sampled as base colour.
+            # A second, LIVE image on the same view, sampled as base color.
             gltf["images"].append(
                 {"name": "twin", "bufferView": 0, "mimeType": "image/png"}
             )
@@ -5385,7 +5385,7 @@ class TestGlbLightmaps(unittest.TestCase):
         field = arr[1:, 1:].astype(np.float64)
         self.assertAlmostEqual(float(field.mean()), 127.3, delta=0.05)
         self.assertLessEqual(int(field.max()) - int(field.min()), 1)
-        # Grey stays grey: the channels share one dither.
+        # Gray stays gray: the channels share one dither.
         self.assertTrue((field[..., 0] == field[..., 1]).all())
         # Deterministic: the same map encodes to the same bytes.
         self.assertEqual(png, ImgUtils.encode_hdr_for_web(path, percentile=100.0)[0])
@@ -5395,7 +5395,7 @@ class TestGlbLightmaps(unittest.TestCase):
 
         Divided by the 99.5th percentile, every texel of a lit pool above it
         clipped: measured on a production room, the backsplash and the floor
-        pools went flat grey, 58-68 screen codes off. The divisor is now the
+        pools went flat gray, 58-68 screen codes off. The divisor is now the
         map's peak, held between that percentile and HDR_WEB_HEADROOM times it.
         """
         import cv2
@@ -5582,7 +5582,7 @@ class TestGlbLightmaps(unittest.TestCase):
 
     def _probe_manifest(self, probe_map, **probe):
         """The bake's record with its reflection probe, every length in
-        centimetres -- the unit the record states once (``unit_scale``)."""
+        centimeters -- the unit the record states once (``unit_scale``)."""
         manifest = self._manifest(
             [{"name": "room", "map": os.path.basename(self._exr())}]
         )
@@ -5648,7 +5648,7 @@ class TestGlbLightmaps(unittest.TestCase):
 
     def test_a_malformed_light_refuses_the_record_before_anything_is_rebound(self):
         """REGRESSION: a light entry a host wrote wrong (a coordinate that is
-        no number, a scalar colour) raised out of the pass AFTER the materials
+        no number, a scalar color) raised out of the pass AFTER the materials
         were rebound, so the GLB kept its maps in the occlusion slot with no
         ``lightmaps`` block to read them by. The record is read in its declared
         shape now (2026-10-20): such a record is refused whole, and said,
@@ -6449,8 +6449,8 @@ class TestGlbLightmaps(unittest.TestCase):
 
     def test_a_baked_object_whose_map_is_missing_is_not_lit_by_its_neighbour(self):
         """An object whose map was not found is reported UNLIT -- and wore the
-        neighbour's lighting instead whenever the two share a material,
-        because the neighbour bound that material in place. What the report
+        neighbor's lighting instead whenever the two share a material,
+        because the neighbor bound that material in place. What the report
         says is now what renders."""
         self._exr("room_Lightmap.exr")
         glb = self._glb(
@@ -6477,7 +6477,7 @@ class TestGlbLightmaps(unittest.TestCase):
     ):
         """The same for a map that is found but cannot be read (a truncated
         EXR from an interrupted bake): it counted as lit once found, so its
-        failed encode left the material to the neighbour's in-place bind."""
+        failed encode left the material to the neighbor's in-place bind."""
         self._exr("room_Lightmap.exr")
         with open(os.path.join(self.tmp, "prop_Lightmap.exr"), "wb") as f:
             f.write(b"not an exr")
@@ -7208,7 +7208,7 @@ class TestOptimizeGlbKtx2(unittest.TestCase):
         self.assertEqual(self.fake.calls[0]["size"], (64, 32))
 
     def test_a_normal_map_is_resampled_as_one(self):
-        """The pass resamples a normal-slot image in float and renormalises it
+        """The pass resamples a normal-slot image in float and renormalizes it
         (``ImgUtils.resize_image(normal_map=True)``), in every container: a
         plain 8-bit Lanczos clips its overshoot at a crease and bends those
         normals (measured on a production 4K atlas halved: 0.07% of texels
@@ -8549,7 +8549,7 @@ class TestGlbRenderEffects(unittest.TestCase):
     # --------------------------------------------------------------- emission
     def test_an_emission_track_animates_every_material_of_its_name(self):
         """A material target: the curve is the weight scaling the entry's
-        colour times its strength, on every material the name joins (the
+        color times its strength, on every material the name joins (the
         namespace-stripped one too); a peak above 1 moves into the material's
         KHR_materials_emissive_strength, glTF capping the factor at 1."""
         path = self._glb(
@@ -8618,7 +8618,7 @@ class TestGlbRenderEffects(unittest.TestCase):
 
     def test_a_resting_tint_colours_a_weight_keyed_alone(self):
         """Bug (review, 2026-11-24): a group resting green with only its weight
-        keyed played white in the GLB -- the factor was the colour x the
+        keyed played white in the GLB -- the factor was the color x the
         weight, the entry's stated tint left out -- while Unity rested its
         track green. The tint multiplies every key."""
         entry = {
@@ -8662,7 +8662,7 @@ class TestGlbRenderEffects(unittest.TestCase):
         self.assertAlmostEqual(values[mid][2], 0.25, delta=0.02)
 
     def test_a_tint_keyed_alone_plays_over_the_materials_own_weight(self):
-        """No weight curve: the weight is the one at which colour x strength x
+        """No weight curve: the weight is the one at which color x strength x
         the stated tint is the material's own emission (0.1 here). Added:
         2026-11-24"""
         entry = {
@@ -9358,7 +9358,7 @@ class TestFbxToGlbReport(unittest.TestCase):
     The converter is stubbed (a pre-built GLB stands in for FBX2glTF's output)
     and everything after it is real: the one edit session the preview and the
     Scene Exporters both get through `GlbPipeline`, so what the report says is
-    what the panel summarises.
+    what the panel summarizes.
     """
 
     def setUp(self):
@@ -10082,7 +10082,7 @@ class TestDataExportOverlay(unittest.TestCase):
         played nowhere. Fixed: 2026-11-05 -- the push states the scene's own
         curves in the preview overlay, in seconds from the exported range's
         start (``effect_preview_curves``), and the build plays them on its one
-        clip in the record's own colours; the record is the file's, untouched.
+        clip in the record's own colors; the record is the file's, untouched.
         """
         overlay = MeshConvert.effect_preview_curves(
             [
@@ -10271,12 +10271,12 @@ class TestDataExportOverlay(unittest.TestCase):
 
 
 class TestOptimizeGlbWebpSemantics(unittest.TestCase):
-    """WebP mode: the lossy encoder only where the channels ARE colour.
+    """WebP mode: the lossy encoder only where the channels ARE color.
 
     Lossy WebP is YUV 4:2:0, so it resamples the chroma planes at half
     resolution. In a normal map those planes hold X and Z; in an ORM they hold
     occlusion and metalness. Measured on this pipeline's own 2K maps at the
-    pass's own quality, base colour held 37.6 dB while normal X fell to 31.7 dB
+    pass's own quality, base color held 37.6 dB while normal X fell to 31.7 dB
     and ORM metalness to 30.8 dB -- smeared normals and flat roughness, which
     reads as a deliverable shipped WITHOUT those maps rather than with damaged
     ones. KTX2 mode has always split by semantic (`BASIS_BY_SEMANTIC`); this is
@@ -10395,9 +10395,9 @@ class TestOptimizeGlbWebpSemantics(unittest.TestCase):
     def test_bytes_sampled_as_both_colour_and_normal_take_the_stricter_encode(self):
         """`_SEMANTIC_RANK` decides, and now it decides lossy vs lossless too.
 
-        One image bound as base colour in one material and as a normal map in
+        One image bound as base color in one material and as a normal map in
         another is the case where a per-slot rule has to pick: encoding it as
-        colour would damage the material reading it as a normal map, and no
+        color would damage the material reading it as a normal map, and no
         assertion about either material alone would catch it.
         """
         uri, raw = self._noise(7)
@@ -12425,7 +12425,7 @@ class TestGlbHighlightProbes(unittest.TestCase):
         of the deliverable without its takes draws the very copies a build of
         it as written does, to the byte, on a still scene (a take holding the
         rest pose, as a still export writes one) and on one whose take carries
-        the stool and the lamp a metre and more from where they rest (placed
+        the stool and the lamp a meter and more from where they rest (placed
         there, they draw other copies: measured 2026-10-19)."""
         if not MeshConvert.resolve_binary(required=False, auto_install=False):
             self.skipTest("FBX2glTF absent: the identity needs the real converter")
@@ -12954,7 +12954,7 @@ class TestMaterialsRecord(unittest.TestCase):
         return encoded(Image.new(mode, (size, size), color))
 
     def _stingray(self, name="stingray.fbx", maps=None, props=None, records=None):
-        """A StingrayPBS quad as Maya writes a lamp: colour, emission, metal and
+        """A StingrayPBS quad as Maya writes a lamp: color, emission, metal and
         roughness maps in use, its inert ``base_color`` 0.5, intensity 0.75."""
         if maps is None:
             maps = {
@@ -12991,7 +12991,7 @@ class TestMaterialsRecord(unittest.TestCase):
 
     # ------------------------------------------- reading a file's own materials
     def test_a_stingray_material_is_stated_by_its_switches(self):
-        """A map in use stands in for its value: the colour map is the albedo
+        """A map in use stands in for its value: the color map is the albedo
         (not times the inert 0.5 FBX2glTF multiplied it by), the emission the
         map at ``emissive_intensity`` (where FBX2glTF read 0); its metal and
         roughness maps are named as the one image they pack into."""
@@ -13024,7 +13024,7 @@ class TestMaterialsRecord(unittest.TestCase):
     def test_the_opacity_graph_states_its_alpha_mode(self):
         """The transparent graph carries ``opacity``, the masked one
         ``mask_threshold``: the file says which, so a reader need not guess
-        from a colour map's alpha."""
+        from a color map's alpha."""
         clear = self._entry(
             self._stingray("t.fbx", props={"use_opacity_map": 0.0, "opacity": 0.4})
         )
@@ -13034,9 +13034,9 @@ class TestMaterialsRecord(unittest.TestCase):
 
     def test_a_phong_lens_is_stated_as_the_converter_converts_it_and_blends(self):
         """The legacy conversion every approved deliverable was seen through
-        -- colour times its factor, opacity one minus the transparent colour's
+        -- color times its factor, opacity one minus the transparent color's
         mean, metallic 0.4, roughness sqrt(2 / (2 + shininess)) -- except that
-        the lens blends: FBX2glTF judged it by a colour map it has none of,
+        the lens blends: FBX2glTF judged it by a color map it has none of,
         and shipped it opaque."""
         entry = self._entry(
             self._legacy(
@@ -13122,7 +13122,7 @@ class TestMaterialsRecord(unittest.TestCase):
     # ------------------------------------------------ the record a file carries
     @staticmethod
     def _unlit_record(*names):
-        """A record stating an unlit grey for each of *names*."""
+        """A record stating an unlit gray for each of *names*."""
         return MaterialFamilies.payload(
             MaterialFamilies.entry(
                 "unlit", name, {"color": (0.2, 0.2, 0.2) if i == 0 else (1, 0, 0)}
@@ -13453,7 +13453,7 @@ class TestMaterialsRecord(unittest.TestCase):
             self.assertNotIn("extensionsRequired", edit.gltf)
 
     def test_a_mask_states_its_cutoff(self):
-        """FBX2glTF reads ``alphaMode`` off the base colour's alpha alone, so a
+        """FBX2glTF reads ``alphaMode`` off the base color's alpha alone, so a
         cutout reaches the GLB as BLEND: the record's MASK and cutoff win."""
         glb = self._glb({"name": "orm", "alphaMode": "BLEND"}, {})
         record, _maps = stated_record(
@@ -14129,7 +14129,7 @@ class TestNonFiniteKeys(unittest.TestCase):
     # --------------------------------------------------------- key times
     def test_a_non_finite_key_time_takes_its_place_in_the_spacing(self):
         """A key time has no value to borrow: an interior one takes its place
-        between its finite neighbours by index, an end one its neighbours'
+        between its finite neighbors by index, an end one its neighbors'
         spacing; the input's bounds follow."""
         glb = self._glb(
             {
@@ -14234,7 +14234,7 @@ class TestNonFiniteKeys(unittest.TestCase):
     def test_a_mid_animation_zero_scale_keeps_the_authored_turn(self):
         """The round trip that showed the hold was wrong: a node squashed flat
         in the middle of a spin (scale Y through 0 at 0.5 s) comes back turned
-        as authored there, not paused at a neighbour's angle."""
+        as authored there, not paused at a neighbor's angle."""
         from test_gltf2fbx import GltfBuilder
 
         b = GltfBuilder()

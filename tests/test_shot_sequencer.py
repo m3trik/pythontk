@@ -1068,7 +1068,7 @@ class _SeamScene(_Recording):
 
 class TestPendingBounds(_SequencerTest):
     """A seam is pinned where a move LEAVES a gap (BACKLOG 2026-10-07): an
-    edit that moves its neighbours before it writes its own new bound opens a
+    edit that moves its neighbors before it writes its own new bound opens a
     gap for a moment that its next write closes, and declares where it ends
     (``pending_bounds``) so that moment is no split."""
 
@@ -1095,7 +1095,7 @@ class TestPendingBounds(_SequencerTest):
         self.assertEqual(seq._pending_bounds_map, {})
 
     def test_a_declared_bound_closes_the_ripples_moment_of_gap(self):
-        """Move to Shot's expansion: the neighbour ripples, then the bound."""
+        """Move to Shot's expansion: the neighbor ripples, then the bound."""
         self.flush("A")
         a, b = self.sid("A"), self.sid("B")
         plan = ShotPlanner.plan_ripple_downstream(self.seq.store, a, 20.0, 5.0)
@@ -1164,7 +1164,7 @@ class TestMergeRetiresItsInnerBounds(_SequencerTest):
 
 
 class _VacateScene(_Recording):
-    """Records the content cut and the neighbour pose pins put before it."""
+    """Records the content cut and the neighbor pose pins put before it."""
 
     def _cut_shot_content(self, shot_id):
         self.calls.append(("cut", shot_id))
@@ -1310,8 +1310,8 @@ class TestAClosingSeamStaysOneFrameApartWhereItsPosesDiffer(_SequencerTest):
         self.assertBounds(("A", 1, 14), ("B", 15, 30), ("C", 31, 50))
 
     def test_a_ctrl_edge_pushed_past_the_neighbour_is_no_closing(self):
-        """The frames a push takes are the neighbour's content, one pose
-        each: the neighbour's facing bound gives way to the edge, as before."""
+        """The frames a push takes are the neighbor's content, one pose
+        each: the neighbor's facing bound gives way to the edge, as before."""
         self.seq.clashing = {("A", "B")}
         self.seq.set_shot_edge(self.sid("A"), new_end=20, push=True)
         self.assertBounds(("A", 1, 20), ("B", 20, 30), ("C", 35, 50))
@@ -1330,7 +1330,7 @@ class TestAClosingSeamStaysOneFrameApartWhereItsPosesDiffer(_SequencerTest):
 
 class TestMoveToShotCopiesASharedSample(unittest.TestCase):
     """Move to Shot copies, not carries, a run's sample on a FLUSH seam of
-    its shot: it is the neighbour's pose too (the fencepost gives the shot
+    its shot: it is the neighbor's pose too (the fencepost gives the shot
     before the shared frame).  Bug (2026-10-11, a production scene at gap 0):
     "B12"'s last run opened on B11's end, the curve's first key; carried
     away, every shot before played the new first key's extrapolation --
@@ -1409,8 +1409,8 @@ class _ShrinkScene(_ClashScene):
 
 class TestAPlainShrinkClosesItsFlushSeam(_SequencerTest):
     """A plain edge shrink (``resize_shot_bounds``) of a shot FLUSH with its
-    neighbour pins both poses first -- the shot's on its new bound, the
-    neighbour's on the old seam -- and ripples the neighbour onto the new
+    neighbor pins both poses first -- the shot's on its new bound, the
+    neighbor's on the old seam -- and ripples the neighbor onto the new
     bound under the closing rule: flush where they agree, a frame short
     where they differ (BACKLOG 2026-10-11: a ramp crossing the seam keyless
     was compressed between the two shots' keys, SOL "C02_2" 0.096 off)."""
@@ -1520,7 +1520,7 @@ class TestContentLeavingAShotKeepsItsNeighboursPoses(_SequencerTest):
         self.assertEqual(self.pins(), [])
 
     def test_a_retime_pins_its_flush_seams_first(self):
-        """A Shift retime holds what a FLUSH neighbour plays on the moved
+        """A Shift retime holds what a FLUSH neighbor plays on the moved
         edge: every content curve is pinned on that seam (keyless crossings
         too), claimed as the earlier shot's end, before anything moves
         (BACKLOG 2026-10-11: keyless, the next shot opened 0.08 off)."""
@@ -1538,7 +1538,7 @@ class TestContentLeavingAShotKeepsItsNeighboursPoses(_SequencerTest):
         self.assertLess(self.seq.calls.index(self.pins()[-1]), first_move)
 
     def test_a_delete_pins_its_flush_neighbours_too(self):
-        """At gap 0 the bounds a deleted shot shares are its neighbours' once
+        """At gap 0 the bounds a deleted shot shares are its neighbors' once
         it is gone (maintainer 2026-10-11): both are pinned, and where the
         next shot lands is the closing rule's (it was left unpinned, and
         "A02" played the deleted shot's closing pose, KEYS 80 off)."""
@@ -1671,9 +1671,9 @@ class TestPointClipDrag(_SequencerTest):
 class TestShotEdge(_SequencerTest):
     """``set_shot_edge``: a bound moves and nothing ripples (the Ctrl drag).
 
-    With *push* the edge may cross the neighbour's facing bound, which gives
+    With *push* the edge may cross the neighbor's facing bound, which gives
     way (2026-10-06: Ctrl "would not let me drag to encompass keys in the
-    adjacent shot"); a flush neighbour follows a shrink, so the seam moves.
+    adjacent shot"); a flush neighbor follows a shrink, so the seam moves.
     """
 
     def test_without_push_the_edge_stops_at_the_neighbour(self):
@@ -1715,12 +1715,12 @@ class TestShotEdge(_SequencerTest):
         self.assertBounds(("A", 1, 10), ("B", 15, 15), ("C", 35, 50))
 
     def test_both_edges_given_inverted_are_swapped_not_stored_inverted(self):
-        """As resize_shot_bounds normalises: start 28 / end 20 is [20, 28]."""
+        """As resize_shot_bounds normalizes: start 28 / end 20 is [20, 28]."""
         self.seq.set_shot_edge(self.sid("B"), new_start=28, new_end=20)
         self.assertBounds(("A", 1, 10), ("B", 20, 28), ("C", 35, 50))
 
     def test_both_edges_clamped_past_each_other_stop_at_zero_duration(self):
-        """Bug: a span asked for wholly past a neighbour was clamped one edge
+        """Bug: a span asked for wholly past a neighbor was clamped one edge
         at a time, and the clamp carried that edge past the other: B stored
         as [10, 8]."""
         self.assertTrue(self.seq.set_shot_edge(self.sid("B"), new_start=3, new_end=8))
@@ -2065,7 +2065,7 @@ class TestTakesKeepTheirContent(_SequencerTest):
         return self.seq.store.takes_of(self.seq.shot_by_name(name))
 
     def test_a_pushed_neighbour_keeps_its_takes_on_their_frames(self):
-        """Bug: ``set_shot_edge(push=True)`` wrote the neighbour's facing
+        """Bug: ``set_shot_edge(push=True)`` wrote the neighbor's facing
         bound with no rebase, so A02's takes moved with its start though its
         content did not: [130-160], [160-190] for content at [120-150],
         [150-190].

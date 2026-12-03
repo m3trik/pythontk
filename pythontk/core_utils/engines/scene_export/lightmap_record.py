@@ -240,7 +240,7 @@ class LightmapRecord(SchemaSpec):
     probe the bake captured and the lights it was baked from.
 
     Its builder too (:meth:`payload`, what both hosts' producers publish
-    through), each thing stated once: one ``unit_scale`` -- metres per unit
+    through), each thing stated once: one ``unit_scale`` -- meters per unit
     of every length the record holds, the probe's and each light's alike;
     the probe's ``box`` as ``{min, max}``, the shape the GLB carries it in;
     and no ``direction`` on a point light, which has none.
@@ -420,7 +420,7 @@ class LightmapRecord(SchemaSpec):
                 ``highlights``), in the unit *unit_scale* measures.
             lights: The lights the maps were baked from (the host's specular
                 lights), in that unit.
-            unit_scale: Metres per unit of every length in *probe* and
+            unit_scale: Meters per unit of every length in *probe* and
                 *lights*; required with either.
 
         Raises:

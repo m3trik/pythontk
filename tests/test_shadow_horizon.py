@@ -38,7 +38,7 @@ class HorizonCase(unittest.TestCase):
 
     @classmethod
     def box(cls):
-        """A 2 x 2 x 2 box on the ground, centred on the contact."""
+        """A 2 x 2 x 2 box on the ground, centered on the contact."""
         return [cls._box(-1, 1, 0, 2, -1, 1)]
 
     @classmethod
@@ -167,9 +167,9 @@ class TestHeightSpans(HorizonCase):
         np.testing.assert_allclose(z_bot[mask], union_lo[mask])
 
     def test_shared_edges_do_not_split_a_column(self):
-        """The two triangles of a quad both report a pixel centre on their
+        """The two triangles of a quad both report a pixel center on their
         shared edge; paired blindly those duplicates made zero-thickness
-        spans, and the box's centre column read as two slivers."""
+        spans, and the box's center column read as two slivers."""
         lo, hi, _ = ImgUtils.rasterize_height_spans(self.box(), up=1, size=16, spans=4)
         present = ~np.isnan(hi)
         self.assertEqual(int(present[1:].sum()), 0)
@@ -202,7 +202,7 @@ class TestHeightSpans(HorizonCase):
         np.testing.assert_array_equal(maps[0].to_rgba(), maps[1].to_rgba())
 
     def test_a_point_on_a_shared_edge_or_vertex_is_one_triangles(self):
-        """The fill rule: a pixel centre on an edge two triangles share, or
+        """The fill rule: a pixel center on an edge two triangles share, or
         on the vertex a fan shares, is covered by exactly one of them -- an
         inclusive test gave it to all of them (the duplicates removed after)
         or, a rounding below zero each side, to none. Added: 2026-11-07."""
@@ -235,7 +235,7 @@ class TestHeightSpans(HorizonCase):
 
     def test_a_mesh_cut_by_the_ground_keeps_its_column_from_the_ground_up(self):
         """A box straddling the ground plane (the DCC rigs' own fixture, a
-        cube centred on the origin) is solid from the ground to its top.
+        cube centered on the origin) is solid from the ground to its top.
         Dropping its buried floor face -- as the old hull did -- left only
         the top face's crossing: a span of no thickness at the top, and a
         ray under it passed straight through."""
@@ -251,7 +251,7 @@ class TestHeightSpans(HorizonCase):
 
 
 class TestEncoding(HorizonCase):
-    """The map's quantisation, its PNG image and the pyramid."""
+    """The map's quantization, its PNG image and the pyramid."""
 
     def test_rgba_round_trip_is_exact(self):
         hmap = ShadowHorizon.bake(self.stool(), up=1, size=64)
@@ -284,7 +284,7 @@ class TestEncoding(HorizonCase):
         solid = ~np.isnan(hmap.hull()[1])
         self.assertTrue((hmap.interior[~solid] == 0.0).all())
         self.assertTrue((hmap.interior[solid] >= 1.0).all())
-        # the box's centre is half its width from the nearest empty pixel
+        # the box's center is half its width from the nearest empty pixel
         a0, a1, _, _ = hmap.bounds
         half = 1.0 / ((a1 - a0) / S)
         self.assertAlmostEqual(float(hmap.interior.max()), half, delta=1.0)
@@ -457,7 +457,7 @@ class TestReference(HorizonCase):
         self.assertLess(float(np.abs(far - directional).mean()), 0.01)
 
     def test_a_source_size_straddles_the_hard_edge(self):
-        """A round source's penumbra is centred on the hard shadow's edge:
+        """A round source's penumbra is centered on the hard shadow's edge:
         half the disc hidden there, the umbra eaten from inside as much as
         the shadow grows outside, and nothing under the box changes."""
         hmap = ShadowHorizon.bake(self.box(), up=1, size=64)
@@ -530,7 +530,7 @@ class TestReference(HorizonCase):
             self.assertLess(abs(mine - int(band.sum())), 0.34 * band.sum(), elev)
 
     def test_a_member_thinner_than_its_penumbra_greys_out(self):
-        """A 5 cm pole under a broad source: solid black at its foot, a grey
+        """A 5 cm pole under a broad source: solid black at its foot, a gray
         smear with no umbra where its shadow is wider than the pole -- what
         a real one does, and what an outward-only ramp could not."""
         hmap = ShadowHorizon.bake(self.pole(), up=1, size=128)
@@ -635,7 +635,7 @@ class TestMeasure(HorizonCase):
 
     def test_bake_time_stays_within_budget(self):
         """Guard against a pathological regression, not drift: the bake is
-        a rasterisation plus a distance transform, measured 24-37 ms at the
+        a rasterization plus a distance transform, measured 24-37 ms at the
         defaults on the fixtures (2026-09-05); the budget is 40x that."""
         t0 = time.perf_counter()
         ShadowHorizon.bake(self.chair(), up=1)

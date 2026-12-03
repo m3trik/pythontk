@@ -198,7 +198,7 @@ class _ImgFilterInternal:
         # Source/destination slice pair per neighbor offset, precomputed: the
         # accumulators are filled by IN-PLACE slice adds, never through a
         # freshly zeroed full-size shift buffer. A shift temporary per offset
-        # is 16 whole-image allocations per pass (8 colour + 8 count) -- at a
+        # is 16 whole-image allocations per pass (8 color + 8 count) -- at a
         # 4096 atlas with an 18px gutter that is tens of GB of pure alloc and
         # zero-fill traffic for an answer the slices give directly.
         windows = []
@@ -237,7 +237,7 @@ class _ImgFilterInternal:
         if squeeze:
             out = out[..., 0]
         if np.issubdtype(arr.dtype, np.integer):
-            # A neighbour average is fractional; truncating it on the way back
+            # A neighbor average is fractional; truncating it on the way back
             # to an integer dtype biases every gutter texel dark by up to one
             # LSB, systematically (127.9 -> 127).
             np.rint(out, out=out)
@@ -278,7 +278,7 @@ class _ImgFilterInternal:
         # absent: one would poison every statistic it touches (0 * NaN is NaN,
         # so even a zero-weighted texel leaks into its windows), and the whole
         # map came back NaN. Where it is the caller's content it is written
-        # from its neighbourhood; outside the mask it comes back untouched.
+        # from its neighborhood; outside the mask it comes back untouched.
         original = work
         heal = None
         if not finite.all():
@@ -308,16 +308,16 @@ class _ImgFilterInternal:
         sample = cls._sample(luma[valid & (luma > 0)])
         floor = dtype(1e-6 * (float(np.median(sample)) if sample.size else 1.0))
         guide = cls._log(np.maximum(luma, floor))
-        # Centred on the map's own level: the variance is a difference of box
+        # Centered on the map's own level: the variance is a difference of box
         # means of G and G^2, and in float32 that cancellation is exact only
         # while G sits near zero. The fit is shift-invariant, so the centre is
         # added back at the end.
         centre = dtype(np.median(cls._sample(guide[valid])))
         guide -= centre
         # Each channel floored against its OWN texel's brightness, not the
-        # map's: a channel at exactly zero beside lit neighbours (a saturated
-        # colour, a coloured light's edge) otherwise sits ~14 log units under
-        # them and drags that channel's window means down -- a colour fringe
+        # map's: a channel at exactly zero beside lit neighbors (a saturated
+        # color, a colored light's edge) otherwise sits ~14 log units under
+        # them and drags that channel's window means down -- a color fringe
         # (measured: x0.64 on the next texel's blue). A thousandth of the
         # texel's own level is invisible after any display transform.
         chroma_floor = np.maximum(luma * dtype(1e-3), floor)
@@ -328,14 +328,14 @@ class _ImgFilterInternal:
         weight = valid.astype(dtype)
         inv_count = 1.0 / np.maximum(cls._box_sum(weight, radius), dtype(1e-6))
         if outliers and noise > 0:
-            # The median reads a mask-outside neighbour as the local mean of
+            # The median reads a mask-outside neighbor as the local mean of
             # the mask texels around it, so a gutter cannot pull it.
             local = cls._box_sum(weight * guide, radius) * inv_count
             median = cls._median3(np.where(valid, guide, local), valid)
             deviation = guide - median
             spike = valid & (np.abs(deviation) > dtype(float(outliers) * float(noise)))
             if spike.any():
-                # Brightness to the neighbourhood's, the texel's own colour kept.
+                # Brightness to the neighborhood's, the texel's own color kept.
                 shift = deviation[spike]
                 for plane in logs:
                     plane[spike] -= shift
@@ -526,7 +526,7 @@ class _ImgFilterInternal:
         """Body of :meth:`ImgUtils.extrapolate_fill`.
 
         Works on the FRONTIER only (the unmasked texels with a masked
-        four-neighbour), gathered by index: a ring costs its perimeter, not
+        four-neighbor), gathered by index: a ring costs its perimeter, not
         the image -- whole-image shifts made it 8 s of a production refill.
         """
         out = np.array(image, copy=True)
@@ -611,7 +611,7 @@ class _ImgFilterInternal:
     def _fill_pyramid(
         cls, image: "np.ndarray", valid: "np.ndarray", ring: int = 4
     ) -> "np.ndarray":
-        """cv2-less :meth:`fill_empty_texels`: a near ring by neighbour averaging,
+        """cv2-less :meth:`fill_empty_texels`: a near ring by neighbor averaging,
         the far field from an image pyramid.
 
         The previous fallback, :meth:`dilate_image` ``iterations=-1``, costs one
@@ -623,7 +623,7 @@ class _ImgFilterInternal:
 
         Only the texels within *ring* of valid content are ever sampled by a
         bilinear tap or a fine mip level, and those are filled exactly as before
-        (neighbour averaging at full resolution). Everything beyond takes its
+        (neighbor averaging at full resolution). Everything beyond takes its
         value from a pyramid: each level is 2x2 valid-only averaged from the one
         below, filled with the same ring, and its leftovers take the next-coarser
         level's value on the way back up, so the far field costs O(log n) passes
@@ -634,7 +634,7 @@ class _ImgFilterInternal:
         Parameters:
             image: HxW or HxWxC array (any dtype; float32 internally).
             valid: HxW bool mask, at least one True.
-            ring: Neighbour-averaging passes per level before the pyramid
+            ring: Neighbor-averaging passes per level before the pyramid
                 takes over -- the width, in texels, of the exact border.
 
         Returns:
@@ -688,7 +688,7 @@ class _ImgFilterInternal:
     # ------------------------------------------------------------------ resampling
     @staticmethod
     def _area_weights(n_in: int, n_out: int) -> "np.ndarray":
-        """(n_out, n_in) weights: each output cell's overlap with the input cells, normalised."""
+        """(n_out, n_in) weights: each output cell's overlap with the input cells, normalized."""
         scale = n_in / n_out
         lo = np.arange(n_out) * scale
         hi = lo + scale

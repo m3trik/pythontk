@@ -921,7 +921,7 @@ class ExposureEqualizerTest(BaseTestCase):
         mid = self._make_dir("m_mid", 120)
         bright = self._make_dir("m_bright", 220)
         ref_mean, _ = eq._reference_stats([dark, mid, bright], "median", 4)
-        # LAB L of a mid-grey is far from both extremes; assert the chosen
+        # LAB L of a mid-gray is far from both extremes; assert the chosen
         # reference L sits between the dark and bright dirs' L.
         dark_l = eq._sample_stats(dark, 4)[0][0]
         bright_l = eq._sample_stats(bright, 4)[0][0]

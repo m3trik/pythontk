@@ -106,10 +106,10 @@ class _ImgRasterizeInternal:
         """``(dim, dim_x)`` uint8 (0/255) of the pixel CENTERS inside any triangle of *pts* (*dim_x* defaults to
         *dim*: square).
 
-        :meth:`_fill_triangle`'s rule exactly -- a centre on an edge is inside,
+        :meth:`_fill_triangle`'s rule exactly -- a center on an edge is inside,
         vertices stay in floating point, geometry past the frame is cropped --
         for many triangles at once: each covered row of each triangle becomes
-        one ``[first, last]`` span of centres (:meth:`_row_spans`), written as
+        one ``[first, last]`` span of centers (:meth:`_row_spans`), written as
         +1/-1 into a row difference array and integrated once. The
         per-triangle loop it replaces paid a Python iteration and a float grid
         over each triangle's whole bbox: 13 s of a 96-tile production bake's
@@ -174,9 +174,9 @@ class _ImgRasterizeInternal:
 
     @staticmethod
     def _row_spans(pts, first, count, dim: int):
-        """``(row, c0, c1)``: the centres ``c0..c1`` each triangle of *pts*
+        """``(row, c0, c1)``: the centers ``c0..c1`` each triangle of *pts*
         covers on each of its *count* rows from *first* (rows whose span holds
-        no centre left out), cropped to *dim* columns."""
+        no center left out), cropped to *dim* columns."""
         tri = np.repeat(np.arange(len(pts)), count)
         row = np.arange(len(tri)) - np.repeat(np.cumsum(count) - count, count)
         row = row + first[tri]
@@ -420,8 +420,8 @@ class _ImgRasterizeInternal:
         # winding.
         normal_up = np.cross(T[:, 1] - T[:, 0], T[:, 2] - T[:, 0])[:, up]
         facing = np.where(normal_up < 0.0, 1, -1).astype(np.int8)
-        # -- surface crossings at pixel centres, per triangle, watertight: a
-        #    centre on an edge two triangles share is one triangle's
+        # -- surface crossings at pixel centers, per triangle, watertight: a
+        #    center on an edge two triangles share is one triangle's
         cross_px: list = []
         cross_z: list = []
         cross_sign: list = []
@@ -489,7 +489,7 @@ class _ImgRasterizeInternal:
             sg = np.concatenate(cross_sign).astype(np.int64)
             order = np.lexsort((sg, zc, px))
             px, zc, sg = px[order], zc[order], sg[order]
-            # one surface reported twice at a pixel centre (a face doubled,
+            # one surface reported twice at a pixel center (a face doubled,
             # two meshes meeting on one face) is one crossing, equal to
             # rounding -- a bit-exact compare let the pair through, and an
             # unmatched entry fills the gap up to the next crossing solid; a
@@ -532,7 +532,7 @@ class _ImgRasterizeInternal:
         with opposite signs, never both a rounding below zero. A point
         exactly on an edge is the triangle's when that edge, walked
         counter-clockwise round it, heads up, or due left (a top-left rule):
-        the neighbour walks it the other way, so it is the neighbour's
+        the neighbor walks it the other way, so it is the neighbor's
         otherwise. *ccw* is the triangle's winding in ``(x, y)``.
         """
         inside = np.ones(np.shape(px), bool)
@@ -554,7 +554,7 @@ class _ImgRasterizeInternal:
     def _assign_spans(lo, hi, px, span_lo, span_hi, size, spans, merge_gap=1e-9):
         """Merge touching spans per pixel (a gap no wider than *merge_gap*
         touches), keep the *spans* thickest (the rest merged into the
-        neighbour across the smallest gap) and write them, sorted by height,
+        neighbor across the smallest gap) and write them, sorted by height,
         into ``lo`` / ``hi`` ``(K, size, size)``."""
         order = np.lexsort((span_lo, px))
         px, span_lo, span_hi = px[order], span_lo[order], span_hi[order]
@@ -723,7 +723,7 @@ class _ImgRasterizeInternal:
 
         alpha = base.astype(np.float32) / 255.0
         if not uniform_alpha:
-            # The footprint centre (the frame origin) in saved-image coords:
+            # The footprint center (the frame origin) in saved-image coords:
             # rows there run near -> far, so the origin's row is measured
             # from the near edge.
             origin = ((0.0 - w_lo) / dw, (0.0 - u_lo) / du)

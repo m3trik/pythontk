@@ -21,7 +21,7 @@ A template carries two tiers, split by whether a violation is *wrong* or merely
   :meth:`~pythontk.core_utils.engines.textures.map_optimizer.MapOptimizer.optimize_map`)
   rather than having pixels resampled behind their back.
 
-:class:`OutputTemplates` owns the built-in catalogue (keyed by
+:class:`OutputTemplates` owns the built-in catalog (keyed by
 :class:`~pythontk.core_utils.engines.textures.map_registry.WF` profile) and resolution — the read-only
 tier. The templates are deliberately plain data (``to_dict``/``from_dict``) so a future
 user-editable layer (``pythontk.PresetStore`` built-in + user tiers) can wrap them
@@ -66,7 +66,7 @@ class OutputSpec:
             codec. Distinct from ``compression``, which selects a *GPU block
             format*: this is CPU-side container compression (WebP/JPEG), it
             changes pixels rather than layout, and the two are independent.
-            Every built-in template leaves this None — see the catalogue note at
+            Every built-in template leaves this None — see the catalog note at
             the bottom of this module. It exists so a profile *can* express
             "ship albedo at q90" once a user-editable preset layer lands, and so
             the value round-trips through ``to_dict``/``from_dict`` when it does.
@@ -103,14 +103,14 @@ class DeliveryBudget:
     """A profile's advisory delivery limits — reported by default, not enforced.
 
     The soft tier of a template (see the module docstring). These describe what
-    the target *platform* wants to pay for, which is a judgement call the
+    the target *platform* wants to pay for, which is a judgment call the
     content owner makes: a 4K albedo bound for a standalone headset is a
     problem, the same file bound for a cinematic is not. So a violation
     produces a warning, and resampling happens only when a caller opts in.
 
     Applies to the whole template rather than per map type — a budget is a
     property of the delivery target, and per-map resolution intent is already
-    modelled upstream by ``MapType.resolution_critical``.
+    modeled upstream by ``MapType.resolution_critical``.
 
     Attributes:
         max_size: Advisory ceiling for the longest edge, in pixels. None =
@@ -205,10 +205,10 @@ class OutputTemplates:
     """Registry of the built-in per-profile output templates and their resolution.
 
     Owns the read-only built-in tier — the per-:class:`~pythontk.core_utils.engines.textures.map_registry.WF`
-    catalogue plus the lookup helpers — so there is a single surface a future
+    catalog plus the lookup helpers — so there is a single surface a future
     user-editable layer (``pythontk.PresetStore`` built-in + user tiers) can wrap.
     The plain-data :class:`OutputSpec` / :class:`OutputTemplate` above carry the
-    values; this class owns the catalogue and resolution logic.
+    values; this class owns the catalog and resolution logic.
     """
 
     # Maps whose surface detail benefits from 16-bit precision (parallax /
@@ -224,7 +224,7 @@ class OutputTemplates:
     _NORMAL_TYPES = MapRegistry.TANGENT_NORMAL_TYPES
 
     # Advisory ceilings by delivery class, not by engine — the same numbers recur
-    # across profiles, and naming the *reason* keeps the catalogue below readable.
+    # across profiles, and naming the *reason* keeps the catalog below readable.
     _BUDGET_NONE = DeliveryBudget()  # authoring / offline: the map is an intermediate
     _BUDGET_REALTIME = DeliveryBudget(
         max_size=4096
@@ -241,7 +241,7 @@ class OutputTemplates:
     )
 
     # Built-in per-profile templates (read-only tier). Populated below the class so
-    # the catalogue can be assembled with the class's own ``_build`` helper.
+    # the catalog can be assembled with the class's own ``_build`` helper.
     BUILTIN: Dict[str, OutputTemplate] = {}
 
     @classmethod
@@ -298,8 +298,8 @@ class OutputTemplates:
     # copies had already drifted: some spell the defer-to-template option
     # "Profile default", the converter spells its keep-the-source-container
     # option "Original", and each re-derived "empty means defer" inline. A
-    # profile list is a property of the catalogue, so it belongs here with
-    # the catalogue — the panels keep only their widget wiring.
+    # profile list is a property of the catalog, so it belongs here with
+    # the catalog — the panels keep only their widget wiring.
     # ------------------------------------------------------------------
 
     #: Label for "let the selected profile pick each map's container".
@@ -634,7 +634,7 @@ class OutputTemplates:
         return (profile or None), (ext or None)
 
 
-# Built-in catalogue — engine-import oriented: correct *uncompressed* source per map.
+# Built-in catalog — engine-import oriented: correct *uncompressed* source per map.
 # Assembled here (post-class) so it can use ``OutputTemplates._build``. Tune here or,
 # later, via an editable PresetStore layer.
 #

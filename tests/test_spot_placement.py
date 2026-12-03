@@ -129,7 +129,7 @@ class SpotPlacementTest(unittest.TestCase):
         )
 
     def test_a_viewpoint_stands_on_the_floor_under_a_ceiling_never_on_it(self):
-        """REGRESSION: the floor was read by rays cast down from a metre over the part's top, so under a ceiling lower
+        """REGRESSION: the floor was read by rays cast down from a meter over the part's top, so under a ceiling lower
         than that every ray landed on the ceiling's top: the floor read as the ceiling, and the viewpoint stood on the
         roof, seeing nothing. A ray now lands on every top it passes, and the floor is the lowest."""
         case = CASES["a viewpoint stands on the floor under a ceiling, never on it"]

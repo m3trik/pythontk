@@ -53,13 +53,13 @@ class GroupTexturesBySetTest(BaseTestCase):
 
 
 class LobeNamedSetTest(BaseTestCase):
-    """A set whose OWN name ends in a lobe word is read against its neighbours.
+    """A set whose OWN name ends in a lobe word is read against its neighbors.
 
     ``Hero_Coat_Roughness`` is a coat roughness of set ``Hero`` (OpenPBR) or the
     roughness of a garment set ``Hero_Coat``; the name alone cannot say which.
     Once the OpenPBR lobe types were registered every such garment map read as
     a lobe map, so ``Hero_Coat_BaseColor`` stayed in ``Hero_Coat`` while its
-    normal, roughness and colour split off into a phantom set ``Hero`` as coat
+    normal, roughness and color split off into a phantom set ``Hero`` as coat
     maps. ``MapFactory.classify_textures`` reads each file against the others:
     a set named for a lobe keeps its base maps, an OpenPBR set keeps its lobes.
     """
@@ -799,7 +799,7 @@ class PackedVsPackedTest(BaseTestCase):
         Pins the descending walk: the MSAO is judged against both survivors
         that outrank it, and the Metallic_Smoothness against the ORM, in a
         single pass. This is the blendertk `resolve_pbr_plan` case at the SSoT
-        layer, where the behaviour is actually decided.
+        layer, where the behavior is actually decided.
         """
         d = {
             "ORM": "/x/a_ORM.png",
@@ -1109,7 +1109,7 @@ class ResolveNormalMapsTest(BaseTestCase):
         """`convert_normal_map_format` takes "opengl"; so must this.
 
         Building the type by interpolation instead would yield the unregistered
-        `Normal_opengl` and put a type nothing in the taxonomy recognises into
+        `Normal_opengl` and put a type nothing in the taxonomy recognizes into
         the caller's inventory.
         """
         src = self._normal("case_Normal_DirectX.png")

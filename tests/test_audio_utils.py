@@ -367,7 +367,7 @@ class TestTrimSilence(BaseTestCase):
         path = self._wav("test.wav", samples)
 
         result = AudioUtils.trim_silence(path)
-        # trim_silence normalises to forward slashes
+        # trim_silence normalizes to forward slashes
         self.assertEqual(result, path.replace("\\", "/"))
 
         _, trimmed = _read_wav_samples(result)
@@ -481,7 +481,7 @@ class TestResolvePlayablePath(BaseTestCase):
         self.assertIsNone(result)
 
     def test_backslash_normalised(self):
-        """Backslashes in path are normalised to forward slashes."""
+        """Backslashes in path are normalized to forward slashes."""
         path = os.path.join(self.tmpdir, "test.wav")
         _write_wav(path, [100] * 10)
 

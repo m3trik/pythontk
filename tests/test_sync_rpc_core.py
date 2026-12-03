@@ -74,7 +74,7 @@ class TestStagedCoresInSync(unittest.TestCase):
             elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
                 imported.add(node.module.split(".")[0])
         self.assertNotIn("pythontk", imported)
-        # PySide is resolved lazily inside a try/except by the marshaller, which is
+        # PySide is resolved lazily inside a try/except by the marshaler, which is
         # correct — but it must never be a hard module-level dependency either.
         self.assertEqual(imported & {"pythontk", "qtpy", "uitk"}, set())
 

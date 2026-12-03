@@ -4,7 +4,7 @@
 
 :class:`LightLayers` stores one linear viewer frame per light (float16 ``.npy``
 files beside a ``layers.json`` manifest). :class:`LightMix` is a lighting state:
-a weight and a colour temperature per layer.
+a weight and a color temperature per layer.
 """
 
 from __future__ import annotations
@@ -31,7 +31,7 @@ from pythontk.img_utils._img_utils import ImgUtils
 
 
 class LightMix:
-    """A lighting state: per layer, a weight and an optional colour temperature.
+    """A lighting state: per layer, a weight and an optional color temperature.
 
     Parameters:
         entries: ``{layer: {"weight": float, "kelvin": float | None}}``, and
@@ -231,8 +231,8 @@ class LayerKind:
     """What a layer of one kind is, and how it reaches the deliverable.
 
     Parameters:
-        tinted: The mix's colour temperature colours it (a light baked white);
-            False: it was captured in its own colour (emission, a panel).
+        tinted: The mix's color temperature colors it (a light baked white);
+            False: it was captured in its own color (emission, a panel).
         shippable: An export carries it unless its entry says otherwise
             (False: a viewer-only preview).
         lights: Its spec's lights light the deliverable's highlights (its
@@ -252,7 +252,7 @@ class LightLayers:
     """A store of light layers: each light's linear viewer frame, captured alone.
 
     A layer is scene-referred linear Rec.709 light (before the viewer's tone map)
-    from one light at unit weight and white colour. The frame of any mix is the
+    from one light at unit weight and white color. The frame of any mix is the
     weighted, tinted sum of its layers -- exact while every layer comes from the
     same viewer, camera and scene template, which the manifest's ``stamp`` records.
 

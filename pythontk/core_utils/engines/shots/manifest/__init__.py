@@ -20,7 +20,7 @@ Sub-modules:
     ``manifest_edits``   — ``ManifestEdits``: a user's edits, composed over a sheet.
     ``manifest_export``  — ``ManifestExport``: the manifest's rows as CSV, JSON or
                            Markdown, for a file or the clipboard.
-    ``manifest_tags``    — ``ManifestTags``: steps' colour tags, the user's and
+    ``manifest_tags``    — ``ManifestTags``: steps' color tags, the user's and
                            the template's automatic ``color_by``.
 
 All symbols are lazy-loaded via the pythontk root package.

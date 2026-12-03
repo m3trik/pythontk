@@ -321,7 +321,7 @@ class TestPlanRipple(_ShotTest):
         parked in the gap after the pivot included (the user's rule, 2026-09-06:
         "only the current shot changes, everything else ripples").  Without it
         a fade tail in that gap stayed put while the next shot moved, and a
-        grow swallowed it or a shrink landed the neighbour on it.  The pivot's
+        grow swallowed it or a shrink landed the neighbor on it.  The pivot's
         own bound sample stays: the window opens just past ``after_frame``."""
         store = _store(
             [
@@ -348,9 +348,9 @@ class TestPlanRipple(_ShotTest):
     def test_carry_gap_never_cuts_into_the_shot_it_moves(self):
         """A bound moved ONTO the next shot's start leaves that shot its own
         opening sample.  The key-drag handlers ripple BEFORE the dragged keys
-        land, so the sample on that frame is the NEIGHBOUR's opening pose, not
+        land, so the sample on that frame is the NEIGHBOR's opening pose, not
         the pivot's: a window opening just past it stranded the pose in the
-        gap, one frame past the landed key, with the neighbour opening on
+        gap, one frame past the landed key, with the neighbor opening on
         nothing (measured 2026-09-22).  The carried window trims the gap and
         never the shot it moves."""
         store = _store([ShotBlock(1, "A", 0, 10, []), ShotBlock(2, "B", 20, 30, [])])
@@ -358,7 +358,7 @@ class TestPlanRipple(_ShotTest):
         self.assertEqual(
             (plan.moves[2].env_start, plan.moves[2].env_lo_open), (20, False)
         )
-        # Short of the neighbour it still trims the gap: the sample on the
+        # Short of the neighbor it still trims the gap: the sample on the
         # bound stays with the pivot and the rest of the gap rides.
         gap = ShotPlanner.plan_ripple_downstream(store, 1, 15, 5, carry_gap=True)
         self.assertEqual((gap.moves[2].env_start, gap.moves[2].env_lo_open), (15, True))
@@ -384,7 +384,7 @@ class TestPlanRipple(_ShotTest):
     def test_carry_gap_upstream_never_cuts_into_the_shot_it_moves(self):
         """The mirror: a key dragged onto the PREVIOUS shot's keyed end grows
         the pivot's head to that end, and capping the window there cut the
-        neighbour's own closing sample off -- stranded inside the gap it left
+        neighbor's own closing sample off -- stranded inside the gap it left
         (measured 2026-09-22).  Only a bound in the gap caps the window."""
         store = _store([ShotBlock(1, "P", 0, 10, []), ShotBlock(2, "A", 20, 30, [])])
         onto = ShotPlanner.plan_ripple_upstream(store, 2, 10, -10, carry_gap=True)
@@ -410,10 +410,10 @@ class TestPlanRipple(_ShotTest):
 
     def test_a_bound_dragged_into_the_neighbour_still_ripples_it(self):
         """A key dragged INSIDE the next shot grows the pivot past that shot's
-        start; the neighbour is downstream by ORDER and must still move, and it
+        start; the neighbor is downstream by ORDER and must still move, and it
         moves WHOLE.  The carried window opening at the new bound stripped the
-        keys the bound now covered off it -- the neighbour played torn.  The
-        drag grammar keeps neighbours intact (keeping covered keys is Ctrl's
+        keys the bound now covered off it -- the neighbor played torn.  The
+        drag grammar keeps neighbors intact (keeping covered keys is Ctrl's
         job), and the sample on a CONTIGUOUS start stays the pivot's
         fencepost."""
         store = _store([ShotBlock(1, "A", 0, 30, []), ShotBlock(2, "B", 30, 60, [])])
@@ -1031,8 +1031,8 @@ class TestMemberIdentity(_ShotTest):
 
     def test_every_status_names_its_severity(self):
         """A UI marks a status by its severity (a glyph, an icon), not only
-        by its colour: SHOT_STATUS_LEVELS names the level each status is
-        coloured as."""
+        by its color: SHOT_STATUS_LEVELS names the level each status is
+        colored as."""
         from pythontk import Palette
         from pythontk.core_utils.engines.shots.shot_model import (
             SHOT_PALETTE,
@@ -1048,7 +1048,7 @@ class TestMemberIdentity(_ShotTest):
 
 
 # ===========================================================================
-# ShotStore — CRUD / observer / gap-lock / snap / compute_gap / (de)serialise
+# ShotStore — CRUD / observer / gap-lock / snap / compute_gap / (de)serialize
 # ===========================================================================
 
 
@@ -1366,7 +1366,7 @@ class TestShotStoreSerialisation(_ShotTest):
 
         data = s.to_dict()
         restored = ShotStore.from_dict(data)
-        # A restored store must serialise back to the identical dict.
+        # A restored store must serialize back to the identical dict.
         self.assertEqual(restored.to_dict(), data)
 
     def test_a_new_store_defaults_to_the_production_gap(self):
@@ -2209,7 +2209,7 @@ class TestTheSharedBodiesOverAHost(_HostTest):
     def test_scene_edit_settles_its_point_by_what_the_hosts_step_recorded(self):
         """The restore point's books are the store's, once for every host:
         tagged with the step's marker; dropped when nothing reached the queue
-        and the records held still, or when the body cancelled."""
+        and the records held still, or when the body canceled."""
         host = _FakeHost()
         store = ShotStore(host=host)
         store.define_shot("A", 0, 10)
@@ -3095,7 +3095,7 @@ class TestExportViewRefresh(_ShotTest):
         self.assertIsNone(ShotStore([]).publish_export_view())
 
     def test_refresh_without_active_store_creates_no_shots(self):
-        # ``active()`` materialises an empty in-memory store on first access;
+        # ``active()`` materializes an empty in-memory store on first access;
         # the refresh must ride that without inventing content to publish.
         ShotStore.refresh_export_view()
         self.assertEqual(ShotStore.active().shots, [])
@@ -3978,7 +3978,7 @@ class TestSnapEnclosesContent(unittest.TestCase):
     a shot's first key -- a retime leaves keys on fractional frames: measured
     on the production assembly, a trim moved "Step 4.1"'s start to 985 over
     its fade's first key at 984.556, leaving that key in the span the trim
-    gave up, where the neighbour's envelope carries it on the next edit.
+    gave up, where the neighbor's envelope carries it on the next edit.
     Added: 2026-09-19
     """
 
@@ -4047,7 +4047,7 @@ class TestEnclosingBounds(unittest.TestCase):
 
     def test_an_unkeyed_seam_has_no_pose_to_protect(self):
         """With no key ON the seam nothing is displaced: a step would only shift
-        the neighbour a frame. The predicate is asked about the seam frame."""
+        the neighbor a frame. The predicate is asked about the seam frame."""
         store = self._store((0, 50), (50, 100))
         asked = []
 
@@ -4930,12 +4930,12 @@ class TestBoundaryLedgerTags(unittest.TestCase):
 
 
 class TestOrderedPhaseOverwrites(unittest.TestCase):
-    """Phase 1 must let keys pass their neighbours.
+    """Phase 1 must let keys pass their neighbors.
 
     Its topological order only orders the moves the PLAN contains.  A shared
     curve can carry keys no shot owns (keys inside a shot that does not list
     that object); those never move, and a clamping "move" semantic collapses
-    the travelling key onto the first one it meets — landing it at the wrong
+    the traveling key onto the first one it meets — landing it at the wrong
     frame, duplicated.  Reproduced on a real production scene.
     """
 
@@ -5366,7 +5366,7 @@ class TestBoundarySplits(unittest.TestCase):
         self.assertEqual(ShotPlanner.boundary_splits(st, plan), [(0, 1, 40.0, 55.0)])
 
     def test_a_pending_bound_closes_a_transient_split(self):
-        """BACKLOG 2026-10-07: Move to Shot ripples the neighbour BEFORE it
+        """BACKLOG 2026-10-07: Move to Shot ripples the neighbor BEFORE it
         writes its own grown bound, so the plan alone opens 40 -> 45 for a
         moment.  The caller's final end closes it: no split is reported, and
         no keyless seam is pinned in the landing's way."""

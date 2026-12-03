@@ -374,7 +374,7 @@ class ShadowRecord(SchemaSpec):
 
         Parameters:
             plane: One entry of the record's ``planes``.
-            unit_scale: The record's metres per unit.
+            unit_scale: The record's meters per unit.
             contact, light: Points in the record's unit, *up* vertical.
             direction: The way a directional source shines (any length).
             up: The vertical axis of the points (1 Y-up, 2 Z-up).

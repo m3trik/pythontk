@@ -167,7 +167,7 @@ class FileCollect(LoggingMixin):
     #: The statuses whose reader reads its destination once the plan is applied.
     LANDS: Tuple[str, ...] = (RELOCATE, REUSE, IN_PLACE)
     #: Lines of a listing shown in full before it collapses to a count: long
-    #: enough to recognise the operation, short enough that the plan stays one
+    #: enough to recognize the operation, short enough that the plan stays one
     #: screenful beside the form that produced it.
     PREVIEW_ROWS: int = 12
 

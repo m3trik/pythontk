@@ -195,7 +195,7 @@ class UvPack(HelpMixin):
         promise — and an explicit *align_to_axis* pins it instead of searching.
 
         Raises:
-            ValueError: ``align_to_axis=True`` with ``rotate=False``. Honouring
+            ValueError: ``align_to_axis=True`` with ``rotate=False``. Honoring
                 either one silently would contradict the other, and the whole
                 point of setting this flag is that the engine's default hides
                 exactly that contradiction.
@@ -722,7 +722,7 @@ class UvPack(HelpMixin):
         clear of bleed through the first mip (1.5 texels). A cell is atlas
         texels, so its gutter is the atlas's rule, never one scaled to the
         cell; it is narrower than the gutter between cells, since a
-        neighbour's light is the worse leak (game engines' own lightmap
+        neighbor's light is the worse leak (game engines' own lightmap
         packing margins default to about 4). Measured on a production cabinet at 2048: two
         texels gave +44% density, four +24%, the whole atlas gutter (8) +14%
         -- a box projection's 2,115 shells each spent it on every side.
@@ -793,7 +793,7 @@ class UvPack(HelpMixin):
             base += int(island.max()) + 1
         if not layout:
             return 0
-        # A 2D key grid: neighbouring keys sit 1/side apart, past the 1e-3 the
+        # A 2D key grid: neighboring keys sit 1/side apart, past the 1e-3 the
         # table tells two keys apart by while side <= 500. Past 250,000
         # islands the keys repeat (id modulo the grid): two islands sharing one
         # are told apart by nothing, so an overlap between exactly those two

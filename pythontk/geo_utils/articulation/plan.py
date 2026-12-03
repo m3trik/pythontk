@@ -339,8 +339,8 @@ class ArticulationPlan(_ArticulationPlanInternal):
                 member (``{"uuid", "name"}``) -- a runtime binds a grab by
                 name, so a part renamed after the build must ship its new
                 one. Default: the name the plan stamped.
-            unit_scale: Metres per plan unit, as the file the record rides
-                holds them: the record is in metres (glTF's frame,
+            unit_scale: Meters per plan unit, as the file the record rides
+                holds them: the record is in meters (glTF's frame,
                 ``SceneRecords.FRAME``). 1 (the default) keeps the plan's own
                 units -- the ones a host's own solver poses its rig in.
         """
@@ -643,7 +643,7 @@ class ArticulationPlan(_ArticulationPlanInternal):
         link: Optional[int] = None,
     ) -> Optional[Dict[str, Any]]:
         """Where the end control goes on a plan AT REST: on *link* (default
-        :meth:`end_link`), aligned with that link's joint and centred on its
+        :meth:`end_link`), aligned with that link's joint and centered on its
         geometry (the magnifier's lens).
 
         Parameters:

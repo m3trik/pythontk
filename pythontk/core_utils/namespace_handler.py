@@ -183,7 +183,7 @@ class NamespaceHandler(LoggingMixin):
         self._store(self._attributes, name, value)
 
     def _store(self, attributes, key: str, value: Any) -> None:
-        """Write *value* into *attributes*, honouring the weakref policy.
+        """Write *value* into *attributes*, honoring the weakref policy.
 
         The single place that knows what to do when a value cannot be weakly
         referenced; the three call sites used to carry byte-identical copies

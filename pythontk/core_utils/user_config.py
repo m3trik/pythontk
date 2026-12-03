@@ -114,7 +114,7 @@ class UserConfig:
             data: The config object to store.
 
         Raises:
-            TypeError: *data* is not a mapping, or is not JSON-serialisable.
+            TypeError: *data* is not a mapping, or is not JSON-serializable.
         """
         from pythontk.file_utils._file_utils import FileUtils
 

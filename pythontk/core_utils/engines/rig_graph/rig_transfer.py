@@ -98,7 +98,7 @@ class RigTransfer:
             source_unit: What a graph that does not STATE its linear unit is
                 assumed to have been sampled in, and likewise *source_up_axis*.
                 This is the PRODUCER's convention, so it differs by direction
-                (a Maya graph is centimetres and Y-up, a Blender graph metres
+                (a Maya graph is centimeters and Y-up, a Blender graph meters
                 and Z-up) and cannot be one shared constant: guessing the wrong
                 one scales every sample by 100 and swaps two axes, which
                 diverges every record and looks exactly like a rig that simply

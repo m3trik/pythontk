@@ -72,9 +72,9 @@ class _GlbReaderInternal:
 
         Trims the leading and trailing HOLDS -- the run of keys still at the
         opening pose, and the run already at the closing pose -- rather than
-        looking for change between neighbours.
+        looking for change between neighbors.
 
-        The neighbour test this replaces could not see motion that accumulates
+        The neighbor test this replaces could not see motion that accumulates
         below *tolerance*: measured, 400 keys stepping 0.0005 each (half the
         1e-3 default) travel 0.2 m over 13 seconds and every individual step
         is under the threshold, so the whole pan read as static. The same
@@ -323,7 +323,7 @@ class GlbReader(_GlbReaderInternal):
 
         *tolerance* is an absolute per-component threshold. The default
         1e-3 is below visibility on every animated path in a glTF: 1 mm of
-        translation (the unit is metres), 0.1% of scale, and ~0.11 degrees
+        translation (the unit is meters), 0.1% of scale, and ~0.11 degrees
         of quaternion rotation. Bake residue lands well under it; real
         motion does not.
 

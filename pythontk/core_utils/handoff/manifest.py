@@ -204,7 +204,7 @@ class HandoffManifest(_HandoffManifestInternal):
     #: dropped by the consumer, never deleted at the source: one route bakes
     #: before it writes and the other samples the live scene, so removing a
     #: constraint there would remove the motion it was about to record.  Both
-    #: halves of that judgement are :class:`~pythontk.RigMachinery`; a producer
+    #: halves of that judgment are :class:`~pythontk.RigMachinery`; a producer
     #: contributes what each node IS, a consumer what arrived.
     MACHINERY = "machinery"
     #: The scene records that cross a hand-off, keyed by record

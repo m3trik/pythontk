@@ -231,7 +231,7 @@ DEFAULT_INCLUDE = {
         "HierarchyBaselineStore",
     ],
     # The lightmap bake baseline: what each map was baked against, the stale
-    # rule a re-bake of what changed runs (moved / deformed / neighbours /
+    # rule a re-bake of what changed runs (moved / deformed / neighbors /
     # lighting) and its dry-run report -- one rule for both DCC bakers.
     "core_utils.engines.scene_export.bake_baseline": ["BakeBaseline", "StaleReport"],
     # Scene records -- every tool-authored scene channel declared ONCE (key,
@@ -807,7 +807,7 @@ MOVED_NAMES = {
     "GlbFades.apply_channels": ("pythontk.GlbFades.apply_curves", "0.21.0"),
     # Emissive groups become materials (2026-11-07): a group's faces wear a
     # copy of their material per group, its emission keyed by the weight, so
-    # the masks (vertex colours, the _EMask texture), the slots and the
+    # the masks (vertex colors, the _EMask texture), the slots and the
     # emissive_groups record retire; an old scene converts in one action.
     "RegionGroup": ("pythontk.EmissiveGroupsModel", "0.21.0"),
     "RegionGroupRegistry": ("pythontk.EmissiveGroupsModel", "0.21.0"),
@@ -825,7 +825,7 @@ MOVED_NAMES = {
     "EmissiveGroupsModel.merge_carrier": ("pythontk.EmissiveGroupsModel.transfer_in", "0.21.0"),
     "EmissiveGroupsModel.discard_carrier": ("pythontk.EmissiveGroupsModel.transfer_in", "0.21.0"),
     "SceneRecords.EMISSIVE_GROUPS": ("pythontk.SceneRecords.VISIBILITY", "0.21.0"),
-    # The host seam those masks spoke (stores, carrier weights, colour sets,
+    # The host seam those masks spoke (stores, carrier weights, color sets,
     # mask bakes) gives way to the material seam: each old member to the one
     # that now does its job, or, for the masks, to the conversion's removal.
     "EmissiveGroupsHost.add_members": ("pythontk.EmissiveGroupsHost.assign", "0.21.0"),
@@ -908,7 +908,7 @@ MOVED_NAMES = {
     # The 'articulation' record v2 (2026-11-08): one layout, two containers --
     # a GLB carries the record as it stands, its joints and parts bound by
     # name, so the index-bound block (and the aliases it was renamed from)
-    # retires; the record is in metres (glTF's frame), so no runtime measures
+    # retires; the record is in meters (glTF's frame), so no runtime measures
     # its unit off the rest pose.
     "ArticulationBlock": ("pythontk.ArticulationRecord", "0.21.0"),
     "ArticulationBlockRig": ("pythontk.ArticulationRecord", "0.21.0"),

@@ -7,9 +7,9 @@ packaged ``shadow_rig`` viewer script, against the contract in
 Two halves, deliberately in one module because they share the fixtures:
 
 * Pure Python -- the pass over hand-authored GLBs (a plane wearing a base
-  colour texture, a source, a contact, the ``data_export`` carrier): the
+  color texture, a source, a contact, the ``data_export`` carrier): the
   ``shadows`` record carried as it stands and every file it names riding as
-  media, the prune's and the optimiser's keep-as-found rule, the verifier's
+  media, the prune's and the optimizer's keep-as-found rule, the verifier's
   media gate and the server's auto-activation.
 * The page -- headless Edge through Playwright, the real ``viewer.html`` and
   three.js, the real ``PreviewServer``; the shim's placement is asserted
@@ -217,7 +217,7 @@ def _write_glb(
     """A minimal but VALID binary glTF around one shared unit quad.
 
     The quad is the DCC's plane as the FBX hop delivers it: 1 x 1 in local X/Z
-    at y = 0, centred on its pivot, UVs in glTF's top-left convention with
+    at y = 0, centered on its pivot, UVs in glTF's top-left convention with
     v = 0 on the -Z (near) edge -- the PNG's top row is the light-side edge.
     *z_up* writes Blender's instead, as a push measured it: the quad in local
     X/Y at z = 0 (its exporter turns only the ROOT nodes upright and never the
@@ -809,7 +809,7 @@ class TestApplyGlbShadows(unittest.TestCase):
 
     def test_the_files_survive_the_prune_and_the_optimiser_as_found(self):
         """No texture index reaches a file the record names, so the prune
-        cannot drop or renumber it, and the optimiser -- resizing and
+        cannot drop or renumber it, and the optimizer -- resizing and
         re-encoding everything else -- leaves the data map and the
         silhouettes byte for byte. Added: 2026-11-07"""
         big = _png_bytes(np.full((64, 64, 4), 200, np.uint8))
@@ -1326,8 +1326,8 @@ class TestShadowRigLive(unittest.TestCase):
         source_ramp=1.0,
     ):
         """``ShadowProjection.fade`` of a plane whose source and contact
-        stand at *source* and *contact* (metres): the reference the page's
-        fade is held to. The lengths are metres; *unit_scale* is the
+        stand at *source* and *contact* (meters): the reference the page's
+        fade is held to. The lengths are meters; *unit_scale* is the
         record's and *source_ramp* the plane's (record units)."""
         return ptk.ShadowProjection.fade(
             contact or self.CONTACT,
@@ -1340,7 +1340,7 @@ class TestShadowRigLive(unittest.TestCase):
             intensity=intensity,
             falloff_power=falloff_power,
             fade_height=fade_height,
-            # The plane's source_ramp, in metres.
+            # The plane's source_ramp, in meters.
             source_ramp=source_ramp * unit_scale,
         )
 
@@ -1465,7 +1465,7 @@ class TestShadowRigLive(unittest.TestCase):
             max_stretch=6.0,
         )
         centre, along, across = model.placement(canvas)
-        # *ground* is metres here; the lift is 0.01 DCC units (GROUND_OFFSET).
+        # *ground* is meters here; the lift is 0.01 DCC units (GROUND_OFFSET).
         return {
             "position": [centre[0], ground + 0.01 * unit_scale, centre[1]],
             "yaw": math.atan2(model.bearing[0], model.bearing[1]),
@@ -1571,8 +1571,8 @@ class TestShadowRigLive(unittest.TestCase):
         self.assertEqual([c for c in found["console"] if "shadow_rig" in c], [])
 
     def test_a_moved_source_re_places_the_plane_at_runtime_in_dcc_units(self):
-        """R2, and the unit scale: the record is in centimetres, the file in
-        metres, and the placement must come out the same as the metre fixture."""
+        """R2, and the unit scale: the record is in centimeters, the file in
+        meters, and the placement must come out the same as the meter fixture."""
         moved = [-1.0, 1.5, 1.2]
         found = self._load(
             self._following_glb(unit_scale=0.01),
@@ -1738,12 +1738,12 @@ class TestShadowRigLive(unittest.TestCase):
     def test_the_fade_ramps_over_the_planes_source_ramp(self):
         """The source-height term ramps in over the plane's ``source_ramp``
         (record units, times ``unit_scale``): the ramp its producer previews
-        -- one centimetre of a Maya cm rig, whether its record is in cm
-        (1 x 0.01) or exported in metres (0.01 x 1), one metre of Blender's --
-        so the same source half a centimetre over the contact fades a cm
-        rig's plane to half and a metre rig's to almost nothing.
+        -- one centimeter of a Maya cm rig, whether its record is in cm
+        (1 x 0.01) or exported in meters (0.01 x 1), one meter of Blender's --
+        so the same source half a centimeter over the contact fades a cm
+        rig's plane to half and a meter rig's to almost nothing.
         Added: 2026-11-07. REGRESSION (2026-11-08): the page ramped over one
-        unit of the record, which a cm rig exported in metres read as a metre.
+        unit of the record, which a cm rig exported in meters read as a meter.
         """
         low = [self.SOURCE[0], self.CONTACT[1] + 0.005, self.SOURCE[2]]
         for unit_scale, source_ramp in ((0.01, 1.0), (1.0, 0.01), (1.0, 1.0)):
@@ -1820,12 +1820,12 @@ class TestShadowRigLive(unittest.TestCase):
             self.assertTrue(by_name[name]["horizonWrap"], name)
 
     def test_the_colour_map_is_the_atlas_then_the_material_then_the_planes_own(self):
-        """A silhouette plane's colour map, in the order the page has always
+        """A silhouette plane's color map, in the order the page has always
         looked: the atlas once packed, else the plane's material's own map
         (read through the plane's rect: on a packed plane it is the atlas),
         else the plane's own image -- read whole, its rect the identity
         whatever its quad's packed UVs say (it is the full canvas, never a
-        tile). A map from the file is colour (sRGB) sampled as glTF's default
+        tile). A map from the file is color (sRGB) sampled as glTF's default
         sampler samples it (repeat). Added: 2026-11-08 (HEAD's chain and
         sampler, restored)."""
         tile = [0.5, 0.5, 0.5, 0.0]

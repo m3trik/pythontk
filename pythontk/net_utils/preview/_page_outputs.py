@@ -193,7 +193,7 @@ class _PageOutputs:
         still alike -- so the two cannot disagree about where "beside the
         deliverable" is: the directory is
         :meth:`PreviewPlayblast.resolve_output_dir`'s answer, and *base* the
-        name a file there is labelled with. It is where a write is tried
+        name a file there is labeled with. It is where a write is tried
         first; a folder that refuses the write sends it to the serve root
         (:meth:`fell_back`).
 

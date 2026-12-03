@@ -328,7 +328,7 @@ class ArticulationConformance:
         # a pure turn, each a hair off the identity, and the identity spelled
         # two other ways, -q and an unnormalised q, which every port reads as
         # the identity (ArticulationModel.is_identity); and the anchors as
-        # stated, their q unnormalised, which every port normalises.
+        # stated, their q unnormalised, which every port normalizes.
         edges = {
             "offset_only": lambda a: {"t": list(a["t"]), "q": list(still)},
             "turn_only": lambda a: {"t": list(rest), "q": list(a["q"])},
@@ -407,7 +407,7 @@ class ArticulationConformance:
                             }
                         )
                 # The draw the retired unit-scale case took (a reader reads
-                # metres now), kept so every later case is the one it was.
+                # meters now), kept so every later case is the one it was.
                 rng.uniform(0.005, 3.0)
                 cases.append(
                     {

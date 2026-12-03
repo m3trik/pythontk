@@ -410,7 +410,7 @@ def _producer_fade(C, L, ground, radius, height, max_stretch, intensity, power, 
 
 class TestFade(unittest.TestCase):
     """``ShadowProjection.fade``: how strongly a plane draws, from its
-    placement and its terms, in metres -- the fade both producers previewed
+    placement and its terms, in meters -- the fade both producers previewed
     and baked as keys, now every reader's to evaluate each frame."""
 
     def test_a_grounded_target_under_a_high_source_lightens_as_it_stretches(self):
@@ -432,9 +432,9 @@ class TestFade(unittest.TestCase):
         self.assertGreater(fade, 0.69)
 
     def test_a_source_under_the_contact_casts_nothing_and_ramps_in_over_its_ramp(self):
-        """The source-height ramp spans the plane's ``source_ramp`` (metres):
-        one unit of the rig that previews it -- 1 cm for a centimetre rig,
-        1 m for a metre one -- whatever unit its record is in. No falloff
+        """The source-height ramp spans the plane's ``source_ramp`` (meters):
+        one unit of the rig that previews it -- 1 cm for a centimeter rig,
+        1 m for a meter one -- whatever unit its record is in. No falloff
         (power 0), so the ramp alone sets the fade."""
         C = (0.0, 0.5, 0.0)
         flat = dict(ground=0.5, falloff_power=0.0, intensity=0.9)
@@ -489,9 +489,9 @@ class TestFade(unittest.TestCase):
 
     def test_it_is_what_both_producers_baked_in_any_rig_unit(self):
         """The producers evaluate the fade in their rig's unit; the model, in
-        metres from the record's lengths times ``unit_scale`` and the ramp
+        meters from the record's lengths times ``unit_scale`` and the ramp
         one rig unit (``source_ramp``), is the same number at every unit -- a
-        centimetre Maya rig and a metre Blender rig alike."""
+        centimeter Maya rig and a meter Blender rig alike."""
         rng = np.random.default_rng(5)
         for _ in range(200):
             C = (rng.uniform(-2, 2), rng.uniform(0, 1.5), rng.uniform(-2, 2))
@@ -508,7 +508,7 @@ class TestFade(unittest.TestCase):
                 fade_h=rng.uniform(0.5, 4.0),
             )
             for unit in (1.0, 0.01, 0.0254):
-                # The record's lengths in its unit; the model reads metres.
+                # The record's lengths in its unit; the model reads meters.
                 rec = {k: v / unit for k, v in terms.items() if k != "max_stretch"}
                 want = _producer_fade(
                     [c / unit for c in C],
@@ -623,7 +623,7 @@ class TestShadowConformance(unittest.TestCase):
         """The fade's own cases (2026-11-07), appended after the guards so
         every earlier case keeps its index: each term of the fade decides one
         -- the source under the contact, inside its ramp, the target risen
-        part way and past its fade height, a falloff, a sun, a centimetre
+        part way and past its fade height, a falloff, a sun, a centimeter
         rig's ramp -- and they are the same at any seed."""
         fades = {c["name"]: c for c in self.doc["cases"][-_FADES:]}
         other = ShadowConformance.cases(seed=11, per_kind=1)["cases"][-_FADES:]

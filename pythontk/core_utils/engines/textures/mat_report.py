@@ -137,7 +137,7 @@ class MatReport:
 
     @classmethod
     def format_mat_info_html(cls, records: List[Dict[str, Any]]) -> str:
-        """Render ``get_mat_info`` output as styled HTML. Inline colours flag optimization
+        """Render ``get_mat_info`` output as styled HTML. Inline colors flag optimization
         status (yellow = recommended, red = error, dim = no change). Scene-derived strings are
         HTML-escaped; paths are wrapped as ``file://`` links so the host viewer can open the
         containing folder on click."""
@@ -206,7 +206,7 @@ class MatReport:
                     body_lines.append(
                         "    <span style='color:#888;'>Optimize:  no change recommended</span>"
                     )
-                # Outside the branch, and in its own colour: advisory, so it adds no
+                # Outside the branch, and in its own color: advisory, so it adds no
                 # op to the plan and would otherwise be invisible on a map that needs
                 # no other work. See the text renderer for the full rationale.
                 for w in opt.get("warnings", []):

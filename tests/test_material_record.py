@@ -89,7 +89,7 @@ class TestPbr(unittest.TestCase):
         self.assertEqual(MaterialFamilies.entry("pbr", "a", {})["alphaMode"], "OPAQUE")
 
     def test_an_opacity_colour_reads_as_its_channels_mean(self):
-        """The one opacity rule, in the model: a colour's channels' mean
+        """The one opacity rule, in the model: a color's channels' mean
         (the hosts' producers and the record-less FBX read each wrote it, and
         the Unity importer took the lowest channel). Added: 2026-10-31"""
         tinted = MaterialFamilies.entry("pbr", "a", {"opacity": (0.25, 0.5, 0.75)})
@@ -115,7 +115,7 @@ class TestPbr(unittest.TestCase):
     def test_an_opacity_map_apart_from_the_colour_map_is_said(self):
         """REGRESSION (2026-10-24): a separate opacity map was dropped without
         a word, where the Stingray and legacy readers say it -- glTF takes
-        opacity from the colour map's alpha alone. One the colour map is
+        opacity from the color map's alpha alone. One the color map is
         says nothing."""
         notes = []
         maps = {"baseColor": "a_BaseColor.png", "opacity": "a_Opacity.png"}

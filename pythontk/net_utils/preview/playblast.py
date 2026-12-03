@@ -75,7 +75,7 @@ class PreviewPlayblast(SequenceEncoder):
     A :class:`~pythontk.SequenceEncoder` rather than a
     :class:`~pythontk.SequenceExporter`: the capture loop lives in the browser,
     so there is no viewport for this object to read and nothing here could
-    honour an exporter's ``capture_sequence`` contract. What it wants from the
+    honor an exporter's ``capture_sequence`` contract. What it wants from the
     shared core is the half that is genuinely shared -- the ffmpeg encode, the
     quality mapping, the frame bookkeeping and the cleanup.
 
@@ -226,7 +226,7 @@ class PreviewPlayblast(SequenceEncoder):
             data: The encoded image bytes.
 
         Raises:
-            KeyError: No such recording (finished, cancelled, or never opened).
+            KeyError: No such recording (finished, canceled, or never opened).
             ValueError: An out-of-range index or an oversized/empty frame.
 
         The scratch sequence is numbered from ZERO, not from the clip's

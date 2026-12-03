@@ -70,11 +70,11 @@ class Color:
     def from_hsvf(cls, h: float, s: float, v: float, a: float = 1.0) -> "Color":
         """Create from 0.0–1.0 HSV floats (hue wraps; s/v clamp).
 
-        Not a faithful inverse of :attr:`hsv`: the 8-bit store quantises, and
+        Not a faithful inverse of :attr:`hsv`: the 8-bit store quantizes, and
         hue is undefined at ``s == 0`` or ``v == 0``. Anything that EDITS a
-        colour (a picker, a slider) must keep its own float HSV state and use
+        color (a picker, a slider) must keep its own float HSV state and use
         this only to hand the result out -- round-tripping a drag through
-        ``hsv``/``from_hsvf`` walks the hue off and collapses it to grey at the
+        ``hsv``/``from_hsvf`` walks the hue off and collapses it to gray at the
         black end.
         """
         r, g, b = colorsys.hsv_to_rgb(
@@ -82,14 +82,14 @@ class Color:
         )
         return cls(round(r * 255), round(g * 255), round(b * 255), round(a * 255))
 
-    # ---- Colour space -----------------------------------------------------
+    # ---- Color space -----------------------------------------------------
 
     @staticmethod
     def linear_from_srgb(rgb: Sequence[float]) -> Tuple[float, ...]:
         """Display-encoded components (0-1) to linear light (IEC 61966-2-1).
 
         The scalar twin of ``ImgUtils.srgb_to_linear``, which takes images and
-        arrays. A picker's swatch is display-encoded; a DCC colour attribute
+        arrays. A picker's swatch is display-encoded; a DCC color attribute
         and a glTF factor are linear. A widget that shows one as the other
         reads a mid value as a bright one -- and a page rendering the same
         number correctly then shows it brighter than the widget did. The first
@@ -165,7 +165,7 @@ class Color:
     def luminance(self) -> float:
         """Perceived luminance (ITU-R BT.709, linear approximation).
 
-        Does not apply sRGB gamma linearisation — sufficient for
+        Does not apply sRGB gamma linearization — sufficient for
         text-contrast decisions but not colorimetrically accurate.
         """
         r, g, b = self.REC709_LUMINANCE
@@ -174,11 +174,11 @@ class Color:
     # ---- Color math -------------------------------------------------------
 
     def lighter(self, factor: float = 0.2) -> "Color":
-        """Return a lighter colour.  *factor* 0.0 = unchanged, 1.0 = white."""
+        """Return a lighter color.  *factor* 0.0 = unchanged, 1.0 = white."""
         return self.blend(Color(255, 255, 255, self._a), factor)
 
     def darker(self, factor: float = 0.2) -> "Color":
-        """Return a darker colour.  *factor* 0.0 = unchanged, 1.0 = black."""
+        """Return a darker color.  *factor* 0.0 = unchanged, 1.0 = black."""
         return self.blend(Color(0, 0, 0, self._a), factor)
 
     def with_alpha(self, a: Union[int, float]) -> "Color":
@@ -203,13 +203,13 @@ class Color:
         )
 
     def subtle_bg(self, value: float = 0.24, sat_factor: float = 1.0) -> "Color":
-        """Derive a tinted dark-theme background from this colour.
+        """Derive a tinted dark-theme background from this color.
 
         Preserves hue, sets brightness to *value*, scales saturation
         by *sat_factor*.  Useful for generating ``(fg, bg)`` pairs::
 
             fg = Color.from_hex("#88B8D0")
-            bg = fg.subtle_bg()  # dark blue-grey tint
+            bg = fg.subtle_bg()  # dark blue-gray tint
         """
         h, s, _ = colorsys.rgb_to_hsv(self._r / 255, self._g / 255, self._b / 255)
         s2 = min(s * sat_factor, 1.0)
@@ -322,15 +322,15 @@ class ColorPair:
 class ColorStops:
     """The endpoints of the ramp a 0–1 channel drives, and their defaults.
 
-    A render-effect channel is one keyable float; what it MEANS is a colour
+    A render-effect channel is one keyable float; what it MEANS is a color
     ramp that float indexes. ``hi`` names where a sample of 1.0 lands and the
     optional ``lo`` where 0.0 lands -- as attribute names, published track
-    keys, or whatever string a consumer addresses a colour by, since the two
+    keys, or whatever string a consumer addresses a color by, since the two
     sides of the glTF join spell the same concept differently.
 
     One object rather than two loose fields, because the stops are not
     independent: a ``lo`` without a ``hi`` is meaningless, and each stop needs
-    its OWN fallback. A channel that publishes no colour reads WHITE so the
+    its OWN fallback. A channel that publishes no color reads WHITE so the
     ramp still shows; a missing LOW stop must read BLACK. Hand the low stop the
     high default and every asset authored before the low stop existed inverts
     on its next export -- which is why the defaults live here, beside the stops
@@ -339,7 +339,7 @@ class ColorStops:
 
     __slots__ = ("hi", "lo", "hi_default", "lo_default")
 
-    #: A stop naming no colour still has to read: an unstated HIGH is white.
+    #: A stop naming no color still has to read: an unstated HIGH is white.
     WHITE: Tuple[float, float, float] = (1.0, 1.0, 1.0)
     #: An unstated LOW is unlit. See the class docstring for why it differs.
     BLACK: Tuple[float, float, float] = (0.0, 0.0, 0.0)
@@ -374,7 +374,7 @@ class ColorStops:
         )
 
     def resolve(self, value: object = None) -> Tuple[Tuple[float, float, float], ...]:
-        """Read a published colour into one rgb triple per stop.
+        """Read a published color into one rgb triple per stop.
 
         Accepts the shapes producers actually hold, so one written before the
         low stop existed stays correct with no alias and no version check::
@@ -384,7 +384,7 @@ class ColorStops:
             ((r, g, b), (r, g, b))  -> both stops, in :attr:`keys` order
 
         An entry that is absent or malformed falls back rather than raising: a
-        colour is lookdev, and refusing to publish a whole scene over one bad
+        color is lookdev, and refusing to publish a whole scene over one bad
         triple trades a wrong tint for no deliverable.
         """
         defaults = self.defaults
@@ -393,7 +393,7 @@ class ColorStops:
         # A flat triple is three NUMBERS; anything else sequence-shaped is one
         # entry per stop. Sniffing ``value[0]`` alone would misread a pair
         # whose high stop was never published (``[None, (r, g, b)]``) as a
-        # flat triple and hand the low colour to the high stop.
+        # flat triple and hand the low color to the high stop.
         numeric = (int, float)
         flat = (
             isinstance(value, (list, tuple))
@@ -562,8 +562,8 @@ class Palette(dict):
     def contrast_order(keys: Sequence[str]) -> List[str]:
         """*keys* reordered so each one is far from the one before it.
 
-        Taken in turn, a palette in hue order (:meth:`tags`) gives neighbours
-        that look alike -- red, orange, yellow -- so a run of groups coloured
+        Taken in turn, a palette in hue order (:meth:`tags`) gives neighbors
+        that look alike -- red, orange, yellow -- so a run of groups colored
         one after another reads as a gradient and the boundaries between them
         vanish.  This walks the keys by the stride nearest ``0.382 * len(keys)``
         (``1 - 1/phi``) that is coprime with their count: every key is used
@@ -577,7 +577,7 @@ class Palette(dict):
         the two halves in turn instead; fewer than five keys come back as given.
 
         Parameters:
-            keys: The keys to reorder, in their colours' hue order.
+            keys: The keys to reorder, in their colors' hue order.
 
         Returns:
             Every key once, in the contrasting order.
@@ -604,9 +604,9 @@ class Palette(dict):
     #: and cell states, footers and reports all read it; a domain extends it
     #: with :meth:`alias` / :meth:`override`, never a table of its own.
     STATUS_THEMES = {
-        "dark": {  # soft pastels on dark grey (the default)
+        "dark": {  # soft pastels on dark gray (the default)
             "valid": (None, None),
-            "locked": ("#888888", None),  # dimmed grey: inactive, n/a
+            "locked": ("#888888", None),  # dimmed gray: inactive, n/a
             "info": ("#88B8D0", "#28323D"),  # soft steel-blue
             "success": ("#9CC69B", "#283D2A"),  # soft sage
             "warn": ("#D4B878", "#3D3528"),  # warm gold
@@ -641,7 +641,7 @@ class Palette(dict):
 
             p = Palette.status()
             p["valid"]            # (None, None) — no color
-            p["locked"][0]        # "#888888" — dimmed grey
+            p["locked"][0]        # "#888888" — dimmed gray
             fg, bg = p["info"]    # steel-blue
             fg, bg = p["success"] # sage
             fg, bg = p["warn"]    # warm gold
@@ -688,7 +688,7 @@ class Palette(dict):
 
     @classmethod
     def axes(cls) -> "Palette":
-        """Standard XYZ / RGB axis colours (Maya / 3D convention).
+        """Standard XYZ / RGB axis colors (Maya / 3D convention).
 
         ::
 
@@ -701,7 +701,7 @@ class Palette(dict):
 
     @classmethod
     def channels(cls) -> "Palette":
-        """Standard transform-attribute colours for animation editors.
+        """Standard transform-attribute colors for animation editors.
 
         Maps ``translateX/Y/Z``, ``rotateX/Y/Z``, ``scaleX/Y/Z``,
         ``visibility``, and ``consolidated`` (for collapsed curves)::
@@ -731,9 +731,9 @@ class Palette(dict):
 
     @classmethod
     def ui(cls) -> "Palette":
-        """Common UI element colours for dark themes.
+        """Common UI element colors for dark themes.
 
-        Semantic colour names for backgrounds, text, and accents::
+        Semantic color names for backgrounds, text, and accents::
 
             p = Palette.ui()
             p["bg"].hex           # "#1E1E1E"
@@ -787,7 +787,7 @@ class Palette(dict):
 
     @classmethod
     def tags(cls) -> "Palette":
-        """Eight categorical colours for user colour tags, in hue order.
+        """Eight categorical colors for user color tags, in hue order.
 
         Mid-saturation, so a slim swatch or strip reads on a dark and a light
         theme alike::
@@ -798,7 +798,7 @@ class Palette(dict):
 
         The keys are neutral *slot* names, never hue names: saved data stores
         the slot, so a user who recolours one recolours everything holding it
-        (Blender's collection colour tags work the same way), and the names
+        (Blender's collection color tags work the same way), and the names
         must stay stable for as long as that data lives.
         """
         return cls(

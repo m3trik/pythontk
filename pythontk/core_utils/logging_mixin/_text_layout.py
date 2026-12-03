@@ -5,7 +5,7 @@
 :class:`TextLayout` is the one owner of the column math the logging toolkit
 draws with -- ``LoggerExt`` lays its boxes out through it and ``TableMixin``
 its tables, both through the one instance ``LoggerExt`` holds. Pure string
-work: no logger, no handler, no colour or CSS, so a block measures the same
+work: no logger, no handler, no color or CSS, so a block measures the same
 whichever sink it ends up in.
 """
 

@@ -80,7 +80,7 @@ class ShadowAtlas:
             tiles: ``{name: (h, w, 4) uint8}``; tiles may differ in size, the
                 cell is the largest (or *cell*).
             gutter: Texels inset on every side of the published rect so
-                bilinear taps and mips never read a neighbour.
+                bilinear taps and mips never read a neighbor.
             cell: ``(w, h)`` cell size override.
             order: Cell order; sorted names when None, so the same set packs
                 the same way every time.
@@ -107,7 +107,7 @@ class ShadowAtlas:
             tile = arrays[name]
             # The rect below is sized from the TILE but placed at the CELL's
             # origin, so a tile wider or taller than the cell silently writes
-            # over its neighbours' cells and publishes a rect spanning them.
+            # over its neighbors' cells and publishes a rect spanning them.
             # write_tile's own size guard cannot catch that: the rect it
             # checks against was just derived from this tile's shape. Only an
             # explicit `cell=` can get here -- the computed default is the max.

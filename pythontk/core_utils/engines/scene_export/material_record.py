@@ -11,7 +11,7 @@ image, glTF's own layout (roughness G, metal B, occlusion R when packed with
 them); a UV transform rides ``KHR_texture_transform``, an unlit surface
 ``KHR_materials_unlit``, and emission above 1 ``KHR_materials_emissive_strength``
 (``emissiveFactor`` is capped at 1). Images are named by file name (``uri``),
-the files travelling with the delivery. So the Khronos glTF Validator checks
+the files traveling with the delivery. So the Khronos glTF Validator checks
 the record as it stands, any glTF reader reads it, and the GLB build copies
 it (``MeshConvert.apply_glb_materials``) instead of translating it: an FBX
 carries the record by name on its carrier, each material's ``name`` the FBX
@@ -387,7 +387,7 @@ class MaterialFamilies:
       Surface, aiStandardSurface, openPBR, Blender's Principled):
       ``base_color``, ``base_weight``, ``metallic``, ``roughness``,
       ``emission_color``, ``emission_weight``, ``opacity`` (its scalar part,
-      or the opacity colour: :meth:`opacity_scalar`), ``opacity_driven``,
+      or the opacity color: :meth:`opacity_scalar`), ``opacity_driven``,
       ``transmission`` (its weight: the record states none, and says so), and
       optionally ``alpha_mode`` / ``alpha_cutoff``, ``normal_scale`` and
       ``uv_offset`` / ``uv_scale`` (the maps' UV transform); and the lobes'
@@ -619,7 +619,7 @@ class MaterialFamilies:
                 as the record does, and keeps a path in ``sources`` (``{file
                 name: path}``), where a packer reads it.
             unlit: The scene shades it unlit whatever it wears (a projected
-                shadow's plane): its base colour and opacity alone.
+                shadow's plane): its base color and opacity alone.
             notes: Where a sentence about what the record cannot state goes
                 (a glass's transmission); dropped when ``None``.
 
@@ -1341,9 +1341,9 @@ class MaterialFamilies:
           is kept: a constant is the material's, and 1 is matte, the absent
           value itself.
         - ``emissiveTexture``: no emission -- the factor would light the
-          surface the map's colour never reaches (a missing glow map read
+          surface the map's color never reaches (a missing glow map read
           white); its strength goes with it.
-        - any other slot: the map alone (a colour its factor, a flat
+        - any other slot: the map alone (a color its factor, a flat
           normal, no occlusion).
         """
         container = dict((s, c) for c, s in cls.TEXTURE_SLOTS).get(slot)
@@ -1676,13 +1676,13 @@ class MaterialFamilies:
     # ------------------------------------------------------------- families
     @classmethod
     def _pbr(cls, props: Mapping[str, Any], maps: Mapping[str, str]) -> Dict[str, Any]:
-        """A metallic-roughness surface: the base colour times its weight
-        (the weight alone over a colour map), each map standing in for its
-        value (factor 1), the emission colour times its weight (the weight
+        """A metallic-roughness surface: the base color times its weight
+        (the weight alone over a color map), each map standing in for its
+        value (factor 1), the emission color times its weight (the weight
         alone over a map), the opacity's scalar part as the alpha -- its map
-        is the colour map's alpha, which glTF reads -- blending wherever the
+        is the color map's alpha, which glTF reads -- blending wherever the
         opacity is driven or below 1, unless the host states the mode. An
-        opacity map apart from the colour map is said: glTF cannot carry it,
+        opacity map apart from the color map is said: glTF cannot carry it,
         and so is a transmission (:attr:`TRANSMISSION_NOTE`)."""
         weight = cls.as_float(props.get("base_weight"), 1.0)
         color = maps.get("baseColor")
@@ -1738,7 +1738,7 @@ class MaterialFamilies:
     ) -> Dict[str, Any]:
         """A StingrayPBS: a map is used while its ``use_*_map`` switch is on,
         and then stands in for its value (the factor is 1); emission is the
-        colour (or map) times ``emissive_intensity``. The opacity graph says
+        color (or map) times ``emissive_intensity``. The opacity graph says
         itself through its attributes: ``mask_threshold`` is the masked one,
         ``opacity`` the transparent one, neither the opaque one -- whose
         opacity the graph ignores. Its ``uv_offset`` / ``uv_scale`` are the
@@ -1793,14 +1793,14 @@ class MaterialFamilies:
         cls, props: Mapping[str, Any], maps: Mapping[str, str]
     ) -> Dict[str, Any]:
         """An FBX legacy model (Phong, Blinn, Lambert, or anything a reader
-        cannot name otherwise) under :attr:`LEGACY_POLICY`: the diffuse colour
-        times its factor -- the factor alone over a colour map -- opaque by
-        one minus the transparent colour's mean times its factor, emission the
+        cannot name otherwise) under :attr:`LEGACY_POLICY`: the diffuse color
+        times its factor -- the factor alone over a color map -- opaque by
+        one minus the transparent color's mean times its factor, emission the
         same way, and Phong's and Blinn's metallic 0.4 with roughness
         sqrt(2 / (2 + shininess)), every other model's 0.2 and 0.8. Unlike
-        FBX2glTF, any transparency -- a value, or a map (which only the colour
+        FBX2glTF, any transparency -- a value, or a map (which only the color
         map's alpha can carry) -- blends: FBX2glTF judged a lens from the
-        colour map's alpha alone and shipped it opaque."""
+        color map's alpha alone and shipped it opaque."""
         model = str(props.get("ShadingModel") or "").lower()
         color = maps.get("baseColor")
         factor = cls.as_float(props.get("DiffuseFactor"), 1.0)
@@ -1851,7 +1851,7 @@ class MaterialFamilies:
     def _unlit(
         cls, props: Mapping[str, Any], maps: Mapping[str, str]
     ) -> Dict[str, Any]:
-        """A host's unlit model: its colour (or colour map) and opacity, shown
+        """A host's unlit model: its color (or color map) and opacity, shown
         as they are, blending wherever the opacity is driven or below 1."""
         color = maps.get("baseColor")
         opacity = cls._unit(cls.opacity_scalar(props.get("opacity")))
@@ -1879,10 +1879,10 @@ class MaterialFamilies:
 
     @classmethod
     def opacity_scalar(cls, value: Any, default: float = 1.0) -> float:
-        """An opacity as the record states it, one number: a colour's (or a
-        transparency colour's) channels' mean, a scalar as it is, *default*
+        """An opacity as the record states it, one number: a color's (or a
+        transparency color's) channels' mean, a scalar as it is, *default*
         when it is neither. The one rule every reader of a host's opacity
-        colour applies (the hosts' producers and the record-less FBX read)."""
+        color applies (the hosts' producers and the record-less FBX read)."""
         if isinstance(value, (list, tuple)) and value:
             channels = cls.as_floats(value, len(value), default)
             return sum(channels) / len(channels)

@@ -35,7 +35,7 @@ is refused.
 
 Design note — errors vs. warnings
     :meth:`validate` deliberately splits *errors* (unknown method, wrong
-    structure, missing required key) from *warnings* (an unrecognised
+    structure, missing required key) from *warnings* (an unrecognized
     top-level key).  Callers raise on errors but tolerate warnings, so a file
     that merely carries an extra annotation key keeps working.  Keys beginning
     with ``_`` (e.g. ``_meta``, ``_comment``) are reserved for annotations and
@@ -613,7 +613,7 @@ class SchemaSpec(_SchemaSpecInternal):
     """Base for declarative template schemas (see module docstring).
 
     Subclass with ``@dataclass`` and declare fields via :func:`spec_field`.
-    Override :meth:`from_dict` / :meth:`to_dict` for (de)serialisation of
+    Override :meth:`from_dict` / :meth:`to_dict` for (de)serialization of
     irregular shapes; the validate/skeleton/docs machinery is inherited.
     """
 
@@ -637,7 +637,7 @@ class SchemaSpec(_SchemaSpecInternal):
                 out[f.name] = m
         return out
 
-    # -- (de)serialisation ------------------------------------------------
+    # -- (de)serialization ------------------------------------------------
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> "SchemaSpec":
         """Build an instance from a raw ``dict``, recursing into nested schemas.
@@ -682,14 +682,14 @@ class SchemaSpec(_SchemaSpecInternal):
         return cls._pruned(cls, data, "", [] if dropped is None else dropped)
 
     def to_dict(self) -> Dict[str, Any]:
-        """Serialise to a JSON/YAML-safe ``dict``; unset optionals are omitted."""
+        """Serialize to a JSON/YAML-safe ``dict``; unset optionals are omitted."""
         out: Dict[str, Any] = {}
         for name in type(self)._specs():
             value = getattr(self, name)
             if value is None:
                 continue
-            # Deep-copy so a caller mutating the serialised output can't reach
-            # back into the live instance (nested schemas serialise + copy below).
+            # Deep-copy so a caller mutating the serialized output can't reach
+            # back into the live instance (nested schemas serialize + copy below).
             if isinstance(value, SchemaSpec):
                 out[name] = value.to_dict()
             elif isinstance(value, list):
@@ -709,7 +709,7 @@ class SchemaSpec(_SchemaSpecInternal):
         Errors: not-a-mapping, missing required key, bad ``choices`` value,
         nested-schema errors, anything a field's ``validate`` callable
         reports, and -- on a :attr:`TYPED` schema -- a value its annotation
-        does not admit.  Warnings: unrecognised top-level keys
+        does not admit.  Warnings: unrecognized top-level keys
         (``_``-prefixed keys are reserved for annotations and skipped).
         """
         res = ValidationResult()
@@ -859,7 +859,7 @@ class SchemaSpec(_SchemaSpecInternal):
             )
             if fd.nested is not None or annotated:
                 # A nested block gets its own table below — pointing there reads
-                # better than cramming a serialised default into one cell.
+                # better than cramming a serialized default into one cell.
                 spec = fd.nested or annotated[0]
                 suffix = " (list)" if fd.nested_is_list else ""
                 example = f"see *{spec.__name__}* below{suffix}"

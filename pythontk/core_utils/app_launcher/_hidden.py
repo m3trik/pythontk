@@ -384,7 +384,7 @@ class _HiddenMixin:
         see would otherwise hold its caller for the whole timeout, so a cancel
         (an Esc hold under a ``@Cancelable`` slot) ends the tree and raises
         :class:`~pythontk.OperationCancelled`. An app already gone is not
-        cancelled: its run completed.
+        canceled: its run completed.
         """
         import time
 

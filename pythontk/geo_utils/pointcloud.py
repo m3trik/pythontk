@@ -746,7 +746,7 @@ class PointCloud:
 
         Two points join the same cluster when they are within ``threshold`` of each
         other (Euclidean); clusters grow transitively (single-link), so a chain of
-        near-neighbours forms one cluster even when its ends are far apart. A spatial
+        near-neighbors forms one cluster even when its ends are far apart. A spatial
         hash grid sized to ``threshold`` keeps this ~O(N) — each point only compares
         against the 3**d surrounding cells — while giving the same result as the
         naive O(N^2) pairwise scan.
@@ -773,7 +773,7 @@ class PointCloud:
         dims = len(pts[0])
         threshold_sq = threshold * threshold
         # Cell size == threshold guarantees any two points within threshold land in
-        # the same or an adjacent cell, so the 3**d neighbourhood is exact.
+        # the same or an adjacent cell, so the 3**d neighborhood is exact.
         cell = threshold if threshold > 0 else 1.0
 
         def cell_of(p):

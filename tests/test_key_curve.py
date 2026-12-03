@@ -32,7 +32,7 @@ class TestKeyCurveEvaluate(unittest.TestCase):
 
     def test_an_unweighted_span_is_the_hermite_of_its_slopes(self):
         """A third-of-the-span Bezier IS the cubic Hermite with those slopes:
-        the vectorised ``MathUtils.evaluate_hermite`` agrees everywhere."""
+        the vectorized ``MathUtils.evaluate_hermite`` agrees everywhere."""
         c = _curve()
         at = [0.5 * i for i in range(25)]
         ref = MathUtils.evaluate_hermite(
@@ -248,7 +248,7 @@ class TestKeyCurveEdits(unittest.TestCase):
         self.assertEqual(together.times(), [0.0, 60.0, 70.0])
 
     def test_a_move_against_a_crowding_key_never_reverses(self):
-        """Bug (review 2026-10-12): a neighbour already nearer than the key
+        """Bug (review 2026-10-12): a neighbor already nearer than the key
         tolerance turned the clamp's limit past zero, so a drag LEFT moved
         the key right (0.0005 -> 0.001)."""
         crowded = KeyCurve([CurveKey(0.0, 0.0), CurveKey(0.0005, 1.0)])

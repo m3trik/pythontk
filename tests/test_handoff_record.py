@@ -667,7 +667,7 @@ class TestCarried(unittest.TestCase):
 class TestRendering(unittest.TestCase):
     def test_the_policy_is_values_alone(self):
         """A number, a vector or a name a runtime switches on -- never a
-        sentence -- and a colour is linear RGB."""
+        sentence -- and a color is linear RGB."""
         for section, fields in HandoffRecord.RENDERING_POLICY.items():
             for field, value in fields.items():
                 with self.subTest(field=f"{section}.{field}"):

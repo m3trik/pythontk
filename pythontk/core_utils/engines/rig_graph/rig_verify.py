@@ -19,16 +19,16 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 from pythontk.math_utils._math_utils import MathUtils
 
 Point = Tuple[float, float, float]
-#: Metres per unit for the linear units a source may sample in -- read off the
+#: Meters per unit for the linear units a source may sample in -- read off the
 #: one length table (``MathUtils.LENGTH_UNIT_FACTORS``), never a copy of it.
 UNIT_METRES: Dict[str, float] = {
     unit: MathUtils.metres_per_unit(unit) for unit in MathUtils.LENGTH_UNIT_FACTORS
 }
-#: The default verify tolerance as a PHYSICAL length: one centimetre. A graph
+#: The default verify tolerance as a PHYSICAL length: one centimeter. A graph
 #: states its own in ``linear_unit`` (section 8); this applies when it says
-#: nothing, and it is fixed in metres so a metre-scaled source is not held to
-#: a bar 100x looser than a centimetre-scaled one -- measured: a return leg
-#: passed 86 records at "1.0", and that 1.0 was one METRE.
+#: nothing, and it is fixed in meters so a meter-scaled source is not held to
+#: a bar 100x looser than a centimeter-scaled one -- measured: a return leg
+#: passed 86 records at "1.0", and that 1.0 was one METER.
 VERIFY_TOLERANCE_M = 0.01
 
 
@@ -126,7 +126,7 @@ class RigVerify:
     @staticmethod
     def default_tolerance(unit: str) -> float:
         """:data:`VERIFY_TOLERANCE_M` expressed in *unit* (``"cm"`` -> 1.0,
-        ``"m"`` -> 0.01); an unknown unit is taken as centimetres."""
+        ``"m"`` -> 0.01); an unknown unit is taken as centimeters."""
         return VERIFY_TOLERANCE_M / UNIT_METRES.get(str(unit).lower(), 0.01)
 
     #: Report kinds that took a BUILT record back (section 10).

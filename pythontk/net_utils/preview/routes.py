@@ -316,7 +316,7 @@ class _PreviewHandler(SimpleHTTPRequestHandler):
     def _foreign_host(self) -> bool:
         """Refuse, and say so, when Host is not one this server answers to.
 
-        The only defence against DNS rebinding: under it `Origin` and `Host`
+        The only defense against DNS rebinding: under it `Origin` and `Host`
         both name the attacker's domain and therefore AGREE, so comparing them
         proves nothing. Reads are guarded as well as writes -- the manifest and
         the published asset ARE the user's deliverable, and a rebound page that
@@ -367,7 +367,7 @@ class _PreviewHandler(SimpleHTTPRequestHandler):
         *n* up front, so ``Content-Length: 8000000000`` committed 8 GB of the
         host DCC's memory while the read waited for bytes that never came. A
         body refused unread goes with its connection (every ``send_error``
-        closes it), so it cannot desynchronise a next request -- once what the
+        closes it), so it cannot desynchronize a next request -- once what the
         client still sends of it is read and dropped (:meth:`_drain_refused`),
         so the refusal is what the client reads rather than a reset.
         """
@@ -454,7 +454,7 @@ class _PreviewHandler(SimpleHTTPRequestHandler):
         route = self.path.split("?", 1)[0].lstrip("/")
         # Drained BEFORE the route is judged, not after: sendBeacon always sends
         # a body, so does a rejected recording request, and a body left in the
-        # socket desynchronises the next request on a keep-alive connection --
+        # socket desynchronizes the next request on a keep-alive connection --
         # which surfaces as the connection dropping on the request AFTER the one
         # that was refused, rather than as the refusal itself.
         body = self._read_body(route)
@@ -504,7 +504,7 @@ class _PreviewHandler(SimpleHTTPRequestHandler):
         origin, host = self.headers.get("Origin"), self.headers.get("Host")
         # Host FIRST -- see `_foreign_host`. Deliberately AFTER the body drain
         # above, not at the top of the method as in `do_GET`: a refused POST
-        # still arrived with a body, and leaving it in the socket desynchronises
+        # still arrived with a body, and leaving it in the socket desynchronizes
         # the next request on a keep-alive connection.
         if self._foreign_host():
             return

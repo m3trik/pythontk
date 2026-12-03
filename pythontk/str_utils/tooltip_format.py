@@ -427,7 +427,7 @@ class TooltipFormat(_TooltipFormatInternal):
             steps:    Strings rendered as a numbered ``<ol>`` list.
                       Use for sequential workflow instructions.
             rows:     ``(key, value)`` pairs rendered as a compact two-column table.
-                      Keys are rendered in a muted colour; values in default colour.
+                      Keys are rendered in a muted color; values in default color.
             sections: ``(title, [items])`` pairs for multi-section tooltips.
                       Each section renders a colored sub-heading followed by a ``<ul>``.
             notes:    Strings rendered as italic muted "note:"-style callouts after
@@ -703,7 +703,7 @@ class TooltipFormat(_TooltipFormatInternal):
         ctx = context or {}
 
         def _value_cell(name):
-            """The colour-coded live-value cell for one placeholder. A supported key
+            """The color-coded live-value cell for one placeholder. A supported key
             has a value straight from *context* (present even when the current
             pattern doesn't use it); a token typed but not supplied is flagged."""
             if name in ctx:

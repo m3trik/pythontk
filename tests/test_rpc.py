@@ -501,7 +501,7 @@ class TestRpcInstaller(unittest.TestCase):
         self.assertTrue(PluginInstaller.is_plugin_current(self.src, self.dest))
 
     def test_ignore_patterns_drive_both_the_copy_and_the_check(self):
-        """A pattern the copy honours must also be honoured by the freshness check.
+        """A pattern the copy honors must also be honored by the freshness check.
 
         If the two ever restate the exclusion list separately, a pattern added
         to one side leaves every install permanently "stale" — and since the
@@ -634,7 +634,7 @@ class TestRpcPluginSpec(unittest.TestCase):
 
 
 # ----------------------------------------------------------------------
-# run_batch: pipeline behaviour
+# run_batch: pipeline behavior
 # ----------------------------------------------------------------------
 
 

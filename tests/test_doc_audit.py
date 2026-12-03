@@ -211,7 +211,7 @@ class TestDocAuditPrimitive(unittest.TestCase):
 
     def test_wildcard_import_of_unimportable_module_is_swallowed(self):
         """A module that will not import stays unknown -- the star form must
-        keep the same optional-dep behaviour as the named form."""
+        keep the same optional-dep behavior as the named form."""
         import importlib
         from unittest import mock
 

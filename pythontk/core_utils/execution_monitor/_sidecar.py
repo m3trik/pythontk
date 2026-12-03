@@ -215,7 +215,7 @@ def watch_parent(root, pid: int | None, on_gone=None) -> None:
 
 
 def _place(root, width: int, height: int, pos=None) -> None:
-    """Position a *width* x *height* window centred on *pos*, else on screen."""
+    """Position a *width* x *height* window centered on *pos*, else on screen."""
     if pos:
         x, y = pos[0] - width // 2, pos[1] - height // 2
     else:
@@ -413,7 +413,7 @@ def build_dialog(
 
 
 def fit_and_center(root) -> None:
-    """Size the dialog to its content and centre it on screen.
+    """Size the dialog to its content and center it on screen.
 
     Never a fixed height: the packer silently drops widgets that do not fit,
     and the fullest message (Esc hint + no-checkpoint note + a force button)

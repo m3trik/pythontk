@@ -48,7 +48,7 @@ class MathTest(BaseTestCase):
     # -------------------------------------------------------------------------
 
     def test_fit_similarity_recovers_an_interchange_axis_and_unit_change(self):
-        """Blender (Z-up, metres) -> Maya (Y-up, centimetres): ``(x, z, -y) * 100``
+        """Blender (Z-up, meters) -> Maya (Y-up, centimeters): ``(x, z, -y) * 100``
         plus an offset, found from the points alone. Added: 2026-10-17"""
         source = [(0, 0, 0), (1, 0, 0), (0, 2, 0), (0, 0, 3), (1.5, -0.5, 2.0)]
         target = [(x * 100 + 5, z * 100 - 2, -y * 100 + 7) for x, y, z in source]
@@ -1120,7 +1120,7 @@ class MathTest(BaseTestCase):
         self.assertEqual(MathUtils.convert_length_unit("abc", "cm", "m"), "Error")
 
     def test_metres_per_unit_reads_the_one_length_table(self):
-        """What a record's ``unit_scale`` is: metres per DCC unit, any case,
+        """What a record's ``unit_scale`` is: meters per DCC unit, any case,
         *default* for a unit the table does not know."""
         self.assertEqual(MathUtils.metres_per_unit("cm"), 0.01)
         self.assertAlmostEqual(MathUtils.metres_per_unit("FT"), 0.3048)
@@ -1519,7 +1519,7 @@ class MathTest(BaseTestCase):
         for a, b in zip(m_in, m_out):
             self.assertAlmostEqual(a, b, places=9)
         # Ends carry the real slope (2*pi*10/40 ~ 1.57); peaks come out
-        # flat -- exactly so where the neighbouring segments are symmetric,
+        # flat -- exactly so where the neighboring segments are symmetric,
         # within a few percent of the end slope where they are not (a cubic
         # cannot trace a sine, so the fit trades a hair of peak tilt for
         # lower error over the asymmetric first quarter-wave).

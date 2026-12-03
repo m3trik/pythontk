@@ -210,7 +210,7 @@ class TestRowMetrics(unittest.TestCase):
         """LPT minimizes the fullest page, which is not the same as fitting.
 
         5,5,4,4,3,3,3 fits three pages of 9 exactly, while LPT puts 5+3+3 on
-        one and overflows to 11. Levelling is a preference, so a layout that
+        one and overflows to 11. Leveling is a preference, so a layout that
         does not fit must be discarded rather than reported as feasible.
         """
         # Areas chosen so demand at tpu=1 with no gutter is the raw number.

@@ -214,9 +214,9 @@ class UtilityBakeMapTest(unittest.TestCase):
         rejects a *lowercase glued* word. A delimiter is read as an explicit
         authoring decision at any case (measured: ``wall_metal.png`` ->
         Metallic, ``cloth_gloss.png`` -> Glossiness, ``mat_mask.png`` -> Mask),
-        and a CamelCase step is honoured too (``wallWaterColor.png`` ->
+        and a CamelCase step is honored too (``wallWaterColor.png`` ->
         Base_Color). An alias that is an ordinary English word still claims
-        those spellings, so the alias table remains the real defence.
+        those spellings, so the alias table remains the real defense.
         """
         for name in ("mat_absorbent.png", "mat_unbent.png", "mat_normalcy.png"):
             self.assert_map_type(name, None)
@@ -451,10 +451,10 @@ class OpenPBRLobeClassificationTest(unittest.TestCase):
     ``Sheen_Color``), and the parameter half is an ordinary map-type token.
     Before these types existed the longest alias was that token, so the lobe
     maps classified as the BASE maps -- a coat roughness was the material's
-    roughness, a coat normal its normal, a sheen colour its base colour -- and
+    roughness, a coat normal its normal, a sheen color its base color -- and
     the lobe word stayed welded to the base name, so one material grouped as
     several (``rock``, ``rock_Coat``, ``rock_Sheen``), each with a bogus
-    base-colour or roughness map.
+    base-color or roughness map.
     """
 
     # (spelling, expected type) -- the OpenPBR name, the Substance/ASM channel
@@ -549,7 +549,7 @@ class OpenPBRLobeClassificationTest(unittest.TestCase):
 
         ``Subsurface_Scattering`` is the subsurface WEIGHT (Substance's
         ``Scattering`` channel; blendertk wires it to Principled's
-        ``Subsurface Weight``) now that its colour has a type of its own, so it
+        ``Subsurface Weight``) now that its color has a type of its own, so it
         must not be sRGB-decoded either.
         """
         registry = MapRegistry()
@@ -586,7 +586,7 @@ class OpenPBRLobeClassificationTest(unittest.TestCase):
     def test_a_coat_normal_is_encoded_as_a_normal(self):
         """Vector data all the same: resampled, compressed and contained like
         the base normal. The encoders read NORMAL_TYPES, which would have sized
-        and compressed a coat normal as colour."""
+        and compressed a coat normal as color."""
         from pythontk.core_utils.engines.textures.output_template import (
             OutputTemplates,
         )

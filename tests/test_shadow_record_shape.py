@@ -46,7 +46,7 @@ _BLENDER_FRAME = ((1.0, 0.0, 0.0), (0.0, 0.0, -1.0))
 
 
 def _stamps(kind="projected", *, atlas=False, horizon=True, **overrides):
-    """A plane's stamps as both rigs name them: a *kind* rig in centimetres,
+    """A plane's stamps as both rigs name them: a *kind* rig in centimeters,
     *atlas* packed into the silhouette atlas, *horizon* baked (every rig's
     map at export, v3) and packed into the horizon atlas."""
     stamps = {
@@ -362,9 +362,9 @@ class TestRecordShape(unittest.TestCase):
     def test_the_published_fade_terms_are_the_models(self):
         """What a plane states is what ``ShadowProjection.fade`` reads: its
         lengths, its ``source_ramp`` among them, times ``unit_scale`` are
-        metres (``ShadowRecord.fade``); a plane whose contact or source does
+        meters (``ShadowRecord.fade``); a plane whose contact or source does
         not resolve draws at its intensity. Changed: 2026-11-07 (the ramp
-        was the record's unit, which a cm rig exported in metres is not)."""
+        was the record's unit, which a cm rig exported in meters is not)."""
         unit = 0.01
         C, L = (0.0, 0.0, 0.0), (120.0, 0.6, 40.0)  # the source 0.6 units up
         for plane in (_maya_plane_record(_stamps()), _blender_plane_record(_stamps())):

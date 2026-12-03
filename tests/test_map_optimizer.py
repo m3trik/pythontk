@@ -146,7 +146,7 @@ class TestProject(unittest.TestCase):
 
 class TestNormalMapResample(unittest.TestCase):
     """A normal map's resize and POT snap resample it AS a normal map:
-    in float, renormalised, so a crease does not bend its normals."""
+    in float, renormalized, so a crease does not bend its normals."""
 
     def test_a_normal_maps_resize_ops_carry_the_flag(self):
         image = hard_edge_normal_map((64, 64))
@@ -491,12 +491,12 @@ class TestPaletteUpcastIsExplained(_TextureFixture):
     (5.98 MB -> 11.23 MB and 7.40 MB -> 13.94 MB) and the cause went
     unexplained for weeks. Both sources were mode "P": 8-bit palette PNGs.
     Upcasting them to RGB is deliberate -- `allow_palette` defaults to False --
-    so the growth is correct behaviour, but nothing said which of resize,
+    so the growth is correct behavior, but nothing said which of resize,
     re-encode or bit depth had tripled the file, and the keep-original-bytes
     rule does not fire because the mode changed, by design.
 
     The finding underneath is the one worth surfacing: the palette had already
-    cost the source its colour precision before any of this ran, which on a
+    cost the source its color precision before any of this ran, which on a
     normal map is a real defect in the art.
     """
 
@@ -1463,7 +1463,7 @@ class TestDeliveryBudget(_TextureFixture):
 
 
 class LossyQualityTest(_TextureFixture):
-    """The three vetoes in resolve_quality, and that assess honours all of them.
+    """The three vetoes in resolve_quality, and that assess honors all of them.
 
     The dry run and the real run must reach the same verdict — a preview that
     promised lossy while the run refused it would be worse than no preview.
@@ -1734,7 +1734,7 @@ class ContainerModeAgreementTest(_TextureFixture):
 
 
 class PackedMapIntegrityTest(_TextureFixture):
-    """A packed map's channels are independent data, not colour.
+    """A packed map's channels are independent data, not color.
 
     Optimize must carry all of them through — including for a map whose
     filename the registry does not resolve, which is the common case for
@@ -2287,7 +2287,7 @@ class TestReEncodeNeverInflates(unittest.TestCase):
     def test_a_deliberate_mode_promotion_is_still_allowed_to_grow(self):
         """Grayscale -> RGB must NOT be reverted by the size rule.
 
-        The promotion is a correctness step, not an optimisation, so the rule
+        The promotion is a correctness step, not an optimization, so the rule
         has to leave it alone even though it inflates the file substantially.
         """
         from PIL import Image

@@ -145,7 +145,7 @@ class Polyline:
         closed_path: bool = False,
         distance_metric: Optional[Callable[[List[float], List[float]], float]] = None,
     ) -> List[List[float]]:
-        """Order scattered points into a continuous path (greedy nearest-neighbour).
+        """Order scattered points into a continuous path (greedy nearest-neighbor).
 
         Starts at the first point and repeatedly appends the nearest remaining
         one — turning an unordered set into a polyline. Resolving a DCC selection
@@ -458,7 +458,7 @@ class Polyline:
         ``cross(up, tangent)`` against a constant ``up``, which is exact for a
         path that never runs along that axis and DEGENERATE the moment it does:
         the cross product collapses, and the fallback direction it substitutes
-        is unrelated to the neighbouring frames, so the frame snaps.
+        is unrelated to the neighboring frames, so the frame snaps.
 
         Parallel transport has no reference direction to lose. The first frame's
         normal is seeded once, then each subsequent normal is the previous one
@@ -493,7 +493,7 @@ class Polyline:
         # Each tangent points at the next DISTINCT sample, so a duplicated point
         # -- routine in a resampled centerline -- neither collapses the tangent
         # nor substitutes an arbitrary one. Looking forward rather than
-        # differencing neighbours is what makes that true at the HEAD too,
+        # differencing neighbors is what makes that true at the HEAD too,
         # where there is no previous tangent to fall back on: differencing gave
         # frame 0 of `[A, A, B, C]` a fallback direction unrelated to the path.
         count = len(pts)
@@ -564,7 +564,7 @@ class Polyline:
         sin_t = MathUtils.get_magnitude(axis)
         if sin_t < 1e-9:
             return vec
-        # *a* and *b* arrive normalised, so |a x b| IS sin(theta) and a.b IS
+        # *a* and *b* arrive normalized, so |a x b| IS sin(theta) and a.b IS
         # cos(theta) -- recovering the angle with atan2 only to feed it back
         # through cos/sin would cost three transcendentals and lose precision
         # to no purpose.

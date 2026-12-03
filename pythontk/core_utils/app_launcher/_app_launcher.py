@@ -53,7 +53,7 @@ class _AppLauncherInternal(object):
     def _loggable(cls, cmd) -> list:
         """*cmd* as a log may show it: the value after a flag that names a secret
         (``-password x``, ``--token=x``; :attr:`_SECRET_WORDS`) masked as ``***``.
-        A launcher passing a licence on the command line (Unity's batch mode)
+        A launcher passing a license on the command line (Unity's batch mode)
         would otherwise leave it in every DEBUG log."""
         def secret(flag: str) -> bool:
             name = flag.lstrip("-").lower()
@@ -99,7 +99,7 @@ class _AppLauncherInternal(object):
     def _cancelled(cmd):
         """The :class:`~pythontk.OperationCancelled` a run raises once its caller
         stops it (``on_output`` returned ``False``, or the ambient
-        :class:`~pythontk.CancelScope` was cancelled), carrying that scope."""
+        :class:`~pythontk.CancelScope` was canceled), carrying that scope."""
         from pythontk.core_utils.cancel_scope import CancelScope, OperationCancelled
 
         scope = CancelScope.current()
@@ -291,7 +291,7 @@ class AppLauncher(
         """Execute an application synchronously and return its result.
 
         Unlike :meth:`launch` (fire-and-forget), this method blocks until the
-        process finishes and honours a *timeout*. The child's stdin is empty
+        process finishes and honors a *timeout*. The child's stdin is empty
         (``DEVNULL``): its output is captured, so it cannot prompt anyone, and
         inheriting this process's stdin fails the start where that is a dead
         handle (a GUI process whose console went).
@@ -344,7 +344,7 @@ class AppLauncher(
         :raises FileNotFoundError: If the application cannot be found.
         :raises subprocess.TimeoutExpired: If *timeout* is exceeded.
         :raises pythontk.OperationCancelled: When *on_output* returns ``False``,
-                 or the ambient :class:`pythontk.CancelScope` is cancelled during
+                 or the ambient :class:`pythontk.CancelScope` is canceled during
                  a streamed or hidden run.
         """
         if on_output is not None and output_file:

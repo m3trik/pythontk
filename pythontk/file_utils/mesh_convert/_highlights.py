@@ -71,7 +71,7 @@ class _Highlights:
     HIGHLIGHT_ROUGHNESS: float = 0.5
     #: The most copies a probe ships (each one is a prefiltered map in GPU memory).
     HIGHLIGHT_MAX_COPIES: int = 12
-    #: Surface samples per square metre the placement and the scales read --
+    #: Surface samples per square meter the placement and the scales read --
     #: and at least this many per group, however small: a puck's 0.06 m^2 at
     #: the density alone was 25 points, and its scale moved with the draw.
     HIGHLIGHT_SAMPLES_PER_M2: float = 400.0
@@ -488,7 +488,7 @@ class _Highlights:
 
     @staticmethod
     def _probe_in_metres(record: Any) -> Optional[Dict[str, Any]]:
-        """``{"position", "box"}`` of *record*'s probe in metres (its lengths
+        """``{"position", "box"}`` of *record*'s probe in meters (its lengths
         times the record's ``unit_scale``; ``box`` ``{min, max}`` or ``None``
         for an open scene), or ``None`` without a probe placed in a unit."""
         probe = record.get("probe") if isinstance(record, Mapping) else None
@@ -762,7 +762,7 @@ class _Highlights:
     ) -> Tuple[np.ndarray, np.ndarray]:
         """*corners* ``(n, 3, 3)`` and their *normals* in an order of their own:
         each triangle's corners rotated to start at its least (lexicographic,
-        to the micrometre), its winding kept, and the triangles sorted by
+        to the micrometer), its winding kept, and the triangles sorted by
         their corners. The same surfaces stored in any order, split across any
         meshes, come out alike."""
         key = np.round(corners, 6)

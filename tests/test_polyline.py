@@ -202,7 +202,7 @@ class TestOrderPoints(unittest.TestCase):
         ordered = Polyline.order_points(points)
 
         self.assertEqual(len(ordered), 3)
-        # First point seeds the path; nearest neighbours follow.
+        # First point seeds the path; nearest neighbors follow.
         self.assertEqual(ordered[0], [2.0, 0, 0])
         self.assertEqual(ordered[1], [1.0, 0, 0])
         self.assertEqual(ordered[2], [0.0, 0, 0])

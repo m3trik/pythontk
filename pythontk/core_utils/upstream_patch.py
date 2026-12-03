@@ -36,7 +36,7 @@ safe to drop.
 
 Scope: one attribute, swapped for the duration of a ``with`` block. Nothing here
 installs anything permanently, because a process-wide patch applied at import
-time is how a workaround becomes a haunting: it changes behaviour for callers
+time is how a workaround becomes a haunting: it changes behavior for callers
 that never asked, and the traceback it produces names a module whose source does
 not contain the frame.
 """

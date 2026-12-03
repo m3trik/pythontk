@@ -33,20 +33,20 @@ from pythontk.core_utils.engines.shots.shot_plan import MovePlan, _INF, ShotPlan
 # ``objects_for`` names for it -- whose time falls in the envelope
 # ``[env_lo, env_hi)`` by *delta* frames.  ``lo_open`` / ``hi_closed`` reshape
 # the bounds for a SHARED sample between contiguous shots — the fencepost rule
-# in ``shot_plan._envelope_for``; a writer MUST honour them or two shots claim
+# in ``shot_plan._envelope_for``; a writer MUST honor them or two shots claim
 # one frame.  ``over=True`` must let keys pass
-# neighbouring keys on the same curve; EVERY phase passes it.  The park / land
+# neighboring keys on the same curve; EVERY phase passes it.  The park / land
 # phases teleport a shot's keys across other shots' content, and the ordered
 # phase needs it too: its topological order only orders the moves the plan
 # CONTAINS, and a shared curve can carry keys no shot owns (keys inside a
 # shot that does not list that object).  Those are never in the plan, never
-# move, and a clamping "move" semantic collapses the travelling key onto the
+# move, and a clamping "move" semantic collapses the traveling key onto the
 # first one it meets — landing it at the wrong frame, duplicated.
 MoveKeys = Callable[..., None]
 
 # ``shift_audio`` protocol:
 #     shift_audio(env_lo, env_hi, delta, lo_open=False, hi_closed=False) -> None
-# Shift audio keys within the envelope by *delta*, honouring the same
+# Shift audio keys within the envelope by *delta*, honoring the same
 # fencepost flags as ``move_keys``.  Optional; ``None`` skips audio entirely
 # (the common pure case).
 ShiftAudio = Callable[..., None]

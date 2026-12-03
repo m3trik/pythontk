@@ -53,7 +53,7 @@ class HandoffScope:
             scope: A word, or one of its :attr:`SYNONYMS`. Matched exactly.
 
         Returns:
-            (str) The word. Anything unrecognised (a typo, ``None``, a retired
+            (str) The word. Anything unrecognized (a typo, ``None``, a retired
             value from an old preset) is :attr:`SELECTED`: an unknown scope must
             never silently WIDEN what a hand-off acts on.
         """

@@ -72,7 +72,7 @@ class TestVerticalRunIsNotSpecial(unittest.TestCase):
     """The case `frames` cannot serve, and the reason this method exists.
 
     A path along +Y makes ``cross(up=+Y, tangent)`` collapse, so `frames` falls
-    back to a substituted direction unrelated to its neighbours. Transport has
+    back to a substituted direction unrelated to its neighbors. Transport has
     no reference direction to lose.
     """
 
@@ -158,7 +158,7 @@ class TestDegenerateInput(unittest.TestCase):
     def test_a_duplicate_is_ignored_at_ANY_position_including_the_head(self):
         """Regression: the head had no previous tangent to fall back on.
 
-        Differencing neighbours gave frame 0 of ``[A, A, B, C]`` a substituted
+        Differencing neighbors gave frame 0 of ``[A, A, B, C]`` a substituted
         direction unrelated to the path, which in the tube rig would mis-orient
         the ROOT joint. Every tangent now points at the next DISTINCT sample,
         so the position of a duplicate stops mattering.

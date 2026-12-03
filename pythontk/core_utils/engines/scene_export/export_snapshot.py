@@ -91,7 +91,7 @@ class ExportContext:
             copy and, on a hand-off, the one shipped as stored; and what a
             producer asks of a node (:meth:`ships`).  Shots and audio are the
             timeline's and ship whole.
-        unit_scale: The metres one scene unit is in the file this write
+        unit_scale: The meters one scene unit is in the file this write
             produces -- stated by its WRITER (:attr:`WRITER_UNITS`, filled by
             the host's ``FbxUtils.export_context``), and the label every
             producer gives the lengths it records in scene units (a record's
@@ -136,27 +136,27 @@ class ExportContext:
             user's, no problem to report.
     """
 
-    #: Each writer's effective metres per scene unit, stated once: ``{(host,
-    #: format): rule}``, a rule taking the scene's metres per unit and the
+    #: Each writer's effective meters per scene unit, stated once: ``{(host,
+    #: format): rule}``, a rule taking the scene's meters per unit and the
     #: write's own options (the writer's keyword arguments) and answering the
-    #: metres one scene unit is in the file it writes. Where both hosts'
+    #: meters one scene unit is in the file it writes. Where both hosts'
     #: writers reach it; a new writer is one row.
     WRITER_UNITS: ClassVar[
         Dict[Tuple[str, str], Callable[[float, Mapping[str, Any]], float]]
     ] = {
         # Maya's writers write the scene's unit and say so in the file (the
         # FBX UnitScaleFactor, USD's metersPerUnit): a converted unit changes
-        # the numbers, never the metres.
+        # the numbers, never the meters.
         ("maya", "fbx"): lambda scene, options: scene,
         ("maya", "usd"): lambda scene, options: scene,
         # io_scene_fbx scales by scale_length only with apply_unit_scale on
-        # (its default), and by global_scale always: off, one BU is one metre.
+        # (its default), and by global_scale always: off, one BU is one meter.
         ("blender", "fbx"): lambda scene, options: (
             (scene if options.get("apply_unit_scale", True) else 1.0)
             * float(options.get("global_scale", 1.0))
         ),
         # Blender's native glTF and USD writers ignore scale_length: one BU
-        # is one metre (measured: a 1 BU = 1 cm scene's node at 100 BU wrote
+        # is one meter (measured: a 1 BU = 1 cm scene's node at 100 BU wrote
         # 100 to the glTF, 2026-10-17, and 100 m to the USD under every
         # convert_scene_units, its metersPerUnit and root scale agreeing,
         # 2026-10-31).
@@ -172,7 +172,7 @@ class ExportContext:
         scene_unit: float,
         options: Optional[Mapping[str, Any]] = None,
     ) -> float:
-        """The metres one scene unit is in the file *host*'s *writer* writes
+        """The meters one scene unit is in the file *host*'s *writer* writes
         with *options*, the scene's being *scene_unit* (:attr:`WRITER_UNITS`).
 
         Raises:
@@ -189,7 +189,7 @@ class ExportContext:
 
     def unit(self, scene_unit: Callable[[], float]) -> float:
         """The unit label a producer gives its record: :attr:`unit_scale`, or
-        -- no writer stated one -- *scene_unit()*, the scene's metres per
+        -- no writer stated one -- *scene_unit()*, the scene's meters per
         unit, read only then."""
         return self.unit_scale if self.unit_scale is not None else scene_unit()
 

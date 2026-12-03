@@ -425,7 +425,7 @@ class TestWriterUnits(_Case):
     """The writer states its unit, once; every producer labels its record with
     it and converts nothing. Measured 2026-10-17: Blender's native glTF writer
     ignores scale_length and an FBX written with apply_unit_scale off ships
-    one BU as one metre, while every record was labelled with the scene's."""
+    one BU as one meter, while every record was labeled with the scene's."""
 
     def test_each_writer_states_the_metres_one_scene_unit_is_in_its_file(self):
         """Added: 2026-10-31"""

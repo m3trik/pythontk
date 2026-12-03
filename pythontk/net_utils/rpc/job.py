@@ -88,7 +88,7 @@ class RpcJob:
 
         The plugin must already be loaded inside a running DCC; this helper
         does NOT auto-launch. Use ``client.connect(...)`` upstream if you
-        want the launch-on-miss behaviour.
+        want the launch-on-miss behavior.
         """
         if not client.ping(timeout=2.0):
             raise ConnectionError(

@@ -21,7 +21,7 @@ class TestRenderEffectsRecord(unittest.TestCase):
         self.assertIs(SceneRecords.shape(SceneRecords.VISIBILITY), RenderEffectsRecord)
 
     def test_version_2_names_channels_and_holds_no_curve(self):
-        """v2: a track names its channels and the highlight's colour stops; no
+        """v2: a track names its channels and the highlight's color stops; no
         ramp, frame or rate rides the record (the curves are the transport's,
         in the takes) -- v1's shape is gone from the declaration."""
         self.assertEqual(SceneRecords.VISIBILITY.version, 2)
@@ -42,7 +42,7 @@ class TestRenderEffectsRecord(unittest.TestCase):
         """A track's channels are the transport's node channels, a material's
         its material channels, and every one the GLB writes as a pointer has a
         row in ``GlbFades.CHANNELS`` -- a tint channel plays on the emission's
-        row, its factor weight x tint; a highlight's colour stops are the
+        row, its factor weight x tint; a highlight's color stops are the
         track's stop keys."""
         transport = SceneRecords.TRANSPORT
         self.assertEqual(

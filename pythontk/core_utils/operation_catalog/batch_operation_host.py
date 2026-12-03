@@ -29,7 +29,7 @@ and its outcome says so. A dry run lists the saves it would make with its plan.
 A live run holds its scenes while it runs, so two calls in this process that
 change one scene take turns; across processes (a person, a second server) it
 saves nothing over a scene file that changed on disk after it opened it.
-Cancelling is cooperative: a cancel of the caller's scope (the one passed, or
+Canceling is cooperative: a cancel of the caller's scope (the one passed, or
 the ambient one) drops a cancel file in the run folder and the operation stops
 at its next checkpoint; code, which has none, is interrupted as Ctrl+C does
 (``INTERRUPT_AFTER`` seconds after the cancel). The launch runs outside the caller's ambient scope, so
@@ -764,7 +764,7 @@ class BatchOperationHost(_BatchOperationHostInternal):
             the host's.
         diagnose: Reads why an instance wrote no outcome: called with its exit
             code and the end of its output, it returns the error to report (a
-            compile error, a held project lock, a licence wall), or ``None``
+            compile error, a held project lock, a license wall), or ``None``
             for the generic one (the last error line it printed).
         grace: Seconds a cancelled run has to stop at a checkpoint before the
             instance is killed (``None``: only the timeout kills it).

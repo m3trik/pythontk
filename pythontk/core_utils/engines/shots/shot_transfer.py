@@ -133,7 +133,7 @@ class _ShotTransferInternal(object):
         out = []
         for rec in records:
             # A bare time is the ledger's legacy record shape; it tolerates it,
-            # so the transfer does too (the ledger canonicalises it on load).
+            # so the transfer does too (the ledger canonicalizes it on load).
             rec = list(rec) if isinstance(rec, (list, tuple)) else [rec]
             try:
                 rec[0] = round(float(rec[0]) * ratio + offset, 4)
@@ -218,10 +218,10 @@ class ShotTransfer(_ShotTransferInternal):
     #: ``channels`` and ``audio`` payloads; a v1 section still reads.
     VERSION = 2
     #: Per-object keyed custom channels -- the render-effect channels
-    #: (``opacity``, ``highlight``, its colour stops) and any other keyed
+    #: (``opacity``, ``highlight``, its color stops) and any other keyed
     #: user attribute -- as ``{object: {label: {"value", "keys"}}}`` where a
     #: key is ``[time, value, interpolation]`` and the label is mayatk's
-    #: attribute spelling (a colour's leaves ``highlightColorR/G/B``). Neither
+    #: attribute spelling (a color's leaves ``highlightColorR/G/B``). Neither
     #: carrier animates a custom property, so a fade or a pulse crossed as
     #: nothing; a new effect is a new row in the DCCs' channel tables and
     #: travels with no transport change.
@@ -725,7 +725,7 @@ class ShotTransfer(_ShotTransferInternal):
 
         Exactly the fields :meth:`encode` spells: each shot's members and
         object metadata, the hidden / pinned lists, and the ledger's curve
-        keys (the ledger canonicalised first, so a legacy shape respells
+        keys (the ledger canonicalized first, so a legacy shape respells
         too).  Shot names, markers and every other string stay as they are:
         a shot named like a node the crossing renamed keeps its name.
         """

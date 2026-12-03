@@ -4,18 +4,18 @@
 
 :meth:`CadImport.convert <pythontk.CadImport.convert>` writes one beside the meshes
 it makes: what the source file states about the product (its assembly tree, part
-names, placements, colours) and what its geometry measures (size, area, volume,
+names, placements, colors) and what its geometry measures (size, area, volume,
 integrated over the exact CAD surfaces, never read from a mesh), plus each mesh written from
 it and, when measured, how far that mesh strays from the surfaces. Later stages read
 the record instead of the CAD file, so none of them needs the CAD backend.
 
 Conventions every field shares:
 
-- Lengths are millimetres, the unit the import reads every file into whatever
+- Lengths are millimeters, the unit the import reads every file into whatever
   unit the file states. Areas are mm², volumes mm³.
 - Matrices are 4x4, row-major, translation in the last column, in the source's
   own axes (``source.up_axis`` says which is up).
-- Colours are linear RGBA, 0..1, as glTF's ``baseColorFactor`` states them. A STEP
+- Colors are linear RGBA, 0..1, as glTF's ``baseColorFactor`` states them. A STEP
   file states sRGB; the import converts it.
 - Paths are relative to the record's own folder, and the source is named by file
   name alone, so a delivered record names no folder of the machine that wrote it.

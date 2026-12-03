@@ -64,7 +64,7 @@ def _Boxes(boxes):
 
 
 class _BoxHost:
-    """A fake :class:`ProbeHost`: a Z-up scene of boxes in *unit* metres."""
+    """A fake :class:`ProbeHost`: a Z-up scene of boxes in *unit* meters."""
 
     up = 2
 
@@ -154,8 +154,8 @@ class TestProbePlacement(unittest.TestCase):
         self.assertEqual(site.open_faces, 6)
 
     def test_the_hosts_unit_scales_every_metre_rule(self):
-        """The rules are in metres (eye level 2 m, clearance 0.3 m): a host in
-        centimetres declares ``INTERNAL_M = 0.01`` and gets them in its own."""
+        """The rules are in meters (eye level 2 m, clearance 0.3 m): a host in
+        centimeters declares ``INTERNAL_M = 0.01`` and gets them in its own."""
         boxes = {
             "room": _box((1000, 1000, 400), (0, 0, 200), inward=True),
             "prop": _box((20, 20, 20), (-300, 150, 100)),

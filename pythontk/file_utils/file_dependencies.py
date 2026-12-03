@@ -5,7 +5,7 @@
 Plenty of scene data names a file the way a file path cannot survive: as a file
 name plus the folder it was written from. A baked-lightmap marker does, an audio
 event does, a baked shadow silhouette does. That folder is history, not a
-contract -- a reorganised project, a scene migrated to another module, a
+contract -- a reorganized project, a scene migrated to another module, a
 teammate's machine with the project on another drive -- so every tool that reads
 such a record ends up needing the same four answers:
 

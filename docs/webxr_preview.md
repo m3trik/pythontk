@@ -89,7 +89,7 @@ Ownership, because it decides where a fix goes:
 | `pythontk.PreviewBridge` | the glTF-appropriate export defaults and the `push()` / `publish_file()` / `url` / `share()` / `stop()` surface |
 | `pythontk.MeshConvert` | every GLB edit, the handoff block's schema, the materials record's application, the lightmap binding, **the published rendering policy** |
 | `net_utils/preview/viewer.html` + `kernel/*.js` | the page (markup) and the viewer it imports: binding each lightmap the `lightmaps` record names on its object, framing, headset locomotion, and **spending** the rendering policy it reads out of the file |
-| `net_utils/preview/features/` | optional behaviour the page gains by activation, never by being edited |
+| `net_utils/preview/features/` | optional behavior the page gains by activation, never by being edited |
 | `mayatk` / `blendertk` | reading the host's selection, exporting the FBX inside the export bracket, reading scene state |
 | extapps `webxr_preview` | the WebXR Preview panel and its Slots class: standalone it drives a `FilePreviewBridge`; a DCC that opens it injects its `WebXrPreview` as the engine, adding that host's scopes |
 
@@ -151,12 +151,12 @@ scopes and **File on Disk** last. An empty field is not an error: **Push** opens
 browse and writes the pick back, so the next push is one press — and a path is never restored from
 a past session, where it would be pushed by the press meant to ask. It lives on the panel rather
 than in `scope_spec`: it is a *source*, not a scope, and every other hand-off bridge would inherit a
-choice it has no way to honour. The rows follow what the push will build: the texture rows come
+choice it has no way to honor. The rows follow what the push will build: the texture rows come
 with an FBX (an empty field or GLBs alone show none — nothing re-encodes a GLB), and the
 viewer-script rows always apply — those describe the page, and the page is the same one either
 source publishes to.
 
-In the page, the model stands at its true size, centred on the floor; the view opens through the
+In the page, the model stands at its true size, centered on the floor; the view opens through the
 scene's start camera when it has one (see *Where a view starts*), and **View ▸ Frame model**
 frames the whole model (`f`).
 
@@ -240,13 +240,13 @@ Maya
 - **Objects** are the file's mesh nodes -- what the DCC exported. three.js draws each *primitive*
   as a mesh of its own, so an object wearing three materials is three draws; that count is
   Inspect's.
-- **Size** is in metres: glTF's unit, and what a headset shows 1:1 -- to hundredths below 10 m,
-  tenths below 100 m, whole metres past that. It is the model's own, however a script has turned
+- **Size** is in meters: glTF's unit, and what a headset shows 1:1 -- to hundredths below 10 m,
+  tenths below 100 m, whole meters past that. It is the model's own, however a script has turned
   it.
 - **Lightmapped** counts objects, never materials, and never as a bare fraction. It once read
   "51/57 lightmapped materials": a fraction of three.js material *instances* -- the lightmap bind
   gives objects that light differently their own copy of a material they share, and the loader
-  clones one per vertex-colour or tangent variant -- over a denominator that included every
+  clones one per vertex-color or tangent variant -- over a denominator that included every
   material nobody meant to bake. Right numbers, misleading sentence. How much of the model its bake lights is the
   fact the lighting policy turns on (see *Are they combined with the viewer's default lighting?*),
   counted in the unit the bake is made in and the panel's push report uses.
@@ -261,9 +261,9 @@ Maya
   and its strength, aside and the glow is the highlight itself; at rest the map is back
   (`render_effects` v2's contract, for every reader).
 - **An indicator light** (a `render_effects` material entry with `states`: off, green, amber...)
-  wears a glow card while it is lit: a soft disc in its emission's colour, never under 8 px across
+  wears a glow card while it is lit: a soft disc in its emission's color, never under 8 px across
   (`kernel/indicators.js` `MIN_PIXELS`). A real indicator covers a pixel or two from where a person
-  stands, and the look keeps bloom off, so without it neither its colour nor its blinking reads
+  stands, and the look keeps bloom off, so without it neither its color nor its blinking reads
   from afar; close up the card sits just past the lens. Unity's runtime draws the same (unitytk
   `IndicatorGlow`, held to this rule by a test).
 - **The warning line** is what the load found wrong, because the render cannot show it. A finished
@@ -323,7 +323,7 @@ before entering. Scripts read the same through `viewer.environment`.
 ### In the headset
 
 **Enter VR and you are standing in the model, at its true size**, under the scene's start camera
-(see *Where a view starts*); a scene without one starts you at its origin -- the centre of the
+(see *Where a view starts*); a scene without one starts you at its origin -- the center of the
 model's footprint, on its floor. Getting around -- *locomotion*, which can be switched off (see
 below) -- is on the thumbsticks, the scheme most VR apps default to:
 
@@ -361,11 +361,11 @@ The page keeps three concerns apart, and they meet in one place:
 | **start** | where views begin: the desktop view through the start camera, and a session's first place | `viewer.headset.start` |
 | **locomotion** | the sticks, and everything drawn for them (arc, ring, card, vignette); moves only the rig | `viewer.locomotion` -- `enabled`, `aiming`, `arc`, `target` |
 
-`viewer.headset` is the meeting point, and the page's whole headset behaviour on plain values:
+`viewer.headset` is the meeting point, and the page's whole headset behavior on plain values:
 `begin()` as a session starts, `step(delta, input)` each frame -- poses in the tracked space and
 each stick's `[x, y]` -- `end()`, `recenter()`, and `read(frame)`, which reads an XRFrame into
 that input (a stick from xr-standard's axes 2-3, or 0-1 on a controller with only a touchpad). It
-is how `test_preview_viewer_live` drives every behaviour above in a headless browser. The viewer
+is how `test_preview_viewer_live` drives every behavior above in a headless browser. The viewer
 moves, never the scene: the rig re-anchors the tracked space through an offset reference space, so
 the headset, the controllers and every camera three.js derives from them move together while the
 model stays put. three.js drives the desktop camera from the headset while a session runs; the
@@ -705,7 +705,7 @@ has no take, so its curve proxies carry no curve; the push asks the host for the
 carry (`RenderEffects.effect_curves`, in frames) and `MeshConvert.effect_preview_curves` states
 them under the overlay's preview key, in seconds from the frame an animated write opens its clip on
 (Maya: the first key the push ships; Blender: the start of the bake range). The record is the
-file's, untouched, so the colours are the scene's; the effects play on the file's one clip. A scene
+file's, untouched, so the colors are the scene's; the effects play on the file's one clip. A scene
 with shots gets one clip per take an animated push would split (`PreviewBridge._declared_takes`),
 named as the take, each curve in seconds from its shot's start and pinned to both of its ends, so
 the page offers the shots, their sequence and their descriptions as it does for an animated push. A
@@ -719,7 +719,7 @@ the 94.7 MB -> ~15 MB pass.
 
 ### Scripts — work in the page
 
-The viewer page is the stable path. It gains behaviour when the server *activates* an ES module,
+The viewer page is the stable path. It gains behavior when the server *activates* an ES module,
 which the page imports and calls once with its own API object (the runtime's layout, and what of
 it is published, are under *The runtime's anatomy* below):
 
@@ -765,7 +765,7 @@ has to stay up: `section(title)` adds a block the script owns, with `setRows`, `
 own, for the rare action that cannot wait
 a click), `addPanel(title)` (a free panel of label/value rows in the page's chrome, stacked
 top-right after the windows -- `setRows`, `show`, an `addButton` of its own, `addToggle`, and
-`addSlider(label, {min, max, step, value, format}, onInput)` for a labelled slider under the rows,
+`addSlider(label, {min, max, step, value, format}, onInput)` for a labeled slider under the rows,
 whose `value` a script can set without firing `onInput`; hidden until shown, written as text),
 `environment` (what lights the model: `probe` -- the bake's reflection probe on screen or null,
 `{on, width, height, bytes, bufferView, position, box, copies, decodeMs, prefilterMs}` -- `setProbe(on)`,
@@ -780,7 +780,7 @@ materials each names (see *Highlights: the bake's lights, drawn into the probe*)
 `look_capture` feature and `ptk.LookCapture` drive it to hold a lighting prediction to what the
 viewer actually shows),
 `addHeadsetCard({name, width, height, metres, radius, over})` (a card of text in the headset,
-where the page's chrome is not drawn -- a canvas in its colours on a plane in the headset's layer,
+where the page's chrome is not drawn -- a canvas in its colors on a plane in the headset's layer,
 hidden until shown, `over` the model when asked; `draw(paint)` repaints it and hands
 `paint(context, width, height)` the canvas, `place(head, look, {ahead, aside, below, ease},
 delta)` stands it in front of a head and eases it after one, and `mesh` shows, hides and fades
@@ -800,7 +800,7 @@ A script that writes a file through the server gets the page's half of that too:
 to what the GPU allocates, the one sizing rule a playblast and a still share — `refusal(response)`,
 the server's own reason for a refused request, for the status line, and `download(url, name)`, which
 saves a served file -- under *name*, or the served one -- rather than navigating the page to it. Hand `download` a path **relative to the
-page** (or a route that answers `Content-Disposition: attachment`): a browser honours `download`
+page** (or a route that answers `Content-Disposition: attachment`): a browser honors `download`
 only on the page's own origin, and the page is as validly open at `localhost` as at the
 `127.0.0.1` the server's `url` spells — an absolute link navigates a `localhost` tab to the file.
 `showDialog` is the page's one modal — a script asks for options through it rather than through
@@ -842,12 +842,12 @@ contact nodes and fades every plane, with ports of `ShadowProjection.model` and
 `ShadowProjection.fade` (its source ramp the plane's own `source_ramp`; a plane whose source or
 contact is not in the file draws at its `intensity`, unplaced, and says so once in the console);
 a horizon map is data, decoded off its own bytes and sampled with no mipmaps, clamped; a
-silhouette is colour -- the atlas, else the plane's material's own map, else the plane's own
+silhouette is color -- the atlas, else the plane's material's own map, else the plane's own
 image -- sRGB, sampled as glTF's default sampler (repeat); the contract is
 `mayatk/docs/shadow_rig_morphing.md`),
 **`articulated_rig`** (the runtime half of the DCC articulated rigs: reads the `articulation`
 record the GLB carries as it stands in `extras.articulation` (`MeshConvert.apply_glb_articulation`;
-glTF's frame: metres, so no unit is measured), resolves each rig's joints by name over every node
+glTF's frame: meters, so no unit is measured), resolves each rig's joints by name over every node
 as one assignment and each grabbed part by name under its joint's node (`kernel/resolve.js`, the
 rule every record's reader shares: exactly, else the name after the last `:`; a joint two nodes
 answer leaves its rig unposed, said in the console), builds each rig's `ArticulationModel` -- a
@@ -954,7 +954,7 @@ hang under different nodes -- the panel's sliders and buttons, and a posed rig h
 playing clip.
 
 The `articulated_rig` panel is the rig's test bench: a slider per channel (bounded by its limits;
-a slide in centimetres off the record's metres), the joints' values, **Reset** to rest, **Return
+a slide in centimeters off the record's meters), the joints' values, **Reset** to rest, **Return
 to animation**, and **Joint axes**. A grabbed or slid rig holds its pose while the clip plays on,
 until **Return to animation** or the next Play. What a reader cannot pose -- an ambiguous joint, a
 rig only partly in the file, a part not grabbable -- the build says as it carries the record, and
@@ -978,11 +978,11 @@ its own materials, its metal and roughness packed by the build.
 
 | glTF slot | Source | Notes |
 |---|---|---|
-| `baseColorTexture` | the record's `baseColorTexture` | A packed `Albedo_Transparency` map passes through **as-is** — its RGB+A layout already *is* glTF's base-colour layout |
+| `baseColorTexture` | the record's `baseColorTexture` | A packed `Albedo_Transparency` map passes through **as-is** — its RGB+A layout already *is* glTF's base-color layout |
 | `normalTexture` | the record's `normalTexture`, `texCoord` 0 | The map itself travels intact, and its `TANGENT` handedness is repaired (below) |
 | `metallicRoughnessTexture` | the record's packed image, a delivery file the export writes into the pack store and embeds (`MaterialFamilies.pack_metallic_roughness`, `<base>_ORM.png`) | glTF ORM: **R=occlusion, G=roughness, B=metallic**; the occlusion map, when the material has one, packed with them |
 | any map's `KHR_texture_transform` | the record's: the DCC's UV repeat and offset (Maya's `place2dTexture`, Blender's Mapping node, a StingrayPBS's `uv_scale` / `uv_offset`) in glTF's UV space | Copied with each map; three.js reads it as the texture's `offset` / `repeat` |
-| `emissiveTexture` / factor | the record's `emissiveTexture` / `emissiveFactor` and `KHR_materials_emissive_strength` | Emission weight folded in; emission above 1 is the strength (glTF caps the factor at 1). A **highlighted** object keeps its map: glTF emission is factor × map, so a mapped material (factor at white) would clamp an added glow to nothing and mask its colour where the map is black -- the highlight's channel states the spans it is above 0, over which a reader sets the map aside and the glow is the highlight alone; at rest the map is back |
+| `emissiveTexture` / factor | the record's `emissiveTexture` / `emissiveFactor` and `KHR_materials_emissive_strength` | Emission weight folded in; emission above 1 is the strength (glTF caps the factor at 1). A **highlighted** object keeps its map: glTF emission is factor × map, so a mapped material (factor at white) would clamp an added glow to nothing and mask its color where the map is black -- the highlight's channel states the spans it is above 0, over which a reader sets the map aside and the glow is the highlight alone; at rest the map is back |
 | `occlusionTexture` | the packed ORM (`texCoord` 0); none on a material only lightmapped objects wear (their bake holds the occlusion) | a lightmap rides no slot; see below |
 
 ### Normal maps are wired
@@ -1018,7 +1018,7 @@ This matters because getting it wrong is catastrophic and silent. When the conve
 the real maps it writes a **solid-white ORM**, and glTF reads metallic from blue — so the whole
 scene becomes `metallic=1`. A fully metallic surface has no diffuse response, a lightmap
 contributes only to diffuse, and a lightmapped viewer turns its own lights off: three correct
-behaviours compounding into a black room, with nothing naming the lost roughness map. That is the
+behaviors compounding into a black room, with nothing naming the lost roughness map. That is the
 failure the materials record prevents: every ORM is the record's own image, packed at export from
 the scene's maps (or by the build from the FBX's own maps, for a file without a record), an absent
 channel standing in its absent value (dielectric, matte, unoccluded).
@@ -1071,7 +1071,7 @@ one: the bake holds its occlusion).
 ### Where the maps are found — and what happens when they are not
 
 The record names each map by **file name** alone: the folder a bake was committed from is
-history, not a contract (a reorganised project, a scene migrated to another module, a teammate's
+history, not a contract (a reorganized project, a scene migrated to another module, a teammate's
 machine). The build resolves each name against, in order: the `search_dirs` the host hands it
 (a delivered FBX's own embedded copies first), and the GLB's own folder. Both
 DCC hosts pass `LightmapRecords.search_dirs()` — the project's texture folders plus wherever the
@@ -1114,7 +1114,7 @@ lighting or accept lighting density for albedo.
 
 Three secondary advantages, all load-bearing here: normal / roughness / specular response survives
 (a fused unlit asset cannot show a normal map at all, by construction); the HDR range survives, via
-the divisor described above, where an 8-bit fused base colour would have to tonemap it away
+the divisor described above, where an 8-bit fused base color would have to tonemap it away
 permanently; and the albedo stays shareable across instances.
 
 **Where fused wins** and is worth reaching for: standalone mobile targets where fragment cost is the
@@ -1162,7 +1162,7 @@ keep direct lighting dynamic, or vertex-bake the low-frequency term.
   first, because a bake's light reached it from its front. A flat map is then exactly the pure
   bake on every surface, and a bump reads the same on a ceiling as on the floor. Unmirrored (as
   it first shipped) a face turned straight away from the key rendered black, and one bump moved
-  a ceiling 40 levels where it moved the floor 6 — a lighting artefact that reads as broken
+  a ceiling 40 levels where it moved the floor 6 — a lighting artifact that reads as broken
   normals. The key light's intensity is off on a baked model; its direction still orients this,
   and the published policy states the rule as `lightmappedMaterials.normalRelief`.
 - **A baked material reflects the studio scaled by its own bake.** The studio is not the room the
@@ -1179,7 +1179,7 @@ keep direct lighting dynamic, or vertex-bake the low-frequency term.
   is lit by nothing of the room. mayatk's lightmap bake therefore also captures the room it lit as
   an HDR from one point (`LightmapBaker.bake_probe`), and the GLB carries it
   (`extras.lightmaps.probe`: its file riding as the Radiance bufferView of its name, its capture
-  point and the room's box in the record's units, times its `unit_scale` metres). The page (`kernel/probe.js`) prefilters it as the environment, reads it in the
+  point and the room's box in the record's units, times its `unit_scale` meters). The page (`kernel/probe.js`) prefilters it as the environment, reads it in the
   model's own axes, box-projects reflections onto the room, and plays it as captured, at
   `environment.probeIntensity` 1; its reflections play whole. The studio is freed while the probe
   lights the model. The Environment menu switches it off and on -- off is the same file shipped
@@ -1257,10 +1257,10 @@ with none (a Z-up scene) ships no highlights. A preview builds copies the same w
 
 ### Are they resource intensive?
 
-**At runtime, no — they are a rounding error.** On the same scene: 5 unique lightmaps totalling
+**At runtime, no — they are a rounding error.** On the same scene: 5 unique lightmaps totaling
 **0.12 MB of a 5.97 MB texture payload**. They are also exempt from the downsizing pass (the bake
 sized them deliberately) and re-encode **lossless** — lossy WebP's 4:2:0 chroma blotches
-magenta/green on near-black texels and smears colour across atlas rect borders.
+magenta/green on near-black texels and smears color across atlas rect borders.
 
 The cost is **offline**: the bake itself, in the DCC, at production sample counts. That is the
 minutes-to-hours step, which is exactly why the bake commits to the scene and every consumer reads
@@ -1289,7 +1289,7 @@ the Environment menu's switch on against off is that cost on the device.
 - On a **lightmapped** material the lightmap then *takes* the slot. This is the right trade: a bake
   already contains occlusion, computed with real bounce, so re-multiplying a separate AO map on top
   would double-darken every crevice. Displacing the ORM binding is silent (its R channel is the
-  same AO the bake supersedes — recognised by the shared texture index); displacing a genuinely
+  same AO the bake supersedes — recognized by the shared texture index); displacing a genuinely
   authored AO map warns.
 - That claim is **gated**: `apply_glb_lightmaps(..., replace_authored=False)` keeps an authored
   occlusion (or emissive-carrier) map and stands the lightmap down for that material instead —
@@ -1391,13 +1391,13 @@ for part in handoff["assembly"]:                          # the approved scene, 
 **What a dev -- or an agent -- holding only the GLB gets:** a complete, standards-compliant scene
 (geometry, complete materials, embedded textures, per-instance atlas transforms as standard
 `KHR_texture_transform`), the `extras` blocks it carries, and an embedded statement of how to read
-them and how the approved scene was lit. Every viewer-specific behaviour degrades rather than
+them and how the approved scene was lit. Every viewer-specific behavior degrades rather than
 breaks: a reader that ignores `extras.lightmaps` shows the scene as authored, without its bake
 (the maps ride as media no material samples, `SceneRecords.GLB_MEDIA`).
 `ptk.MeshConvert.verify_glb` checks a file against what it says of itself, from the file alone.
 
 **What it still is not:** the *source scene*. Shader graphs, modifiers, rigs and history do not
-travel. Colours are glTF-convention **linear**, and each block is a versioned contract
+travel. Colors are glTF-convention **linear**, and each block is a versioned contract
 (`handoff.version`, `lightmaps.version: 3`) a reader checks rather than assumes: every reader
 here -- the GLB build, the viewer, the Unity importer -- reads the current schema alone, so a file
 written before it is re-exported, never read through a branch for an older shape.
@@ -1432,7 +1432,7 @@ the materials, and Optimize Textures corrects each scene map's mode and bit dept
 export tasks a preview does not run. The panel shows the texture rows only for a push that
 re-encodes images (a scene with Include Textures on, or an FBX — never a GLB, published as
 authored), and KTX2 RDO only with a KTX2 container, as the exporter shows it. It offers only what a
-GLB-only push can honour: the containers a GLB can carry (a TGA or EXR choice means the web default
+GLB-only push can honor: the containers a GLB can carry (a TGA or EXR choice means the web default
 inside a GLB anyway), and no *Template Budget* — that ceiling comes from the export's Texture
 Template row, whose material conversion the preview does not run, so pick the template's ceiling
 instead. Optimize Textures at **OFF** resizes nothing, in the GLB too: every map keeps its own
@@ -1493,7 +1493,7 @@ and any other clip after them; the page opens on the first shot whose clip plays
 clip that plays), the whole sequence one pick away. The record is version 3 (2 is skipped: it was
 the version of the block a GLB carried there before, a different shape under the same key). A
 record of another version is not read -- no shot, description or rate -- and the clips play by name,
-as in any file whose record the page does not recognise; re-export the file. A scene with no shots
+as in any file whose record the page does not recognize; re-export the file. A scene with no shots
 still ships the record when it animates (`shots` empty, its `fps`), so its rate is known too.
 
 The readout beside the playhead names **which shot the playhead is standing in** while the
@@ -1506,7 +1506,7 @@ any frame:
 
 The picker cannot answer that question -- it is sitting on `FULL SEQUENCE` the whole way through
 -- and scrubbing a sequence without it says only how far in you are. A shot's own clip is not
-labelled at all, since the picker already names it. A shot's description is read off the record's
+labeled at all, since the picker already names it. A shot's description is read off the record's
 shot of the clip's name: the segment's on the sequence, the clip's own when it plays alone.
 
 ## Recording a clip
@@ -1706,7 +1706,7 @@ those runs shared the machine with the experiments above):
 |---|---|
 | Export Preset | the push's tasks, checks, textures and animation are the chosen Scene Exporter preset's rows (2026-09-05; the dials below were the option box's own before that and are kept for the costs they measured) |
 | Textures **off** | FBX 366 → 12 MB, no textures, no optimize pass — and the conversion still takes minutes |
-| Texture File Type **KTX2** | texture pass 57 s instead of 21 s (`toktx`, UASTC for data maps / ETC1S for colour) and 42 MB instead of 35 MB on the wire — the win is GPU memory, not the push |
+| Texture File Type **KTX2** | texture pass 57 s instead of 21 s (`toktx`, UASTC for data maps / ETC1S for color) and 42 MB instead of 35 MB on the wire — the win is GPU memory, not the push |
 | Include Animation **on** | push 719 s: Maya's FBX write becomes 84 s (it bakes complex animation), the FBX 482 MB, the conversion 616 s, and the GLB 101 MB — 73 MB of it animation accessors |
 | Scope **visible**, both viewer scripts | push 306 s: the hidden rig helpers (24% of the nodes) stay behind, and with them about a quarter of the bake; the two viewer scripts cost nothing measurable |
 | External GLB (`publish_file`) | milliseconds: no export, no conversion |

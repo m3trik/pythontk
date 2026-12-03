@@ -1,7 +1,7 @@
 # !/usr/bin/python
 # coding=utf-8
-"""Colour-space transfer functions: sRGB <-> linear, scene-linear primaries,
-black-body colour and HDR-for-web encoding (the bodies behind the
+"""Color-space transfer functions: sRGB <-> linear, scene-linear primaries,
+black-body color and HDR-for-web encoding (the bodies behind the
 :class:`ImgUtils` facade).
 """
 
@@ -21,7 +21,7 @@ except ImportError:
 
 
 class _ImgColorSpaceInternal:
-    """Bodies of :class:`ImgUtils`' colour-space transfers (an ``ImgUtils`` base).
+    """Bodies of :class:`ImgUtils`' color-space transfers (an ``ImgUtils`` base).
 
     The public signatures and docstrings stay on the facade; each delegates
     here.
@@ -164,7 +164,7 @@ class _ImgColorSpaceInternal:
             return Image.fromarray(srgb_8, mode=img.mode)
         return cls._linear_to_srgb_image(img.convert("RGBA"))
 
-    #: Scene-linear colour spaces -> their 3x3 matrix TO ACES2065-1 (AP0), the
+    #: Scene-linear color spaces -> their 3x3 matrix TO ACES2065-1 (AP0), the
     #: numbers Maya's default OCIO config (``Maya2022-default``) defines them by.
     #: Any two convert through it: ``inv(M_dst) @ M_src``.
     _SCENE_LINEAR_TO_AP0 = {

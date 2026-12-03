@@ -11,7 +11,7 @@ The shape every record shares:
 
 Targets come in three kinds -- a transform's channels, a single plug, a set of
 points -- plus ``order`` (evaluation order) and ``opaque`` (a driver that was
-recognised but cannot be described). Those five shapes are validated strictly
+recognized but cannot be described). Those five shapes are validated strictly
 here; the ``op`` inside a shape is a registry key validated against a target's
 :class:`~pythontk.core_utils.engines.rig_graph.rig_capability.RigCapability`,
 never against this module. That is what lets the vocabulary grow without
@@ -380,7 +380,7 @@ class RigGraph:
     def split_plug(plug: str) -> Tuple[str, str]:
         """Split ``"<id>.<channel>"`` into its node id and channel.
 
-        A sanitised prim name cannot contain ``.``, so the FIRST dot ends the path
+        A sanitized prim name cannot contain ``.``, so the FIRST dot ends the path
         and everything after it is the channel -- unambiguous with no escaping,
         which is the reason ids are paths rather than names.
 
@@ -466,7 +466,7 @@ class RigGraph:
 
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> "RigGraph":
-        """Build from plain values (the serialised envelope)."""
+        """Build from plain values (the serialized envelope)."""
         return cls(
             version=int(data.get("version", SCHEMA_VERSION)),
             source=dict(data.get("source") or {}),

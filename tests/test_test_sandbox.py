@@ -448,7 +448,7 @@ class OrphanRootTest(unittest.TestCase):
 
     A root's owner removes it at exit as far as it will go, and a runner that
     exits while the GUI Maya it launched still holds files in the root (its
-    licence log, its scratch) left the whole root -- for the seven-day age
+    license log, its scratch) left the whole root -- for the seven-day age
     sweep: 67 roots in four days (measured 2026-10-05), every one free to
     delete by the next run. The root is a session store, which names its
     owner (``TempArtifacts``), so the next activation's sweep reclaims it.

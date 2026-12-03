@@ -19,7 +19,7 @@ DCC in a plain-Python test).  mayatk's and blendertk's ``KeyStash`` bind their
 host's adapter and add the scene operations (``stash`` / ``retrieve`` /
 ``drop`` / ``preview``), overriding nothing.
 
-Design constraints the adapters honour:
+Design constraints the adapters honor:
 
 * A stashed clip must have **zero effect** on evaluation and export until it
   is retrieved.  That is a property of the adapter's storage mechanism, not
@@ -215,7 +215,7 @@ class KeyStashHost(Protocol):
 
     def undo_chunk(self, name: str) -> ContextManager[Any]:
         """A context manager making its block ONE step of the host's undo
-        queue, labelled *name*."""
+        queue, labeled *name*."""
 
     def save_in_step(self, backend: ScenePersistence, data: Dict[str, Any]) -> bool:
         """Write the record *data* through *backend* so the open undo step

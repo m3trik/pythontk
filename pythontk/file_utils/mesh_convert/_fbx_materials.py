@@ -162,7 +162,7 @@ class _FbxMaterials:
         props: Mapping[str, Any], notes: List[str], name: Any
     ) -> Dict[str, Any]:
         """A Standard Surface's attributes in the ``pbr`` vocabulary: its
-        opacity colour and its transmission (glass) as the family reads them
+        opacity color and its transmission (glass) as the family reads them
         (``MaterialFamilies.opacity_scalar``, ``TRANSMISSION_NOTE``)."""
         return {
             "base_weight": props.get("Maya|base", 1.0),

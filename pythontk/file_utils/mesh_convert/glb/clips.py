@@ -96,7 +96,7 @@ class _GlbClipsInternal:
         if interpolation == "CUBICSPLINE":
             # Three entries per key (in-tangent, value, out-tangent). Slicing
             # one would need tangents at the cut, which are not derivable from
-            # the neighbours -- so it is flattened to the key values and the
+            # the neighbors -- so it is flattened to the key values and the
             # clip carries LINEAR. Nothing in this pipeline emits CUBICSPLINE;
             # this is the path that keeps a foreign file from being corrupted.
             if len(values) != 3 * len(flat):

@@ -297,7 +297,7 @@ export const LIGHTMAP_UV_SET = 1;
 
 /**
  * The `render_effects` record's payload: which nodes and materials carry an
- * animated effect, and the colours their curves scale.
+ * animated effect, and the colors their curves scale.
  * @typedef {object} RenderEffectsRecord
  * @property {number} version The record's schema version (SceneRecords.VISIBILITY.version).
  * @property {RenderEffectsTrack[]} tracks One per node that carries an animated effect.
@@ -306,7 +306,7 @@ export const LIGHTMAP_UV_SET = 1;
 
 /**
  * One node's effects: which channels its subtree carries, and the
- * highlight's colour stops.
+ * highlight's color stops.
  * @typedef {object} RenderEffectsTrack
  * @property {string} node The node's name as its host names it: the join key to its curves (by the leaf after the last ':'). The node a curve plays on is its proxy's parent wherever the file carries the proxy; only a track with no proxy joins a node by this name, the exact name first, then the one node of its leaf, a tie never guessed.
  * @property {string[]} channels The channels the node carries, each a curve on the transport: 'visibility' (stepped: shown at 1, hidden at 0), 'opacity' (the subtree's materials' alpha, 0..1) and 'highlight' (an added glow, 0..1).

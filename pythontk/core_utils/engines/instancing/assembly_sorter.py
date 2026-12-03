@@ -699,7 +699,7 @@ class AssemblySorter:
         # so the correct part→anchor pairing shows up as the distance value
         # shared by all copies. Plain nearest-anchor assignment mis-sorts
         # tightly packed layouts (e.g. stacked assemblies where a lid sits
-        # closer to the neighbour's body than to its own).
+        # closer to the neighbor's body than to its own).
         remaining = self._assign_consistent_distances(
             parts,
             anchors,

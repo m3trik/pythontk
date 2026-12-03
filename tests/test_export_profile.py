@@ -586,7 +586,7 @@ class TestExportRun(unittest.TestCase):
 
     def test_the_key_reduction_rides_optimize_keys(self):
         """Reduce GLB Keys is folded into Optimize Keys (2026-09-14): FBX2glTF
-        resamples every frame, so the Maya-side optimisation never reaches
+        resamples every frame, so the Maya-side optimization never reaches
         the GLB and the tolerance row is the GLB half of ONE choice. With
         Optimize Keys off the bound is inert and says so."""
         run, _t, notes = ExportRun.from_tasks(
@@ -965,7 +965,7 @@ class TestGlbOnlyProducer(unittest.TestCase):
 
     def test_the_rows_are_the_exporters_own_tables(self):
         """Same labels and values, from the same tables, minus what a GLB-only
-        producer cannot honour: a container glTF cannot embed (it would only
+        producer cannot honor: a container glTF cannot embed (it would only
         ever mean the web default), and the Template Budget entry (its budget
         comes from the export's Texture Template, whose material conversion a
         GLB-only producer does not run)."""

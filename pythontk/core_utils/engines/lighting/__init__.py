@@ -4,7 +4,7 @@
 
 A *layer* is one light's contribution to one viewer frame, captured alone (white,
 unit weight) in the real viewer. Lightmaps and the reflection probe are linear in
-each light, so any lighting state -- a *mix* of weights and colour temperatures --
+each light, so any lighting state -- a *mix* of weights and color temperatures --
 renders as the tinted sum of its layers, through the viewer's own tone map. That
 makes a lighting change instant to see and cheap to fit.
 

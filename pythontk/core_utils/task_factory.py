@@ -234,7 +234,7 @@ class TaskFactory:
 
         Parameters:
             tasks: The run list, in execution order.  Tasks and checks may be
-                interleaved (see :meth:`_schedule`); each entry is labelled by
+                interleaved (see :meth:`_schedule`); each entry is labeled by
                 its ``check_`` prefix, so the log still numbers the two kinds
                 separately.
             gate: ``gate(name, results_so_far) -> bool``, consulted before each
@@ -369,7 +369,7 @@ class TaskFactory:
         )
 
     def _task_is_disabled(self, method, value: Any) -> bool:
-        """Whether *value* switches this task OFF rather than parameterising it.
+        """Whether *value* switches this task OFF rather than parameterizing it.
 
         Only a zero-argument task can be disabled: its value is a checkbox and
         nothing else. A task that TAKES a value is being handed one --

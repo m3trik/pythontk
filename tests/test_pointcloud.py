@@ -171,7 +171,7 @@ class TestClusterByDistance(unittest.TestCase):
         )
 
     def test_cluster_by_distance_transitive_chain(self):
-        """Single-link: a chain of near-neighbours forms ONE cluster even though its ends
+        """Single-link: a chain of near-neighbors forms ONE cluster even though its ends
         are farther apart than the threshold."""
         points = [(0, 0, 0), (4, 0, 0), (8, 0, 0), (12, 0, 0)]
         clusters = PointCloud.cluster_by_distance(points, threshold=5)

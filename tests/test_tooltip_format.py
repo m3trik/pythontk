@@ -539,7 +539,7 @@ class TestWrapPlain(_WrapCase):
         self.assertEqual(" ".join(lines).split(), text.split())
 
     def test_only_a_finishing_sentence_may_pass_the_soft_width(self):
-        """The one licence to run long: the sentence is nearly done."""
+        """The one license to run long: the sentence is nearly done."""
         text = " ".join([_SENT, "Then it opens the folder.", _SENT, "Done."])
         for line in self.wrap(text).split("\n"):
             if len(line) > self.W:

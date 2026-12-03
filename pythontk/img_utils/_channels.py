@@ -374,7 +374,7 @@ class _ImgChannelInternal:
             - 1
         )
         length = np.linalg.norm(vectors, axis=-1, keepdims=True)
-        # A texel the resample cancelled to (near) zero has no direction left
+        # A texel the resample canceled to (near) zero has no direction left
         # to keep; it encodes as found rather than amplified noise.
         vectors = np.where(length > 1e-4, vectors / np.maximum(length, 1e-4), vectors)
         encoded = np.clip(np.rint((vectors + 1) * 127.5), 0, 255).astype(np.uint8)

@@ -49,7 +49,7 @@ class RigMachinery:
     )
     #: The kind that is never apparatus and protects every node above it: a
     #: mesh, a surface, a camera, a light -- whatever the scene is FOR. A node a
-    #: DCC cannot classify belongs here, so an unrecognised shape survives.
+    #: DCC cannot classify belongs here, so an unrecognized shape survives.
     CONTENT: str = "content"
 
     # ---------------------------------------------------------------- producer
@@ -144,8 +144,8 @@ class RigMachinery:
         LEAF name -- and a mirrored rig repeats short names. A leaf that
         :meth:`classify` gives to apparatus AND to a node that must survive would
         take that node with it, so the ambiguity is resolved here, where the full
-        paths still exist, and it resolves in favour of keeping: un-stripped
-        apparatus is merely the old behaviour, a deleted null is a loss.
+        paths still exist, and it resolves in favor of keeping: un-stripped
+        apparatus is merely the old behavior, a deleted null is a loss.
 
         Parameters:
             kinds: The apparatus, as :meth:`classify` returned it.

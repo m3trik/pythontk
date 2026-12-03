@@ -882,7 +882,7 @@ class Transport:
     node_channels: Tuple[str, ...] = ("visibility", "opacity", "highlight")
     #: The channels a material's proxy carries (``render_effects``' materials):
     #: the emission's weight, and the three channels of the tint its emission
-    #: colour is multiplied by.
+    #: color is multiplied by.
     material_channels: Tuple[str, ...] = ("emission", "tint_r", "tint_g", "tint_b")
     #: The channels read as steps (on at 1, off at 0), every key a cut.
     stepped: Tuple[str, ...] = ("visibility",)
@@ -1475,7 +1475,7 @@ class SceneRecords:
     #: one layout, two containers -- a GLB carries the record as it stands
     #: (the index-bound v1 block, its joints and grabbed parts by node index,
     #: retired), each reader resolving the joints and parts by name; the
-    #: record is stated in glTF's frame (:attr:`FRAME`: metres, where v1's
+    #: record is stated in glTF's frame (:attr:`FRAME`: meters, where v1's
     #: lengths were the file's own and a runtime measured their unit off the
     #: rest pose); and every joint carries an anchor frame its channels turn
     #: and slide in, the identity where a DCC rig nests the joint on its
@@ -1534,7 +1534,7 @@ class SceneRecords:
         ),
     )
     #: Version 2 (2026-11-05): the record names which nodes and materials
-    #: carry which animated channels and the colours their curves scale; the
+    #: carry which animated channels and the colors their curves scale; the
     #: curves themselves ride the transport (:attr:`TRANSPORT`), in the takes,
     #: so they scope to clips by construction. v1's ramps (frames at the
     #: record's 'fps', placed on a whole-timeline clip origin) are refused:
@@ -1840,7 +1840,7 @@ class SceneRecords:
     )
     #: The reflection probe the lightmap bake captured -- the room it lit, as
     #: an HDR from one point: the file's name, that point, and the box its
-    #: reflections project onto, in scene units with ``unit_scale`` (metres
+    #: reflections project onto, in scene units with ``unit_scale`` (meters
     #: per unit) beside them, read at the same moment.  Published inside
     #: :attr:`LIGHTMAPS` as its
     #: ``probe``; the file's folder and writer ride :attr:`LIGHTMAP_DIRS` and
@@ -2327,7 +2327,7 @@ class SceneRecords:
         """The records that cross a DCC hand-off, in declaration order."""
         return [s for s in cls.all() if s.portable]
 
-    # ------------------------------------------------------------- catalogue
+    # ------------------------------------------------------------- catalog
     @classmethod
     def all(cls) -> List[RecordSpec]:
         """Every declared record, in declaration order."""

@@ -324,7 +324,7 @@ class PlayblastRoutesTestCase(unittest.TestCase):
         self.assertEqual(caught.exception.code, 400)
 
     def test_a_stem_handed_in_by_code_is_still_sanitized(self):
-        """Defence in depth for the other callers of a public method."""
+        """Defense in depth for the other callers of a public method."""
         recorder = PreviewPlayblast()
         opened = recorder.begin(name="shot", fps=24, frames=1)
         recorder.add_frame(opened["token"], 0, _png())
@@ -381,7 +381,7 @@ class PlayblastRoutesTestCase(unittest.TestCase):
 
     def test_the_quality_the_page_chose_reaches_the_encode(self):
         """The export prompt's preset is stated when the recording OPENS, like
-        its rate, and the encode is what honours it."""
+        its rate, and the encode is what honors it."""
         self._publish()
         token = self._begin(frames=1, quality=60)["token"]
         self._frame(token, 0)

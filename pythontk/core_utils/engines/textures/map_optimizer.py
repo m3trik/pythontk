@@ -882,7 +882,7 @@ class MapOptimizer(LoggingMixin, HelpMixin):
         the map type in hand: the registry's ``color_space`` becomes the KTX2
         transfer-function label ("sRGB"/"Linear"; unknown map types label sRGB
         — with UASTC derived above, a mislabel costs sampling correctness on a
-        map nothing recognises, and sRGB is the overwhelmingly common case).
+        map nothing recognizes, and sRGB is the overwhelmingly common case).
 
         Both :meth:`optimize_map` and :meth:`assess` route through here — same
         rationale as :meth:`resolve_quality`: a dry run that predicted a codec
@@ -1284,7 +1284,7 @@ class MapOptimizer(LoggingMixin, HelpMixin):
         # defaults off). The keep-original-bytes rule does not step in either,
         # because the mode changed -- also by design. Say it plainly, and say the
         # part that outlives the file size: a palette had already cost the source
-        # its colour precision, which on a normal map is a defect in the art.
+        # its color precision, which on a normal map is a defect in the art.
         if mode_before in ("P", "PA") and image.mode not in ("P", "PA"):
             # Only claim the upcast GREW the file when it did. A palettised 4K
             # map that is also resized comes out 96% smaller, and a note
@@ -1509,7 +1509,7 @@ class MapOptimizer(LoggingMixin, HelpMixin):
            (:attr:`RECOMPRESSIBLE_FORMATS`) is pending too when *recompress*
            is set -- ``assess`` never judges how well a file is compressed.
         2. **Claim** every output name serially, BEFORE any encode: two source
-           basenames can collapse onto one output name (suffix normalisation,
+           basenames can collapse onto one output name (suffix normalization,
            or a container change the template picked), and staging into a
            flat directory would collapse same-named maps from different
            folders -- the second+ claimant of a name stages into an ``altN``

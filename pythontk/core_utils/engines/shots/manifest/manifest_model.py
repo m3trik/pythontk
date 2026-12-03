@@ -1251,7 +1251,7 @@ DEFAULT_FIT_MODE: FitMode = ShotStore.DEFAULT_FIT_MODE  # type: ignore[assignmen
 
 # Placeholder length for audio steps whose source is not yet resolvable
 # (track not loaded, file missing).  Kept small so the shot visibly grows to
-# clip length once the source materialises — matches the default fallback of
+# clip length once the source materializes — matches the default fallback of
 # the engine's duration resolution so both code paths agree.
 AUDIO_PLACEHOLDER_DURATION: float = 30.0
 
@@ -1269,7 +1269,7 @@ class ObjectStatus:
     exists: bool
     # "valid" | "missing_object" | "ambiguous_object" | "not_in_shot" |
     # "unknown_behavior" | "behavior_conflict" | "missing_behavior" |
-    # "stale_behavior" | "user_animated" -- colours in ``SHOT_PALETTE``.
+    # "stale_behavior" | "user_animated" -- colors in ``SHOT_PALETTE``.
     status: str
     behaviors: List[str] = field(
         default_factory=list
@@ -1326,7 +1326,7 @@ class StepStatus:
 
     #: What an edit wears in every manifest panel (a value a person set over
     #: the sheet's or the build's: a Local Edit's redline, a part moved in the
-    #: scene): this colour (a chip's edge, a cell's or a tooltip's words in
+    #: scene): this color (a chip's edge, a cell's or a tooltip's words in
     #: italic), beside the severities and never one of them -- the row keeps
     #: its own mark. A hue no severity has (steel-blue
     #: info, sage success, gold warn, coral error): routine, never an alarm.
@@ -1481,7 +1481,7 @@ class StepStatus:
         )
 
     #: Each state :meth:`behavior_states` gives a behavior of an object row:
-    #: the status whose colour and severity a panel shows it at (a key of
+    #: the status whose color and severity a panel shows it at (a key of
     #: ``SHOT_PALETTE``; ``None``: no status's, a Local Edit's mark or none)
     #: and the state in a few words.  ``""``: not assessed.
     BEHAVIOR_STATES = {
@@ -1810,7 +1810,7 @@ class ColumnMap(SchemaSpec):
     the header row and resolves names to column indices automatically.
 
     A :class:`~pythontk.SchemaSpec`, so the ``columns`` block of a mapping
-    file is self-validating and self-documenting; serialisable via
+    file is self-validating and self-documenting; serializable via
     :meth:`to_dict` / :meth:`from_dict` (tuple ⇄ list) so instances round-trip
     through JSON.
     """
@@ -2038,7 +2038,7 @@ class ColumnMap(SchemaSpec):
         return [c.strip() for c in header if c.strip() and c.strip().lower() not in taken]
 
     def to_dict(self) -> Dict[str, Any]:
-        """Serialise to a JSON-safe dict (tuples → lists)."""
+        """Serialize to a JSON-safe dict (tuples → lists)."""
         result: Dict[str, Any] = {}
         for f in fields(self):
             val = getattr(self, f.name)

@@ -4,7 +4,7 @@
 
 ONE baseline per scene, not one per delivered file.  The set algebra lives here
 so both DCC exporters run the same rule; each supplies its own storage and its
-own path-normalisation, which is where they legitimately differ (Maya's
+own path-normalization, which is where they legitimately differ (Maya's
 ``exportSelected`` ships a node's parent chain, Blender's ``use_selection``
 does not).
 
@@ -59,12 +59,12 @@ class HierarchyBaseline:
     """
 
     #: Record schema version, stamped into every :meth:`encode`.  A reader that
-    #: does not recognise it treats the record as absent (no baseline) rather
+    #: does not recognize it treats the record as absent (no baseline) rather
     #: than guessing: a wrong baseline reports false structural changes, which
     #: is worse than reporting none.
     FORMAT = 1
 
-    #: The path separator both DCCs normalise to (see ``build_clean_path_set``).
+    #: The path separator both DCCs normalize to (see ``build_clean_path_set``).
     SEPARATOR = "|"
 
     @classmethod
@@ -359,7 +359,7 @@ class HierarchyBaseline:
 
     @classmethod
     def _parse(cls, record) -> Optional[Dict]:
-        """*record* as a recognised record mapping, else ``None``.
+        """*record* as a recognized record mapping, else ``None``.
 
         The one reading of the schema :meth:`is_record`, :meth:`decode` and
         :meth:`recorded_by` share; a JSON string is parsed first.
@@ -379,7 +379,7 @@ class HierarchyBaseline:
 
     @classmethod
     def is_record(cls, record) -> bool:
-        """*record* is a recognisable baseline, even an empty one.
+        """*record* is a recognizable baseline, even an empty one.
 
         Separates "no paths recorded" from "nothing readable here", which
         :meth:`decode` alone cannot: both come back as an empty set, but only
@@ -464,7 +464,7 @@ class HierarchyBaselineStore:
         """Every path the scene has recorded, across all scopes.
 
         Empty when there is no record, the channel is unreadable, the schema is
-        not recognised, or the record is not this scene's own
+        not recognized, or the record is not this scene's own
         (:meth:`inherited_from`) -- all of which mean the same thing to a
         caller: nothing to diff against.  Passed through :meth:`_close`.
         """

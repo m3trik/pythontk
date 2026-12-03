@@ -281,7 +281,7 @@ class MapFactory(
 
         A file name alone cannot say whether ``Hero_Coat_Roughness`` is the
         coat roughness of an OpenPBR set ``Hero`` or the roughness of a set
-        named ``Hero_Coat`` (a garment); its neighbours can. Each path first
+        named ``Hero_Coat`` (a garment); its neighbors can. Each path first
         gets its per-file reading -- :meth:`resolve_map_type` and
         :meth:`get_base_texture_name`, which always take the lobe. A path is
         AMBIGUOUS when that type is an OpenPBR lobe type
@@ -630,7 +630,7 @@ class MapFactory(
             sorted_maps: ``{map_type: path-or-[paths]}``. Mutated in place.
             target_format: ``"OpenGL"`` / ``"DirectX"`` (matched
                 case-insensitively) to guarantee the survivor's convention, or
-                None to keep whatever wins as-is. An unrecognised convention
+                None to keep whatever wins as-is. An unrecognized convention
                 warns and leaves the map untouched rather than inventing a type.
             convert: Allow writing the converted sibling. When False a
                 mismatched map is kept unchanged rather than converted.
@@ -686,7 +686,7 @@ class MapFactory(
           nothing covered: every channel it carries is extracted and it retires.
           A preset has to mean the same thing whatever the material happened to
           start with, and this used to be the one shape that quietly kept the
-          packing — so one material came out packed and its neighbour unpacked
+          packing — so one material came out packed and its neighbor unpacked
           purely on whether a stray loose map sat beside it. The lossless
           fallback above still applies: a packing whose channels cannot be
           recovered is kept, because dropping it would lose all of them, as is
@@ -825,7 +825,7 @@ class MapFactory(
 
         Raises:
             OperationCancelled: The ambient :class:`~pythontk.CancelScope` was
-                cancelled, or *progress_callback* returned ``False``. Checked
+                canceled, or *progress_callback* returned ``False``. Checked
                 between sets, so the run stops at a set boundary rather than
                 returning a half-finished batch a caller would wire up as
                 complete.
@@ -913,7 +913,7 @@ class MapFactory(
         results = {}
         total_sets = len(texture_sets)
 
-        # Before anything is queued: an already-cancelled scope must not spin
+        # Before anything is queued: an already-canceled scope must not spin
         # up a pool or touch the first set.
         cls._checkpoint()
 
@@ -1879,12 +1879,12 @@ class MapFactory(
         per-map warning, the GLB writer's highlighted summary, and both DCCs'
         Scene Exporter gate all read it, so a mismatch is defined once.
 
-        Two callers, two ways of naming what "right" means, one judgement:
+        Two callers, two ways of naming what "right" means, one judgment:
 
         * A **writer** knows what it is emitting, not which engine this run
           serves -- the GLB channel writer emits an ORM whether the deliverable
           is for three.js, UE or Godot. It names *target* as a map type, and
-          the judgement is :meth:`MapRegistry.shares_workflow` -- so no engine
+          the judgment is :meth:`MapRegistry.shares_workflow` -- so no engine
           name is hardcoded, and a packing that declares no workflows
           (``MRAO``) is never accused of anything.
         * An **exporter** knows the opposite: the user chose a texture
@@ -1897,7 +1897,7 @@ class MapFactory(
           foreign" and block an export.
 
         **Only packed maps are eligible**, and that restriction is the whole
-        contract, not an optimisation. A *packing* belongs to an engine family
+        contract, not an optimization. A *packing* belongs to an engine family
         -- MSAO is how HDRP wants a mask, ORM is how glTF/UE/Godot want one --
         so comparing two packings' declared workflows is meaningful. A LOOSE
         map's ``workflows`` answers a different question: which presets *emit*

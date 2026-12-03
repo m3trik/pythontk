@@ -15,7 +15,7 @@ merging the takes an importer would otherwise play only one of into one
 embedding the files the scene records name by file name -- the lightmaps, the
 reflection probe, the shadow maps -- so a deliverable needs nothing beside it
 (:meth:`FbxMedia.embed_dependencies`). Everything else is copied byte for
-byte. Only the record headers are re-serialised, because binary FBX stores
+byte. Only the record headers are re-serialized, because binary FBX stores
 every record's end as an *absolute* offset, so one payload that changes size
 moves every header after it.
 
@@ -100,7 +100,7 @@ class _Record:
 
 
 class _FbxMediaInternal:
-    """Parse and re-serialise helpers for :class:`FbxMedia`."""
+    """Parse and re-serialize helpers for :class:`FbxMedia`."""
 
     #: Containers rewritten in place. Anything else (DDS, TGA, EXR, ...) is
     #: left as found: the point is to shrink what the converter will read and
@@ -167,7 +167,7 @@ class _FbxMediaInternal:
 
     @classmethod
     def _measure(cls, record: _Record, hlen: int) -> int:
-        """Set and return the serialised size of *record* and its subtree."""
+        """Set and return the serialized size of *record* and its subtree."""
         size = hlen + 1 + len(record.name) + len(record.payload) + len(record.tail)
         for child in record.children:
             size += cls._measure(child, hlen)
@@ -759,7 +759,7 @@ class _FbxMediaInternal:
 
     @classmethod
     def _write_part(cls, target: str, version, roots, footer_id, magic):
-        """Serialise into a tracked ``.part`` beside *target*; return its path.
+        """Serialize into a tracked ``.part`` beside *target*; return its path.
 
         :meth:`FileUtils.atomic_write` with the promotion left to the caller:
         the replace has to wait until its mmap closes, because Windows refuses
@@ -2128,8 +2128,8 @@ class FbxMedia(_FbxMediaInternal):
         the colour, emission and opacity the record states.
 
         Maya's FBX writer has no mapping for some surfaces: an openPBRSurface
-        reaches the file as a grey Lambert placeholder, which a stock reader
-        shows grey whatever the material was (measured 2026-10-05, Maya 2025
+        reaches the file as a gray Lambert placeholder, which a stock reader
+        shows gray whatever the material was (measured 2026-10-05, Maya 2025
         -> Unity). The record (the file's own carrier's, else a referenced
         module's, as every reader takes it) names each material as the file
         does, namespace included; a material named only by its leaf joins by
@@ -3391,7 +3391,7 @@ class FbxMedia(_FbxMediaInternal):
         writer declares the span itself (a host's retired take fit) is a
         suspend / restore of the artist's scene (CODE_STANDARD section 13),
         and it had to PREDICT the span before the write -- it missed the
-        ancestors the plug-in carries along and modelled only keyed curves.
+        ancestors the plug-in carries along and modeled only keyed curves.
         The FBX SDK's own take API (``FbxAnimStack.SetLocalTimeSpan``) is
         Autodesk's native binding, a dependency pythontk cannot take. A take
         split over a predicted extent (``FBXExportSplitAnimationIntoTakes``)
@@ -3515,8 +3515,8 @@ class FbxMedia(_FbxMediaInternal):
         Geometry, materials and media are copied byte for byte. Between two
         takes' keys -- frames no take keys -- the curve interpolates as the
         earlier take's last key says. A key whose tangent the importer
-        computes from its neighbours (Maya's spline, clamped, auto) and whose
-        neighbours the merge changed -- a take's end key, the next take's
+        computes from its neighbors (Maya's spline, clamped, auto) and whose
+        neighbors the merge changed -- a take's end key, the next take's
         first beside it -- is written as a user tangent carrying the slopes
         it plays in its own take (broken at a seam whose sides differ), so
         each take plays as it does alone, between frames too.
@@ -4150,7 +4150,7 @@ class FbxMedia(_FbxMediaInternal):
 
     @classmethod
     def rewrite(cls, src: str, dst: str) -> None:
-        """Re-serialise *src* to *dst* unchanged -- the writer's own round trip.
+        """Re-serialize *src* to *dst* unchanged -- the writer's own round trip.
 
         With nothing replaced every offset lands where it was, so the output
         is byte-identical to the input; that is the invariant a test pins,

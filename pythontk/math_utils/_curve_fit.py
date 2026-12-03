@@ -77,7 +77,7 @@ class _MathCurveFitInternal:
         # Each dropped sample couples only the two keys bounding its segment,
         # so the normal equations (A^T A + lam^2 I) m = A^T b + lam^2 prior
         # are tridiagonal: accumulate them per segment and solve in O(keys)
-        # rather than materialise a samples x keys matrix (a production
+        # rather than materialize a samples x keys matrix (a production
         # bake is tens of thousands of samples by thousands of extrema).
         lam2 = 1e-6
         diag = np.full(k_count, lam2)

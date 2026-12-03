@@ -5,7 +5,7 @@
 The projected shadow (:class:`~pythontk.ShadowProjection`) draws one silhouette
 for one source position. A **horizon rig** instead ships a map an engine can
 ask "is this ground texel in shadow?" for *any* source position: the prop's
-footprint rasterised into per-pixel solid vertical **spans** (a depth-peeled
+footprint rasterized into per-pixel solid vertical **spans** (a depth-peeled
 height field), which the shader **marches** -- the ray from the texel toward
 the source, through the columns it crosses, blocked where its height falls
 inside a span. A ray march, not a lookup.
@@ -15,7 +15,7 @@ elevation interval and an occupancy mask per layer) on 2026-09-05, measured on
 a 192-pixel canvas against the exact projection at three lights: that map
 disagreed 3 % on a box, 7 % on a table, 8 % on a chair (20 % under a grazing
 light), 14 % on a lamp, 19 % on a stool with stretchers and 22 % on an arch --
-thin members' shadows drawn as bin-quantised combs, a seat over a stretcher
+thin members' shadows drawn as bin-quantized combs, a seat over a stretcher
 filled solid because one interval per column per layer cannot hold two. The
 march on the same canvas: 1, 2, 2, 1.6, 2.8 and 5 %, at a bake of 0.05 s
 instead of 4 s and 128 x 512 texels instead of 1024 x 512.
@@ -63,7 +63,7 @@ from pythontk.geo_utils.shadow_projection import ShadowProjection
 __all__ = ["HeightFieldMap", "HorizonMap", "ShadowHorizon", "ShadowHorizonConformance"]
 
 _TWO_PI = 2.0 * math.pi
-#: The 16-bit range a height or a distance is quantised over.
+#: The 16-bit range a height or a distance is quantized over.
 MAX16 = 65535.0
 #: Fixed-point scale of the distance field: 1/64 of a footprint pixel.
 DIST_SCALE = 64.0
@@ -83,7 +83,7 @@ INTERIOR_MARKER = (83, 72, 1, 165)
 class HeightFieldMap(NamedTuple):
     """A baked height-field shadow map and the frame it was baked in.
 
-    Heights are above the ground plane, in frame units, already quantised
+    Heights are above the ground plane, in frame units, already quantized
     the way the PNG stores them (16-bit over ``height_scale``; the nearest
     column's hull 8-bit; the distance field in 1/64 pixel), so a map and its
     PNG round trip evaluate alike: decoded fields within 1.2e-7 of the
@@ -105,7 +105,7 @@ class HeightFieldMap(NamedTuple):
     near_lo: np.ndarray  #: ``(S, S)`` that column's hull bottom (its own on a solid)
     near_hi: np.ndarray  #: ``(S, S)`` that column's hull top
     #: ``(S, S)`` the distance from a solid pixel to the nearest empty one, in
-    #: the smaller pitch (0 on an empty pixel), quantised to 1/4 pixel; how far
+    #: the smaller pitch (0 on an empty pixel), quantized to 1/4 pixel; how far
     #: a blocked ray must turn sideways to clear the column. ``None`` on a map
     #: baked before it (the inner penumbra then comes from heights alone).
     interior: Optional[np.ndarray] = None
@@ -154,7 +154,7 @@ class HeightFieldMap(NamedTuple):
         ray's midpoint). The shader skips a column cell only when the ray
         clears this hull by the source's margin, so the bound has to hold
         for every one of those reads; a hull dilated by whole cells did not
-        (a neighbour pixel's nearest column can lie a cell and a half away).
+        (a neighbor pixel's nearest column can lie a cell and a half away).
         ``NaN`` where the cell holds no column: the shader never consults
         the hull there, only the distance."""
         lo = self._dilate(self.near_lo, np.fmin)
@@ -179,7 +179,7 @@ class HeightFieldMap(NamedTuple):
     @staticmethod
     def _dilate(field: np.ndarray, extreme: np.ufunc) -> np.ndarray:
         """*field* reduced by *extreme* (``np.fmin`` / ``np.fmax``: a ``NaN``
-        ignored, kept where all are) over each pixel's 3 x 3 neighbourhood."""
+        ignored, kept where all are) over each pixel's 3 x 3 neighborhood."""
         h, w = field.shape
         p = np.pad(field, 1, constant_values=np.nan)
         return extreme.reduce(
@@ -425,7 +425,7 @@ class HeightFieldMap(NamedTuple):
         slab's nearest edge. The alpha is :meth:`disc` of the least
         clearance, or of minus the depth, over ``rho``: the share of the
         source's disc hidden, so the penumbra straddles the hard edge and a
-        member thinner than it greys out instead of staying black. A blocked
+        member thinner than it grays out instead of staying black. A blocked
         ray stops once it is buried ``rho`` deep every way.
         """
         S, K = self.size, self.spans
@@ -701,7 +701,7 @@ class ShadowHorizon:
             size: Footprint pixels per side; rounded up to a power of two
                 (the pyramid halves it down to one cell).
             spans: Solid spans kept per column.
-            bounds: ``(a0, a1, b0, b1)`` footprint to rasterise; fitted to the
+            bounds: ``(a0, a1, b0, b1)`` footprint to rasterize; fitted to the
                 geometry with *padding* when None. It need not be square:
                 an elongated prop keeps its full resolution on the short
                 axis, and the distance field is measured in the smaller
@@ -755,7 +755,7 @@ class ShadowHorizon:
         )
         top = float(np.fmax.reduce(hi, axis=None))  # NaN: no column at all
         height_scale = max(top, 1e-3) if np.isfinite(top) else 1e-3
-        # Quantised as the PNG will hold them, conservatively: bottoms down,
+        # Quantized as the PNG will hold them, conservatively: bottoms down,
         # tops up, so no span thins out of a ray that met it in float.
         lo_q = np.floor(lo / height_scale * MAX16) / MAX16 * height_scale
         hi_q = np.ceil(hi / height_scale * MAX16) / MAX16 * height_scale
@@ -1064,7 +1064,7 @@ class ShadowHorizonConformance:
     #: one float32 maximum, equal to rounding. ``texel``: codes, a 16-bit
     #: pair (the span tiles' ``RG`` and ``BA``, the aux tile's ``RG``, the
     #: pyramid tile's left-half ``BA``) read as one code and every other
-    #: channel as its 8-bit one. The bake quantises float32 values by
+    #: channel as its 8-bit one. The bake quantizes float32 values by
     #: rounding, flooring and ceiling, so a port whose value is one unit in
     #: the last place off, where the reference's sits on a code boundary,
     #: lands one code over: one code is what an exact port can be held to.
@@ -1574,7 +1574,7 @@ class ShadowHorizonConformance:
             cls.case(box, size=3, seed=21, name="size_floor"),
             cls.case([], name="no_geometry"),
             # Watertight: rays down a face's diagonal run along the edge its
-            # two triangles share (the footprint centred, its bounds
+            # two triangles share (the footprint centered, its bounds
             # symmetric), and either split bakes the same solid; a fan whose
             # centre and spokes sit on pixel centres, exactly.
             cls.case(

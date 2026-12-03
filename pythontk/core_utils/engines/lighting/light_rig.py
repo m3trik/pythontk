@@ -37,7 +37,7 @@ A light may also be spelled the host-neutral way (``ptk.LightRigLight``):
 ``type`` ``spot`` / ``point`` ..., ``cone``, ``radius``, ``aim``, ``kelvin``,
 ``gobo`` ...; :meth:`LightRig.normalize` maps each name through the binding's
 tables (:attr:`LightRig.TYPES`, :attr:`LightRig.FRIENDLY`). Lengths are
-centimetres, angles degrees and the world is Y-up (right-handed), whatever the
+centimeters, angles degrees and the world is Y-up (right-handed), whatever the
 host's scene works in: each host converts at its own boundary.
 
 Applying a rig never deletes a light it does not own. Its overrides win where
@@ -83,7 +83,7 @@ if TYPE_CHECKING:
 class LightRigHost(Protocol):
     """What the light rig engine asks of the host it runs in.
 
-    Lengths and angles cross this seam in the payload's units (centimetres,
+    Lengths and angles cross this seam in the payload's units (centimeters,
     degrees, Y-up): a host converts on its side. A node is named as the host
     names it; a *plug* is ``"<node>.<attr>"``.
     """
@@ -698,7 +698,7 @@ class LightRig(_LightRigInternal, LoggingMixin):
     # ------------------------------------------------------------- the scene
     def capture(self, group: Optional[str] = None) -> Dict[str, Any]:
         """The lights under *group* as a payload (their overrides are not included:
-        see :meth:`save`), in centimetres and degrees whatever the scene's units."""
+        see :meth:`save`), in centimeters and degrees whatever the scene's units."""
         group = group or self.group
         with self.HOST.payload_units():
             lights = self.HOST.capture_lights(group)
@@ -743,7 +743,7 @@ class LightRig(_LightRigInternal, LoggingMixin):
 
         Unlike :meth:`diff`, an attribute one side leaves at its default is
         compared as that default, and only the plugs *rig* overrides count.
-        The scene is read in the payload's centimetres and degrees.
+        The scene is read in the payload's centimeters and degrees.
         """
         with self.HOST.payload_units():
             target = self.normalize(self.load(rig) if isinstance(rig, str) else rig)
@@ -816,7 +816,7 @@ class LightRig(_LightRigInternal, LoggingMixin):
         nodes they name. With *snapshot*, the outgoing rig -- its lights and the
         current values of every plug either rig overrides -- is kept first, so
         :meth:`swap_back` returns to it. One undo reverts the swap. The rig is
-        read in centimetres and degrees whatever the scene's units; the scene
+        read in centimeters and degrees whatever the scene's units; the scene
         keeps its own.
 
         Returns:
@@ -959,7 +959,7 @@ class LightRig(_LightRigInternal, LoggingMixin):
 
         The payload holds the group's lights, the current values of the plugs
         the rig it came from overrides, and that rig's carried sections, in
-        centimetres and degrees whatever the scene's units; the library entry
+        centimeters and degrees whatever the scene's units; the library entry
         records *description* and the rig it came from (``parent``).
 
         Raises:

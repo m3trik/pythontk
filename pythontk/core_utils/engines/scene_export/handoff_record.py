@@ -242,7 +242,7 @@ class HandoffRecord:
     #: and sends them back to the baker, where nothing is wrong.
     #:
     #: Values alone -- a number, a vector, or a name a runtime switches on --
-    #: and the same on every carrier; a colour is linear RGB, as every colour
+    #: and the same on every carrier; a color is linear RGB, as every color
     #: the deliverable states. What each means (the formulas, the condition,
     #: where a carrier holds the probe and the lightmaps) is the lighting rows'
     #: ``spec`` (:meth:`lighting`), so a value is never a sentence and a reader

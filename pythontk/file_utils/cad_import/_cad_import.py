@@ -2,19 +2,19 @@
 # coding=utf-8
 """Engineering CAD (STEP, IGES) to meshes, an assembled GLB and a record of the product's truth.
 
-The first stage of a CAD-to-content pipeline, with no DCC and no licence:
+The first stage of a CAD-to-content pipeline, with no DCC and no license:
 
     >>> record = CadImport.convert("product.step", profiles=["hero", "realtime"], verify=True)  # doctest: +SKIP
 
 writes, in ``product_cad/`` beside the file:
 
 - ``product_<profile>.glb`` per profile: the whole assembly (tree, names,
-  colours, every placement), in metres and +Y up, valid to the Khronos validator.
-- ``parts/<part>_<profile>.obj`` per unique part per profile: millimetres, the
-  source's axes, exact surface normals, one material per colour. Repeated parts
+  colors, every placement), in meters and +Y up, valid to the Khronos validator.
+- ``parts/<part>_<profile>.obj`` per unique part per profile: millimeters, the
+  source's axes, exact surface normals, one material per color. Repeated parts
   (fasteners) are tessellated once and placed by the record.
 - ``product.cad.json``: the :class:`~pythontk.CadRecord` -- tree, placements,
-  colours, each part's size, area and volume integrated over its exact
+  colors, each part's size, area and volume integrated over its exact
   surfaces, its part number, the properties its CAD system wrote and a
   fingerprint of its shape, the meshes, and with ``verify`` each mesh's
   measured deviation from its part's exact surfaces.
@@ -299,7 +299,7 @@ class _CadImportInternal:
 
     @staticmethod
     def _material_name(color: Optional[Sequence[float]]) -> str:
-        """One name per colour, so a colour shared across parts is one material."""
+        """One name per color, so a color shared across parts is one material."""
         if color is None:
             return "cad_default"
         return "cad_" + "".join(
@@ -355,7 +355,7 @@ class _CadImportInternal:
 
     @classmethod
     def _write_heatmap(cls, path: str, mesh: Dict[str, Any], budget: float) -> None:
-        """*mesh* as an ASCII PLY, each vertex coloured by its deviation over *budget*.
+        """*mesh* as an ASCII PLY, each vertex colored by its deviation over *budget*.
 
         Written here for the OBJ writer's reason (the wheel has no PLY mesh
         writer), and so the CAD import needs no PyMeshLab; its faces come in
@@ -589,8 +589,8 @@ class CadImport(HelpMixin, LoggingMixin, _CadImportInternal):
 
         Parameters:
             path: The source (``.step``/``.stp``/``.iges``/``.igs``), in any
-                unit it states; everything written is in millimetres (the GLBs
-                in metres, as glTF states them).
+                unit it states; everything written is in millimeters (the GLBs
+                in meters, as glTF states them).
             output_dir: Where to write; default ``<stem>_cad`` beside the source.
             profiles: The profiles to tessellate at (names or mappings, see
                 :meth:`profile`); one GLB and one mesh per part per profile.
@@ -601,7 +601,7 @@ class CadImport(HelpMixin, LoggingMixin, _CadImportInternal):
                 tessellate a part over its profile's budget again, tighter,
                 until it is within (see the module docstring); each mesh's
                 deviation and the chord it took are recorded.
-            heatmaps: With *verify*, also write each mesh as a PLY coloured by
+            heatmaps: With *verify*, also write each mesh as a PLY colored by
                 its deviation (``parts/<part>_<profile>.deviation.ply``).
             part_id: What a part's ``id`` is, tried in order; the first key
                 that yields a non-blank value wins, else the part's name.

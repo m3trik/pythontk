@@ -642,7 +642,7 @@ class OperationCatalog(_OperationCatalogInternal):
             scenes: Scene files the host opens before the call (the first is
                 the main one); a live run saves those it changed. Only an
                 operation that names its host takes them.
-            scope: A cancel scope the run honours.
+            scope: A cancel scope the run honors.
             on_progress: Called with ``(fraction, message)`` as it goes.
         """
         try:

@@ -377,7 +377,7 @@ class _Images:
 
         Repeated paths resolve to one image via the session's embed cache, so
         the sharing now spans every writer on that session rather than only the
-        one call -- a map assigned as both base colour and emissive used to be
+        one call -- a map assigned as both base color and emissive used to be
         written into the file twice.
         """
         cache = edit.embedded

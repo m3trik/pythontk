@@ -45,7 +45,7 @@ class _Visibility:
     EFFECT_PREVIEW_KEY = "render_effects_preview"
     #: How long a cut is given in a pointer channel's LINEAR sampler, seconds.
     EFFECT_STEP_SECONDS = STEP_SECONDS
-    #: Decimal places a record's floats (its colours) are published at.
+    #: Decimal places a record's floats (its colors) are published at.
     VISIBILITY_TRACK_DIGITS = 6
 
     def __init__(self, mc: type) -> None:

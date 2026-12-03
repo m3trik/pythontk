@@ -132,7 +132,7 @@ class TemplatesTest(unittest.TestCase):
             script_template.ScriptTemplate.declared_values(path, "BRIDGE_MODES"),
             ("roundtrip",),
         )
-        # Only the mode-flavoured reader folds it.
+        # Only the mode-flavored reader folds it.
         self.assertEqual(
             script_template.ScriptTemplate.declared_modes(path), (ROUND_TRIP,)
         )
@@ -1365,7 +1365,7 @@ class HandoffSaveAsTest(unittest.TestCase):
             def _produce(self, objects, request):
                 return Payload(primary="x")
 
-        # Reading through the None default must not materialise a class-level dict.
+        # Reading through the None default must not materialize a class-level dict.
         self.assertIsNone(_Bare()._deliverer_for(HandoffRequest(mode=SEND_TO)))
         self.assertIsNone(HandoffBridge.deliverers)
         self.assertIsNone(_Bare.deliverers)

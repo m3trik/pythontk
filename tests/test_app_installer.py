@@ -410,7 +410,7 @@ class TestAppInstaller(unittest.TestCase):
             os.environ["PATH"] = original_path
 
     def test_ensure_puts_an_already_installed_tool_on_path_too(self):
-        """Regression (2026-09-23): add_to_path was honoured only by the call
+        """Regression (2026-09-23): add_to_path was honored only by the call
         that DOWNLOADED the tool. A second ensure() found it in the catalog and
         returned early, leaving it on no PATH -- so a caller that then ran the
         command by name got "not found" for a tool ensure() had just vouched

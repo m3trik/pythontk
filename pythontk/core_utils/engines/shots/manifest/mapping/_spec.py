@@ -147,7 +147,7 @@ class _MappingSpecInternal(object):
         a ``bool`` (``set`` patch when on, ``unset`` when off) or a ``choice``
         (``choices: {value: {label, tooltip, set}}``, or ``field``: a schema
         field whose own ``choices`` are the values, ``choices`` then only
-        labelling them).  A patch is a partial mapping, so its keys must be
+        labeling them).  A patch is a partial mapping, so its keys must be
         mapping keys (never ``options``)."""
         from dataclasses import fields
 

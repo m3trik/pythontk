@@ -193,8 +193,8 @@ class MeshConvert(HelpMixin):
            (*search_dirs*, *walk_root*, *files*), the copies among them;
         5. :meth:`FbxMedia.state_materials` -- each ``materials`` record entry
            written onto its FBX material's legacy properties, so a stock
-           reader sees the colour the record states (an openPBR surface
-           reaches the file as a grey placeholder);
+           reader sees the color the record states (an openPBR surface
+           reaches the file as a gray placeholder);
         6. :meth:`FbxMedia.drop_redundant_properties` -- each baked object's
            ``lightmapInfo`` marker, which its ``lightmaps`` entry
            states whole, and the carrier's empty channels: the file states
@@ -454,7 +454,7 @@ class MeshConvert(HelpMixin):
         """Convert an FBX file to a binary glTF 2.0 (GLB) file.
 
         FBX2glTF reads a copy whose grayscale embedded textures carry every
-        colour channel (:meth:`FbxMedia.expand_grayscale`): it packs roughness
+        color channel (:meth:`FbxMedia.expand_grayscale`): it packs roughness
         and metallic from their maps' green and blue, so a grayscale map read
         as it is ships as 1.0. A file with no grayscale embed is read as is.
 
@@ -507,7 +507,7 @@ class MeshConvert(HelpMixin):
                            ``search_dirs``. The manifest carries its own
                            authoring-directory hint, but that is recorded when
                            the bake is COMMITTED and goes stale the moment the
-                           project is reorganised or handed to another machine
+                           project is reorganized or handed to another machine
                            -- at which point the bind silently finds nothing.
                            A host that knows where its textures live now (a
                            DCC's workspace, the scene's own folder) passes them
@@ -1180,12 +1180,12 @@ class MeshConvert(HelpMixin):
 
         Parameters:
             glb: ``.glb`` path or an open :class:`GlbEdit`: the geometry the
-                groups are read from (model space, metres), and -- unless given
-                -- its ``lightmaps`` record's probe (in metres) and the
+                groups are read from (model space, meters), and -- unless given
+                -- its ``lightmaps`` record's probe (in meters) and the
                 materials its lightmapped nodes wear.
-            lights: The bake's lights in metres (:meth:`lights_in_metres`,
+            lights: The bake's lights in meters (:meth:`lights_in_metres`,
                 applied here too: a light it leaves out is left out).
-            probe: ``{"position", "box"}`` (metres; ``box`` ``{min, max}`` or
+            probe: ``{"position", "box"}`` (meters; ``box`` ``{min, max}`` or
                 ``None`` for a probe read as distant); default the file's.
             width: The probe's width in texels (the interior's copy is drawn
                 at it, an unbaked object's at half); default 1024.
@@ -1215,14 +1215,14 @@ class MeshConvert(HelpMixin):
         lights: Optional[Sequence[Dict[str, Any]]],
         unit_scale: Optional[float] = None,
     ) -> Optional[List[Dict[str, Any]]]:
-        """The bake's lights in metres and the viewer's units, or ``None``.
+        """The bake's lights in meters and the viewer's units, or ``None``.
 
         Lights arrive in scene units: the lightmap record's (``LightmapRecord``)
-        at the record's *unit_scale* (metres per unit), a host's
+        at the record's *unit_scale* (meters per unit), a host's
         ``specular_lights`` (mayatk ``LightUtils``) with ``unit_scale`` beside
-        each -- a light's own wins, then *unit_scale*, then metres.
-        This carries metres: a point or spot light's intensity in candela (its
-        irradiance falls over metres, so it scales by ``unit_scale`` squared),
+        each -- a light's own wins, then *unit_scale*, then meters.
+        This carries meters: a point or spot light's intensity in candela (its
+        irradiance falls over meters, so it scales by ``unit_scale`` squared),
         a rect's radiance as it is. One without a position, a type or a
         positive intensity is left out -- a field that is no number leaves its
         light out, never the bake that reads them.
@@ -1396,7 +1396,7 @@ class MeshConvert(HelpMixin):
         The GLB half of the articulated-rig contract. The DCC's
         ``ArticulatedRig`` publishes the ``articulation`` record on the
         ``data_export`` carrier -- per rig its joints (node name, parent
-        joint, rest, anchor, rotate order, channels and limits, in metres)
+        joint, rest, anchor, rotate order, channels and limits, in meters)
         and the parts a hand grabs. One layout, two containers
         (``RecordSpec.glb_verbatim``): the GLB carries that record as it
         stands, in its version and shape, and binds nothing to a node index.
@@ -1685,7 +1685,7 @@ class MeshConvert(HelpMixin):
             channel: A node channel of :data:`glb.fades.CHANNELS`
                 (``"opacity"``, ``"highlight"``).
             keys: ``[(frame, value), ...]`` -- a :class:`RampKeys` plan.
-            colors: One ``(r, g, b)`` or ``None`` per colour stop of the
+            colors: One ``(r, g, b)`` or ``None`` per color stop of the
                 channel, high first; ``None`` leaves that stop to its default.
             fps: The rate *keys* are quoted in.
 
@@ -1715,7 +1715,7 @@ class MeshConvert(HelpMixin):
         What a push exported with animation off states: such a file has no
         take, so its proxies carry no curve (:meth:`render_effect_curves`),
         and its effects would play nowhere. Its record is the file's and stays as it
-        is (it names the channels and their colours); only the curves ride
+        is (it names the channels and their colors); only the curves ride
         the overlay (:attr:`EFFECT_PREVIEW_KEY`), in seconds from the
         exported range's *start* -- the frame an animated write of the same
         scene puts at its clip's t=0 -- and play on the file's one clip
@@ -2029,7 +2029,7 @@ class MeshConvert(HelpMixin):
         one.
 
         Written as ``normalTexture.scale`` because glTF already has the field:
-        it is core (no extension), every runtime honours it, and three.js reads
+        it is core (no extension), every runtime honors it, and three.js reads
         it straight into ``material.normalScale``. So the preview's slider and
         the delivered file say the same thing in the same place, and a value
         saved here comes back on the next load with nothing to re-apply it.
@@ -2249,7 +2249,7 @@ class MeshConvert(HelpMixin):
         sentence written in both drifts in both -- which it already had, the
         Blender copy trailing Maya's.
 
-        The claim worth centralising is that *max_size* is a **ceiling, not a
+        The claim worth centralizing is that *max_size* is a **ceiling, not a
         target**. An asset authored at the ceiling resamples nothing, so a
         caller that reports the MODE ("resized") tells its user the exporter
         rescaled textures it never touched -- read, on a 2048 set under a 2048
@@ -2387,8 +2387,8 @@ class MeshConvert(HelpMixin):
         alpha-capable, universally decoded by WebXR-class browsers, and roughly
         an order of magnitude smaller than PNG at visually equal quality.
 
-        The lossy encoder is used only where the channels ARE colour -- base
-        colour and emissive (:attr:`LOSSY_SAFE_SEMANTICS`). Normal and
+        The lossy encoder is used only where the channels ARE color -- base
+        color and emissive (:attr:`LOSSY_SAFE_SEMANTICS`). Normal and
         metallic-roughness/occlusion maps re-encode LOSSLESS, because WebP's
         lossy mode is YUV 4:2:0 and their X/Z and metalness/occlusion channels
         sit in the half-resolution chroma planes, where they are resampled as

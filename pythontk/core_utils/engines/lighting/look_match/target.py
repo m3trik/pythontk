@@ -2,7 +2,7 @@
 # coding=utf-8
 """What a look match compares: the reference image, and the regions measured on both sides.
 
-Coordinates are normalised to the frame (0..1, origin top-left), so a target
+Coordinates are normalized to the frame (0..1, origin top-left), so a target
 works at any resolution. Each region places its shape once per side: a
 reference's geometry -- an AI render's especially -- differs a little from ours.
 """
@@ -50,7 +50,7 @@ class RegionShape:
     def mask(
         self, region: "LookRegion", spec: Mapping[str, Any], size: Tuple[int, int]
     ) -> "np.ndarray":
-        """Its pixels at *size* ``(width, height)``: those whose centre is inside."""
+        """Its pixels at *size* ``(width, height)``: those whose center is inside."""
         raise NotImplementedError
 
     def outline(
@@ -60,7 +60,7 @@ class RegionShape:
         return None
 
     def anchor(self, spec: Mapping[str, Any]) -> Optional[Tuple[float, float]]:
-        """The normalised top-left a label sits at, or None: the mask's bounds."""
+        """The normalized top-left a label sits at, or None: the mask's bounds."""
         return None
 
     def sample(self, region: "LookRegion", frame: "np.ndarray", side: str) -> Any:
@@ -83,7 +83,7 @@ class RegionShape:
     def _unit(
         points: Sequence[Sequence[float]], size: Tuple[int, int]
     ) -> List[List[float]]:
-        """*points* in pixels as normalised ``[x, y]`` inside the frame."""
+        """*points* in pixels as normalized ``[x, y]`` inside the frame."""
         width, height = size
         return [
             [
@@ -95,7 +95,7 @@ class RegionShape:
 
     @classmethod
     def _corners(cls, points, size) -> Tuple[float, float, float, float]:
-        """The normalised box two drawn corners span, in either order.
+        """The normalized box two drawn corners span, in either order.
 
         Raises:
             ValueError: not two corners spanning an area.
@@ -206,7 +206,7 @@ class _Quad(_Poly):
 
 
 class _Painted(RegionShape):
-    """Strokes of one colour on a transparent marker layer (:meth:`LookTarget.painted`)."""
+    """Strokes of one color on a transparent marker layer (:meth:`LookTarget.painted`)."""
 
     key = "mask"
 
@@ -277,7 +277,7 @@ class LookRegion:
         ours: Our side's shape:
             area -- ``{"rect": [x0, y0, x1, y1]}``, ``{"ellipse": [cx, cy, rx, ry]}``,
             ``{"poly": [[x, y], ...]}``, a painted marker ``{"mask": "file.png",
-            "color": [r, g, b]}`` (a transparent layer of strokes, one colour per
+            "color": [r, g, b]}`` (a transparent layer of strokes, one color per
             region: :meth:`LookTarget.painted`) or, on our side, ``{"objects":
             [patterns]}`` (pixels of the objects named in the target's object-ID
             render: :meth:`LookTarget.objects`);
@@ -431,7 +431,7 @@ class LookRegion:
     def anchor(
         self, side: str, size: Tuple[int, int] = (1000, 1000)
     ) -> Tuple[float, float]:
-        """The normalised top-left a label of the region sits at on *side*."""
+        """The normalized top-left a label of the region sits at on *side*."""
         spec = self.shapes[side]
         point = self._shape(spec).anchor(spec)
         if point is not None:
@@ -456,7 +456,7 @@ class LookRegion:
     def line_points(
         self, side: str, size: Tuple[int, int], n: int = 64
     ) -> Tuple["np.ndarray", "np.ndarray"]:
-        """*n* evenly spaced pixel-centre coordinates along the line, end to end."""
+        """*n* evenly spaced pixel-center coordinates along the line, end to end."""
         return _Line.points(self.shapes[side], size, n)
 
     def sample_line(
@@ -575,7 +575,7 @@ class LookTarget:
     """
 
     #: How close (0..255 per channel, Euclidean) a painted pixel must be to its
-    #: region's colour, and how opaque, to count -- a soft stroke's edge does.
+    #: region's color, and how opaque, to count -- a soft stroke's edge does.
     MARKER_DISTANCE = 60.0
     MARKER_ALPHA = 26
 
@@ -668,9 +668,9 @@ class LookTarget:
     ) -> "np.ndarray":
         """The pixels of a marker layer painted in *color*, at *size*.
 
-        A marker layer is a transparent image of strokes, one colour per region,
+        A marker layer is a transparent image of strokes, one color per region,
         painted over the frame it marks: a pixel belongs to the region whose
-        colour is nearest (within :attr:`MARKER_DISTANCE`) where it is opaque
+        color is nearest (within :attr:`MARKER_DISTANCE`) where it is opaque
         enough (:attr:`MARKER_ALPHA`), so a soft, half-transparent stroke reads
         whole. Every region painting the same file shares one assignment.
         """
@@ -753,8 +753,8 @@ class LookTarget:
             self._cache[key] = self._coverage(full, size)
         return self._cache[key]
 
-    #: Marker colours, as far apart as 20 colours go (Trubetskoy's list): one
-    #: per region, so a stroke's colour says which region it marks.
+    #: Marker colors, as far apart as 20 colors go (Trubetskoy's list): one
+    #: per region, so a stroke's color says which region it marks.
     PALETTE = (
         (230, 25, 75), (60, 180, 75), (255, 225, 25), (0, 130, 200),
         (245, 130, 48), (145, 30, 180), (70, 240, 240), (240, 50, 230),
@@ -774,7 +774,7 @@ class LookTarget:
         """Start a marker layer for *side*'s area regions, and point them at it.
 
         Writes ``<layer>.png`` -- a transparent layer, each area region's
-        current shape filled half-transparent in a colour of its own -- and
+        current shape filled half-transparent in a color of its own -- and
         ``<layer>_guide.png`` (the frame under the markers, with a legend).
         Each area region's *side* shape becomes ``{"mask": "<side>_markers.png",
         "color": ...}``, so it reads exactly what it read before; repaint the

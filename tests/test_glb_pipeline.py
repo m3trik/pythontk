@@ -146,14 +146,14 @@ class GlbPipelineTestCase(unittest.TestCase):
         built = self._build(self._stub_fbx(), data_export=overlay)
         self.assertIs(self.calls[0][3]["data_export"], overlay)
         # And the report says what the conversion replaced, so a caller can
-        # tell an applied overlay from one that was quietly never honoured.
+        # tell an applied overlay from one that was quietly never honored.
         self.assertEqual(built["data_export"], [SceneRecords.SHOTS.key])
         built = self._build(self._stub_fbx())
         self.assertIsNone(self.calls[-2][3]["data_export"])
         self.assertEqual(built["data_export"], [])
 
     def test_an_overlay_on_a_finished_glb_is_warned_not_swallowed(self):
-        """A GLB source runs no pass, so an overlay cannot be honoured -- and a
+        """A GLB source runs no pass, so an overlay cannot be honored -- and a
         publish that silently dropped it would look like one that applied it."""
         src = self.temp.path(extension=".glb")
         Path(src).write_bytes(b"glTF")

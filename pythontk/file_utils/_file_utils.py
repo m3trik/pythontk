@@ -223,7 +223,7 @@ class FileUtils(HelpMixin):
         if not base:
             return None
         # A subdirectory entry's drive (the "C:" of a drive-relative "C:new")
-        # names no root, so it cannot be honoured -- and left on, os.path.join
+        # names no root, so it cannot be honored -- and left on, os.path.join
         # would discard *base* and hand back the relative entry unchanged.
         text = os.path.splitdrive(text)[1]
         return os.path.normpath(os.path.join(base, text.strip("/\\").strip()))
@@ -265,7 +265,7 @@ class FileUtils(HelpMixin):
         Relative to *base* wherever a relative spelling reaches it --
         ``sound/vo.wav`` under it, a ``../`` chain beside it
         (``../library/hit.wav``) -- so a teammate's copy of the project,
-        mounted anywhere beside the same neighbours, resolves the same file;
+        mounted anywhere beside the same neighbors, resolves the same file;
         ``"."`` for *base* itself. Absolute where none does: another drive or
         share, or no *base* (an unsaved scene). Forward slashes either way.
 
@@ -1274,11 +1274,11 @@ class FileUtils(HelpMixin):
         encoding: str = "utf-8",
         sort_keys: bool = False,
     ) -> None:
-        """Serialise *data* to *filepath* atomically, creating parent dirs.
+        """Serialize *data* to *filepath* atomically, creating parent dirs.
 
-        Serialises BEFORE touching the file, which is the whole difference
+        Serializes BEFORE touching the file, which is the whole difference
         from the retired :meth:`set_json`: that one truncated the target and
-        then serialised, so a value ``json`` could not encode destroyed the
+        then serialized, so a value ``json`` could not encode destroyed the
         previous contents. Here an unencodable value raises with the existing
         file untouched, and the write itself goes through
         :meth:`atomic_write_text`, so a reader sees either the old document or
@@ -1286,13 +1286,13 @@ class FileUtils(HelpMixin):
 
         Parameters:
             filepath (str): Destination path; missing parents are created.
-            data: Any JSON-serialisable value.
+            data: Any JSON-serializable value.
             indent: ``json.dumps`` indent; ``None`` for the compact form.
             encoding (str): Text encoding (default "utf-8").
             sort_keys (bool): Sort object keys, for a stable diff.
 
         Raises:
-            TypeError: *data* is not JSON-serialisable (before any write).
+            TypeError: *data* is not JSON-serializable (before any write).
         """
         content = json.dumps(data, indent=indent, sort_keys=sort_keys)
         parent = os.path.dirname(os.path.abspath(os.fspath(filepath)))

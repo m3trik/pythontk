@@ -10,8 +10,8 @@ differ from most published examples (``Sequence_TDF_Label`` lives in
 called), which is why every call stays here.
 
 What OpenCascade already does is adopted, not rewritten: its readers resolve
-units, names, colours, instancing and a STEP product's id and user-defined
-attributes into an XCAF document; its face iterator resolves each face's colour
+units, names, colors, instancing and a STEP product's id and user-defined
+attributes into an XCAF document; its face iterator resolves each face's color
 (falling back to its part's), orientation, location and exact surface normals;
 its glTF writer writes the whole tree; its shape analysis projects a point onto
 a face's exact surface. (The wheel ships no OBJ writer, ``OCP.RWObj``, so the
@@ -102,7 +102,7 @@ _PRODUCT_ID = "ProductID"
 
 
 class _OccDocument:
-    """One CAD file read into an XCAF document, in millimetres.
+    """One CAD file read into an XCAF document, in millimeters.
 
     ``nodes``: the assembly tree, parents first, each ``{"name", "parent",
     "matrix", "part", "color"}`` (``part`` an index into ``parts``, or None for
@@ -311,7 +311,7 @@ class _OccDocument:
         return number, properties
 
     def _color(self, label) -> Optional[List[float]]:
-        """*label*'s own colour as linear RGBA (a surface colour first), or None."""
+        """*label*'s own color as linear RGBA (a surface color first), or None."""
         for kind in (
             XCAFDoc_ColorType.XCAFDoc_ColorSurf,
             XCAFDoc_ColorType.XCAFDoc_ColorGen,
@@ -424,7 +424,7 @@ class _OccDocument:
 
         ``vertices`` and ``normals`` (N, 3), ``triangles`` (M, 3) wound
         outward, ``slots`` (M,) indexing ``colors`` (each linear RGBA, or None
-        for a face with no colour), and ``tessellated_faces``: how many faces
+        for a face with no color), and ``tessellated_faces``: how many faces
         the source states as triangles alone (no surface), written as given.
         Each face keeps its own vertices, so the crease between two faces stays
         sharp.
@@ -435,7 +435,7 @@ class _OccDocument:
         45-point grid per triangle found the same peaks), less the source's
         own gap there (see :meth:`_face_deviation`). ``deviation`` is
         ``{"peak", "mean", "peak_at", "samples", "source_gap"}`` and
-        ``vertex_deviation`` (N,) each vertex's largest neighbouring sample.
+        ``vertex_deviation`` (N,) each vertex's largest neighboring sample.
 
         The frame is the one OpenCascade's glTF writer places a part in: the
         iterator replaces a part shape's own root location with the one it is
@@ -561,7 +561,7 @@ class _OccDocument:
     def _face_deviation(
         geometry, p: np.ndarray, t: np.ndarray, uv: Optional[np.ndarray]
     ):
-        """Each vertex's largest neighbouring sample distance, the samples,
+        """Each vertex's largest neighboring sample distance, the samples,
         their distances, and the source's own gap on the face.
 
         Every distance taken lands on a point of the surface, so each can only
@@ -659,7 +659,7 @@ class _OccDocument:
     @staticmethod
     def _compact(v, n, t, s, colors, vdev) -> Dict[str, Any]:
         """Drop degenerate triangles, then the vertices nothing references;
-        order the triangles by colour slot, the order the OBJ groups them in,
+        order the triangles by color slot, the order the OBJ groups them in,
         so every file written from the mesh lists its faces alike."""
         doubled = np.linalg.norm(
             np.cross(v[t[:, 1]] - v[t[:, 0]], v[t[:, 2]] - v[t[:, 0]]), axis=1
@@ -680,7 +680,7 @@ class _OccDocument:
 
     # ------------------------------------------------------------ writing
     def write_glb(self, path: str, up_axis: str) -> None:
-        """The whole tree as a GLB at the current tessellation: metres, +Y up."""
+        """The whole tree as a GLB at the current tessellation: meters, +Y up."""
         writer = RWGltf_CafWriter(TCollection_AsciiString(path), True)
         converter = writer.ChangeCoordinateSystemConverter()
         converter.SetInputLengthUnit(0.001)

@@ -22,7 +22,7 @@ from pythontk.net_utils.preview.look_capture import LookCapture
 
 #: A template's ``lightmaps`` record, as its GLB carries it: two objects baked
 #: into a map each, and the probe -- every length in the record's units
-#: (centimetres) beside its ``unit_scale``.
+#: (centimeters) beside its ``unit_scale``.
 MANIFEST = {
     "version": 3,
     "unit_scale": 0.01,
@@ -41,7 +41,7 @@ MANIFEST = {
         "box": {"min": [-300.0, 0.0, -300.0], "max": [300.0, 300.0, 300.0]},
     },
 }
-#: The probe as the viewer places it: the record's lengths in metres.
+#: The probe as the viewer places it: the record's lengths in meters.
 PLACED = {
     "position": [0.0, 1.5, 0.0],
     "box": {"min": [-3.0, 0.0, -3.0], "max": [3.0, 3.0, 3.0]},
@@ -91,7 +91,7 @@ class TestPayload(unittest.TestCase):
         self.assertEqual(sorted(payload["images"]), ["DESK_Lightmap", "ROOM_Lightmap"])
         room = payload["images"]["ROOM_Lightmap"]
         self.assertEqual((room["width"], room["height"]), (8, 4))
-        # The record's units are the bake's: the viewer is handed metres.
+        # The record's units are the bake's: the viewer is handed meters.
         self.assertEqual(payload["probe"]["position"], PLACED["position"])
         self.assertEqual(payload["probe"]["box"], PLACED["box"])
 
@@ -594,7 +594,7 @@ class TestRequests(unittest.TestCase):
 
     def test_a_bake_folders_lights_light_their_highlights_in_the_layer(self):
         """A layer's lights (layer.json, the record's form) reach the capture in
-        metres, drawn into the probe's highlight copies as the deliverable's are,
+        meters, drawn into the probe's highlight copies as the deliverable's are,
         so the layer holds its highlights."""
         os.environ.setdefault("OPENCV_IO_ENABLE_OPENEXR", "1")
         from pythontk import LightLayers
@@ -624,7 +624,7 @@ class TestRequests(unittest.TestCase):
         self.capture.capture_bake(LightLayers(os.path.join(self.tmp, "store")), folder)
         (light,) = sent[0]
         self.assertEqual(light["position"], [0.0, 1.0, 0.0])
-        self.assertAlmostEqual(light["intensity"], 1.0)  # candela over metres
+        self.assertAlmostEqual(light["intensity"], 1.0)  # candela over meters
 
     def test_recapturing_a_layer_keeps_its_bake(self):
         """A re-capture shoots a layer from the bake the store holds: handing

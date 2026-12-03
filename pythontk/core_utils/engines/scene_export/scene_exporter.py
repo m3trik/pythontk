@@ -477,7 +477,7 @@ class SceneExporterBase(LoggingMixin):
     def _emit_progress(self, message: Optional[str]) -> bool:
         """Report the current position; False when the caller asked to stop.
 
-        A ``False`` from the callback is honoured only while nothing has been
+        A ``False`` from the callback is honored only while nothing has been
         written. Once the write starts the deliverable is finished regardless
         -- a GLB abandoned between its conversion and its texture pass is a
         file that looks complete and is not -- and the request is reported

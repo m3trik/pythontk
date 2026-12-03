@@ -3,7 +3,7 @@
 """Tests for pythontk.geo_utils.uv.transfer (UvTransfer -- UV-to-UV texel remap).
 
 Pins the conventions the host adapters rely on (V-up UVs, V-flipped images,
-+0.5 texel centers, correspondence by triangle index) and the behaviours that
++0.5 texel centers, correspondence by triangle index) and the behaviors that
 make the remap correct where a ray-cast bake is not: exact identity, rigid
 island transforms (rotate / mirror / scale), multi-source consolidation with
 constants, tangent-frame re-encoding of normal maps, coverage + padding.
@@ -147,7 +147,7 @@ class TestIdentityAndRigid(unittest.TestCase):
         t = ptk.UvTransfer.build(QUAD, dst, 64, supersample=4)
         out, cov = ptk.UvTransfer.transfer(t, img)
         # Inside the shrunken island every texel averages a 4x4 source block:
-        # two cells of each colour -> mid grey.
+        # two cells of each color -> mid grey.
         inside = cov > 0.99
         self.assertTrue(inside[-16:, :16].all())
         self.assertTrue(np.allclose(out[inside][:, 0], 127.5, atol=2.0))
@@ -181,7 +181,7 @@ class TestSources(unittest.TestCase):
         self.assertTrue(np.allclose(out[-1, -1], 7.0))
 
     def test_a_grey_source_in_an_rgba_layout_is_opaque(self):
-        """Grey fills the COLOUR channels; the alpha it does not have is
+        """Gray fills the COLOR channels; the alpha it does not have is
         opaque. Repeated into all four, a metal-0 map beside a packed
         MetallicSmoothness one wrote smoothness 0 over its whole region (and a
         black albedo beside a cutout one would have punched a hole)."""
@@ -416,7 +416,7 @@ class TestAutoSize(unittest.TestCase):
 
 
 class TestDominantSource(unittest.TestCase):
-    """The source material a layout's assigned copy is modelled on: the one
+    """The source material a layout's assigned copy is modeled on: the one
     covering the most TARGET-UV area, not the most triangles -- a dense
     trim strip must not outvote the panel that fills the layout."""
 
@@ -690,7 +690,7 @@ class TestOpenPBRLobeChannels(unittest.TestCase):
 
     def test_a_coat_normal_turns_with_its_island(self):
         """A coat normal is tangent-space vectors like the base normal:
-        resampled as colour, a rotated island's coat lights from the wrong
+        resampled as color, a rotated island's coat lights from the wrong
         side."""
         relief = _relief_normals(64, "opengl")
         path = ptk.UvTransfer.save_map(
@@ -1372,7 +1372,7 @@ class TestRemapLightmap(unittest.TestCase):
         self.assertLess(np.abs(out - np.rot90(img, 1)).max(), 1.0)
 
     def test_an_atlas_rect_reads_only_its_own_cell(self):
-        """The object owns the LEFT half of a shared map; its neighbour's much
+        """The object owns the LEFT half of a shared map; its neighbor's much
         brighter texels must not bleed in across the cell edge."""
         atlas = np.full((32, 32, 3), 2.0, np.float32)
         atlas[:, 16:] = 50.0  # another object's lighting

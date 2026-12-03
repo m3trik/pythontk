@@ -4,7 +4,7 @@
 
 Every other assertion about ``preview/viewer.html`` is
 ``assertIn("<a literal line of JS>", page)``, which pins the spelling rather
-than the behaviour: reflowing a line fails with no defect, while an inversion
+than the behavior: reflowing a line fails with no defect, while an inversion
 that keeps the same tokens passes green. That is not hypothetical -- the key
 light was gated on the wrong condition for part of 2026-08-12 and shipped past
 a suite that pinned the inverted line verbatim.
@@ -1237,7 +1237,7 @@ class TestPreviewViewerLive(unittest.TestCase):
         frame early, and its predecessor's last frame was never shown (audit
         row 11). Each cut now holds the clip's last frame for one frame at the
         record's rate: halfway through that frame the model still stands at
-        SHOT_A's end, under SHOT_A's name -- not labelled a hold, it is that
+        SHOT_A's end, under SHOT_A's name -- not labeled a hold, it is that
         shot's own frame -- and SHOT_B opens on the next. Fixed: 2026-11-05."""
         found = self._load(self._shots_glb(), probe=self._sequence_probe())
 
@@ -1484,7 +1484,7 @@ class TestPreviewViewerLive(unittest.TestCase):
         by index, ``default_clip``): the record is version 3, so the page
         reads none of it -- no shot, no description, no rate -- and plays its
         clips by name, as it plays any file whose record it does not
-        recognise. Fixed: 2026-11-05 (2 was the record's version too, and
+        recognize. Fixed: 2026-11-05 (2 was the record's version too, and
         the old block read half-way)."""
         path = self._shots_glb(described=True)
         with ptk.MeshConvert.open_glb(path) as edit:
@@ -2532,7 +2532,7 @@ class TestPreviewViewerLive(unittest.TestCase):
         """With no file on disk to sit beside, the serve root holds the still
         and the page's download is the only copy that outlives the session.
 
-        Under BOTH spellings of the loopback host. A browser honours an
+        Under BOTH spellings of the loopback host. A browser honors an
         anchor's `download` only on the page's own origin, and the page is as
         validly open at localhost as at 127.0.0.1 -- so a link spelled the
         server's way navigated a localhost tab to the bare PNG, replacing the
@@ -2806,7 +2806,7 @@ class TestPreviewViewerLive(unittest.TestCase):
         """A LOD group as the pipeline ships it: ``chair`` holds
         ``chair_LOD0..2`` (fewer triangles each), stated in MSFT_lod by the real
         pass with switch heights 0.5 / 0.2 and a 0.01 cull; each level stands
-        *offset* metres along x, the group at identity (a DCC's group keeps
+        *offset* meters along x, the group at identity (a DCC's group keeps
         the transform on the mesh)."""
         from test_gltf2fbx import GltfBuilder
 
@@ -2814,7 +2814,7 @@ class TestPreviewViewerLive(unittest.TestCase):
         nodes = []
         for level, count in enumerate((64, 16, 4)):
             positions, indices = [], []
-            for k in range(count):  # a strip of thin triangles, one metre tall
+            for k in range(count):  # a strip of thin triangles, one meter tall
                 x = k / count
                 base = len(positions)
                 positions += [(x, 0.0, 0.0), (x + 0.5 / count, 0.0, 0.0), (x, 1.0, 0.0)]
@@ -3383,7 +3383,7 @@ class TestPreviewViewerLive(unittest.TestCase):
     # glTF has no lightmap slot, so a bake travels DISGUISED as occlusion on
     # TEXCOORD_1 and only the page's rebind turns it back into light. Every
     # step of that was previously asserted by string-matching the page source,
-    # which pins the spelling and not the behaviour: a genuine inversion that
+    # which pins the spelling and not the behavior: a genuine inversion that
     # keeps the same tokens passes, and one did -- the key-light gate shipped
     # inverted for part of 2026-08-12 and every partly-baked room rendered
     # blown out, reported as a *baker* regression because the extra light is
@@ -4264,7 +4264,7 @@ class TestPreviewViewerLive(unittest.TestCase):
         to where it leaves the probe's box and the probe read toward THAT point
         from where it was captured. Here the face sits at the model's origin
         reflecting +Z, the probe far off along -X: unprojected it reads the
-        probe's +Z (blue); projected, the ray leaves the box half a metre
+        probe's +Z (blue); projected, the ray leaves the box half a meter
         ahead of the face, which the probe sees almost along +X (red). The
         projection is a shader edit, silent if its line moves -- hence pixels.
         """
@@ -5020,7 +5020,7 @@ class TestPreviewViewerLive(unittest.TestCase):
         """Where the bake put its probe, over the model: the check that it can
         see the room. Drawn in the model's frame but never part of the model
         -- Frame and the HUD measure without it -- and an open face, recorded
-        a kilometre out, drawn at the model's reach and named in the rows."""
+        a kilometer out, drawn at the model's reach and named in the rows."""
         room = {
             "image": self._probe_image([]),
             "position": [0.25, 0.5, -0.25],
@@ -6240,7 +6240,7 @@ export default function probe(viewer) {
     # ------------------------------------------------- getting around in VR
     # The page's headset locomotion, driven through the same `update(delta,
     # input)` the page feeds from each XRFrame -- a headless browser has no
-    # headset, but the rig's behaviour is all in that step, on plain values.
+    # headset, but the rig's behavior is all in that step, on plain values.
     # One page serves every scenario (`_locomotion`), the rig reset between.
 
     def _walkable_glb(self, start=False):
@@ -6460,7 +6460,7 @@ export default function probe(viewer) {
 
     def test_the_model_stands_at_true_scale_centred_on_the_floor(self):
         """No fitted mode: the model keeps its size, and only moves to stand
-        centred on the floor. Fitted, this 3 m fixture would be 1.5 m tall."""
+        centered on the floor. Fitted, this 3 m fixture would be 1.5 m tall."""
         found = self._locomotion()
         layout = found["motion"]["layout"]
 
@@ -6789,7 +6789,7 @@ export default function probe(viewer) {
         a turned pivot an off-origin model landed off-centre (measured: a
         quarter turn stood one at [3.0, 0.5, -17.0]) and the HUD quoted the
         size of its turned bounding box. Laid out right, the room turns about
-        its own centre: its world box stays centred on the axis, on the floor."""
+        its own centre: its world box stays centered on the axis, on the floor."""
         found = self._repush()
         placed = found["placed"]
 
@@ -6883,7 +6883,7 @@ export default function probe(viewer) {
 """
 
     def test_the_ground_grid_never_draws_over_the_model(self):
-        """A floor modelled at y = 0 -- where a room's floor sits -- shows no grid.
+        """A floor modeled at y = 0 -- where a room's floor sits -- shows no grid.
 
         The page's ground grid lies in that same plane and drew AFTER the model
         (it is transparent), so it z-fought through every such floor: a dark

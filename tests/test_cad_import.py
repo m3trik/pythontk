@@ -525,7 +525,7 @@ class TestConvert(unittest.TestCase):
             os.path.join(os.path.dirname(self.record_path), mesh["path"])[:-4] + ".mtl"
         ) as fh:
             kd = sorted(line.split()[1:4] for line in fh if line.startswith("Kd "))
-        self.assertEqual(len(kd), 2)  # the housing's grey and its one blue face
+        self.assertEqual(len(kd), 2)  # the housing's gray and its one blue face
 
     def test_every_profile_writes_every_part_and_coarser_is_lighter(self):
         for part in self.parts.values():
@@ -984,8 +984,8 @@ class TestVerify(unittest.TestCase):
         )
 
     def test_the_heatmap_matches_the_obj_face_for_face(self):
-        # Red before: with colours alternating face by face, the OBJ grouped
-        # the faces by colour while the heatmap kept the mesher's order.
+        # Red before: with colors alternating face by face, the OBJ grouped
+        # the faces by color while the heatmap kept the mesher's order.
         from OCP.Quantity import Quantity_ColorRGBA
         from OCP.STEPCAFControl import STEPCAFControl_Writer
         from OCP.STEPControl import STEPControl_StepModelType

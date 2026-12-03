@@ -22,7 +22,7 @@ those files embedded, as a Scene Exporter's deliverable carries them.
 Carried: triangle / strip / fan primitives, welded back into shared control
 points (glTF splits a vertex wherever an attribute differs; the source mesh did
 not); the node hierarchy and mesh instancing; normals, two UV sets and vertex
-colour; core metallic-roughness materials and their textures (PNG / JPEG copied,
+color; core metallic-roughness materials and their textures (PNG / JPEG copied,
 KTX2 decoded through KTX-Software's ``ktx``); skins (Skin / Cluster deformers and
 a bind pose); one animation's translation / rotation / scale; and LOD groups
 (``MSFT_lod``: the levels back in the node tree as ``<base>_LOD<n>`` under a
@@ -39,7 +39,7 @@ children still inherit the transform: a skinned node with children gets a
 transform -- and its animation -- with the children linked under it.
 
 glTF and FBX share a coordinate system (right-handed, Y up). Lengths are written
-in centimetres with ``UnitScaleFactor`` 1, so a Maya scene in its default unit
+in centimeters with ``UnitScaleFactor`` 1, so a Maya scene in its default unit
 takes the file 1:1 and the importer converts for any other -- no root node
 carries a compensating scale.
 """
@@ -92,7 +92,7 @@ _UNDERSTOOD_EXTENSIONS = frozenset(
     }
 )
 
-#: glTF metres -> FBX centimetres.
+#: glTF meters -> FBX centimeters.
 _UNIT = 100.0
 
 #: The frame rates an animation's key spacing is snapped to (see ``_infer_fps``).

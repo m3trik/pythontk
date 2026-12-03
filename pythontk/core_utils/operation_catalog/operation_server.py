@@ -25,7 +25,7 @@ disconnects. A result that is an image the run made (a viewport capture)
 comes back as MCP image content too.
 
 Progress reaches the client as MCP progress notifications when it asks for
-them; a cancelled request cancels the run's :class:`~pythontk.CancelScope`, so
+them; a canceled request cancels the run's :class:`~pythontk.CancelScope`, so
 the operation stops at its next checkpoint. Operations run in a worker thread;
 those running in this process take turns (they share it), while host calls
 queue in their instance.
@@ -336,7 +336,7 @@ class OperationServer(_OperationServerInternal):
         Parameters:
             tool: The tool's name.
             arguments: Its arguments; ``scenes`` is taken off for the host.
-            scope: The cancel scope the run honours.
+            scope: The cancel scope the run honors.
             on_progress: Called with ``(fraction, message)`` as it goes.
         """
         entry = self._ops.get(tool)

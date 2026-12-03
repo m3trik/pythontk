@@ -171,7 +171,7 @@ class TestMainThreadMarshallerWithQt(_EnvGuard):
 
     Every regression here is invisible to the no-Qt tests above -- those take
     the direct-call branch, which is the one case that never needed
-    marshalling. A host (Painter, Toolbag) has a ``QCoreApplication``, so
+    marshaling. A host (Painter, Toolbag) has a ``QCoreApplication``, so
     ``is_active()`` is True and the hop is real.
     """
 
@@ -660,7 +660,7 @@ class TestABusyHostStillAnswers(_EnvGuard):
     host nothing else was answered: not ``/health``, not a job's status. A
     client following a job timed out, found no health either, and reported a
     job that was running fine as failed (and dropped the instance's record).
-    The op here blocks on the request's thread, as a marshalled op blocks
+    The op here blocks on the request's thread, as a marshaled op blocks
     waiting for the host's main thread.
     """
 

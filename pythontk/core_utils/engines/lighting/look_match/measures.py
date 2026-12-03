@@ -407,7 +407,7 @@ class LookScore:
         return np.sign(res) * np.maximum(np.abs(res) - tolerance, 0.0)
 
     def cost(self, tolerance: float = 0.1) -> float:
-        """Half the sum of squared residuals (what a fit minimises)."""
+        """Half the sum of squared residuals (what a fit minimizes)."""
         r = self.residuals(tolerance)
         return 0.5 * float(r @ r)
 

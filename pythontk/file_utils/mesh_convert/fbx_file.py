@@ -306,7 +306,7 @@ class _FbxFileInternal:
 
         Maya writes its spline, clamped and auto keys as cubic keys in AUTO
         tangent mode with ZERO slopes, and its importer recomputes them from
-        the neighbouring keys (measured, Maya 2025 / FBX 2020.3.6: a plain
+        the neighboring keys (measured, Maya 2025 / FBX 2020.3.6: a plain
         export re-imports within 1e-7 of the original). A TCB key, which
         neither Maya nor Blender writes, is evaluated as a spline key.
         """
@@ -322,7 +322,7 @@ class _FbxFileInternal:
 
         Spline (no clamp bit): the central difference; at an end, the one
         secant. Clamped (``GenericClamp``): spline, but flat beside a
-        neighbour nearer than the curve's clamp step. Auto
+        neighbor nearer than the curve's clamp step. Auto
         (``ClampProgressive``): flat at an end or an extremum, else spline
         capped at three times either side's secant, so no segment overshoots.
         Measured against Maya's own tangents on irregular key sets.
@@ -740,8 +740,8 @@ class _FbxFileInternal:
         decides the interpolation -- a constant last key holds its pose until
         the next take starts.
 
-        A key whose slopes the importer computes from its neighbours (Maya's
-        spline, clamped and auto) and whose neighbours the union changed -- a
+        A key whose slopes the importer computes from its neighbors (Maya's
+        spline, clamped and auto) and whose neighbors the union changed -- a
         take's last key and the next take's first, ends alone and inner keys
         merged -- is written with the slopes it plays in its own curve
         (:meth:`_keep_own_tangents`), so each take plays its own segments.
@@ -909,13 +909,13 @@ class _FbxFileInternal:
         *flags* / *data* are the union's per-key attributes, edited in place;
         *sources* names each key's left and right ``(curve, index)``. A key
         the importer computes (:meth:`_computed`) is solved from its
-        neighbours, so where the union gave it others -- a take's end key
+        neighbors, so where the union gave it others -- a take's end key
         gains the next take's first as one -- it would play another tangent
         than in its own curve. Such a key becomes a user tangent carrying the
         slopes it plays there: the right one as its ``RightSlope``, the left
         as the previous key's ``NextLeftSlope``, broken where the two differ
         (a seam whose sides come from two takes). A key the importer reads as
-        stored is left alone, and so is a computed key whose neighbours are
+        stored is left alone, and so is a computed key whose neighbors are
         its own.
         """
         moved = False

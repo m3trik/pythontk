@@ -445,11 +445,11 @@ class HandoffBridge(LoggingMixin):
         except Exception as e:  # noqa: BLE001
             self.logger.error(f"Failed to produce the export payload: {e}")
             return None
-        if payload is None:  # producer signalled a handled failure
+        if payload is None:  # producer signaled a handled failure
             return None
 
         result = self._deliver(payload, request)
-        if result is None:  # deliverer signalled a handled failure
+        if result is None:  # deliverer signaled a handled failure
             return None
 
         # The return leg. A one-way hand-off's default ingest is the identity, so
@@ -834,7 +834,7 @@ class HandoffBridge(LoggingMixin):
         push, a Unity send -- asks it the same question.
 
         ``"selected"`` is the default AND the fallback for any unknown value:
-        an unrecognised scope must never silently WIDEN a send to the whole
+        an unrecognized scope must never silently WIDEN a send to the whole
         scene. A host that cannot answer a widening hook (either returns
         ``None``) falls back to the selection for the same reason.
         """

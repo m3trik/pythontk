@@ -186,7 +186,7 @@ class TestHardExitRunsReleases(unittest.TestCase):
 class TestHardExitIsTotal(unittest.TestCase):
     """It exits even when its own fast path is broken.
 
-    The Windows ``TerminateProcess`` route is an OPTIMISATION over ``os._exit``,
+    The Windows ``TerminateProcess`` route is an OPTIMIZATION over ``os._exit``,
     never a precondition for exiting.  A caller told "never returns" that
     instead receives an exception from its last statement reports a finished,
     green run as a crash -- so anything the fast path can raise has to degrade

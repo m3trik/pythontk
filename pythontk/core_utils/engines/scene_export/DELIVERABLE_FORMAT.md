@@ -600,7 +600,7 @@ Render effects over time, per 'tracks' entry on the subtree under its 'node' and
 
 #### RenderEffectsRecord
 
-The ``render_effects`` record's payload: which nodes and materials carry an animated effect, and the colours their curves scale.
+The ``render_effects`` record's payload: which nodes and materials carry an animated effect, and the colors their curves scale.
 
 | Key | Required | Description | Example |
 |---|---|---|---|
@@ -610,7 +610,7 @@ The ``render_effects`` record's payload: which nodes and materials carry an anim
 
 ##### RenderEffectsTrack
 
-One node's effects: which channels its subtree carries, and the highlight's colour stops.
+One node's effects: which channels its subtree carries, and the highlight's color stops.
 
 | Key | Required | Description | Example |
 |---|---|---|---|

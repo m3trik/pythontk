@@ -44,7 +44,7 @@ from conftest import browser_runtime_available  # noqa: E402
 ptk.TestSandbox.activate()
 
 MESH_CONVERT_LOGGER = "pythontk.file_utils.mesh_convert"
-#: Metres per unit of the conformance rigs: the record states them in metres
+#: Meters per unit of the conformance rigs: the record states them in meters
 #: (glTF's frame), as the file holds each joint's parent frame.
 UNIT = 0.01
 #: The rig group's own scale -- the production prop sits under a scaled node.
@@ -58,7 +58,7 @@ PARTS = ["pole_geo", "upper_geo", "rod_geo", "inner_geo", "head_geo"]
 
 
 def _metres(rig, unit=UNIT):
-    """A conformance *rig* (its lengths in its own units) in metres, as a
+    """A conformance *rig* (its lengths in its own units) in meters, as a
     record states it: every rest and anchor translation, and each slide's
     limits."""
     rig = json.loads(json.dumps(rig))
@@ -111,7 +111,7 @@ def _data_export_node(payload):
 
 def _arm_nodes(record, payload=None, extra_parts=(), rename=None):
     """glTF nodes: the scaled rig group, its joints nested at rest (each
-    under its parent joint's node, the record's metres), a cube part under
+    under its parent joint's node, the record's meters), a cube part under
     each (its grabbed part), and the carrier. *rename* spells a joint's node
     (a namespace an import keeps)."""
     rename = rename or (lambda name: name)
@@ -770,7 +770,7 @@ CONFORMANCE_JS = """
 }
 """
 
-#: A grab through `viewer.grab`: aim at the head part's centre, take it, move
+#: A grab through `viewer.grab`: aim at the head part's center, take it, move
 #: the point, and report what the Python side needs to solve the same hold.
 API_GRAB_JS = """
 {
@@ -1087,7 +1087,7 @@ class TestArticulatedRigLive(unittest.TestCase):
     def test_the_js_model_matches_every_conformance_case(self):
         """Every case, the anchored rigs of articulation v2 included (an
         anchored arm, a flat model, a branching tree under anchors); the port
-        measures no unit (``scaleOf`` retired: the record is in metres)."""
+        measures no unit (``scaleOf`` retired: the record is in meters)."""
         doc = ptk.Conformance.cases("articulation", seed=2, per_rig=3)
         found = self._load(CONFORMANCE_JS.replace("__DOC__", json.dumps(doc)))
         self.assertEqual(found["count"], len(doc["cases"]))
@@ -1117,7 +1117,7 @@ class TestArticulatedRigLive(unittest.TestCase):
         # Let go and the pose holds, frame after frame.
         self.assertTrue(found["posed"])
         self.assertEqual(found["kept"], found["after"])
-        # The record is in metres, the file's own: no unit is measured.
+        # The record is in meters, the file's own: no unit is measured.
         self.assertFalse(found["hasUnit"])
         for distance, turn in found["chain"]:
             self.assertLess(distance, 1e-7)
@@ -1196,13 +1196,13 @@ class TestArticulatedRigLive(unittest.TestCase):
         )
         self.assertAlmostEqual(found["sliderState"][0], 37.0, places=6)
         self.assertTrue(found["sliderPosed"])
-        # A slide reads in centimetres, off the record's metres.
+        # A slide reads in centimeters, off the record's meters.
         (extend,) = [
             t for label, t in zip(found["sliderLabels"], found["sliderTexts"])
             if label == "extend tx"
         ]
         self.assertEqual(extend, "0.0 cm")
-        # Off 0 too: the slide's metres read x 100 (pinned 2026-11-08: a
+        # Off 0 too: the slide's meters read x 100 (pinned 2026-11-08: a
         # text that dropped the x 100 read 0.0 cm at rest as well).
         self.assertAlmostEqual(found["slideValue"], 0.021, delta=1e-4)
         self.assertEqual(found["slideText"], f"{found['slideValue'] * 100:.1f} cm")

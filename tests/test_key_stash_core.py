@@ -4,7 +4,7 @@
 
 Pure-Python, DCC-free.  Covers :class:`StashedClip` derived ranges and
 serialization, :class:`KeyStash` CRUD / observer / batch / persistence /
-singleton behaviour, the preview record, the frame-rate rule, the saved
+singleton behavior, the preview record, the frame-rate rule, the saved
 record's golden case, and the store over a fake host adapter
 (:class:`KeyStashHost`): what each host differs by, and nothing else.
 """

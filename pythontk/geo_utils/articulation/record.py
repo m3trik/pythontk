@@ -7,7 +7,7 @@ as its shape, in both containers (one layout, two containers): what a DCC's
 ``ArticulatedRig`` publishes on the ``data_export`` carrier, the record a GLB
 carries as it stands in its root ``extras``, and what every runtime builds its
 :class:`~pythontk.ArticulationModel` from (one rig at a time). Version 2 states
-it in glTF's frame (:attr:`pythontk.SceneRecords.FRAME`: metres, quaternions
+it in glTF's frame (:attr:`pythontk.SceneRecords.FRAME`: meters, quaternions
 ``(x, y, z, w)``) -- a length is the FBX's own value x 0.01 whatever its
 UnitScaleFactor, as FBX2glTF reads it, so a GLB node's local is the record's
 exactly, and an FBX importer that converts the file's unit into the locals

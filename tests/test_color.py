@@ -446,7 +446,7 @@ class TestPalette(unittest.TestCase):
     def test_tags_palette_is_eight_distinct_neutral_slots(self):
         """Saved data stores the slot names, so they are part of the
         contract: neutral (never a hue a user may recolour away), ordered,
-        and each a distinct colour."""
+        and each a distinct color."""
         p = self._cls().tags()
         self.assertEqual(list(p), [f"tag{i}" for i in range(1, 9)])
         self.assertEqual(len({c.hex for c in p.values()}), 8)
@@ -598,7 +598,7 @@ class TestColorStops(unittest.TestCase):
     # -- resolve ------------------------------------------------------------
 
     def test_a_bare_triple_is_the_high_stop(self):
-        """The legacy producer shape: one colour, meaning the bright end."""
+        """The legacy producer shape: one color, meaning the bright end."""
         s = self._cls()("hi", "lo")
         self.assertEqual(s.resolve((0.2, 0.5, 1.0)), ((0.2, 0.5, 1.0), (0.0, 0.0, 0.0)))
 
@@ -611,14 +611,14 @@ class TestColorStops(unittest.TestCase):
 
     def test_an_unpublished_high_stop_does_not_shift_the_low_one(self):
         """``[None, rgb]`` is a pair with a hole, not a flat triple. Sniffing
-        only the first element would read the LOW colour as the HIGH one."""
+        only the first element would read the LOW color as the HIGH one."""
         s = self._cls()("hi", "lo")
         self.assertEqual(
             s.resolve([None, (0.0, 0.0, 0.1)]), ((1.0, 1.0, 1.0), (0.0, 0.0, 0.1))
         )
 
     def test_malformed_entries_fall_back_rather_than_raise(self):
-        """A colour is lookdev: one bad triple must not cost the deliverable."""
+        """A color is lookdev: one bad triple must not cost the deliverable."""
         s = self._cls()("hi", "lo")
         for bad in ("nonsense", 7, (1, 2), (("a", "b", "c"), None), [None, None]):
             with self.subTest(bad=bad):

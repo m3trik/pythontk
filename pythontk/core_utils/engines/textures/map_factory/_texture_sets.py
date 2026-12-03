@@ -1,6 +1,6 @@
 # !/usr/bin/python
 # coding=utf-8
-"""What a texture file IS and which set it belongs to: map-type and colour-space
+"""What a texture file IS and which set it belongs to: map-type and color-space
 resolution, base names, UDIM/UV tiles, and grouping files into texture sets
 (the bodies behind the :class:`MapFactory` facade).
 """
@@ -193,7 +193,7 @@ class _TextureSetInternal:
     def _split_reading_types(cls) -> set:
         """The map types a compound spelling can be misread as: the lobe types,
         and Emissive, whose ``Emission_Color`` / ``Emissive_Color`` (2026-10-10)
-        read a set named ``<x>_Emission``'s base colour as an emission colour."""
+        read a set named ``<x>_Emission``'s base color as an emission color."""
         return set(cls._map_registry.LOBE_TYPE_CHANNELS) | {"Emissive"}
 
     @classmethod

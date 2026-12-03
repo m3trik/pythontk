@@ -40,7 +40,7 @@ class RenamePlan(LoggingMixin):
     Example:
         plan = [("/tmp/a.png", "a", "a_v2"), ("/tmp/b.png", "b", "b")]
         RenamePlan.apply(plan, rename_fn, title="Rename", dry_run=True)
-        # -> [("a", "a_v2"), ("b", "b")]; nothing renamed, report labelled DRY RUN
+        # -> [("a", "a_v2"), ("b", "b")]; nothing renamed, report labeled DRY RUN
     """
 
     MAX_REPORT_ITEMS = 60

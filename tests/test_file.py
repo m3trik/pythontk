@@ -1433,7 +1433,7 @@ class FileTest(BaseTestCase):
         """Maintainer rule, 2026-09-23: relative to the SCENE'S OWN project
         wherever a relative spelling reaches -- a shared library beside the
         project is a ``../`` chain, so a teammate who mounts the project with
-        its neighbours resolves the same file.  (Spelled from the SESSION's
+        its neighbors resolves the same file.  (Spelled from the SESSION's
         project the chain drifted -- measured 2026-09-22 -- which is why the
         base is the scene's and a Save As re-spells it.)"""
         root = os.path.abspath("/work/proj")
@@ -1915,8 +1915,8 @@ class JsonPrimitiveTest(unittest.TestCase):
 
     def test_an_unencodable_value_leaves_the_existing_file_intact(self):
         """The failure mode ``set_json`` had: it truncated the file, THEN
-        serialised, so a value json could not encode destroyed the previous
-        contents. Serialise first, write second."""
+        serialized, so a value json could not encode destroyed the previous
+        contents. Serialize first, write second."""
         p = self.path()
         FileUtils.write_json(p, {"good": 1})
         with self.assertRaises(TypeError):
@@ -1983,7 +1983,7 @@ class AtomicJsonWriterAdoptionTest(unittest.TestCase):
     """The five non-atomic JSON writers are down to the deprecated one.
 
     ``atomic_write_text`` existed and was composed at two sites while five
-    writers truncated their target and serialised into it. Four are migrated
+    writers truncated their target and serialized into it. Four are migrated
     to ``write_json``; the fifth is ``set_json``, which is on its way out.
 
     ``QcLog.finalize`` had NO test of any kind, so its migration is covered
@@ -2689,7 +2689,7 @@ class TestImportFiles(unittest.TestCase):
         self.assertFalse(result["cancelled"])
 
     def test_each_file_left_out_is_logged(self):
-        """Bug: a script caller learnt of a skipped file only by reading the
+        """Bug: a script caller learned of a skipped file only by reading the
         result's ``skipped`` -- nothing said it. Fixed: 2026-10-31"""
         bad = self._write(os.path.join(self.src, "bad.hdr"), b"bad")
         good = self._write(os.path.join(self.src, "good.hdr"))

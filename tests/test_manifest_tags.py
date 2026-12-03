@@ -1,7 +1,7 @@
 # !/usr/bin/python
 # coding=utf-8
 """Tests for ``ManifestTags`` (``core_utils/engines/shots/manifest/manifest_tags.py``):
-the Shot Manifest's colour tags -- the user's, kept per source on the scene's
+the Shot Manifest's color tags -- the user's, kept per source on the scene's
 store, and the automatic ``color_by`` rule.
 """
 
@@ -59,7 +59,7 @@ class TestAuto(unittest.TestCase):
 
     def test_hiding_steps_never_reshuffles_the_colours(self):
         """The sheet ahead of the shown steps fixes the order: with section B
-        hidden, C keeps the colour it had, and a step only the shown list has
+        hidden, C keeps the color it had, and a step only the shown list has
         (one Local Edits added) still gets its section's."""
         sheet = _steps(("A01", "A"), ("B01", "B"), ("C01", "C"))
         shown = _steps(("A01", "A"), ("C01", "C"), ("NEW_STEP", "C"))
@@ -119,7 +119,7 @@ class TestUserTags(unittest.TestCase):
         self.assertNotIn("a.csv", self.store.manifest_tags)
 
     def test_only_a_change_dirties_the_store(self):
-        """A dirty store re-saves the scene's record: re-picking the colour a
+        """A dirty store re-saves the scene's record: re-picking the color a
         row already has, or clearing an untagged row, must not."""
         ManifestTags.assign(self.store, "a.csv", ["A01"], "tag1")
         self.assertEqual(self.dirtied, 1)

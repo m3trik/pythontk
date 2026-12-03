@@ -133,7 +133,7 @@ class TestMapFactoryRefactored(unittest.TestCase):
         )
 
     def test_prepare_maps_unity_hdrp_rgb_layout(self):
-        """MSAO workflow honours mask_map_layout='rgb' end-to-end."""
+        """MSAO workflow honors mask_map_layout='rgb' end-to-end."""
         config = {"mask_map": True, "mask_map_layout": "rgb"}
         results = MapFactory.prepare_maps(
             self.texture_paths,
@@ -1121,7 +1121,7 @@ class TestTextureProcessorLogic(unittest.TestCase):
         """`Base_Color` declares ``mode="RGB"``, so a packed cutout is
         flattened away before the write.
 
-        Flattening is defensible -- a base-colour alpha means transparency in
+        Flattening is defensible -- a base-color alpha means transparency in
         glTF/Unreal/Painter but SMOOTHNESS under Unity's Standard shader, so
         no single reclassification is right for every consumer. Doing it in
         SILENCE is the part nobody can defend: ``ImgUtils.dropped_channels``
@@ -1202,7 +1202,7 @@ class TestTextureProcessorLogic(unittest.TestCase):
 
         ``Emissive_Mask`` is pinned deliberately: it declares ``mode="RGBA"``
         without any packed-channel semantics, so the registry-derived rule
-        escalates it too. That is a SECOND behaviour change beyond the
+        escalates it too. That is a SECOND behavior change beyond the
         reported defect and it is correct -- JPEG drops its alpha the same
         way -- but it is listed here so it stays intentional rather than
         emergent. Measured: these two are the only types the derived rule
@@ -1818,7 +1818,7 @@ class TestMapFactoryCancellation(unittest.TestCase):
     """``prepare_maps`` had no cancel checkpoint in either batch branch.
 
     mayatk's material updater runs it under ``@Cancelable(300)``, and every
-    live caller leaves ``max_workers`` at 1, so a cancelled scope was simply
+    live caller leaves ``max_workers`` at 1, so a canceled scope was simply
     never observed: the user held Esc, ``execution_monitor`` set the flag, and
     the batch ground through every remaining texture set. ``OperationCancelled``
     already derives from ``BaseException`` precisely so it slips past the loop's
@@ -2008,7 +2008,7 @@ class TestPrepareMapsNeverWritesOverAnInput(unittest.TestCase):
     destroyed a production ambient-occlusion bake (see `.claude/BACKLOG.md`
     2026-08-24).
 
-    Whether a base-colour alpha means transparency or smoothness is a product
+    Whether a base-color alpha means transparency or smoothness is a product
     question and is NOT what these pin. These pin the invariant that needs no
     product call: the inputs are not the scratch space.
     """

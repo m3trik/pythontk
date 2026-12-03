@@ -36,7 +36,7 @@ same operation:
                                 # this without taking a scope parameter
 
 Ambient scopes use a :class:`contextvars.ContextVar`, so library code far below
-the caller can honour cancellation with no signature churn. Note that a new
+the caller can honor cancellation with no signature churn. Note that a new
 thread starts with an empty context: :meth:`current` returns ``None`` off the
 activating thread, by design — pull sources must never be polled from a
 non-owner thread (a DCC API call from a worker thread crashes the host).
@@ -226,7 +226,7 @@ class CancelScope:
     def add_listener(self, listener: Callable[["CancelScope"], None]) -> "CancelScope":
         """Register a callback fired once, when the scope is cancelled.
 
-        Listeners run on the *cancelling* thread, which may not be the owner
+        Listeners run on the *canceling* thread, which may not be the owner
         thread — a listener that touches UI must marshal the call itself.
         Exceptions from listeners are suppressed: a broken observer must not
         break cancellation.

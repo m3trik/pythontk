@@ -9,7 +9,7 @@ animation, retrievable later, inert until then.
   seam (:class:`KeyStashHost`, :class:`PureKeyStashHost`) and the saved
   record's golden case (:class:`KeyStashConformance`).
 
-Scene-reaching behaviour (moving keys on and off the scene's curves, the
+Scene-reaching behavior (moving keys on and off the scene's curves, the
 transient preview) lives in the mayatk / blendertk bindings, which set
 :attr:`KeyStash.HOST` to their adapter and add ``stash`` / ``retrieve`` /
 ``drop`` / ``preview``, overriding nothing.

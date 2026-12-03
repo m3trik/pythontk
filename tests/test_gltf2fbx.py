@@ -104,7 +104,7 @@ class GltfBuilder:
         return path
 
     def write_gltf(self, path):
-        """The .gltf flavour: JSON beside an external .bin; images as data URIs."""
+        """The .gltf flavor: JSON beside an external .bin; images as data URIs."""
         gltf = json.loads(json.dumps(dict(self.gltf)))
         for image in gltf.get("images", []):
             view = self.views[image.pop("bufferView")]
@@ -671,7 +671,7 @@ class Gltf2FbxTestCase(unittest.TestCase):
     # ------------------------------------------------------------ materials
     def test_images_are_named_for_the_map_they_feed(self):
         """The consumer classifies a manifest file by FILENAME, so an image the
-        glTF names "orm.png" lands as <material>_ORM, and the base colour as
+        glTF names "orm.png" lands as <material>_ORM, and the base color as
         <material>_Base_Color -- the Blender pull's naming."""
         _, _, manifest, report = self._convert()
         entries = manifest.get(HandoffManifest.MATERIALS)

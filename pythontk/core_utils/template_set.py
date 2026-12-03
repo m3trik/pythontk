@@ -16,7 +16,7 @@ Two consumers in the mayatk ``shot_manifest`` tool share it — the JSON CSV
 documented skeleton to copy."  A tool wires one of these and gets:
 
 * ``names()`` / ``source()`` — what's available and where it came from,
-* ``load()`` — parse + validate + deserialise to a spec instance,
+* ``load()`` — parse + validate + deserialize to a spec instance,
 * ``skeleton()`` / ``write_skeleton()`` — a model file for users to copy,
 * ``markdown()`` — generated format reference,
 
@@ -120,7 +120,7 @@ class TemplateSet:
         return self.spec.validate(self.store.load(name))
 
     def load(self, name: str, *, strict: bool = False) -> SchemaSpec:
-        """Parse, validate, and deserialise *name* to a :class:`SchemaSpec`.
+        """Parse, validate, and deserialize *name* to a :class:`SchemaSpec`.
 
         Errors always raise (:class:`~pythontk.core_utils.schema_spec.SchemaError`).
         Warnings are logged; pass ``strict=True`` to raise on them too.

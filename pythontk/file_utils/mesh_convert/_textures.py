@@ -90,7 +90,7 @@ class _Textures:
 
     #: Slot semantics a chroma-subsampled codec may be used on. The WebP twin of
     #: :attr:`BASIS_BY_SEMANTIC`'s ETC1S row, and deliberately the same rule --
-    #: lossy only where the channels ARE colour and the eye is the judge. An
+    #: lossy only where the channels ARE color and the eye is the judge. An
     #: image nothing samples (semantic ``None``) is off the list for the reason
     #: the ``None`` row above takes UASTC: a mislabel should cost bytes, not
     #: pixels.
@@ -100,7 +100,7 @@ class _Textures:
     #: stand in for the other: a GLB image has no filename, only the slots that
     #: sample it, and the registry rule cannot see a slot. The registry's own
     #: measurement stands for both -- a 4K normal at WebP q95 deviates by
-    #: 122/255 against 9/255 for a base colour.
+    #: 122/255 against 9/255 for a base color.
     LOSSY_SAFE_SEMANTICS = frozenset({"color"})
 
     #: WebP save kwargs for everything else. Lossless WebP still comes in well
@@ -349,7 +349,7 @@ class _Textures:
         always the right token: ``jpg`` is a legal filename suffix and the
         Scene Exporter's Texture File Type row offers it, but Pillow only knows
         ``JPEG`` and glTF only accepts ``image/jpeg`` -- ``JPG`` raises mid-encode
-        and, had it not, would write an invalid mime. Canonicalised through
+        and, had it not, would write an invalid mime. Canonicalized through
         :attr:`IMAGE_MIME_TYPES` rather than a private alias table, so the
         mapping stays the one glTF itself is keyed on. Both exporters carried a
         copy of this; the web policy and the pass now share one.
@@ -784,17 +784,17 @@ class _Textures:
                 ):
                     # Lossy WebP is YUV 4:2:0 -- chroma at half resolution,
                     # quantized -- so it is only safe where the channels ARE
-                    # colour (:attr:`LOSSY_SAFE_SEMANTICS`).
+                    # color (:attr:`LOSSY_SAFE_SEMANTICS`).
                     #
                     # A lightmap (*is_exempt*) must round-trip pixel-exact: on
                     # near-black texels the subsampling shows as magenta/green
-                    # blotching and smears colour across atlas rect borders.
+                    # blotching and smears color across atlas rect borders.
                     # A normal or ORM map is worse off still, because its
-                    # channels are not colour at all -- X and Z of a normal,
+                    # channels are not color at all -- X and Z of a normal,
                     # and occlusion/metalness of an ORM, sit in the chroma
                     # planes and get resampled as if the eye were judging them.
                     # Measured on this pipeline's own maps, 4K sources through
-                    # the 2K ceiling at quality 85: base colour holds 37.6 dB,
+                    # the 2K ceiling at quality 85: base color holds 37.6 dB,
                     # while normal X falls to 31.7 dB and ORM metalness to
                     # 30.8 dB. That reads as smeared normals and flat, uniform
                     # roughness -- the deliverable looking like it shipped

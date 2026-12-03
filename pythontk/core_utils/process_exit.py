@@ -157,7 +157,7 @@ class _ProcessExitInternal:
         # the kill is still in flight.  Falling through to os._exit here would
         # re-enter the detach callbacks, so park instead -- with ONE wait that
         # never returns, not a sleep loop.  A loop re-enters Python bytecode
-        # and ctypes marshalling once per iteration inside a dying process, and
+        # and ctypes marshaling once per iteration inside a dying process, and
         # that execution surface is itself where an access violation replaced a
         # green run's status with 0xC0000005 (observed live, uitk 2026-07-25).
         infinite = 0xFFFFFFFF
@@ -227,7 +227,7 @@ class ProcessExit(_ProcessExitInternal):
         ProcessExit._run_releases()
         ProcessExit._flush_streams()
         if os.name == "nt":
-            # Total by contract: the Windows path is an OPTIMISATION over
+            # Total by contract: the Windows path is an OPTIMIZATION over
             # os._exit, never a precondition for exiting.  It returns on a
             # refused kill, and anything it can raise (a WinDLL that will not
             # load, a ctypes surprise on an unusual build) must degrade to the

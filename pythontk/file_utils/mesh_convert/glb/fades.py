@@ -450,7 +450,7 @@ class _GlbFadesInternal:
 
     @staticmethod
     def _mesh_users(gltf: Dict[str, Any]) -> Dict[int, List[int]]:
-        """``mesh index -> [node index, ...]``, so a shared mesh is recognisable."""
+        """``mesh index -> [node index, ...]``, so a shared mesh is recognizable."""
         users: Dict[int, List[int]] = {}
         for index, node in enumerate(gltf.get("nodes") or []):
             mesh = (node or {}).get("mesh")
