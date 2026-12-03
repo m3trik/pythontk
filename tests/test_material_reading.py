@@ -133,43 +133,248 @@ class TestTheShape(unittest.TestCase):
         self.assertIsNone(MaterialReading.family_of("some_host_shader"))
 
 
-class TestTheOlderEntrysSlots(unittest.TestCase):
-    """A hand-off entry of the older shape says which file drives a channel,
-    never how it is read. So a reading states there only the maps a receiver
-    of that shape wires right; every other file still crosses, and is placed
-    by its name."""
+class TestTheEntry(unittest.TestCase):
+    """A hand-off's material entry is the reading itself, bound to a scene."""
 
-    def _slots(self, maps):
-        return MaterialReading.slots({"name": "m", "family": "pbr", "maps": maps})
+    READING = {
+        "name": "Crate",
+        "family": "pbr",
+        "maps": [
+            {"channel": "baseColor", "file": "C:/src/crate.png"},
+            {"channel": "roughness", "file": "C:/src/pack.png", "output": "g"},
+        ],
+        "unread": ["emission: two images mixed into one channel"],
+    }
 
-    def test_a_whole_image_is_stated(self):
-        self.assertEqual(
-            self._slots([{"channel": "baseColor", "file": "c.png"}, {"channel": "coat", "file": "k.png", "output": "rgb"}]),
-            {"baseColor": "c.png", "coat": "k.png"},
+    def test_an_entry_is_the_reading_and_what_binds_it(self):
+        entry = MaterialReading.entry(
+            self.READING, objects=["body", "lid"], carrier_material="Crate_phong", shader_type="standardSurface"
         )
+        self.assertEqual(entry["maps"], self.READING["maps"])
+        self.assertEqual((entry["name"], entry["family"]), ("Crate", "pbr"))
+        self.assertEqual(entry["objects"], ["body", "lid"])
+        self.assertEqual(entry["carrier_material"], "Crate_phong")
+        self.assertEqual(entry["shader_type"], "standardSurface")
+        self.assertEqual(entry["unread"], self.READING["unread"])
+        self.assertEqual(MaterialReading.check(entry), [])
 
-    def test_an_alpha_driving_opacity_is_stated(self):
-        self.assertEqual(self._slots([{"channel": "opacity", "file": "c.png", "output": "a"}]), {"opacity": "c.png"})
+    def test_the_reading_is_left_as_it_was(self):
+        before = copy.deepcopy(self.READING)
+        MaterialReading.entry(self.READING, files=["C:/src/crate.png"], spell=lambda file: None)
+        self.assertEqual(self.READING, before)
 
-    def test_a_scalar_read_from_red_is_stated(self):
-        """What a host that feeds a scalar from one component reads of a gray map."""
-        self.assertEqual(self._slots([{"channel": "roughness", "file": "r.png", "output": "r"}]), {"roughness": "r.png"})
+    def test_the_carriers_name_is_stated_only_where_it_differs(self):
+        self.assertNotIn("carrier_material", MaterialReading.entry(self.READING, carrier_material="Crate"))
+        self.assertNotIn("carrier_material", MaterialReading.entry(self.READING))
 
-    def test_another_component_or_an_inversion_is_left_to_the_files_name(self):
-        self.assertEqual(
-            self._slots(
-                [
-                    {"channel": "roughness", "file": "orm.png", "output": "g"},
-                    {"channel": "metallic", "file": "orm.png", "output": "b"},
-                    {"channel": "specular", "file": "gloss.png", "scale": -1.0, "bias": 1.0},
-                    {"channel": "emission", "file": "mask.png", "output": "a"},
-                ]
-            ),
-            {},
+    def test_files_are_the_images_no_map_states(self):
+        """A file the reader could not place still crosses: a receiver places it by its name."""
+        entry = MaterialReading.entry(
+            self.READING, files=["C:/src/crate.png", "C:/src/glow_a.png", "c:\\SRC\\pack.png", "C:/src/glow_a.png"]
         )
+        self.assertEqual(entry["files"], ["C:/src/glow_a.png"])
+        self.assertNotIn("files", MaterialReading.entry(self.READING, files=["C:/src/crate.png"]))
 
-    def test_a_reading_with_no_maps_states_none(self):
-        self.assertEqual(MaterialReading.slots({"name": "m", "family": "pbr"}), {})
+    def test_each_file_is_spelled_as_the_receiver_opens_it(self):
+        entry = MaterialReading.entry(self.READING, spell=lambda file: file.replace("C:/src", "D:/sent"))
+        self.assertEqual([stated["file"] for stated in entry["maps"]], ["D:/sent/crate.png", "D:/sent/pack.png"])
+
+    def test_a_map_whose_image_is_not_there_to_open_is_left_out_and_said(self):
+        entry = MaterialReading.entry(
+            self.READING, spell=lambda file: None if file.endswith("pack.png") else file
+        )
+        self.assertEqual([stated["channel"] for stated in entry["maps"]], ["baseColor"])
+        said = [sentence for sentence in entry["unread"] if sentence.startswith("roughness:")]
+        self.assertEqual(len(said), 1)
+        self.assertIn("pack.png", said[0])
+        self.assertIn(self.READING["unread"][0], entry["unread"])
+
+    def test_a_reading_with_nothing_read_is_still_an_entry(self):
+        entry = MaterialReading.entry({"name": "Bare", "family": "pbr", "maps": []}, files=["C:/t/a_Roughness.png"])
+        self.assertEqual(entry, {"name": "Bare", "family": "pbr", "maps": [], "files": ["C:/t/a_Roughness.png"]})
+
+
+class TestTheOlderEntry(unittest.TestCase):
+    """The shape hand-offs wrote before the reading, read for one release: its
+    files, and a channel for each (``slots``) that a receiver used only where
+    the file's name said no map type and no named file already held it."""
+
+    def _old(self, files, slots, **more):
+        return dict({"name": "Crate", "shader_type": "principled_bsdf", "fbx_material": "Crate", "objects": ["body"], "files": files, "slots": slots}, **more)
+
+    def test_an_entry_of_this_shape_is_itself(self):
+        entry = MaterialReading.entry(TestTheEntry.READING, files=["C:/t/x.png"], objects=["body"])
+        self.assertEqual(MaterialReading.from_entry(entry), entry)
+
+    def test_a_slot_whose_file_names_no_type_is_a_stated_map(self):
+        read = MaterialReading.from_entry(self._old(["C:/t/crate.png"], {"baseColor": "C:/t/crate.png"}))
+        self.assertEqual(read["maps"], [{"channel": "baseColor", "file": "C:/t/crate.png"}])
+        self.assertNotIn("files", read)
+        self.assertEqual(MaterialReading.check(read), [])
+
+    def test_a_slot_whose_file_names_a_type_is_left_to_the_name(self):
+        """The name stood over the slot: a packed map wired into the metallic input is still its packing."""
+        read = MaterialReading.from_entry(self._old(["C:/t/Crate_MSAO.png"], {"metallic": "C:/t/Crate_MSAO.png"}))
+        self.assertEqual(read["maps"], [])
+        self.assertEqual(read["files"], ["C:/t/Crate_MSAO.png"])
+
+    def test_a_slot_a_named_file_already_holds_is_not_stated(self):
+        read = MaterialReading.from_entry(
+            self._old(["C:/t/Crate_BaseColor.png", "C:/t/crate.png"], {"baseColor": "C:/t/crate.png"})
+        )
+        self.assertEqual(read["maps"], [])
+        self.assertEqual(read["files"], ["C:/t/Crate_BaseColor.png", "C:/t/crate.png"])
+
+    def test_what_bound_it_is_read_by_its_newer_name(self):
+        read = MaterialReading.from_entry(self._old([], {}, fbx_material="Crate_fbxsafe", shader_type="gltf_pbr"))
+        self.assertEqual(read["carrier_material"], "Crate_fbxsafe")
+        self.assertEqual((read["family"], read["shader_type"], read["objects"]), ("pbr", "gltf_pbr", ["body"]))
+        self.assertNotIn("slots", read)
+        self.assertNotIn("fbx_material", read)
+        self.assertNotIn("carrier_material", MaterialReading.from_entry(self._old([], {})))
+
+    def test_a_host_shaders_entry_reads_as_the_pbr_family(self):
+        self.assertEqual(MaterialReading.from_entry(self._old([], {}, shader_type="StingrayPBS"))["family"], "pbr")
+
+
+class TestPlacement(unittest.TestCase):
+    """How a receiver takes an entry: a file whose name says what the reading
+    states of it goes to the engine by that name (only a name tells a packing
+    a sampler hides), unless the shader builds its maps as stated; any other
+    stated map is built from its path."""
+
+    def _place(self, maps, files=()):
+        return MaterialReading.placement({"name": "m", "family": "pbr", "maps": maps, "files": list(files)})
+
+    def test_a_file_named_for_what_it_states_goes_by_name(self):
+        maps = [
+            {"channel": "baseColor", "file": "C:/t/Crate_BaseColor.png"},
+            {"channel": "roughness", "file": "C:/t/Crate_ORM.png", "output": "g"},
+            {"channel": "metallic", "file": "C:/t/Crate_ORM.png", "output": "b"},
+            {"channel": "normal", "file": "C:/t/Crate_Normal_DirectX.png"},
+            {"channel": "bump", "file": "C:/t/Crate_Height.png"},
+        ]
+        placed = self._place(maps)
+        self.assertEqual(
+            placed["named"],
+            ["C:/t/Crate_BaseColor.png", "C:/t/Crate_ORM.png", "C:/t/Crate_Normal_DirectX.png", "C:/t/Crate_Height.png"],
+        )
+        self.assertEqual(placed["stated"], [])
+
+    def test_a_scalar_read_whole_or_from_red_is_one_read(self):
+        """A host that feeds a scalar from an image's red states a gray map whole."""
+        for read in ({}, {"output": "r"}, {"output": "rgb"}):
+            placed = self._place([dict({"channel": "roughness", "file": "C:/t/Crate_Roughness.png"}, **read)])
+            self.assertEqual(placed["named"], ["C:/t/Crate_Roughness.png"], read)
+
+    def test_a_packed_name_may_say_more_than_the_reading_states(self):
+        """A sampler that takes the whole packed image: its reader sees one channel."""
+        placed = self._place([{"channel": "metallic", "file": "C:/t/Crate_MSAO.png"}])
+        self.assertEqual((placed["named"], placed["stated"]), (["C:/t/Crate_MSAO.png"], []))
+
+    def test_a_gloss_map_goes_by_name_only_where_it_is_stated_inverted(self):
+        inverted = {"channel": "roughness", "file": "C:/t/Crate_Glossiness.png", "scale": -1.0, "bias": 1.0}
+        self.assertEqual(self._place([inverted])["named"], ["C:/t/Crate_Glossiness.png"])
+        plain = {"channel": "roughness", "file": "C:/t/Crate_Glossiness.png"}
+        self.assertEqual(self._place([plain]), {"named": [], "stated": [plain], "left": []})
+
+    def test_a_file_whose_name_says_nothing_is_built_as_stated(self):
+        maps = [
+            {"channel": "baseColor", "file": "C:/t/crate.png"},
+            {"channel": "roughness", "file": "C:/t/pack.png", "output": "g", "scale": -1.0, "bias": 1.0},
+        ]
+        self.assertEqual(self._place(maps), {"named": [], "stated": maps, "left": []})
+
+    def test_a_file_whose_name_says_otherwise_is_built_as_stated(self):
+        wrong_channel = [{"channel": "metallic", "file": "C:/t/Crate_Roughness.png"}]
+        self.assertEqual(self._place(wrong_channel)["stated"], wrong_channel)
+        wrong_component = [
+            {"channel": "roughness", "file": "C:/t/Crate_ORM.png", "output": "g"},
+            {"channel": "metallic", "file": "C:/t/Crate_ORM.png", "output": "r"},
+        ]
+        placed = self._place(wrong_component)
+        self.assertEqual((placed["named"], placed["stated"]), ([], wrong_component))
+
+    def test_a_file_no_map_states_goes_by_name(self):
+        placed = self._place([{"channel": "baseColor", "file": "C:/t/crate.png"}], ["C:/t/Crate_Emissive.png", "C:/t/notes.png"])
+        self.assertEqual(placed["named"], ["C:/t/Crate_Emissive.png", "C:/t/notes.png"])
+        self.assertEqual(placed["left"], [])
+
+    def test_a_file_no_map_states_never_takes_a_channel_a_map_drives(self):
+        """An image left unwired in the source graph, named for a channel another image is stated on."""
+        maps = [{"channel": "roughness", "file": "C:/t/Crate_ORM.png", "output": "g"}]
+        placed = self._place(maps, ["C:/t/Crate_Roughness.png", "C:/t/Crate_Emissive.png"])
+        self.assertEqual(placed["named"], ["C:/t/Crate_ORM.png", "C:/t/Crate_Emissive.png"])
+        self.assertEqual(placed["left"], ["C:/t/Crate_Roughness.png"])
+
+    def test_a_file_the_shader_builds_as_stated_needs_no_name(self):
+        """A shader that takes any read of an image through nodes: its engine
+        prepares nothing for it, so the file is used where it lives."""
+        maps = [
+            {"channel": "baseColor", "file": "C:/t/Crate_BaseColor.png"},
+            {"channel": "roughness", "file": "C:/t/Crate_Glossiness.png", "scale": -1.0, "bias": 1.0},
+            {"channel": "normal", "file": "C:/t/Crate_Normal_DirectX.png"},
+        ]
+        entry = {"name": "m", "family": "pbr", "maps": maps, "files": ["C:/t/Crate_Emissive.png"]}
+        placed = MaterialReading.placement(entry, built=lambda stated: True)
+        self.assertEqual(placed, {"named": ["C:/t/Crate_Emissive.png"], "stated": maps, "left": []})
+        asked = []
+        MaterialReading.placement(entry, built=lambda stated: asked.append(stated) or True)
+        self.assertEqual(asked, maps, "asked of each map, as the entry states it")
+
+    def test_a_file_with_a_map_the_shader_does_not_build_goes_by_name_whole(self):
+        """A packed image one of whose maps the shader has no input for: the
+        engine takes the file by its name, every map of it."""
+        packed = [
+            {"channel": "ambientOcclusion", "file": "C:/t/Crate_ORM.png", "output": "r"},
+            {"channel": "roughness", "file": "C:/t/Crate_ORM.png", "output": "g"},
+            {"channel": "metallic", "file": "C:/t/Crate_ORM.png", "output": "b"},
+        ]
+        color = {"channel": "baseColor", "file": "C:/t/Crate_BaseColor.png"}
+        placed = MaterialReading.placement(
+            {"name": "m", "family": "pbr", "maps": [color] + packed},
+            built=lambda stated: stated["channel"] != "ambientOcclusion",
+        )
+        self.assertEqual(placed, {"named": ["C:/t/Crate_ORM.png"], "stated": [color], "left": []})
+
+    def test_a_name_that_tells_a_component_a_plain_read_hides_keeps_the_file(self):
+        """A host that feeds every scalar from an image's red states a packed
+        map's red as the whole image: only the name tells the component, so
+        the engine takes the file by it, whatever the shader builds."""
+        plain = [{"channel": "metallic", "file": "C:/t/Crate_MSAO.png"}]
+        placed = MaterialReading.placement({"name": "m", "family": "pbr", "maps": plain}, built=lambda stated: True)
+        self.assertEqual((placed["named"], placed["stated"]), (["C:/t/Crate_MSAO.png"], []))
+        split = [{"channel": "metallic", "file": "C:/t/Crate_MSAO.png", "output": "r"}]
+        placed = MaterialReading.placement({"name": "m", "family": "pbr", "maps": split}, built=lambda stated: True)
+        self.assertEqual((placed["named"], placed["stated"]), ([], split))
+
+    def test_a_packed_file_is_built_as_stated_though_its_name_says_more(self):
+        """A glTF's roughness and metal in one image: the name (ORM) also says
+        occlusion in red, which nothing states, so nothing reads it."""
+        maps = [
+            {"channel": "roughness", "file": "C:/t/Crate_ORM.png", "output": "g"},
+            {"channel": "metallic", "file": "C:/t/Crate_ORM.png", "output": "b"},
+        ]
+        placed = MaterialReading.placement({"name": "m", "family": "pbr", "maps": maps}, built=lambda stated: True)
+        self.assertEqual(placed, {"named": [], "stated": maps, "left": []})
+
+    def test_a_map_no_name_places_is_built_as_stated_whatever_the_shader_builds(self):
+        maps = [{"channel": "roughness", "file": "C:/t/pack.png", "output": "g"}]
+        placed = MaterialReading.placement({"name": "m", "family": "pbr", "maps": maps}, built=lambda stated: False)
+        self.assertEqual(placed, {"named": [], "stated": maps, "left": []})
+
+    def test_the_older_shape_is_placed_as_it_was(self):
+        old = {
+            "name": "Crate",
+            "shader_type": "maya",
+            "fbx_material": "Crate",
+            "objects": [],
+            "files": ["C:/t/Crate_Normal.png", "C:/t/crate.png"],
+            "slots": {"normal": "C:/t/Crate_Normal.png", "baseColor": "C:/t/crate.png"},
+        }
+        placed = MaterialReading.placement(old)
+        self.assertEqual(placed["named"], ["C:/t/Crate_Normal.png"])
+        self.assertEqual(placed["stated"], [{"channel": "baseColor", "file": "C:/t/crate.png"}])
 
 
 class TestATileSet(unittest.TestCase):

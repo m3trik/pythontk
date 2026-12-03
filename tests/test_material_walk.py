@@ -633,6 +633,18 @@ class TestFromADocument(unittest.TestCase):
         self.assertIn("Tangent", reading["unread"][0])
         self.assertEqual(MaterialReading.check(reading), [])
 
+    def test_a_shader_input_its_row_sets_aside_is_not_said(self):
+        """An input a host feeds for itself (a lookup table, the engine's own
+        holder of a packed map) is no map of the material nobody could place."""
+        table = dict(TABLE, Surface=dict(TABLE["Surface"], inputs=dict(TABLE["Surface"]["inputs"], Lookup=None)))
+        document = _document(
+            [{"id": "Tex", "type": "Picture", "image": {"file": "t.png"}}, {"id": "Shader", "type": "Surface"}],
+            [("Tex", "Color", "Shader", "Lookup"), ("Tex", "Color", "Shader", "Base Color")],
+        )
+        reading = MaterialWalk.read(MaterialWalk.graph(document, table), name="m")
+        self.assertEqual(reading["maps"], [{"channel": "baseColor", "file": "t.png"}])
+        self.assertNotIn("unread", reading)
+
     def test_a_group_is_opened(self):
         """A group's tree is listed under the group's id, joined to the graph
         through its own input and output nodes."""

@@ -285,7 +285,9 @@ class MaterialWalk:
         name. A node with a ``tree`` (a group) is opened: its nodes are listed
         under its id (``wear/grime``) and its links joined to the graph's
         through the tree's input and output nodes. A link into a shader input
-        the table names no channel for is left out and said in ``unread``.
+        the table names no channel for is left out and said in ``unread``;
+        into one its row lists with no channel (``None``: an input the host
+        feeds for itself, no map of the material), left out and not said.
 
         A component end is named by its own plug where the row names it (an
         image's red), else by the plug it is a component of: on a shader's
@@ -351,7 +353,9 @@ class MaterialWalk:
             given, into_inverse, lane = named(dst, "inputs", slot, in_part)
             if kinds.get(dst) == "shader":
                 if given is None:
-                    unread.append(f"{slot}: no channel of a reading takes this input of the shader")
+                    # One its row lists with no channel is set aside: fed by the host for itself.
+                    if slot not in ((entries.get(dst) or {}).get("inputs") or {}):
+                        unread.append(f"{slot}: no channel of a reading takes this input of the shader")
                     continue
                 lane = None
             elif kinds.get(dst) in steps:

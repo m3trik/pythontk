@@ -1418,6 +1418,63 @@ class MapRegistry(SingletonMixin):
         """
         return next((t for t in cls.NORMAL_TYPES if t in available), None)
 
+    # Map types that are another spelling of a logical channel's map: the
+    # channel, and whether the file holds its inverse (a gloss map is the
+    # roughness inverted). A height map reaches a surface as its bump.
+    CHANNEL_ALTERNATES = {
+        "Diffuse": ("baseColor", False),
+        "Normal_OpenGL": ("normal", False),
+        "Normal_DirectX": ("normal", False),
+        "Height": ("bump", False),
+        "Glossiness": ("roughness", True),
+        "Smoothness": ("roughness", True),
+    }
+
+    @classmethod
+    def channel_reads(cls, map_type: Optional[str]) -> Dict[str, Dict[str, Any]]:
+        """``{logical channel: how it is read}`` for a file of *map_type*: what
+        a file's name says of it, in the terms a material's reading states a
+        map (``UsdUVTexture``'s: ``{}`` the whole image, ``{"output": "g"}`` one
+        component, with ``"scale": -1.0, "bias": 1.0`` where the file holds the
+        channel's inverse).
+
+        The join :attr:`LOGICAL_CHANNEL_TYPES` makes from a channel to its map
+        type, read the other way, a packed type by its declared ``channels``
+        layout. A type no reading has a channel for (a displacement), or a
+        name that is no type, reads as ``{}``.
+        """
+
+        def one(name: str) -> Optional[Tuple[str, bool]]:
+            """``(channel, inverted)`` of an unpacked type."""
+            if name in cls.CHANNEL_ALTERNATES:
+                return cls.CHANNEL_ALTERNATES[name]
+            if name in cls.LOBE_TYPE_CHANNELS:
+                return cls.LOBE_TYPE_CHANNELS[name], False
+            for channel, held in cls.LOGICAL_CHANNEL_TYPES.items():
+                if held == name:
+                    return channel, False
+            return None
+
+        def read(found: Tuple[str, bool], component: str = "RGB") -> Dict[str, Any]:
+            stated: Dict[str, Any] = {} if component.upper() == "RGB" else {"output": component.lower()}
+            if found[1]:
+                stated.update(scale=-1.0, bias=1.0)
+            return stated
+
+        if not map_type:
+            return {}
+        entry = cls().get(map_type)
+        layout = dict(getattr(entry, "channels", None) or {})
+        if not layout:
+            found = one(str(map_type))
+            return {found[0]: read(found)} if found else {}
+        reads: Dict[str, Dict[str, Any]] = {}
+        for component, carried in layout.items():
+            found = one(str(carried).rstrip("?"))
+            if found:
+                reads[found[0]] = read(found, component)
+        return reads
+
     @classmethod
     def resolve_type_from_channel(cls, channel: str) -> Optional[str]:
         """Canonical map type for a logical shader channel, or None if unmapped.

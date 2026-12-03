@@ -61,6 +61,8 @@ from pythontk.file_utils.mesh_convert._fbx_writer import (
     FbxNode,
     FbxWriter,
 )
+from pythontk.core_utils.engines.scene_export.material_reading import MaterialReading
+from pythontk.core_utils.engines.scene_export.material_record import MaterialFamilies
 from pythontk.file_utils.lod_chain import LodChain
 from pythontk.file_utils.mesh_convert.glb.edit import GlbEdit
 from pythontk.file_utils.mesh_convert.glb.lods import GlbLods
@@ -139,6 +141,16 @@ _ROLE_ROUGHNESS = "Roughness"
 _ROLE_OCCLUSION = "Occlusion"
 _ROLE_NORMAL = "Normal"
 _ROLE_EMISSION = "Emission Color"
+
+# The channels each texture slot of a glTF material drives, in a reading's
+# terms; the component each is read from is ``MaterialFamilies.GLTF_OUTPUTS``.
+_SLOT_CHANNELS = {
+    "base": ("baseColor", "opacity"),
+    "mr": ("roughness", "metallic"),
+    "normal": ("normal",),
+    "occlusion": ("ambientOcclusion",),
+    "emissive": ("emission",),
+}
 
 _IMAGE_KINDS = {
     "image/png": "png",
@@ -923,22 +935,23 @@ class _GltfToFbx(object):
             if not entries:
                 continue
             listed: List[str] = []
-            slot_paths: Dict[str, str] = {}
+            maps: List[Dict[str, Any]] = []
             for slot, image, _ in entries:
                 path = files.get(image)
                 if not path:
                     continue
                 if path not in listed:
                     listed.append(path)
-                channel = {
-                    "base": "baseColor",
-                    "normal": "normal",
-                    "emissive": "emission",
-                }.get(slot)
-                if channel:
-                    slot_paths[channel] = path
-                if slot == "base" and mat.get("alphaMode", "OPAQUE") != "OPAQUE":
-                    slot_paths["opacity"] = path
+                # Each role glTF reads of the image, by the component it reads
+                # it from; a base color's alpha is the opacity only where the
+                # material blends or cuts out.
+                for channel in _SLOT_CHANNELS[slot]:
+                    if channel == "opacity" and mat.get("alphaMode", "OPAQUE") == "OPAQUE":
+                        continue
+                    stated = {"channel": channel, "file": path}
+                    if channel in MaterialFamilies.GLTF_OUTPUTS:
+                        stated["output"] = MaterialFamilies.GLTF_OUTPUTS[channel]
+                    maps.append(stated)
                 prop = {
                     "base": "DiffuseColor",
                     "normal": "NormalMap",
@@ -948,15 +961,14 @@ class _GltfToFbx(object):
                     if path not in textures:
                         textures[path] = self._texture(path)
                     self._link(textures[path], mat_id, prop)
+            # The material's reading and what binds it; its objects are
+            # added per model in ``_models``.
             self.manifest_materials.append(
-                {
-                    "name": name,
-                    "shader_type": "gltf_pbr",
-                    "fbx_material": name,
-                    "objects": [],  # filled per model in _models
-                    "files": listed,
-                    "slots": slot_paths,
-                }
+                MaterialReading.entry(
+                    {"name": name, "family": "pbr", "maps": maps},
+                    files=listed,
+                    shader_type="gltf_pbr",
+                )
             )
         self.report["textures"] = sum(1 for p in files.values() if p)
         self.report["textures_missing"] = sum(1 for p in files.values() if not p)
@@ -1215,7 +1227,7 @@ class _GltfToFbx(object):
         }
         has_children = set(self.parent.values())
         taken = set(self.names.values())
-        by_material = {e["fbx_material"]: e for e in self.manifest_materials}
+        by_material = {e["name"]: e for e in self.manifest_materials}
         for i in self.order:
             name = self.names[i]
             heights = None
@@ -1245,7 +1257,7 @@ class _GltfToFbx(object):
                 for slot in geo["slots"]:
                     self._link(self.material_ids[slot], model_id)
                     entry = by_material.get(self.material_names[slot])
-                    if entry is not None and name not in entry["objects"]:
+                    if entry is not None and name not in entry.setdefault("objects", []):
                         entry["objects"].append(name)
             if i in self.skinned_nodes and i in has_children:
                 # Its children still inherit that transform: a Null pivot in

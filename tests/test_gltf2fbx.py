@@ -21,6 +21,7 @@ import unittest
 import zlib
 from unittest import mock
 
+from pythontk.core_utils.engines.scene_export.material_reading import MaterialReading
 from pythontk.core_utils.handoff.manifest import HandoffManifest
 from pythontk.file_utils.mesh_convert import _gltf2fbx
 from pythontk.file_utils.mesh_convert._mesh_convert import MeshConvert
@@ -676,11 +677,29 @@ class Gltf2FbxTestCase(unittest.TestCase):
         entries = manifest.get(HandoffManifest.MATERIALS)
         self.assertEqual([e["name"] for e in entries], ["Mat_A"])
         entry = entries[0]
-        names = sorted(os.path.basename(f) for f in entry["files"])
-        self.assertEqual(names, ["Mat_A_Base_Color.png", "Mat_A_ORM.png"])
-        self.assertTrue(all(os.path.isfile(f) for f in entry["files"]))
+        # The entry is the material's reading: each image by the channel it
+        # drives and the component glTF reads that role from.
         self.assertEqual(
-            os.path.basename(entry["slots"]["baseColor"]), "Mat_A_Base_Color.png"
+            {
+                m["channel"]: (os.path.basename(m["file"]), m.get("output"))
+                for m in entry["maps"]
+            },
+            {
+                "baseColor": ("Mat_A_Base_Color.png", None),
+                "roughness": ("Mat_A_ORM.png", "g"),
+                "metallic": ("Mat_A_ORM.png", "b"),
+                "ambientOcclusion": ("Mat_A_ORM.png", "r"),
+            },
+        )
+        self.assertTrue(all(os.path.isfile(m["file"]) for m in entry["maps"]))
+        self.assertEqual((entry["family"], entry["shader_type"]), ("pbr", "gltf_pbr"))
+        self.assertEqual(MaterialReading.check(entry), [])
+        # Every name says what is stated of its file, so a receiver's engine
+        # takes both by name.
+        placed = MaterialReading.placement(entry)
+        self.assertEqual(
+            (sorted(os.path.basename(f) for f in placed["named"]), placed["stated"]),
+            (["Mat_A_Base_Color.png", "Mat_A_ORM.png"], []),
         )
         self.assertEqual(sorted(entry["objects"]), ["Box_001", "Box_001_001"])
         self.assertEqual(
@@ -727,7 +746,11 @@ class Gltf2FbxTestCase(unittest.TestCase):
     def _assert_png_red(self, manifest):
         from PIL import Image
 
-        base = manifest.get(HandoffManifest.MATERIALS)[0]["slots"]["baseColor"]
+        base = next(
+            m["file"]
+            for m in manifest.get(HandoffManifest.MATERIALS)[0]["maps"]
+            if m["channel"] == "baseColor"
+        )
         self.assertTrue(base.endswith("Mat_A_Base_Color.png"), base)
         with Image.open(base) as im:
             self.assertEqual(im.format, "PNG")
@@ -831,7 +854,8 @@ class Gltf2FbxTestCase(unittest.TestCase):
     def test_a_gltf_with_an_external_buffer_converts_the_same(self):
         _, fbx, manifest, _ = self._convert(gltf=True)
         self.assertEqual(len(self._models(fbx)), 8)
-        self.assertEqual(len(manifest.get(HandoffManifest.MATERIALS)[0]["files"]), 2)
+        maps = manifest.get(HandoffManifest.MATERIALS)[0]["maps"]
+        self.assertEqual(len({m["file"] for m in maps}), 2)
 
     def test_compressed_geometry_is_refused_before_anything_is_written(self):
         builder = scene_builder(animated=False)

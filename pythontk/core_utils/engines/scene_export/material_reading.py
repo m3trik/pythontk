@@ -8,9 +8,11 @@ the logical channel it drives -- with how the image reaches the channel, where
 the graph says more than "all of it". It is what
 :meth:`MaterialFamilies.statement` reduces to glTF's model for a delivery, and,
 with what binds it to a scene (the objects that wear it, the carrier's name for
-it, the source shader's type, what the reader could not place), the entry a
-hand-off's manifest holds for a material. One shape, declared here, so a
-delivery and a hand-off describe one material in one vocabulary.
+it, the source shader's type, what the reader could not place, the images no
+map states), the entry a hand-off's manifest holds for a material
+(:meth:`MaterialReading.entry`). One shape, declared here, so a delivery and a
+hand-off describe one material in one vocabulary; a receiver asks
+:meth:`MaterialReading.placement` how its engine takes one.
 
 Nothing here is a vocabulary of its own:
 
@@ -25,8 +27,9 @@ Nothing here is a vocabulary of its own:
   ``unread``.
 """
 
+import os
 from dataclasses import dataclass
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional
 
 from pythontk.core_utils.engines.scene_export.material_record import MaterialFamilies
 from pythontk.core_utils.schema_spec import SchemaSpec
@@ -142,6 +145,26 @@ class MaterialReading(SchemaSpec):
             "images mixed into one channel, a procedural), for a receiver to name."
         )
     )
+    files: List[str] = _field(
+        help=(
+            "The material's images no map states (its reader could not place "
+            "them): a receiver places each by its file's name."
+        )
+    )
+
+    #: A hand-off entry's keys, in the order it is written.
+    _ENTRY_ORDER = (
+        "name",
+        "family",
+        "props",
+        "maps",
+        "unlit",
+        "files",
+        "objects",
+        "carrier_material",
+        "shader_type",
+        "unread",
+    )
 
     @classmethod
     def check(cls, reading: Any) -> List[str]:
@@ -151,26 +174,175 @@ class MaterialReading(SchemaSpec):
         name or a second map on one, an output UsdUVTexture has not)."""
         return list(cls.validate(reading).errors)
 
+    # ------------------------------------------------- a hand-off's entry
     @staticmethod
-    def slots(reading: Any) -> Dict[str, str]:
-        """``{channel: file}``: *reading*'s maps as a hand-off entry of the
-        older shape states them (its ``slots``).
+    def _same_file(file: Any) -> str:
+        """*file* as two spellings of one path compare."""
+        return os.path.normcase(os.path.normpath(str(file)))
 
-        That shape says which file drives a channel and never how it is read,
-        so only a map a receiver of it wires right is stated: one read whole,
-        an alpha driving opacity, or a red (what a host that feeds a scalar
-        from one component reads of a gray map), with no scale or bias. Any
-        other map is left out: its file still crosses in the entry's ``files``
-        and is placed by its name, as it was before a reading stated paths.
+    @classmethod
+    def entry(
+        cls,
+        reading: Mapping[str, Any],
+        files: Iterable[str] = (),
+        spell: Optional[Callable[[str], Optional[str]]] = None,
+        objects: Optional[Iterable[str]] = None,
+        carrier_material: Optional[str] = None,
+        shader_type: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """The entry a hand-off's manifest holds for a material: *reading*,
+        bound to the scene it is sent from.
+
+        Parameters:
+            reading: The material as its reader states it; left as it was.
+            files: Every image file of the material, as the receiver opens
+                each. Those no map states are the entry's ``files``.
+            spell: ``spell(file)``: a stated map's file as the receiver opens
+                it, or ``None`` where it is not there to open; that map is
+                then left out and said in ``unread``. Absent: as stated.
+            objects: The objects that wear it, as the carrier names them.
+            carrier_material: The material's name in the carrier file; stated
+                only where it is not the material's own.
+            shader_type: The source shader's own type.
         """
-        found: Dict[str, str] = {}
-        for stated in (reading or {}).get("maps") or ():
-            channel, file = stated.get("channel"), stated.get("file")
-            read = MaterialFamilies.read_of(stated)
-            plain = not read or read == {"output": "r"} or (channel == "opacity" and read == {"output": "a"})
-            if channel and file and plain:
-                found[str(channel)] = str(file)
-        return found
+        found: Dict[str, Any] = {key: value for key, value in reading.items() if key != "maps"}
+        maps: List[Dict[str, Any]] = []
+        unread = list(reading.get("unread") or ())
+        for stated in reading.get("maps") or ():
+            file = spell(stated.get("file")) if spell else stated.get("file")
+            if file:
+                maps.append(dict(stated, file=file))
+            else:
+                unread.append(f"{stated.get('channel')}: its image is not there to open ({stated.get('file')})")
+        held = {cls._same_file(stated["file"]) for stated in maps}
+        loose: List[str] = []
+        for file in files or ():
+            if file and cls._same_file(file) not in held:
+                held.add(cls._same_file(file))
+                loose.append(str(file))
+        found["maps"] = maps
+        found.update(
+            files=loose,
+            objects=list(objects) if objects is not None else None,
+            carrier_material=carrier_material if carrier_material != reading.get("name") else None,
+            shader_type=shader_type,
+            unread=unread,
+        )
+        kept = {key: value for key, value in found.items() if key == "maps" or value not in (None, [], {}, "")}
+        order = {key: index for index, key in enumerate(cls._ENTRY_ORDER)}
+        return dict(sorted(kept.items(), key=lambda item: order.get(item[0], len(order))))
+
+    @classmethod
+    def from_entry(cls, entry: Mapping[str, Any]) -> Dict[str, Any]:
+        """*entry* in this shape: itself, or, of the shape hand-offs wrote
+        before the reading (``{name, shader_type, fbx_material, objects,
+        files, slots}``, read for one release), what a receiver made of it.
+
+        That shape's ``slots`` said which file fed a channel and never how,
+        and a receiver used one only for a file whose name said no map type,
+        on a channel no named file already held: so those alone are stated
+        maps (read whole), and every other file is left to its name.
+        """
+        if "maps" in entry:
+            return dict(entry)
+        from pythontk.core_utils.engines.textures.map_factory._map_factory import MapFactory
+        from pythontk.core_utils.engines.textures.map_registry import MapRegistry
+
+        files = [str(file) for file in entry.get("files") or () if file]
+        slots = {channel: str(file) for channel, file in (entry.get("slots") or {}).items() if file}
+        types = MapFactory.resolve_map_types(list(dict.fromkeys(files + list(slots.values()))))
+        named = {map_type for map_type in types.values() if map_type}
+        maps = [
+            {"channel": channel, "file": file}
+            for channel, file in slots.items()
+            if types.get(file) is None
+            and MapRegistry.resolve_type_from_channel(channel) not in (None, *named)
+        ]
+        shader_type = entry.get("shader_type")
+        return cls.entry(
+            {"name": entry.get("name") or "", "family": cls.family_of(shader_type) or "pbr", "maps": maps},
+            files=files,
+            objects=entry.get("objects"),
+            carrier_material=entry.get("fbx_material") or None,
+            shader_type=shader_type,
+        )
+
+    @classmethod
+    def placement(
+        cls,
+        entry: Mapping[str, Any],
+        built: Optional[Callable[[Mapping[str, Any]], bool]] = None,
+    ) -> Dict[str, Any]:
+        """How a receiver's engine takes *entry* (of either shape,
+        :meth:`from_entry`): ``{"named", "stated", "left"}``.
+
+        - ``named``: the files it classifies by name, as it does a folder of
+          textures, with whatever it prepares of them. A stated map's file is
+          one where its name says what the reading states of it
+          (``MapRegistry.channel_reads``; a scalar read whole or from red is
+          one read) and may say more: only a name tells a packing a sampler
+          hides. So is each of the entry's ``files``.
+        - ``stated``: every other map, for the engine to build from its path
+          (the output read, an inversion), its image used where it lives.
+        - ``left``: the ``files`` named for a channel a map drives: an image
+          the source left unwired never takes a stated map's place.
+
+        Parameters:
+            entry: The manifest's entry for the material.
+            built: ``built(stated)``: whether the receiving shader builds that
+                map as stated, from the image as it is. A file whose every map
+                it builds needs no name and nothing prepared: its maps are
+                ``stated``, and what else its name says of it, which nothing
+                states, is not read. One whose name tells a component its
+                stated read does not (a host that feeds a scalar from an
+                image's red states that read whole) keeps its name. Absent:
+                none is built so (a shader that binds images its engine
+                prepares), and a name places all it can.
+        """
+        from pythontk.core_utils.engines.textures.map_factory._map_factory import MapFactory
+        from pythontk.core_utils.engines.textures.map_registry import MapRegistry
+
+        entry = cls.from_entry(entry)
+        maps = [stated for stated in entry.get("maps") or () if stated.get("file") and stated.get("channel")]
+        loose = [str(file) for file in entry.get("files") or () if file]
+        types = MapFactory.resolve_map_types(list(dict.fromkeys([str(m["file"]) for m in maps] + loose)))
+        registry = MapRegistry()
+
+        def read_of(stated: Mapping[str, Any], channel: str) -> Dict[str, Any]:
+            """A read as two of them compare: whole, or from red for a scalar, is one."""
+            found = MaterialFamilies.read_of(stated)
+            held = registry.get(MapRegistry.resolve_type_from_channel(channel))
+            if found.get("output") == "r" and held is not None and held.mode == "L":
+                found.pop("output")
+            return found
+
+        by_file: Dict[str, List[Mapping[str, Any]]] = {}
+        for stated in maps:
+            by_file.setdefault(str(stated["file"]), []).append(stated)
+        named: List[str] = []
+        as_stated: List[Mapping[str, Any]] = []
+        for file, own in by_file.items():
+            says = MapRegistry.channel_reads(types.get(file))
+            says_the_same = all(
+                m["channel"] in says and read_of(m, m["channel"]) == read_of(says[m["channel"]], m["channel"])
+                for m in own
+            )
+            # Built as stated only where the name tells no more of a read than its map states.
+            as_built = (
+                built is not None
+                and says_the_same
+                and all(MaterialFamilies.read_of(m) == MaterialFamilies.read_of(says[m["channel"]]) for m in own)
+                and all(built(m) for m in own)
+            )
+            if says_the_same and not as_built:
+                named.append(file)
+            else:
+                as_stated.extend(own)
+        driven = {str(stated["channel"]) for stated in maps}
+        left: List[str] = []
+        for file in loose:
+            (left if driven & set(MapRegistry.channel_reads(types.get(file))) else named).append(file)
+        return {"named": named, "stated": [stated for stated in maps if stated in as_stated], "left": left}
 
     @staticmethod
     def family_of(shader_type: Optional[str]) -> Optional[str]:
