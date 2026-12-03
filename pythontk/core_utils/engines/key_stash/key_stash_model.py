@@ -351,6 +351,9 @@ class KeyStash(_KeyStashInternal):
         self.active_preview: Optional[Dict[str, Any]] = None
         self._listeners: List[Callable[[StashChanged], None]] = []
         self._dirty = False
+        # Another stash took this one's place as the active one (invalidate):
+        # it writes nothing from then on (save).
+        self._replaced = False
         self._batch_depth = 0
         self._batch_pending = False
         self._next_id = max((c.clip_id for c in self.clips), default=0) + 1
@@ -525,8 +528,15 @@ class KeyStash(_KeyStashInternal):
         told.  On one whose keys stay on their frames (Blender) the new rate is
         recorded and nothing moves -- the shot store's rule
         (``ShotStore.rescale_to_fps``).
+
+        An empty stash (:meth:`is_empty`) holds no key time: the new rate is
+        recorded as the one its next clip's times are read at, and nothing is
+        written (a scene that stashed nothing gets no record).
         """
         new_fps = float(new_fps)
+        if self.is_empty():
+            self.scene_fps = new_fps
+            return
         if not self.HOST.keys_keep_time:
             if abs(new_fps - self.scene_fps) < 0.01:
                 return
@@ -568,7 +578,14 @@ class KeyStash(_KeyStashInternal):
             self.save()
 
     def save(self) -> None:
-        """Persist through the configured backend (no-op without one)."""
+        """Persist through the configured backend (no-op without one).
+
+        A stash another took the place of writes nothing: the record the
+        backend reaches is the next one's (a scene opened), and a flush it
+        queued before (Maya's, on idle) wrote this one's clips over it.
+        """
+        if self._replaced:
+            return
         backend = type(self)._persistence
         if backend is not None:
             backend.save(self.to_dict())
@@ -756,10 +773,10 @@ class KeyStash(_KeyStashInternal):
                 cls.set_persistence(backend)
         if cls._active is None:
             store = cls._load_record()
-            if store.clips:
-                current = store._scene_fps()
-                if abs(store.scene_fps - current) > 0.01:
-                    store.rescale_to_fps(current)
+            # A record with no clips only takes the rate (rescale_to_fps).
+            current = store._scene_fps()
+            if abs(store.scene_fps - current) > 0.01:
+                store.rescale_to_fps(current)
             cls._active = store
             store._on_activated()
         else:
@@ -869,7 +886,10 @@ class KeyStash(_KeyStashInternal):
 
     @classmethod
     def invalidate(cls) -> None:
-        """Drop the active store (scene changed); tell the invalidation listeners."""
+        """Drop the active store (scene changed); tell the invalidation listeners.
+        The dropped store writes nothing from then on (:meth:`save`)."""
+        if cls._active is not None:
+            cls._active._replaced = True
         cls._active = None
         for cb in list(cls._invalidation_listeners):
             try:

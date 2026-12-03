@@ -5739,5 +5739,236 @@ class TestRenamedBehaviors(unittest.TestCase):
         self.assertEqual(shot.metadata["behaviors"][0]["behavior"], "theirs")
 
 
+class TestRestorePointsHoldTheirTakes(_ShotTest):
+    """A restore point is the state it recorded: undo puts each take back
+    where it was, redo where the edit left it.  Bug: the point shared its take
+    records with the live shot, and the restore rebased the recorded takes by
+    the undone move, so an undone move shifted every take by the move."""
+
+    @staticmethod
+    def _takes(store):
+        return store.take_records(store.shot_by_id(0))
+
+    def test_undoing_a_move_keeps_the_takes_on_their_content(self):
+        store = ShotStore()
+        store.define_shot("A", 0, 100)
+        store.set_takes(0, [("Wave", 20, 60)])
+        with store.scene_edit("move"):
+            shot = store.shot_by_id(0)
+            shot.start, shot.end = 50.0, 150.0  # as ShotSequencer.slide_shot writes them
+        store.restore_boundary_snapshot()
+        self.assertEqual(self._takes(store), [{"name": "Wave", "start": 20.0, "end": 60.0}])
+        store.redo_boundary_snapshot()
+        shot = store.shot_by_id(0)
+        self.assertEqual((shot.start, shot.end), (50.0, 150.0))
+        self.assertEqual(self._takes(store), [{"name": "Wave", "start": 20.0, "end": 60.0}])
+
+    def test_undoing_a_trim_gives_a_cut_take_back_whole(self):
+        store = ShotStore()
+        store.define_shot("A", 0, 100)
+        store.set_takes(0, [("Wave", 0, 30)])
+        with store.scene_edit("trim"):
+            shot = store.shot_by_id(0)
+            old = (shot.start, shot.end)
+            shot.start = 20.0
+            store.rebase_takes(shot, *old)  # an edge drag: the keys stay
+        self.assertEqual(self._takes(store), [{"name": "Wave", "start": 0.0, "end": 10.0}])
+        store.restore_boundary_snapshot()
+        self.assertEqual(self._takes(store), [{"name": "Wave", "start": 0.0, "end": 30.0}])
+
+
+class TestAnEmptyStoreTakesTheScenesRate(_HostTest):
+    """A store with no shots holds no frame: a rate change makes the new rate
+    its own, without a write, so the first shots are saved under the rate they
+    were typed at.  Bug: the hosts skipped an empty store, it kept the rate it
+    opened at, and every reopen stretched the shots by the change."""
+
+    def _host(self, record):
+        class Clock(_FakeHost):
+            fps = 24.0
+
+            def scene_fps(self):
+                return self.fps
+
+        class Scene:
+            def load(self):
+                return record.get("data")
+
+            def save(self, data):
+                record["data"] = data
+
+        host = Clock()
+        host.backend = Scene()
+        ShotStore.set_host(host)
+        return host
+
+    def test_shots_typed_after_a_rate_change_reopen_where_they_were(self):
+        record = {}
+        host = self._host(record)
+        store = ShotStore.active()
+        host.fps = 30.0
+        store.rescale_to_fps(30.0)  # the host's frame-rate hook
+        self.assertNotIn("data", record)  # no shots: nothing is written
+        self.assertEqual(store.scene_fps, 30.0)
+        store.define_shot("Intro", 0, 120)
+        ShotStore.invalidate()
+        self.assertEqual([(s.start, s.end) for s in ShotStore.active().shots], [(0.0, 120.0)])
+
+    def test_a_loaded_record_with_no_shots_takes_the_scenes_rate(self):
+        record = {"data": {"scene_fps": 24.0, "shots": []}}
+        host = self._host(record)
+        host.fps = 30.0
+        store = ShotStore.active()
+        self.assertEqual(store.scene_fps, 30.0)
+        store.define_shot("Intro", 0, 120)
+        self.assertEqual(record["data"]["scene_fps"], 30.0)
+
+
+class TestAReplacedStoreWritesNothing(_HostTest):
+    """A store that is no longer the active one writes nothing: a write it
+    queued (Maya flushes on idle) lands in whatever record the backend reaches
+    by then.  Bug: scene A's queued flush wrote A's shots over scene B's."""
+
+    def _deferred(self, record):
+        queue = []
+
+        class Deferred(_FakeHost):
+            def schedule_flush(self, store):
+                queue.append(store._flush_dirty)
+
+        class Scene:
+            def load(self):
+                return record.get("data")
+
+            def save(self, data):
+                record["data"] = data
+
+        host = Deferred()
+        host.backend = Scene()
+        ShotStore.set_host(host)
+        return queue
+
+    def test_a_write_queued_before_a_scene_change_is_dropped(self):
+        record = {}
+        queue = self._deferred(record)
+        ShotStore.active().define_shot("SceneA", 0, 50)
+        record["data"] = {"shots": [{"shot_id": 0, "name": "SceneB", "start": 0, "end": 80}]}
+        ShotStore.invalidate()  # scene B opened
+        self.assertEqual([s.name for s in ShotStore.active().shots], ["SceneB"])
+        for flush in queue:
+            flush()  # idle
+        self.assertEqual([s["name"] for s in record["data"]["shots"]], ["SceneB"])
+
+    def test_a_store_replaced_by_set_active_writes_nothing_and_writes_again_once_back(self):
+        record = {}
+        queue = self._deferred(record)
+        first = ShotStore.active()
+        first.define_shot("First", 0, 50)
+        second = ShotStore()
+        ShotStore.set_active(second)
+        for flush in queue:
+            flush()
+        self.assertNotIn("data", record)
+        ShotStore.set_active(first)
+        first.save()
+        self.assertEqual([s["name"] for s in record["data"]["shots"]], ["First"])
+
+
+class TestListenersThatUnsubscribe(_ShotTest):
+    """A listener that unsubscribes while an event is delivered costs no other
+    listener that event (bug: the list was iterated as it shrank)."""
+
+    def test_the_next_store_listener_still_hears_it(self):
+        store = ShotStore()
+        heard = []
+
+        def first(_event):
+            heard.append("first")
+            store.remove_listener(first)
+
+        store.add_listener(first)
+        store.add_listener(lambda _event: heard.append("second"))
+        store.define_shot("A", 0, 10)
+        self.assertEqual(heard, ["first", "second"])
+
+    def test_the_next_invalidation_listener_still_hears_it(self):
+        heard = []
+
+        def first(_event):
+            heard.append("first")
+            ShotStore.remove_invalidation_listener(first)
+
+        ShotStore.add_invalidation_listener(first)
+        ShotStore.add_invalidation_listener(lambda _event: heard.append("second"))
+        ShotStore.invalidate()
+        self.assertEqual(heard, ["first", "second"])
+
+
+class TestAnEditWhoseStepNeverOpened(_ShotTest):
+    """An edit whose undo step the host could not open ran nothing, so it
+    leaves no restore point and costs no redo (bug: the point stayed, and the
+    next undo restored a state no edit had left)."""
+
+    def test_it_leaves_the_ledger_as_it_was(self):
+        class Refusing(shot_model.PureShotsHost):
+            refuse = False
+
+            @contextmanager
+            def undo_step(self, store, label, snapshot):
+                if self.refuse:
+                    raise RuntimeError("could not open the undo chunk")
+                with super().undo_step(store, label, snapshot) as edit:
+                    yield edit
+
+        host = Refusing()
+        store = ShotStore(host=host)
+        store.define_shot("A", 0, 10)
+        with store.scene_edit("grow"):
+            store.update_shot(0, end=20)
+        store.restore_boundary_snapshot()  # a redo now waits
+        host.refuse = True
+        with self.assertRaises(RuntimeError):
+            with store.scene_edit("move"):
+                pass
+        self.assertFalse(store.has_boundary_snapshot())
+        self.assertTrue(store.has_boundary_snapshot(redo=True))
+
+
+class TestRemovingAnObjectFromShots(_ShotTest):
+    """Removing an object is a member edit like any other: the listeners hear
+    it, and the object leaves every set that names a member."""
+
+    def test_it_is_heard_and_leaves_every_object_set(self):
+        store = ShotStore()
+        store.define_shot("A", 0, 10, objects=["a", "b"])
+        store.add_system_members(0, ["c"])
+        for attr in ShotStore.OBJECT_SETS:
+            getattr(store, attr).add("a")
+        events = []
+        store.add_listener(events.append)
+        store.remove_object_from_shots("a")
+        store.remove_object_from_shots("c")
+        self.assertEqual(store.shot_by_id(0).objects, ["b"])
+        for attr in ShotStore.OBJECT_SETS:
+            self.assertNotIn("a", getattr(store, attr), attr)
+        self.assertFalse(store.system_members(store.shot_by_id(0)))
+        self.assertEqual([type(e).__name__ for e in events], ["BatchComplete"] * 2)
+        store.update_shot(0, objects=["b", "c"])  # a hand adds it back: the hand's
+        self.assertEqual(store.system_members(store.shot_by_id(0)), set())
+
+
+class TestARenamedSystemMemberKeepsItsTag(_ShotTest):
+    """A member the shot system added stays the system's when the host follows
+    its rename (bug: the tag was keyed by the old name and pruned, so the
+    manifest read the renamed member as a hand's edit)."""
+
+    def test_the_tag_follows_the_rename(self):
+        store = ShotStore()
+        store.define_shot("A", 0, 10, objects=["door"])
+        store.add_system_members(0, ["lid"])
+        store.rename_members({"lid": "lid_geo"})
+        self.assertEqual(store.system_members(store.shot_by_id(0)), {"lid_geo"})
+
+
 if __name__ == "__main__":
     unittest.main()
