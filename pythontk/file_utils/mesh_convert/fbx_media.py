@@ -1402,8 +1402,11 @@ class FbxMedia(_FbxMediaInternal):
         The same rule :meth:`MeshConvert.optimize_glb_textures` applies to the
         GLB afterwards -- longest edge to *max_size*, aspect kept, Lanczos, a
         normal map (by its registry filename type here, its slot there)
-        resampled as one (``ImgUtils.resize_image(normal_map=True)``) --
-        so an image this shrinks is one that pass would have shrunk anyway;
+        resampled as one (``ImgUtils.resize_image(normal_map=True)``), a
+        cutout (an Albedo_Transparency here, a MASK or BLEND material's base
+        color there) with the color under its holes filled first
+        (``alpha_is_transparency=True``) -- so an image this shrinks is one
+        that pass would have shrunk anyway;
         pass its ceiling and the deliverable is unchanged. Each image keeps
         its container, so the ``Filename`` the SDK extracts it under still
         describes the bytes. The PNG level defaults low because the result is
@@ -1450,12 +1453,15 @@ class FbxMedia(_FbxMediaInternal):
             target = tuple(max(1, round(edge * scale)) for edge in image.size)
             # Only a filename here, no material slot: the registry classifies
             # it, and resize_image still declines a map whose texels are not
-            # unit normals, so a misnamed one only costs the probe.
-            normal = (
-                registry.resolve_type_from_path(name)
-                in MapRegistry.TANGENT_NORMAL_TYPES
+            # unit normals, so a misnamed one only costs the probe. A cutout
+            # is a type whose layout puts Opacity in its alpha.
+            map_type = registry.resolve_type_from_path(name)
+            return ImgUtils.resize_image(
+                image,
+                *target,
+                normal_map=map_type in MapRegistry.TANGENT_NORMAL_TYPES,
+                alpha_is_transparency=MapRegistry.alpha_is_transparency(map_type),
             )
-            return ImgUtils.resize_image(image, *target, normal_map=normal)
 
         return cls._rewrite_images(
             src,

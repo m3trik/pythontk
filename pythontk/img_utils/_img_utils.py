@@ -1486,7 +1486,9 @@ class ImgUtils(
         return np.array_equal(np.asarray(imA), np.asarray(imB))
 
     @classmethod
-    def resize_image(cls, image, x, y, normal_map: bool = False):
+    def resize_image(
+        cls, image, x, y, normal_map: bool = False, alpha_is_transparency: bool = False
+    ):
         """Returns a resized copy of an image. It doesn't modify the original.
 
         Parameters:
@@ -1501,8 +1503,18 @@ class ImgUtils(
                 56); renormalized, every texel stays within 0.4 degrees. Only
                 an 8-bit RGB/RGBA map whose texels are outward unit vectors
                 takes this path (alpha resamples as usual); anything else,
-                a two-channel XY map or a mislabelled color map included,
+                a two-channel XY map or a mislabeled color map included,
                 resizes plainly.
+            alpha_is_transparency (bool): The alpha is coverage (a cutout's, a
+                blended surface's), not data. The color under each hole
+                (alpha 0) is never seen, but a filter reads it: resampled
+                straight, the black under a cutout's holes darkens its edge.
+                It is filled from the nearest visible texel first
+                (:meth:`fill_empty_texels`), so the edge keeps its color, as
+                Unity's "Alpha Is Transparency" does. Off, every band
+                resamples straight, its color as found, as a data alpha (a
+                packed smoothness, a mask) needs.
+                ``MapRegistry.alpha_is_transparency`` says which a map type is.
 
         Returns:
             (obj) new image of the given size.
@@ -1512,19 +1524,33 @@ class ImgUtils(
             resized = cls._resize_normal_map(im, (x, y))
             if resized is not None:
                 return resized
-        return cls._resize_straight(im, (x, y))
+        return cls._resize_straight(im, (x, y), alpha_is_transparency)
 
-    @staticmethod
-    def _resize_straight(im: "Image.Image", size) -> "Image.Image":
+    @classmethod
+    def _resize_straight(
+        cls, im: "Image.Image", size, alpha_is_transparency: bool = False
+    ) -> "Image.Image":
         """*im* resized with Lanczos, alpha kept straight. Pillow premultiplies
         RGBA and LA on every non-nearest resample, so a texel whose alpha is
         data (a packed smoothness, a mask) came back with its color scaled by
         it, and one of alpha 0 black; each band resized on its own keeps it,
-        as texture tools resample straight alpha by default."""
+        as texture tools resample straight alpha by default. With
+        *alpha_is_transparency* the color under each hole is first filled
+        from the nearest visible texel (:meth:`resize_image` says why)."""
         if im.mode not in ("RGBA", "LA"):
             return im.resize(size, Image.Resampling.LANCZOS)
+        bands = list(im.split())
+        if alpha_is_transparency:
+            visible = np.asarray(bands[-1]) > 0
+            if visible.any() and not visible.all():
+                color = np.stack([np.asarray(band) for band in bands[:-1]], axis=-1)
+                filled = cls.fill_empty_texels(color, mask=visible)
+                bands[:-1] = [
+                    Image.fromarray(np.ascontiguousarray(filled[..., i]))
+                    for i in range(filled.shape[-1])
+                ]
         return Image.merge(
-            im.mode, [band.resize(size, Image.Resampling.LANCZOS) for band in im.split()]
+            im.mode, [band.resize(size, Image.Resampling.LANCZOS) for band in bands]
         )
 
     @classmethod

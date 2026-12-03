@@ -892,6 +892,33 @@ class FbxMediaTestCase(unittest.TestCase):
         with Image.open(io.BytesIO(payloads["crease_Base_Color.png"])) as image:
             self.assertGreater(unit_length_error(image), 0.1)
 
+    def test_downsize_keeps_a_cutouts_edge(self):
+        """A map the registry says holds Opacity in its alpha (an
+        Albedo_Transparency) is resized as a cutout
+        (``ImgUtils.resize_image(alpha_is_transparency=True)``): the color
+        under its holes is filled first, so its edge keeps its color. A data
+        alpha resizes straight. Added: 2026-12-03"""
+        from PIL import Image
+        from conftest import cutout_map, edge_darkening
+
+        buffer = io.BytesIO()
+        cutout_map((64, 64)).save(buffer, format="PNG")
+        src = build_fbx(
+            os.path.join(self.dir, "cutouts.fbx"),
+            {
+                "leaf_Albedo_Transparency.png": buffer.getvalue(),
+                "leaf_Metallic_Smoothness.png": buffer.getvalue(),
+            },
+        )
+        out = os.path.join(self.dir, "cutouts_small.fbx")
+        self.assertEqual(FbxMedia.downsize(src, out, max_size=27)["resized"], 2)
+        payloads = ExpandGrayscaleTestCase._payloads(out)
+        with Image.open(io.BytesIO(payloads["leaf_Albedo_Transparency.png"])) as image:
+            self.assertEqual(image.size, (27, 27))
+            self.assertLessEqual(edge_darkening(image), 1)
+        with Image.open(io.BytesIO(payloads["leaf_Metallic_Smoothness.png"])) as image:
+            self.assertGreater(edge_darkening(image), 20)
+
     def test_zero_ceiling_and_exempt_names_write_nothing(self):
         out = os.path.join(self.dir, "untouched.fbx")
         self.assertEqual(FbxMedia.downsize(self.src, out, max_size=0)["resized"], 0)

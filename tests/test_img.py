@@ -5277,6 +5277,45 @@ class ResizeKeepsDataInAlphaTest(unittest.TestCase):
         np.testing.assert_allclose(ImgUtils.resize_image(im, 4, 4).getpixel((1, 1)), (180, 2), atol=1)
 
 
+class ResizeKeepsACutoutsEdgeTest(unittest.TestCase):
+    """A cutout's alpha is coverage: ``alpha_is_transparency=True`` fills each
+    hole's color from the nearest visible texel before the straight resample,
+    so the visible edge keeps its color, as Unity's "Alpha Is Transparency"
+    does. Bug: every band resampled straight (the data-alpha fix above), so
+    the black under the holes bled into the edge: a dark fringe around every
+    cutout resized. Fixed: 2026-12-03"""
+
+    def test_the_edge_keeps_its_color(self):
+        from conftest import cutout_map, edge_darkening
+
+        for mode in ("RGBA", "LA"):
+            with self.subTest(mode=mode):
+                cutout = cutout_map(mode=mode)
+                straight = ImgUtils.resize_image(cutout, 6, 6)
+                self.assertGreater(edge_darkening(straight), 20)
+                resized = ImgUtils.resize_image(cutout, 6, 6, alpha_is_transparency=True)
+                self.assertEqual(resized.mode, mode)
+                self.assertLessEqual(edge_darkening(resized), 1)
+                # The coverage itself resamples as it did.
+                self.assertEqual(
+                    resized.getchannel("A").tobytes(), straight.getchannel("A").tobytes()
+                )
+
+    def test_a_map_with_no_holes_or_nothing_visible_resizes_as_before(self):
+        from conftest import cutout_map
+
+        for image in (
+            Image.new("RGBA", (16, 16), (200, 100, 50, 128)),
+            Image.new("RGBA", (16, 16), (200, 100, 50, 0)),
+            cutout_map().convert("RGB"),
+        ):
+            with self.subTest(mode=image.mode, extrema=image.getextrema()):
+                self.assertEqual(
+                    ImgUtils.resize_image(image, 6, 6, alpha_is_transparency=True).tobytes(),
+                    ImgUtils.resize_image(image, 6, 6).tobytes(),
+                )
+
+
 class PackedChannelsKeepTheirContainerTest(unittest.TestCase):
     """A packed or extracted map is written in its path's format, as
     ``save_image`` dispatches. Bug: the default ``output_format="PNG"`` reached

@@ -253,23 +253,7 @@ class _Images:
                 return {"textures": 0, "images": 0, "bytes": 0}
 
             # --- what the materials actually sample --------------------------
-            def _texture_refs(node, out):
-                """Yield every textureInfo dict under *node* (materials tree)."""
-                if isinstance(node, dict):
-                    for key, value in node.items():
-                        if (
-                            key.endswith("Texture")
-                            and isinstance(value, dict)
-                            and isinstance(value.get("index"), int)
-                        ):
-                            out.append(value)
-                        _texture_refs(value, out)
-                elif isinstance(node, list):
-                    for item in node:
-                        _texture_refs(item, out)
-                return out
-
-            refs = _texture_refs(gltf.get("materials") or [], [])
+            refs = edit.texture_infos(gltf.get("materials") or [])
             # Nothing else in the file binds a texture by index: the files a
             # record names (its lightmaps, its shadow maps) ride as the
             # bufferViews named by them (``SceneRecords.GLB_MEDIA``), which

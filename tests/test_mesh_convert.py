@@ -7250,6 +7250,55 @@ class TestOptimizeGlbKtx2(unittest.TestCase):
             self.assertEqual(im.size, (27, 27))
             self.assertLess(unit_length_error(im), 0.01)
 
+    def test_a_cutout_keeps_its_edge_and_any_other_use_its_color(self):
+        """A base color only MASK and BLEND materials sample is a cutout: its
+        alpha is coverage, so the pass fills the color under its holes from
+        the nearest visible texel before it resamples
+        (``ImgUtils.resize_image(alpha_is_transparency=True)``), and its edge
+        keeps its color. An OPAQUE material ignores alpha and shows the color
+        under it, and another slot reads the texels as they are, so an image
+        either samples keeps that color as found. Added: 2026-12-03"""
+        import base64
+
+        from PIL import Image
+        from conftest import cutout_map, edge_darkening
+
+        buffer = io.BytesIO()
+        cutout_map((64, 64)).save(buffer, format="PNG")
+        uri = "data:image/png;base64," + base64.b64encode(buffer.getvalue()).decode(
+            "ascii"
+        )
+
+        def darkening(*materials):
+            path = self._glb(
+                {
+                    "asset": {"version": "2.0"},
+                    "images": [{"name": "leaf", "uri": uri}],
+                    "textures": [{"source": 0}],
+                    "materials": list(materials),
+                },
+                name=f"cutout_{len(materials)}_{abs(hash(repr(materials)))}.glb",
+            )
+            MeshConvert.optimize_glb_textures(path, max_size=27, image_format="PNG")
+            edit = MeshConvert._read_glb(path)
+            with Image.open(io.BytesIO(self._payload(edit, edit.gltf["images"][0]))) as im:
+                self.assertEqual(im.size, (27, 27))
+                return edge_darkening(im)
+
+        def base(mode=None):
+            material = {"pbrMetallicRoughness": {"baseColorTexture": {"index": 0}}}
+            if mode:
+                material["alphaMode"] = mode
+            return material
+
+        self.assertLessEqual(darkening(base("MASK")), 1)
+        self.assertLessEqual(darkening(base("BLEND"), base("MASK")), 1)
+        self.assertGreater(darkening(base()), 20)
+        self.assertGreater(darkening(base("OPAQUE"), base("BLEND")), 20)
+        self.assertGreater(
+            darkening(base("MASK"), {"emissiveTexture": {"index": 0}}), 20
+        )
+
     def _ktx2_lightmap_glb(self, lightmap_size=(128, 128)):
         """A KTX2-mode scene with one ordinary map and one exempt lightmap --
         found, as every lightmap is, by its texCoord-1 occlusion binding."""

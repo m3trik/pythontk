@@ -167,6 +167,39 @@ class TestNormalMapResample(unittest.TestCase):
         self.assertFalse(resize[0].params.get("normal_map"))
 
 
+class TestCutoutResample(unittest.TestCase):
+    """A map whose layout puts Opacity in its alpha resizes as a cutout
+    (``MapRegistry.alpha_is_transparency``): the color under its holes is
+    filled first, so its edge keeps its color; a data alpha resizes straight.
+    Added: 2026-12-03"""
+
+    def test_a_cutouts_resize_ops_carry_the_flag(self):
+        from conftest import cutout_map, edge_darkening
+
+        image = cutout_map((64, 64))
+        for kwargs in ({"max_size": 27}, {"force_pot": True, "max_size": 48}):
+            with self.subTest(**kwargs):
+                plan = MapOptimizer.plan(
+                    image, map_type_key="Albedo_Transparency", **kwargs
+                )
+                sized = [op for op in plan if op.kind in ("resize", "force_pot")]
+                self.assertTrue(sized)
+                self.assertTrue(
+                    all(op.params.get("alpha_is_transparency") for op in sized)
+                )
+                self.assertLessEqual(edge_darkening(MapOptimizer.apply(image, plan)), 1)
+
+    def test_a_data_alpha_resizes_straight(self):
+        from conftest import cutout_map
+
+        plan = MapOptimizer.plan(
+            cutout_map((64, 64)), max_size=27, map_type_key="Metallic_Smoothness"
+        )
+        resize = [op for op in plan if op.kind == "resize"]
+        self.assertEqual(len(resize), 1)
+        self.assertFalse(resize[0].params.get("alpha_is_transparency"))
+
+
 class TestPotCeiling(unittest.TestCase):
     """POT must never snap back over a max_size the caller just imposed.
 

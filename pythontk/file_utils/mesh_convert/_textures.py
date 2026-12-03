@@ -187,6 +187,28 @@ class _Textures:
             note(mat.get("normalTexture"), "normal")
         return semantics
 
+    def _cutout_images(self, edit) -> Set[int]:
+        """The images whose alpha is coverage: those only MASK and BLEND
+        materials sample, and only as their base color.
+
+        The color under a cutout's holes is never seen, only read by a
+        filter, so a resample fills it from the nearest visible texel first
+        (``ImgUtils.resize_image(alpha_is_transparency=True)``). An OPAQUE
+        material ignores alpha and shows the color under it, and any other
+        slot reads the texels as they are, so an image either samples keeps
+        that color as found.
+        """
+        cutouts: Set[int] = set()
+        kept: Set[int] = set()
+        for mat in edit.gltf.get("materials") or []:
+            base = (mat.get("pbrMetallicRoughness") or {}).get("baseColorTexture")
+            coverage = mat.get("alphaMode") in ("MASK", "BLEND")
+            for ref in edit.texture_infos(mat):
+                src = edit.image_for_texture(ref["index"])
+                if src is not None:
+                    (cutouts if coverage and ref is base else kept).add(src)
+        return cutouts - kept
+
     def _uastc_rdo_for(
         self, semantic: Optional[str], uastc_rdo: Optional[float]
     ) -> Optional[float]:
@@ -559,8 +581,10 @@ class _Textures:
             # Every image is classified by its SLOT semantic while the glTF
             # structure is in hand: KTX2 picks the codec and transfer by it,
             # WebP lossy or lossless, and every container resamples a normal
-            # map as one (ImgUtils.resize_image says why).
+            # map as one (ImgUtils.resize_image says why), and a cutout with
+            # the color under its holes filled first.
             semantic_by_image = self._image_semantics(edit)
+            cutouts = self._cutout_images(edit)
             #: Whether this pass hands a non-exempt image a container glTF core
             #: cannot read. Both are legal only through a TEXTURE-level
             #: extension (``KHR_texture_basisu`` / ``EXT_texture_webp``), which
@@ -583,23 +607,25 @@ class _Textures:
             )
 
             # Pass 1, phase A (serial, cheap): classify every image and collect
-            # ONE job per distinct (payload, exemption, semantic) triple. The
+            # ONE job per distinct (payload, exemption, semantic, cutout). The
             # exemption is part of the key because the same bytes named both as
             # a source texture and as a lightmap must not share the resized
             # encoding; the semantic for the same reason -- bytes sampled as a
             # normal map in one material and as base color in another need a
             # UASTC and an ETC1S encode respectively, and in WebP mode a
-            # lossless and a lossy one, and a normal map resamples as one.
+            # lossless and a lossy one, and a normal map resamples as one. A
+            # cutout too: the same bytes an OPAQUE material samples keep the
+            # color under their holes.
             before = after = 0
-            jobs: Dict[Tuple[str, bool, Optional[str]], bytes] = {}
+            jobs: Dict[Tuple[str, bool, Optional[str], bool], bytes] = {}
             #: job key -> did its pixels actually get resampled. Reported so a
             #: caller can say what HAPPENED instead of which mode ran: a ceiling
             #: is a clamp, so a run whose sources are all already within it
             #: resizes nothing, and a log that calls that "resized" reads as an
             #: upscale to whoever set the ceiling.
-            resized_by_key: Dict[Tuple[str, bool, Optional[str]], bool] = {}
-            labels: Dict[Tuple[str, bool, Optional[str]], Union[str, int]] = {}
-            key_by_index: Dict[int, Tuple[str, bool, Optional[str]]] = {}
+            resized_by_key: Dict[Tuple[str, bool, Optional[str], bool], bool] = {}
+            labels: Dict[Tuple[str, bool, Optional[str], bool], Union[str, int]] = {}
+            key_by_index: Dict[int, Tuple[str, bool, Optional[str], bool]] = {}
             for index, image in enumerate(images):
                 payload = edit._image_payload(image)
                 if not payload:
@@ -624,14 +650,19 @@ class _Textures:
                     after += len(payload)
                     continue
                 semantic = semantic_by_image.get(index)
-                key = (hashlib.sha256(payload).hexdigest(), is_exempt, semantic)
+                key = (
+                    hashlib.sha256(payload).hexdigest(),
+                    is_exempt,
+                    semantic,
+                    index in cutouts,
+                )
                 key_by_index[index] = key
                 jobs.setdefault(key, payload)
                 labels.setdefault(key, image.get("name") or index)
 
-            def _encode(key: Tuple[str, bool, Optional[str]]) -> Optional[bytes]:
+            def _encode(key: Tuple[str, bool, Optional[str], bool]) -> Optional[bytes]:
                 """Decode, resize and re-encode one job; ``None`` keeps the original."""
-                payload, is_exempt, semantic = jobs[key], key[1], key[2]
+                payload, (_, is_exempt, semantic, cutout) = jobs[key], key
                 try:
                     pil = Image.open(io.BytesIO(payload))
                     pil.load()
@@ -686,7 +717,10 @@ class _Textures:
                 resized_by_key[key] = target != pil.size
                 if target != pil.size:
                     pil = ImgUtils.resize_image(
-                        pil, *target, normal_map=semantic == "normal"
+                        pil,
+                        *target,
+                        normal_map=semantic == "normal",
+                        alpha_is_transparency=cutout,
                     )
                 if basis is not None:
                     codec, srgb = basis

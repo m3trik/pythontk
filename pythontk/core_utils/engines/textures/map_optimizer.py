@@ -440,13 +440,14 @@ class MapOptimizer(LoggingMixin, HelpMixin):
             if (rw, rh) != pot:
                 pot_target = pot
         will_resize = resize_to is not None or pot_target is not None
-        # A normal map resamples AS one (ImgUtils.resize_image says why); the
-        # flag rides the size ops so apply stays a pure dispatcher.
-        resample: Dict[str, Any] = (
-            {"normal_map": True}
-            if map_type_key in MapRegistry.TANGENT_NORMAL_TYPES
-            else {}
-        )
+        # A normal map resamples AS one, and a cutout with the color under its
+        # holes filled first (ImgUtils.resize_image says why); the flags ride
+        # the size ops so apply stays a pure dispatcher.
+        resample: Dict[str, Any] = {}
+        if map_type_key in MapRegistry.TANGENT_NORMAL_TYPES:
+            resample["normal_map"] = True
+        if MapRegistry.alpha_is_transparency(map_type_key):
+            resample["alpha_is_transparency"] = True
 
         # --- 1. Depalettize before resize (preserves high-quality resampling)
         if will_resize and mode in ("P", "PA"):
@@ -688,8 +689,13 @@ class MapOptimizer(LoggingMixin, HelpMixin):
                 # this split exists to prevent (and it would silently ignore
                 # a budget's round-down).
                 w, h = op.params["size"]
+                flags = op.params
                 image = ImgUtils.resize_image(
-                    image, w, h, normal_map=op.params.get("normal_map", False)
+                    image,
+                    w,
+                    h,
+                    normal_map=flags.get("normal_map", False),
+                    alpha_is_transparency=flags.get("alpha_is_transparency", False),
                 )
         return image
 

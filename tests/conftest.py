@@ -357,6 +357,33 @@ def shown_by_default(cls):
             handler.setLevel(level)
 
 
+def cutout_map(size=(16, 16), color=(200, 100, 50), mode="RGBA"):
+    """A cutout, as a PIL image: its left half *color* and opaque, its right
+    half a hole (alpha 0) over black. ``mode`` is RGBA, or LA (which takes
+    *color*'s first value)."""
+    import numpy as np
+    from PIL import Image
+
+    w, h = size
+    bands = 3 if mode == "RGBA" else 1
+    texels = np.zeros((h, w, bands + 1), np.uint8)
+    texels[:, : w // 2, :bands] = color[:bands]
+    texels[:, : w // 2, bands] = 255
+    return Image.fromarray(texels)
+
+
+def edge_darkening(image, color=(200, 100, 50)):
+    """How far below *color*, in 8-bit levels, the darkest visible texel
+    (alpha above 0) of a resized :func:`cutout_map` falls: 0 when its edge
+    kept its color, tens of levels at a dark fringe."""
+    import numpy as np
+
+    texels = np.asarray(image, dtype=np.int32)
+    visible = texels[..., -1] > 0
+    wanted = np.asarray(color[: texels.shape[-1] - 1])
+    return int((wanted - texels[visible][:, :-1]).max())
+
+
 def unit_length_error(image):
     """Worst ``| |n| - 1 |`` over *image*'s texels decoded as normals."""
     import numpy as np

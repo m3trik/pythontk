@@ -277,6 +277,31 @@ class GlbEdit:
             return None
         return source
 
+    @staticmethod
+    def texture_infos(node: Any) -> List[dict]:
+        """Every textureInfo under *node* (a material, or the materials list):
+        each ``*Texture`` dict holding an integer ``index``, an extension's
+        (``KHR_materials_*``) included -- the one shape every glTF slot that
+        samples a texture takes."""
+        found: List[dict] = []
+
+        def walk(item: Any) -> None:
+            if isinstance(item, dict):
+                for key, value in item.items():
+                    if (
+                        key.endswith("Texture")
+                        and isinstance(value, dict)
+                        and isinstance(value.get("index"), int)
+                    ):
+                        found.append(value)
+                    walk(value)
+            elif isinstance(item, list):
+                for each in item:
+                    walk(each)
+
+        walk(node)
+        return found
+
     def base_color_image(self, mat: dict) -> Optional[int]:
         """Index of *mat*'s base-color image, or ``None`` if it has none.
 

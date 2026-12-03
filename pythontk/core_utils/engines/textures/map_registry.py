@@ -1418,6 +1418,20 @@ class MapRegistry(SingletonMixin):
         """
         return next((t for t in cls.NORMAL_TYPES if t in available), None)
 
+    @classmethod
+    def alpha_is_transparency(cls, map_type: Optional[str]) -> bool:
+        """Whether a map of *map_type* holds coverage in its alpha: its
+        declared ``channels`` layout puts Opacity there (an
+        Albedo_Transparency). The color under its holes is never seen, only
+        read by a filter, so a resize fills it from the nearest visible texel
+        first (``ImgUtils.resize_image(alpha_is_transparency=True)``); any
+        other alpha is data (a packed smoothness, a mask) and resamples
+        straight. ``False`` for a type whose layout has no alpha, or no type.
+        """
+        found = cls.instance().get(str(map_type)) if map_type else None
+        layout = getattr(found, "channels", None) or {}
+        return str(layout.get("A", "")).rstrip("?") == "Opacity"
+
     # Map types that are another spelling of a logical channel's map: the
     # channel, and whether the file holds its inverse (a gloss map is the
     # roughness inverted). A height map reaches a surface as its bump.
