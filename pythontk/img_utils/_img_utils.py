@@ -376,7 +376,7 @@ class ImgUtils(
             ext: The container, with or without a leading dot.
 
         Returns:
-            str | None: The warning, or None when nothing of substance is lost.
+            str | None: The warning, or None when no channel holding data is lost.
         """
         ext = (ext or "").lower().lstrip(".")
         carrying = cls.channels_carrying_data(image, cls.dropped_channels(image.mode, ext))
