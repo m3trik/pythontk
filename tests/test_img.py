@@ -4407,23 +4407,32 @@ class EffectiveModeTest(unittest.TestCase):
         self.assertEqual(ImgUtils.effective_mode("L", "xyz"), "L")
 
     def test_table_matches_what_pillow_actually_writes(self):
-        """The table is a measurement; this is the measurement."""
+        """The table is a measurement; this is the measurement. The float
+        containers are OpenCV's writers: measured by the bands it reads back."""
         for ext, fallbacks in ImgUtils._CONTAINER_MODE_FALLBACKS.items():
             if ext in ImgUtils.DELIVERY_FORMATS:
                 # Not a Pillow writer: the ktx2 rows are measured against the
                 # encoder's staged PNG instead — test_ktx2_encoder.py,
                 # ``test_staged_modes_match_the_fallback_table``.
                 continue
+            cv2 = None
+            if ImgUtils.image_formats[ext].backend == "cv2":
+                try:
+                    import cv2
+                except ImportError:
+                    continue
             for mode in fallbacks:
                 path = os.path.join(
                     self.test_dir, f"m_{ext}_{mode.replace(';', '')}.{ext}"
                 )
                 ImgUtils.save_image(Image.new(mode, (8, 8)), path)
-                self.assertEqual(
-                    Image.open(path).mode,
-                    ImgUtils.effective_mode(mode, ext),
-                    f"{mode} -> .{ext}",
-                )
+                expected = ImgUtils.effective_mode(mode, ext)
+                if cv2 is None:
+                    self.assertEqual(Image.open(path).mode, expected, f"{mode} -> .{ext}")
+                    continue
+                data = cv2.imread(path, cv2.IMREAD_UNCHANGED)
+                bands = 1 if data.ndim == 2 else data.shape[2]
+                self.assertEqual(bands, len(Image.new(expected, (1, 1)).getbands()), f"{mode} -> .{ext}")
 
     def test_modes_jpeg_used_to_reject_now_save(self):
         """Regression: save_image special-cased only RGBA, so P / LA / I;16
@@ -5087,6 +5096,124 @@ class ImgUtilsReportingTest(unittest.TestCase):
         noisy = Image.new("L", (2, 1))
         noisy.putpixel((1, 0), 200)
         self.assertEqual(ImgUtils.is_image_constant(noisy), (False, None))
+
+
+def _ramp16():
+    """A 16-bit gray ramp, 0..65535 across 256 texels: mid-gray on average."""
+    im = Image.fromarray(np.tile(np.linspace(0, 65535, 256).astype(np.uint16), (4, 1)))
+    assert im.mode.startswith("I;16"), im.mode
+    return im
+
+
+class HighBitMapsKeepTheirValuesTest(unittest.TestCase):
+    """A 16-bit or float map reaching an 8-bit mode is scaled at its value
+    (``ImgUtils.convert_mode``). Bug: ``enforce_mode`` and ``save_image``'s
+    container fallbacks used Pillow's own convert, which clips at 255, so a
+    16-bit height map came out white."""
+
+    def test_enforce_mode_scales_a_16_bit_map(self):
+        for compatible in (False, True):
+            out = ImgUtils.enforce_mode(_ramp16(), "L", allow_compatible=compatible)
+            self.assertAlmostEqual(float(np.asarray(out).mean()), 127.5, delta=1.0)
+        rgb = ImgUtils.enforce_mode(_ramp16(), "RGB")
+        self.assertAlmostEqual(float(np.asarray(rgb).mean()), 127.5, delta=1.0)
+
+    def test_enforce_mode_scales_a_float_map(self):
+        im = Image.fromarray(np.tile(np.linspace(0, 1, 256, dtype=np.float32), (4, 1)))
+        out = ImgUtils.enforce_mode(im, "L")
+        self.assertAlmostEqual(float(np.asarray(out).mean()), 127.5, delta=1.0)
+
+    def test_an_8_bit_container_keeps_a_16_bit_maps_values(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for ext in ("jpg", "bmp", "webp", "tga"):
+                path = os.path.join(tmp, f"height.{ext}")
+                ImgUtils.save_image(_ramp16(), path)
+                with Image.open(path) as saved:
+                    mean = float(np.asarray(saved.convert("L")).mean())
+                self.assertAlmostEqual(mean, 127.5, delta=3.0, msg=ext)
+
+    def test_a_float_container_keeps_the_unit_range_of_each_mode(self):
+        try:
+            import cv2
+        except ImportError:
+            self.skipTest("cv2 unavailable")
+        with tempfile.TemporaryDirectory() as tmp:
+            sources = {
+                "i16": _ramp16(),
+                "f": Image.fromarray(np.tile(np.linspace(0, 1, 256, dtype=np.float32), (4, 1))),
+                "l": Image.fromarray(np.tile(np.arange(256, dtype=np.uint8), (4, 1))),
+            }
+            for name, im in sources.items():
+                path = os.path.join(tmp, f"{name}.exr")
+                ImgUtils.save_image(im, path)
+                data = cv2.imread(path, cv2.IMREAD_UNCHANGED)
+                self.assertAlmostEqual(float(data.max()), 1.0, delta=0.01, msg=name)
+                self.assertAlmostEqual(float(data.min()), 0.0, delta=0.01, msg=name)
+            la = Image.merge("LA", [sources["l"], sources["l"]])
+            ImgUtils.save_image(la, os.path.join(tmp, "la.hdr"))  # raised a raw cv2.error
+
+
+class ResizeKeepsDataInAlphaTest(unittest.TestCase):
+    """A resize filters each band on its own: a map whose alpha is data (a
+    packed smoothness, a mask) keeps the color of every texel. Bug: Pillow
+    premultiplies RGBA on every non-nearest resample, so a texel of alpha 3
+    came back (170, 85, 85) and one of alpha 0 black."""
+
+    def _rgba(self, alpha):
+        return Image.new("RGBA", (8, 8), (200, 100, 50, alpha))
+
+    def test_resize_image(self):
+        for alpha in (0, 3, 255):
+            out = ImgUtils.resize_image(self._rgba(alpha), 4, 4)
+            self.assertEqual(out.mode, "RGBA")
+            np.testing.assert_allclose(out.getpixel((1, 1)), (200, 100, 50, alpha), atol=1)
+
+    def test_ensure_pot_and_mipmaps(self):
+        im = Image.new("RGBA", (6, 6), (200, 100, 50, 3))
+        np.testing.assert_allclose(ImgUtils.ensure_pot(im).getpixel((3, 3)), (200, 100, 50, 3), atol=1)
+        chain = ImgUtils.generate_mipmaps(self._rgba(3))
+        np.testing.assert_allclose(chain[1].getpixel((1, 1)), (200, 100, 50, 3), atol=1)
+
+    def test_a_luminance_alpha_map(self):
+        im = Image.new("LA", (8, 8), (180, 2))
+        np.testing.assert_allclose(ImgUtils.resize_image(im, 4, 4).getpixel((1, 1)), (180, 2), atol=1)
+
+
+class PackedChannelsKeepTheirContainerTest(unittest.TestCase):
+    """A packed or extracted map is written in its path's format, as
+    ``save_image`` dispatches. Bug: the default ``output_format="PNG"`` reached
+    Pillow as ``format=``, so a ``.tga`` held PNG bytes, and the Map Packer's
+    "JPG" raised ``KeyError``."""
+
+    def _bands(self):
+        return {ch: Image.new("L", (4, 4), value) for ch, value in zip("RGB", (10, 20, 30))}
+
+    def test_pack_writes_the_paths_format(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for ext, expected, fmt in (("tga", "TGA", None), ("jpg", "JPEG", "JPG"), ("tif", "TIFF", "TIF")):
+                path = os.path.join(tmp, f"packed.{ext}")
+                kwargs = {"output_format": fmt} if fmt else {}
+                ImgUtils.pack_channels(self._bands(), output_path=path, **kwargs)
+                with Image.open(path) as saved:
+                    self.assertEqual(saved.format, expected, ext)
+
+    def test_output_format_names_the_extension_a_bare_path_lacks(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = ImgUtils.pack_channels(
+                self._bands(), output_path=os.path.join(tmp, "packed"), output_format="TGA"
+            )
+            self.assertTrue(out.endswith(".tga"), out)
+            with Image.open(out) as saved:
+                self.assertEqual(saved.format, "TGA")
+
+    def test_extract_writes_the_extension_it_names(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            rgb = Image.merge("RGB", list(self._bands().values()))
+            out = ImgUtils.extract_channels(
+                rgb, {"R": {"suffix": "_r"}}, output_dir=tmp, base_name="m", ext="tga"
+            )
+            with Image.open(out["R"]) as saved:
+                self.assertEqual(saved.format, "TGA")
 
 
 if __name__ == "__main__":

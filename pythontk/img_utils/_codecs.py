@@ -279,14 +279,40 @@ class _ImgCodecInternal:
             fh.write(chunk(b"IDAT", zlib.compress(raw.tobytes(), 6)))
             fh.write(chunk(b"IEND", b""))
 
+    @staticmethod
+    def _full_scale(mode: str, data: "np.ndarray") -> float:
+        """The value an integer image stores its white as: 255 for 8-bit data,
+        65535 for a 16-bit mode (``I;16`` and its byte orders) whatever its
+        values; a 32-bit ``I`` (which also holds what an older Pillow read a
+        16-bit file as) is read by its values -- up to 255 as 8-bit, up to
+        65535 as 16-bit, above that its dtype's maximum.
+
+        Parameters:
+            mode: The image's PIL mode.
+            data: Its pixels (``np.asarray(image)``), an integer dtype.
+        """
+        if data.dtype == np.uint8:
+            return 255.0
+        if mode.startswith("I;16"):
+            return 65535.0
+        peak = int(data.max(initial=0))
+        if peak <= 255:
+            return 255.0
+        if peak <= 65535:
+            return 65535.0
+        return float(np.iinfo(data.dtype).max)
+
     @classmethod
     def _save_via_cv2(cls, im: "Image.Image", name: str) -> None:
         """Write a PIL image to a float format (EXR, HDR) via OpenCV.
 
-        Pillow cannot encode these. The source PIL image is 8-bit, so values
-        are normalized to 0-1 float32 (the inverse of :meth:`_load_via_cv2`).
-        OpenEXR is enabled when pythontk is imported (``OPENCV_IO_ENABLE_OPENEXR``);
-        written with :meth:`cv2_write`, so any path will do.
+        Pillow cannot encode these. Integer data is normalized to 0-1 float32
+        at its full scale (:meth:`_full_scale`: a 16-bit map's white is 65535,
+        not 255); float data is written as it is. *im* is in a mode the
+        container holds (``save_image`` applies the format's row of
+        ``_CONTAINER_MODE_FALLBACKS`` first). OpenEXR is enabled when pythontk
+        is imported (``OPENCV_IO_ENABLE_OPENEXR``); written with
+        :meth:`cv2_write`, so any path will do.
 
         Raises:
             ImportError: cv2 unavailable (it is the only writer for these).
@@ -301,22 +327,25 @@ class _ImgCodecInternal:
                 f"OpenCV (cv2) is required to save '{os.path.splitext(name)[1]}' files."
             ) from e
 
-        img_np = np.array(im)
+        data = np.asarray(im)
+        if np.issubdtype(data.dtype, np.floating):
+            img_np = data.astype(np.float32)
+        else:
+            img_np = data.astype(np.float32) / cls._full_scale(im.mode, data)
         if im.mode == "RGB":
             img_np = cv2.cvtColor(img_np, cv2.COLOR_RGB2BGR)
         elif im.mode == "RGBA":
             img_np = cv2.cvtColor(img_np, cv2.COLOR_RGBA2BGRA)
-        # "L" (grayscale) passes through unchanged.
+        # One band (L, I;16, I, F) passes through unchanged.
 
-        img_np = img_np.astype(np.float32) / 255.0
-        # Half float for EXR: the source is 8-bit, and half's 11-bit mantissa
-        # already exceeds that -- cv2's FP32 default would double the bytes for
-        # no precision. cv2 RETURNS False rather than raising when the codec is
-        # missing or the path is bad, so an unchecked call reports success with
-        # no file on disk.
+        # Half float for EXR from an 8-bit source: half's 11-bit mantissa
+        # already exceeds it, and cv2's FP32 default would double the bytes for
+        # no precision; a 16-bit or float source keeps FP32. cv2 RETURNS False
+        # rather than raising when the codec is missing or the path is bad, so
+        # an unchecked call reports success with no file on disk.
         params = (
             [cv2.IMWRITE_EXR_TYPE, cv2.IMWRITE_EXR_TYPE_HALF]
-            if os.path.splitext(name)[1].lower() == ".exr"
+            if os.path.splitext(name)[1].lower() == ".exr" and data.dtype == np.uint8
             else []
         )
         if not cls.cv2_write(name, img_np, params):

@@ -226,6 +226,15 @@ class ImgUtils(
         # precision loss the optimizer announces), palettes unroll. The encoder
         # stages exactly this stored mode to the PNG toktx reads.
         "ktx2": {"1": "L", "P": "RGB", "PA": "RGBA", "I;16": "L"},
+        # The float containers (OpenCV's writers) keep a high-bit band as it
+        # is, at its full scale. EXR stores 1-4 channels as given (an even
+        # count carries alpha), so only a palette unrolls; Radiance HDR stores
+        # RGB alone, a gray band repeated and alpha dropped.
+        "exr": {"1": "L", "P": "RGB", "PA": "RGBA", "CMYK": "RGB", "YCbCr": "RGB"},
+        "hdr": {
+            "1": "RGB", "L": "RGB", "LA": "RGB", "P": "RGB", "PA": "RGB",
+            "RGBA": "RGB", "CMYK": "RGB", "YCbCr": "RGB",
+        },
     }
 
     @classmethod
@@ -234,7 +243,7 @@ class ImgUtils(
 
         Returns *mode* unchanged when the container can hold it — including for
         every container with no entry in :attr:`_CONTAINER_MODE_FALLBACKS`
-        (PNG/TIFF hold everything; EXR/HDR go through the float path).
+        (PNG/TIFF hold everything).
 
         Parameters:
             mode: Requested PIL mode.
@@ -529,27 +538,17 @@ class ImgUtils(
             allow_compatible (bool): If True, keep smaller compatible modes
                 (P, L) instead of upcasting. Default False (strict).
 
+        Every conversion is :meth:`convert_mode`'s, so a 16-bit or float map
+        reaching an 8-bit mode keeps its values (Pillow's own clips them white).
+
         Returns:
             PIL.Image.Image: The converted (or original) image.
         """
-        if not allow_compatible:
-            return image.convert(target_mode) if image.mode != target_mode else image
-
-        if target_mode == "RGB":
-            if image.mode in ["RGB", "P", "L"]:
+        if allow_compatible:
+            kept = {"RGB": ("P", "L"), "RGBA": ("P",)}.get(target_mode, ())
+            if image.mode in kept:
                 return image
-            return image.convert("RGB")
-        elif target_mode == "RGBA":
-            if image.mode in ["RGBA", "P"]:
-                return image
-            return image.convert("RGBA")
-        elif target_mode == "L":
-            # Always enforce L for grayscale maps to ensure single channel
-            if image.mode != "L":
-                return image.convert("L")
-            return image
-
-        return image.convert(target_mode) if image.mode != target_mode else image
+        return cls.convert_mode(image, target_mode)
 
     @staticmethod
     def assert_pathlike(obj: object, name: str = "argument") -> None:
@@ -903,8 +902,10 @@ class ImgUtils(
             return
 
         # Route float formats (EXR, HDR) through OpenCV — Pillow cannot write them.
+        # Their table rows only reshape bands (never reduce a high-bit source).
         if fmt is not None and fmt.backend == "cv2":
-            cls._save_via_cv2(im, name)
+            effective = cls.effective_mode(im.mode, ext)
+            cls._save_via_cv2(im if effective == im.mode else im.convert(effective), name)
             return
 
         # 16-bit precision for PIL container formats (PNG/TIFF). Returns False when
@@ -938,7 +939,9 @@ class ImgUtils(
                 # measured regression is on the RGB path.
                 im = im.convert(effective, palette=Image.Palette.ADAPTIVE)
             else:
-                im = im.convert(effective)
+                # Scaled, not clipped: a 16-bit or float map keeps its values
+                # in an 8-bit container (JPEG, BMP, WebP, TGA).
+                im = cls.convert_mode(im, effective)
 
         if ext == "webp":
             cls._assert_webp_dimensions(im, name)
@@ -1458,7 +1461,20 @@ class ImgUtils(
             resized = cls._resize_normal_map(im, (x, y))
             if resized is not None:
                 return resized
-        return im.resize((x, y), Image.Resampling.LANCZOS)
+        return cls._resize_straight(im, (x, y))
+
+    @staticmethod
+    def _resize_straight(im: "Image.Image", size) -> "Image.Image":
+        """*im* resized with Lanczos, alpha kept straight. Pillow premultiplies
+        RGBA and LA on every non-nearest resample, so a texel whose alpha is
+        data (a packed smoothness, a mask) came back with its color scaled by
+        it, and one of alpha 0 black; each band resized on its own keeps it,
+        as texture tools resample straight alpha by default."""
+        if im.mode not in ("RGBA", "LA"):
+            return im.resize(size, Image.Resampling.LANCZOS)
+        return Image.merge(
+            im.mode, [band.resize(size, Image.Resampling.LANCZOS) for band in im.split()]
+        )
 
     @classmethod
     def ensure_pot(cls, image: Union[str, Image.Image]) -> Image.Image:
@@ -1485,7 +1501,7 @@ class ImgUtils(
         cls.logger.result(
             f"Resizing to POT: {width}x{height} -> {new_width}x{new_height}"
         )
-        return im.resize((new_width, new_height), Image.Resampling.LANCZOS)
+        return cls._resize_straight(im, (new_width, new_height))
 
     @classmethod
     def format_bit_depth(cls, mode_or_image) -> str:
@@ -3327,16 +3343,7 @@ class ImgUtils(
             return cls.convert_f_to_l(im)
 
         if data.dtype != np.uint8:
-            if im.mode.startswith("I;16"):
-                full = 65535.0
-            else:
-                peak = int(data.max(initial=0))
-                if peak <= 255:
-                    full = 255.0
-                elif peak <= 65535:
-                    full = 65535.0
-                else:
-                    full = float(np.iinfo(data.dtype).max)
+            full = cls._full_scale(im.mode, data)
             data = np.clip(data.astype(np.float64), 0, full) * (255.0 / full)
             data = np.clip(np.round(data), 0, 255).astype(np.uint8)
 
@@ -3405,7 +3412,9 @@ class ImgUtils(
                 default 0 for RGB, 255 for A -- a map type's absent value is
                 ``MapRegistry.absent_fills``.
             output_path (str): If given, saves image and returns path.
-            output_format (str): Save format, e.g., "png", "tga".
+            output_format (str): The container for an *output_path* with no
+                extension (``"png"``, ``"tga"``), appended to it; a path's own
+                extension picks the container, as :meth:`save_image` does.
             grayscale_to_rgb (bool): If True and only one RGB channel is assigned,
                                     its image will be duplicated across R, G, B.
             invert_channels (list): Channels whose image is inverted (e.g.
@@ -3771,9 +3780,8 @@ class ImgUtils(
         chain = [base]
 
         while min(base.size) > 1:
-            base = base.resize(
-                (max(base.size[0] // 2, 1), max(base.size[1] // 2, 1)),
-                Image.Resampling.LANCZOS,
+            base = cls._resize_straight(
+                base, (max(base.size[0] // 2, 1), max(base.size[1] // 2, 1))
             )
             chain.append(base)
 
@@ -3905,8 +3913,9 @@ class ImgUtils(
             base_name (str, optional): Base name for output files. If None, derived from image path.
             save (bool): Whether to save to disk. Defaults to True.
             **kwargs: Additional arguments for Image.save().
-                - output_format (str): Format to save as (default: "PNG").
-                - ext (str): Extension to use (default: "png").
+                - ext (str): The extension, which picks the container
+                  (default: *output_format*, else "png").
+                - output_format (str): The container when *ext* is not given.
 
         Returns:
             Dict[str, str | Image.Image]: Dictionary mapping source channel keys to
