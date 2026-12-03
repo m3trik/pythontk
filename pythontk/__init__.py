@@ -953,7 +953,10 @@ MOVED_NAMES = {
     # call named: detection's regions are defined one by one (``define_shot``);
     # an end grown without its keys, and a duration, are bounds given whole.
     "ShotStore.detect_and_define": ("pythontk.ShotStore.detect_regions", "0.28.0"),
-    "ShotSequencer.expand_shot": ("pythontk.ShotSequencer.resize_shot_bounds", "0.28.0"),
+    "ShotSequencer.expand_shot": (
+        "pythontk.ShotSequencer.resize_shot_bounds",
+        "0.28.0",
+    ),
     "ShotSequencer.set_shot_duration": ("pythontk.ShotSequencer.resize_shot", "0.28.0"),
     # Removed with no caller left (2026-12-03), each a restatement of the
     # Pillow call named, with defects of its own (fill overwrote the caller's

@@ -266,14 +266,18 @@ class Polyline:
                         refined.append(center)
                         continue
                     step = probe * 0.5 / length
-                    refined.append([center[i] - float(normal[i]) * step for i in range(3)])
+                    refined.append(
+                        [center[i] - float(normal[i]) * step for i in range(3)]
+                    )
                     continue
                 # Past the far wall, so its nearest wall is that one.
                 across = closest(tuple(center[i] - to_wall[i] * 3 for i in range(3)))
                 if across is None:
                     refined.append(center)
                     continue
-                refined.append([(float(wall[i]) + float(across[0][i])) / 2 for i in range(3)])
+                refined.append(
+                    [(float(wall[i]) + float(across[0][i])) / 2 for i in range(3)]
+                )
             centers = refined
         return centers
 

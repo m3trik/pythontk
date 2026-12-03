@@ -228,8 +228,14 @@ class ImgUtils(
         # No grayscale and no palette; alpha survives.
         "webp": {"L": "RGB", "P": "RGB", "I;16": "RGB", "LA": "RGBA"},
         # No alpha of any kind, no palette, 8-bit only.
-        "jpg": {"LA": "L", "P": "RGB", "PA": "RGB", "RGBA": "RGB", "I;16": "L", "I": "L", "F": "L"},
-        "jpeg": {"LA": "L", "P": "RGB", "PA": "RGB", "RGBA": "RGB", "I;16": "L", "I": "L", "F": "L"},
+        "jpg": {
+            "LA": "L", "P": "RGB", "PA": "RGB", "RGBA": "RGB", "I;16": "L", "I": "L",
+            "F": "L",
+        },
+        "jpeg": {
+            "LA": "L", "P": "RGB", "PA": "RGB", "RGBA": "RGB", "I;16": "L", "I": "L",
+            "F": "L",
+        },
         # Writes 24-bit; alpha is dropped and high-bit grayscale flattened.
         "bmp": {
             "LA": "L", "PA": "RGB", "RGBA": "RGB", "I;16": "L", "I": "L", "F": "L",
@@ -239,7 +245,7 @@ class ImgUtils(
             "PA": "RGBA", "I;16": "RGB", "I": "RGB", "F": "RGB",
             "CMYK": "RGB", "YCbCr": "RGB",
         },
-        # Always palettised, whatever goes in.
+        # Always palettized, whatever goes in.
         "gif": {
             "L": "P", "LA": "P", "RGB": "P", "RGBA": "P", "I;16": "P",
             "PA": "P", "CMYK": "P", "YCbCr": "P",
@@ -265,7 +271,7 @@ class ImgUtils(
 
         Returns *mode* unchanged when the container can hold it — including for
         every container with no entry in :attr:`_CONTAINER_MODE_FALLBACKS`
-        (PNG/TIFF hold everything).
+        (TIFF holds everything).
 
         Parameters:
             mode: Requested PIL mode.
@@ -358,7 +364,9 @@ class ImgUtils(
             b
             for b in bands
             if isinstance(extrema.get(b), tuple)
-            and (extrema[b] != (255, 255) if b == "A" else extrema[b][0] != extrema[b][1])
+            and (
+                extrema[b] != (255, 255) if b == "A" else extrema[b][0] != extrema[b][1]
+            )
         )
 
     @classmethod
@@ -380,7 +388,8 @@ class ImgUtils(
             str | None: The warning, or None when no channel holding data is lost.
         """
         ext = (ext or "").lower().lstrip(".")
-        carrying = cls.channels_carrying_data(image, cls.dropped_channels(image.mode, ext))
+        dropped = cls.dropped_channels(image.mode, ext)
+        carrying = cls.channels_carrying_data(image, dropped)
         if not carrying:
             return None
         return (
@@ -425,45 +434,59 @@ class ImgUtils(
     }
 
     #: Pillow's ``MAX_IMAGE_PIXELS`` is one process-wide value, and the map
-    #: builders load images on threads: :meth:`_pixel_guard_lifted` counts the
-    #: loads holding it lifted, under this lock.
+    #: builders load images on threads: :meth:`_pixel_guard_lifted` keeps the
+    #: cap each load holding it asked for, under this lock.
     _pixel_guard_lock = threading.Lock()
-    _pixel_guard_holders: int = 0
+    _pixel_guard_caps: List[Optional[int]] = []
     _pixel_guard_saved: Optional[int] = None
 
     @classmethod
     @contextmanager
-    def _pixel_guard_lifted(cls):
-        """Lift Pillow's ``MAX_IMAGE_PIXELS`` for the block, so it neither
-        warns nor refuses. Holders on other threads, or nested, are counted:
-        the guard stays lifted while any holds it, and the value the first one
-        found comes back when the last leaves. A save, raise and restore per
-        call let one thread restore the cap under another mid-load (a false
-        refusal), and the last one out left its raised cap for good.
+    def _pixel_guard_lifted(cls, cap: Optional[int] = None):
+        """Raise Pillow's ``MAX_IMAGE_PIXELS`` to twice *cap* for the block
+        (``None``: lift it), so it neither warns nor refuses below twice the
+        cap. Holders on other threads, or nested, are kept: the guard sits at
+        the loosest any holds, so every other ``Image.open`` in the process
+        keeps that bound meanwhile, and the value the first one found comes
+        back when the last leaves. A save, raise and restore per call let one
+        thread restore the cap under another mid-load (a false refusal), and
+        the last one out left its raised cap for good.
         """
         if not hasattr(Image, "MAX_IMAGE_PIXELS"):
             yield
             return
         with cls._pixel_guard_lock:
-            if cls._pixel_guard_holders == 0:
+            if not cls._pixel_guard_caps:
                 cls._pixel_guard_saved = Image.MAX_IMAGE_PIXELS
-                Image.MAX_IMAGE_PIXELS = None
-            cls._pixel_guard_holders += 1
+            cls._pixel_guard_caps.append(cap)
+            cls._hold_pixel_guard()
         try:
             yield
         finally:
             with cls._pixel_guard_lock:
-                cls._pixel_guard_holders -= 1
-                if cls._pixel_guard_holders == 0:
-                    Image.MAX_IMAGE_PIXELS = cls._pixel_guard_saved
+                cls._pixel_guard_caps.remove(cap)
+                cls._hold_pixel_guard()
+
+    @classmethod
+    def _hold_pixel_guard(cls) -> None:
+        """Set Pillow's guard for the holders (the lock held): twice the
+        loosest cap, none while one asks for none, the saved value once none
+        is left."""
+        caps = cls._pixel_guard_caps
+        if not caps:
+            Image.MAX_IMAGE_PIXELS = cls._pixel_guard_saved
+        elif None in caps:
+            Image.MAX_IMAGE_PIXELS = None
+        else:
+            Image.MAX_IMAGE_PIXELS = 2 * max(caps)
 
     @classmethod
     @contextmanager
     def allow_large_images(cls):
         """Context manager to load very large images: Pillow's
-        ``MAX_IMAGE_PIXELS`` guard is lifted inside it (so it neither warns nor
-        refuses) and put back after, safely across threads
-        (:meth:`_pixel_guard_lifted`).
+        ``MAX_IMAGE_PIXELS`` guard is lifted inside it, for the whole process
+        (so it neither warns nor refuses), and put back after, safely across
+        threads (:meth:`_pixel_guard_lifted`).
         """
         with cls._pixel_guard_lifted():
             yield
@@ -485,7 +508,7 @@ class ImgUtils(
                 - > 0: This load's own cap in place of Pillow's ``MAX_IMAGE_PIXELS``: an
                   image over twice it is refused (``DecompressionBombError``), as Pillow
                   refuses over twice its own, and nothing is warned below that.
-                - 0 or None: Pillow's own guard, as the process set it.
+                - 0, None or less: Pillow's own guard, as the process set it.
 
         Returns:
             PIL.Image.Image: Valid image object, optionally converted to `mode`.
@@ -498,11 +521,11 @@ class ImgUtils(
         if isinstance(input_image, (str, os.PathLike)):
             input_image = str(input_image)
             try:
-                if max_pixels:
+                if max_pixels is not None and max_pixels > 0:
                     # This call's own cap, checked here as Pillow checks its
-                    # global one (refused over twice the cap), with the global
-                    # lifted: setting it per call raced the other threads'.
-                    with cls._pixel_guard_lifted():
+                    # global one (refused over twice the cap), the global held
+                    # above it: setting it per call raced the other threads'.
+                    with cls._pixel_guard_lifted(max_pixels):
                         image = Image.open(input_image)
                         pixels = image.size[0] * image.size[1]
                         if pixels > 2 * max_pixels:
@@ -513,7 +536,7 @@ class ImgUtils(
                                 "bomb DOS attack."
                             )
                         image.load()  # Force read the image (PIL is lazy)
-                else:  # None or 0: Pillow's own guard, as the process set it
+                else:  # Pillow's own guard, as the process set it
                     image = Image.open(input_image)
                     image.load()
             except IOError as e:
@@ -952,7 +975,8 @@ class ImgUtils(
         # Their table rows only reshape bands (never reduce a high-bit source).
         if fmt is not None and fmt.backend == "cv2":
             effective = cls.effective_mode(im.mode, ext)
-            cls._save_via_cv2(im if effective == im.mode else im.convert(effective), name)
+            stored = im if effective == im.mode else im.convert(effective)
+            cls._save_via_cv2(stored, name)
             return
 
         # 16-bit precision for PIL container formats (PNG/TIFF). Returns False when
@@ -1652,7 +1676,9 @@ class ImgUtils(
         # one 16-bit band.
         canonical = {1: "1", 8: "L", 16: "I;16", 24: "RGB", 32: "RGBA"}
         depth = cls.bit_depth.get(image.mode, 8)
-        target = {"PA": "RGBA", "La": "LA"}.get(image.mode) or canonical.get(depth, "RGB")
+        target = {"PA": "RGBA", "La": "LA"}.get(image.mode) or canonical.get(
+            depth, "RGB"
+        )
 
         if image.mode != target:
             try:
@@ -2059,8 +2085,9 @@ class ImgUtils(
     def _hsv_arrays(rgb):
         """``(hue in degrees, saturation, value)`` arrays of an ``HxWx3`` float RGB array (0-1).
 
-        In floats: Pillow's HSV mode (``Image.convert("HSV")``) is 8 bits a channel, whose hue steps by
-        about 1.4 degrees, which shows as bands across a soft edge.
+        In floats: Pillow's HSV mode (``Image.convert("HSV")``) is 8 bits a
+        channel, whose hue steps by about 1.4 degrees, which shows as bands
+        across a soft edge.
         """
         high, low = rgb.max(axis=-1), rgb.min(axis=-1)
         spread = high - low

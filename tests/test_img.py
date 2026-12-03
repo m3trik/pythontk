@@ -1430,6 +1430,35 @@ class PixelLimitAcrossThreadsTest(unittest.TestCase):
         with self.assertRaises(Image.DecompressionBombError):
             ImgUtils.ensure_image(self.path, max_pixels=150)  # 400 > 2 x 150
 
+    def test_other_loads_keep_a_bound_while_one_holds_the_lift(self):
+        """The lift set Pillow's guard to None while any load held it, so every
+        other ``Image.open`` in the process (a default ``ensure_image``, another
+        library's) went unguarded meanwhile. It holds twice the loosest cap a
+        holder asked for, and lifts only for ``allow_large_images``.
+        Fixed: 2026-12-03"""
+        from unittest import mock
+
+        real_open = Image.open
+        seen = []
+
+        def watched_open(fp, *args, **kwargs):
+            seen.append(Image.MAX_IMAGE_PIXELS)
+            return real_open(fp, *args, **kwargs)
+
+        with mock.patch.object(Image, "open", watched_open):
+            ImgUtils.ensure_image(self.path, max_pixels=1000)
+            with ImgUtils.allow_large_images():
+                ImgUtils.ensure_image(self.path, max_pixels=1000)
+        self.assertEqual(seen, [2000, None])
+        self.assertEqual(Image.MAX_IMAGE_PIXELS, 100)
+
+    def test_a_negative_cap_is_pillows_own_guard(self):
+        """A cap below zero was ignored, as 0 is; read as a cap, it refused
+        every image (over twice a negative). Fixed: 2026-12-03"""
+        Image.MAX_IMAGE_PIXELS = 1000  # the process's own cap takes 400
+        image = ImgUtils.ensure_image(self.path, max_pixels=-1)
+        self.assertEqual(image.size, (20, 20))
+
 
 class TestImgUtilsMemory(unittest.TestCase):
     """Test ImgUtils methods with save=False (in-memory processing)."""

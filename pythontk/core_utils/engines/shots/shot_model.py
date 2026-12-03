@@ -2814,7 +2814,9 @@ class ShotStore(_ShotStoreInternal):
         self.update_shot(shot_id, objects=list(shot.objects) + added, metadata=meta)
         return added
 
-    def _retagged(self, shot: ShotBlock, renames: Dict[str, str]) -> Optional[Dict[str, Any]]:
+    def _retagged(
+        self, shot: ShotBlock, renames: Dict[str, str]
+    ) -> Optional[Dict[str, Any]]:
         """*shot*'s metadata with its :attr:`SYSTEM_MEMBERS` re-keyed through
         *renames* (``{old: new}``), or ``None`` where none changes: a member
         the system added stays the system's under its new name, where the

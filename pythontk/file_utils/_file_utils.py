@@ -1865,6 +1865,13 @@ class FileUtils(HelpMixin):
         message naming each with its reason (:meth:`describe_lock`), where a
         hand-written ``except OSError: pass`` left it unsaid.
 
+        Weighed: :meth:`move_to_trash` keeps a file restorable and touches
+        nothing where the trash would not keep it;
+        :meth:`FileDependencies.remove_superseded` sets aside what a write's
+        references no longer read; ``TempArtifacts`` removes the folders it
+        registered, whole, as far as they will go. None removes the named files
+        a cleanup made and says which stayed.
+
         Parameters:
             paths: The files to remove.
             warn: Called once with that message when a file stays (a logger's
