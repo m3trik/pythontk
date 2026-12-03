@@ -269,6 +269,7 @@ DEFAULT_INCLUDE = {
     "core_utils.engines.scene_export.material_reading": ["MaterialReading"],
     "core_utils.engines.scene_export.material_corpus": ["MaterialCorpus"],
     "core_utils.engines.scene_export.material_walk": ["MaterialWalk"],
+    "core_utils.engines.scene_export.material_graph": ["MaterialGraph"],
     "core_utils.engines.scene_export.export_snapshot": [
         "ExportContext",
         "ExportSnapshot",

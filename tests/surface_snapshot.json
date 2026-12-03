@@ -3326,6 +3326,13 @@
   },
   {
     "kind": "class",
+    "module": "pythontk.core_utils.engines.scene_export.material_graph",
+    "name": "MaterialGraph",
+    "qualname": "MaterialGraph",
+    "tier": "root"
+  },
+  {
+    "kind": "class",
     "module": "pythontk.core_utils.engines.scene_export.material_reading",
     "name": "MaterialReading",
     "qualname": "MaterialReading",
