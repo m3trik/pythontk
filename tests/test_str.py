@@ -520,6 +520,16 @@ class StrTest(BaseTestCase):
                 self.assertEqual(StrUtils.counted(2, noun), "2 " + plural)
         self.assertEqual(StrUtils.counted(2, "matrix", "matrices"), "2 matrices")
 
+    def test_listed_names_the_first_few_and_counts_the_rest(self):
+        """A message about many objects names a few and counts the rest, on one line
+        (the bridge importers' visibility replay). Added: 2026-12-03"""
+        self.assertEqual(StrUtils.listed([]), "")
+        self.assertEqual(StrUtils.listed(["a"]), "a")
+        self.assertEqual(StrUtils.listed(["a", "b", "c"], limit=3), "a, b, c")
+        self.assertEqual(StrUtils.listed(["a", "b", "c", "d"], limit=2), "a, b and 2 more")
+        self.assertEqual(StrUtils.listed(range(3), limit=0), "0 and 2 more", "at least one is named")
+        self.assertEqual(StrUtils.listed(("x", "y"), sep=" / "), "x / y")
+
     def test_truncate_start(self):
         """Test truncate from start (default)."""
         self.assertEqual(StrUtils.truncate("12345678", 4), "..5678")

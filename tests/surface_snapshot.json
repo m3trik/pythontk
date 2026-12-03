@@ -1191,6 +1191,13 @@
   },
   {
     "kind": "function",
+    "module": "pythontk.str_utils._str_utils",
+    "name": "listed",
+    "qualname": "StrUtils.listed",
+    "tier": "bare"
+  },
+  {
+    "kind": "function",
     "module": "pythontk.core_utils._core_utils",
     "name": "listify",
     "qualname": "CoreUtils.listify",
