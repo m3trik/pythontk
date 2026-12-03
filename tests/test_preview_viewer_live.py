@@ -39,7 +39,7 @@ import unittest.mock
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import pythontk as ptk  # noqa: E402
-from conftest import browser_runtime_available  # noqa: E402
+from conftest import browser_runtime_available, serve_cdn_from_cache  # noqa: E402
 
 #: A 1x1 white PNG, a texture the page's loader decodes.
 _PNG_PIXEL = (
@@ -2715,6 +2715,7 @@ class TestPreviewViewerLive(unittest.TestCase):
         something else (the fade suite drives the playhead); it reports through
         the same ``window.__probe`` handle, so the wait below is unchanged.
         """
+        from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
         from playwright.sync_api import sync_playwright
 
         # port=0: the default is the production port, and a real preview tab
@@ -2740,6 +2741,7 @@ class TestPreviewViewerLive(unittest.TestCase):
                     args=["--enable-unsafe-swiftshader"],
                 )
                 page = browser.new_page()
+                serve_cdn_from_cache(page)
                 if init:
                     page.add_init_script(init)
                 page.on(
@@ -2751,12 +2753,23 @@ class TestPreviewViewerLive(unittest.TestCase):
                     ),
                 )
                 page.on("pageerror", lambda e: console.append(f"[pageerror] {e}"))
+                # What a page that never comes ready still waits on.
+                pending = set()
+                page.on("request", lambda r: pending.add(r.url))
+                for done in ("requestfinished", "requestfailed"):
+                    page.on(done, lambda r: pending.discard(r.url))
                 url = server.url.replace(server.host, host) if host else server.url
                 page.goto(url, wait_until="domcontentloaded", timeout=120_000)
-                page.wait_for_function(
-                    "() => window.__probe && window.__probe.ready === true",
-                    timeout=180_000,
-                )
+                try:
+                    page.wait_for_function(
+                        "() => window.__probe && window.__probe.ready === true",
+                        timeout=180_000,
+                    )
+                except PlaywrightTimeoutError as error:
+                    raise AssertionError(
+                        f"The page never came ready; pending {sorted(pending)}, "
+                        f"console {console}"
+                    ) from error
                 if then_publish is not None:
                     # The page polls for a new version and swaps itself; waiting
                     # on the probe's OWN load counter is what makes this the
@@ -3000,6 +3013,7 @@ class TestPreviewViewerLive(unittest.TestCase):
                     args=["--enable-unsafe-swiftshader"],
                 )
                 page = browser.new_page()
+                serve_cdn_from_cache(page)
                 page.route("**/scripts/probe.js", lambda route: held.append(route))
                 page.on(
                     "request",
@@ -3080,6 +3094,7 @@ class TestPreviewViewerLive(unittest.TestCase):
                 pages = {}
                 for name, case in cases.items():
                     page = browser.new_context().new_page()
+                    serve_cdn_from_cache(page)
                     if "init" in case:
                         page.add_init_script(case["init"])
                     if "route" in case:
@@ -3152,6 +3167,7 @@ class TestPreviewViewerLive(unittest.TestCase):
                         args=["--enable-unsafe-swiftshader"],
                     )
                     page = browser.new_page()
+                    serve_cdn_from_cache(page)
                     page.add_init_script(no_device)
                     page.goto(
                         server.url, wait_until="domcontentloaded", timeout=120_000
@@ -3284,6 +3300,7 @@ class TestPreviewViewerLive(unittest.TestCase):
                     args=["--enable-unsafe-swiftshader"],
                 )
                 page = browser.new_page()
+                serve_cdn_from_cache(page)
                 page.add_init_script(self.FAKE_XR)
                 page.goto(server.url, wait_until="domcontentloaded", timeout=120_000)
                 page.wait_for_selector("#VRButton", timeout=60_000)
@@ -3337,6 +3354,7 @@ class TestPreviewViewerLive(unittest.TestCase):
                 )
                 for press, (flags, click) in cases.items():
                     page = browser.new_context().new_page()
+                    serve_cdn_from_cache(page)
                     page.add_init_script(
                         "".join(f"window.{k} = {json.dumps(v)};" for k, v in flags.items())
                     )
@@ -6120,6 +6138,7 @@ export default function probe(viewer) {
                     ],
                 )
                 page = browser.new_page()
+                serve_cdn_from_cache(page)
                 page.on("pageerror", lambda e: console.append(f"[pageerror] {e}"))
                 page.goto(origin + "/", wait_until="domcontentloaded", timeout=120_000)
                 page.wait_for_function(
@@ -6210,6 +6229,7 @@ export default function probe(viewer) {
                         args=["--enable-unsafe-swiftshader"],
                     )
                     page = browser.new_page()
+                    serve_cdn_from_cache(page)
                     page.on("pageerror", lambda e: console.append(f"[pageerror] {e}"))
                     page.goto(link, wait_until="domcontentloaded", timeout=120_000)
                     page.wait_for_function(

@@ -39,7 +39,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import pythontk as ptk  # noqa: E402
 from pythontk import ImgUtils, MeshConvert, PreviewServer  # noqa: E402
-from conftest import browser_runtime_available  # noqa: E402
+from conftest import browser_runtime_available, serve_cdn_from_cache  # noqa: E402
 
 try:
     import numpy as np
@@ -1408,6 +1408,7 @@ class TestShadowRigLive(unittest.TestCase):
                     args=["--enable-unsafe-swiftshader"],
                 )
                 page = browser.new_page()
+                serve_cdn_from_cache(page)
                 page.on(
                     "console",
                     lambda m: (
@@ -2763,6 +2764,7 @@ class TestShadowModelConformance(unittest.TestCase):
                     args=["--enable-unsafe-swiftshader"],
                 )
                 page = browser.new_page()
+                serve_cdn_from_cache(page)
                 page.goto(server.url, wait_until="domcontentloaded", timeout=120_000)
                 page.wait_for_function("() => window.__probe?.ready", timeout=120_000)
                 found = page.evaluate("() => window.__probe")

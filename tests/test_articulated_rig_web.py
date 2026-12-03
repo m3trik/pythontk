@@ -39,7 +39,7 @@ from pythontk import (
     MeshConvert,
     PreviewServer,
 )  # noqa: E402
-from conftest import browser_runtime_available  # noqa: E402
+from conftest import browser_runtime_available, serve_cdn_from_cache  # noqa: E402
 
 ptk.TestSandbox.activate()
 
@@ -1050,6 +1050,7 @@ class TestArticulatedRigLive(unittest.TestCase):
                     args=["--enable-unsafe-swiftshader"],
                 )
                 page = browser.new_page(viewport={"width": 1100, "height": 800})
+                serve_cdn_from_cache(page)
                 page.on(
                     "console",
                     lambda m: (

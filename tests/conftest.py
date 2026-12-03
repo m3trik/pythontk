@@ -10,6 +10,7 @@ This module provides:
 """
 
 import contextlib
+import hashlib
 import json
 import os
 import re
@@ -183,6 +184,57 @@ def _probe_browser_runtime():
         return True
     except Exception:  # noqa: BLE001 -- no browser is a skip, not a failure
         return False
+
+
+def serve_cdn_from_cache(page):
+    """Answer *page*'s unpkg.com requests from a cache each run fills once.
+
+    The viewer imports three.js and its loaders from unpkg.com, and each
+    live-page test opens a fresh browser, whose empty HTTP cache fetched them
+    for every page: some 2,400 requests a run. One failed response leaves the
+    viewer's kernel unrun, so the page never asks for its manifest and the
+    test waits out its 180 s (a failed ``GLTFLoader.js`` gives exactly the
+    requests of the pages that stalled so: every local module, then
+    nothing). The cache is the run's (``UserConfig.cache_dir``,
+    which the sandbox keeps inside it), and a file's one fetch is bounded and
+    tried twice. A route the test adds after this one (a blocked CDN) still
+    wins.
+    """
+    page.route("https://unpkg.com/**", _answer_from_cdn_cache)
+
+
+def _answer_from_cdn_cache(route):
+    from playwright.sync_api import Error as PlaywrightError
+    from pythontk.core_utils.user_config import UserConfig
+
+    key = hashlib.sha1(route.request.url.encode("utf-8")).hexdigest()
+    folder = UserConfig.cache_dir("unpkg", create=True)
+    body, meta = folder / key, folder / f"{key}.json"
+    if not meta.exists():
+        response = None
+        for _ in range(2):
+            try:
+                response = route.fetch(timeout=30_000)
+                break
+            except PlaywrightError:  # stalled or dropped: once more
+                continue
+        if response is None:
+            route.abort()
+            return
+        if response.status != 200:
+            route.fulfill(response=response)
+            return
+        body.write_bytes(response.body())
+        meta.write_text(json.dumps(response.headers.get("content-type", "")))
+    route.fulfill(
+        status=200,
+        body=body.read_bytes(),
+        # A module script loads cross-origin, so it needs the CORS header.
+        headers={
+            "content-type": json.loads(meta.read_text()),
+            "access-control-allow-origin": "*",
+        },
+    )
 
 
 class X11Window:
