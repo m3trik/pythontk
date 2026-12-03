@@ -152,6 +152,27 @@ class MaterialReading(SchemaSpec):
         return list(cls.validate(reading).errors)
 
     @staticmethod
+    def slots(reading: Any) -> Dict[str, str]:
+        """``{channel: file}``: *reading*'s maps as a hand-off entry of the
+        older shape states them (its ``slots``).
+
+        That shape says which file drives a channel and never how it is read,
+        so only a map a receiver of it wires right is stated: one read whole,
+        an alpha driving opacity, or a red (what a host that feeds a scalar
+        from one component reads of a gray map), with no scale or bias. Any
+        other map is left out: its file still crosses in the entry's ``files``
+        and is placed by its name, as it was before a reading stated paths.
+        """
+        found: Dict[str, str] = {}
+        for stated in (reading or {}).get("maps") or ():
+            channel, file = stated.get("channel"), stated.get("file")
+            read = MaterialFamilies.read_of(stated)
+            plain = not read or read == {"output": "r"} or (channel == "opacity" and read == {"output": "a"})
+            if channel and file and plain:
+                found[str(channel)] = str(file)
+        return found
+
+    @staticmethod
     def family_of(shader_type: Optional[str]) -> Optional[str]:
         """The family a manifest entry's *shader_type* reads as: itself when it
         is a family's name, the family it is declared under

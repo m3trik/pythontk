@@ -48,6 +48,7 @@ validator cannot read it, and every reader translated it its own way).
 """
 
 import hashlib
+import json
 import math
 import os
 from dataclasses import dataclass
@@ -602,18 +603,41 @@ class MaterialFamilies:
         "opacity": "a",
     }
 
+    #: The roles a delivery packs into one generated image, by the statement
+    #: field each one's map is named in. The pack reads each as its reading
+    #: states (:meth:`read_of`), so a map of these is stated however the graph
+    #: reads it.
+    PACKED_FIELDS: Dict[str, str] = {
+        "ambientOcclusion": "occlusionTexture",
+        "roughness": "roughnessTexture",
+        "metallic": "metallicTexture",
+    }
+
+    @classmethod
+    def read_of(cls, stated: Mapping[str, Any]) -> Dict[str, Any]:
+        """How a reading's map reaches its channel, where that is more than
+        the whole image as it is: the one component read (``output``: ``r``,
+        ``g``, ``b`` or ``a``) and the ``scale`` and ``bias`` on it off 1 and
+        0 (an inversion is -1 and 1). Empty for the whole image."""
+        found: Dict[str, Any] = {}
+        if stated.get("output") in ("r", "g", "b", "a"):
+            found["output"] = stated["output"]
+        scale = cls.as_float(stated.get("scale"), 1.0)
+        bias = cls.as_float(stated.get("bias"), 0.0)
+        if scale != 1.0:
+            found["scale"] = scale
+        if bias != 0.0:
+            found["bias"] = bias
+        return found
+
     @classmethod
     def gltf_holds(cls, stated: Mapping[str, Any]) -> bool:
         """Whether glTF can state a reading's map as the graph has it: read
         whole, or by the output glTF itself reads that role from (occlusion R,
         roughness G, metal B, opacity A), with no scale or bias on it -- an
         inverted map, or a role read from another component, is no glTF map."""
-        if cls.as_float(stated.get("scale"), 1.0) != 1.0:
-            return False
-        if cls.as_float(stated.get("bias"), 0.0) != 0.0:
-            return False
-        output = stated.get("output")
-        return output in (None, "rgb") or output == cls.GLTF_OUTPUTS.get(stated.get("channel"))
+        read = cls.read_of(stated)
+        return not read or read == {"output": cls.GLTF_OUTPUTS.get(stated.get("channel"))}
 
     @classmethod
     def statement(
@@ -622,9 +646,14 @@ class MaterialFamilies:
         """The STATEMENT of a material's *reading* (``MaterialReading``: its
         name, family, values and each image by the channel it drives).
 
-        What a delivery states of it. A map is stated only where glTF holds it
-        as the graph has it (:meth:`gltf_holds`); any other is left out and
-        said in *notes*, and a channel glTF's model has no role for
+        What a delivery states of it. A roughness, metal or occlusion map
+        (:attr:`PACKED_FIELDS`) is stated however the graph reads it, with that
+        read in ``reads`` (``{channel: read}``, :meth:`read_of`; absent for the
+        whole image): the record packs those roles into a generated image, and
+        the pack reads each as stated. Any other map is stated only where glTF
+        holds it as the graph has it (:meth:`gltf_holds`), else left out and
+        said in *notes*; a tiled image is stated by one of its tiles, and that
+        is said too; and a channel glTF's model has no role for
         (:attr:`MAP_CHANNELS` aside) is not stated, as it never was. What binds
         a reading to a scene (its objects, its carrier's name for it) is a
         hand-off's, and no part of a statement. *reading* is left as it was.
@@ -646,11 +675,14 @@ class MaterialFamilies:
                 f"{family!r} is no material family (known: {', '.join(cls.FAMILIES)})."
             )
         given: Dict[str, str] = {}
+        reads: Dict[str, Dict[str, Any]] = {}
         for stated in reading.get("maps") or ():
             channel, image = stated.get("channel"), stated.get("file")
             if channel not in cls.MAP_CHANNELS or not image:
                 continue
-            if not cls.gltf_holds(stated):
+            if channel in cls.PACKED_FIELDS:
+                reads[channel] = cls.read_of(stated)
+            elif not cls.gltf_holds(stated):
                 if notes is not None:
                     notes.append(
                         f"Material {name}: its {channel} map {cls.file_name(image)} is read "
@@ -658,10 +690,11 @@ class MaterialFamilies:
                         "component of the image); it is left out."
                     )
                 continue
-            given[channel] = str(image)
+            given[channel] = cls._one_tile(str(image), channel, name, notes)
         files = {channel: cls.file_name(image) for channel, image in given.items()}
         found = getattr(cls, method)(props or {}, files)
         found["name"] = name
+        found["reads"] = reads
         sources = {
             cls.file_name(image): image
             for image in given.values()
@@ -681,6 +714,26 @@ class MaterialFamilies:
             if notes is not None:
                 notes.append(f"Material {name}: {sentence}")
         return cls.finish(found)
+
+    @classmethod
+    def _one_tile(
+        cls, image: str, channel: str, name: Any, notes: Optional[List[str]]
+    ) -> str:
+        """*image* as one file: itself, or the one tile a tile set is stated
+        by (``TiledPath.representative``: its first on disk, else the first
+        tile's name), said in *notes*. glTF holds one image per map."""
+        from pythontk.file_utils.tiled_path import TiledPath
+
+        one = TiledPath.representative(image)
+        if not one or one == image:
+            return image
+        if notes is not None:
+            notes.append(
+                f"Material {name}: its {channel} map {cls.file_name(image)} is a tile "
+                f"set; glTF holds one image per map, so its tile {cls.file_name(one)} "
+                "alone is stated."
+            )
+        return one
 
     @classmethod
     def finish(cls, entry: Mapping[str, Any]) -> Dict[str, Any]:
@@ -721,6 +774,16 @@ class MaterialFamilies:
             kept = {k: str(v) for k, v in sources.items() if k in named and v}
             if kept:
                 out["sources"] = kept
+        reads = entry.get("reads")
+        if isinstance(reads, Mapping):
+            stated = {
+                channel: cls.read_of(read)
+                for channel, read in reads.items()
+                if isinstance(read, Mapping) and out.get(cls.PACKED_FIELDS.get(channel))
+            }
+            stated = {channel: read for channel, read in stated.items() if read}
+            if stated:
+                out["reads"] = stated
         scale = cls.as_float(entry.get("normalScale"), 1.0)
         if out.get("normalTexture") and scale != 1.0:
             out["normalScale"] = scale
@@ -1223,20 +1286,36 @@ class MaterialFamilies:
         metallic: Optional[str],
         *,
         unique: bool = False,
+        reads: Optional[Mapping[str, Mapping[str, Any]]] = None,
     ) -> Optional[str]:
         """The file name a pack of these maps is written under: their base
         name (``MapRegistry``'s, of the roughness map, else the metal, else the
         occlusion) and :attr:`PACKED_SUFFIX`, ``.png`` -- or ``None`` with no
         metal or roughness map to pack. *unique* puts a digest of the maps'
-        paths before the suffix: the name a record gives a second pack its
-        base name would collide with."""
+        paths, and of *reads* where they say something
+        (:meth:`pack_metallic_roughness`), before the suffix: the name a
+        record gives a second pack its base name would collide with."""
         if not (roughness or metallic):
             return None
         base = cls._pack_base(occlusion, roughness, metallic)
         if unique:
             key = "|".join(str(p or "") for p in (occlusion, roughness, metallic))
+            key += cls._reads_key(reads)
             base = f"{base}_{hashlib.sha1(key.encode('utf-8')).hexdigest()[:8]}"
         return f"{base}{cls.PACKED_SUFFIX}.png"
+
+    @classmethod
+    def _reads_key(cls, reads: Optional[Mapping[str, Mapping[str, Any]]]) -> str:
+        """*reads* as text, one spelling per meaning: empty where every map is
+        read whole, so a pack of whole images is named and hashed as it
+        always was."""
+        stated = {
+            channel: cls.read_of(read)
+            for channel, read in (reads or {}).items()
+            if channel in cls.PACKED_FIELDS and isinstance(read, Mapping)
+        }
+        stated = {channel: read for channel, read in stated.items() if read}
+        return json.dumps(stated, sort_keys=True) if stated else ""
 
     @classmethod
     def pack_metallic_roughness(
@@ -1247,10 +1326,17 @@ class MaterialFamilies:
         *,
         output_dir: Optional[str] = None,
         name: Optional[str] = None,
+        reads: Optional[Mapping[str, Mapping[str, Any]]] = None,
     ) -> Optional[str]:
         """Pack the maps into one image in glTF's layout -- occlusion R,
         roughness G, metal B, a channel with no map white (its factor carries
         it) -- and return its path, or ``None`` when there is nothing to pack.
+
+        Each map is read as *reads* states it (a reading's own terms,
+        :meth:`read_of`): one component of the image, and a scale and bias on
+        it, so a gloss map packs inverted and a mask's alpha packs as the
+        metal it drives. A map with no read is the whole image, as its name
+        classifies it (below).
 
         The packed image is a DELIVERY file: written into the pack store
         (:attr:`PACK_STORE`, a ``TempArtifacts`` folder per content hash of
@@ -1271,6 +1357,10 @@ class MaterialFamilies:
             output_dir: Where to write; the pack store when ``None``.
             name: The file name to write under; :meth:`packed_name` when
                 ``None``.
+            reads: ``{channel: read}`` by the role's logical channel
+                (:attr:`PACKED_FIELDS`): its ``output`` (``r``, ``g``, ``b``,
+                ``a``), ``scale`` and ``bias``. A read is part of what a pack
+                is: the same files read another way are another pack.
 
         Raises:
             FileNotFoundError: A source map is not a file.
@@ -1286,7 +1376,8 @@ class MaterialFamilies:
                     f"The map {cls.file_name(path)} is not at {path}: relink it, or "
                     "remove it from the material, and export again."
                 )
-        digest = cls._content_hash(sources)
+        how = cls._reads_key(reads)
+        digest = cls._content_hash(sources, how)
         file_name = name or cls.packed_name(*sources)
         if output_dir:
             folder = output_dir
@@ -1306,7 +1397,7 @@ class MaterialFamilies:
             except OSError:
                 pass
         else:
-            cls._write_pack(path, sources, digest)
+            cls._write_pack(path, sources, digest, json.loads(how) if how else {})
         if not output_dir:
             cls._packed[file_name.casefold()] = path
         return path
@@ -1322,14 +1413,15 @@ class MaterialFamilies:
         return path if path and os.path.isfile(path) else None
 
     @classmethod
-    def _content_hash(cls, sources: Tuple[Optional[str], ...]) -> str:
+    def _content_hash(cls, sources: Tuple[Optional[str], ...], how: str = "") -> str:
         """The SHA-256 of *sources*' bytes by role (occlusion, roughness,
-        metal) and :attr:`PACK_FORMAT`: what a pack of them is.
+        metal), :attr:`PACK_FORMAT` and *how* they are read
+        (:meth:`_reads_key`; empty for whole images): what a pack of them is.
 
         Raises:
             OSError: A source cannot be read.
         """
-        digest = hashlib.sha256(cls.PACK_FORMAT.encode("utf-8"))
+        digest = hashlib.sha256((cls.PACK_FORMAT + how).encode("utf-8"))
         for role, path in zip("ORM", sources):
             digest.update(role.encode("ascii"))
             if not path:
@@ -1342,8 +1434,15 @@ class MaterialFamilies:
         return digest.hexdigest()
 
     @classmethod
-    def _write_pack(cls, path: str, sources: Tuple[Optional[str], ...], stamp: str) -> None:
-        """Write the pack of *sources* to *path*, stamped, atomically.
+    def _write_pack(
+        cls,
+        path: str,
+        sources: Tuple[Optional[str], ...],
+        stamp: str,
+        reads: Optional[Mapping[str, Mapping[str, Any]]] = None,
+    ) -> None:
+        """Write the pack of *sources* to *path*, stamped, atomically, each
+        read as *reads* states it (:meth:`_read_band`).
 
         Raises:
             OSError: A source cannot be read as an image, or *path* cannot be
@@ -1356,7 +1455,12 @@ class MaterialFamilies:
 
         try:
             image = MapFactory.pack_orm_texture(
-                *sources, save=False, fill_values={"R": 255, "G": 255, "B": 255}
+                *(
+                    cls._read_band(source, (reads or {}).get(channel))
+                    for channel, source in zip(cls.PACKED_FIELDS, sources)
+                ),
+                save=False,
+                fill_values={"R": 255, "G": 255, "B": 255},
             )
         except Exception as error:  # noqa: BLE001 -- Pillow raises its own kinds
             raise OSError(
@@ -1378,6 +1482,29 @@ class MaterialFamilies:
                 f"({error}): free space, or point PYTHONTK_TEMP_ROOT at a writable "
                 "folder, and export again."
             ) from error
+
+    @classmethod
+    def _read_band(cls, path: Optional[str], read: Optional[Mapping[str, Any]]) -> Any:
+        """*path* as the packer takes it: itself where *read* says nothing
+        (the whole image, classified by its name), else the one band *read*
+        states -- the component, or the image's gray value, times the scale
+        plus the bias, held in 0 to 1."""
+        if not path or not read:
+            return path
+        from pythontk.img_utils._img_utils import ImgUtils
+
+        output = read.get("output")
+        if output:
+            band = ImgUtils.ensure_image(path, mode="RGBA").getchannel(output.upper())
+        else:
+            band = ImgUtils.ensure_image(path, mode="L")
+        scale = cls.as_float(read.get("scale"), 1.0)
+        bias = cls.as_float(read.get("bias"), 0.0)
+        if (scale, bias) != (1.0, 0.0):
+            band = band.point(
+                [max(0, min(255, int(round(v * scale + bias * 255.0)))) for v in range(256)]
+            )
+        return band
 
     @classmethod
     def _stamp_of(cls, path: str) -> Optional[str]:
@@ -1741,13 +1868,15 @@ class _Document:
             pbr["baseColorTexture"] = info(st["baseColorTexture"])
         metal, rough = st.get("metallicTexture"), st.get("roughnessTexture")
         occlusion = st.get("occlusionTexture")
+        reads = st.get("reads") or {}
         unpacked = False
         if metal or rough:
             sources = st.get("sources") or {}
             maps = ", ".join(mf.file_name(p) for p in (rough, metal) if p)
             try:
                 packed, with_occlusion = self.packed(
-                    *(sources.get(m, m) if m else None for m in (occlusion, rough, metal))
+                    *(sources.get(m, m) if m else None for m in (occlusion, rough, metal)),
+                    reads=reads,
                 )
             except OSError as error:
                 raise type(error)(
@@ -1770,6 +1899,19 @@ class _Document:
                         "absent (a metal map's factor dielectric, its roughness "
                         "factor kept)."
                     )
+        if occlusion and not mf.gltf_holds(
+            dict(reads.get("ambientOcclusion") or {}, channel="ambientOcclusion")
+        ):
+            # Bound on its own, glTF reads it from red as it is: any other
+            # read needs the pack, and there is none.
+            if self.notes is not None:
+                self.notes.append(
+                    f"Material {name}: its occlusion map {mf.file_name(occlusion)} is "
+                    "read in a way glTF cannot state (inverted, scaled, or from "
+                    "another component of the image) and no pack of its metal and "
+                    "roughness maps holds it; it is left out."
+                )
+            occlusion = None
         if occlusion:
             material["occlusionTexture"] = info(occlusion)
         if st.get("normalTexture"):
@@ -1817,28 +1959,45 @@ class _Document:
 
     # ----------------------------------------------------------------- parts
     def packed(
-        self, occlusion: Optional[str], rough: Optional[str], metal: Optional[str]
+        self,
+        occlusion: Optional[str],
+        rough: Optional[str],
+        metal: Optional[str],
+        reads: Optional[Mapping[str, Mapping[str, Any]]] = None,
     ) -> Tuple[Optional[str], bool]:
         """The image a material's metal and roughness maps are bound through,
         and whether its occlusion is in it: one map already in glTF's layout
-        as it is, else the pack's (once per set of sources; a pack whose
-        name another set's pack holds is asked for a unique one, so each
-        file name in the record is one image)."""
+        as it is, else the pack's (once per set of sources and their *reads*;
+        a pack whose name another set's pack holds is asked for a unique
+        one, so each file name in the record is one image).
+
+        One map is in glTF's layout where the graph reads it so (roughness
+        from its green, metal from its blue, its occlusion from its red), or,
+        with no read stated, where its name says so (an ORM)."""
         mf = MaterialFamilies
-        if (
-            metal
-            and rough
-            and metal == rough
-            and mf.is_packed_metallic_roughness(metal)
-            and occlusion in (None, metal)
-        ):
-            return metal, occlusion == metal
-        key = (occlusion, rough, metal)
+        how = mf._reads_key(reads)
+        if metal and rough and metal == rough and occlusion in (None, metal):
+            layout = mf._reads_key(
+                {
+                    channel: {"output": mf.GLTF_OUTPUTS[channel]}
+                    for channel in mf.PACKED_FIELDS
+                    if occlusion or channel != "ambientOcclusion"
+                }
+            )
+            if how == layout or (not how and mf.is_packed_metallic_roughness(metal)):
+                return metal, occlusion == metal
+        paths = (occlusion, rough, metal)
+        key = paths + (how,)
         if key not in self._packs:
-            packed = self._pack(key, None)
+            given = json.loads(how) if how else None
+            unique = mf.packed_name(*paths, unique=True, reads=given)
+            # Asked before it is written: a pack written under a name another
+            # holds would answer for that other wherever the name is looked up.
+            taken = self._pack_names.get(mf.packed_name(*paths).casefold())
+            packed = self._pack(paths, unique if taken not in (None, key) else None, given)
             taken = self._pack_names.get(mf.file_name(packed).casefold()) if packed else None
-            if taken is not None and taken != key:
-                packed = self._pack(key, mf.packed_name(*key, unique=True))
+            if taken not in (None, key):  # a packer that names its own way
+                packed = self._pack(paths, unique, given)
             if packed:
                 self._pack_names[mf.file_name(packed).casefold()] = key
             self._packs[key] = packed
@@ -1846,13 +2005,23 @@ class _Document:
         return packed, bool(packed and occlusion)
 
     def _pack(
-        self, key: Tuple[Optional[str], ...], name: Optional[str]
+        self,
+        paths: Tuple[Optional[str], ...],
+        name: Optional[str],
+        reads: Optional[Mapping[str, Mapping[str, Any]]] = None,
     ) -> Optional[str]:
-        """*key*'s pack under *name* (its own when ``None``): the packer's, or
-        -- with none -- the name a pack would take."""
+        """*paths*' pack under *name* (its own when ``None``), each read as
+        *reads* states: the packer's, or -- with none -- the name a pack
+        would take. The packer is handed a name or reads only where there is
+        one, so a packer of whole images is called as it always was."""
         if self.pack is None:
-            return name or MaterialFamilies.packed_name(*key)
-        return self.pack(*key, name=name) if name else self.pack(*key)
+            return name or MaterialFamilies.packed_name(*paths)
+        how: Dict[str, Any] = {}
+        if name:
+            how["name"] = name
+        if reads:
+            how["reads"] = reads
+        return self.pack(*paths, **how)
 
     def texture(self, file_name: str, sampler: Optional[Mapping[str, Any]] = None) -> int:
         """The texture index of *file_name* sampled by *sampler* (``None``:

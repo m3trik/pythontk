@@ -28,7 +28,7 @@ class TestTheCorpus(unittest.TestCase):
         names = set(MaterialCorpus.names())
         for wanted in (
             "whole_image", "packed_by_channel", "bump", "normal_map", "inverted", "mixed",
-            "tiled", "in_a_group", "packed_in_the_file", "lobe",
+            "tiled", "in_a_group", "packed_in_the_file", "lobe", "tinted", "through_a_pass",
         ):
             self.assertIn(wanted, names)
 
@@ -102,6 +102,27 @@ class TestVerdict(unittest.TestCase):
         verdict = MaterialCorpus.verdict(MaterialCorpus.case("tiled"), {"baseColor": "T_Tiled.1001.png"})
         self.assertEqual(verdict["result"], "one tile")
         self.assertEqual(MaterialCorpus.verdict(MaterialCorpus.case("tiled"), {"baseColor": "T_Tiled.<UDIM>.png"})["result"], "reads")
+
+    def test_a_readings_maps_are_held_to_each_maps_path_too(self):
+        case = MaterialCorpus.case("packed_by_channel")
+        maps = [
+            {"channel": "roughness", "file": "C:/x/T_Packed_ORM.png", "output": "g"},
+            {"channel": "metallic", "file": "C:/x/T_Packed_ORM.png", "output": "b"},
+        ]
+        self.assertEqual(MaterialCorpus.verdict(case, maps), {"result": "reads", "missing": [], "wrong": [], "extra": [], "path": []})
+        maps[1]["output"] = "r"
+        verdict = MaterialCorpus.verdict(case, maps)
+        self.assertEqual((verdict["result"], verdict["path"]), ("wrong", ["metallic"]))
+
+    def test_an_inversion_is_part_of_a_maps_path(self):
+        case = MaterialCorpus.case("inverted")
+        plain = [{"channel": "roughness", "file": "T_Gloss.png"}]
+        self.assertEqual(MaterialCorpus.verdict(case, plain)["path"], ["roughness"])
+        self.assertEqual(MaterialCorpus.verdict(case, [dict(plain[0], scale=-1.0, bias=1.0)])["result"], "reads")
+
+    def test_a_channel_to_file_statement_says_nothing_of_paths(self):
+        verdict = MaterialCorpus.verdict(MaterialCorpus.case("inverted"), {"roughness": "T_Gloss.png"})
+        self.assertEqual((verdict["result"], verdict["path"]), ("reads", []))
 
 
 if __name__ == "__main__":

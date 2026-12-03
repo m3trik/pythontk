@@ -9,8 +9,8 @@ package, and they have drifted apart before: one followed a channel split
 that another did not. So what a reader must find is stated once, here, as
 data no host is named in: each case is a small graph of abstract nodes (an
 ``image``, a channel ``separate``, an ``invert``, a ``normal_map``, a
-``bump``, a ``mix``, a ``group``, the ``shader``) with the maps a correct
-reading holds for it. A host supplies only a builder that makes the case in
+``bump``, a ``mix``, a ``pass``, a ``group``, the ``shader``) with the maps a
+correct reading holds for it. A host supplies only a builder that makes the case in
 its own nodes; every reader is then run over what the builder made and judged
 by one rule (:meth:`MaterialCorpus.verdict`).
 
@@ -24,7 +24,7 @@ component" from "the whole image"); a host without one leaves the case out.
 import os
 import struct
 import zlib
-from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple, Union
 
 from pythontk.core_utils.engines.scene_export.material_walk import MaterialWalk
 
@@ -151,6 +151,20 @@ class MaterialCorpus:
             [("a", "rgb", "blend", "a"), ("b", "rgb", "blend", "b"), ("blend", "out", "surface", "baseColor")],
             [],
             unread=("baseColor",),
+        ),
+        _case(
+            "tinted",
+            "An image mixed with a constant (a tint, a factor) drives base color: the image is the map.",
+            [("tex", "image", {"file": "T_Tinted.png"}), ("blend", "mix", {}), _SURFACE],
+            [("tex", "rgb", "blend", "a"), ("blend", "out", "surface", "baseColor")],
+            [{"channel": "baseColor", "file": "T_Tinted.png"}],
+        ),
+        _case(
+            "through_a_pass",
+            "An image drives base color through a node that hands it on (a reroute, a correction).",
+            [("tex", "image", {"file": "T_Passed.png"}), ("via", "pass", {}), _SURFACE],
+            [("tex", "rgb", "via", "in"), ("via", "out", "surface", "baseColor")],
+            [{"channel": "baseColor", "file": "T_Passed.png"}],
         ),
         _case(
             "lobe",
@@ -292,27 +306,39 @@ class MaterialCorpus:
 
     # ------------------------------------------------------------ the rule
     @classmethod
-    def verdict(cls, case: Mapping[str, Any], stated: Mapping[str, Any]) -> Dict[str, Any]:
-        """What a reader's ``{channel: file}`` is worth against *case*.
+    def verdict(
+        cls, case: Mapping[str, Any], stated: Union[Mapping[str, Any], Iterable[Mapping[str, Any]]]
+    ) -> Dict[str, Any]:
+        """What a reader stated is worth against *case*.
 
-        Files are compared by name, case ignored. A reader today states which
-        file drives a channel and no more, so a map's path (its output, an
-        inversion) is no part of this rule: the walk that states paths is held
-        to a case's whole expectation instead.
+        Parameters:
+            case: A corpus case.
+            stated: ``{channel: file}``, which says which file drives a channel
+                and no more; or a reading's ``maps``, each then held to its
+                path too (the output read, a scale, a bias).
+
+        Files are compared by name, case ignored.
 
         Returns:
-            ``{"result", "missing", "wrong", "extra"}``: ``reads`` (every
-            expected map and nothing else), ``partly`` (some, none wrong),
-            ``one tile`` (a tiled image named by a single tile's file),
-            ``nothing`` (maps were expected and none stated), ``wrong``
-            (a channel on another file, or a channel that should hold none);
-            and the channels each way.
+            ``{"result", "missing", "wrong", "extra", "path"}``: ``reads``
+            (every expected map and nothing else), ``partly`` (some, none
+            wrong), ``one tile`` (a tiled image named by a single tile's
+            file), ``nothing`` (maps were expected and none stated), ``wrong``
+            (a channel on another file, a channel that should hold none, or a
+            map on its file by another path); and the channels each way.
         """
 
         def key(path: Any) -> str:
             return os.path.basename(str(path).replace("\\", "/")).casefold()
 
+        def route(entry: Mapping[str, Any]) -> Dict[str, Any]:
+            return {k: entry[k] for k in ("output", "scale", "bias") if entry.get(k) is not None}
+
         expected = {e["channel"]: key(e["file"]) for e in case["expect"]}
+        routes = {}
+        if not isinstance(stated or {}, Mapping):
+            routes = {str(m["channel"]): route(m) for m in stated}
+            stated = {m["channel"]: m.get("file") for m in stated}
         given = {str(c): key(f) for c, f in (stated or {}).items() if f}
         tile = {
             c: [key(f) for f in cls.images(case).get(e["file"], [])]
@@ -323,7 +349,12 @@ class MaterialCorpus:
         extra = sorted(c for c in given if c not in expected)
         single = sorted(c for c in expected if c in given and given[c] != expected[c] and given[c] in tile.get(c, ()))
         wrong = sorted(c for c in expected if c in given and given[c] != expected[c] and c not in single)
-        if wrong or extra:
+        path = sorted(
+            e["channel"]
+            for e in case["expect"]
+            if e["channel"] in routes and e["channel"] not in wrong and routes[e["channel"]] != route(e)
+        )
+        if wrong or extra or path:
             result = "wrong"
         elif single:
             result = "one tile"
@@ -333,4 +364,4 @@ class MaterialCorpus:
             result = "nothing"
         else:
             result = "partly"
-        return {"result": result, "missing": missing, "wrong": wrong, "extra": extra}
+        return {"result": result, "missing": missing, "wrong": wrong, "extra": extra, "path": path}

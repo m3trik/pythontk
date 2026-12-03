@@ -133,6 +133,85 @@ class TestTheShape(unittest.TestCase):
         self.assertIsNone(MaterialReading.family_of("some_host_shader"))
 
 
+class TestTheOlderEntrysSlots(unittest.TestCase):
+    """A hand-off entry of the older shape says which file drives a channel,
+    never how it is read. So a reading states there only the maps a receiver
+    of that shape wires right; every other file still crosses, and is placed
+    by its name."""
+
+    def _slots(self, maps):
+        return MaterialReading.slots({"name": "m", "family": "pbr", "maps": maps})
+
+    def test_a_whole_image_is_stated(self):
+        self.assertEqual(
+            self._slots([{"channel": "baseColor", "file": "c.png"}, {"channel": "coat", "file": "k.png", "output": "rgb"}]),
+            {"baseColor": "c.png", "coat": "k.png"},
+        )
+
+    def test_an_alpha_driving_opacity_is_stated(self):
+        self.assertEqual(self._slots([{"channel": "opacity", "file": "c.png", "output": "a"}]), {"opacity": "c.png"})
+
+    def test_a_scalar_read_from_red_is_stated(self):
+        """What a host that feeds a scalar from one component reads of a gray map."""
+        self.assertEqual(self._slots([{"channel": "roughness", "file": "r.png", "output": "r"}]), {"roughness": "r.png"})
+
+    def test_another_component_or_an_inversion_is_left_to_the_files_name(self):
+        self.assertEqual(
+            self._slots(
+                [
+                    {"channel": "roughness", "file": "orm.png", "output": "g"},
+                    {"channel": "metallic", "file": "orm.png", "output": "b"},
+                    {"channel": "specular", "file": "gloss.png", "scale": -1.0, "bias": 1.0},
+                    {"channel": "emission", "file": "mask.png", "output": "a"},
+                ]
+            ),
+            {},
+        )
+
+    def test_a_reading_with_no_maps_states_none(self):
+        self.assertEqual(MaterialReading.slots({"name": "m", "family": "pbr"}), {})
+
+
+class TestATileSet(unittest.TestCase):
+    """glTF holds one image per map: a delivery states one tile of a tiled
+    image, and says so."""
+
+    def test_a_tile_set_is_stated_by_one_tile_and_said(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as folder:
+            for tile in (1002, 1003):
+                open(os.path.join(folder, f"wall.{tile}.png"), "wb").close()
+            notes = []
+            statement = MaterialFamilies.statement(
+                {
+                    "name": "m",
+                    "family": "pbr",
+                    "maps": [{"channel": "baseColor", "file": os.path.join(folder, "wall.<UDIM>.png")}],
+                },
+                notes=notes,
+            )
+        self.assertEqual(statement["baseColorTexture"], "wall.1002.png")
+        self.assertEqual(os.path.basename(statement["sources"]["wall.1002.png"]), "wall.1002.png")
+        self.assertEqual(len(notes), 1)
+        self.assertIn("wall.<UDIM>.png", notes[0])
+        self.assertIn("wall.1002.png", notes[0])
+
+    def test_a_set_with_no_tile_on_disk_is_stated_by_its_first_tiles_name(self):
+        statement = MaterialFamilies.statement(
+            {"name": "m", "family": "pbr", "maps": [{"channel": "baseColor", "file": "wall.<UDIM>.png"}]}
+        )
+        self.assertEqual(statement["baseColorTexture"], "wall.1001.png")
+
+    def test_a_plain_file_is_stated_as_it_is(self):
+        notes = []
+        statement = MaterialFamilies.statement(
+            {"name": "m", "family": "pbr", "maps": [{"channel": "baseColor", "file": "wall.png"}]}, notes=notes
+        )
+        self.assertEqual(statement["baseColorTexture"], "wall.png")
+        self.assertEqual(notes, [])
+
+
 class TestWhatDeliveryStates(unittest.TestCase):
     """Delivery states a map only when its path fits what glTF holds; any
     other path it leaves out, and says so."""
@@ -159,18 +238,63 @@ class TestWhatDeliveryStates(unittest.TestCase):
             self._statement([{"channel": "baseColor", "file": "c.png"}]),
         )
 
-    def test_an_inverted_map_is_left_out_and_said(self):
-        notes = []
-        statement = self._statement([{"channel": "roughness", "file": "gloss.png", "scale": -1.0, "bias": 1.0}], notes)
-        self.assertNotIn("roughnessTexture", statement)
-        self.assertEqual(len(notes), 1)
-        self.assertIn("roughness", notes[0])
-        self.assertIn("gloss.png", notes[0])
+    def test_a_whole_image_states_no_read(self):
+        """So a statement of whole images is the one it always was."""
+        statement = self._statement(
+            [
+                {"channel": "roughness", "file": "r.png"},
+                {"channel": "metallic", "file": "m.png", "output": "rgb", "scale": 1.0, "bias": 0.0},
+            ]
+        )
+        self.assertNotIn("reads", statement)
 
-    def test_a_channel_read_from_another_component_is_left_out_and_said(self):
+    def test_a_packed_roles_map_is_stated_with_the_read_its_reading_states(self):
+        """Roughness, metal and occlusion are packed into a generated image, so
+        the pack reads each as the graph does: any component, inverted or not."""
         notes = []
-        statement = self._statement([{"channel": "roughness", "file": "orm.png", "output": "r"}], notes)
+        statement = self._statement(
+            [
+                {"channel": "roughness", "file": "gloss.png", "output": "r", "scale": -1.0, "bias": 1.0},
+                {"channel": "metallic", "file": "mask.png", "output": "a"},
+                {"channel": "ambientOcclusion", "file": "ao.png"},
+            ],
+            notes,
+        )
+        self.assertEqual(notes, [])
+        self.assertEqual(statement["roughnessTexture"], "gloss.png")
+        self.assertEqual(statement["metallicTexture"], "mask.png")
+        self.assertEqual(statement["occlusionTexture"], "ao.png")
+        self.assertEqual(
+            statement["reads"],
+            {"roughness": {"output": "r", "scale": -1.0, "bias": 1.0}, "metallic": {"output": "a"}},
+        )
+
+    def test_a_read_goes_with_its_map(self):
+        """A map a family does not state takes its read with it."""
+        statement = MaterialFamilies.statement(
+            {
+                "name": "m",
+                "family": "unlit",
+                "props": {},
+                "maps": [{"channel": "roughness", "file": "gloss.png", "output": "g"}],
+            }
+        )
         self.assertNotIn("roughnessTexture", statement)
+        self.assertNotIn("reads", statement)
+
+    def test_an_inverted_color_map_is_left_out_and_said(self):
+        notes = []
+        statement = self._statement([{"channel": "emission", "file": "glow.png", "scale": -1.0, "bias": 1.0}], notes)
+        self.assertNotIn("emissiveTexture", statement)
+        self.assertEqual(len(notes), 1)
+        self.assertIn("emission", notes[0])
+        self.assertIn("glow.png", notes[0])
+
+    def test_a_color_role_read_from_one_component_is_left_out_and_said(self):
+        notes = []
+        statement = self._statement([{"channel": "baseColor", "file": "orm.png", "output": "r"}], notes)
+        self.assertNotIn("baseColorTexture", statement)
+        self.assertNotIn("reads", statement)
         self.assertEqual(len(notes), 1)
 
     def test_a_lobe_map_is_left_out_as_before(self):

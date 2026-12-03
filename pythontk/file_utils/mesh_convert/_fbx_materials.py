@@ -346,7 +346,9 @@ class _FbxMaterials:
                     found[name] = path
             lookup = {name.casefold(): path for name, path in found.items()}
 
-            def pack(*maps: Optional[str], name: Optional[str] = None) -> Optional[str]:
+            def pack(
+                *maps: Optional[str], name: Optional[str] = None, reads=None
+            ) -> Optional[str]:
                 paths = [
                     lookup.get(MaterialFamilies.file_name(m).casefold()) if m else None
                     for m in maps
@@ -355,7 +357,7 @@ class _FbxMaterials:
                     return None
                 try:
                     packed = MaterialFamilies.pack_metallic_roughness(
-                        *paths, output_dir=store.dir_path(), name=name
+                        *paths, output_dir=store.dir_path(), name=name, reads=reads
                     )
                 except OSError as error:  # a preview's map: said, read as absent
                     logger.warning("Materials: %s", error)

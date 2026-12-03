@@ -772,7 +772,135 @@ class TestPacking(unittest.TestCase):
         )
         self.assertEqual(a, "rock_ORM.png")
         self.assertRegex(b, r"^rock_[0-9a-f]{8}_ORM\.png$")
-        self.assertIsNotNone(MaterialFamilies.packed_file(b))
+        # Each name finds its own image: the second pack never takes the first's name on the way.
+        for name, value in ((a, 50), (b, 90)):
+            with Image.open(MaterialFamilies.packed_file(name)) as image:
+                self.assertEqual(image.convert("RGB").getpixel((0, 0))[1], value, name)
+
+
+class TestPackingAStatedRead(unittest.TestCase):
+    """A reading states how an image reaches a channel: the component read,
+    and a scale and bias on it (an inversion is -1 and 1). The pack is a
+    generated image, so it reads each of its maps that way; one image the
+    graph already reads in glTF's layout is bound as it is, whatever its name.
+    Added: 2026-12-02"""
+
+    def setUp(self):
+        from PIL import Image
+
+        self.folder = tempfile.mkdtemp(prefix="material_read_")
+        self.addCleanup(shutil.rmtree, self.folder, ignore_errors=True)
+        self.mask = os.path.join(self.folder, "crate_Mask.png")
+        self.gloss = os.path.join(self.folder, "crate_Gloss.png")
+        Image.new("RGBA", (4, 4), (10, 20, 30, 40)).save(self.mask)
+        Image.new("L", (4, 4), 50).save(self.gloss)
+
+    def pixel(self, path):
+        from PIL import Image
+
+        with Image.open(path) as image:
+            return image.convert("RGB").getpixel((0, 0))
+
+    def record(self, maps, notes=None, name="crate"):
+        statement = MaterialFamilies.statement({"name": name, "family": "pbr", "maps": maps}, notes=notes)
+        return MaterialFamilies.payload(
+            [statement], pack=MaterialFamilies.pack_metallic_roughness, notes=notes
+        )
+
+    def test_the_component_a_read_states_is_the_one_packed(self):
+        path = MaterialFamilies.pack_metallic_roughness(
+            None,
+            self.mask,
+            self.mask,
+            reads={"roughness": {"output": "r"}, "metallic": {"output": "a"}},
+        )
+        self.assertEqual(self.pixel(path), (255, 10, 40))
+
+    def test_a_stated_inversion_is_packed_inverted(self):
+        path = MaterialFamilies.pack_metallic_roughness(
+            None, self.gloss, None, reads={"roughness": {"scale": -1.0, "bias": 1.0}}
+        )
+        self.assertEqual(self.pixel(path), (255, 205, 255))
+
+    def test_a_read_is_part_of_what_a_pack_is(self):
+        """The same files read another way are another pack, never a reused one."""
+        plain = MaterialFamilies.pack_metallic_roughness(None, self.gloss, None)
+        inverted = MaterialFamilies.pack_metallic_roughness(
+            None, self.gloss, None, reads={"roughness": {"scale": -1.0, "bias": 1.0}}
+        )
+        self.assertNotEqual(plain, inverted)
+        self.assertEqual(self.pixel(plain)[1], 50)
+        self.assertEqual(self.pixel(inverted)[1], 205)
+        self.assertEqual(
+            MaterialFamilies.pack_metallic_roughness(None, self.gloss, None, reads={"roughness": {}}),
+            plain,
+            "a read that says nothing is the whole image",
+        )
+
+    def test_a_reading_packs_by_its_reads(self):
+        record = self.record(
+            [
+                {"channel": "roughness", "file": self.gloss, "scale": -1.0, "bias": 1.0},
+                {"channel": "metallic", "file": self.mask, "output": "r"},
+            ]
+        )
+        name = MaterialFamilies.material_files(record, record["materials"][0])["metallicRoughnessTexture"]
+        self.assertEqual(self.pixel(MaterialFamilies.packed_file(name)), (255, 205, 10))
+
+    def test_one_image_read_in_gltfs_layout_is_bound_as_it_is(self):
+        """The graph says it is packed that way: its name need not."""
+        record = self.record(
+            [
+                {"channel": "ambientOcclusion", "file": self.mask, "output": "r"},
+                {"channel": "roughness", "file": self.mask, "output": "g"},
+                {"channel": "metallic", "file": self.mask, "output": "b"},
+            ]
+        )
+        files = MaterialFamilies.material_files(record, record["materials"][0])
+        self.assertEqual(files["metallicRoughnessTexture"], "crate_Mask.png")
+        self.assertEqual(files["occlusionTexture"], "crate_Mask.png")
+
+    def test_one_image_read_another_way_is_packed_by_its_reads(self):
+        record = self.record(
+            [
+                {"channel": "roughness", "file": self.mask, "output": "r"},
+                {"channel": "metallic", "file": self.mask, "output": "g"},
+            ]
+        )
+        name = MaterialFamilies.material_files(record, record["materials"][0])["metallicRoughnessTexture"]
+        self.assertNotEqual(name, "crate_Mask.png")
+        self.assertEqual(self.pixel(MaterialFamilies.packed_file(name)), (255, 10, 20))
+
+    def test_two_reads_of_one_image_in_a_record_are_two_packs(self):
+        statements = [
+            MaterialFamilies.statement(
+                {"name": name, "family": "pbr", "maps": [dict({"channel": "roughness", "file": self.gloss}, **read)]}
+            )
+            for name, read in (("plain", {}), ("inverted", {"scale": -1.0, "bias": 1.0}))
+        ]
+        record = MaterialFamilies.payload(statements, pack=MaterialFamilies.pack_metallic_roughness)
+        a, b = (
+            MaterialFamilies.material_files(record, m)["metallicRoughnessTexture"]
+            for m in record["materials"]
+        )
+        self.assertNotEqual(a, b)
+        self.assertEqual(self.pixel(MaterialFamilies.packed_file(a))[1], 50)
+        self.assertEqual(self.pixel(MaterialFamilies.packed_file(b))[1], 205)
+
+    def test_an_occlusion_map_gltf_cannot_bind_as_it_is_read_is_left_out_and_said(self):
+        """With no metal or roughness map there is no pack to read it into."""
+        notes = []
+        record = self.record([{"channel": "ambientOcclusion", "file": self.mask, "output": "g"}], notes)
+        self.assertNotIn("occlusionTexture", record["materials"][0])
+        self.assertEqual(len(notes), 1)
+        self.assertIn("crate_Mask.png", notes[0])
+
+    def test_an_occlusion_map_read_from_red_is_bound_as_it_is(self):
+        notes = []
+        record = self.record([{"channel": "ambientOcclusion", "file": self.mask, "output": "r"}], notes)
+        files = MaterialFamilies.material_files(record, record["materials"][0])
+        self.assertEqual(files["occlusionTexture"], "crate_Mask.png")
+        self.assertEqual(notes, [])
 
 
 @contextlib.contextmanager
