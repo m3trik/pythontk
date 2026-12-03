@@ -2066,7 +2066,7 @@
   },
   {
     "kind": "class",
-    "module": "pythontk.core_utils.agent_instructions",
+    "module": "pythontk.core_utils.agent_instructions._agent_instructions",
     "name": "AgentInstructions",
     "qualname": "AgentInstructions",
     "tier": "root"

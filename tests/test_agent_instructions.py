@@ -1,7 +1,7 @@
 # !/usr/bin/python
 # coding=utf-8
 """Tests for pythontk.core_utils.agent_instructions: AgentInstructions (check, sync,
-measure, duplicates) and the pack hook it writes."""
+init, measure, duplicates, coverage, section) and the pack hook it writes."""
 
 import codecs
 import contextlib
@@ -565,6 +565,251 @@ class TestDuplicates(_Tree):
         self.assertEqual(
             A.duplicates(str(self.base)), []
         )  # one pack, two sanctioned copies
+
+    def test_a_short_rule_restated_inside_a_longer_one_is_found_by_containment(self):
+        # Whole rules share too few of their words to pair; the sentence one file
+        # states alone is most of a sentence the other buries in a longer rule.
+        self.write(
+            "repo/CLAUDE.md",
+            "# repo\n\nSearch the public surface before writing any new helper function.\n",
+        )
+        self.write(
+            "repo/sub/CLAUDE.md",
+            "# sub\n\n- Naming follows the layout. Before writing any new helper function, "
+            "search the public surface, then ask its owner where it belongs and why it is absent.\n",
+        )
+        self.assertEqual(A.duplicates(str(self.repo)), [])
+        groups = A.duplicates(str(self.repo), containment=0.8)
+        self.assertEqual(len(groups), 1)
+        self.assertEqual({Path(m["path"]).parent.name for m in groups[0]}, {"repo", "sub"})
+        self.assertTrue(all("helper function" in m["rule"] for m in groups[0]))
+        self.assertNotIn("Naming follows", " ".join(m["rule"] for m in groups[0]))
+
+    def test_containment_reads_prose_but_no_heading_table_or_code(self):
+        shared = "Search the public surface before writing any new helper function"
+        self.write("repo/CLAUDE.md", f"# repo\n\n## {shared}\n\n| {shared} |\n\n```\n{shared}.\n```\n")
+        self.write("repo/sub/CLAUDE.md", f"# sub\n\n{shared}.\n")
+        self.assertEqual(A.duplicates(str(self.repo), containment=0.8), [])
+
+    def test_containment_leaves_short_sentences_alone(self):
+        self.write("repo/CLAUDE.md", "# repo\n\nNever edit generated files.\n")
+        self.write("repo/sub/CLAUDE.md", "# sub\n\nNever edit generated files, and regenerate them from their one source.\n")
+        self.assertEqual(A.duplicates(str(self.repo), containment=0.8), [])
+
+
+class TestSection(_Tree):
+    STANDARD = (
+        "# Standard\n\nIntro.\n\n## 0. The shape\n\nShape text.\n\n### Parts\n\nMore shape.\n\n"
+        "## 9. Tests\n\nRed first.\n\n## 10. Scratch files\n\nOne home.\n"
+    )
+
+    def test_a_section_is_its_heading_to_the_next_one(self):
+        standard = self.write("std.md", self.STANDARD)
+        found = A.section(str(standard), 0)
+        self.assertEqual(found["title"], "The shape")
+        self.assertEqual(found["text"], "## 0. The shape\n\nShape text.\n\n### Parts\n\nMore shape.")
+        self.assertEqual(A.section(str(standard), 9)["text"], "## 9. Tests\n\nRed first.")
+        self.assertEqual(A.section(str(standard), 10)["text"], "## 10. Scratch files\n\nOne home.")
+
+    def test_a_number_the_standard_lacks_names_the_ones_it_has(self):
+        standard = self.write("std.md", self.STANDARD)
+        with self.assertRaises(ValueError) as raised:
+            A.section(str(standard), 1)
+        self.assertIn("0, 9, 10", str(raised.exception))
+
+    def test_a_heading_inside_a_code_block_ends_nothing(self):
+        standard = self.write("std.md", "## 1. Style\n\n```\n## 2. Not a section\n```\n\nStill style.\n")
+        self.assertTrue(A.section(str(standard), 1)["text"].endswith("Still style."))
+
+
+class TestCoverage(_Tree):
+    """Each rule of the packs names what holds it: a check, review, or both."""
+
+    def setUp(self):
+        super().setUp()
+        (self.source / "principles.md").write_text(
+            "# Principles\n\n## Shape\n"
+            "- **Depend only downward** (§0): a unit imports only what sits below it.\n"
+            "- **YAGNI**: no speculative features. **Unify over duplicate**: one sanctioned copy (§6).\n"
+            "- **Findings: fix now.** A minor finding is fixed in the turn that found it.\n",
+            encoding="utf-8",
+        )
+        (self.source / "python.md").write_text(
+            "---\npaths:\n  - \"**/*.py\"\n---\n# Python\n\n- **Imports** (§4): no side effects.\n- **Layout** (§3): one class a file.\n",
+            encoding="utf-8",
+        )
+        self.write("docs/scripts/check_layers.py", "")
+
+    TABLE = (
+        "# Standard\n\n## 16. How each rule is held\n\n"
+        "| Pack | Rule | Held by |\n|:--|:--|:--|\n"
+        "| principles | Depend only downward | [`check_layers.py`](scripts/check_layers.py); review: what a unit knows |\n"
+        "| principles | YAGNI | review |\n"
+        "| principles | Unify over duplicate | `check_twins.py --written-once` |\n"
+        "| principles | Findings: fix now | review |\n"
+        "| python | * | review |\n"
+        "| python | Imports | `ruff` |\n"
+    )
+
+    def cover(self, table: str = None, ctx=None) -> dict:
+        standard = self.write("docs/std.md", self.TABLE if table is None else table)
+        return A.coverage(str(standard), str(self.source), ctx=ctx)
+
+    def test_each_rule_is_held_partly_held_or_left_to_review(self):
+        found = self.cover()
+        self.assertEqual(found["problems"], [])
+        status = {(r["pack"], r["rule"]): r["status"] for r in found["rules"]}
+        self.assertEqual(
+            status,
+            {
+                ("principles", "Depend only downward"): "partly",
+                ("principles", "YAGNI"): "review",
+                ("principles", "Unify over duplicate"): "held",
+                ("principles", "Findings: fix now."): "review",
+                ("python", "Imports"): "held",
+                ("python", "Layout"): "review",
+            },
+        )
+        self.assertEqual(found["counts"], {"held": 2, "partly": 1, "review": 3})
+        held = {r["rule"]: r["held_by"] for r in found["rules"]}
+        self.assertEqual(held["Depend only downward"], ["check_layers.py"])
+        self.assertEqual(held["Unify over duplicate"], ["check_twins.py --written-once"])
+        self.assertEqual(held["Layout"], [])
+
+    def test_a_rule_with_no_row_and_no_pack_default_is_reported(self):
+        ctx = OpContext()
+        found = self.cover(self.TABLE.replace("| principles | YAGNI | review |\n", ""), ctx=ctx)
+        self.assertEqual([p["code"] for p in found["problems"]], ["unmapped"])
+        self.assertIn("YAGNI", found["problems"][0]["message"])
+        self.assertIn("principles", found["problems"][0]["message"])
+        self.assertEqual([i.code for i in ctx.issues], ["instructions.unmapped"])
+
+    def test_a_row_whose_rule_no_pack_states_is_stale(self):
+        found = self.cover(self.TABLE + "| principles | Gone rule | review |\n| nopack | Any | review |\n")
+        self.assertEqual(sorted(p["code"] for p in found["problems"]), ["stale", "stale"])
+        self.assertIn("Gone rule", " ".join(p["message"] for p in found["problems"]))
+
+    def test_a_row_that_names_neither_a_check_nor_review_is_reported(self):
+        found = self.cover(self.TABLE.replace("| principles | YAGNI | review |", "| principles | YAGNI | when there is time |"))
+        self.assertEqual([p["code"] for p in found["problems"]], ["empty"])
+
+    def test_a_linked_check_that_is_not_there_is_reported(self):
+        found = self.cover(self.TABLE.replace("scripts/check_layers.py", "scripts/check_gone.py"))
+        self.assertEqual([p["code"] for p in found["problems"]], ["missing"])
+        self.assertIn("check_gone.py", found["problems"][0]["message"])
+
+    def test_a_link_out_of_the_tree_and_an_anchor_are_not_looked_up(self):
+        table = self.TABLE.replace(
+            "| principles | YAGNI | review |",
+            "| principles | YAGNI | [a rule set](https://example.com/rules), [§9](#9-tests) |",
+        )
+        found = self.cover(table)
+        self.assertEqual(found["problems"], [])
+        self.assertEqual({r["rule"]: r["status"] for r in found["rules"]}["YAGNI"], "held")
+
+    def test_a_standard_with_no_such_table_is_reported(self):
+        found = self.cover("# Standard\n\n| Rule | Why |\n|:--|:--|\n| a | b |\n")
+        self.assertEqual([p["code"] for p in found["problems"]], ["table"])
+        self.assertEqual(found["rules"], [])
+
+    def test_the_title_is_matched_whatever_its_case_and_closing_mark(self):
+        table = self.TABLE.replace("| principles | Findings: fix now | review |", "| principles | **findings: Fix now.** | review |")
+        self.assertEqual(self.cover(table)["problems"], [])
+
+
+class TestInit(_Tree):
+    """A codebase with no packs starts from the set shipped beside the module."""
+
+    def setUp(self):
+        super().setUp()
+        self.fresh = self.base / "fresh"
+        self.fresh.mkdir()
+        self.starter = Path(A.STARTER)
+
+    def test_a_codebase_with_no_instructions_gets_the_starter_tree(self):
+        made = A.init(str(self.fresh))
+        self.assertEqual(made["packs"], sorted(p.stem for p in self.starter.glob("*.md")))
+        self.assertIn("principles", made["packs"])
+        self.assertEqual(
+            self.read("fresh/.agents/packs/principles.md"),
+            (self.starter / "principles.md").read_text(encoding="utf-8"),
+        )
+        agents = self.read("fresh/AGENTS.md")
+        self.assertTrue(agents.startswith("# fresh\n\n" + A.POINTER_BEGIN))
+        self.assertIn("[principles](.agents/packs/principles.md)", agents)
+        self.assertEqual(self.read("fresh/CLAUDE.md"), "@AGENTS.md\n")
+        self.assertEqual(self.read("fresh/.agents/session_hook.py"), A.HOOK_SCRIPT)
+        self.assertIn(A.HOOK_FILE, self.read("fresh/.claude/settings.json"))
+        self.assertEqual(A.check(str(self.fresh))["problems"], [])
+
+    def test_a_second_run_changes_nothing_and_keeps_the_codebases_edits(self):
+        A.init(str(self.fresh))
+        mine = self.write("fresh/.agents/packs/principles.md", "# Principles\n- Ours now.\n")
+        again = A.init(str(self.fresh))
+        self.assertEqual((again["written"], again["removed"]), ([], []))
+        self.assertEqual(again["packs"], ["principles"])
+        self.assertEqual(mine.read_text(encoding="utf-8"), "# Principles\n- Ours now.\n")
+
+    def test_a_codebase_that_already_takes_packs_is_left_as_it_is(self):
+        A.sync(str(self.repo), str(self.source), packs=["python"])
+        before = self.read("repo/AGENTS.md")
+        made = A.init(str(self.repo))
+        self.assertEqual((made["written"], made["packs"]), ([], ["python"]))
+        self.assertEqual(self.read("repo/AGENTS.md"), before)
+        self.assertFalse((self.repo / ".agents" / "packs" / "principles.md").exists())
+
+    def test_rules_a_claude_md_held_are_kept_under_the_pointer(self):
+        A.init(str(self.repo))
+        agents = self.read("repo/AGENTS.md")
+        self.assertIn("Keep the repo tidy", agents)
+        self.assertIn("[principles](.agents/packs/principles.md)", agents)
+        self.assertEqual(self.read("repo/CLAUDE.md"), "@AGENTS.md\n")
+
+    def test_a_workspace_root_imports_the_packs_in_its_stub(self):
+        A.init(str(self.fresh), mode="import")
+        self.assertEqual(self.read("fresh/CLAUDE.md"), "@AGENTS.md\n@.agents/packs/principles.md\n")
+        self.assertFalse((self.fresh / ".agents" / "session_hook.py").exists())
+
+    def test_a_name_the_starter_lacks_is_refused_with_the_names_it_holds(self):
+        with self.assertRaises(ValueError) as raised:
+            A.init(str(self.fresh), packs=["principles", "cobol"])
+        self.assertIn("'cobol'", str(raised.exception))
+        self.assertIn("principles", str(raised.exception))
+        self.assertEqual(list(self.fresh.iterdir()), [])
+
+    def test_a_rule_file_already_there_is_refused_and_nothing_is_written(self):
+        """A path-scoped starter pack is vendored as a Claude Code rule, where a
+        codebase may keep rules of its own that no pointer block records."""
+        starter = self.base / "scoped_starter"
+        starter.mkdir()
+        (starter / "python.md").write_text(
+            '---\npaths:\n  - "**/*.py"\n---\n# Python\n- **Layout**: ours.\n', encoding="utf-8"
+        )
+        mine = self.write("fresh/.claude/rules/python.md", "# Their own rule\n")
+        with patch.object(A, "STARTER", str(starter)):
+            with self.assertRaises(ValueError) as raised:
+                A.init(str(self.fresh))
+        self.assertIn("python.md", str(raised.exception))
+        self.assertEqual(mine.read_text(encoding="utf-8"), "# Their own rule\n")
+        self.assertFalse((self.fresh / "AGENTS.md").exists())
+
+    def test_a_dry_run_lists_the_writes_and_writes_nothing(self):
+        ctx = OpContext(dry_run=True)
+        planned = A.init(str(self.fresh), ctx=ctx)["written"]
+        self.assertIn(str(self.fresh / "AGENTS.md"), planned)
+        self.assertIn(str(self.fresh / ".agents" / "packs" / "principles.md"), planned)
+        self.assertTrue(all(c.kind == "write" for c in ctx.changes))
+        self.assertEqual(list(self.fresh.iterdir()), [])
+
+    def test_the_starter_cites_no_standard_and_fits_the_hook(self):
+        texts = {p.stem: p.read_text(encoding="utf-8") for p in self.starter.glob("*.md")}
+        self.assertTrue(texts)
+        for name, text in texts.items():
+            with self.subTest(pack=name):
+                # A codebase that starts here has no standard for a rule to cite.
+                self.assertNotIn("§", text)
+                self.assertTrue(A._titles(text), "a pack states its rules by their bold leads")
+        self.assertLess(sum(len(t.encode("utf-8")) for t in texts.values()), A.PACK_LIMIT)
 
 
 if __name__ == "__main__":

@@ -33,9 +33,15 @@ The layout it keeps, measured against Claude Code and readable by any agent:
 whose fix is :meth:`sync`; :meth:`sync` brings it in line (and is the dry run's
 plan first); :meth:`measure` says what a session rooted somewhere loads, at
 launch and on touching given paths; :meth:`duplicates` finds the rules written
-more than once. They are pythontk operations (``instructions.*``), so the
-command line and MCP reach them, and they sit over any codebase without its
-code knowing.
+more than once; :meth:`coverage` says what holds each rule of the packs (a
+check, review, or both) from a table the codebase keeps, and reports a rule
+with neither; :meth:`section` returns one numbered section of the standard the
+rules cite, so a citation costs that section and not the document;
+:meth:`init` starts a codebase that takes no packs from the starter set shipped
+beside this module (``starter/``: rules that cite no standard and name no
+product), the codebase's own to edit from then on. They are pythontk operations
+(``instructions.*``), so the command line and MCP reach them, and they sit over
+any codebase without its code knowing.
 
 :meth:`sync` changes only what it owns: it removes a pack only from the pack
 folders, under the pack's own name; it refuses a file it cannot read as UTF-8
@@ -89,6 +95,12 @@ class _AgentInstructionsInternal:
     #: A pack's name: what its pointer link and its file are named by.
     _NAME = re.compile(r"[\w-]+")
     _LINK = re.compile(r"\[([\w-]+)\]\(([^)]+)\)")
+    _BULLET = re.compile(r"^([-*]|\d+\.)\s+(?=\S)")
+    _BOLD = re.compile(r"\*\*(.+?)\*\*")
+    #: What a "Held by" cell names: a link (its text, its target) or a code span.
+    _CHECK = re.compile(r"\[([^\]]+)\]\(([^)\s]+)\)|`([^`]+)`")
+    _SECTION = re.compile(r"^##\s+(\d+)\.\s*(.*?)\s*$")
+    _SENTENCE_END = re.compile(r"(?<=[.!?])\s+(?=[A-Z`*\[(\"'])")
     #: The sha1 of each earlier :attr:`AgentInstructions.HOOK_SCRIPT`, as read:
     #: a hook holding one is sync's own and is brought up to date; sync refuses
     #: to replace any other.
@@ -390,16 +402,85 @@ class _AgentInstructionsInternal:
         return text == cls.HOOK_SCRIPT or digest in cls._HOOK_EARLIER
 
     @classmethod
+    def _lines(cls, text: str) -> Iterator[str]:
+        """The lines of an instruction file outside its frontmatter and its code blocks."""
+        lines = text.splitlines()
+        if lines and lines[0].strip() == "---":
+            for index, line in enumerate(lines[1:], 1):
+                if line.strip() == "---":
+                    lines = lines[index + 1 :]
+                    break
+        fenced = False
+        for line in lines:
+            if line.strip().startswith("```"):
+                fenced = not fenced
+            elif not fenced:
+                yield line
+
+    @classmethod
     def _rules(cls, text: str) -> List[str]:
         """The rule lines of an instruction file: its bullets, outside code."""
-        rules, fenced = [], False
-        for line in text.splitlines():
+        stripped = (line.strip() for line in cls._lines(text))
+        return [cls._BULLET.sub("", line) for line in stripped if cls._BULLET.match(line)]
+
+    @classmethod
+    def _titles(cls, text: str) -> List[str]:
+        """The rules an instruction file names: the bold leads of its bullets, in
+        order (a bullet may lead several)."""
+        return [
+            title.strip()
+            for rule in cls._rules(text)
+            for title in cls._BOLD.findall(rule)
+            if title.strip()
+        ]
+
+    @staticmethod
+    def _title_key(title: str) -> str:
+        """*title* as rows and rules are matched: its words, whatever their case,
+        emphasis or closing mark."""
+        plain = re.sub(r"\s+", " ", title.replace("*", "").replace("`", ""))
+        return plain.strip().rstrip(".:").strip().lower()
+
+    @classmethod
+    def _sentences(cls, text: str) -> List[str]:
+        """The sentences of an instruction file's prose: its paragraphs and
+        bullets, never a heading, a table row, a comment, an import or code."""
+        found = []
+        for line in cls._lines(text):
             stripped = line.strip()
-            if stripped.startswith("```"):
-                fenced = not fenced
-            elif not fenced and re.match(r"^([-*]|\d+\.)\s+\S", stripped):
-                rules.append(re.sub(r"^([-*]|\d+\.)\s+", "", stripped))
-        return rules
+            if not stripped or stripped.startswith(("#", "|", "<!--", "@")):
+                continue
+            found += [
+                part.strip()
+                for part in cls._SENTENCE_END.split(cls._BULLET.sub("", stripped))
+                if part.strip()
+            ]
+        return found
+
+    @staticmethod
+    def _cells(line: str) -> List[str]:
+        """A table row's cells; ``\\|`` is a bar inside one."""
+        inner = line.strip()
+        inner = inner[1:] if inner.startswith("|") else inner
+        inner = inner[:-1] if inner.endswith("|") and not inner.endswith("\\|") else inner
+        return [cell.replace("\\|", "|").strip() for cell in re.split(r"(?<!\\)\|", inner)]
+
+    @classmethod
+    def _coverage_rows(cls, text: str) -> Optional[List[Tuple[str, str, str]]]:
+        """``(pack, rule, held by)`` for each row of the tables in *text* whose
+        columns are :attr:`AgentInstructions.COVERAGE_COLUMNS`; ``None`` with no such table."""
+        rows: Optional[List[Tuple[str, str, str]]] = None
+        inside = False
+        for line in cls._lines(text):
+            if not line.strip().startswith("|"):
+                inside = False
+                continue
+            cells = cls._cells(line)
+            if tuple(cell.lower() for cell in cells) == cls.COVERAGE_COLUMNS:
+                inside, rows = True, rows or []
+            elif inside and len(cells) == 3 and not all(re.fullmatch(r":?-+:?", c) for c in cells):
+                rows.append((cells[0], cells[1], cells[2]))
+        return rows
 
     @classmethod
     def _words(cls, line: str) -> frozenset:
@@ -446,7 +527,15 @@ class AgentInstructions(_AgentInstructionsInternal):
     SETTINGS = ".claude/settings.json"
     #: The most a SessionStart hook may add, so a codebase's packs together.
     PACK_LIMIT = 10000
+    #: The columns of the table that says how each rule is held (:meth:`coverage`).
+    COVERAGE_COLUMNS = ("pack", "rule", "held by")
+    #: The word a "Held by" cell uses for a rule only a reviewer can hold.
+    REVIEW = "review"
+    #: The fewest words (of three letters or more) of a sentence compared by containment.
+    SENTENCE_WORDS = 6
     MODES = ("hook", "import")
+    #: The packs a codebase with none of its own starts from (:meth:`init`).
+    STARTER = str(Path(__file__).resolve().parent / "starter")
     POINTER_BEGIN = "<!-- packs (generated: edit the packs, then sync) -->"
     POINTER_END = "<!-- /packs -->"
     #: The hook, stdlib only, written verbatim into each repo that takes packs.
@@ -856,6 +945,61 @@ except Exception:  # a hook that fails costs the session its packs, nothing more
         return {"written": written, "removed": removed}
 
     @classmethod
+    def init(
+        cls,
+        root: str,
+        packs: Optional[List[str]] = None,
+        mode: str = "hook",
+        ctx=None,
+    ) -> Dict[str, Any]:
+        """Start the instruction tree of a codebase that takes no packs yet.
+
+        Vendors the starter set's packs (:attr:`STARTER`) and then does all
+        :meth:`sync` does: ``AGENTS.md`` with its pointer block (the rules a
+        ``CLAUDE.md`` held move into it), the ``CLAUDE.md`` stub, and the pack
+        hook or the root stub's imports. The vendored copies are the
+        codebase's own from then on: edit them there, and nothing here
+        overwrites them. A codebase that already takes packs is left as it is,
+        so a second run changes nothing (:meth:`sync` adds a pack to one, from
+        a source folder it names).
+
+        Parameters:
+            root: The codebase's root folder.
+            packs: The starter packs to take (default: every one).
+            mode: ``"hook"`` for a repo, ``"import"`` for a workspace root.
+            ctx: The operation context: a dry run lists every write first.
+
+        Returns:
+            dict: ``written`` and ``removed`` as :meth:`sync` returns them,
+            and ``packs``, the names the codebase takes.
+
+        Raises:
+            ValueError: A name the starter set does not hold (the message
+                lists those it does), a file already in a starter pack's
+                place, and whatever :meth:`sync` refuses (nothing is written).
+            OSError: A file could not be written (it is left as it was).
+        """
+        top = Path(root).resolve()
+        taken = cls._vendored(top)
+        if taken:
+            return {"written": [], "removed": [], "packs": sorted(taken)}
+        held = sorted(path.stem for path in Path(cls.STARTER).glob("*.md"))
+        names = held if packs is None else list(packs)
+        for name in names:
+            if name not in held:
+                raise ValueError(f"no starter pack {name!r} (the starter set holds {held})")
+            # No pack is recorded here, so a file in a pack's place is the
+            # codebase's own (a rule it wrote in .claude/rules).
+            place = top / cls._where(name, cls._read(Path(cls.STARTER) / f"{name}.md"))
+            if place.is_file():
+                raise ValueError(
+                    f"{place} is already there and is no pack this codebase records: "
+                    f"move it aside, or leave {name!r} out (packs=)"
+                )
+        made = cls.sync(str(top), cls.STARTER, packs=names, mode=mode, ctx=ctx)
+        return dict(made, packs=sorted(names))
+
+    @classmethod
     def measure(cls, root: str, touched: Optional[List[str]] = None) -> Dict[str, Any]:
         """What a Claude Code session rooted at *root* loads from instruction files.
 
@@ -928,7 +1072,7 @@ except Exception:  # a hook that fails costs the session its packs, nothing more
 
     @classmethod
     def duplicates(
-        cls, root: str, threshold: float = 0.6
+        cls, root: str, threshold: float = 0.6, containment: float = 0.0
     ) -> List[List[Dict[str, str]]]:
         """Rules written more than once across the instruction files under *root*.
 
@@ -937,9 +1081,17 @@ except Exception:  # a hook that fails costs the session its packs, nothing more
                 rules, vendored packs and ``.claude/rules``).
             threshold: The share of words two rules must have in common
                 (Jaccard, words of three letters or more).
+            containment: Above 0, the files are read by sentence instead of by
+                bullet (their prose too; never a heading, a table or code), and
+                two sentences also pair when that share of the shorter one's
+                words is in the other: a short rule restated inside a longer
+                one, which shares too few of the longer one's words to pair
+                by *threshold*. Sentences under :attr:`SENTENCE_WORDS` words
+                are left out.
 
         Returns:
-            list: Groups of two or more ``{path, rule}``, from more than one file.
+            list: Groups of two or more ``{path, rule}``, from more than one
+            file (``rule`` is the bullet, or with *containment* the sentence).
         """
         top = Path(root).resolve()
         rules: List[Tuple[str, str, frozenset]] = []
@@ -960,9 +1112,11 @@ except Exception:  # a hook that fails costs the session its packs, nothing more
                         candidates.append(path)
             for path in candidates:
                 if path.is_file():
-                    for rule in cls._rules(cls._read(path)):
+                    read = cls._sentences if containment > 0 else cls._rules
+                    fewest = cls.SENTENCE_WORDS if containment > 0 else 4
+                    for rule in read(cls._read(path)):
                         words = cls._words(rule)
-                        if len(words) >= 4:
+                        if len(words) >= fewest:
                             rules.append((str(path), rule, words))
         parent = list(range(len(rules)))
 
@@ -975,7 +1129,12 @@ except Exception:  # a hook that fails costs the session its packs, nothing more
         for i in range(len(rules)):
             for j in range(i + 1, len(rules)):
                 a, b = rules[i][2], rules[j][2]
-                if rules[i][0] != rules[j][0] and len(a & b) / len(a | b) >= threshold:
+                if rules[i][0] == rules[j][0]:
+                    continue
+                shared = len(a & b)
+                if shared / len(a | b) >= threshold or (
+                    containment > 0 and shared / min(len(a), len(b)) >= containment
+                ):
                     parent[find(i)] = find(j)
         groups: Dict[int, List[int]] = {}
         for i in range(len(rules)):
@@ -985,3 +1144,123 @@ except Exception:  # a hook that fails costs the session its packs, nothing more
             for members in groups.values()
             if len({rules[i][0] for i in members}) > 1
         ]
+
+    @classmethod
+    def coverage(cls, standard: str, source: str, ctx=None) -> Dict[str, Any]:
+        """What holds each rule of the packs in *source*: a check, review, or both.
+
+        A rule is a bold lead of a pack's bullet (``- **Lazy imports**: ...``; a
+        bullet may lead several). The codebase says how each is held in a
+        Markdown table in *standard* whose columns are ``Pack``, ``Rule`` and
+        ``Held by``: the cell names the checks, each a link or a code span,
+        or says ``review``, or both where a check holds part of the rule. A
+        row whose rule is ``*`` answers for every rule of its pack that has
+        no row of its own.
+
+        Each gap is an operation issue (``ctx.issue``): a rule no row answers
+        for (``unmapped``), a row whose rule no pack states (``stale``), a row
+        naming neither a check nor review (``empty``), a linked check that is
+        not where its link says (``missing``; links out of the tree and
+        anchors are not looked up), and a standard with no such table
+        (``table``).
+
+        Parameters:
+            standard: The document holding the table.
+            source: The packs' source folder (each ``<name>.md`` a pack).
+            ctx: The operation context (the problems are also returned).
+
+        Returns:
+            dict: ``rules`` (``{pack, rule, held_by, status}`` each, in the
+            packs' order; ``status`` is ``held``, ``partly`` or ``review``),
+            ``counts`` (how many of each) and ``problems``
+            (``{code, location, message}`` each).
+        """
+        document = Path(standard).resolve()
+        problems: List[Dict[str, str]] = []
+
+        def report(code: str, message: str) -> None:
+            problems.append({"code": code, "location": str(document), "message": message})
+            if ctx is not None:
+                ctx.issue(f"instructions.{code}", message, "warning", str(document))
+
+        counts = {"held": 0, "partly": 0, cls.REVIEW: 0}
+        rows = cls._coverage_rows(cls._read(document))
+        if rows is None:
+            columns = ", ".join(c.capitalize() for c in cls.COVERAGE_COLUMNS)
+            report("table", f"{document.name} has no table with the columns {columns}")
+            return {"rules": [], "counts": counts, "problems": problems}
+
+        answers: Dict[Tuple[str, str], Tuple[List[str], str]] = {}
+        named: Dict[Tuple[str, str], str] = {}
+        for pack, rule, held in rows:
+            checks = []
+            for text, target, code in cls._CHECK.findall(held):
+                checks.append(code or text.replace("`", "").strip())
+                local = target.split("#", 1)[0]
+                if local and "://" not in target and not target.startswith("mailto:"):
+                    if not (document.parent / local).exists():
+                        report("missing", f"{pack}: {rule}: no {local} beside {document.name}")
+            review = bool(re.search(rf"\b{cls.REVIEW}\b", cls._CHECK.sub(" ", held), re.I))
+            if not checks and not review:
+                report("empty", f"{pack}: {rule}: name its check, or say {cls.REVIEW}")
+            status = ("partly" if review else "held") if checks else cls.REVIEW
+            key = (pack.strip().lower(), "*" if rule.strip() == "*" else cls._title_key(rule))
+            answers[key] = (checks, status if checks or review else "")
+            named[key] = rule
+
+        rules: List[Dict[str, Any]] = []
+        used: set = set()
+        for path in sorted(Path(source).glob("*.md")):
+            pack = path.stem
+            for title in cls._titles(cls._read(path)):
+                own = (pack.lower(), cls._title_key(title))
+                key = own if own in answers else (pack.lower(), "*")
+                if key not in answers:
+                    report("unmapped", f"{pack}: {title}: no row says what holds it")
+                    continue
+                used.add(key)
+                checks, status = answers[key]
+                if status:
+                    counts[status] += 1
+                    rules.append({"pack": pack, "rule": title, "held_by": list(checks), "status": status})
+        for key in answers:
+            if key not in used:
+                report("stale", f"{key[0]}: {named[key]}: no such rule in the packs of {Path(source).name}")
+        return {"rules": rules, "counts": counts, "problems": problems}
+
+    @classmethod
+    def section(cls, standard: str, number: int) -> Dict[str, Any]:
+        """One numbered section of a standards document: its ``## N.`` heading
+        up to the next heading of that level or above.
+
+        A rule cites its rationale as ``§N``; this returns that section alone,
+        where reading the document would load all of it.
+
+        Parameters:
+            standard: The document.
+            number: The section's number.
+
+        Returns:
+            dict: ``number``, ``title``, ``text`` (the heading and its body)
+            and ``chars``.
+
+        Raises:
+            ValueError: *standard* has no section *number* (the message lists
+                the ones it has).
+        """
+        text = cls._read(Path(standard))
+        kept = set(cls._lines(text)) if "```" in text else None
+        lines = text.splitlines()
+        heads = [
+            (index, cls._SECTION.match(line))
+            for index, line in enumerate(lines)
+            if re.match(r"^#{1,2}\s", line) and (kept is None or line in kept)
+        ]
+        numbers = [int(match.group(1)) for _, match in heads if match]
+        for position, (index, match) in enumerate(heads):
+            if match and int(match.group(1)) == int(number):
+                end = heads[position + 1][0] if position + 1 < len(heads) else len(lines)
+                body = "\n".join(lines[index:end]).rstrip()
+                return {"number": int(number), "title": match.group(2), "text": body, "chars": len(body)}
+        listed = ", ".join(str(n) for n in numbers) or "none"
+        raise ValueError(f"{Path(standard).name} has no section {number} (it has: {listed})")

@@ -542,7 +542,7 @@ DEFAULT_INCLUDE = {
     # panels): a declaration and its published forms, its run context and
     # result payloads, the host seam, and the catalog that discovers,
     # validates and runs them.
-    "core_utils.agent_instructions": "AgentInstructions",
+    "core_utils.agent_instructions._agent_instructions": "AgentInstructions",
     "core_utils.operation_catalog.operation": [
         "Operation",
         "OperationEntry",

@@ -1,0 +1,25 @@
+# Principles
+
+The principles this codebase is built on, whatever its language, one line each. A language pack spells them for one language; AGENTS.md adds the codebase's own shapes.
+
+## Shape
+- **One shape at every scale**: a unit has one charter, a surface others touch, a host-free model under host adapters, parts in a declared order, seams, contracts and proof.
+- **Libraries hold the logic, products the UI**: a panel calls a library's API, never a host.
+- **Contracts are declared once, as data**, in the lowest unit every reader reaches; other languages get generated types, and every restatement is checked.
+- **Depend only downward, in knowledge too**: a unit imports, names, reads, branches on and tests against only what sits below it and the contracts declared there; data beyond the contract is a declared, optional extension it may handle or ignore, and it works fully without it.
+- **Public APIs are contracts**: a removed or renamed public name gets a moved-names row naming its new home (a deprecation alias with a real `remove_in` only where callers need a window), a CHANGELOG line and a minor bump. Saved data (scenes, presets, manifests, serialized fields) is always published.
+
+## Design
+- **Composable primitives** over one-offs: public APIs take plain values (str, dict, callable) and hide factories.
+- **Solve the general problem; the case is its configuration**: before designing a tool, reduce the need to its basics and build the generic tool that answers those, the case that prompted it arriving as data (a template, a registered part, a settings file), never in its name or its shape. One real case proves it, and its needs bound it (YAGNI).
+- **SOLID via composition**: extend through hooks, registries and strategy callables, never by editing stable paths or growing conditional trees; pass collaborators in. A large object is a facade over small collaborators; mixins only for capabilities several classes share.
+- **Host behavior is injected**: a small adapter interface beside the model with a `Pure*` default, never a per-host subclass.
+- **YAGNI**: no speculative features. **Unify over duplicate**: a drift-guarded vendored copy is the one sanctioned duplicate.
+- **Adopt before building**: first look for what already does the job (our APIs, the host's built-ins, an open standard, a maintained library); use it when it fits our needs, licenses and dependency rules, else build and say why.
+- **Tools behave as their users already expect**: the host's conventions, progress and cancel, undo, preview, fixable errors, open formats that pass their reference validators. Deviate only with a stated reason.
+
+## Work
+- **Issue-driven TDD**: reproduce the bug, write the failing test (red first), fix, verify; the test stays. After a change, run the affected tests and report the real result.
+- **Findings: fix now.** A mechanical or minor finding is fixed in the turn that found it; a genuine deferral is logged in the backlog, never left in chat. Fix every sibling copy of a repeated shape, or log each.
+- **Instructions stay small and stable**: actionable rules only; no work history, dates or counts (churn defeats prompt caching).
+- **English only**, American spelling, test data included. **Public-repo hygiene**: no client names or paths.
