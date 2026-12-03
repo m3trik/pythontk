@@ -748,28 +748,6 @@ class MapFactory(
         """
         return super().extract_channels(packed_type, packed_path, targets, config)
 
-    @staticmethod
-    def _checkpoint(progress_result: Any = None) -> None:
-        """Cooperative cancel point for the batch loops.
-
-        Raises :class:`~pythontk.OperationCancelled` on either signal: the
-        ambient :class:`~pythontk.CancelScope` -- what a mayatk/blendertk
-        ``@Cancelable`` slot arms -- or a ``progress_callback`` that returned
-        ``False``, the progress-bar ``update()`` contract ``CancelScope.tick``
-        is written to match. ``None`` is deliberately NOT a cancel: a callback
-        that only prints returns it.
-
-        Call this on the thread that owns the scope. The ambient scope is a
-        ``ContextVar``, and a ``ThreadPoolExecutor`` worker starts with an empty
-        context, so a checkpoint inside a submitted task never fires -- the
-        parallel branch checks as it submits and collects instead.
-        """
-        if progress_result is False:
-            raise OperationCancelled(
-                "Texture batch cancelled from the progress callback"
-            )
-        CancelScope.check()
-
     @classmethod
     def prepare_maps(
         cls,
@@ -915,7 +893,7 @@ class MapFactory(
 
         # Before anything is queued: an already-canceled scope must not spin
         # up a pool or touch the first set.
-        cls._checkpoint()
+        CancelScope.check()
 
         if total_sets > 1:
             if logger:
@@ -963,15 +941,15 @@ class MapFactory(
                     # Retrieve the original task arguments
                     _, base_name_task, _ = future_to_set[future]
 
-                    reported = (
-                        progress_callback(
-                            completed_count, total_sets, f"Processed {base_name_task}"
-                        )
-                        if progress_callback
-                        else None
-                    )
                     try:
-                        cls._checkpoint(reported)
+                        # Here, on the thread that owns the scope: a worker
+                        # starts with an empty context, where none is active.
+                        CancelScope.report(
+                            progress_callback,
+                            completed_count,
+                            total_sets,
+                            f"Processed {base_name_task}",
+                        )
                     except OperationCancelled:
                         # Drop everything still queued before unwinding: the
                         # executor's __exit__ waits for shutdown, and would
@@ -990,12 +968,9 @@ class MapFactory(
                     results[base_name] = finished[base_name]
         else:
             for i, (base_name, textures) in enumerate(texture_sets.items(), 1):
-                reported = (
-                    progress_callback(i, total_sets, f"Processing {base_name}")
-                    if progress_callback
-                    else None
+                CancelScope.report(
+                    progress_callback, i, total_sets, f"Processing {base_name}"
                 )
-                cls._checkpoint(reported)
 
                 if total_sets > 1 and logger:
                     logger.info(f"Processing set {i}/{total_sets}: {base_name}")

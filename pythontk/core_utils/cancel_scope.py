@@ -435,6 +435,37 @@ class CancelScope:
             scope.checkpoint()
 
     @classmethod
+    def report(
+        cls,
+        callback: Optional[Callable[..., object]],
+        current: Optional[int] = None,
+        total: Optional[int] = None,
+        message: Optional[str] = None,
+    ) -> None:
+        """One checkpoint for a loop that reports its progress: hand
+        ``(current, total, message)`` to *callback*, then :meth:`check`.
+
+        The callback's explicit ``False`` stops the loop -- the progress-bar
+        ``update()`` contract :meth:`tick` is written to match -- and ``None``
+        does not, so a callback that only prints never cancels. Either stop
+        raises, so one call serves a panel's progress bar and an armed scope
+        (a ``@Cancelable`` slot's Esc) alike.
+
+        Call it on the thread that owns the scope: a worker thread starts with
+        an empty context, where no scope is active.
+
+        Raises:
+            OperationCancelled: *callback* returned ``False``, or the ambient
+                scope was canceled.
+        """
+        if callback is not None and callback(current, total, message) is False:
+            raise OperationCancelled(
+                f"Canceled at {message!r}" if message else "Canceled",
+                reason="progress callback",
+            )
+        cls.check()
+
+    @classmethod
     def proceed(cls) -> bool:
         """Ambient checkpoint (bool style). ``True`` when no scope is active."""
         scope = cls._ambient.get()
