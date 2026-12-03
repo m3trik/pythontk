@@ -539,7 +539,7 @@ class ShotSequencer(_ShotSequencerHooks):
         if not objects:
             return " · ".join(parts)
         where = (
-            str(objects[0]).split("|")[-1]
+            ShotStore.leaf_name(objects[0])
             if len(objects) == 1
             else f"{len(objects)} objects"
         )
