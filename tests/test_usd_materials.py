@@ -385,6 +385,39 @@ class TestRoundTrip(_Close):
         self.assertNotIn("baseColorTexture", packed["pbrMetallicRoughness"])
         self.assertJsonClose(packed["pbrMetallicRoughness"]["baseColorFactor"], [0.5, 0.5, 0.5, 1.0])
 
+    def test_roughness_and_metallic_glTF_cannot_read_as_one_image_are_said(self):
+        """glTF reads both from ONE texture (G, B). Two maps, each read through
+        ``r``, with no packer to make one image of them: left out, each factor
+        its own scale on the channel it reads, and said by the material's name
+        (2026-12-04 review: the roughness map was bound as both, its blue
+        channel driving metalness). Wired as glTF reads them, one map stays."""
+        from pxr import Gf, Sdf, Usd, UsdShade
+
+        stage = Usd.Stage.Open(self.path)
+        for name, wiring in (("split", (("orm.png", "r", 0.8), ("glow.png", "r", 0.6))), ("packed", (("orm.png", "g", 0.7), ("orm.png", "b", 0.9)))):
+            material = UsdShade.Material.Define(stage, f"/root/Looks/{name}")
+            surface = UsdShade.Shader.Define(stage, f"/root/Looks/{name}/surface")
+            surface.CreateIdAttr("UsdPreviewSurface")
+            for input_name, (file, output, scale) in zip(("roughness", "metallic"), wiring):
+                texture = UsdShade.Shader.Define(stage, f"/root/Looks/{name}/{input_name}_map")
+                texture.CreateIdAttr("UsdUVTexture")
+                texture.CreateInput("file", Sdf.ValueTypeNames.Asset).Set(f"./{file}")
+                texture.CreateInput("scale", Sdf.ValueTypeNames.Float4).Set(Gf.Vec4f(scale, scale, scale, 1.0))
+                surface.CreateInput(input_name, Sdf.ValueTypeNames.Float).ConnectToSource(texture.ConnectableAPI(), output)
+            material.CreateSurfaceOutput().ConnectToSource(surface.ConnectableAPI(), "surface")
+        stage.GetRootLayer().Save()
+
+        with self.assertLogs("pythontk.file_utils.usd.materials", "WARNING") as said:
+            doc = UsdMaterials.read(self.path)
+        materials = {m["name"]: m["pbrMetallicRoughness"] for m in doc["materials"]}
+        self.assertNotIn("metallicRoughnessTexture", materials["split"])
+        self.assertJsonClose([materials["split"]["roughnessFactor"], materials["split"]["metallicFactor"]], [0.8, 0.6])
+        self.assertIn("split", " ".join(said.output))
+        self.assertNotIn("packed", " ".join(said.output))
+        packed = materials["packed"]
+        self.assertEqual(doc["images"][doc["textures"][packed["metallicRoughnessTexture"]["index"]]["source"]]["uri"], "./orm.png")
+        self.assertJsonClose([packed["roughnessFactor"], packed["metallicFactor"]], [0.7, 0.9])
+
     def test_two_materials_on_one_prim_are_said(self):
         """USD holds one prim per name: a material whose name makes the same
         identifier as an earlier one's replaces it there, and that is said."""

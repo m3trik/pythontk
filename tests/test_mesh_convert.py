@@ -1792,6 +1792,52 @@ class TestGlbEditSession(unittest.TestCase):
         self.assertNotIn("uri", image, "the embed stayed base64 in the JSON chunk")
         self.assertIn("bufferView", image)
 
+    def test_a_full_rewrite_that_fails_part_way_leaves_the_file_whole(self):
+        """A disk that fills while the file is rewritten must leave the GLB as
+        it was: written over in place, it was left truncated, and the callers
+        (``fbx_to_glb``, ``usd_to_glb``, ``GlbLods.merge``) then returned it
+        as a success."""
+        from pythontk.file_utils.mesh_convert.glb import edit as edit_module
+
+        path = self._write_glb(
+            {"asset": {"version": "2.0"}, "materials": [{"name": "Body"}]},
+            bin_chunk=b"GEOMETRYDATA1234" * 64,
+        )
+        before = open(path, "rb").read()
+
+        class _DiskFull:
+            """A file that takes 32 bytes, then raises ENOSPC."""
+
+            def __init__(self, fh):
+                self._fh, self._room = fh, 32
+
+            def write(self, data):
+                data = bytes(data)
+                if len(data) > self._room:
+                    self._fh.write(data[: self._room])
+                    self._room = 0
+                    raise OSError(errno.ENOSPC, "No space left on device")
+                self._room -= len(data)
+                return self._fh.write(data)
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                self._fh.close()
+
+        def disk_full_open(file, mode="r", *args, **kwargs):
+            fh = open(file, mode, *args, **kwargs)
+            return _DiskFull(fh) if "w" in mode else fh
+
+        edit = MeshConvert.GlbEdit.read(path)
+        edit.gltf["materials"][0]["emissiveFactor"] = [1.0, 1.0, 1.0]  # outgrows its chunk
+        with patch.object(edit_module, "open", disk_full_open, create=True):
+            with self.assertRaises(OSError):
+                MeshConvert.GlbEdit.write(edit)
+        self.assertEqual(open(path, "rb").read(), before)
+        self.assertEqual(os.listdir(self.tmp), ["s.glb"], "the partial file was left beside it")
+
     def test_an_unreadable_texture_is_skipped_not_raised(self):
         """A texture that exists but cannot be read must not abort the writer.
 
@@ -14679,6 +14725,49 @@ class TestFlatNodeRotations(unittest.TestCase):
         )
         with open(glb, "rb") as fh:
             self.assertEqual(fh.read(), before)
+
+
+class TestGltfValidator(unittest.TestCase):
+    """``GltfValidator.validate``: the Khronos validator's report, read as the
+    UTF-8 it writes, and its failures as the ``RuntimeError`` it documents."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="gltf_validator_")
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+
+    def test_a_report_naming_text_outside_the_code_page_comes_back(self):
+        """The report is UTF-8: read in the locale's code page, a name holding a
+        character it lacks raised in the reader thread and the caller then
+        failed on ``None`` (an ``AttributeError``); one it maps came back
+        garbled."""
+        from conftest import gltf_validator
+        from pythontk import GltfValidator
+
+        name = "Lid “left” café"
+        path = os.path.join(self.tmp, "named.gltf")
+        document = {
+            "asset": {"version": "2.0", "generator": name},
+            "nodes": [{"name": name}],
+            "scenes": [{"nodes": [0]}],
+            "scene": 0,
+        }
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump(document, fh, ensure_ascii=False)
+        report = GltfValidator.validate(path, gltf_validator())
+        self.assertEqual(report["info"]["generator"], name)
+
+    def test_a_validation_past_its_timeout_raises_the_documented_error(self):
+        from pythontk import GltfValidator
+        from pythontk.file_utils.mesh_convert import gltf_validator
+
+        path = os.path.join(self.tmp, "slow.gltf")
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump({"asset": {"version": "2.0"}}, fh)
+        expired = subprocess.TimeoutExpired(["gltf_validator"], GltfValidator.TIMEOUT)
+        with patch.object(gltf_validator.subprocess, "run", side_effect=expired):
+            with self.assertRaises(RuntimeError) as raised:
+                GltfValidator.validate(path, "gltf_validator")
+        self.assertIn(str(GltfValidator.TIMEOUT), str(raised.exception))
 
 
 if __name__ == "__main__":

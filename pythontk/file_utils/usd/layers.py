@@ -278,7 +278,10 @@ class UsdLayers(HelpMixin, _UsdLayersInternal):
         overwrites another. Read off the layers' own specs. Every layer the stage
         depends on is copied once any of them states a set, so a large stack
         costs its size in IO; a layer inside a package (``.usdz``) is copied out
-        as a crate file.
+        as a crate file. A layer this session already holds (the root, or one
+        it depends on) is read again from disk first (its file may have been
+        rewritten since), unless it holds unsaved edits, which are never
+        discarded.
 
         Parameters:
             usd_path: The stage's root layer.
@@ -294,14 +297,23 @@ class UsdLayers(HelpMixin, _UsdLayersInternal):
         from pxr import Sdf
         from pxr import UsdUtils as PxrUsdUtils
 
+        held = {layer.identifier for layer in Sdf.Layer.GetLoadedLayers()}  # before this call opens any
         root = Sdf.Layer.FindOrOpen(str(usd_path))
         if root is None:
             return None
-        layers = [root] + [
-            layer
-            for layer in PxrUsdUtils.ComputeAllDependencies(str(usd_path))[0]
-            if layer.realPath and cls._key(layer.realPath) != cls._key(root.realPath)
-        ]
+        while True:
+            layers = [root] + [
+                layer
+                for layer in PxrUsdUtils.ComputeAllDependencies(str(usd_path))[0]
+                if layer.realPath and cls._key(layer.realPath) != cls._key(root.realPath)
+            ]
+            # A person's unsaved edits are read as held, never discarded.
+            stale = [layer for layer in layers if layer.identifier in held and not layer.dirty]
+            if not stale:
+                break
+            for layer in stale:
+                layer.Reload(True)  # forced: an unforced reload trusts the file's time stamp
+                held.discard(layer.identifier)  # read once; what it names now is walked again
         if not any(cls._lod_sets(layer) for layer in layers):
             return None
         dst = os.path.abspath(dst or TempArtifacts("usd_lods").path(extension=".usda"))  # the copies name each other by it

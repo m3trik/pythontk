@@ -1,6 +1,18 @@
 # pythontk — Changelog
 
 ## 2026
+- **2026-12-04 -- Fixed: a GLB rewrite that fails part way leaves the file as it was (`file_utils/mesh_convert/glb/edit.py` `GlbEdit.write`).** A full rewrite opened the GLB for writing in place, so a write that failed (a full disk) left it truncated, and `fbx_to_glb`, `usd_to_glb` and `GlbLods.merge` returned it as a success. It is streamed into a `.part` beside the file and promoted once complete (`FileUtils.atomic_write`).
+  - Tests: `test_mesh_convert.py` `test_a_full_rewrite_that_fails_part_way_leaves_the_file_whole` failed on the old code (the file was cut to 32 bytes).
+
+- **2026-12-04 -- Fixed: glTF validation reads the validator's report as UTF-8 and raises its documented error on a timeout (`file_utils/mesh_convert/gltf_validator.py` `validate`).** The report was decoded with the system code page, so a name outside it lost the whole report (an `AttributeError` on Windows), and a run past `TIMEOUT` raised `subprocess.TimeoutExpired` where the docstring says `RuntimeError`.
+  - Tests: `test_mesh_convert.py` `TestGltfValidator` (two cases; both failed on the old code).
+
+- **2026-12-04 -- Fixed: USD to GLB reads what the stage states: time-sampled values, hole faces, subdivision, and roughness and metallic as authored (`file_utils/mesh_convert/_usd2glb.py`, `file_utils/usd/materials.py`).** A mesh or a transform held only as time samples vanished or sat at the origin: each value is read at its default, else at its first sample, and one warning names what was read that way. A face `holeIndices` lists is left out. A subdivision surface is written as its control cage, and that is said once. Roughness and metallic wired other than as glTF reads them (two maps, other channels, a map beside a constant) are packed into one image through `UsdMaterials.read_material`'s new `pack` argument, where the roughness map's blue channel was read as metallic; without a packer the maps are left out, and that is said. The conversion's scratch (the expanded LOD layers, the packed maps) is a scoped store removed once the GLB is written, where each run left a copy of a layered stage in temp.
+  - Tests: `test_usd2glb.py` `TestWhatTheStageStates` (five cases) and `TestMetallicRoughness` (three), `test_usd_materials.py` `test_roughness_and_metallic_glTF_cannot_read_as_one_image_are_said`: each failed on the old code; the two files pass (57).
+
+- **2026-12-04 -- Fixed: expanding LOD variant sets reads a layer this session holds from its file as it now is (`file_utils/usd/layers.py` `expand_lod_variants`).** A held root layer, or a held layer the root depends on, whose file was rewritten (a re-export) was read stale, so its LOD sets were missed and an import kept one level. Each held layer is reloaded first, unless it holds unsaved edits, which are never discarded.
+  - Tests: `test_usd_layers.py` `test_a_layer_this_session_holds_is_read_from_the_file_it_became` and `test_a_held_layer_the_root_references_is_read_from_its_file_too` failed on the old code (`None`); the file passes (17).
+
 - **2026-12-04 -- Changed: the FBX tick rate is stated once (`file_utils/mesh_convert/_fbx_writer.py`, `file_utils/mesh_convert/export_fingerprint.py`).** The writer's `FBX_TICKS_PER_SECOND` and the fingerprint's are the reader's `FbxFile.TICKS_PER_SECOND` now, where each held its own copy of the number.
   - Tests: `test_fbx_writer.py`, `test_gltf2fbx.py`, `test_export_verify.py` and `test_glb_lods.py` pass (222).
 

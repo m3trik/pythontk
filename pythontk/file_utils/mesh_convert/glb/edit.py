@@ -584,7 +584,14 @@ class GlbEdit:
         Padding out to the original length rather than shrinking to fit is what
         keeps that safe: the chunk header, the total-length field and every
         byte beyond stay correct only if the chunk keeps its size.
+
+        Any other write is a whole new file, streamed into a ``.part`` beside
+        the GLB and promoted once complete (``FileUtils.atomic_write``): a
+        write that fails part way (a full disk) leaves the GLB as it was,
+        never truncated.
         """
+        from pythontk.file_utils._file_utils import FileUtils
+
         new_json = json.dumps(edit.gltf, separators=(",", ":")).encode("utf-8")
 
         if len(new_json) <= edit.json_len and not edit.rest_dirty:
@@ -595,18 +602,21 @@ class GlbEdit:
             return
 
         new_json += b" " * ((4 - (len(new_json) % 4)) % 4)
-        # Resolved before the truncating open, not inside it: `rest` is lazy,
-        # and reading it back out of a file we have just emptied would hand the
-        # writer nothing.
+        # Resolved before the write, not inside it: `rest` is lazy, and read
+        # here it closes the GLB again before the promotion replaces it.
         rest = edit.rest
-        with open(edit.path, "wb") as f:
-            f.write(b"glTF")
-            f.write(edit.version_bytes)
-            f.write(struct.pack("<I", 12 + 8 + len(new_json) + len(rest)))
-            f.write(struct.pack("<I", len(new_json)))
-            f.write(b"JSON")
-            f.write(new_json)
-            f.write(rest)
+
+        def stream(part: str) -> None:
+            with open(part, "wb") as f:
+                f.write(b"glTF")
+                f.write(edit.version_bytes)
+                f.write(struct.pack("<I", 12 + 8 + len(new_json) + len(rest)))
+                f.write(struct.pack("<I", len(new_json)))
+                f.write(b"JSON")
+                f.write(new_json)
+                f.write(rest)
+
+        FileUtils.atomic_write(edit.path, stream)
         edit.json_len = len(new_json)
 
     @staticmethod

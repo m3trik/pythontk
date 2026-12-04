@@ -14,7 +14,8 @@ The mapping, glTF on the left::
     baseColorFactor / -Texture      diffuseColor (rgb), opacity (a); the factor is
                                     the texture's ``scale``
     metallicRoughnessTexture        ONE texture: ``g`` roughness, ``b`` metallic,
-                                    the factors its ``scale``
+                                    the factors its ``scale`` (read: any other
+                                    wiring packed into one, ``read_material``)
     normalTexture (+ scale)         normal: scale (2s, 2s, 2), bias (-s, -s, -1)
     occlusionTexture (+ strength)   occlusion (``r``): scale s, bias 1 - s
     emissiveFactor / -Texture       emissiveColor, the factor times
@@ -42,7 +43,7 @@ Google's gltf2usd (unmaintained).
 import logging
 import math
 import os
-from typing import Any, Dict, List, Mapping, Optional, Sequence
+from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence
 
 import numpy as np
 
@@ -394,7 +395,12 @@ class UsdMaterials(HelpMixin, _UsdMaterialsInternal):
 
     @classmethod
     def read_material(
-        cls, prim, document: Dict[str, Any], uv_sets: Sequence[str] = ("st",), resolve: bool = False
+        cls,
+        prim,
+        document: Dict[str, Any],
+        uv_sets: Sequence[str] = ("st",),
+        resolve: bool = False,
+        pack: Optional[Callable[..., Optional[str]]] = None,
     ) -> Optional[int]:
         """Read the Material *prim* into *document*, a glTF document, in place:
         its material, each map it reads (an image, texture or sampler the
@@ -402,11 +408,23 @@ class UsdMaterials(HelpMixin, _UsdMaterialsInternal):
         this over a stage's materials; a writer of only what its meshes wear
         calls it as each binds one.
 
+        glTF reads roughness and metallic from one texture's ``g`` and ``b``:
+        a surface that reads them otherwise (two maps, other channels, a map
+        beside a constant) needs one image made of them, which *pack* makes.
+
         Parameters:
             prim: A ``UsdShade.Material`` prim (``Usd.Prim``).
             document: The glTF document read into; its lists are made as needed.
             uv_sets: The primvar each ``texCoord`` reads, as :meth:`read` takes them.
             resolve: Write each map's resolved path, not its authored one.
+            pack: A packer as ``MaterialFamilies`` calls one: handed the
+                ``(occlusion, roughness, metallic)`` maps' resolved paths
+                (occlusion ``None``; ``None`` for a side packed white, its
+                factor carrying its value) and ``reads`` (``{"roughness" /
+                "metallic": {"output": channel}}``), it returns the packed
+                image's path, or ``None``. Without one, or when it returns
+                ``None``, the maps are left out, the factors stand alone, and
+                that is said.
 
         Returns:
             Its index in ``document["materials"]``, or ``None`` when its surface
@@ -419,7 +437,7 @@ class UsdMaterials(HelpMixin, _UsdMaterialsInternal):
             return None
         for key in ("materials", "textures", "images", "samplers"):
             document.setdefault(key, [])
-        material = cls._read_material(prim, source, document, uv_sets, resolve)
+        material = cls._read_material(prim, source, document, uv_sets, resolve, pack)
         document["materials"].append(material)
         used = cls._used(material)
         if used:
@@ -435,7 +453,7 @@ class UsdMaterials(HelpMixin, _UsdMaterialsInternal):
         return found
 
     @classmethod
-    def _read_material(cls, prim, surface, doc: Dict[str, Any], uv_sets, resolve: bool = False) -> Dict[str, Any]:
+    def _read_material(cls, prim, surface, doc: Dict[str, Any], uv_sets, resolve: bool = False, pack=None) -> Dict[str, Any]:
         from pxr import UsdShade
 
         extra = prim.GetCustomDataByKey("gltf") or {}
@@ -475,14 +493,18 @@ class UsdMaterials(HelpMixin, _UsdMaterialsInternal):
                 return None, None
             return shader, held
 
-        def info(tex) -> Dict[str, Any]:
-            """The glTF texture info a texture shader states (index, texCoord, transform)."""
-            wrap = {k: _WRAP_TO_GLTF.get(str(value(tex, k, "repeat")), 10497) for k in ("wrapS", "wrapT")}
-            sampler = {"wrapS": wrap["wrapS"], "wrapT": wrap["wrapT"]}
+        def uri_of(tex) -> str:
+            """The asset path of *tex*'s file: as authored, or resolved with *resolve*."""
+            asset = value(tex, "file")
+            return str((resolve and asset.resolvedPath) or asset.path)
+
+        def info(tex, uri: Optional[str] = None) -> Dict[str, Any]:
+            """The glTF texture info a texture shader states (index, texCoord,
+            transform), of the image at *uri* in place of its own file."""
+            sampler, coord, transform = mapping(tex)
             if sampler not in doc["samplers"]:
                 doc["samplers"].append(sampler)
-            asset = value(tex, "file")
-            uri = str((resolve and asset.resolvedPath) or asset.path)
+            uri = uri_of(tex) if uri is None else uri
             images = [i["uri"] for i in doc["images"]]
             if uri not in images:
                 doc["images"].append({"uri": uri})
@@ -490,6 +512,15 @@ class UsdMaterials(HelpMixin, _UsdMaterialsInternal):
             if texture not in doc["textures"]:
                 doc["textures"].append(texture)
             entry: Dict[str, Any] = {"index": doc["textures"].index(texture)}
+            if coord:
+                entry["texCoord"] = coord
+            if transform:
+                entry["extensions"] = {_TRANSFORM: transform}
+            return entry
+
+        def mapping(tex):
+            """``(sampler, texCoord, transform or None)`` *tex* reads its file through."""
+            sampler = {k: _WRAP_TO_GLTF.get(str(value(tex, k, "repeat")), 10497) for k in ("wrapS", "wrapT")}
             node = upstream(tex, "st")
             transform = None
             if node and node.GetIdAttr().Get() == "UsdTransform2d":
@@ -506,11 +537,9 @@ class UsdMaterials(HelpMixin, _UsdMaterialsInternal):
                     coord = list(uv_sets).index(varname)
                 elif varname.startswith("st") and varname[2:].isdigit():
                     coord = int(varname[2:])
-            if coord:
-                entry["texCoord"] = coord
-            if transform and not (cls._close(transform["offset"], (0, 0)) and abs(transform["rotation"]) < 1e-9 and cls._close(transform["scale"], (1, 1))):
-                entry["extensions"] = {_TRANSFORM: transform}
-            return entry
+            if transform and cls._close(transform["offset"], (0, 0)) and abs(transform["rotation"]) < 1e-9 and cls._close(transform["scale"], (1, 1)):
+                transform = None
+            return sampler, coord, transform
 
         def scale_of(tex, default=(1.0, 1.0, 1.0, 1.0)) -> List[float]:
             held = value(tex, "scale")
@@ -530,16 +559,41 @@ class UsdMaterials(HelpMixin, _UsdMaterialsInternal):
         elif opacity_tex or (opacity is not None and opacity < 1.0) or extra.get("alphaMode") == "BLEND":
             out["alphaMode"] = "BLEND"
 
-        rough_tex, rough = source("roughness")
-        metal_tex, metal = source("metallic")
-        if rough_tex or metal_tex:
-            tex = rough_tex or metal_tex
-            scale = scale_of(tex)
-            pbr["metallicRoughnessTexture"] = info(tex)
-            pbr["roughnessFactor"], pbr["metallicFactor"] = scale[1], scale[2]
-        else:
-            pbr["metallicFactor"] = float(metal) if metal is not None else 0.0
-            pbr["roughnessFactor"] = float(rough) if rough is not None else 0.5
+        # glTF reads both from ONE texture: roughness = factor x G, metallic =
+        # factor x B. A mapped side's factor is its texture's scale on the
+        # channel it reads, a constant side's the constant; a side whose factor
+        # is 0 needs no texel, any other constant a white channel.
+        sides: Dict[str, Any] = {}  # glTF channel -> (texture, channel read), or None: white
+        for want, key, (tex, held), default in (
+            ("g", "roughnessFactor", source("roughness"), 0.5),
+            ("b", "metallicFactor", source("metallic"), 0.0),
+        ):
+            if tex is not None:
+                held = held if held in ("r", "g", "b", "a") else "r"
+                pbr[key] = scale_of(tex)["rgba".index(held)]
+            else:
+                pbr[key] = float(held) if held is not None else default
+            if pbr[key]:
+                sides[want] = (tex, held) if tex is not None else None
+        mapped = [side[0] for side in sides.values() if side]
+        ways = {repr(mapping(tex)) for tex in mapped}
+        if mapped and len(ways) == 1 and len({uri_of(tex) for tex in mapped}) == 1 and all(side and side[1] == want for want, side in sides.items()):
+            pbr["metallicRoughnessTexture"] = info(mapped[0])  # one image, read where glTF reads it
+        elif mapped:
+            names = {"g": "roughness", "b": "metallic"}
+            reads = {names[want]: {"output": side[1]} for want, side in sides.items() if side}
+            maps = {names[want]: value(side[0], "file").resolvedPath for want, side in sides.items() if side}
+            packed = None
+            if pack is not None and len(ways) == 1 and all(maps.values()):  # one UV mapping, every map found
+                packed = pack(None, maps.get("roughness"), maps.get("metallic"), reads=reads)
+            if packed:
+                pbr["metallicRoughnessTexture"] = info(mapped[0], packed)
+            else:
+                logger.warning(
+                    f"UsdMaterials: {out['name']}'s roughness and metallic are not channels g and b of one "
+                    "image, as glTF reads them, and no image of both was made: its maps are left out, "
+                    "each factor standing alone."
+                )
 
         normal_tex, _ = source("normal")
         if normal_tex:

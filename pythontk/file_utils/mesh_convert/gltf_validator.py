@@ -110,7 +110,8 @@ class GltfValidator:
         Raises:
             FileNotFoundError: The validator is not installed
                 (:meth:`resolve`), or *path* is not a file.
-            RuntimeError: The validator wrote no report.
+            RuntimeError: The validator wrote no report, or did not finish
+                within :attr:`TIMEOUT`.
         """
         exe = executable or cls.resolve()
         if not exe:
@@ -120,12 +121,18 @@ class GltfValidator:
             )
         if not os.path.isfile(path):
             raise FileNotFoundError(path)
-        run = subprocess.run(
-            [exe, "--stdout", path],
-            capture_output=True,
-            text=True,
-            timeout=cls.TIMEOUT,
-        )
+        try:
+            run = subprocess.run(
+                [exe, "--stdout", path],
+                capture_output=True,
+                encoding="utf-8",  # the validator writes UTF-8, whatever the locale's code page
+                errors="replace",
+                timeout=cls.TIMEOUT,
+            )
+        except subprocess.TimeoutExpired as error:
+            raise RuntimeError(
+                f"glTF Validator did not finish within {cls.TIMEOUT} s: {path}"
+            ) from error
         start = run.stdout.find("{")
         if start < 0:
             raise RuntimeError(
