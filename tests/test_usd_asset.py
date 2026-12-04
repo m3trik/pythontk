@@ -590,6 +590,87 @@ class TestIdentity(unittest.TestCase):
 
 
 @unittest.skipUnless(UsdLayers.available(), "needs pxr (pythontk[usd])")
+class TestRecordObj(unittest.TestCase):
+    """A record's OBJ as any backend may write it: one part, one profile."""
+
+    def setUp(self):
+        self.out = _out_dir("record_obj")
+
+    def tearDown(self):
+        shutil.rmtree(self.out, ignore_errors=True)
+
+    def _asset(self, faces, mtl):
+        """The stage of an asset whose part's OBJ draws *faces* (OBJ lines
+        after its five points and normals) beside the MTL of lines *mtl*."""
+        from pxr import Usd
+
+        points = [f"v {x} {y} 0" for x, y in ((0, 0), (1, 0), (1, 1), (0, 1), (2, 0))]
+        with open(os.path.join(self.out, "plate.obj"), "w", encoding="utf-8") as fh:
+            fh.write("\n".join(["mtllib plate.mtl"] + points + ["vn 0 0 1"] * 5 + faces) + "\n")
+        with open(os.path.join(self.out, "plate.mtl"), "w", encoding="utf-8") as fh:
+            fh.write("\n".join(mtl) + "\n")
+        record = {
+            "version": 1,
+            "source": {"file": "plate.step", "format": "step", "unit": "mm", "sha256": "0" * 64, "up_axis": "z"},
+            "profiles": [{"name": "realtime", "chord": 0.1, "angle": 0.5, "budget": 0}],
+            "nodes": [{"name": "plate", "parent": None, "part": "plate", "matrix": list(np.eye(4).ravel())}],
+            "parts": [
+                {
+                    "id": "plate", "name": "plate", "size": [2.0, 1.0, 0.0], "area": 1.5, "volume": 0.0,
+                    "meshes": [{"profile": "realtime", "chord": 0.1, "path": "plate.obj", "triangles": 3, "vertices": 5}],
+                }
+            ],
+        }
+        path = os.path.join(self.out, "plate.cad.json")
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump(record, fh)
+        return Usd.Stage.Open(UsdAsset.write(path, dst=os.path.join(self.out, "asset")))
+
+    @staticmethod
+    def _subsets(stage):
+        """``(mesh, its materialBind subsets)``, read through the placed instance."""
+        from pxr import Usd, UsdGeom
+
+        (mesh,) = [UsdGeom.Mesh(p) for p in stage.Traverse(Usd.TraverseInstanceProxies()) if p.IsA(UsdGeom.Mesh)]
+        return mesh, UsdGeom.Subset.GetGeomSubsets(mesh, UsdGeom.Tokens.face, "materialBind")
+
+    def test_a_material_named_again_is_one_subset(self):
+        """OBJ's ``usemtl`` switches the material, so a name met again is the
+        same material (a writer names it again whenever it changes back):
+        its faces are one subset, and the subsets stay a partition
+        (2026-12-04 review: the later run replaced the earlier one's faces,
+        which then wore nothing)."""
+        from pxr import UsdGeom
+
+        stage = self._asset(
+            ["usemtl red", "f 1//1 2//2 3//3", "usemtl blue", "f 1//1 3//3 4//4", "usemtl red", "f 2//2 5//5 3//3"],
+            ["newmtl red", "Kd 1 0 0", "d 1", "newmtl blue", "Kd 0 0 1", "d 1"],
+        )
+        mesh, subsets = self._subsets(stage)
+        self.assertEqual({s.GetPrim().GetName(): sorted(s.GetIndicesAttr().Get()) for s in subsets}, {"red": [0, 1], "blue": [2]})
+        valid, reason = UsdGeom.Subset.ValidateFamily(mesh, UsdGeom.Tokens.face, "materialBind")
+        self.assertTrue(valid, reason)
+
+    def test_a_material_name_that_is_no_identifier_binds_its_faces(self):
+        """A backend's material names need not be USD identifiers: each zone's
+        faces wear its material, of its MTL color, its own name the
+        material's displayName (2026-12-04 review: the write raised)."""
+        from pxr import UsdShade
+
+        stage = self._asset(
+            ["usemtl Steel, brushed", "f 1//1 2//2 3//3", "usemtl 1.4301", "f 1//1 3//3 4//4"],
+            ["newmtl Steel, brushed", "Kd 1 0 0", "d 1", "newmtl 1.4301", "Kd 0 0 1", "d 1"],
+        )
+        _, subsets = self._subsets(stage)
+        worn = {}
+        for subset in subsets:
+            material = UsdShade.MaterialBindingAPI(subset.GetPrim()).ComputeBoundMaterial()[0]
+            surface = material.ComputeSurfaceSource()[0]
+            worn[material.GetPrim().GetDisplayName()] = list(surface.GetInput("diffuseColor").Get())
+        self.assertEqual(worn, {"Steel, brushed": [1.0, 0.0, 0.0], "1.4301": [0.0, 0.0, 1.0]})
+
+
+@unittest.skipUnless(UsdLayers.available(), "needs pxr (pythontk[usd])")
 class TestRefusals(unittest.TestCase):
     def _refused(self, nodes, parts=()):
         """True when a record of *nodes* and *parts* is refused before anything is written."""

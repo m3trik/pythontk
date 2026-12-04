@@ -327,9 +327,10 @@ class UsdMaterials(HelpMixin, _UsdMaterialsInternal):
         """The glTF document the stage at *usd_path* states its materials as:
         every Material prim whose surface is a ``UsdPreviewSurface`` (each
         prim once, an instance's however often it is placed), named by its
-        prim name, its maps by the asset paths they read -- as authored, or
-        with *resolve* each one's resolved path (a reader that opens the
-        files). The inverse of :meth:`write` (*uv_sets* as it took them).
+        displayName, else its prim name, its maps by the asset paths they
+        read -- as authored, or with *resolve* each one's resolved path (a
+        reader that opens the files). The inverse of :meth:`write` (*uv_sets*
+        as it took them).
 
         Returns:
             ``{"asset", "materials", "textures", "images", "samplers"}`` (glTF 2.0).
@@ -407,7 +408,7 @@ class UsdMaterials(HelpMixin, _UsdMaterialsInternal):
 
         extra = prim.GetCustomDataByKey("gltf") or {}
         unlit = bool(extra.get("unlit"))
-        out: Dict[str, Any] = {"name": prim.GetName()}
+        out: Dict[str, Any] = {"name": prim.GetDisplayName() or prim.GetName()}  # a prim name only spells it
         pbr: Dict[str, Any] = {}
 
         def produced(inp):

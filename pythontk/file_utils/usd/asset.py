@@ -80,10 +80,13 @@ class _UsdAssetInternal:
     def _read_obj(path: str) -> Dict[str, Any]:
         """A CAD import's OBJ as arrays: ``points`` and ``normals`` (N, 3), one
         per vertex (its faces name a normal per vertex, ``a//a``), and
-        ``groups``: ``[(material name, faces (M, 3))]`` in file order."""
+        ``groups``: ``[(material name, faces (M, 3))]``, one per material in
+        the order first met (``usemtl`` switches the material, so a name met
+        again adds to its group)."""
         points: List[str] = []
         normals: List[str] = []
-        groups: List[Tuple[str, List[str]]] = []
+        groups: Dict[str, List[str]] = {}
+        current: Optional[List[str]] = None
         with open(path, encoding="utf-8") as fh:
             for line in fh:
                 if line.startswith("v "):
@@ -91,17 +94,17 @@ class _UsdAssetInternal:
                 elif line.startswith("vn "):
                     normals.append(line[3:])
                 elif line.startswith("usemtl "):
-                    groups.append((line[7:].strip(), []))
+                    current = groups.setdefault(line[7:].strip(), [])
                 elif line.startswith("f "):
-                    if not groups:
-                        groups.append(("cad_default", []))
-                    groups[-1][1].append(line[2:].replace("//", " "))
+                    if current is None:
+                        current = groups.setdefault("cad_default", [])
+                    current.append(line[2:].replace("//", " "))
         out = {
             "points": np.array(" ".join(points).split(), float).reshape(-1, 3),
             "normals": np.array(" ".join(normals).split(), float).reshape(-1, 3),
             "groups": [],
         }
-        for name, faces in groups:
+        for name, faces in groups.items():
             if faces:
                 ids = np.array(" ".join(faces).split(), int).reshape(-1, 6)[:, ::2] - 1
                 out["groups"].append((name, ids))
@@ -118,7 +121,7 @@ class _UsdAssetInternal:
                 if not words:
                     continue
                 if words[0] == "newmtl":
-                    name = words[1]
+                    name = line.split(None, 1)[1].strip()  # the whole name, as usemtl's is read
                     found[name] = [0.8, 0.8, 0.8, 1.0]
                 elif name and words[0] == "Kd":
                     found[name][:3] = [float(w) for w in words[1:4]]
@@ -393,14 +396,14 @@ class UsdAsset(HelpMixin, _UsdAssetInternal):
             prim = stage.GetPrimAtPath(at) or stage.OverridePrim(at)
             UsdShade.MaterialBindingAPI.Apply(prim)
             prim.CreateRelationship(UsdShade.Tokens.materialBinding, False).SetTargets(
-                [Sdf.Path(f"/{root}/{cls.LOOK}/{zone}")]
+                [Sdf.Path(f"/{root}/{cls.LOOK}/{cls._prim_name(zone)}")]
             )
 
         def zones_of(mesh: str, level: Dict[str, Any]):
             """``(prim path, zone)`` per binding the level's *mesh* takes."""
             if len(level["groups"]) == 1:
                 return [(mesh, level["groups"][0][0])]
-            return [(f"{mesh}/{name}", name) for name, _ in level["groups"]]
+            return [(f"{mesh}/{cls._prim_name(name)}", name) for name, _ in level["groups"]]
 
         for part in parts.values():
             for level in part["levels"]:
@@ -418,7 +421,7 @@ class UsdAsset(HelpMixin, _UsdAssetInternal):
                     start = 0
                     for material, ids in level["groups"]:
                         UsdGeom.Subset.CreateGeomSubset(
-                            mesh, material, UsdGeom.Tokens.face,
+                            mesh, cls._prim_name(material), UsdGeom.Tokens.face,
                             Vt.IntArray(list(range(start, start + len(ids)))), "materialBind",
                         )
                         start += len(ids)
@@ -505,16 +508,22 @@ class UsdAsset(HelpMixin, _UsdAssetInternal):
         for node in data["nodes"]:
             if node["part"] and node.get("color"):
                 colors.setdefault(CadImport._material_name(node["color"]), node["color"])
+        # A zone is any backend's material name: its prim is that name's USD
+        # spelling (the geometry binds the same), its own spelling the
+        # material's displayName, as a placement's is.
         document = {
             "materials": [
                 dict(
-                    {"name": name, "pbrMetallicRoughness": {"baseColorFactor": list(rgba), "metallicFactor": 0.0, "roughnessFactor": 0.5}},
+                    {"name": cls._prim_name(name), "pbrMetallicRoughness": {"baseColorFactor": list(rgba), "metallicFactor": 0.0, "roughnessFactor": 0.5}},
                     **({"alphaMode": "BLEND"} if rgba[3] < 1.0 else {}),
                 )
                 for name, rgba in colors.items()
             ]
         }
-        UsdMaterials._author(stage, document, scope, ("st",))
+        written = UsdMaterials._author(stage, document, scope, ("st",))
+        for name in colors:
+            if cls._prim_name(name) != name:
+                stage.GetPrimAtPath(written[cls._prim_name(name)]).SetDisplayName(name)
         stage.GetRootLayer().Save()
 
     @classmethod

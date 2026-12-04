@@ -352,6 +352,21 @@ class TestRoundTrip(_Close):
         colors = [m["pbrMetallicRoughness"]["baseColorFactor"][:3] for m in materials]
         self.assertEqual(colors, [[1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, 1.0, 0.0]])
 
+    def test_a_material_is_named_by_its_display_name(self):
+        """A prim name is only a USD spelling of a name: a material's own name,
+        when it is no identifier ("Steel, brushed"), is its displayName, the
+        name it reads back as (as usd_to_glb names a node)."""
+        from pxr import Usd, UsdShade
+
+        stage = Usd.Stage.Open(self.path)
+        material = UsdShade.Material.Define(stage, "/root/mtl/Steel__brushed")
+        surface = UsdShade.Shader.Define(stage, "/root/mtl/Steel__brushed/surface")
+        surface.CreateIdAttr("UsdPreviewSurface")
+        material.CreateSurfaceOutput().ConnectToSource(surface.ConnectableAPI(), "surface")
+        material.GetPrim().SetDisplayName("Steel, brushed")
+        stage.GetRootLayer().Save()
+        self.assertEqual([m["name"] for m in UsdMaterials.read(self.path)["materials"]], ["Steel, brushed"])
+
     def test_a_layer_that_is_not_there_reads_as_no_materials(self):
         doc = UsdMaterials.read(os.path.join(self.out, "missing.usda"))
         self.assertEqual(doc["materials"], [])
