@@ -24,7 +24,6 @@ from pythontk.geo_utils.shadow_horizon import (  # noqa: E402
     DIST_FAR,
     INTERIOR_MARKER,
     HeightFieldMap,
-    HorizonMap,
     ShadowHorizon,
     ShadowHorizonConformance,
 )
@@ -408,9 +407,6 @@ class TestEncoding(HorizonCase):
         )
         self.assertEqual(block["bounds"], [-1.234568, 1.234568, -0.5, 0.5])
         self.assertEqual(block["frame_a"], [1, 0, 0])
-
-    def test_horizon_map_is_the_old_name_for_one_release(self):
-        self.assertIs(HorizonMap, HeightFieldMap)
 
 
 class TestBakeKey(HorizonCase):

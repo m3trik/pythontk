@@ -6908,13 +6908,6 @@ class TestWebDeliveryTexturePolicy(unittest.TestCase):
             with self.subTest(name=name):
                 self.assertEqual(signature.parameters[name].default, value)
 
-    def test_the_retired_worker_cap_reads_the_shared_encode_policy(self):
-        """``OPTIMIZE_WORKERS`` stays one release as an alias of the cap that
-        replaced it, and follows that cap rather than a copy of its value."""
-        self.assertEqual(MeshConvert.OPTIMIZE_WORKERS, ImgUtils.ENCODE_WORKERS)
-        with patch.object(ImgUtils, "ENCODE_WORKERS", 3):
-            self.assertEqual(MeshConvert.OPTIMIZE_WORKERS, 3)
-
 
 class TestOptimizeGlbKtx2(unittest.TestCase):
     """KTX2 mode: per-slot codecs, basisu bindings, POT snap, lightmap carve-out."""

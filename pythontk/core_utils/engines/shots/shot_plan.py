@@ -298,62 +298,6 @@ class ShotPlanner(_ShotPlannerInternal):
         return t <= hi + eps if hi_closed else t < hi - eps
 
     @staticmethod
-    def objects_to_adopt(
-        keyed: Dict[str, Sequence[float]],
-        owned: Optional[Iterable[str]],
-        lo: float,
-        hi: float,
-        lo_open: bool = False,
-        hi_closed: bool = False,
-        eps: float = _EPS,
-    ) -> List[str]:
-        """Objects a moving shot may claim over the window it is about to move.
-
-        DEPRECATED (2026-09-05, kept for one release): the hosts no longer
-        write adopted objects into a shot's member list -- ``ShotApply.apply``
-        takes ``objects_for`` and moves the whole keyed content of every
-        envelope instead, so membership stays a label (see that parameter).
-        Nothing in the ecosystem calls this any more.
-
-        A mover shifts a shot's OWN object list within a window, so anything
-        keyed inside that window but missing from the list is left behind:
-        the shot moves and part of its animation does not.  Membership goes
-        stale for ordinary reasons invisible beforehand — a renamed object
-        leaves an entry that resolves to nothing, and an object animated
-        after the shots were authored belongs to no shot at all.
-
-        Adoption is purely the mover's own window: a key inside it is going
-        to be moved, so the object holding it must be listed or it is left
-        behind.  No ownership exemption is needed — :meth:`in_window`
-        partitions the timeline, so a key at a shared boundary is inside
-        exactly one shot's window and can never be claimed twice.
-
-        Parameters:
-            keyed: ``{object_name: [key_time, ...]}`` for every candidate.
-            owned: Names the shot already lists (adopted objects exclude these).
-            lo: Window start.
-            hi: Window end.
-            lo_open: Exclude a key sitting exactly on *lo* (the preceding
-                shot's closing fencepost).
-            hi_closed: Include a key sitting exactly on *hi* (this shot's own
-                closing fencepost, shared with the next shot's start).
-            eps: Float tolerance on the window bounds.
-
-        Returns:
-            Sorted names to add to the shot.
-        """
-        owned = set(owned or ())
-        add = []
-        for name, times in keyed.items():
-            if name in owned:
-                continue
-            if any(
-                ShotPlanner.in_window(t, lo, hi, lo_open, hi_closed, eps) for t in times
-            ):
-                add.append(name)
-        return sorted(add)
-
-    @staticmethod
     def move_windows(
         plan: MovePlan,
     ) -> List[Tuple[float, float, bool, bool, float]]:

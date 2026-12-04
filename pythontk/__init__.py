@@ -161,7 +161,6 @@ DEFAULT_INCLUDE = {
     "geo_utils.shadow_horizon": [
         "ShadowHorizon",
         "HeightFieldMap",
-        "HorizonMap",
         "ShadowHorizonConformance",
     ],
     # Where a thing placed for a purpose first stands (a viewpoint, a camera, an arrow), by bounds and the rays a
@@ -966,6 +965,22 @@ MOVED_NAMES = {
     "ImgUtils.convert_rgb_to_gray": ("PIL.Image.Image.convert('L')", "0.28.0"),
     "ImgUtils.fill": ("PIL.Image.new(mode, size, color)", "0.28.0"),
     "ImgUtils.im_help": ("help(PIL.Image.Image)", "0.28.0"),
+    # Kept "for one release" in prose from 2026-09, with no notice and no
+    # caller left: the windows closed long ago (2026-12-04).
+    "HorizonMap": ("pythontk.HeightFieldMap", "0.28.0"),
+    "ShotPlanner.objects_to_adopt": (
+        "pythontk.core_utils.engines.shots.shot_apply.ShotApply.apply (objects_for)",
+        "0.28.0",
+    ),
+    "MeshConvert.OPTIMIZE_WORKERS": ("pythontk.ImgUtils.ENCODE_WORKERS", "0.28.0"),
+    "PointerChannel.color_key": (
+        "pythontk.file_utils.mesh_convert.glb.fades.PointerChannel.color_stops",
+        "0.28.0",
+    ),
+    "DEFAULT_COLOR": (
+        "pythontk.file_utils.mesh_convert.glb.fades.PointerChannel.color_stops (each stop's fallback)",
+        "0.28.0",
+    ),
 }
 
 bootstrap_package(globals(), include=DEFAULT_INCLUDE, moved=MOVED_NAMES)

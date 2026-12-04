@@ -2170,19 +2170,6 @@ class MeshConvert(HelpMixin):
     LOSSLESS_WEBP = _Textures.LOSSLESS_WEBP
 
     @ClassProperty
-    def OPTIMIZE_WORKERS(cls) -> int:
-        """Deprecated alias of :attr:`ImgUtils.ENCODE_WORKERS`, for one release.
-
-        The encode pass's worker cap moved to :meth:`ImgUtils.encode_workers`,
-        the one policy every texture pass shares, and this reads it. Read-only:
-        assigning it no longer changes the pass -- set
-        ``ImgUtils.ENCODE_WORKERS``, or pass ``workers=``.
-        """
-        from pythontk.img_utils._img_utils import ImgUtils
-
-        return ImgUtils.ENCODE_WORKERS
-
-    @ClassProperty
     def UASTC_RDO_NORMAL_MAX(cls) -> float:
         """The RDO lambda a normal map is capped at whatever the caller asks:
         toktx's guidance, owned by :attr:`Ktx2Encoder.UASTC_RDO_NORMAL_MAX` so

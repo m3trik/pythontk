@@ -61,7 +61,7 @@ import numpy as np
 
 from pythontk.geo_utils.shadow_projection import ShadowProjection
 
-__all__ = ["HeightFieldMap", "HorizonMap", "ShadowHorizon", "ShadowHorizonConformance"]
+__all__ = ["HeightFieldMap", "ShadowHorizon", "ShadowHorizonConformance"]
 
 _TWO_PI = 2.0 * math.pi
 #: The 16-bit range a height or a distance is quantized over.
@@ -557,12 +557,6 @@ class HeightFieldMap(NamedTuple):
         circular segment's area, the S-shaped falloff of a round source."""
         s = np.clip(np.asarray(s, dtype=float), -1.0, 1.0)
         return (np.arccos(s) - s * np.sqrt(1.0 - s * s)) / math.pi
-
-
-#: The former map type's name, for one release: the height-field map took
-#: over its role on 2026-09-05 (see the module doc); nothing decodes the old
-#: encoding any more.
-HorizonMap = HeightFieldMap
 
 
 class ShadowHorizon:

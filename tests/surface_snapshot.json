@@ -2864,13 +2864,6 @@
   },
   {
     "kind": "class",
-    "module": "pythontk.geo_utils.shadow_horizon",
-    "name": "HorizonMap",
-    "qualname": "HeightFieldMap",
-    "tier": "root"
-  },
-  {
-    "kind": "class",
     "module": "pythontk.str_utils.hotkey_utils",
     "name": "HotkeyUtils",
     "qualname": "HotkeyUtils",

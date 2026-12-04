@@ -1,6 +1,9 @@
 # pythontk — Changelog
 
 ## 2026
+- **2026-12-04 -- Removed: five names kept "for one release" in prose, with no notice and no caller left (`geo_utils/shadow_horizon.py` `HorizonMap`; `core_utils/engines/shots/shot_plan.py` `ShotPlanner.objects_to_adopt`; `file_utils/mesh_convert/_mesh_convert.py` `MeshConvert.OPTIMIZE_WORKERS`; `file_utils/mesh_convert/glb/fades.py` `PointerChannel.color_key`, `DEFAULT_COLOR`).** Their releases shipped long ago, and nothing warned, so nothing would have removed them. Each has a `MOVED_NAMES` row naming its replacement: `HeightFieldMap`, `ShotApply.apply`, `ImgUtils.ENCODE_WORKERS`, `PointerChannel.color_stops`.
+  - Test(s): their tests went with them; the full suite passes (10,172: 10,126 passed, 46 skipped); `check_api_surface.py pythontk --check` passes.
+
 - **2026-12-04 -- Changed: reading a hand-off manifest's material entry of the shape before the reading (manifest version 1 or 2) warns, and its window is a version (`core_utils/engines/scene_export/material_reading.py` `MaterialReading.from_entry`; `core_utils/handoff/manifest.py` `HandoffManifest.OLDEST`).** The shape was read "for one release", a sentence nothing checked. Now a `Deprecation.warn` names its removal, pythontk 0.29.0 and not before 2027-01-03, so the release gate fails when the window closes; `OLDEST` then becomes 3.
   - Test(s): `tests/test_material_reading.py` new `test_the_older_shape_is_read_under_a_notice_that_names_its_release` (red first: no notice); affected tests 939 (938 passed, 1 skipped) and the material corpus (10 passed, 1 xfailed).
 

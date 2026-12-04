@@ -204,16 +204,6 @@ class PointerChannel:
     active: bool = False
 
     @property
-    def color_key(self) -> Optional[str]:
-        """The HIGH stop's record key.
-
-        Deprecated read-through kept for one release: the channel carries a
-        :class:`ColorStops` now, and a caller that wants every key wants
-        ``color_stops.keys``.
-        """
-        return self.color_stops.hi if self.color_stops else None
-
-    @property
     def components(self) -> int:
         return len(self.default)
 
@@ -271,11 +261,6 @@ CHANNELS: Dict[str, PointerChannel] = {
         values=_emission_values,
     ),
 }
-
-#: Deprecated: each stop now carries its own fallback (an unstated HIGH is
-#: white so the ramp still reads, an unstated LOW is black so a legacy asset
-#: does not invert). Kept for one release; read ``spec.color_stops`` instead.
-DEFAULT_COLOR: Tuple[float, float, float] = ColorStops.WHITE
 
 
 class _GlbFadesInternal:
