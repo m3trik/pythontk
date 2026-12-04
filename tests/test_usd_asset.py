@@ -306,14 +306,6 @@ class TestCadAsset(unittest.TestCase):
         failures = [i for i in issues if str(i.severity) in ("IssueSeverity.FAILURE", "IssueSeverity.ERROR")]
         self.assertEqual([f"{i.at}: {i.message}" for i in failures], [])
 
-    def test_the_asset_passes_the_usd_compliance_checker(self):
-        from pxr import UsdUtils
-
-        checker = UsdUtils.ComplianceChecker()
-        checker.CheckCompliance(self.interface)
-        self.assertEqual(list(checker.GetErrors()), [])
-        self.assertEqual(list(checker.GetFailedChecks()), [])
-
 
 @unittest.skipUnless(_HAVE, "needs OpenCascade (pythontk[cad]) and pxr (pythontk[usd])")
 class TestZUp(unittest.TestCase):

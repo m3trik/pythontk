@@ -398,14 +398,16 @@ class TestRoundTrip(_Close):
         doc = UsdMaterials.read(os.path.join(self.out, "missing.usda"))
         self.assertEqual(doc["materials"], [])
 
-    def test_the_layer_passes_the_usd_compliance_checker(self):
-        from pxr import UsdUtils
+    def test_usds_validation_framework_finds_no_error_in_the_layer(self):
+        """usdchecker's framework (its ComplianceChecker is deprecated, and
+        pythontk[usd]'s usd-core floor ships the framework)."""
+        from pxr import Usd, UsdValidation
 
         UsdMaterials.write(self.path, DOCUMENT, uv_sets=("st", "lightmap"))
-        checker = UsdUtils.ComplianceChecker()
-        checker.CheckCompliance(self.path)
-        self.assertEqual(list(checker.GetErrors()), [])
-        self.assertEqual(list(checker.GetFailedChecks()), [])
+        validators = UsdValidation.ValidationRegistry().GetOrLoadAllValidators()
+        errors = UsdValidation.ValidationContext(validators).Validate(Usd.Stage.Open(self.path))
+        error = UsdValidation.ValidationErrorType.Error
+        self.assertEqual([str(e.GetMessage()) for e in errors if e.GetType() == error], [])
 
 
 if __name__ == "__main__":

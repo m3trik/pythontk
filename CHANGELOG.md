@@ -1,6 +1,9 @@
 # pythontk — Changelog
 
 ## 2026
+- **2026-12-04 -- Tests: the USD checks run USD's validation framework, not its deprecated `ComplianceChecker` (`tests/test_usd_materials.py`, `tests/test_usd_asset.py`).** usd-core 26.5, the `pythontk[usd]` floor, warns that `UsdUtils.ComplianceChecker` will be removed; `usdchecker` already runs the framework. The materials layer is now checked by it, and the asset's checker test is gone, since the asset's framework test already covers the same rules.
+  - Test(s): both files pass (53).
+
 - **2026-12-04 -- Changed: `BakeCache.source_of` reads a bake's legacy source sidecar under a notice whose window is a version (`file_utils/bake_cache.py`).** The sidecar predates the record a bake carries inside it. Reading it now warns, naming its removal in pythontk 0.29.0 and not before 2027-01-03, so the release gate holds the window; `legacy_suffix` and the hosts' `BAKE_SOURCE_SUFFIX` go with it.
   - Test(s): `tests/test_bake_cache.py` new `test_a_legacy_sidecar_is_read_under_a_notice_that_names_its_release` (red first: no warning); the file passes (31).
 
