@@ -109,7 +109,9 @@ class _Textures:
     #: EFFORT, not fidelity: measured over a production room's 29 images,
     #: 75 wrote the same 27.7 MB as 100 in 14% less time, and the encodes
     #: are this pass's critical path (one 2K normal map is ~10 s of it).
-    LOSSLESS_WEBP: Dict[str, Any] = {"lossless": True, "quality": 75}
+    #: ``exact`` keeps the color under a clear texel, which WebP drops by
+    #: default and a filtered or mipmapped cut-out edge samples.
+    LOSSLESS_WEBP: Dict[str, Any] = {"lossless": True, "quality": 75, "exact": True}
 
     def __init__(self, mc: type) -> None:
         self._mc = mc  # the facade class: every name it exposes is read through it
@@ -831,7 +833,7 @@ class _Textures:
                     # without those maps rather than with damaged ones.
                     save_kwargs = dict(self._mc.LOSSLESS_WEBP)
                 else:
-                    save_kwargs = {"quality": quality}
+                    save_kwargs = {"quality": quality, **({"exact": True} if pil_format == "WEBP" else {})}
                 buffer = io.BytesIO()
                 try:
                     pil.save(buffer, format=pil_format, **save_kwargs)

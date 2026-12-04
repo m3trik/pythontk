@@ -2876,6 +2876,57 @@ class TestGlbEditSession(unittest.TestCase):
             payload(gltf["images"][1])[12:16], b"VP8 ", "source stays lossy"
         )
 
+    def test_optimize_keeps_the_color_under_a_clear_texel(self):
+        """WebP drops the color under a fully clear texel unless told to keep
+        it (``exact``), so a cut-out map's edges bled black once filtered and
+        mipmapped. ``ImgUtils.save_image`` keeps it; the GLB texture pass did
+        not, lossy or lossless (2026-12-04 release review)."""
+        import base64 as b64
+        import random
+
+        from PIL import Image
+
+        rng = random.Random(3)
+        im = Image.new("RGBA", (64, 64))
+        im.putdata(
+            [
+                (rng.randrange(64, 256), rng.randrange(64, 256), rng.randrange(64, 256), 255 if i % 64 < 32 else 0)
+                for i in range(64 * 64)
+            ]
+        )
+        buffer = io.BytesIO()
+        im.save(buffer, format="PNG")
+        uri = "data:image/png;base64," + b64.b64encode(buffer.getvalue()).decode("ascii")
+        path = self._write_glb(
+            {
+                "asset": {"version": "2.0"},
+                "images": [
+                    {"name": "cutout.png", "uri": uri, "mimeType": "image/png"},
+                    {"name": "cutout_normal.png", "uri": uri, "mimeType": "image/png"},
+                ],
+                "textures": [{"source": 0}, {"source": 1}],
+                "materials": [
+                    {
+                        "name": "M",
+                        "alphaMode": "MASK",
+                        "pbrMetallicRoughness": {"baseColorTexture": {"index": 0}},
+                        "normalTexture": {"index": 1},
+                    }
+                ],
+            }
+        )
+        MeshConvert.optimize_glb_textures(path)
+        edit = MeshConvert._read_glb(path)
+        for image in edit.gltf["images"]:
+            view = edit.gltf["bufferViews"][image["bufferView"]]
+            data = bytes(edit.bin_data[view["byteOffset"] : view["byteOffset"] + view["byteLength"]])
+            self.assertEqual(data[8:12], b"WEBP", image.get("name"))
+            hidden = [p for i, p in enumerate(Image.open(io.BytesIO(data)).convert("RGBA").getdata()) if i % 64 >= 32]
+            self.assertEqual({p[3] for p in hidden}, {0}, image.get("name"))
+            for channel in range(3):
+                mean = sum(p[channel] for p in hidden) / len(hidden)
+                self.assertGreater(mean, 100, f"{image.get('name')}: the hidden color is kept, not black")
+
     def test_optimize_exempts_by_binding_when_the_name_lies(self):
         """Structural exemption: an image bound as a texCoord-1 occlusion map
         is a lightmap whatever its name says (digest dedupe can hand a
