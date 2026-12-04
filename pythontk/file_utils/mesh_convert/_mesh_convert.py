@@ -2723,12 +2723,14 @@ class MeshConvert(HelpMixin):
         What the stage composes, as glTF states it: meters and +Y up (the
         stage's ``metersPerUnit`` and up axis conformed on the root nodes),
         each polygon as triangles wound as USD winds them, each
-        ``materialBind`` subset a primitive wearing its bound material, UVs
-        flipped to glTF's top-left origin, an instance's mesh written once and
-        reused, a transform holding one unmoved mesh as that mesh's node, and
-        each ``LOD`` variant set a ``MSFT_lod`` group. The materials are the
-        ones its meshes wear, as ``UsdMaterials`` reads them, their maps embedded. Static: time
-        samples, skeletons and point instancers are not carried, and said.
+        ``materialBind`` subset a primitive wearing its bound material
+        (double-sided where the mesh is), UVs flipped to glTF's top-left
+        origin, an instance's mesh written once and reused, a transform holding
+        one unmoved mesh as that mesh's node, and each ``LOD`` variant set a
+        ``MSFT_lod`` group. The materials are the ones its meshes wear, as
+        ``UsdMaterials`` reads them, their maps embedded. Static, and meshes
+        only: time samples, skeletons, point instancers and other shapes are
+        not carried, and said.
         Needs ``pxr`` (``pythontk[usd]``, or a host's own).
 
         Parameters:

@@ -328,6 +328,56 @@ class TestStage(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             ptk.MeshConvert.usd_to_glb(damaged, os.path.join(self.out, "damaged.glb"))
 
+    def test_a_shape_that_is_no_mesh_is_said(self):
+        """Only meshes are carried: an implicit shape or curves stand as an
+        empty node, and the conversion says so (2026-12-04 review: dropped
+        silently)."""
+        from pxr import Usd, UsdGeom
+
+        path = os.path.join(self.out, "shapes.usda")
+        stage = Usd.Stage.CreateNew(path)
+        UsdGeom.Xform.Define(stage, "/root")
+        UsdGeom.Cube.Define(stage, "/root/box")
+        UsdGeom.BasisCurves.Define(stage, "/root/wire")
+        stage.GetRootLayer().Save()
+        with self.assertLogs("pythontk.file_utils.mesh_convert._usd2glb", "WARNING") as said:
+            ptk.MeshConvert.usd_to_glb(path, os.path.join(self.out, "shapes.glb"))
+        self.assertIn("BasisCurves, Cube", " ".join(said.output))
+
+    def test_a_double_sided_mesh_wears_its_material_double_sided(self):
+        """USD states doubleSided on the mesh, glTF on the material: each mesh
+        wears its look as it is sided, the look written once per side worn,
+        and a double-sided mesh of no look wears glTF's default double-sided
+        (2026-12-04 review: ignored, so a thin part's back faces were culled)."""
+        from pxr import Usd, UsdGeom, UsdShade
+
+        path = os.path.join(self.out, "sided.usda")
+        stage = Usd.Stage.CreateNew(path)
+        UsdGeom.Xform.Define(stage, "/root")
+        material = UsdShade.Material.Define(stage, "/root/Looks/Sheet")
+        surface = UsdShade.Shader.Define(stage, "/root/Looks/Sheet/surface")
+        surface.CreateIdAttr("UsdPreviewSurface")
+        material.CreateSurfaceOutput().ConnectToSource(surface.ConnectableAPI(), "surface")
+        for name, double, bound in (("fin", True, True), ("plate", False, True), ("rib", True, False), ("web", True, True)):
+            mesh = UsdGeom.Mesh.Define(stage, f"/root/{name}")
+            mesh.CreatePointsAttr([(0, 0, 0), (1, 0, 0), (0, 1, 0)])
+            mesh.CreateFaceVertexCountsAttr([3])
+            mesh.CreateFaceVertexIndicesAttr([0, 1, 2])
+            mesh.CreateDoubleSidedAttr(double)
+            if bound:
+                UsdShade.MaterialBindingAPI.Apply(mesh.GetPrim()).Bind(material)
+        stage.GetRootLayer().Save()
+        gltf, _ = _read_glb(ptk.MeshConvert.usd_to_glb(path, os.path.join(self.out, "sided.glb")))
+        worn = {}
+        for mesh in gltf["meshes"]:
+            material = gltf["materials"][mesh["primitives"][0]["material"]]
+            worn[mesh["name"]] = (material.get("name"), material.get("doubleSided", False))
+        self.assertEqual(
+            worn,
+            {"fin": ("Sheet", True), "plate": ("Sheet", False), "rib": ("default", True), "web": ("Sheet", True)},
+        )
+        self.assertEqual(len(gltf["materials"]), 3)
+
     def test_each_mesh_wears_its_own_material_of_a_shared_name(self):
         """Each asset of a composed stage may name its material alike (two
         Looks/Metal): each mesh wears its own (2026-12-04 review: both wore
