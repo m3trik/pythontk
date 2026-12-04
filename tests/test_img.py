@@ -4427,6 +4427,23 @@ class WebPWriteTest(unittest.TestCase):
         ImgUtils.save_image(self.src, path)
         self.assertEqual(self._max_error(path), 0)
 
+    def test_a_transparent_pixel_keeps_its_color(self):
+        """The color under an alpha of 0 is data: a packed map's metallic and
+        occlusion under a smoothness of 0, a cutout's fill under its holes.
+        Bug: WebP's writer dropped it to black unless told ``exact``, lossless
+        or not. Fixed: 2026-12-04"""
+        color = np.full((16, 16, 3), (200, 120, 40), np.uint8)
+        alpha = np.full((16, 16, 1), 255, np.uint8)
+        alpha[:, :8] = 0
+        packed = Image.fromarray(np.concatenate([color, alpha], axis=2))
+        for name, quality, limit in (("lossless.webp", None, 0), ("lossy.webp", 90, 8)):
+            with self.subTest(name):
+                path = self._path(name)
+                ImgUtils.save_image(packed, path, quality=quality)
+                back = np.asarray(Image.open(path).convert("RGBA"), np.int16)
+                under = np.abs(back[:, :8, :3] - color[:, :8]).max()
+                self.assertLessEqual(under, limit)
+
     def test_quality_makes_it_lossy(self):
         lossless, lossy = self._path("b.webp"), self._path("c.webp")
         ImgUtils.save_image(self.src, lossless)
@@ -4473,7 +4490,7 @@ class EffectiveModeTest(unittest.TestCase):
         shutil.rmtree(self.test_dir, ignore_errors=True)
 
     def test_lossless_containers_hold_everything(self):
-        for ext in ("png", "tiff"):
+        for ext in ("png", "tiff", "tif"):
             for mode in ("L", "LA", "P", "RGB", "RGBA", "I;16"):
                 self.assertEqual(ImgUtils.effective_mode(mode, ext), mode)
 
@@ -4541,6 +4558,56 @@ class EffectiveModeTest(unittest.TestCase):
                     path = os.path.join(self.test_dir, f"e_{mode.replace(';', '')}.{ext}")
                     ImgUtils.save_image(Image.new(mode, (8, 8)), path)
                     self.assertTrue(os.path.isfile(path))
+
+    def test_every_mode_keeps_its_values_in_the_mode_it_is_said_to(self):
+        """A ramp, not a blank image: each container stores the mode
+        effective_mode names, readably, and a 16-bit, 32-bit or float source
+        keeps its values, scaled. Bug: WebP and GIF had no row for 32-bit
+        integer or float images, so Pillow's own conversion clipped a 0-65535
+        ramp white past 255 and truncated a 0-1 float one to black (a 0.98
+        error); effective_mode named a mode the file did not hold (1-bit, CMYK
+        and YCbCr in WebP, 1-bit in GIF and JPEG, YCbCr in JPEG); a YCbCr TIFF
+        was written that Pillow cannot read; and WebP blacked out the gray
+        under an LA image's transparent pixels. Fixed: 2026-12-04"""
+        import numpy as np
+
+        ramp = np.linspace(0.0, 1.0, 64).reshape(8, 8)
+        gray = Image.fromarray((ramp * 255).astype(np.uint8))
+        rgb = Image.merge(
+            "RGB", (gray, gray.rotate(90), gray.transpose(Image.Transpose.FLIP_LEFT_RIGHT))
+        )
+        sources = {
+            "1": gray.point(lambda v: 255 if v > 127 else 0).convert("1"),
+            "L": gray,
+            "LA": Image.merge("LA", (gray, gray.rotate(90))),
+            "RGB": rgb,
+            "RGBA": Image.merge("RGBA", (*rgb.split(), gray.rotate(90))),
+            "I": Image.fromarray((ramp * 65535).astype(np.int32)),
+            "I;16": Image.fromarray((ramp * 65535).astype(np.uint16)),
+            "F": Image.fromarray(ramp.astype(np.float32)),
+            "CMYK": rgb.convert("CMYK"),
+            "YCbCr": rgb.convert("YCbCr"),
+        }
+
+        def gray_of(image):
+            """Its first band's content on a 0-1 scale, whatever its depth."""
+            if image.mode in ("I", "I;16"):
+                return np.asarray(image, np.float64) / 65535.0
+            if image.mode == "F":
+                return np.asarray(image, np.float64)
+            return np.asarray(image.convert("L"), np.float64) / 255.0
+
+        for ext in ("png", "jpg", "bmp", "tga", "gif", "tiff", "tif", "webp"):
+            for mode, source in sources.items():
+                with self.subTest(ext=ext, mode=mode):
+                    path = os.path.join(self.test_dir, f"v_{mode.replace(';', '')}.{ext}")
+                    ImgUtils.save_image(source, path)
+                    with Image.open(path) as back:
+                        back.load()
+                        self.assertEqual(back.mode, ImgUtils.effective_mode(mode, ext))
+                        error = np.abs(gray_of(source) - gray_of(back)).max()
+                    # Within a JPEG's or a palette's loss; a clipped ramp is 0.98.
+                    self.assertLess(error, 0.1)
 
     def test_an_alpha_a_container_drops_is_said_unless_opaque(self):
         """A container with no alpha (JPEG, Radiance HDR) drops it: said when

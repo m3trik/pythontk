@@ -225,16 +225,19 @@ class ImgUtils(
         # the 16 bits Pillow's writer kept of it (its own "I" support is
         # deprecated), a float one reduced to 8-bit.
         "png": {"PA": "RGBA", "I": "I;16", "F": "L", "CMYK": "RGB", "YCbCr": "RGB"},
-        # No grayscale and no palette; alpha survives.
-        "webp": {"L": "RGB", "P": "RGB", "I;16": "RGB", "LA": "RGBA"},
-        # No alpha of any kind, no palette, 8-bit only.
+        # RGB or RGBA alone, 8-bit: no grayscale and no palette; alpha survives.
+        "webp": {
+            "1": "RGB", "L": "RGB", "P": "RGB", "I;16": "RGB", "I": "RGB", "F": "RGB",
+            "LA": "RGBA", "PA": "RGBA", "CMYK": "RGB", "YCbCr": "RGB",
+        },
+        # No alpha of any kind, no palette, 8-bit only; YCbCr reads back as RGB.
         "jpg": {
-            "LA": "L", "P": "RGB", "PA": "RGB", "RGBA": "RGB", "I;16": "L", "I": "L",
-            "F": "L",
+            "1": "L", "LA": "L", "P": "RGB", "PA": "RGB", "RGBA": "RGB", "I;16": "L",
+            "I": "L", "F": "L", "YCbCr": "RGB",
         },
         "jpeg": {
-            "LA": "L", "P": "RGB", "PA": "RGB", "RGBA": "RGB", "I;16": "L", "I": "L",
-            "F": "L",
+            "1": "L", "LA": "L", "P": "RGB", "PA": "RGB", "RGBA": "RGB", "I;16": "L",
+            "I": "L", "F": "L", "YCbCr": "RGB",
         },
         # Writes 24-bit; alpha is dropped and high-bit grayscale flattened.
         "bmp": {
@@ -247,13 +250,15 @@ class ImgUtils(
         },
         # Always palettized, whatever goes in.
         "gif": {
-            "L": "P", "LA": "P", "RGB": "P", "RGBA": "P", "I;16": "P",
-            "PA": "P", "CMYK": "P", "YCbCr": "P",
+            "1": "P", "L": "P", "LA": "P", "RGB": "P", "RGBA": "P", "I;16": "P",
+            "I": "P", "F": "P", "PA": "P", "CMYK": "P", "YCbCr": "P",
         },
+        # Holds every mode but YCbCr, which Pillow writes and cannot read back.
+        "tiff": {"YCbCr": "RGB"},
         # Basis Universal (KTX2) is 8-bit LDR: 16-bit grayscale flattens (a
         # precision loss the optimizer announces), palettes unroll. The encoder
         # stages exactly this stored mode to the PNG toktx reads.
-        "ktx2": {"1": "L", "P": "RGB", "PA": "RGBA", "I;16": "L"},
+        "ktx2": {"1": "L", "P": "RGB", "PA": "RGBA", "I;16": "L", "I": "L"},
         # The float containers (OpenCV's writers) keep a high-bit band as it
         # is, at its full scale. EXR stores 1-4 channels as given (an even
         # count carries alpha), so only a palette unrolls; Radiance HDR stores
@@ -270,8 +275,8 @@ class ImgUtils(
         """The mode *ext* will actually store for an image in *mode*.
 
         Returns *mode* unchanged when the container can hold it — including for
-        every container with no entry in :attr:`_CONTAINER_MODE_FALLBACKS`
-        (TIFF holds everything).
+        every container with no entry in :attr:`_CONTAINER_MODE_FALLBACKS`. A
+        format's other spelling (``.tif``) reads its row.
 
         Parameters:
             mode: Requested PIL mode.
@@ -282,6 +287,7 @@ class ImgUtils(
             rather than what was handed to the writer.
         """
         ext = (ext or "").lower().lstrip(".")
+        ext = cls._FORMAT_ALIASES.get(ext, ext)
         return cls._CONTAINER_MODE_FALLBACKS.get(ext, {}).get(mode, mode)
 
     @classmethod

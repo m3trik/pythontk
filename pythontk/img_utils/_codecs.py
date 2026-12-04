@@ -115,6 +115,10 @@ class _ImgCodecInternal:
         """
         kwargs = dict(kwargs)
         if ext == "webp":
+            # The color under an alpha of 0 is data (a packed map's channels
+            # under a smoothness of 0, a cutout's fill under its holes), and
+            # WebP's writer drops it to black, lossless or not, unless told.
+            kwargs.setdefault("exact", True)
             if quality is None:
                 # In lossless mode Pillow reads ``quality`` as compression EFFORT,
                 # not fidelity — 100 is the smallest file, not the best pixels.
