@@ -1160,10 +1160,12 @@ class ImgTest(BaseTestCase):
         deep = Image.new("I;16", (4, 1))
         deep.putdata([0, 4000, 30000, 65535])
         out = ImgUtils.swap_hues(deep, [{"hue": 0, "to": 120}])
-        self.assertEqual((out.mode, list(out.getdata())), ("I;16", [0, 4000, 30000, 65535]))
+        pixels = list(out.get_flattened_data())
+        self.assertEqual((out.mode, pixels), ("I;16", [0, 4000, 30000, 65535]))
         gray = Image.new("L", (2, 1))
         gray.putdata([10, 200])
-        self.assertEqual(list(ImgUtils.swap_hues(gray, [{"hue": 0, "to": 120}]).getdata()), [10, 200])
+        swapped = ImgUtils.swap_hues(gray, [{"hue": 0, "to": 120}])
+        self.assertEqual(list(swapped.get_flattened_data()), [10, 200])
 
     def test_swap_hues_of_a_palette_image_is_rgb_not_quantized_again(self):
         """Bug: a palette image went back through Pillow's web palette, so every color shifted, swapped or not.
