@@ -1,6 +1,9 @@
 # pythontk — Changelog
 
 ## 2026
+- **2026-12-04 -- Fixed: placements of one name each keep their LOD group in a GLB (`file_utils/mesh_convert/glb/lods.py`).** `GlbLods.apply` keyed each node by its name path, so sibling nodes of one name (a CAD assembly's placements of a part share their record's name, the display name `usd_to_glb` writes) pooled their levels into one malformed group: no `MSFT_lod` was written, and every level of every placement drew at once. Nodes are keyed by index now; a level is still read by its name.
+  - Test(s): `tests/test_glb_lods.py` new `test_placements_of_one_name_each_state_their_group`; `tests/test_usd2glb.py` new `test_placements_of_one_name_each_keep_their_lod_group` (both failed before); the LOD, `usd_to_glb` and `LodChain` suites pass (116).
+
 - **2026-12-04 -- Docs: the file_utils README's USD section is a list (`pythontk/file_utils/README.md`).** `UsdLayers`, `UsdAsset` and `UsdMaterials` each get a line, where one 180-word sentence held all three; a placement's own color joins `UsdAsset`'s line from a paragraph of its own.
 
 - **2026-12-04 -- Docs: the build-sheet guide is tighter (`docs/build_sheets.md`).** Code names a sheet's author never meets are cut from the prose (the format's own keys stay), the ghost's settings are said once in the words table, and a row's own helper gets a paragraph of its own instead of a table cell. The four tables and the sentence `test_shots_manifest_actions.py` holds to the templates are unchanged. 4,936 words to 4,700.

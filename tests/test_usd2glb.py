@@ -268,6 +268,38 @@ class TestStage(unittest.TestCase):
         self.assertEqual([self.gltf["nodes"][i]["name"] for i in lod], ["cap_LOD1"])
         self.assertIn("MSFT_lod", self.gltf.get("extensionsUsed", []))
 
+    def test_placements_of_one_name_each_keep_their_lod_group(self):
+        """A CAD placement's displayName is its record's name, which an
+        assembly's placements of one part often share: each keeps its own
+        MSFT_lod group (2026-12-04 review: both shipped every level drawn)."""
+        from pxr import Gf, Usd, UsdGeom
+
+        path = os.path.join(self.out, "same_names.usda")
+        stage = Usd.Stage.CreateNew(path)
+        UsdGeom.SetStageUpAxis(stage, UsdGeom.Tokens.y)
+        UsdGeom.SetStageMetersPerUnit(stage, 1.0)
+        UsdGeom.Xform.Define(stage, "/asm")
+        for k in range(2):
+            placed = UsdGeom.Xform.Define(stage, f"/asm/screw_{k}")
+            placed.AddTranslateOp().Set(Gf.Vec3d(5 * k, 0, 0))
+            placed.GetPrim().SetDisplayName("Screw M4")
+            group = UsdGeom.Xform.Define(stage, f"/asm/screw_{k}/screw").GetPrim()
+            variants = group.GetVariantSets().AddVariantSet("LOD")
+            for number, counts in enumerate(([3, 3], [3])):  # the triangles fall
+                variants.AddVariant(f"LOD{number}")
+                variants.SetVariantSelection(f"LOD{number}")
+                with variants.GetVariantEditContext():
+                    level = UsdGeom.Mesh.Define(stage, f"/asm/screw_{k}/screw/screw_LOD{number}")
+                    level.CreatePointsAttr([(0, 0, 0), (2, 0, 0), (2, 2, 0), (0, 2, 0)])
+                    level.CreateFaceVertexCountsAttr(counts)
+                    level.CreateFaceVertexIndicesAttr([0, 1, 2, 0, 2, 3][: sum(counts)])
+            variants.SetVariantSelection("LOD0")
+        stage.GetRootLayer().Save()
+        gltf, _ = _read_glb(ptk.MeshConvert.usd_to_glb(path, os.path.join(self.out, "same_names.glb")))
+        lod0 = [n for n in gltf["nodes"] if n.get("name") == "screw_LOD0"]
+        self.assertEqual(len(lod0), 2)
+        self.assertTrue(all("MSFT_lod" in n.get("extensions", {}) for n in lod0), lod0)
+
     def test_the_materials_are_what_usd_materials_reads_their_maps_embedded(self):
         painted = next(m for m in self.gltf["materials"] if m["name"] == "painted")
         texture = self.gltf["textures"][painted["pbrMetallicRoughness"]["baseColorTexture"]["index"]]
