@@ -1,6 +1,9 @@
 # pythontk — Changelog
 
 ## 2026
+- **2026-12-04 -- Fixed: `MaterialFamilies.gltf_props` reads the lobe extensions the `pbr` family holds values of, and says the rest (`core_utils/engines/scene_export/material_record.py`).** Transmission, specular, the index and clearcoat (`KHR_materials_transmission`, `_specular`, `_ior`, `_clearcoat`) are read as the core is, with glTF's default for a property an extension leaves unsaid; a lobe factor over its texture other than 1 is said, as a core one is. Every other extension of a material (unlit, the archived specular-glossiness, sheen) is said, not carried. None was read before, and nothing said so: a GLB's clearcoat crossed `gltf_to_fbx` as no coat.
+  - Test(s): `tests/test_material_record.py` new `test_the_lobe_extensions_the_family_holds_are_read` (red first: every lobe value missing) and `test_what_no_value_holds_of_an_extension_is_said`; `tests/test_material_record.py` and `tests/test_gltf2fbx.py` pass (106).
+
 - **2026-12-04 -- Fixed: `MaterialWalk.inputs` folds an emission weight into the emission color when the shader has no input for it, as it does a base weight (`core_utils/engines/scene_export/material_walk.py`).** Such a shader shows the color times the weight; the weight was dropped, so an emission at weight 0 (a white color left unlit) would glow. Maya's and Blender's shader rows all take the weight, so neither host's result changes.
   - Test(s): `tests/test_material_walk.py` new `test_an_emission_weight_the_shader_has_no_input_for_goes_into_its_color` (red first: the weight-0 color glowed).
 

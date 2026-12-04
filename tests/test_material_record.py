@@ -1251,6 +1251,63 @@ class TestGltfProps(unittest.TestCase):
             reading["props"],
         )
 
+    def test_the_lobe_extensions_the_family_holds_are_read(self):
+        """Transmission, specular, the index and clearcoat: values the ``pbr``
+        family holds, each a ratified extension's property, with glTF's
+        default for one an extension leaves unsaid (2026-12-04 review: none
+        was read, so a GLB's clearcoat crossed to FBX as no coat, unsaid)."""
+        props = MaterialFamilies.gltf_props(
+            {
+                "extensions": {
+                    "KHR_materials_transmission": {"transmissionFactor": 0.5},
+                    "KHR_materials_specular": {"specularFactor": 0.25, "specularColorFactor": [1, 0.5, 0]},
+                    "KHR_materials_ior": {"ior": 1.33},
+                    "KHR_materials_clearcoat": {"clearcoatFactor": 1.0},
+                }
+            }
+        )
+        lobes = ("transmission", "specular_weight", "specular_color", "specular_ior", "coat_weight", "coat_roughness")
+        self.assertTrue(set(lobes) <= set(MaterialFamilies.VALUE_CHANNELS["pbr"]))
+        self.assertEqual(
+            {value: props.get(value) for value in lobes},
+            {
+                "transmission": 0.5,
+                "specular_weight": 0.25,
+                "specular_color": [1.0, 0.5, 0.0],
+                "specular_ior": 1.33,
+                "coat_weight": 1.0,
+                "coat_roughness": 0.0,
+            },
+        )
+
+    def test_what_no_value_holds_of_an_extension_is_said(self):
+        """A lobe factor over its texture, and an extension the family holds
+        no value of (unlit, the archived specular-glossiness, sheen): not
+        carried, and said, led by the channel or the extension."""
+        notes = []
+        props = MaterialFamilies.gltf_props(
+            {
+                "extensions": {
+                    "KHR_materials_clearcoat": {
+                        "clearcoatFactor": 0.5,
+                        "clearcoatTexture": {"index": 0},
+                        "clearcoatRoughnessFactor": 0.2,
+                    },
+                    "KHR_materials_unlit": {},
+                    "KHR_materials_pbrSpecularGlossiness": {"diffuseFactor": [1, 0, 0, 1]},
+                    "KHR_materials_sheen": {"sheenColorFactor": [1, 1, 1]},
+                    "KHR_materials_emissive_strength": {"emissiveStrength": 2.0},
+                }
+            },
+            notes=notes,
+        )
+        self.assertNotIn("coat_weight", props)
+        self.assertEqual(props["coat_roughness"], 0.2)
+        self.assertEqual(
+            sorted(line.split(":")[0] for line in notes),
+            ["KHR_materials_pbrSpecularGlossiness", "KHR_materials_sheen", "KHR_materials_unlit", "coat"],
+        )
+
     def test_a_glow_texture_with_no_factor_emits_nothing(self):
         # glTF's default emissive factor is black, whatever the texture holds.
         self.assertEqual(MaterialFamilies.gltf_props({"emissiveTexture": {"index": 0}})["emission_weight"], 0.0)

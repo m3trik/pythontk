@@ -569,6 +569,22 @@ class MaterialFamilies:
     #: The extensions the record may use, by what states them.
     UNLIT_EXTENSION = "KHR_materials_unlit"
     STRENGTH_EXTENSION = "KHR_materials_emissive_strength"
+
+    #: The ratified lobe extensions :meth:`gltf_props` reads a ``pbr`` value
+    #: from (:attr:`VALUE_CHANNELS`): ``{extension: ((property, its texture,
+    #: value, glTF's default, components), ...)}``.
+    _GLTF_LOBES: Dict[str, Tuple[Tuple[str, Optional[str], str, float, int], ...]] = {
+        "KHR_materials_transmission": (("transmissionFactor", "transmissionTexture", "transmission", 0.0, 1),),
+        "KHR_materials_specular": (
+            ("specularFactor", "specularTexture", "specular_weight", 1.0, 1),
+            ("specularColorFactor", "specularColorTexture", "specular_color", 1.0, 3),
+        ),
+        "KHR_materials_ior": (("ior", None, "specular_ior", 1.5, 1),),
+        "KHR_materials_clearcoat": (
+            ("clearcoatFactor", "clearcoatTexture", "coat_weight", 0.0, 1),
+            ("clearcoatRoughnessFactor", "clearcoatRoughnessTexture", "coat_roughness", 0.0, 1),
+        ),
+    }
     TRANSFORM_EXTENSION = "KHR_texture_transform"
 
     #: The packed image's name: its sources' base name and this suffix -- the
@@ -1145,14 +1161,17 @@ class MaterialFamilies:
         place. The emissive strength multiplies either. An opacity is the
         base color's alpha where the material blends and no texture gives it
         (a cutout's is its map's; an opaque material's alpha is ignored, as
-        glTF says). The lobe extensions are not read.
+        glTF says). The ratified lobe extensions the family holds a value of
+        are read as the core is (:attr:`_GLTF_LOBES`); any other extension of
+        the material (unlit, the archived specular-glossiness, sheen) is said,
+        not carried.
 
         Parameters:
             material: One of a glTF 2.0 document's ``materials``.
-            notes: Where a sentence goes, led by its channel, for what a
-                factor over its texture says that no value holds (a tint, a
-                metal, roughness or alpha factor other than 1); dropped when
-                ``None``.
+            notes: Where a sentence goes, led by its channel or extension, for
+                what no value holds: a factor over its texture (a tint, a
+                metal, roughness, alpha or lobe factor other than 1), an
+                extension; dropped when ``None``.
         """
         pbr = material.get("pbrMetallicRoughness") or {}
         base = cls.as_floats(pbr.get("baseColorFactor"), 4, 1.0)
@@ -1191,6 +1210,19 @@ class MaterialFamilies:
             held["emission_weight"] = strength * weight("emission", glow)
         else:
             held.update(emission_color=glow, emission_weight=strength)
+        for name, extension in (material.get("extensions") or {}).items():
+            if name not in cls._GLTF_LOBES:
+                if name != cls.STRENGTH_EXTENSION and notes is not None:
+                    notes.append(f"{name}: not carried")
+                continue
+            extension = extension if isinstance(extension, Mapping) else {}
+            for field, texture, value, default, size in cls._GLTF_LOBES[name]:
+                stated = extension.get(field)
+                factor = cls.as_floats(stated, size, default) if size > 1 else cls.as_float(stated, default)
+                if not (texture and extension.get(texture)):
+                    held[value] = factor
+                elif any(abs(f - 1.0) > 1e-6 for f in (factor if size > 1 else [factor])):
+                    unsaid(cls.VALUE_CHANNELS["pbr"][value] or value, factor)
         return held
 
     @classmethod
