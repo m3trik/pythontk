@@ -1148,6 +1148,23 @@ class FileTest(BaseTestCase):
         self.assertEqual(FileUtils.remove_files(paths, warn=said.append), paths)
         self.assertEqual(said, [])
         self.assertEqual(FileUtils.remove_files(paths), [], "already gone: skipped")
+
+    def test_remove_files_keeps_a_file_something_still_reads(self):
+        """A file *keep* names stays, however spelled: a cleanup removes what
+        it made, never a map another plane still reads (both hosts' shadow
+        rigs wrote that comparison themselves). Added: 2026-12-03"""
+        import pythontk as ptk
+
+        temp = ptk.TempArtifacts("remove_files", policy="scoped")
+        self.addCleanup(temp.cleanup)
+        read, unread = (temp.path(extension=".png") for _ in range(2))
+        for path in (read, unread):
+            with open(path, "wb") as fh:
+                fh.write(b"png")
+        spelled = os.path.join(os.path.dirname(read), ".", os.path.basename(read))
+        removed = FileUtils.remove_files([read, unread], keep=[spelled, ""])
+        self.assertEqual(removed, [unread])
+        self.assertTrue(os.path.exists(read))
         folder = temp.dir_path(name="kept_folder")  # made on the call
         self.assertEqual(FileUtils.remove_files([folder]), [])
         self.assertTrue(os.path.isdir(folder), "a folder is never removed")

@@ -1855,15 +1855,19 @@ class FileUtils(HelpMixin):
 
     @classmethod
     def remove_files(
-        cls, paths: Iterable[str], warn: Optional[Callable[[str], Any]] = None
+        cls,
+        paths: Iterable[str],
+        warn: Optional[Callable[[str], Any]] = None,
+        keep: Iterable[str] = (),
     ) -> List[str]:
         """Remove each file of *paths* still on disk; return the ones removed.
 
         A cleanup's one call: a path already gone, empty or repeated is
-        skipped, a folder is never removed, and a file that cannot go -- held
-        open by another program, read-only -- stays, and *warn* gets one
-        message naming each with its reason (:meth:`describe_lock`), where a
-        hand-written ``except OSError: pass`` left it unsaid.
+        skipped, a folder is never removed, a file one of *keep* names
+        (:meth:`is_same_file`: however spelled) stays, and a file that cannot
+        go -- held open by another program, read-only -- stays, and *warn*
+        gets one message naming each with its reason (:meth:`describe_lock`),
+        where a hand-written ``except OSError: pass`` left it unsaid.
 
         Weighed: :meth:`move_to_trash` keeps a file restorable and touches
         nothing where the trash would not keep it;
@@ -1876,6 +1880,7 @@ class FileUtils(HelpMixin):
             paths: The files to remove.
             warn: Called once with that message when a file stays (a logger's
                 ``warning``); ``None`` keeps the call quiet.
+            keep: Files something still reads, which stay.
 
         Returns:
             list: The paths removed, as *paths* spelled them, in their order.
@@ -1884,9 +1889,12 @@ class FileUtils(HelpMixin):
             >>> FileUtils.remove_files([])
             []
         """
+        keep = [k for k in keep if k]
         removed, kept = [], []
         for path in dict.fromkeys(p for p in paths if p):
             if not os.path.isfile(path):
+                continue
+            if any(cls.is_same_file(path, k) for k in keep):
                 continue
             try:
                 os.remove(path)

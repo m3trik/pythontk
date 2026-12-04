@@ -98,6 +98,38 @@ class TestStrangers(_FilesCase):
         )
 
 
+class TestFreePath(_FilesCase):
+    """The path a write takes in a folder other scenes and owners may hold:
+    the name itself, a name only its owners read, else the next free one past
+    every reader's and every stranger's. Written once for both hosts' shadow
+    rigs, which composed claims, strangers and ``unique_path`` each."""
+
+    def test_a_write_takes_its_name_when_nothing_else_holds_it(self):
+        folder = self._dir("maps")
+        path = FileDependencies.free_path(folder, "Box_shadow.png", [])
+        self.assertTrue(self._same(path, os.path.join(folder, "Box_shadow.png")))
+        self.assertNotIn("\\", path)
+
+    def test_a_name_only_its_owners_read_stays_theirs(self):
+        folder = self._dir("maps")
+        self._file("maps", "Box_shadow.png")
+        refs = [("|planeA", os.path.join(folder, "Box_shadow.png"))]
+        mine = FileDependencies.free_path(folder, "Box_shadow.png", refs, ["|planeA"])
+        theirs = FileDependencies.free_path(folder, "Box_shadow.png", refs, ["|planeB"])
+        self.assertEqual(os.path.basename(mine), "Box_shadow.png")
+        self.assertEqual(os.path.basename(theirs), "Box_shadow_1.png")
+
+    def test_a_file_no_one_reads_is_passed_over_unless_the_host_wrote_it(self):
+        folder = self._dir("maps")
+        self._file("maps", "Box_shadow.png")  # another scene's
+        stranger = FileDependencies.free_path(folder, "Box_shadow.png", [])
+        own = FileDependencies.free_path(
+            folder, "Box_shadow.png", [], wrote=lambda key: key == "box_shadow.png"
+        )
+        self.assertEqual(os.path.basename(stranger), "Box_shadow_1.png")
+        self.assertEqual(os.path.basename(own), "Box_shadow.png")
+
+
 class TestRemoveSuperseded(_FilesCase):
     """What a re-bake may set aside: the files its owners read before, once
     nothing reads them. Every keep rule is a reader the move would strand.
