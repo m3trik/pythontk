@@ -767,6 +767,17 @@ class TestApplyGlbShadows(unittest.TestCase):
             self._payload_of(path, views["shadow_atlas_projected.png"][0]), atlas
         )
 
+    def test_an_external_image_is_matched_by_its_uri_percent_decoded(self):
+        """glTF writes an image's ``uri`` percent-encoded: the file
+        ``shadow atlas.png`` beside the GLB is named ``shadow%20atlas.png``,
+        and the image under that uri is the map the record names."""
+        atlas = _silhouette_png(12)
+        path = self._glb(self._v3(), images=[{"uri": "shadow%20atlas.png"}])
+        with open(os.path.join(os.path.dirname(path), "shadow atlas.png"), "wb") as fh:
+            fh.write(atlas)
+        edit = MeshConvert.GlbEdit.read(path)
+        self.assertEqual(MeshConvert._shadow_rigs._image_bytes(edit, "shadow atlas.png"), atlas)
+
     def test_the_files_own_copy_rides_before_a_loose_one(self):
         """The copy the FBX itself carried wins over a loose one, as it always
         has for the atlas: an image the GLB holds under the file's name rides

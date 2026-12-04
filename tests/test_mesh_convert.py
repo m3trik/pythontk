@@ -1360,6 +1360,25 @@ def _ride_media(path, names, mime_type="image/png", scale=1.0):
     return path
 
 
+def _counting_session(path, built):
+    """An edit session on the GLB at *path* that appends to *built* the length
+    of each tail it builds (``GlbEdit.rest``): its read, then every BIN it
+    builds again."""
+
+    class Counted(MeshConvert.GlbEdit):
+        @property
+        def _rest(self):
+            return self.__dict__.get("_counted")
+
+        @_rest.setter
+        def _rest(self, value):
+            if value is not None:
+                built.append(len(value))
+            self.__dict__["_counted"] = value
+
+    return Counted.read(path)
+
+
 def _convert_prebuilt(tmp, converted, src=None, **kwargs):
     """`fbx_to_glb` with FBX2glTF stubbed by *converted*, a pre-built GLB.
 
@@ -1962,6 +1981,17 @@ class TestGlbEditSession(unittest.TestCase):
                 "a repair with nothing to fix must not pull the geometry in",
             )
 
+    def test_an_image_uri_is_read_percent_decoded(self):
+        """glTF writes an image's ``uri`` percent-encoded: ``my%20map.png``
+        names ``my map.png`` beside the file, which was read as not there --
+        so the alpha and ORM probes left its material alone."""
+        png = self._png("my map.png")
+        path = self._write_glb({"asset": {"version": "2.0"}, "images": [{"uri": "my%20map.png"}]})
+        edit = MeshConvert._read_glb(path)
+        with open(png, "rb") as fh:
+            self.assertEqual(edit.image_bytes(edit.images[0]), fh.read())
+        self.assertEqual(edit.alpha_extrema(0), (255, 255))
+
     def test_bin_data_is_a_view_rather_than_a_copy(self):
         """Slicing the BIN chunk out put peak memory at twice the file size."""
         path = self._write_glb({"asset": {"version": "2.0"}}, bin_chunk=b"GEOMETRY")
@@ -2253,6 +2283,38 @@ class TestGlbEditSession(unittest.TestCase):
             geometry,
             "the original geometry moved -- the append is not append-only",
         )
+
+    def test_several_files_build_the_bin_once(self):
+        """Each file a record names (a lightmap, the probe, a shadow map) is
+        put one call at a time, and each put rebuilt everything after the JSON
+        chunk: K files on a GLB copied its geometry K times over. The appends
+        of one session now build it once, when it is next read."""
+        media = SceneRecords.GLB_MEDIA
+        geometry = bytes(range(256)) * 64
+        extra = self._xtra_chunk()
+        path = self._write_glb(
+            {"asset": {"version": "2.0"}, "buffers": [{"byteLength": len(geometry)}]},
+            bin_chunk=geometry,
+            tail=extra,
+        )
+        built = []
+        files = {f"map_{i}.png": bytes([i + 1]) * (5 + i) for i in range(8)}
+        session = _counting_session(path, built)
+        for name, data in files.items():
+            MeshConvert._media.put(session, name, data, "image/png")
+        MeshConvert.GlbEdit.write(session)
+        self.assertEqual(len(built), 2, f"one read and one build, not {len(built)}")
+
+        self._assert_container_intact(path)
+        edit = MeshConvert._read_glb(path)
+        self.assertEqual(bytes(edit.bin_data[: len(geometry)]), geometry)
+        self.assertTrue(edit.rest.endswith(extra), "the XTRA chunk was dropped")
+        self.assertEqual(edit.gltf["buffers"][0]["byteLength"], len(edit.bin_data))
+        for name, data in files.items():
+            view = edit.gltf["bufferViews"][media.view(edit.gltf, name)]
+            start = view["byteOffset"]
+            self.assertEqual(start % 4, 0, name)
+            self.assertEqual(bytes(edit.bin_data[start : start + view["byteLength"]]), data)
 
     def test_an_embedded_texture_carries_its_name(self):
         """The embed names its image; the texture sampling it went out unnamed.
@@ -7520,6 +7582,35 @@ class TestOptimizeGlbKtx2(unittest.TestCase):
                 self.assertEqual(view["extras"], SceneRecords.GLB_MEDIA.extras(mime, 2.5))
                 self.assertTrue(payload.startswith(magic))
 
+    def test_several_media_lightmaps_build_the_bin_once(self):
+        """Each lightmap re-encoded was appended and the BIN read back before
+        the next one, so K maps copied the geometry K times. The pass reads
+        every map from the BIN it opened: the appends build it once, and the
+        compaction that collects the PNGs once more."""
+        path = self._media_lightmap_glb(size=(96, 64))
+        png = self._media_view(path)[2]
+        names = [f"room_{i}_Lightmap.exr" for i in range(3)]
+        with MeshConvert.open_glb(path) as edit:
+            for name in names:
+                (index,) = MeshConvert._append_bin_views(edit, [png])
+                edit.gltf["bufferViews"][index].update(
+                    {"name": name, "extras": SceneRecords.GLB_MEDIA.extras("image/png", 2.5)}
+                )
+            edit.dirty = True
+        built = []
+        session = _counting_session(path, built)
+
+        self.assertEqual(MeshConvert._textures._lightmap_media(session, "WEBP"), 4)
+        MeshConvert.GlbEdit.write(session)
+
+        self.assertEqual(
+            len(built), 3, f"its read, the appends and the compaction, not {len(built)}"
+        )
+        for name in ["room_Lightmap.exr", *names]:
+            _gltf, view, payload = self._media_view(path, name)
+            self.assertEqual(view["extras"], SceneRecords.GLB_MEDIA.extras("image/webp", 2.5))
+            self.assertEqual(self._media_pixels(payload)[1], self._media_pixels(png)[1])
+
     def _media_pixels(self, payload):
         from PIL import Image
 
@@ -11419,6 +11510,49 @@ class TestCompactGlbAnimations(unittest.TestCase):
         )
         self.assertEqual(os.path.getsize(path), before, "and nothing may be rewritten")
 
+    def test_a_view_on_another_buffer_keeps_its_bytes(self):
+        """The repack copied every live view out of the BIN, a view on a
+        second (external) buffer too: its offset moved to where the copy
+        landed in the BIN, and it then read other bytes of its own file."""
+        from conftest import gltf_validator
+
+        from pythontk import GltfValidator
+
+        here, there = struct.pack("<3f", 1.0, 2.0, 3.0), struct.pack("<6f", 5.0, 6.0, 7.0, 9.0, 9.0, 9.0)
+        with open(os.path.join(self.tmp, "side.bin"), "wb") as fh:
+            fh.write(there)
+        gltf = {
+            "asset": {"version": "2.0"},
+            "buffers": [{"byteLength": 24}, {"uri": "side.bin", "byteLength": len(there)}],
+            "bufferViews": [
+                {"buffer": 0, "byteOffset": 0, "byteLength": 12},
+                {"buffer": 0, "byteOffset": 12, "byteLength": 12},  # orphaned
+                {"buffer": 1, "byteOffset": 0, "byteLength": 12},
+            ],
+            "accessors": [
+                {"bufferView": view, "componentType": 5126, "count": 1, "type": "VEC3", "min": low, "max": low}
+                for view, low in ((0, [1.0, 2.0, 3.0]), (2, [5.0, 6.0, 7.0]))
+            ],
+            "meshes": [
+                {"primitives": [{"attributes": {"POSITION": 0}, "mode": 0}]},
+                {"primitives": [{"attributes": {"POSITION": 1}, "mode": 0}]},
+            ],
+            "nodes": [{"name": "a", "mesh": 0}, {"name": "b", "mesh": 1}],
+            "scenes": [{"nodes": [0, 1]}],
+            "scene": 0,
+        }
+        path = _write_glb_file(os.path.join(self.tmp, "two.glb"), gltf, here + bytes(12))
+
+        with MeshConvert.open_glb(path) as edit:
+            MeshConvert._compact_bin(edit)
+
+        out = self._open(path).gltf
+        view = out["bufferViews"][out["accessors"][1]["bufferView"]]
+        start = view["byteOffset"]
+        self.assertEqual((view["buffer"], there[start : start + view["byteLength"]]), (1, there[:12]))
+        report = GltfValidator.validate(path, gltf_validator())
+        self.assertEqual(report["issues"]["numErrors"], 0, GltfValidator.messages(report, 0))
+
     def test_a_file_with_no_animations_is_a_no_op(self):
         path = _write_glb_file(
             os.path.join(self.tmp, "static.glb"),
@@ -13033,6 +13167,69 @@ class TestBakedLightsLeaveTheGlb(unittest.TestCase):
         for node in gltf["nodes"]:
             self.assertNotIn("KHR_lights_punctual", node.get("extensions") or {})
         self.assertEqual([n["name"] for n in gltf["nodes"]], ["KEY", "ROOM"])
+
+    def test_a_channel_animating_a_dropped_light_goes_with_it(self):
+        """A ``KHR_animation_pointer`` channel into a light pointed at nothing
+        once the lights were stripped. It goes with them -- its sampler too,
+        and a clip it was all of, which glTF cannot carry empty -- and the
+        rest of the clip keeps playing."""
+        from conftest import gltf_validator
+
+        from pythontk import GltfValidator
+
+        light = "/extensions/KHR_lights_punctual/lights/0/intensity"
+        times, intensity, moves = (0.0, 1.0), (1.0, 5.0), (0.0, 0.0, 0.0, 1.0, 0.0, 0.0)
+        triangle, uvs = (0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0), (0.0, 0.0, 1.0, 0.0, 0.0, 1.0)
+        parts = (times, intensity, moves, triangle, uvs)
+        floats = b"".join(struct.pack(f"<{len(p)}f", *p) for p in parts)
+        views, offset = [], 0
+        for part in parts:
+            views.append({"buffer": 0, "byteOffset": offset, "byteLength": 4 * len(part)})
+            offset += 4 * len(part)
+        accessors = [
+            {"bufferView": 0, "componentType": 5126, "count": 2, "type": "SCALAR", "min": [0.0], "max": [1.0]},
+            {"bufferView": 1, "componentType": 5126, "count": 2, "type": "SCALAR"},
+            {"bufferView": 2, "componentType": 5126, "count": 2, "type": "VEC3"},
+            {"bufferView": 3, "componentType": 5126, "count": 3, "type": "VEC3", "min": [0.0] * 3, "max": [1.0, 1.0, 0.0]},
+            {"bufferView": 4, "componentType": 5126, "count": 3, "type": "VEC2"},
+        ]
+        pointer = {"path": "pointer", "extensions": {"KHR_animation_pointer": {"pointer": light}}}
+        gltf = MeshConvert._read_glb(self._prebuilt(lightmapped=True)).gltf
+        gltf["meshes"][0]["primitives"][0]["attributes"] = {"POSITION": 3, "TEXCOORD_0": 4, "TEXCOORD_1": 4}
+        gltf["extensionsUsed"].append("KHR_animation_pointer")
+        gltf.update(
+            buffers=[{"byteLength": len(floats)}],
+            bufferViews=views,
+            accessors=accessors,
+            animations=[
+                {
+                    "name": "Flicker",
+                    "samplers": [{"input": 0, "output": 1}],
+                    "channels": [{"sampler": 0, "target": pointer}],
+                },
+                {
+                    "name": "Move",
+                    "samplers": [{"input": 0, "output": 1}, {"input": 0, "output": 2}],
+                    "channels": [
+                        {"sampler": 0, "target": pointer},
+                        {"sampler": 1, "target": {"node": 1, "path": "translation"}},
+                    ],
+                },
+            ],
+        )
+        path = _write_glb_file(os.path.join(self.tmp, "animated.glb"), gltf, floats)
+        _ride_media(path, ["ROOM_LM.exr"])
+
+        self.assertEqual(MeshConvert.strip_glb_baked_lights(path), ["KEY"])
+
+        out = self._gltf(path)
+        self.assertEqual([a["name"] for a in out["animations"]], ["Move"])
+        move = out["animations"][0]
+        self.assertEqual(move["channels"], [{"sampler": 0, "target": {"node": 1, "path": "translation"}}])
+        self.assertEqual(len(move["samplers"]), 1)
+        self.assertEqual(GlbReader.load(path).sample("Move", "ROOM", "translation", 0.5), (0.5, 0.0, 0.0))
+        report = GltfValidator.validate(path, gltf_validator())
+        self.assertEqual(report["issues"]["numErrors"], 0, GltfValidator.messages(report, 0))
 
     def test_an_unbaked_glb_keeps_its_lights(self):
         gltf = self._converted(lightmapped=False)

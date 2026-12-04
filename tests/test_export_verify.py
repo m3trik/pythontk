@@ -13,6 +13,7 @@ Run with:
 """
 
 import json
+import math
 import os
 import shutil
 import struct
@@ -646,6 +647,31 @@ class TestGlbReader(_FixtureCase):
         end = 88 / 30.0  # frame 88 at 30 fps: not exactly representable
         reader = GlbReader.load(build_glb(self.path("stepkey.glb"), clip_end=end))
         self.assertEqual(reader.sample("Shot_1", "arm", "scale", end), (3.0, 3.0, 3.0))
+
+    def test_sample_rotation_is_a_slerp_along_the_shorter_arc(self):
+        """glTF interpolates a LINEAR rotation spherically, the shorter way
+        round. Component by component, a 90 degree key read halfway came back
+        at 0.92 of unit length, and a key stored as its negative (the same
+        rotation) swung through the long way."""
+        half = math.sqrt(0.5)
+        want = (0.0, 0.0, math.sin(math.radians(22.5)), math.cos(math.radians(22.5)))
+        for label, end in (
+            ("90 degrees about z", (0.0, 0.0, half, half)),
+            ("the same key, negated", (0.0, 0.0, -half, -half)),
+        ):
+            with self.subTest(label):
+                reader = GlbReader.__new__(GlbReader)
+                reader.animation = lambda key: {
+                    "channels": [{"sampler": 0, "target": {"node": 0, "path": "rotation"}}],
+                    "samplers": [{"input": 0, "output": 1}],
+                }
+                reader.accessor = lambda i, end=end: (
+                    [(0.0,), (1.0,)] if i == 0 else [(0.0, 0.0, 0.0, 1.0), end]
+                )
+                got = reader.sample(0, 0, "rotation", 0.5)
+                self.assertAlmostEqual(math.sqrt(sum(c * c for c in got)), 1.0, places=6)
+                # q and -q are one rotation: compare by |dot|.
+                self.assertAlmostEqual(abs(sum(a * b for a, b in zip(got, want))), 1.0, places=6)
 
     def test_world_position_composes_parent(self):
         # arm rides root's static +1 Y; at t=0.25 its own X is 1.0.

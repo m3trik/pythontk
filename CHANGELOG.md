@@ -1,6 +1,21 @@
 # pythontk — Changelog
 
 ## 2026
+- **2026-12-04 -- Fixed: a rotation read between two keys is a slerp along the shorter arc (`file_utils/mesh_convert/glb/reader.py` `GlbReader.sample`).** A LINEAR rotation was interpolated component by component, so a 90 degree key read halfway came back at 0.92 of unit length, and a key stored as its negative (the same rotation) swung the long way round. glTF states a spherical interpolation, which `Quaternion.slerp` already gives.
+  - Tests: `test_export_verify.py` `test_sample_rotation_is_a_slerp_along_the_shorter_arc` failed on the old code (two subtests).
+
+- **2026-12-04 -- Fixed: the files put into a GLB in one session build its BIN once (`file_utils/mesh_convert/glb/edit.py` `GlbEdit.append_bin_views`, `_textures.py` `_lightmap_media`).** Each append rebuilt everything after the JSON chunk, so K files (a record's lightmaps, the probe, the shadow maps) copied the geometry K times. The appends are held as chunks and joined when the BIN is next read, and the lightmap re-encode reads every map from the BIN it opened instead of reading it back after each one. Twenty puts on a 200 MB BIN: 1.47 s of builds when built per put, 0.05 s built once; the written file is the same.
+  - Tests: `test_mesh_convert.py` `test_several_files_build_the_bin_once` and `test_several_media_lightmaps_build_the_bin_once` failed on the old code (the second built it six times for four maps, now three).
+
+- **2026-12-04 -- Fixed: stripping baked lights drops the channels that animated them (`file_utils/mesh_convert/_lightmaps.py` `strip_glb_baked_lights`).** A `KHR_animation_pointer` channel into a removed light pointed at nothing. It now goes with the light, with its sampler, the bytes only it read and a clip it was all of; the rest of the clip keeps playing.
+  - Tests: `test_mesh_convert.py` `test_a_channel_animating_a_dropped_light_goes_with_it` failed on the old code.
+
+- **2026-12-04 -- Fixed: compacting a GLB leaves one whose views use a second buffer as found (`file_utils/mesh_convert/glb/edit.py` `GlbEdit.compact_bin`).** The repack copied every live view out of the BIN, a view on another buffer too, whose offset then pointed at other bytes of its own file.
+  - Tests: `test_mesh_convert.py` `test_a_view_on_another_buffer_keeps_its_bytes` failed on the old code.
+
+- **2026-12-04 -- Fixed: an external image's `uri` is read percent-decoded (`file_utils/mesh_convert/glb/edit.py` `GlbEdit.image_bytes`, `_shadow_rigs.py` `_image_bytes`).** glTF writes a `uri` percent-encoded, so `my%20map.png` names `my map.png` beside the file. It was read as not there: the alpha and ORM probes left its material alone, and a shadow map held under such a name was not matched.
+  - Tests: `test_mesh_convert.py` `test_an_image_uri_is_read_percent_decoded` and `test_shadow_web.py` `test_an_external_image_is_matched_by_its_uri_percent_decoded` failed on the old code.
+
 - **2026-12-04 -- Fixed: one record JSON cannot carry no longer stops an export (`core_utils/engines/scene_export/export_snapshot.py`, `scene_records.py`).** A record's text was encoded outside the isolated write, so a payload JSON cannot carry (a key that is a tuple) raised out of `ExportSnapshot.commit` and skipped every later record and the handoff block; a scoped assembly raised the same way from its whole-scene comparison. That record now fails alone, left as stored and reported. A deliverable record holding NaN or Infinity was written as invalid JSON, which Unity and a browser refuse whole (in a GLB, the whole file): `RecordSpec.encode` and `SceneRecords.put_glb_block` now refuse it, naming the record.
   - Tests: `test_export_snapshot.py` `TestEachWriteIsIsolated` (four cases), `test_scene_records.py` `test_a_deliverable_record_refuses_a_number_that_is_not_finite` and `test_put_glb_block_refuses_a_number_that_is_not_finite`: each failed on the old code.
 

@@ -239,11 +239,29 @@ class _Lightmaps:
             if not (carried or declared):
                 return []
             edit.dirty = True
+            # A KHR_animation_pointer channel into a light points at nothing
+            # once the lights are gone: it goes with them -- its sampler, the
+            # bytes only it read, and a clip it was all of.
+            inside = f"/extensions/{key}/"
+
+            def animates_a_light(channel: Dict[str, Any], _clip: Dict[str, Any]) -> bool:
+                target = channel.get("target") or {}
+                pointer = (
+                    (target.get("extensions") or {}).get("KHR_animation_pointer") or {}
+                ).get("pointer")
+                return isinstance(pointer, str) and pointer.startswith(inside)
+
+            animated, released = GlbEdit._keep_channels(gltf, animates_a_light)
+            if animated:
+                if GlbEdit.drop_orphaned_accessors(edit, released):
+                    GlbEdit.compact_bin(edit)
+                self._mc.prune_glb_animations(edit)
             logger.info(
                 "Baked lights: %d light node(s) dropped from the lightmapped GLB "
-                "-- their light is already in the lightmaps (%s).",
+                "-- their light is already in the lightmaps (%s)%s.",
                 len(carried),
                 ", ".join(carried[:8]) + (" ..." if len(carried) > 8 else ""),
+                f", with the {animated} channel(s) animating them" if animated else "",
             )
             return carried
 

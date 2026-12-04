@@ -20,6 +20,7 @@ the other passes through the facade it holds (``self._mc``).
 import logging
 import os
 from typing import Any, Dict, List, Optional, Sequence, Tuple
+from urllib.parse import unquote
 
 # Eager: the signatures name GlbEdit / GlbTarget; SceneRecords is the light
 # declaration module every pass reads.
@@ -97,8 +98,8 @@ class _ShadowRigs:
         or ``None``: an FBX that embedded a plane's map for its material
         arrives with it as an image the converter named by its source file
         (matched on the image's name, with or without its extension, or its
-        ``uri``'s file name, without case) -- the FBX's own copy, which the
-        pass carries before any loose one."""
+        ``uri``'s file name, percent-decoded as glTF writes it, without case)
+        -- the FBX's own copy, which the pass carries before any loose one."""
         media = SceneRecords.GLB_MEDIA
         wanted = media.fold(name)
         stem = os.path.splitext(wanted)[0]
@@ -107,7 +108,7 @@ class _ShadowRigs:
             uri = str(image.get("uri") or "")
             candidates = {label, os.path.splitext(label)[0]}
             if uri and not uri.startswith("data:"):
-                candidates.add(media.fold(uri.split("?", 1)[0]))
+                candidates.add(media.fold(unquote(uri.split("?", 1)[0])))
             if wanted in candidates or stem in candidates:
                 return edit.image_bytes(image)
         return None
