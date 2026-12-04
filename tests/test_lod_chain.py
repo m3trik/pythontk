@@ -346,6 +346,16 @@ class RecordGroupsTest(unittest.TestCase):
         with self.assertLogs("pythontk.file_utils.lod_chain", "WARNING"):  # no note: logged
             LodChain.record_groups(LodChain.groups(nodes), ships=lambda name: True, heights_of=lambda path, count: [0.5, 0.0])
 
+    def test_heights_that_miss_a_level_or_do_not_fall_within_the_screen_are_refused(self):
+        """``heights_of`` states one height per level, falling within 0..1; a
+        producer's that does not is refused by the group's name, never shipped
+        (2026-12-04 review: [0.5, 0.0] for three levels shipped as
+        [0.5, 0.0, 0.0])."""
+        nodes = [_node(p, t) for p, t in (("|seat", None), ("|seat|seat_LOD0", 90), ("|seat|seat_LOD1", 40), ("|seat|seat_LOD2", 9))]
+        for bad in ([0.5, 0.0], [0.1, 0.5, 0.0], [1.5, 0.5, 0.0], [0.5, 0.25, 0.25]):
+            with self.assertRaisesRegex(ValueError, "seat", msg=bad):
+                LodChain.record_groups(LodChain.groups(nodes), ships=lambda name: True, heights_of=lambda path, count: bad)
+
 
 class CostTest(unittest.TestCase):
     """The reading runs on every export: thousands of groups stay linear

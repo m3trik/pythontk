@@ -5,6 +5,7 @@ materials (the ``materials`` record's payload) written as ``UsdPreviewSurface``
 networks and read back. Needs ``pxr`` (skipped without it; ``test_usd_layers``
 fails under CI instead)."""
 
+import base64
 import copy
 import math
 import os
@@ -418,20 +419,102 @@ class TestRoundTrip(_Close):
         self.assertEqual(doc["images"][doc["textures"][packed["metallicRoughnessTexture"]["index"]]["source"]]["uri"], "./orm.png")
         self.assertJsonClose([packed["roughnessFactor"], packed["metallicFactor"]], [0.7, 0.9])
 
-    def test_two_materials_on_one_prim_are_said(self):
-        """USD holds one prim per name: a material whose name makes the same
-        identifier as an earlier one's replaces it there, and that is said."""
+    def test_names_that_spell_alike_as_prims_stay_two_materials(self):
+        """A prim name is only a USD spelling of a material's name: names that
+        spell alike ("Steel A", "Steel_A") stay two materials, each read back
+        by its own name, its displayName, and a second write lands on the
+        same prims (2026-12-04 review: the later replaced the earlier, and
+        "Brick wall" read back as "Brick_wall")."""
+        colors = {"Steel A": [1.0, 0.0, 0.0, 1.0], "Steel_A": [0.0, 0.0, 1.0, 1.0], "Brick wall": [0.6, 0.3, 0.2, 1.0]}
+        document = {"materials": [{"name": n, "pbrMetallicRoughness": {"baseColorFactor": c}} for n, c in colors.items()]}
+        written = UsdMaterials.write(self.path, document)
+        self.assertEqual(len(set(written.values())), 3)
+        self.assertEqual(UsdMaterials.write(self.path, document), written)
+        got = {m["name"]: m["pbrMetallicRoughness"]["baseColorFactor"] for m in UsdMaterials.read(self.path)["materials"]}
+        self.assertJsonClose(got, colors)
+
+    def test_a_hosts_spelling_of_a_name_is_the_prim_written_over(self):
+        """A host exports its material "Material.001" as the prim
+        ``Material_001``: that prim is the one written (its bindings kept),
+        and it reads back by the record's name."""
+        from pxr import Usd, UsdShade
+
+        stage = Usd.Stage.Open(self.path)
+        host = UsdShade.Material.Define(stage, "/root/Looks/Material_001")
+        surface = UsdShade.Shader.Define(stage, "/root/Looks/Material_001/surface")
+        surface.CreateIdAttr("UsdPreviewSurface")
+        host.CreateSurfaceOutput().ConnectToSource(surface.ConnectableAPI(), "surface")
+        stage.GetRootLayer().Save()
+        document = {"materials": [{"name": "Material.001", "pbrMetallicRoughness": {"baseColorFactor": [0.0, 1.0, 0.0, 1.0]}}]}
+        written = UsdMaterials.write(self.path, document, only_existing=True)
+        self.assertEqual(written, {"Material.001": "/root/Looks/Material_001"})
+        self.assertEqual([m["name"] for m in UsdMaterials.read(self.path)["materials"]], ["Material.001"])
+        # Two names the host's one prim spells: the later replaces the earlier, and that is said.
+        with self.assertLogs("pythontk.file_utils.usd.materials", "WARNING") as said:
+            UsdMaterials.write(self.path, {"materials": [{"name": "Material_001"}, {"name": "Material.001"}]}, only_existing=True)
+        self.assertIn("'Material_001' and 'Material.001'", " ".join(said.output))
+
+    def test_an_image_is_the_file_its_uri_names(self):
+        """glTF's ``uri`` is a URI: percent-encoded, it names the file decoded
+        (``brick%20wall.png`` is ``brick wall.png``), and a ``data:`` URI names
+        no file, so its map is left out and said, as an embedded image's is
+        (2026-12-04 review: both were written as asset paths as they stood,
+        neither resolving)."""
+        from pxr import Usd, UsdValidation
+
+        with open(os.path.join(self.out, "brick wall.png"), "wb") as fh:
+            fh.write(PNG_BYTES)
         document = {
+            "images": [{"uri": "brick%20wall.png"}, {"uri": "data:image/png;base64," + base64.b64encode(PNG_BYTES).decode()}],
+            "textures": [{"source": 0}, {"source": 1}],
             "materials": [
-                {"name": "Steel A", "pbrMetallicRoughness": {"baseColorFactor": [1.0, 0.0, 0.0, 1.0]}},
-                {"name": "Steel_A", "pbrMetallicRoughness": {"baseColorFactor": [0.0, 0.0, 1.0, 1.0]}},
+                {"name": "brick", "pbrMetallicRoughness": {"baseColorTexture": {"index": 0}}},
+                {"name": "inline", "pbrMetallicRoughness": {"baseColorTexture": {"index": 1}, "baseColorFactor": [0.5, 0.5, 0.5, 1.0]}},
             ],
         }
         with self.assertLogs("pythontk.file_utils.usd.materials", "WARNING") as said:
             UsdMaterials.write(self.path, document)
-        self.assertIn("'Steel A' and 'Steel_A'", " ".join(said.output))
-        (steel,) = UsdMaterials.read(self.path)["materials"]
-        self.assertJsonClose(steel["pbrMetallicRoughness"]["baseColorFactor"], [0.0, 0.0, 1.0, 1.0])
+        self.assertIn("inline", " ".join(said.output))
+        doc = UsdMaterials.read(self.path)
+        materials = {m["name"]: m["pbrMetallicRoughness"] for m in doc["materials"]}
+        self.assertEqual(doc["images"][doc["textures"][materials["brick"]["baseColorTexture"]["index"]]["source"]]["uri"], "brick wall.png")
+        self.assertNotIn("baseColorTexture", materials["inline"])
+        validators = UsdValidation.ValidationRegistry().GetOrLoadAllValidators()
+        errors = UsdValidation.ValidationContext(validators).Validate(Usd.Stage.Open(self.path))
+        self.assertEqual([str(e.GetMessage()) for e in errors if e.GetType() == UsdValidation.ValidationErrorType.Error], [])
+
+    def test_a_texture_whose_image_only_an_extension_names_is_left_out_and_said(self):
+        """A texture may name its image only through an extension
+        (``KHR_texture_basisu``'s KTX2, ``EXT_texture_webp``), which USD's
+        texture reader does not decode: written as no map and said, as glTF
+        has a reader without the extension do; one that also names a
+        ``source`` (the fallback every reader decodes) is written with it
+        (2026-12-04 review: a KeyError aborted the write)."""
+        document = {
+            "images": [{"uri": "albedo.ktx2"}, {"uri": "albedo.png"}, {"uri": "glow.webp"}],
+            "textures": [
+                {"extensions": {"KHR_texture_basisu": {"source": 0}}},
+                {"source": 1, "extensions": {"KHR_texture_basisu": {"source": 0}}},
+                {"extensions": {"EXT_texture_webp": {"source": 2}}},
+            ],
+            "materials": [
+                {"name": "basis_only", "pbrMetallicRoughness": {"baseColorTexture": {"index": 0}}},
+                {"name": "with_fallback", "pbrMetallicRoughness": {"baseColorTexture": {"index": 1}}},
+                {"name": "webp_only", "emissiveTexture": {"index": 2}, "emissiveFactor": [1.0, 1.0, 1.0]},
+            ],
+        }
+        with self.assertLogs("pythontk.file_utils.usd.materials", "WARNING") as said:
+            UsdMaterials.write(self.path, document)
+        text = " ".join(said.output)
+        self.assertIn("basis_only", text)
+        self.assertIn("webp_only", text)
+        self.assertNotIn("with_fallback", text)
+        doc = UsdMaterials.read(self.path)
+        materials = {m["name"]: m for m in doc["materials"]}
+        fallback = materials["with_fallback"]["pbrMetallicRoughness"]["baseColorTexture"]
+        self.assertEqual(doc["images"][doc["textures"][fallback["index"]]["source"]]["uri"], "albedo.png")
+        self.assertNotIn("baseColorTexture", materials["basis_only"]["pbrMetallicRoughness"])
+        self.assertNotIn("emissiveTexture", materials["webp_only"])
 
     def test_a_layer_pxr_cannot_read_raises(self):
         """A damaged layer is no "no materials" (2026-12-04 review: it read as

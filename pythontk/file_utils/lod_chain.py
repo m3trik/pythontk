@@ -382,6 +382,10 @@ class LodChain(HelpMixin):
             (:meth:`kept_heights`: a dropped level's range goes to the next).
             Groups sharing a name are listed and said: a reader binds an entry
             by name, so it binds none of them.
+
+        Raises:
+            ValueError: *heights_of* gave a group other than one height per
+                level, falling within 0..1 (:meth:`check_heights`).
         """
         entries = []
         for group in groups:
@@ -392,6 +396,12 @@ class LodChain(HelpMixin):
             if len(kept) < 2:
                 continue
             heights = heights_of(group["parent"], len(levels))
+            try:
+                if len(heights) != len(levels):
+                    raise ValueError(f"{len(heights)} switch heights for {len(levels)} levels: {list(heights)}.")
+                cls.check_heights(heights)
+            except ValueError as error:
+                raise ValueError(f"LOD group {cls._leaf(group['parent'])}: {error}") from None
             entries.append(
                 {
                     "name": cls._leaf(group["parent"]),

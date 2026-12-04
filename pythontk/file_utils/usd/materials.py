@@ -43,6 +43,7 @@ Google's gltf2usd (unmaintained).
 import logging
 import math
 import os
+import urllib.parse
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence
 
 import numpy as np
@@ -131,12 +132,17 @@ class UsdMaterials(HelpMixin, _UsdMaterialsInternal):
         ``textures``, ``images`` and ``samplers``) into the layer at
         *usd_path*, in place.
 
-        A Material prim of the material's name (made a USD identifier) the
-        stage already holds is the one written -- its network replaced, so the
-        bindings a host's exporter made keep working; else one is defined under
-        *scope* (default ``/<default prim>/mtl``). Each image's ``uri`` is
-        written as the asset path, so a file name finds the file beside the
-        layer.
+        A Material prim of the material's name the stage already holds is the
+        one written -- its network replaced, so the bindings a host's exporter
+        made keep working; else one is defined under *scope* (default
+        ``/<default prim>/mtl``). A prim is found, or named, by the name's USD
+        spelling (itself when it is an identifier, else a spelling no other
+        name shares), else found by a host exporter's (``Material.001`` as
+        ``Material_001``); the name itself is the prim's ``displayName``. Each
+        image's ``uri`` names the asset path (decoded: a URI is
+        percent-encoded), so a file name finds the file beside the layer; a
+        map that names no file (an embedded image, one only an extension
+        names) is left out, and said.
 
         Parameters:
             usd_path: The layer to author into (saved).
@@ -182,6 +188,8 @@ class UsdMaterials(HelpMixin, _UsdMaterialsInternal):
         takes and gives them)."""
         from pxr import Tf, UsdShade
 
+        from pythontk.file_utils.usd.layers import UsdLayers
+
         existing = {p.GetName(): p.GetPath() for p in stage.Traverse() if p.IsA(UsdShade.Material)}
         if scope is None:
             root = stage.GetDefaultPrim()
@@ -191,18 +199,23 @@ class UsdMaterials(HelpMixin, _UsdMaterialsInternal):
         written: Dict[str, str] = {}
         first: Dict[str, str] = {}  # prim path -> the material written there first
         for material in document.get("materials") or []:
-            name = Tf.MakeValidIdentifier(material.get("name") or "material")
-            if only_existing and name not in existing:
+            name = material.get("name") or "material"
+            own = UsdLayers._prim_name(name)
+            found = existing.get(own) or existing.get(Tf.MakeValidIdentifier(name))  # ours, else a host's spelling
+            if only_existing and not found:
                 continue
-            path = str(existing.get(name) or f"{scope}/{name}")
+            path = str(found or f"{scope}/{own}")
             if path in first:
                 logger.warning(
-                    f"UsdMaterials: materials {first[path]!r} and {material.get('name') or name!r} are both "
-                    f"written to {path} (USD holds one prim per name), so the later replaces the earlier."
+                    f"UsdMaterials: materials {first[path]!r} and {name!r} are both written to {path} "
+                    "(the layer's one prim for both names), so the later replaces the earlier."
                 )
-            first.setdefault(path, material.get("name") or name)
+            first.setdefault(path, name)
             cls._material(stage, path, material, document, uv_sets)
-            written[material.get("name") or name] = path
+            prim = stage.GetPrimAtPath(path)
+            if prim.GetName() != name:
+                prim.SetDisplayName(name)  # a prim name only spells it
+            written[name] = path
         return written
 
     @classmethod
@@ -222,26 +235,34 @@ class UsdMaterials(HelpMixin, _UsdMaterialsInternal):
         mode = material.get("alphaMode", "OPAQUE")
         readers: Dict[int, Any] = {}
 
-        def mapped(key: str, info: Optional[Mapping[str, Any]]) -> bool:
-            """Whether *info* names a map USD can name: its image's file. An
-            embedded image (a ``bufferView``) has none: it is left out, as
-            :meth:`read` reads a map that names no file as no map."""
+        def mapped(key: str, info: Optional[Mapping[str, Any]]) -> Optional[str]:
+            """The file *info*'s map names, as USD names a map: its image's
+            ``uri``, decoded (a URI is percent-encoded). A map that names no
+            file is left out and said, as :meth:`read` reads such a map as no
+            map: an embedded image (a ``bufferView``, a ``data:`` URI), or an
+            image only an extension names (``KHR_texture_basisu``'s KTX2,
+            ``EXT_texture_webp``: no USD texture reader decodes them, and
+            ``source`` is the fallback glTF has every reader take)."""
             if not info:
-                return False
-            if document["images"][document["textures"][info["index"]]["source"]].get("uri"):
-                return True
-            logger.warning(
-                f"UsdMaterials: {material.get('name')}'s {key} is an embedded image; USD names a map by "
-                "its file, so it is left out (write the images to files first)."
-            )
-            return False
+                return None
+            gltf_tex = document["textures"][info["index"]]
+            if "source" in gltf_tex:
+                uri = document["images"][gltf_tex["source"]].get("uri") or ""
+                if uri and not uri.startswith("data:"):
+                    return urllib.parse.unquote(uri)
+                why = "is an embedded image; USD names a map by its file"
+                fix = "write the images to files first"
+            else:
+                why = f"names its image only through {', '.join(sorted(gltf_tex.get('extensions') or {})) or 'nothing'}"
+                fix = "USD's texture reader decodes no such image: give the texture a PNG or JPEG source"
+            logger.warning(f"UsdMaterials: {material.get('name')}'s {key} {why}, so it is left out ({fix}).")
+            return None
 
-        def texture(slot: str, info: Mapping[str, Any], color_space: str, scale, bias=None):
+        def texture(slot: str, info: Mapping[str, Any], file: str, color_space: str, scale, bias=None):
             tex = UsdShade.Shader.Define(stage, f"{path}/{slot}")
             tex.CreateIdAttr("UsdUVTexture")
             gltf_tex = document["textures"][info["index"]]
-            image = document["images"][gltf_tex["source"]]
-            tex.CreateInput("file", Sdf.ValueTypeNames.Asset).Set(image["uri"])
+            tex.CreateInput("file", Sdf.ValueTypeNames.Asset).Set(file)
             tex.CreateInput("sourceColorSpace", Sdf.ValueTypeNames.Token).Set(color_space)
             sampler = (document.get("samplers") or [{}])[gltf_tex["sampler"]] if "sampler" in gltf_tex else {}
             for key in ("wrapS", "wrapT"):
@@ -277,7 +298,7 @@ class UsdMaterials(HelpMixin, _UsdMaterialsInternal):
         color_input = "emissiveColor" if unlit else "diffuseColor"
         color_mapped = mapped("baseColorTexture", pbr.get("baseColorTexture"))
         if color_mapped:
-            tex = texture("baseColor", pbr["baseColorTexture"], "sRGB", base)
+            tex = texture("baseColor", pbr["baseColorTexture"], color_mapped, "sRGB", base)
             connect(color_input, Sdf.ValueTypeNames.Color3f, tex, "rgb", Sdf.ValueTypeNames.Float3)
             if mode != "OPAQUE":
                 connect("opacity", Sdf.ValueTypeNames.Float, tex, "a", Sdf.ValueTypeNames.Float)
@@ -292,31 +313,35 @@ class UsdMaterials(HelpMixin, _UsdMaterialsInternal):
 
         metal = float(pbr.get("metallicFactor", 1.0))
         rough = float(pbr.get("roughnessFactor", 1.0))
-        if mapped("metallicRoughnessTexture", pbr.get("metallicRoughnessTexture")):
-            tex = texture("metallicRoughness", pbr["metallicRoughnessTexture"], "raw", (1.0, rough, metal, 1.0))
+        file = mapped("metallicRoughnessTexture", pbr.get("metallicRoughnessTexture"))
+        if file:
+            tex = texture("metallicRoughness", pbr["metallicRoughnessTexture"], file, "raw", (1.0, rough, metal, 1.0))
             connect("roughness", Sdf.ValueTypeNames.Float, tex, "g", Sdf.ValueTypeNames.Float)
             connect("metallic", Sdf.ValueTypeNames.Float, tex, "b", Sdf.ValueTypeNames.Float)
         else:
             surface.CreateInput("metallic", Sdf.ValueTypeNames.Float).Set(metal)
             surface.CreateInput("roughness", Sdf.ValueTypeNames.Float).Set(rough)
 
-        if mapped("normalTexture", material.get("normalTexture")):
+        file = mapped("normalTexture", material.get("normalTexture"))
+        if file:
             info = material["normalTexture"]
             s = float(info.get("scale", 1.0))
-            tex = texture("normal", info, "raw", (2 * s, 2 * s, 2.0, 1.0), (-s, -s, -1.0, 0.0))
+            tex = texture("normal", info, file, "raw", (2 * s, 2 * s, 2.0, 1.0), (-s, -s, -1.0, 0.0))
             connect("normal", Sdf.ValueTypeNames.Normal3f, tex, "rgb", Sdf.ValueTypeNames.Float3)
-        if mapped("occlusionTexture", material.get("occlusionTexture")):
+        file = mapped("occlusionTexture", material.get("occlusionTexture"))
+        if file:
             info = material["occlusionTexture"]
             s = float(info.get("strength", 1.0))
-            tex = texture("occlusion", info, "raw", (s, s, s, 1.0), (1 - s, 1 - s, 1 - s, 0.0))
+            tex = texture("occlusion", info, file, "raw", (s, s, s, 1.0), (1 - s, 1 - s, 1 - s, 0.0))
             connect("occlusion", Sdf.ValueTypeNames.Float, tex, "r", Sdf.ValueTypeNames.Float)
 
         strength = float((ext.get(_STRENGTH) or {}).get("emissiveStrength", 1.0))
         emissive = [c * strength for c in (material.get("emissiveFactor") or (0.0, 0.0, 0.0))]
+        file = None if unlit else mapped("emissiveTexture", material.get("emissiveTexture"))
         if unlit:
             pass  # glTF's unlit surface emits nothing of its own: its color is the emission
-        elif mapped("emissiveTexture", material.get("emissiveTexture")):
-            tex = texture("emissive", material["emissiveTexture"], "sRGB", (*emissive, 1.0))
+        elif file:
+            tex = texture("emissive", material["emissiveTexture"], file, "sRGB", (*emissive, 1.0))
             connect("emissiveColor", Sdf.ValueTypeNames.Color3f, tex, "rgb", Sdf.ValueTypeNames.Float3)
         elif any(emissive):
             surface.CreateInput("emissiveColor", Sdf.ValueTypeNames.Color3f).Set(Gf.Vec3f(*emissive))

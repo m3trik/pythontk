@@ -1,6 +1,24 @@
 # pythontk — Changelog
 
 ## 2026
+- **2026-12-04 -- Fixed: a USD material names only the maps a USD reader can open (`file_utils/usd/materials.py` `UsdMaterials.author`).** An image's `uri` was written as the asset path as it stood, so a percent-encoded one (`brick%20wall.png`) named no file and a `data:` URI was written as a path; a texture whose image only an extension names (KTX2, WebP) raised `KeyError: 'source'`. The `uri` is percent-decoded, a `data:` image and an extension-only one are left out with a warning, and a texture that also has a `source` writes that fallback.
+  - Tests: `test_usd_materials.py` `test_an_image_is_the_file_its_uri_names` and `test_a_texture_whose_image_only_an_extension_names_is_left_out_and_said` failed on the old code.
+
+- **2026-12-04 -- Changed: USD material names that spell alike stay separate prims, each keeping its name as `displayName` (`file_utils/usd/materials.py` `UsdMaterials.author`, `usd/layers.py`).** "Steel A" and "Steel_A" were written to one prim, the later replacing the earlier. A prim the writer defines is now spelled by the rule the asset writer uses: the name itself when it is an identifier, else its sanitized form and eight hex of its SHA-1 (`Brick wall` becomes `Brick_wall_9b90c375`). A prim a host's exporter made is still found by the host's spelling (`Material.001` as `Material_001`) and keeps its name; either way the name is the prim's `displayName`.
+  - Tests: `test_usd_materials.py` `test_names_that_spell_alike_as_prims_stay_two_materials` and `test_a_hosts_spelling_of_a_name_is_the_prim_written_over` failed on the old code; the first replaces `test_two_materials_on_one_prim_are_said`, which held the merge.
+
+- **2026-12-04 -- Fixed: `UsdMeshWriter` layers pass USD's validation and keep their UVs on their corners (`file_utils/usd/_usd.py`).** A bound mesh lacked `MaterialBindingAPI`; UVs and normals were called per point whenever their count equaled the point count, which scrambled an OBJ whose corners number as many as its points; a prim name kept letters outside ASCII, which USD before 24.03 does not read. `write` takes `uv_interpolation` and `normal_interpolation` (optional; an OBJ states `faceVarying`), applies the binding schema, and spells prim names in ASCII.
+  - Tests: `test_usd.py` `test_a_textured_mesh_passes_usds_validation`, `test_uvs_and_normals_stay_on_their_corners_when_counts_coincide` and `test_a_prim_name_is_one_every_usd_a_host_ships_reads` failed on the old code.
+
+- **2026-12-04 -- Fixed: a USD asset's look layer adds opinions over the root prim instead of defining it, and an OBJ of another layout is refused (`file_utils/usd/asset.py`).** Defining the material scope turned the look layer's root into a `def`, a second definition of the geometry layer's prim. An OBJ that is not triangles of `a//a` corners was read as other faces (three quads as four wrong triangles); it now raises `ValueError` naming the file.
+  - Tests: `test_usd_asset.py` `test_the_look_layer_adds_its_materials_over_the_root` and `test_an_obj_of_a_layout_the_reader_does_not_read_is_refused` failed on the old code.
+
+- **2026-12-04 -- Fixed: LOD switch heights are held to one per level, falling within 0..1 (`file_utils/lod_chain.py` `LodChain.record_groups`, `lod_record.py` `LodGroupEntry.validate`).** `record_groups` wrote whatever its `heights_of` gave, and the record's validation passed any list. `record_groups` now raises `ValueError` naming the group (both hosts' readers already fall back to the default ladder), and validation reports a count that misses the levels or heights `check_heights` refuses.
+  - Tests: `test_lod_chain.py` `test_heights_that_miss_a_level_or_do_not_fall_within_the_screen_are_refused` and the new `test_lod_record.py` (the error case) failed on the old code.
+
+- **2026-12-04 -- Fixed: a CAD part id no longer depends on file order when a part is named like a numbered copy (`file_utils/cad_import/_cad_import.py` `_part_ids`).** Copies were numbered onto names met later, so parts `a`, `a`, `a_2` became `a`, `a_2`, `a_2_2` in one order and other ids in another. Every name is claimed before a copy is numbered: `a`, `a_3`, `a_2`. Ids change only where such a name met a numbered copy.
+  - Tests: `test_cad_import.py` `test_a_part_named_like_a_numbered_copy_keeps_its_name_in_any_order` failed on the old code.
+
 - **2026-12-04 -- Fixed: a rotation read between two keys is a slerp along the shorter arc (`file_utils/mesh_convert/glb/reader.py` `GlbReader.sample`).** A LINEAR rotation was interpolated component by component, so a 90 degree key read halfway came back at 0.92 of unit length, and a key stored as its negative (the same rotation) swung the long way round. glTF states a spherical interpolation, which `Quaternion.slerp` already gives.
   - Tests: `test_export_verify.py` `test_sample_rotation_is_a_slerp_along_the_shorter_arc` failed on the old code (two subtests).
 

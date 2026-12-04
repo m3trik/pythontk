@@ -21,7 +21,7 @@ from. Change a field together with both producers and bump
 """
 
 from dataclasses import dataclass
-from typing import List
+from typing import Any, List
 
 from pythontk.core_utils.schema_spec import SchemaSpec
 
@@ -65,6 +65,23 @@ class LodGroupEntry(SchemaSpec):
         example=[0.5, 0.25, 0.0],
         default_factory=list,
     )
+
+    @classmethod
+    def validate(cls, data: Any):
+        """:meth:`SchemaSpec.validate`, then the heights held to what they
+        state: one per level, falling within 0..1 (``LodChain.check_heights``)."""
+        from pythontk.file_utils.lod_chain import LodChain
+
+        res = super().validate(data)
+        if isinstance(data, dict) and isinstance(data.get("heights"), list) and data["heights"]:
+            heights, levels = data["heights"], data.get("levels")
+            if isinstance(levels, list) and len(heights) != len(levels):
+                res.errors.append(f"heights: {len(heights)} for {len(levels)} levels, one per level")
+            try:
+                LodChain.check_heights(heights)
+            except (TypeError, ValueError) as error:
+                res.errors.append(f"heights: {error}")
+        return res
 
 
 @dataclass
