@@ -296,6 +296,21 @@ class ExportContext:
 Producer = Callable[[ExportContext], Union[Record, Iterable[Record], None]]
 
 
+@dataclass(frozen=True)
+class _StoredRecord(Record):
+    """A record as the scene stores it: :attr:`text` is the stored text,
+    written back exactly -- one this reader cannot decode (a newer version,
+    damaged text) included -- and :attr:`payload` what this reader makes of
+    it (``None`` for such a one). What :attr:`ExportSnapshot.scene_wide`
+    keeps of a stored copy the write ships none of."""
+
+    stored: str = ""
+
+    @property
+    def text(self) -> str:
+        return self.stored
+
+
 class ExportSnapshot:
     """The records one export ships, assembled once and committed once.
 
@@ -489,6 +504,10 @@ class ExportSnapshot:
                 with self._silenced():
                     result = table[spec](whole)
                 records = self._records_of(spec, result)
+                own = next((r for r in records if r.spec.key == spec.key), None)
+                shipped = self.produced.get(spec.key)
+                # Compared in here: a payload JSON cannot carry has no text.
+                narrowed = (own.text if own else None) != (shipped.text if shipped else None)
             except Exception:  # noqa: BLE001 - the write's own copy still ships
                 logger.warning(
                     "Scene record %r was not produced for the whole scene; the "
@@ -497,9 +516,7 @@ class ExportSnapshot:
                     exc_info=True,
                 )
                 continue
-            own = next((r for r in records if r.spec.key == spec.key), None)
-            shipped = self.produced.get(spec.key)
-            if (own.text if own else None) != (shipped.text if shipped else None):
+            if narrowed:
                 self.scene_wide[spec.key] = own
 
     @staticmethod
@@ -600,8 +617,10 @@ class ExportSnapshot:
         Never creates a carrier for a clear, and never raises for the handoff
         (self-description must not be able to fail an export).  Each write is
         isolated like each producer: one the store refuses (a locked
-        attribute) is logged and added to :attr:`failed`, and the rest are
-        still written. A store that refuses the write whole
+        attribute), or whose payload cannot be encoded (a key JSON cannot
+        carry, a number that is not finite in a deliverable record:
+        :meth:`RecordSpec.encode`), is logged and added to :attr:`failed`,
+        and the rest are still written. A store that refuses the write whole
         (``SceneStoreBase.WriteRefused``: the scene's carrier would be
         another's) is said ONCE, its fix and no traceback, and noted under
         the first record it refused (:attr:`noted`), for the exporter.
@@ -628,8 +647,10 @@ class ExportSnapshot:
 
         refused: Dict[str, List[str]] = {}
 
-        def write(spec: RecordSpec, text: Optional[str]) -> None:
+        def write(spec: RecordSpec, record: Optional[Record]) -> None:
             try:
+                # Encoded here, so a payload JSON cannot carry fails alone.
+                text = record.text if record is not None else None
                 spec.write_text(store, text)
             except StoreWriteRefused as why:  # said once, below
                 refused.setdefault(str(why), []).append(spec.key)
@@ -659,10 +680,8 @@ class ExportSnapshot:
         for key, record in self.produced.items():
             if key in self.failed:
                 continue
-            if record is None:
-                write(SceneRecords.resolve(key), None)
-            else:
-                write(record.spec, record.text)
+            spec = record.spec if record is not None else SceneRecords.resolve(key)
+            write(spec, record)
         for why, keys in refused.items():
             logger.warning(
                 "Scene records not written (%s): %s", ", ".join(sorted(keys)), why
@@ -697,21 +716,23 @@ class ExportSnapshot:
     def _withhold_stored(self, store) -> None:
         """Clear for the write each stored record ``ctx.withheld`` or
         ``ctx.excluded`` names that this assembly did not produce (it never
-        produces an excluded one), keeping the stored copy in
-        :attr:`scene_wide` for the exporter's restore. A record its producer
-        failed for stays as stored."""
+        produces an excluded one), keeping the stored text in
+        :attr:`scene_wide` for the exporter's restore. Decided by presence:
+        a copy this reader cannot decode (a newer version, damaged text)
+        ships none either, and comes back exactly as it was. A record its
+        producer failed for stays as stored."""
         for key in (*self.ctx.withheld, *sorted(self.ctx.excluded)):
             if key in self.produced or key in self.failed:
                 continue
             spec = SceneRecords.resolve(key)
             try:
-                stored = spec.load(store, None)
+                text = spec.read_text(store)
             except Exception:  # noqa: BLE001 - an unreadable copy ships as it is
                 logger.debug("Scene record %r not read.", key, exc_info=True)
                 continue
-            if stored is None:
+            if not text:
                 continue
-            self.scene_wide[spec.key] = Record(spec, stored)
+            self.scene_wide[spec.key] = _StoredRecord(spec, spec.decode(text), text)
             self.produced[spec.key] = None
 
     def _narrow_stored(self, store) -> None:

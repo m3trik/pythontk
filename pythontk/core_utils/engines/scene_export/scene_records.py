@@ -273,6 +273,27 @@ def _declared(key: str, shape: Any, body: Dict[str, Any]) -> Dict[str, Any]:
     return body
 
 
+def _finite_json(where: str, payload: Any) -> str:
+    """*payload* as JSON text (``default=str``, as :meth:`RecordSpec.encode`
+    writes it), refusing a number that is not finite: JSON has no NaN or
+    Infinity, and a deliverable's readers (a C# importer, the browser's
+    ``JSON.parse``) refuse the whole record for one -- in a GLB's JSON
+    chunk, the whole file.
+
+    Raises:
+        ValueError: *payload* holds a NaN or an Infinity, said under *where*.
+            A payload json refuses for another reason raises as itself.
+    """
+    try:
+        return json.dumps(payload, default=str, allow_nan=False)
+    except ValueError:
+        json.dumps(payload, default=str)  # any other fault raises as itself
+        raise ValueError(
+            f"{where}: a number in the record is not finite (NaN or "
+            "Infinity), which JSON cannot carry."
+        ) from None
+
+
 class _Unknown:
     """A held record whose content is not at hand (:attr:`Clause.UNKNOWN`)."""
 
@@ -637,8 +658,17 @@ class RecordSpec:
 
         ``default=str`` on purpose: a value json cannot encode (a Path in a
         manifest) is recorded as its string form rather than failing the
-        write that carries it.
+        write that carries it. A deliverable record refuses a number that is
+        not finite, which its readers would refuse the whole record for; a
+        private one, read only by this package, keeps Python's ``NaN`` /
+        ``Infinity`` tokens.
+
+        Raises:
+            ValueError: A deliverable record holding a NaN or an Infinity,
+                the record named.
         """
+        if self.scope is Scope.DELIVERABLE:
+            return _finite_json(self.key, payload)
         return json.dumps(payload, default=str)
 
     def decode(self, text: Optional[str], default: Any = None) -> Any:
@@ -1906,6 +1936,9 @@ class SceneRecords:
     #: The group's ``(name, value)`` pairs and the ``sys.path`` they were read
     #: under (:meth:`registered_hooks`); ``None`` until first asked.
     _hook_points: ClassVar[Optional[Tuple[Tuple[str, ...], Tuple[Tuple[str, str], ...]]]] = None
+    #: Each ``(module, class, error)`` :meth:`resolve_row` warned did not
+    #: load: a row is resolved again for every export, and said once.
+    _unloaded_rows: ClassVar[Set[Tuple[str, str, str]]] = set()
 
     @classmethod
     def registered_hooks(
@@ -2088,12 +2121,17 @@ class SceneRecords:
         """The callables a producer, stager or hook row names: *owner*'s
         *methods*, imported from *module* on first use.
 
-        ``None`` when the module or the class cannot be imported -- an
-        uninstalled subsystem is fine, and only debug-logged. A method the
-        class does not have resolves to ``None`` with a WARNING: that is a
-        misspelt row, and skipping it quietly would stop a record shipping (or
-        a stager finishing) with no sign of why. A method the row leaves
-        ``None`` resolves to ``None`` quietly: a declared one-way stage.
+        ``None`` when the module or the class cannot be loaded. A module that
+        is not installed (the row's, or a package above it, missing) is fine,
+        and only debug-logged; any other failure -- a syntax error, a broken
+        import of its own, a class the module lacks -- is a WARNING naming the
+        module and the error, said once per row and error however often the
+        row is resolved (:attr:`_unloaded_rows`): an installed tool that stops
+        shipping its record says why. A method the class does not have
+        resolves to ``None`` with a WARNING: that is a misspelt row, and
+        skipping it quietly would stop a record shipping (or a stager
+        finishing) with no sign of why. A method the row leaves ``None``
+        resolves to ``None`` quietly: a declared one-way stage.
 
         Parameters:
             label: What the log calls the row (``"Producer for 'materials'"``).
@@ -2108,8 +2146,20 @@ class SceneRecords:
         log = log or logger
         try:
             found = getattr(importlib.import_module(module), owner)
-        except Exception:  # an uninstalled subsystem is fine
-            log.debug("%s unavailable; skipped.", label, exc_info=True)
+        except Exception as error:
+            missing = error.name if isinstance(error, ModuleNotFoundError) else None
+            if missing and (module == missing or module.startswith(missing + ".")):
+                # An uninstalled subsystem is fine.
+                log.debug("%s unavailable; skipped.", label, exc_info=True)
+                return None
+            failure = (module, owner, f"{type(error).__name__}: {error}")
+            if failure in SceneRecords._unloaded_rows:
+                log.debug("%s did not load; skipped.", label, exc_info=True)
+            else:
+                SceneRecords._unloaded_rows.add(failure)
+                log.warning(
+                    "%s: %s.%s did not load (%s); skipped.", label, *failure
+                )
             return None
         resolved = []
         for method in methods:
@@ -2262,13 +2312,20 @@ class SceneRecords:
         one is now its record itself (no index-bound projection is left,
         articulation v2): the name stays, as the viewer's ``readBlock`` /
         ``BLOCKS`` and :attr:`RETIRED_BLOCKS` do, for the root-extras entry
-        it writes, and what it writes is the record."""
+        it writes, and what it writes is the record.
+
+        Raises:
+            ValueError: The block holds a number that is not finite, which
+                the GLB's JSON chunk cannot carry (:meth:`RecordSpec.encode`);
+                *gltf* is left as it was.
+        """
         spec = cls.resolve(item)
         body: Dict[str, Any] = {"version": spec.version}
         body.update(block)
         shape = cls.shape(spec)
         if shape is not None:
             body = _declared(f"extras.{spec.key}", shape, body)
+        _finite_json(f"extras.{spec.key}", body)
         extras = gltf.get("extras")
         if not isinstance(extras, dict):
             extras = gltf["extras"] = {}

@@ -619,6 +619,17 @@ class TestContracts(SceneRecordsCase):
         self.assertEqual(older["version"], spec.version - 1)
         self.assertIsNone(SR.glb_block(gltf, spec))
 
+    def test_put_glb_block_refuses_a_number_that_is_not_finite(self):
+        """As ``RecordSpec.encode`` does: the GLB's JSON chunk is read by
+        ``JSON.parse``, which refuses the whole file for one. The document is
+        left as it was. Added: 2026-12-04"""
+        gltf: Dict[str, Any] = {"extras": {}}
+        with self.assertRaises(ValueError) as caught:
+            SR.put_glb_block(gltf, SR.SHADOWS, {"unit_scale": math.inf, "planes": []})
+        self.assertIn("shadows", str(caught.exception))
+        self.assertIn("not finite", str(caught.exception))
+        self.assertEqual(gltf, {"extras": {}})
+
     def test_every_declared_shape_resolves_to_a_typed_schema(self):
         from pythontk import SchemaSpec
 
@@ -779,6 +790,27 @@ class TestCodec(SceneRecordsCase):
     def test_non_native_values_encode_as_their_string(self):
         rec = SR.LIGHTMAPS.make({"objects": [{"map": pathlib.PurePosixPath("a/b")}]})
         self.assertEqual(json.loads(rec.text)["objects"][0]["map"], "a/b")
+
+    def test_a_deliverable_record_refuses_a_number_that_is_not_finite(self):
+        """NaN and Infinity are no JSON: written as bare tokens, a C# reader
+        and the browser's ``JSON.parse`` refuse the whole record (in a GLB's
+        JSON chunk, the whole file). A deliverable record refuses one when it
+        is encoded, naming the record; a private one, read only here, keeps
+        Python's tokens; a payload refused for another reason raises as
+        itself. Added: 2026-12-04"""
+        for value in (math.nan, math.inf, -math.inf):
+            with self.subTest(value=value):
+                rec = SR.SHADOWS.make({"unit_scale": value, "planes": []})
+                with self.assertRaises(ValueError) as caught:
+                    rec.text
+                self.assertTrue(str(caught.exception).startswith("shadows: "))
+                self.assertIn("not finite", str(caught.exception))
+        self.assertEqual(SR.LIGHT_RIGS.encode({"a": math.nan}), '{"a": NaN}')
+        circular: Dict[str, Any] = {"objects": []}
+        circular["objects"].append(circular)
+        with self.assertRaises(ValueError) as caught:
+            SR.LIGHTMAPS.encode(circular)
+        self.assertNotIn("not finite", str(caught.exception))
 
 
 # -- the store contract -----------------------------------------------------------
@@ -1945,6 +1977,23 @@ class TestRecordTransfer(SceneRecordsCase):
             [s["id"] for s in SR.SMART_BAKE_SESSIONS.load(DictStore)],
             ["t1", "m1", "m2"],
         )
+
+    def test_a_stack_entry_without_an_id_never_matches(self):
+        """An entry with no merge key, or one that cannot key a match (a
+        list), arrives: id-less entries all matched under ``None``, so the
+        other scene's were dropped ("None kept as this scene has it"), and an
+        unhashable id raised. The arriving entries are de-duplicated by id;
+        this scene's own stay as they are. Added: 2026-12-04"""
+        own = [{"id": "a"}, {"v": 9}]
+        other = [{"id": "a"}, {"id": "b"}, {"v": 7}, {"id": "b"}]
+        ctx = TransferContext()
+        merged = RecordTransfer.union(own, other, SR.SMART_BAKE_SESSIONS, ctx)
+        self.assertEqual(merged, [{"id": "b"}, {"v": 7}, {"id": "a"}, {"v": 9}])
+        self.assertEqual(ctx.notes, [])
+        merged = RecordTransfer.union(
+            [{"id": ["x"]}], [{"id": ["x"]}, {"id": "c"}], SR.SMART_BAKE_SESSIONS, ctx
+        )
+        self.assertEqual(merged, [{"id": ["x"]}, {"id": "c"}, {"id": ["x"]}])
 
     def test_an_own_record_is_never_written(self):
         SR.HIERARCHY_BASELINE.save(DictStore, {"format": 1, "paths": ["mine"]})

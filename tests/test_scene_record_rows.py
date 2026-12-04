@@ -47,6 +47,41 @@ class TestResolveRow(unittest.TestCase):
         with self.assertLogs(self.log, level="DEBUG") as seen:
             self.assertIsNone(SR.resolve_row("Hook 'x'", "no.such.module", "X", "y", log=self.log))
         self.assertTrue(all(line.startswith("DEBUG") for line in seen.output))
+        # A package above the row's module that is not there: the same.
+        missing = ModuleNotFoundError("No module named 'tool_c'", name="tool_c")
+        with mock.patch("importlib.import_module", side_effect=missing):
+            with self.assertLogs(self.log, level="DEBUG") as seen:
+                self.assertIsNone(SR.resolve_row("Hook 'x'", "tool_c.sub.records", "X", "y", log=self.log))
+        self.assertTrue(all(line.startswith("DEBUG") for line in seen.output))
+
+    def test_an_installed_module_that_fails_to_load_warns_once(self):
+        """Only a module that is not there -- the row's, or a package above
+        it -- is an uninstalled subsystem. An installed one that fails to load
+        (a syntax error, a broken import of its own, a class it lacks)
+        stopped shipping its record with a DEBUG line alone: it warns, naming
+        the module and the error, once however often the row is resolved
+        (every export resolves it again). Added: 2026-12-04"""
+        cases = {
+            "tool_a.records": SyntaxError("invalid syntax (records.py, line 3)"),
+            "tool_b.records": ModuleNotFoundError("No module named 'numpy'", name="numpy"),
+            # A name that only starts like the row's is no package above it.
+            "tools_d.records": ModuleNotFoundError("No module named 'tool'", name="tool"),
+        }
+        for module, error in cases.items():
+            with self.subTest(module=module), mock.patch(
+                "importlib.import_module", side_effect=error
+            ):
+                with self.assertLogs(self.log, level="WARNING") as seen:
+                    self.assertIsNone(SR.resolve_row("Producer for 'x'", module, "Owner", "produce", log=self.log))
+                (line,) = seen.output
+                self.assertIn(module, line)
+                self.assertIn(str(error), line)
+                with self.assertNoLogs(self.log, level="WARNING"):
+                    self.assertIsNone(SR.resolve_row("Producer for 'x'", module, "Owner", "produce", log=self.log))
+        with self.assertLogs(self.log, level="WARNING") as seen:
+            self.assertIsNone(SR.resolve_row("Stager 'x'", "json", "NoSuchDecoder_e", "decode", log=self.log))
+        self.assertIn("json", seen.output[0])
+        self.assertIn("NoSuchDecoder_e", seen.output[0])
 
 
 class TestResolvedTables(unittest.TestCase):

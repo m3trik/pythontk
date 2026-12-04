@@ -1,6 +1,21 @@
 # pythontk — Changelog
 
 ## 2026
+- **2026-12-04 -- Fixed: one record JSON cannot carry no longer stops an export (`core_utils/engines/scene_export/export_snapshot.py`, `scene_records.py`).** A record's text was encoded outside the isolated write, so a payload JSON cannot carry (a key that is a tuple) raised out of `ExportSnapshot.commit` and skipped every later record and the handoff block; a scoped assembly raised the same way from its whole-scene comparison. That record now fails alone, left as stored and reported. A deliverable record holding NaN or Infinity was written as invalid JSON, which Unity and a browser refuse whole (in a GLB, the whole file): `RecordSpec.encode` and `SceneRecords.put_glb_block` now refuse it, naming the record.
+  - Tests: `test_export_snapshot.py` `TestEachWriteIsIsolated` (four cases), `test_scene_records.py` `test_a_deliverable_record_refuses_a_number_that_is_not_finite` and `test_put_glb_block_refuses_a_number_that_is_not_finite`: each failed on the old code.
+
+- **2026-12-04 -- Fixed: an excluded record stays out of the export when the scene's stored copy cannot be decoded (`core_utils/engines/scene_export/export_snapshot.py` `_withhold_stored`).** Presence was decided by what this reader made of the copy, so a copy of a newer version, or damaged text, read as none: the exclusion skipped it and it shipped on the carrier. It is cleared by presence, and the restore writes back the stored text exactly.
+  - Tests: `test_export_snapshot.py` `test_a_copy_this_reader_cannot_decode_ships_none_and_comes_back_whole` failed on the old code (four subtests).
+
+- **2026-12-04 -- Fixed: an installed exporter module that fails to load says so (`core_utils/engines/scene_export/scene_records.py` `SceneRecords.resolve_row`).** Any import failure was debug-logged as an uninstalled subsystem, so a syntax error or a broken import of its own silently dropped that tool's record. Only a module that is not installed stays quiet; any other failure is one warning naming the module and the error.
+  - Tests: `test_scene_record_rows.py` `test_an_installed_module_that_fails_to_load_warns_once` failed on the old code.
+
+- **2026-12-04 -- Fixed: merging scenes keeps the other scene's entries that have no id (`core_utils/engines/scene_export/record_transfer.py` `RecordTransfer.union`).** Every id-less entry matched this scene's first id-less one and was dropped, an arriving duplicate was kept twice, and an id that is a list raised `TypeError`. An entry without a usable id matches nothing and arrives; arriving entries are de-duplicated.
+  - Tests: `test_scene_records.py` `test_a_stack_entry_without_an_id_never_matches` failed on the old code.
+
+- **2026-12-04 -- Fixed: a damaged or foreign export manifest reads as unreadable (`core_utils/engines/scene_export/scene_data_sidecar.py` `_load_manifest`).** JSON that is not an object, or whose hierarchy paths are not a list of names, was returned as a manifest and crashed the hierarchy check (`AttributeError`, `TypeError`). It is skipped like text that does not parse, and the `.prev` baseline is tried.
+  - Tests: `test_scene_data_sidecar.py` `test_a_record_of_another_shape_reads_as_one_that_does_not_parse` failed on the old code; with the three files above the four pass (259).
+
 - **2026-12-04 -- Fixed: a GLB rewrite that fails part way leaves the file as it was (`file_utils/mesh_convert/glb/edit.py` `GlbEdit.write`).** A full rewrite opened the GLB for writing in place, so a write that failed (a full disk) left it truncated, and `fbx_to_glb`, `usd_to_glb` and `GlbLods.merge` returned it as a success. It is streamed into a `.part` beside the file and promoted once complete (`FileUtils.atomic_write`).
   - Tests: `test_mesh_convert.py` `test_a_full_rewrite_that_fails_part_way_leaves_the_file_whole` failed on the old code (the file was cut to 32 bytes).
 
