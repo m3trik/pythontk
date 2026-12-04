@@ -407,6 +407,42 @@ class TestStage(unittest.TestCase):
         )
         self.assertEqual(len(gltf["materials"]), 3)
 
+    def test_a_look_worn_only_double_sided_is_written_once(self):
+        """The look as read was written, then a double-sided copy beside it, so
+        a look every mesh wears double-sided (a DCC's export default) left an
+        unused single-sided material in the GLB; and a mesh bound to a look
+        glTF cannot state (no UsdPreviewSurface) lost its double side
+        (2026-12-04 release review)."""
+        from pxr import Usd, UsdGeom, UsdShade
+
+        path = os.path.join(self.out, "sided_once.usda")
+        stage = Usd.Stage.CreateNew(path)
+        UsdGeom.Xform.Define(stage, "/root")
+        sheet = UsdShade.Material.Define(stage, "/root/Looks/Sheet")
+        surface = UsdShade.Shader.Define(stage, "/root/Looks/Sheet/surface")
+        surface.CreateIdAttr("UsdPreviewSurface")
+        sheet.CreateSurfaceOutput().ConnectToSource(surface.ConnectableAPI(), "surface")
+        bare = UsdShade.Material.Define(stage, "/root/Looks/Bare")  # no surface glTF can read
+        for name, look in (("fin", sheet), ("web", sheet), ("vane", bare)):
+            mesh = UsdGeom.Mesh.Define(stage, f"/root/{name}")
+            mesh.CreatePointsAttr([(0, 0, 0), (1, 0, 0), (0, 1, 0)])
+            mesh.CreateFaceVertexCountsAttr([3])
+            mesh.CreateFaceVertexIndicesAttr([0, 1, 2])
+            mesh.CreateDoubleSidedAttr(True)
+            UsdShade.MaterialBindingAPI.Apply(mesh.GetPrim()).Bind(look)
+        stage.GetRootLayer().Save()
+        gltf, _ = _read_glb(ptk.MeshConvert.usd_to_glb(path, os.path.join(self.out, "sided_once.glb")))
+        worn = {}
+        for mesh in gltf["meshes"]:
+            material = gltf["materials"][mesh["primitives"][0]["material"]]
+            worn[mesh["name"]] = (material.get("name"), material.get("doubleSided", False))
+        self.assertEqual(worn, {"fin": ("Sheet", True), "web": ("Sheet", True), "vane": ("default", True)})
+        self.assertEqual(
+            sorted((m.get("name"), m.get("doubleSided", False)) for m in gltf["materials"]),
+            [("Sheet", True), ("default", True)],
+            "each material written is worn",
+        )
+
     def test_each_mesh_wears_its_own_material_of_a_shared_name(self):
         """Each asset of a composed stage may name its material alike (two
         Looks/Metal): each mesh wears its own (2026-12-04 review: both wore

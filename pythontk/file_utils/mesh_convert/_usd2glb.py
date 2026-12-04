@@ -267,12 +267,15 @@ class _UsdToGlb:
         document: Dict[str, Any] = {}  # the materials the meshes wear, read as they bind them
         looks: Dict[str, Tuple[Optional[int], bool]] = {}  # material prim -> (index, its own doubleSided)
         sides: Dict[Tuple[str, bool], int] = {}  # (material prim, doubleSided written) -> index
+        unworn: Dict[str, int] = {}  # material prim -> its material as read, until a mesh wears it
 
         def material_of(prim, double_sided: bool) -> Optional[int]:
             # By prim, not name: each asset of a composed stage may name its
             # own material alike; an instance's material is read once. USD
             # states doubleSided on the mesh, glTF on the material, so a look
-            # worn both ways is written once per side. No look: glTF's default
+            # worn both ways is written once per side: the first mesh to wear
+            # it takes the material as read, sided as it needs, and only the
+            # other side is a copy. No look glTF can state: glTF's default
             # material, double-sided where the mesh is.
             if prim is None:
                 if not double_sided:
@@ -287,17 +290,23 @@ class _UsdToGlb:
                 index = UsdMaterials.read_material(prim, document, uv_sets, resolve=True)
                 looks[path] = (index, bool(index is not None and document["materials"][index].get("doubleSided")))
                 if index is not None:
-                    sides[(path, looks[path][1])] = index
+                    unworn[path] = index
             index, own = looks[path]
             if index is None:
-                return None
+                return material_of(None, double_sided)
             key = (path, own or double_sided)
             if key not in sides:
-                worn = {k: v for k, v in document["materials"][index].items() if k != "doubleSided"}
-                if key[1]:
-                    worn["doubleSided"] = True
-                document["materials"].append(worn)
-                sides[key] = len(document["materials"]) - 1
+                first = unworn.pop(path, None)
+                if first is not None:
+                    if key[1]:
+                        document["materials"][first]["doubleSided"] = True
+                    sides[key] = first
+                else:
+                    worn = {k: v for k, v in document["materials"][index].items() if k != "doubleSided"}
+                    if key[1]:
+                        worn["doubleSided"] = True
+                    document["materials"].append(worn)
+                    sides[key] = len(document["materials"]) - 1
             return sides[key]
 
         gltf: Dict[str, Any] = {
