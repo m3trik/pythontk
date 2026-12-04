@@ -1023,6 +1023,7 @@ class SceneExporterBase(LoggingMixin):
         """:meth:`_state_usd_materials`' work, inside its guard."""
         import copy
         import shutil
+        from urllib.parse import quote
 
         entries, search_dirs, walk_root = read_inputs()
         names = [i.get("uri") for i in record.get("images") or [] if i.get("uri")]
@@ -1062,7 +1063,9 @@ class SceneExporterBase(LoggingMixin):
                     missing.append(uri)
                     continue
                 self.logger.warning(f"USD: {uri} could not be copied ({error}); the copy already there is kept.")
-            image["uri"] = "./textures/" + ptk.MaterialFamilies.file_name(uri)
+            # The record names a file as it is; a glTF uri is percent-encoded (its
+            # reader decodes), so a name holding a percent sign stays that file's.
+            image["uri"] = "./textures/" + quote(ptk.MaterialFamilies.file_name(uri))
             placed += 1
         written_materials = ptk.UsdMaterials.write(written, document, uv_sets=uv_sets, only_existing=True)
         self.logger.info(

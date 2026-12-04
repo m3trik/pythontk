@@ -343,6 +343,11 @@ class ExportSnapshot:
         #: :attr:`RecordSpec.transient` record produced, which the scene never
         #: holds.
         self.scene_wide: Dict[str, Optional[Record]] = {}
+        #: Keys of a scoped assembly whose record for the whole scene JSON
+        #: cannot carry (:meth:`_assemble_scene_wide`): the scene keeps what
+        #: it stored, which :meth:`commit` reads into :attr:`scene_wide`
+        #: before it writes.
+        self._as_stored: Set[str] = set()
 
     # ---------------------------------------------------------------- assemble
     @classmethod
@@ -493,7 +498,9 @@ class ExportSnapshot:
         Silent (:meth:`_silenced`): what a producer says here is either said
         already, about a node the write ships, or about one it does not --
         and the export log is the deliverable's. A producer that fails keeps
-        the narrow copy (logged)."""
+        the narrow copy (logged). A whole-scene record JSON cannot carry (a
+        number that is not finite) cannot be put back: the scene keeps the
+        copy it stored (:attr:`_as_stored`, logged)."""
         whole = replace(
             self.ctx, scope=None, nodes=None, records=dict(self.ctx.records), notes=[]
         )
@@ -505,9 +512,6 @@ class ExportSnapshot:
                     result = table[spec](whole)
                 records = self._records_of(spec, result)
                 own = next((r for r in records if r.spec.key == spec.key), None)
-                shipped = self.produced.get(spec.key)
-                # Compared in here: a payload JSON cannot carry has no text.
-                narrowed = (own.text if own else None) != (shipped.text if shipped else None)
             except Exception:  # noqa: BLE001 - the write's own copy still ships
                 logger.warning(
                     "Scene record %r was not produced for the whole scene; the "
@@ -516,7 +520,24 @@ class ExportSnapshot:
                     exc_info=True,
                 )
                 continue
-            if narrowed:
+            shipped = self.produced.get(spec.key)
+            # Compared by text, and a payload JSON cannot carry has none.
+            try:
+                shipped_text = shipped.text if shipped else None
+            except Exception:  # noqa: BLE001 - its write fails alone, the stored copy untouched
+                continue
+            try:
+                own_text = own.text if own else None
+            except Exception as error:  # noqa: BLE001
+                logger.warning(
+                    "Scene record %r, as the whole scene produces it, cannot be "
+                    "written (%s); the scene keeps the copy it stored.",
+                    spec.key,
+                    error,
+                )
+                self._as_stored.add(spec.key)
+                continue
+            if own_text != shipped_text:
                 self.scene_wide[spec.key] = own
 
     @staticmethod
@@ -673,6 +694,7 @@ class ExportSnapshot:
             store.migrate()
         except Exception:  # noqa: BLE001
             logger.warning("Scene records were not migrated.", exc_info=True)
+        self._keep_stored(store)
         if self.ctx.mode != ExportContext.AUTHORING:
             self._withhold_stored(store)
             if self.ctx.nodes is not None:
@@ -713,6 +735,22 @@ class ExportSnapshot:
             logger.debug("Handoff record not stamped.", exc_info=True)
         return self.written
 
+    def _keep_stored(self, store) -> None:
+        """Keep in :attr:`scene_wide` the stored text of each record whose
+        whole-scene copy JSON cannot carry (:attr:`_as_stored`), read before
+        the write replaces it: the restore puts back exactly what the scene
+        held (cleared where it held none), as an unscoped export, whose write
+        of that record fails, leaves it."""
+        while self._as_stored:
+            key = self._as_stored.pop()
+            spec = SceneRecords.resolve(key)
+            try:
+                text = spec.read_text(store)
+            except Exception:  # noqa: BLE001 - an unreadable copy stays as the write leaves it
+                logger.debug("Scene record %r not read.", key, exc_info=True)
+                continue
+            self.scene_wide[key] = _StoredRecord(spec, spec.decode(text), text) if text else None
+
     def _withhold_stored(self, store) -> None:
         """Clear for the write each stored record ``ctx.withheld`` or
         ``ctx.excluded`` names that this assembly did not produce (it never
@@ -738,15 +776,20 @@ class ExportSnapshot:
     def _narrow_stored(self, store) -> None:
         """Narrow each export-scoped record *store* holds that this assembly
         did not produce (:attr:`RecordSpec.nodes`) to the nodes the write
-        ships, as :meth:`commit` writes it, keeping the stored copy in
-        :attr:`scene_wide`. A record its producer failed for stays as stored."""
+        ships, as :meth:`commit` writes it, keeping the stored text in
+        :attr:`scene_wide` (put back exactly, never encoded again: a scene
+        saved before a delivered record refused NaN can store one that states
+        it). A narrowed copy JSON cannot carry ships none (logged), never the
+        whole stored copy in its place. A record its producer failed for
+        stays as stored."""
         for spec in SceneRecords.deliverable():
             if not spec.export_scoped or spec.nodes is None:
                 continue
             if spec.key in self.produced or spec.key in self.failed:
                 continue
             try:
-                stored = spec.load(store, None)
+                text = spec.read_text(store)
+                stored = spec.decode(text)
             except Exception:  # noqa: BLE001 - an unreadable copy ships as it is
                 logger.debug("Scene record %r not read.", spec.key, exc_info=True)
                 continue
@@ -759,10 +802,18 @@ class ExportSnapshot:
             narrowed = self.ctx.narrowed(spec, stored)
             if narrowed is stored:
                 continue
-            self.scene_wide[spec.key] = Record(spec, stored)
-            self.produced[spec.key] = (
-                Record(spec, narrowed) if narrowed is not None else None
-            )
+            shipped = Record(spec, narrowed) if narrowed is not None else None
+            try:
+                _ = shipped.text if shipped is not None else None  # encoded now: it raises here
+            except Exception as error:  # noqa: BLE001 - JSON cannot carry it
+                logger.warning(
+                    "Scene record %r is not shipped: %s The scene keeps its copy.",
+                    spec.key,
+                    error,
+                )
+                shipped = None
+            self.scene_wide[spec.key] = _StoredRecord(spec, stored, text)
+            self.produced[spec.key] = shipped
 
     # ------------------------------------------------------------------- reads
     @property

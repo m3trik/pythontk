@@ -1980,10 +1980,10 @@ class TestRecordTransfer(SceneRecordsCase):
 
     def test_a_stack_entry_without_an_id_never_matches(self):
         """An entry with no merge key, or one that cannot key a match (a
-        list), arrives: id-less entries all matched under ``None``, so the
-        other scene's were dropped ("None kept as this scene has it"), and an
-        unhashable id raised. The arriving entries are de-duplicated by id;
-        this scene's own stay as they are. Added: 2026-12-04"""
+        list), is told apart by its content: id-less entries all matched
+        under ``None``, so the other scene's were dropped ("None kept as this
+        scene has it"), and an unhashable id raised. The arriving entries are
+        de-duplicated; this scene's own stay as they are. Added: 2026-12-04"""
         own = [{"id": "a"}, {"v": 9}]
         other = [{"id": "a"}, {"id": "b"}, {"v": 7}, {"id": "b"}]
         ctx = TransferContext()
@@ -1993,7 +1993,20 @@ class TestRecordTransfer(SceneRecordsCase):
         merged = RecordTransfer.union(
             [{"id": ["x"]}], [{"id": ["x"]}, {"id": "c"}], SR.SMART_BAKE_SESSIONS, ctx
         )
-        self.assertEqual(merged, [{"id": ["x"]}, {"id": "c"}, {"id": ["x"]}])
+        self.assertEqual(merged, [{"id": "c"}, {"id": ["x"]}], "the same entry is here already")
+
+    def test_an_entry_without_an_id_is_merged_once(self):
+        """An entry with no usable merge key is told apart by its content:
+        merged again, it is the one already here. It matched nothing, so
+        every merge of the same scene added another copy of it."""
+        ctx = TransferContext()
+        merged = [{"id": "a"}]
+        for _ in range(3):
+            merged = RecordTransfer.union(
+                merged, [{"v": 7}, {"id": ["x"]}, {"v": 7}], SR.SMART_BAKE_SESSIONS, ctx
+            )
+        self.assertEqual(merged, [{"v": 7}, {"id": ["x"]}, {"id": "a"}])
+        self.assertEqual(ctx.notes, [])
 
     def test_an_own_record_is_never_written(self):
         SR.HIERARCHY_BASELINE.save(DictStore, {"format": 1, "paths": ["mine"]})

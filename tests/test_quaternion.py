@@ -186,6 +186,15 @@ class QuaternionTest(unittest.TestCase):
             for u in (0.0, 0.25, 0.5, 0.9, 1.0):
                 self.assertEqual(arc(u), Q.slerp(a, b, u))
 
+    def test_a_key_that_is_not_a_number_reads_as_not_a_number(self):
+        """A converter writes NaN keys for a transform it cannot decompose (a
+        zero scale). Read between a rotation and such a key, the arc divided
+        by zero; it reads as not a number, as any arithmetic on one does."""
+        nan = float("nan")
+        for a, b in (((0.0, 0.0, 0.0, 1.0), (nan,) * 4), ((nan,) * 4, (0.0, 0.0, 0.0, 1.0))):
+            got = Q.slerp(a, b, 0.5)
+            self.assertTrue(all(math.isnan(c) for c in got), got)
+
     def test_look_rotation_turns_z_to_forward_with_y_kept_up(self):
         def axes(q):
             m = Q.to_matrix(q)

@@ -523,6 +523,70 @@ class TestEachWriteIsIsolated(_Case):
         self.assertEqual(SR.SHOTS.read_text(_Store), shots.text, "the others still ship")
 
 
+class TestAStoredCopyThatStatesNan(_Case):
+    """A scene saved before a delivered record refused NaN can store one that
+    states it. A write that narrows such a copy, or whose whole-scene record
+    states it, kept a decoded copy to put back and encoded it again: the
+    encode now refuses, so the restore failed and the scene was left holding
+    the narrowed copy, the other nodes' entries gone. The scene's text comes
+    back exactly, never encoded again. Added: 2026-12-04"""
+
+    NODES = frozenset({"KEEP", "KEEP_shadow"})
+
+    @staticmethod
+    def _stored(nan_on):
+        payload = dict(_shadows("KEEP_shadow", "OTHER_shadow"), version=SR.SHADOWS.version)
+        next(p for p in payload["planes"] if p["name"] == nan_on)["intensity"] = float("nan")
+        text = json.dumps(payload)
+        SR.SHADOWS.write_text(_Store, text)
+        return text
+
+    def _handoff(self):
+        return ExportContext(mode=ExportContext.HANDOFF, scope=("|KEEP",), nodes=self.NODES)
+
+    def test_a_hand_off_puts_back_a_stored_copy_that_states_nan(self):
+        """NaN on an entry the write does not ship: the narrowed copy ships."""
+        text = self._stored("OTHER_shadow")
+        snap = ExportSnapshot.assemble({}, self._handoff())
+        snap.commit(_Store)
+        self.assertEqual([p["name"] for p in SR.SHADOWS.load(_Store)["planes"]], ["KEEP_shadow"])
+        snap.restore_scene_wide(_Store)
+        self.assertEqual(SR.SHADOWS.read_text(_Store), text)
+
+    def test_a_narrowed_copy_that_states_nan_ships_none_and_comes_back(self):
+        """NaN on an entry the write ships: a delivered record refuses it, so
+        none of the record ships (said) -- never the whole stored copy, with
+        the entries of nodes that do not ship."""
+        text = self._stored("KEEP_shadow")
+        snap = ExportSnapshot.assemble({}, self._handoff())
+        with self.assertLogs("pythontk", level="WARNING") as logs:
+            snap.commit(_Store)
+        self.assertIsNone(SR.SHADOWS.read_text(_Store))
+        self.assertIn("not finite", "\n".join(logs.output))
+        snap.restore_scene_wide(_Store)
+        self.assertEqual(SR.SHADOWS.read_text(_Store), text)
+
+    def test_a_scoped_export_puts_back_the_stored_copy_when_the_whole_scenes_states_nan(self):
+        """The producer's record for the whole scene cannot be written back,
+        so the scene keeps what it stored -- as an unscoped export, whose
+        write of it fails, leaves it -- and none where it stored none."""
+        planes = [{"name": "KEEP_shadow"}, {"name": "OTHER_shadow", "intensity": float("nan")}]
+        producers = {
+            SR.SHADOWS: lambda ctx: SR.SHADOWS.make({"unit_scale": 0.01, "planes": [dict(p) for p in planes]})
+        }
+        ctx = ExportContext(scope=("|KEEP",), nodes=self.NODES)
+        for text in (self._stored("OTHER_shadow"), None):
+            with self.subTest(stored=bool(text)):
+                if text is None:
+                    _Store.data = {}
+                with self.assertLogs("pythontk", level="WARNING"):
+                    snap = ExportSnapshot.assemble(producers, ctx)
+                snap.commit(_Store)
+                self.assertEqual([p["name"] for p in SR.SHADOWS.load(_Store)["planes"]], ["KEEP_shadow"])
+                snap.restore_scene_wide(_Store)
+                self.assertEqual(SR.SHADOWS.read_text(_Store), text)
+
+
 class TestWriterUnits(_Case):
     """The writer states its unit, once; every producer labels its record with
     it and converts nothing. Measured 2026-10-17: Blender's native glTF writer

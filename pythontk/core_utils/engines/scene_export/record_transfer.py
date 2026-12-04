@@ -467,8 +467,9 @@ class RecordTransfer:
         A mapping unites by key.  A list unites by ``spec.merge_key`` (or by
         equality without one) with the other scene's new entries FIRST, so a
         LIFO stack's newest -- the scene's own -- stays on top; an entry
-        whose merge key is missing, null or unhashable matches nothing and
-        arrives, and the arriving entries are de-duplicated by identity.
+        whose merge key is missing, null or unhashable is told apart by its
+        content (merged again, it is the one already here), and the arriving
+        entries are de-duplicated by identity.
         The scene's own entries stay as they are.  Either side absent adopts
         the other.
         """
@@ -487,26 +488,24 @@ class RecordTransfer:
             field_name = spec.merge_key
 
             def ident(entry: Any) -> Any:
-                """The entry's identity; ``None`` -- it matches nothing --
-                for a merge key that is missing, null or unhashable."""
+                """The entry's identity: its merge key, else -- one that is
+                missing, null or unhashable -- its content, in a tuple no
+                key's value can equal."""
                 if field_name and isinstance(entry, Mapping):
                     found = entry.get(field_name)
                     try:
                         hash(found)
                     except TypeError:
-                        return None
-                    return found
-                return json.dumps(entry, sort_keys=True, default=str)
+                        found = None
+                    if found is not None:
+                        return found
+                return (json.dumps(entry, sort_keys=True, default=str),)
 
             mine = {ident(e): e for e in own}
-            mine.pop(None, None)
             fresh = []
             seen = set()
             for entry in other:
                 key = ident(entry)
-                if key is None:
-                    fresh.append(entry)
-                    continue
                 if key in seen:
                     continue
                 seen.add(key)

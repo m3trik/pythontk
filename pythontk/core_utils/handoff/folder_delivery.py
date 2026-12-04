@@ -51,6 +51,7 @@ from pythontk.core_utils.handoff.app_handoff import (
     Payload,
 )
 
+
 class FolderDeliverer(Deliverer):
     """Copy the payload's file into a folder (see the module docstring).
 

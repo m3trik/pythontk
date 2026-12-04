@@ -13,6 +13,18 @@
 - **2026-12-04 -- Fixed: a USD asset's look layer adds opinions over the root prim instead of defining it, and an OBJ of another layout is refused (`file_utils/usd/asset.py`).** Defining the material scope turned the look layer's root into a `def`, a second definition of the geometry layer's prim. An OBJ that is not triangles of `a//a` corners was read as other faces (three quads as four wrong triangles); it now raises `ValueError` naming the file.
   - Tests: `test_usd_asset.py` `test_the_look_layer_adds_its_materials_over_the_root` and `test_an_obj_of_a_layout_the_reader_does_not_read_is_refused` failed on the old code.
 
+- **2026-12-04 -- Fixed: a scoped export puts back a stored scene record that states a number JSON cannot carry (`core_utils/engines/scene_export/export_snapshot.py` `ExportSnapshot._narrow_stored`, `_assemble_scene_wide`, `_keep_stored`).** The same day's fix that lets a record fail alone read the stored copy back through `encode`, which refuses NaN and Infinity: a scene whose stored record states one kept the narrowed copy after a scoped write, and kept the scoped copy where the whole scene's could not be written. The stored text is now put back as it was read; a narrowed copy that cannot be written ships nothing, and says so.
+  - Tests: `tests/test_export_snapshot.py` `TestAStoredCopyThatStatesNan` (three cases, each failed on the old code).
+
+- **2026-12-04 -- Fixed: merging a record twice keeps one copy of an entry without an id (`core_utils/engines/scene_export/record_transfer.py` `RecordTransfer.union`).** An entry whose merge key is missing, null or unhashable was appended on every merge. It is now told by its whole content.
+  - Tests: `tests/test_scene_records.py` `test_an_entry_without_an_id_is_merged_once` (three copies on the old code).
+
+- **2026-12-04 -- Fixed: a rotation key that is not a number samples as not a number (`math_utils/quaternion.py` `Quaternion.arc`).** It raised `ZeroDivisionError` in the slerp `GlbReader.sample` takes since the same day.
+  - Tests: `tests/test_quaternion.py` `test_a_key_that_is_not_a_number_reads_as_not_a_number`.
+
+- **2026-12-04 -- Fixed: a USD export names a map whose file name holds a percent sign as the file is named (`core_utils/engines/scene_export/scene_exporter.py` `_write_usd_materials`).** The record names a file as it is, and the USD writer percent-decodes a glTF `uri` since the same day, so `bark%20side.png` was written into the layer as `bark side.png`. The exporter percent-encodes the name where it builds the glTF document.
+  - Tests: `tests/test_scene_exporter.py` `test_a_map_whose_name_holds_a_percent_sign_is_named_as_the_file_is`; with the snapshot, record, quaternion and USD material files: 499 passed.
+
 - **2026-12-04 -- Fixed: LOD switch heights are held to one per level, falling within 0..1 (`file_utils/lod_chain.py` `LodChain.record_groups`, `lod_record.py` `LodGroupEntry.validate`).** `record_groups` wrote whatever its `heights_of` gave, and the record's validation passed any list. `record_groups` now raises `ValueError` naming the group (both hosts' readers already fall back to the default ladder), and validation reports a count that misses the levels or heights `check_heights` refuses.
   - Tests: `test_lod_chain.py` `test_heights_that_miss_a_level_or_do_not_fall_within_the_screen_are_refused` and the new `test_lod_record.py` (the error case) failed on the old code.
 
