@@ -68,6 +68,35 @@ class FolderDeliveryTest(unittest.TestCase):
         self.assertTrue(os.path.abspath(result["file"]).startswith(os.path.abspath(self.target)))
         self.assertEqual(os.path.basename(result["file"]), "a_b_c.obj")
 
+    def test_a_subfolder_that_cannot_be_made_is_a_logged_failure(self):
+        """A subfolder the OS refuses (here a file already holds its name; on
+        Windows also ``Models?/a|b``) is a handled failure, logged, never an
+        OSError out of the delivery."""
+        with open(os.path.join(self.target, "Models"), "w", encoding="utf-8") as f:
+            f.write("a file, not a folder")
+        bridge = self._bridge()
+        with mock.patch.object(bridge.logger, "error") as error:
+            self.assertIsNone(bridge.send(self.model, params={"SUBDIR": "Models"}))
+        self.assertTrue(error.called)
+
+    def test_a_name_in_any_script_keeps_its_letters(self):
+        """Two files named in a non-Latin script both came out ``Export`` and
+        the second overwrote the first in the folder. Letters, the combining
+        marks that ride them and digits of any script stay; an ASCII name comes
+        out as it always did. The names are built from code points: this
+        repo's text is English only."""
+        katakana = "".join(map(chr, (0x30ED, 0x30DC, 0x30C3, 0x30C8)))
+        cyrillic = "".join(map(chr, (0x0420, 0x043E, 0x0431, 0x043E, 0x0442)))
+        # Devanagari vowel signs and a decomposed accent are marks, not letters:
+        # dropping one leaves another word.
+        devanagari = "".join(map(chr, (0x0939, 0x093F, 0x0928, 0x094D, 0x0926, 0x0940)))
+        for name in (katakana, cyrillic + " 2", devanagari, "Cafe" + chr(0x0301)):
+            self.assertEqual(FolderDeliverer.sanitize_name(name), name)
+        self.assertEqual(FolderDeliverer.sanitize_name("a/b:c"), "a_b_c")
+        self.assertEqual(FolderDeliverer.sanitize_name("  my  robot!. "), "my robot")
+        self.assertEqual(FolderDeliverer.sanitize_name(chr(0xBF) + "?"), "Export")
+        self.assertEqual(FolderDeliverer.sanitize_name(None), "Export")
+
     def test_a_missing_folder_is_refused_before_anything_is_made(self):
         bridge = self._bridge(folder=os.path.join(self.root, "nowhere"))
         self.assertIsNone(bridge.send(self.model))

@@ -1062,7 +1062,8 @@ class ScriptLaunchDeliverer(Deliverer):
     def render(
         self, bridge: HandoffBridge, payload: Payload, request: HandoffRequest
     ) -> Optional[str]:
-        """Return the rendered script body for *request*'s template, or ``None`` on miss."""
+        """Return the rendered script body for *request*'s template, or ``None``
+        (logged) when it is missing or not saved as UTF-8."""
         template_path = self._template_path(request.template)
         if not template_path.is_file():
             available = sorted(
@@ -1076,9 +1077,15 @@ class ScriptLaunchDeliverer(Deliverer):
                 f"Available: {available}"
             )
             return None
-        return script_template.ScriptTemplate.render_template(
-            template_path, self._context(bridge, payload, request)
-        )
+        context = self._context(bridge, payload, request)
+        try:
+            return script_template.ScriptTemplate.render_template(template_path, context)
+        except UnicodeDecodeError:
+            bridge.logger.error(
+                f"Template '{template_path}' is not saved as UTF-8: save it as UTF-8 "
+                "and send again."
+            )
+            return None
 
 
 class ScriptRunDeliverer(ScriptLaunchDeliverer):

@@ -1,6 +1,18 @@
 # pythontk — Changelog
 
 ## 2026
+- **2026-12-04 -- Fixed: a script template inserts each value exactly as given (`str_utils/_str_utils.py` `StrUtils.replace_delimited`).** The fill ran one `str.replace` per key, so a value that spelled another placeholder (a typed value, a file path) was filled a second time, and with an empty suffix a short key ate the start of a longer one. It is one pass now: each value goes in as it is, and the longer token wins.
+  - Tests: `test_str.py` `test_replace_delimited_never_rescans_an_inserted_value` and `test_replace_delimited_prefers_the_longer_token` failed on the old code (`"A = '2'" != "A = '__B__'"`, `'1B 1' != '2 1'`).
+
+- **2026-12-04 -- Fixed: a script not saved as UTF-8 no longer breaks a panel's script list (`core_utils/handoff/script_template.py`, `core_utils/handoff/app_handoff.py`).** `declared_values` and `declared_rows` raised `UnicodeDecodeError` out of every listing; a declaration is ASCII, so both now read past a character that does not decode. Rendering stays strict (a replaced character inside a string literal would run a wrong script): `ScriptLaunchDeliverer.render` logs one error that says to save the script as UTF-8, and the send returns nothing.
+  - Tests: `test_bridge.py` `test_a_script_saved_in_another_encoding_still_lists` and `test_a_template_not_saved_as_utf8_is_refused_with_its_fix` failed on the old code (`UnicodeDecodeError`).
+
+- **2026-12-04 -- Fixed: a folder delivery logs a subfolder it cannot make, and a file name in any script keeps its letters (`core_utils/handoff/folder_delivery.py`).** `os.makedirs` sat outside the handled block, so a refused subfolder raised out of the send. `sanitize_name` kept ASCII only, so two files named in a non-Latin script both became `Export` and the second replaced the first; letters, the combining marks that ride them and digits of any script now stay, and an ASCII name comes out as before.
+  - Tests: `test_folder_delivery.py` `test_a_subfolder_that_cannot_be_made_is_a_logged_failure` (`FileExistsError`) and `test_a_name_in_any_script_keeps_its_letters` (`'Export'`, then a name without its vowel signs) failed on the old code; the file passes (17).
+
+- **2026-12-04 -- Fixed: an RPC client connects straight to its local plugin, never through a proxy (`net_utils/rpc/client.py`).** `urlopen` sends a request through a configured proxy even when it is for `127.0.0.1`: with `HTTP_PROXY` set, every call failed, and the bearer token and the script text went to the proxy. `ping`, `invoke` and `describe` now open through one proxy-free opener (`RpcClient._open`).
+  - Tests: `test_rpc.py` `test_a_loopback_call_never_goes_through_a_proxy` failed on the old code (`ping()` returned False); with `test_str.py`, `test_bridge.py`, `test_folder_delivery.py` and `test_plugin_core.py` the five files pass (513, 2 skipped).
+
 - **2026-12-04 -- Tests: two checks pass on the Linux runner (`tests/test_material_reading.py`, `tests/test_img.py`).** Two spellings of a map's file are one path by the running platform's own rule (`os.path.normcase`), and the test spelled the second the Windows way everywhere: it now folds it as the platform it runs on would. Radiance HDR is written through OpenCV, an optional dependency the CI runners lack: the alpha-drop test writes it only where cv2 is installed, as the file's other cv2 tests do.
   - Tests: both failed on the Ubuntu runner (PR 103) and in a Linux copy of the old tree (cv2 hidden for the second); both pass there and on Windows, where the two files pass (474).
 

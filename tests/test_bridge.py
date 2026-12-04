@@ -206,6 +206,27 @@ class TemplatesTest(unittest.TestCase):
         )
         self.assertEqual(script_template.ScriptTemplate.declared_rows(self.tmp / "nope.py"), [])
 
+    def test_a_script_saved_in_another_encoding_still_lists(self):
+        """A person's script saved as cp1252 (an accented letter in a comment)
+        raised UnicodeDecodeError out of every declaration reader, so one file
+        took down a panel's whole script list. Declarations are ASCII: they
+        read through a character that does not decode. The render stays
+        strict (a replaced character in a string literal would run a wrong
+        script)."""
+        path = self.tmp / "mine.py"
+        path.write_bytes(
+            "# Café lighting pass\n"
+            "BRIDGE_MODES = ('send_to',)\n"
+            "# Row: __GAIN__ float 0.5\n".encode("cp1252")
+        )
+        st = script_template.ScriptTemplate
+        self.assertEqual(st.declared_modes(path), (SEND_TO,))
+        self.assertEqual(st.template_modes(path), (SEND_TO,))
+        self.assertEqual(st.list_template_modes(self.tmp), [("mine", SEND_TO)])
+        self.assertEqual([r["key"] for r in st.declared_rows(path)], ["GAIN"])
+        with self.assertRaises(UnicodeDecodeError):
+            st.render_template(path, {"GAIN": "1.0"})
+
     def test_declared_values_is_none_when_unannotated(self):
         """``None`` (not ``()``) has to survive the split from ``declared_modes``."""
         self.assertIsNone(
@@ -654,6 +675,24 @@ class HandoffSendTest(unittest.TestCase):
         result = br.send(template="does_not_exist", mode=SEND_TO)
         self.assertIsNone(result)
         self.assertEqual(self.launched, [])
+
+    def test_a_template_not_saved_as_utf8_is_refused_with_its_fix(self):
+        """A script saved in another encoding is a handled failure: one error
+        naming the file and the fix, nothing launched, never a
+        UnicodeDecodeError at the caller."""
+        path = self.tmp / "legacy.py"
+        path.write_bytes(
+            "BRIDGE_MODES = ('send_to',)\n# Café\nFBX = r\"__FBX_PATH__\"\n".encode("cp1252")
+        )
+        br = self._bridge()
+        with mock.patch.object(br.logger, "error") as error:
+            result = br.send(template="legacy", mode=SEND_TO)
+        self.assertIsNone(result)
+        self.assertEqual(self.launched, [])
+        self.assertEqual(error.call_count, 1)
+        message = error.call_args[0][0]
+        self.assertIn(str(path), message)
+        self.assertIn("save it as UTF-8", message)
 
     def test_empty_selection_aborts(self):
         br = self._bridge()

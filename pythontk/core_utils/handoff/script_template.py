@@ -199,9 +199,12 @@ class ScriptTemplate(_ScriptTemplateInternal):
         ``None`` means the file declares nothing (or is unreadable) -- distinct from an
         empty tuple, and the distinction is the point: :meth:`template_modes` may assume
         a mode for an UNANNOTATED template, but must never override an explicit one.
+
+        A file saved in another encoding still reads: a declaration is ASCII, so a
+        character that does not decode as UTF-8 (in a comment) is replaced.
         """
         try:
-            text = Path(template_path).read_text(encoding="utf-8")
+            text = Path(template_path).read_text(encoding="utf-8", errors="replace")
         except OSError:
             return None
         m = _ScriptTemplateInternal._mode_field_re(field).search(text)
@@ -251,7 +254,8 @@ class ScriptTemplate(_ScriptTemplateInternal):
         shows its own rows in the panel that runs it, where a panel's registry
         knows only the built-in ones; the panel reads them without running the
         script. A line that does not parse is skipped (one typo never hides the
-        script), as is a key's second declaration. An option is an unquoted
+        script), as is a key's second declaration; a file saved in another
+        encoding reads as :meth:`declared_values` reads it. An option is an unquoted
         ``name=value``; a quoted default or label holding ``=`` is the
         default or the label.
 
@@ -269,7 +273,7 @@ class ScriptTemplate(_ScriptTemplateInternal):
             parameter row's fields (``AttributeSpec``'s), typed by the kind.
         """
         try:
-            text = Path(template_path).read_text(encoding="utf-8")
+            text = Path(template_path).read_text(encoding="utf-8", errors="replace")
         except OSError:
             return []
         rows: List[Dict[str, Any]] = []
@@ -423,6 +427,12 @@ class ScriptTemplate(_ScriptTemplateInternal):
 
         Thin wrapper over :meth:`pythontk.StrUtils.replace_delimited` (``__``/``__``
         delimiters) so the substitution rule lives in one place.
+
+        Strict UTF-8, unlike the declaration readers: a replaced character inside a
+        string literal would run a wrong script.
+
+        Raises:
+            UnicodeDecodeError: The file is not saved as UTF-8.
         """
         text = Path(template_path).read_text(encoding="utf-8")
         return StrUtils.replace_delimited(text, context)

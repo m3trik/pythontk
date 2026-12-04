@@ -1681,6 +1681,42 @@ class StrTest(BaseTestCase):
         self.assertEqual(StrUtils.resolve_placeholders("{}")["result"], "{0}")
 
     # -------------------------------------------------------------------------
+    # replace_delimited Tests
+    # -------------------------------------------------------------------------
+
+    def test_replace_delimited_never_rescans_an_inserted_value(self):
+        """A value is inserted as it is: a placeholder spelled inside one (a
+        value a person typed, a file path) is text, never filled by a later
+        key. Every script template is rendered through this."""
+        self.assertEqual(
+            StrUtils.replace_delimited("A = __A__", {"A": "'__B__'", "B": "2"}),
+            "A = '__B__'",
+        )
+
+    def test_replace_delimited_prefers_the_longer_token(self):
+        """With an empty suffix one token can begin another: the longer one
+        wins, whatever order the context lists them in."""
+        self.assertEqual(
+            StrUtils.replace_delimited("$AB $A", {"A": 1, "AB": 2}, prefix="$", suffix=""),
+            "2 1",
+        )
+
+    def test_replace_delimited_keeps_values_and_delimiters_literal(self):
+        self.assertEqual(
+            StrUtils.replace_delimited(
+                "p = r'__P__'; n = __N__; __X____N__", {"P": "C:\\new\\1", "N": 3}
+            ),
+            "p = r'C:\\new\\1'; n = 3; __X__3",
+        )
+        self.assertEqual(
+            StrUtils.replace_delimited(
+                "a: (*A*); b: (*B*)", {"A": "x", "B": "y"}, prefix="(*", suffix="*)"
+            ),
+            "a: x; b: y",
+        )
+        self.assertEqual(StrUtils.replace_delimited("__A__", {}), "__A__")
+
+    # -------------------------------------------------------------------------
     # resolve_placeholders Tests
     # -------------------------------------------------------------------------
 

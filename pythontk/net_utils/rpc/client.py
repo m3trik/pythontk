@@ -46,6 +46,9 @@ class RpcClient:
     #: host that runs the plugin only when its file is named on the command line.
     LAUNCH_ARGS: tuple = ()
 
+    #: The opener every call goes through (:meth:`_open`), built on first use.
+    _opener: Optional[urllib.request.OpenerDirector] = None
+
     def __init__(
         self,
         host: str = "127.0.0.1",
@@ -110,6 +113,25 @@ class RpcClient:
                 return True
         return False
 
+    @staticmethod
+    def _open(request: Any, timeout: float):
+        """Open *request* (a URL or ``urllib.request.Request``) directly, never
+        through a proxy.
+
+        The servers this client talks to bind loopback only. ``urlopen`` sends
+        a request through the proxy ``HTTP_PROXY`` (or the Windows registry)
+        names, even to ``127.0.0.1``: the call fails there, and the bearer
+        token and the script text reach the proxy. Built on first use, not at
+        import (an opener loads the system's certificates on newer Pythons).
+
+        Parameters:
+            request: The URL or request to open.
+            timeout: Seconds to wait for the server.
+        """
+        if RpcClient._opener is None:
+            RpcClient._opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        return RpcClient._opener.open(request, timeout=timeout)
+
     def _headers(self) -> dict:
         headers = {"Content-Type": "application/json"}
         if self.token:
@@ -129,7 +151,7 @@ class RpcClient:
     def ping(self, timeout: float = 1.0) -> bool:
         """Return True if the plugin's HTTP server is reachable."""
         try:
-            with urllib.request.urlopen(f"{self.url}health", timeout=timeout) as resp:
+            with self._open(f"{self.url}health", timeout=timeout) as resp:
                 return resp.status == 200
         except (urllib.error.URLError, ConnectionError, OSError):
             return False
@@ -155,7 +177,7 @@ class RpcClient:
             method="POST",
         )
         try:
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
+            with self._open(req, timeout=timeout) as resp:
                 body = json.loads(resp.read().decode("utf-8"))
         except urllib.error.HTTPError as e:
             # Server responded non-2xx. The body may not be our JSON
@@ -200,7 +222,7 @@ class RpcClient:
             method="POST",
         )
         try:
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
+            with self._open(req, timeout=timeout) as resp:
                 body = json.loads(resp.read().decode("utf-8"))
         except (urllib.error.URLError, ConnectionError, OSError) as e:
             raise ConnectionError(

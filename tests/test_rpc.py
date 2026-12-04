@@ -215,6 +215,18 @@ class TestRpcClientWireProtocol(unittest.TestCase):
             listing = client.describe("")
             self.assertIsInstance(listing, list)
 
+    def test_a_loopback_call_never_goes_through_a_proxy(self):
+        """The plugin servers bind loopback only. A proxy named in the
+        environment (or the Windows registry) carried the call: it failed,
+        and the bearer token and the script text went to the proxy."""
+        dead = f"http://127.0.0.1:{_free_port()}"
+        env = {"HTTP_PROXY": dead, "http_proxy": dead, "NO_PROXY": "", "no_proxy": ""}
+        with _StubServer() as srv, unittest.mock.patch.dict(os.environ, env):
+            client = RpcClient(port=srv.port, app_label="stub", token="secret")
+            self.assertTrue(client.ping(timeout=2.0))
+            self.assertEqual(client.invoke("system.ping", timeout=2.0), "pong")
+            self.assertEqual(client.describe("system.ping")["name"], "system.ping")
+
     def test_app_label_surfaces_in_unreachable_error(self):
         client = RpcClient(port=_free_port(), app_label="MyDcc")
         with self.assertRaises(ConnectionError) as ctx:
@@ -237,7 +249,7 @@ class TestRpcClientWireProtocol(unittest.TestCase):
             fp=io.BytesIO(html),
         )
         client = RpcClient(port=_free_port(), app_label="stub")
-        with unittest.mock.patch("urllib.request.urlopen", side_effect=http_error):
+        with unittest.mock.patch.object(RpcClient, "_open", side_effect=http_error):
             with self.assertRaises(RuntimeError) as ctx:
                 client.invoke("scene.export")
         msg = str(ctx.exception)
