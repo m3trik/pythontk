@@ -4753,6 +4753,7 @@ class ImgKtx2RoutingTest(BaseTestCase):
 
     def test_effective_mode_flattens_sixteen_bit(self):
         self.assertEqual(ImgUtils.effective_mode("I;16", "ktx2"), "L")
+        self.assertEqual(ImgUtils.effective_mode("I", "ktx2"), "L")
         self.assertEqual(ImgUtils.effective_mode("P", "ktx2"), "RGB")
 
     def test_save_image_routes_to_registered_encoder(self):

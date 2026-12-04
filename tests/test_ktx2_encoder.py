@@ -332,14 +332,17 @@ class Ktx2EncoderRunTest(_TempDirTestCase):
         self.assertGreaterEqual(budgets[4096], 3 * Ktx2Encoder.DEFAULT_TIMEOUT)
 
     def test_staged_modes_match_the_fallback_table(self):
-        """Every ktx2 row of ``_CONTAINER_MODE_FALLBACKS``, measured where it
-        actually applies — the scratch PNG handed to toktx. (The Pillow rows
-        of that table are measured in test_img.py; these are the encoder's.)
-        """
+        """Every mode a source opens as (float is refused by name, below) is
+        staged in the mode ``effective_mode`` names for ktx2, measured where
+        it applies: the scratch PNG handed to toktx. (The Pillow rows of that
+        table are measured in test_img.py; these are the encoder's.) Bug: a
+        CMYK or YCbCr source had no row, so the PNG staging raised "cannot
+        write mode CMYK as PNG". Fixed: 2026-12-04"""
         from pythontk import ImgUtils
 
         enc = Ktx2Encoder(toktx="toktx-test-bin")
-        for mode, expected in ImgUtils._CONTAINER_MODE_FALLBACKS["ktx2"].items():
+        for mode in ("1", "L", "LA", "P", "PA", "RGB", "RGBA", "I", "I;16", "CMYK", "YCbCr"):
+            expected = ImgUtils.effective_mode(mode, "ktx2")
             staged_modes = []
 
             def fake_run(argv, **kw):

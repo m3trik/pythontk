@@ -256,9 +256,13 @@ class ImgUtils(
         # Holds every mode but YCbCr, which Pillow writes and cannot read back.
         "tiff": {"YCbCr": "RGB"},
         # Basis Universal (KTX2) is 8-bit LDR: 16-bit grayscale flattens (a
-        # precision loss the optimizer announces), palettes unroll. The encoder
-        # stages exactly this stored mode to the PNG toktx reads.
-        "ktx2": {"1": "L", "P": "RGB", "PA": "RGBA", "I;16": "L", "I": "L"},
+        # precision loss the optimizer announces), palettes unroll, print and
+        # video color models become RGB. The encoder stages exactly this
+        # stored mode to the PNG toktx reads.
+        "ktx2": {
+            "1": "L", "P": "RGB", "PA": "RGBA", "I;16": "L", "I": "L",
+            "CMYK": "RGB", "YCbCr": "RGB",
+        },
         # The float containers (OpenCV's writers) keep a high-bit band as it
         # is, at its full scale. EXR stores 1-4 channels as given (an even
         # count carries alpha), so only a palette unrolls; Radiance HDR stores
