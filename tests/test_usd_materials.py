@@ -367,6 +367,15 @@ class TestRoundTrip(_Close):
         stage.GetRootLayer().Save()
         self.assertEqual([m["name"] for m in UsdMaterials.read(self.path)["materials"]], ["Steel, brushed"])
 
+    def test_a_layer_pxr_cannot_read_raises(self):
+        """A damaged layer is no "no materials" (2026-12-04 review: it read as
+        an empty look): pxr's own error, a RuntimeError."""
+        path = os.path.join(self.out, "damaged.usda")
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write("#usda 1.0\n(\n    not usd\n")
+        with self.assertRaises(RuntimeError):
+            UsdMaterials.read(path)
+
     def test_a_layer_that_is_not_there_reads_as_no_materials(self):
         doc = UsdMaterials.read(os.path.join(self.out, "missing.usda"))
         self.assertEqual(doc["materials"], [])

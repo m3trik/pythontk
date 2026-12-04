@@ -40,6 +40,7 @@ Google's gltf2usd (unmaintained).
 """
 
 import math
+import os
 from typing import Any, Dict, List, Mapping, Optional, Sequence
 
 import numpy as np
@@ -330,7 +331,8 @@ class UsdMaterials(HelpMixin, _UsdMaterialsInternal):
         displayName, else its prim name, its maps by the asset paths they
         read -- as authored, or with *resolve* each one's resolved path (a
         reader that opens the files). The inverse of :meth:`write` (*uv_sets*
-        as it took them).
+        as it took them). A layer that is not there reads as no materials; one
+        ``pxr`` cannot read raises its ``Tf.ErrorException`` (a ``RuntimeError``).
 
         Returns:
             ``{"asset", "materials", "textures", "images", "samplers"}`` (glTF 2.0).
@@ -341,10 +343,7 @@ class UsdMaterials(HelpMixin, _UsdMaterialsInternal):
         from pxr import Usd, UsdShade
 
         doc: Dict[str, Any] = {"asset": {"version": "2.0"}, "materials": [], "textures": [], "images": [], "samplers": []}
-        try:
-            stage = Usd.Stage.Open(str(usd_path))
-        except Exception:  # noqa: BLE001 -- pxr raises on a missing or unreadable layer
-            stage = None
+        stage = Usd.Stage.Open(str(usd_path)) if os.path.exists(str(usd_path)) else None
         seen = set()
         for prim in stage.Traverse(Usd.TraverseInstanceProxies()) if stage is not None else ():
             if not prim.IsA(UsdShade.Material):

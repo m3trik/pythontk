@@ -162,6 +162,29 @@ class TestLodVariants(unittest.TestCase):
             os.path.normcase(os.path.join(self.out, "flat")),
         )
 
+    def test_a_relative_destination_reads_from_anywhere(self):
+        """The copies name each other absolute, whatever *dst* is: one written
+        to a relative *dst* composes whole from another working folder
+        (2026-12-04 review: each copy named the next by the working folder's
+        relative path)."""
+        from pxr import Sdf, Usd, UsdGeom
+
+        UsdLayers.author_lod_variants(self.path, self.PLAN)
+        root_path = os.path.join(self.out, "asset.usda")
+        stage = Usd.Stage.CreateNew(root_path)
+        UsdGeom.Xform.Define(stage, "/car").GetPrim().GetPayloads().AddPayload("./nested.usda", Sdf.Path("/car"))
+        stage.GetRootLayer().Save()
+        expanded = os.path.abspath(UsdLayers.expand_lod_variants(root_path, os.path.relpath(os.path.join(self.out, "flat", "asset.usda"))))
+        elsewhere = os.path.join(self.out, "elsewhere")
+        os.makedirs(elsewhere)
+        here = os.getcwd()
+        os.chdir(elsewhere)
+        try:
+            composed = Usd.Stage.Open(expanded)
+            self.assertTrue(composed.GetPrimAtPath("/car/car_LOD0/wheel/wheel_LOD1").IsValid())
+        finally:
+            os.chdir(here)
+
 
 @unittest.skipUnless(_HAVE, "pxr is not importable (pythontk[usd])")
 class TestSkinningMethods(unittest.TestCase):

@@ -300,6 +300,34 @@ class TestStage(unittest.TestCase):
         self.assertEqual(len(lod0), 2)
         self.assertTrue(all("MSFT_lod" in n.get("extensions", {}) for n in lod0), lod0)
 
+    def test_an_empty_stage_is_a_valid_glb(self):
+        """A stage drawing nothing is a GLB of its nodes alone, with none of
+        the empty arrays glTF forbids (2026-12-04 review: an empty
+        ``bufferViews``)."""
+        from pxr import Usd, UsdGeom
+
+        path = os.path.join(self.out, "empty.usda")
+        stage = Usd.Stage.CreateNew(path)
+        UsdGeom.Xform.Define(stage, "/root")
+        stage.GetRootLayer().Save()
+        glb = ptk.MeshConvert.usd_to_glb(path, os.path.join(self.out, "empty.glb"))
+        gltf, _ = _read_glb(glb)
+        self.assertEqual([key for key, value in gltf.items() if value == []], [])
+        report = ptk.GltfValidator.validate(glb, executable=gltf_validator())
+        self.assertEqual(report["issues"]["numErrors"], 0, ptk.GltfValidator.messages(report))
+
+    def test_a_stage_not_there_or_not_usd_raises(self):
+        """No file is a FileNotFoundError (2026-12-04 review: pxr's error came
+        through a check that never ran); a file pxr cannot read raises pxr's
+        own error, a RuntimeError, as ``UsdLayers`` documents."""
+        with self.assertRaises(FileNotFoundError):
+            ptk.MeshConvert.usd_to_glb(os.path.join(self.out, "missing.usda"))
+        damaged = os.path.join(self.out, "damaged.usda")
+        with open(damaged, "w", encoding="utf-8") as fh:
+            fh.write("#usda 1.0\n(\n    not usd\n")
+        with self.assertRaises(RuntimeError):
+            ptk.MeshConvert.usd_to_glb(damaged, os.path.join(self.out, "damaged.glb"))
+
     def test_each_mesh_wears_its_own_material_of_a_shared_name(self):
         """Each asset of a composed stage may name its material alike (two
         Looks/Metal): each mesh wears its own (2026-12-04 review: both wore

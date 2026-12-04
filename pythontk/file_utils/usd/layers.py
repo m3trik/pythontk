@@ -304,7 +304,7 @@ class UsdLayers(HelpMixin, _UsdLayersInternal):
         ]
         if not any(cls._lod_sets(layer) for layer in layers):
             return None
-        dst = dst or TempArtifacts("usd_lods").path(extension=".usda")
+        dst = os.path.abspath(dst or TempArtifacts("usd_lods").path(extension=".usda"))  # the copies name each other by it
         stem = os.path.splitext(dst)[0]
         copies = {cls._key(root.realPath): dst}
         for index, layer in enumerate(layers[1:], 1):
@@ -338,8 +338,6 @@ class UsdLayers(HelpMixin, _UsdLayersInternal):
         from pxr import Usd, UsdSkel
 
         stage = Usd.Stage.Open(str(usd_path))
-        if stage is None:
-            return {}
         out: Dict[str, str] = {}
         for prim in stage.Traverse():
             attr = UsdSkel.BindingAPI(prim).GetSkinningMethodAttr()

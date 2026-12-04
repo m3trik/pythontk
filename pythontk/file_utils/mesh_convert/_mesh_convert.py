@@ -2739,6 +2739,10 @@ class MeshConvert(HelpMixin):
 
         Returns:
             The GLB's path.
+
+        Raises:
+            FileNotFoundError: No file at *src*.
+            RuntimeError: ``pxr`` cannot read it (its ``Tf.ErrorException``).
         """
         from pythontk.file_utils.mesh_convert._usd2glb import _UsdToGlb
 

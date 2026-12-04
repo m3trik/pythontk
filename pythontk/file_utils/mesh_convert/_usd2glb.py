@@ -249,11 +249,11 @@ class _UsdToGlb:
         from pxr import Usd, UsdGeom, UsdLux, UsdShade, UsdSkel
 
         source = str(usd_path)
+        if not os.path.isfile(source):
+            raise FileNotFoundError(f"no USD stage at {usd_path}")
         dst = dst or os.path.splitext(source)[0] + ".glb"
         read = (UsdLayers.expand_lod_variants(source) if lods else None) or source
-        stage = Usd.Stage.Open(read)
-        if stage is None:
-            raise FileNotFoundError(f"no USD stage at {usd_path}")
+        stage = Usd.Stage.Open(read)  # a layer pxr cannot read raises its Tf.ErrorException
         predicate = Usd.TraverseInstanceProxies(Usd.PrimDefaultPredicate)
         meshes = [p for p in stage.Traverse(predicate) if p.IsA(UsdGeom.Mesh)]
         uv_sets = cls._uv_sets(stage, [UsdGeom.Mesh(p) for p in meshes])
@@ -419,10 +419,9 @@ class _UsdToGlb:
 
         os.makedirs(os.path.dirname(os.path.abspath(dst)), exist_ok=True)
         edit = GlbEdit.new(dst, gltf)
-        targets = [dict(v) for v in gltf.get("bufferViews", [])]
-        gltf["bufferViews"] = []
+        targets = [dict(v) for v in gltf.pop("bufferViews", [])]  # none at all when nothing is drawn
         GlbEdit.append_bin_views(edit, payloads)
-        for placed, wanted in zip(gltf["bufferViews"], targets):
+        for placed, wanted in zip(gltf.get("bufferViews", []), targets):
             placed.update(wanted)
         if lods:
             GlbLods.apply(gltf)
