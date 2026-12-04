@@ -1,6 +1,8 @@
 # pythontk — Changelog
 
 ## 2026
+- **2026-12-04 -- Docs: the front page is shorter (`docs/README.md`).** Each infrastructure entry, package row and guide link is a line now, and the internals are gone (the resolver, the module walk, how an operation host runs); every example stays, with the outputs `test_doc_audit.py` pins. 1,994 words to 1,225.
+
 - **2026-12-03 -- Tests: three image checks read pixels through `get_flattened_data`, as the rest of `test_img.py` does (`tests/test_img.py`, `tests/test_mesh_convert.py`).** `Image.getdata` is deprecated since Pillow 12.1, which the suites run on, and goes in Pillow 14 (2027-10); no test calls it now, and library code never did.
   - Test(s): `tests/test_img.py` and the WebP delivery test, 416 passed; the changed tests also pass under `-W error::DeprecationWarning`, where the old `getdata` line raises.
 - **2026-12-03 -- Added: `FileDependencies.free_path`, the path a write takes in a folder other scenes and owners may hold, and `FileUtils.remove_files(keep=)`, the files a cleanup leaves because something still reads them (`file_utils/file_dependencies.py`, `file_utils/_file_utils.py`).** Both hosts' shadow rigs composed `claims`, `strangers` and `unique_path` themselves to name a new map, and compared spellings themselves to spare a map a surviving plane reads. Each is one call now, written once. `keep` compares as the filesystem names a file (`is_same_file`), so another spelling of a file that is still read, or a link to it, is spared too.
