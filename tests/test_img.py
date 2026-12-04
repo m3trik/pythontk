@@ -1160,12 +1160,12 @@ class ImgTest(BaseTestCase):
         deep = Image.new("I;16", (4, 1))
         deep.putdata([0, 4000, 30000, 65535])
         out = ImgUtils.swap_hues(deep, [{"hue": 0, "to": 120}])
-        pixels = list(out.get_flattened_data())
+        pixels = np.asarray(out).ravel().tolist()
         self.assertEqual((out.mode, pixels), ("I;16", [0, 4000, 30000, 65535]))
         gray = Image.new("L", (2, 1))
         gray.putdata([10, 200])
         swapped = ImgUtils.swap_hues(gray, [{"hue": 0, "to": 120}])
-        self.assertEqual(list(swapped.get_flattened_data()), [10, 200])
+        self.assertEqual(np.asarray(swapped).ravel().tolist(), [10, 200])
 
     def test_swap_hues_of_a_palette_image_is_rgb_not_quantized_again(self):
         """Bug: a palette image went back through Pillow's web palette, so every color shifted, swapped or not.
@@ -1228,9 +1228,9 @@ class ImgTest(BaseTestCase):
         ramp = np.linspace(0, 1, 256, dtype=np.float32).reshape(16, 16)
         result = ImgUtils.convert_f_to_l(Image.fromarray(ramp, mode="F"))
         self.assertEqual(result.mode, "L")
-        self.assertEqual(len(set(result.get_flattened_data())), 256)
-        self.assertEqual(min(result.get_flattened_data()), 0)
-        self.assertEqual(max(result.get_flattened_data()), 255)
+        data = np.asarray(result)
+        self.assertEqual(np.unique(data).size, 256)
+        self.assertEqual((int(data.min()), int(data.max())), (0, 255))
 
     def test_convert_f_to_l_clamps_out_of_range_hdr(self):
         """Above-unit data is genuine HDR. Clamping it is the honest 8-bit
@@ -1239,9 +1239,7 @@ class ImgTest(BaseTestCase):
         wrap. Below-zero is clamped for the same reason."""
         hdr = np.linspace(-2.0, 8.0, 256, dtype=np.float32).reshape(16, 16)
         result = ImgUtils.convert_f_to_l(Image.fromarray(hdr, mode="F"))
-        data = list(result.get_flattened_data())
-        self.assertEqual(min(data), 0)
-        self.assertEqual(max(data), 255)
+        self.assertEqual(result.getextrema(), (0, 255))
 
     def test_the_reduction_twins_dispatch_on_dtype(self):
         """Each twin destroys the other's input if it takes the name
@@ -1259,10 +1257,9 @@ class ImgTest(BaseTestCase):
             for label, source in (("integer", integer), ("float", floating)):
                 with self.subTest(entry_point=name, source=label):
                     result = getattr(ImgUtils, name)(source)
-                    data = list(result.get_flattened_data())
                     self.assertEqual(result.mode, "L")
-                    self.assertEqual(len(set(data)), 256)
-                    self.assertEqual((min(data), max(data)), (0, 255))
+                    self.assertEqual(np.unique(np.asarray(result)).size, 256)
+                    self.assertEqual(result.getextrema(), (0, 255))
 
     def test_generate_mipmaps_returns_chain(self):
         """generate_mipmaps returns the full chain down to 1px (regression:

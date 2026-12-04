@@ -7434,7 +7434,7 @@ class TestOptimizeGlbKtx2(unittest.TestCase):
         from PIL import Image
 
         with Image.open(io.BytesIO(payload)) as image:
-            return image.format, list(image.convert("RGB").get_flattened_data())
+            return image.format, np.asarray(image.convert("RGB")).tolist()
 
     def test_a_webp_delivery_shrinks_its_lightmaps_losslessly(self):
         """A WebP delivery re-encodes each lightmap riding as media as

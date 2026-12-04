@@ -415,7 +415,7 @@ class Ktx2EncoderRunTest(_TempDirTestCase):
 
         with Image.open(staged) as out:
             self.assertEqual(out.mode, "L")
-            values = list(out.get_flattened_data())
+            values = np.asarray(out).ravel().tolist()
         self.assertEqual(len(set(values)), 256, "the ramp was clipped, not rescaled")
         self.assertEqual((values[0], values[-1]), (0, 255))
 
@@ -433,7 +433,7 @@ class Ktx2EncoderRunTest(_TempDirTestCase):
 
         with Image.open(staged) as out:
             self.assertEqual(out.mode, "L")
-            self.assertEqual(len(set(out.get_flattened_data())), 256)
+            self.assertEqual(np.unique(np.asarray(out)).size, 256)
 
     def test_big_endian_sixteen_bit_source_is_reduced_not_refused(self):
         """``I;16B`` is what Pillow hands back for a big-endian 16-bit TIFF,
@@ -449,7 +449,7 @@ class Ktx2EncoderRunTest(_TempDirTestCase):
         with Image.open(staged) as out:
             self.assertEqual(out.mode, "L")
             # Rescaled, not clipped: a full-scale ramp keeps all 256 steps.
-            self.assertEqual(len(set(out.get_flattened_data())), 256)
+            self.assertEqual(np.unique(np.asarray(out)).size, 256)
 
     def test_palettised_source_keeps_its_transparency(self):
         """``effective_mode`` is mode-only, so it maps every "P" to "RGB" and

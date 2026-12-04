@@ -1690,7 +1690,7 @@ class HighPrecisionContainerTest(_TextureFixture):
         plan = MapOptimizer.plan(image, map_type_key="Roughness")
         reduced = MapOptimizer.apply(image, plan)
         self.assertEqual(reduced.mode, "L")
-        values = list(reduced.get_flattened_data())
+        values = np.asarray(reduced).ravel().tolist()
         self.assertEqual(len(set(values)), 256, "the ramp was clipped, not rescaled")
         self.assertEqual((values[0], values[-1]), (0, 255))
 
@@ -1741,7 +1741,7 @@ class ContainerModeAgreementTest(_TextureFixture):
             path, output_dir=self.test_dir, output_type="png", map_type="Height"
         )
         with Image.open(written) as out:
-            data = list(out.get_flattened_data())
+            data = np.asarray(out).ravel().tolist()
             self.assertEqual(out.mode, report["predicted"]["mode"])
             self.assertGreater(len(set(data)), 200, "the float range was flattened")
             self.assertEqual(max(data), 255)
@@ -1763,7 +1763,7 @@ class ContainerModeAgreementTest(_TextureFixture):
 
         self.assertEqual(reduced.mode, "L")
         # Rescaled, not clipped: the full-scale ramp keeps its 64 steps.
-        self.assertEqual(len(set(reduced.get_flattened_data())), 64)
+        self.assertEqual(np.unique(np.asarray(reduced)).size, 64)
 
 
 class PackedMapIntegrityTest(_TextureFixture):

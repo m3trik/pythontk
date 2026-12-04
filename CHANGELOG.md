@@ -1,6 +1,9 @@
 # pythontk — Changelog
 
 ## 2026
+- **2026-12-04 -- Tests: the image checks read pixels through numpy, on any Pillow the package takes (`tests/test_img.py`, `tests/test_ktx2_encoder.py`, `tests/test_map_optimizer.py`, `tests/test_mesh_convert.py`).** `Image.getdata` is deprecated since Pillow 12.1, and its successor `get_flattened_data` is 12.1's, above the `Pillow>=9.1` floor; library code reads neither.
+  - Test(s): the 11 changed tests pass.
+
 - **2026-12-04 -- Fixed: `usd_to_glb` writes a part that carries its own look once, however often it is placed (`file_utils/mesh_convert/_usd2glb.py`).** The mesh cache keyed each placement by the path of the material it binds, and a material inside the part's prototype has a different proxy path under every placement, so each placement read the mesh again and wrote another copy into the GLB. Meshes and materials are keyed by their own prim, the prototype's for a proxy.
   - Test(s): `tests/test_usd2glb.py` new `test_an_instanced_part_wearing_its_own_look_is_one_mesh` (failed before: two meshes); the USD suites pass (83).
 
@@ -33,8 +36,6 @@
 
 - **2026-12-04 -- Docs: the front page is shorter (`docs/README.md`).** Each infrastructure entry, package row and guide link is a line now, and the internals are gone (the resolver, the module walk, how an operation host runs); every example stays, with the outputs `test_doc_audit.py` pins. 1,994 words to 1,225.
 
-- **2026-12-03 -- Tests: three image checks read pixels through `get_flattened_data`, as the rest of `test_img.py` does (`tests/test_img.py`, `tests/test_mesh_convert.py`).** `Image.getdata` is deprecated since Pillow 12.1, which the suites run on, and goes in Pillow 14 (2027-10); no test calls it now, and library code never did.
-  - Test(s): `tests/test_img.py` and the WebP delivery test, 416 passed; the changed tests also pass under `-W error::DeprecationWarning`, where the old `getdata` line raises.
 - **2026-12-03 -- Added: `FileDependencies.free_path`, the path a write takes in a folder other scenes and owners may hold, and `FileUtils.remove_files(keep=)`, the files a cleanup leaves because something still reads them (`file_utils/file_dependencies.py`, `file_utils/_file_utils.py`).** Both hosts' shadow rigs composed `claims`, `strangers` and `unique_path` themselves to name a new map, and compared spellings themselves to spare a map a surviving plane reads. Each is one call now, written once. `keep` compares as the filesystem names a file (`is_same_file`), so another spelling of a file that is still read, or a link to it, is spared too.
   - Test(s): `tests/test_file_dependencies.py` new `TestFreePath` (3: a free name, a name only its owners read, a stranger unless the host wrote it); `tests/test_file.py` new `test_remove_files_keeps_a_file_something_still_reads`; the 18 modules the change reaches pass (1,757 tests, 4 skipped).
 - **2026-12-03 -- Docs: `ImgUtils.effective_mode` names TIFF alone as the container that holds every mode, and `FileUtils.remove_files` says what it was weighed against (`img_utils/_img_utils.py`, `file_utils/_file_utils.py`).** PNG has had its own row in `_CONTAINER_MODE_FALLBACKS` since earlier today, and the docstring still said PNG holds everything. `remove_files` names `move_to_trash`, `FileDependencies.remove_superseded` and `TempArtifacts`, and why none of them removes the files a cleanup made. Lines over 88 columns in today's code wrapped (`img_utils/_img_utils.py`, `geo_utils/polyline.py`, `shots/shot_model.py`, the `MOVED_NAMES` row in `__init__.py`).
