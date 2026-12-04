@@ -1,6 +1,9 @@
 # pythontk — Changelog
 
 ## 2026
+- **2026-12-04 -- Fixed: GLB to FBX names an animated property it does not convert (`file_utils/mesh_convert/_gltf2fbx.py`).** A `KHR_animation_pointer` channel (an animated material or light property) names no node, so it fell out at the node check and the report's `skipped` said nothing; it is listed there now, by its pointer.
+  - Tests: `test_gltf2fbx.py` `test_a_pointer_channel_is_named_among_what_was_skipped` failed on the old code (`None`); the file passes (37).
+
 - **2026-12-04 -- Fixed: a script template inserts each value exactly as given (`str_utils/_str_utils.py` `StrUtils.replace_delimited`).** The fill ran one `str.replace` per key, so a value that spelled another placeholder (a typed value, a file path) was filled a second time, and with an empty suffix a short key ate the start of a longer one. It is one pass now: each value goes in as it is, and the longer token wins.
   - Tests: `test_str.py` `test_replace_delimited_never_rescans_an_inserted_value` and `test_replace_delimited_prefers_the_longer_token` failed on the old code (`"A = '2'" != "A = '__B__'"`, `'1B 1' != '2 1'`).
 
