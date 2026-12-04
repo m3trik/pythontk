@@ -367,6 +367,24 @@ class TestRoundTrip(_Close):
         stage.GetRootLayer().Save()
         self.assertEqual([m["name"] for m in UsdMaterials.read(self.path)["materials"]], ["Steel, brushed"])
 
+    def test_an_embedded_map_is_left_out_and_said(self):
+        """USD names a map by its file: a GLB's embedded image (a bufferView,
+        no uri) is written as no map, its factor kept, and said (2026-12-04
+        review: the write raised a KeyError)."""
+        document = {
+            "images": [{"bufferView": 0, "mimeType": "image/png"}],
+            "textures": [{"source": 0}],
+            "materials": [
+                {"name": "packed", "pbrMetallicRoughness": {"baseColorTexture": {"index": 0}, "baseColorFactor": [0.5, 0.5, 0.5, 1.0]}}
+            ],
+        }
+        with self.assertLogs("pythontk.file_utils.usd.materials", "WARNING") as said:
+            UsdMaterials.write(self.path, document)
+        self.assertIn("packed", " ".join(said.output))
+        (packed,) = UsdMaterials.read(self.path)["materials"]
+        self.assertNotIn("baseColorTexture", packed["pbrMetallicRoughness"])
+        self.assertJsonClose(packed["pbrMetallicRoughness"]["baseColorFactor"], [0.5, 0.5, 0.5, 1.0])
+
     def test_a_layer_pxr_cannot_read_raises(self):
         """A damaged layer is no "no materials" (2026-12-04 review: it read as
         an empty look): pxr's own error, a RuntimeError."""

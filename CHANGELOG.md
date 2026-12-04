@@ -1,6 +1,9 @@
 # pythontk — Changelog
 
 ## 2026
+- **2026-12-04 -- Fixed: `UsdMaterials.write` leaves out a map whose image is embedded, and says so (`file_utils/usd/materials.py`).** A GLB's document names its images by `bufferView`, with no `uri`, and the write raised a `KeyError` on the first such map. USD names a map by its file, so such a map is now written as no map (its factor kept, a warning naming the material and the map), the way `read` reads a map that names no file.
+  - Test(s): `tests/test_usd_materials.py` new `test_an_embedded_map_is_left_out_and_said` (failed before: `KeyError: 'uri'`); the USD suites pass (131).
+
 - **2026-12-04 -- Fixed: `usd_to_glb` carries a mesh's `doubleSided`, and says which shapes it does not carry (`file_utils/mesh_convert/_usd2glb.py`).** USD states `doubleSided` on the mesh and glTF on the material, and the conversion read neither, so a thin part authored double-sided (a DCC's export default) had its back faces culled. Each mesh now wears its look as it is sided, the look written once per side worn (a look the material itself states double-sided stays so), and a double-sided mesh with no look wears glTF's default material, double-sided. A gprim that is not a mesh (an implicit shape, curves, points) stood as an empty node with no word; it is now named in the warning that already names skeletons, cameras and lights.
   - Test(s): `tests/test_usd2glb.py` new `test_a_double_sided_mesh_wears_its_material_double_sided` and `test_a_shape_that_is_no_mesh_is_said` (both failed before); the USD and CAD suites pass (195).
 

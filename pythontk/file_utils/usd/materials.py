@@ -39,6 +39,7 @@ per host), NVIDIA's usd-exchange material helpers (they bundle their own USD),
 Google's gltf2usd (unmaintained).
 """
 
+import logging
 import math
 import os
 from typing import Any, Dict, List, Mapping, Optional, Sequence
@@ -46,6 +47,8 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence
 import numpy as np
 
 from pythontk.core_utils.help_mixin import HelpMixin
+
+logger = logging.getLogger(__name__)
 
 _WRAP_TO_USD = {33071: "clamp", 33648: "mirror", 10497: "repeat"}
 _WRAP_TO_GLTF = {v: k for k, v in _WRAP_TO_USD.items()}
@@ -203,6 +206,20 @@ class UsdMaterials(HelpMixin, _UsdMaterialsInternal):
         mode = material.get("alphaMode", "OPAQUE")
         readers: Dict[int, Any] = {}
 
+        def mapped(key: str, info: Optional[Mapping[str, Any]]) -> bool:
+            """Whether *info* names a map USD can name: its image's file. An
+            embedded image (a ``bufferView``) has none: it is left out, as
+            :meth:`read` reads a map that names no file as no map."""
+            if not info:
+                return False
+            if document["images"][document["textures"][info["index"]]["source"]].get("uri"):
+                return True
+            logger.warning(
+                f"UsdMaterials: {material.get('name')}'s {key} is an embedded image; USD names a map by "
+                "its file, so it is left out (write the images to files first)."
+            )
+            return False
+
         def texture(slot: str, info: Mapping[str, Any], color_space: str, scale, bias=None):
             tex = UsdShade.Shader.Define(stage, f"{path}/{slot}")
             tex.CreateIdAttr("UsdUVTexture")
@@ -242,7 +259,8 @@ class UsdMaterials(HelpMixin, _UsdMaterialsInternal):
             tex.CreateOutput(output, out_kind)
 
         color_input = "emissiveColor" if unlit else "diffuseColor"
-        if "baseColorTexture" in pbr:
+        color_mapped = mapped("baseColorTexture", pbr.get("baseColorTexture"))
+        if color_mapped:
             tex = texture("baseColor", pbr["baseColorTexture"], "sRGB", base)
             connect(color_input, Sdf.ValueTypeNames.Color3f, tex, "rgb", Sdf.ValueTypeNames.Float3)
             if mode != "OPAQUE":
@@ -258,7 +276,7 @@ class UsdMaterials(HelpMixin, _UsdMaterialsInternal):
 
         metal = float(pbr.get("metallicFactor", 1.0))
         rough = float(pbr.get("roughnessFactor", 1.0))
-        if "metallicRoughnessTexture" in pbr:
+        if mapped("metallicRoughnessTexture", pbr.get("metallicRoughnessTexture")):
             tex = texture("metallicRoughness", pbr["metallicRoughnessTexture"], "raw", (1.0, rough, metal, 1.0))
             connect("roughness", Sdf.ValueTypeNames.Float, tex, "g", Sdf.ValueTypeNames.Float)
             connect("metallic", Sdf.ValueTypeNames.Float, tex, "b", Sdf.ValueTypeNames.Float)
@@ -266,12 +284,12 @@ class UsdMaterials(HelpMixin, _UsdMaterialsInternal):
             surface.CreateInput("metallic", Sdf.ValueTypeNames.Float).Set(metal)
             surface.CreateInput("roughness", Sdf.ValueTypeNames.Float).Set(rough)
 
-        if "normalTexture" in material:
+        if mapped("normalTexture", material.get("normalTexture")):
             info = material["normalTexture"]
             s = float(info.get("scale", 1.0))
             tex = texture("normal", info, "raw", (2 * s, 2 * s, 2.0, 1.0), (-s, -s, -1.0, 0.0))
             connect("normal", Sdf.ValueTypeNames.Normal3f, tex, "rgb", Sdf.ValueTypeNames.Float3)
-        if "occlusionTexture" in material:
+        if mapped("occlusionTexture", material.get("occlusionTexture")):
             info = material["occlusionTexture"]
             s = float(info.get("strength", 1.0))
             tex = texture("occlusion", info, "raw", (s, s, s, 1.0), (1 - s, 1 - s, 1 - s, 0.0))
@@ -281,14 +299,14 @@ class UsdMaterials(HelpMixin, _UsdMaterialsInternal):
         emissive = [c * strength for c in (material.get("emissiveFactor") or (0.0, 0.0, 0.0))]
         if unlit:
             pass  # glTF's unlit surface emits nothing of its own: its color is the emission
-        elif "emissiveTexture" in material:
+        elif mapped("emissiveTexture", material.get("emissiveTexture")):
             tex = texture("emissive", material["emissiveTexture"], "sRGB", (*emissive, 1.0))
             connect("emissiveColor", Sdf.ValueTypeNames.Color3f, tex, "rgb", Sdf.ValueTypeNames.Float3)
         elif any(emissive):
             surface.CreateInput("emissiveColor", Sdf.ValueTypeNames.Color3f).Set(Gf.Vec3f(*emissive))
 
         extra: Dict[str, Any] = {}
-        if mode == "BLEND" and "baseColorTexture" not in pbr and base[3] >= 1.0:
+        if mode == "BLEND" and not color_mapped and base[3] >= 1.0:
             extra["alphaMode"] = "BLEND"  # an opacity of 1 alone reads as opaque
         if material.get("doubleSided"):
             extra["doubleSided"] = True
