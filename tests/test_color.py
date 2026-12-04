@@ -445,7 +445,7 @@ class TestPalette(unittest.TestCase):
 
     def test_tags_palette_is_eight_distinct_neutral_slots(self):
         """Saved data stores the slot names, so they are part of the
-        contract: neutral (never a hue a user may recolour away), ordered,
+        contract: neutral (never a hue a user may recolor away), ordered,
         and each a distinct color."""
         p = self._cls().tags()
         self.assertEqual(list(p), [f"tag{i}" for i in range(1, 9)])

@@ -3,7 +3,7 @@
 """The Shot Manifest's color tags: a color per step, the user's and the automatic.
 
 A tag is a palette *slot* key (``"tag3"``, :meth:`Palette.tags`), never a color:
-the UI owns the palette, so a recoloured slot recolours every step holding it,
+the UI owns the palette, so a recolored slot recolors every step holding it,
 and nothing saved in a scene records a hue.  Two layers, the user's shown over
 the automatic:
 

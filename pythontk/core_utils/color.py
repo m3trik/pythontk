@@ -797,7 +797,7 @@ class Palette(dict):
             p["tag1"].hex       # red; tag2 orange ... tag8 pink
 
         The keys are neutral *slot* names, never hue names: saved data stores
-        the slot, so a user who recolours one recolours everything holding it
+        the slot, so a user who recolors one recolors everything holding it
         (Blender's collection color tags work the same way), and the names
         must stay stable for as long as that data lives.
         """

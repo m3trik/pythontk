@@ -1,6 +1,9 @@
 # pythontk — Changelog
 
 ## 2026
+- **2026-12-04 -- Docs: "recolor" and "colorway" in American spelling (`core_utils/color.py`, `core_utils/engines/shots/manifest/manifest_tags.py`, `tests/test_color.py`).** The workspace's spelling check now knows the British forms of both words, so the ones prose still held are swapped.
+  - Tests: `check_english_only.py` passes.
+
 - **2026-12-04 -- Docs: the front page leads with the engines; the build sheets guide and the file_utils README answer their review (`docs/README.md`, `docs/build_sheets.md`, `pythontk/file_utils/README.md`).** The Tour opens on texture maps, capture ingest and the filtering language, and the trivia lines (`remap`, `collapse_integer_sequence`) are gone; the Operation line names real ids (`sheet.check`, `maya.python.exec`) in fewer words; the API reader's line no longer repeats the Packages section's `--index`. The build sheets guide's Contents lists its last two sections with no link split across lines, `falloff` says what it sets, the `+` menus read as a label, and `sheet.convert` and the Unity Manifest are named unitytk's. The file_utils README drops a USD version aside and a clause on who writes through `UsdMaterials`.
   - Tests: `tests/test_doc_audit.py` and `tests/test_shots_manifest_actions.py` (90 passed).
 
