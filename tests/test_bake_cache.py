@@ -17,6 +17,7 @@ import os
 import re
 import unittest
 import unittest.mock
+import warnings
 
 import pythontk as ptk
 
@@ -257,6 +258,20 @@ class TestWriteAndRead(_ProjectCase):
             json.dump({"source": "C:/somewhere/hero.fbx"}, fh)
         self.assertEqual(self.bakes.source_of(old), "C:/somewhere/hero.fbx")
         self.assertIsNone(self.bakes.source_of(""))
+
+    def test_a_legacy_sidecar_is_read_under_a_notice_that_names_its_release(self):
+        """Its window is a version the release gate holds, not a sentence; a
+        bake that carries its record, or has no sidecar, reads with none."""
+        old = self._file("old", "t_bake_cache_x_0123abcd.bk", data=b"{}")
+        with open(old + ".source.json", "w") as fh:
+            json.dump({"source": "C:/somewhere/hero.fbx"}, fh)
+        with self.assertWarns(DeprecationWarning) as caught:
+            self.bakes.source_of(old)
+        self.assertIn("0.29.0", str(caught.warning))
+        bare = self._file("bare", "t_bake_cache_y_0123abcd.bk", data=b"{}")
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            self.assertIsNone(self.bakes.source_of(bare))
 
 
 class TestRehome(_ProjectCase):

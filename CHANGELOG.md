@@ -1,6 +1,9 @@
 # pythontk — Changelog
 
 ## 2026
+- **2026-12-04 -- Changed: `BakeCache.source_of` reads a bake's legacy source sidecar under a notice whose window is a version (`file_utils/bake_cache.py`).** The sidecar predates the record a bake carries inside it. Reading it now warns, naming its removal in pythontk 0.29.0 and not before 2027-01-03, so the release gate holds the window; `legacy_suffix` and the hosts' `BAKE_SOURCE_SUFFIX` go with it.
+  - Test(s): `tests/test_bake_cache.py` new `test_a_legacy_sidecar_is_read_under_a_notice_that_names_its_release` (red first: no warning); the file passes (31).
+
 - **2026-12-04 -- Removed: five names kept "for one release" in prose, with no notice and no caller left (`geo_utils/shadow_horizon.py` `HorizonMap`; `core_utils/engines/shots/shot_plan.py` `ShotPlanner.objects_to_adopt`; `file_utils/mesh_convert/_mesh_convert.py` `MeshConvert.OPTIMIZE_WORKERS`; `file_utils/mesh_convert/glb/fades.py` `PointerChannel.color_key`, `DEFAULT_COLOR`).** Their releases shipped long ago, and nothing warned, so nothing would have removed them. Each has a `MOVED_NAMES` row naming its replacement: `HeightFieldMap`, `ShotApply.apply`, `ImgUtils.ENCODE_WORKERS`, `PointerChannel.color_stops`.
   - Test(s): their tests went with them; the full suite passes (10,172: 10,126 passed, 46 skipped); `check_api_surface.py pythontk --check` passes.
 

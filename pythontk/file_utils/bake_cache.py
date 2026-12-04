@@ -51,7 +51,8 @@ class BakeCache(LoggingMixin):
         kind: The project cache kind (:meth:`Workspace.cache_dir`: a
             ``<kind>Cache`` rule, else ``cache/<kind>``).
         legacy_suffix: The sidecar beside a bake that named its source before
-            the record moved inside it (read by :meth:`source_of`), if any.
+            the record moved inside it (read by :meth:`source_of` under a
+            notice, until its release), if any.
         log_level: The store's logging level.
     """
 
@@ -208,7 +209,19 @@ class BakeCache(LoggingMixin):
         if not self.legacy_suffix:
             return None
         data = FileUtils.read_json(baked_path + self.legacy_suffix, default=None)
-        return (data.get("source") or None) if isinstance(data, dict) else None
+        source = (data.get("source") or None) if isinstance(data, dict) else None
+        if source:
+            from pythontk.core_utils.deprecation import Deprecation
+
+            # Its removal takes legacy_suffix, and the hosts' BAKE_SOURCE_SUFFIX, with it.
+            Deprecation.warn(
+                "A bake's source sidecar (a bake made before its record moved inside it)",
+                "the bake's own record (bake its source again)",
+                remove_in="0.29.0",
+                since="2026-12-04",
+                kind="value",
+            )
+        return source
 
     # ------------------------------------------------------------------ writes
     def write(
