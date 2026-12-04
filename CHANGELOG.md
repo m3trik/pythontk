@@ -1,6 +1,9 @@
 # pythontk — Changelog
 
 ## 2026
+- **2026-12-04 -- Docs: the front page leads with the engines; the build sheets guide and the file_utils README answer their review (`docs/README.md`, `docs/build_sheets.md`, `pythontk/file_utils/README.md`).** The Tour opens on texture maps, capture ingest and the filtering language, and the trivia lines (`remap`, `collapse_integer_sequence`) are gone; the Operation line names real ids (`sheet.check`, `maya.python.exec`) in fewer words; the API reader's line no longer repeats the Packages section's `--index`. The build sheets guide's Contents lists its last two sections with no link split across lines, `falloff` says what it sets, the `+` menus read as a label, and `sheet.convert` and the Unity Manifest are named unitytk's. The file_utils README drops a USD version aside and a clause on who writes through `UsdMaterials`.
+  - Tests: `tests/test_doc_audit.py` and `tests/test_shots_manifest_actions.py` (90 passed).
+
 - **2026-12-04 -- Docs: the material graph, the walk and the corpus's PNG writer name what they weighed (`core_utils/engines/scene_export/material_graph.py`, `material_walk.py`, `material_corpus.py`).** CODE_STANDARD section 15 asks code that builds what an open standard covers to say why. A capture keeps a host's node types as plain data, because MaterialX and UsdShade each state a graph in a node library of their own and a capture is rebuilt in the host that saved it; the walk reads a host's dump through a small table, where MaterialX would be a new dependency for its nine node kinds; the corpus writes its one-color PNGs by hand, because the hosts' Python ships no Pillow. Where a material leaves its host, `MaterialReading` carries it in OpenPBR's and `UsdUVTexture`'s terms.
   - Test(s): docstrings only; the 25 affected pythontk modules pass (2280, 2 skipped).
 

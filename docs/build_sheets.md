@@ -7,11 +7,12 @@ and each works without the others. This guide is the sheet's format: what a shee
 reader takes it the same way, with nothing guessed.
 
 **Contents:** [Templates](#templates) · [Rows](#rows-a-step-then-what-happens-in-it) ·
-[Columns](#columns) · [Words](#words) · [Settings](#settings) · [Steps and
-sections](#steps-and-sections) · [Order within a step](#order-within-a-step) · [Names](#names) · [Shots
-and takes](#shots-and-takes) · [What the check says](#what-the-check-says) · [A sheet of
-sentences](#a-sheet-of-sentences) · [A sheet written before the
-format](#a-sheet-written-before-the-format)
+[Columns](#columns) · [Words](#words) · [Settings](#settings) ·
+[Steps and sections](#steps-and-sections) · [Order within a step](#order-within-a-step) ·
+[Names](#names) · [Shots and takes](#shots-and-takes) · [Rows a step makes](#rows-a-step-makes) ·
+[A row has a key](#a-row-has-a-key) · [What the check says](#what-the-check-says) ·
+[A sheet of sentences](#a-sheet-of-sentences) ·
+[A sheet written before the format](#a-sheet-written-before-the-format)
 
 ## Templates
 
@@ -119,7 +120,7 @@ own cells and rows (`made`):
 | | `use` | the user | **Target**, With (the tool in hand; with `trigger=near`, the part brought to its slot, needed), **Clip**, Members | `trigger` (select, hold, near), `hold` (seconds held), `release` (stop, rewind), `after` (the take of its step it waits for) |
 | Hints | `highlight` | as the step starts | **Target**, Clip | `style` (pulse, auto, steady), `mark` (full, ring, border), `color`, `size` (a ring's least diameter, meters), `pulses` (times it pulses, then holds lit; -1, no limit) |
 | | `point` | start | **Target** | `shape` (flat, solid), `size`, `color`, `where` (where its tip rests) |
-| | `ghost` | start | **Target** | `opacity` (0.01 to 1; empty: the recipe's), `fade` (seconds), `until` (a span; empty: its step), `edge` (its rim's opacity, 0 to 1; empty: as its middle), `falloff` (0 to 1, 0.5), `inside` (on, off) |
+| | `ghost` | start | **Target** | `opacity` (0.01 to 1; empty: the recipe's), `fade` (seconds), `until` (a span; empty: its step), `edge` (its rim's opacity, 0 to 1; empty: as its middle), `falloff` (how far in from its rim the grade reaches, a share of the way: 0 to 1, 0.5), `inside` (on, off) |
 | Scene | `show` | start | **Target**, Clip | `fade` (seconds; 0: at once) |
 | | `hide` | as the step ends | **Target**, Clip | `fade` |
 | | `set` | start | **Target** | `state` (required), `flash` (seconds per flash) |
@@ -134,7 +135,7 @@ shows, and where each acts), never declared: **Placard** holds what the placard 
 ends, **Scene** what the scene does by itself. A comment for people is no word: it goes in the Notes
 column.
 
-Each block's children, as its file lists them (`children`), are read alike by both manifests' + menus,
+Each block's children, as its file lists them (`children`), are read alike by both manifests' `+` menus,
 the chips, the search and this table. A row is a child when it has what the child sets; a value left
 open (*the row's*) is the row's to give:
 
@@ -165,7 +166,7 @@ is several children names each in the block's order, between commas, since a chi
 words: `Travel after next, ring`. A block also lists the words people use for it (`aka`) and those a
 sheet once wrote for it (`former`): a search finds the block by any of them, a child by its name too,
 and a sheet that writes a former word is told the block and the setting to write. The converter
-(`sheet.convert`) renames a former word in place, once: `arrow` and `indicate` are `point`, `take` is
+(unitytk's `sheet.convert`) renames a former word in place, once: `arrow` and `indicate` are `point`, `take` is
 `grab`, `tick` is `check`, `teleport` is `travel`, `pip` and `display` are `picture`, `checklist` is
 `list`, and the fades are `show` and `hide`.
 
@@ -293,7 +294,7 @@ another shot stands between them, or one is locked, they are left as they are an
 ## Rows a step makes
 
 Three words are never written in Action: each step makes them of its own cells and rows, and both
-manifests show them beside the rows the sheet writes (the Unity Manifest builds them), so nothing a
+manifests show them beside the rows the sheet writes (unitytk's Unity Manifest builds them), so nothing a
 build makes stands without a row a person can see, set or turn off.
 
 | Word | A step has one where | It builds |
