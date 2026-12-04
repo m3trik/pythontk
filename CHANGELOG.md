@@ -1,6 +1,9 @@
 # pythontk — Changelog
 
 ## 2026
+- **2026-12-04 -- Changed: reading a hand-off manifest's material entry of the shape before the reading (manifest version 1 or 2) warns, and its window is a version (`core_utils/engines/scene_export/material_reading.py` `MaterialReading.from_entry`; `core_utils/handoff/manifest.py` `HandoffManifest.OLDEST`).** The shape was read "for one release", a sentence nothing checked. Now a `Deprecation.warn` names its removal, pythontk 0.29.0 and not before 2027-01-03, so the release gate fails when the window closes; `OLDEST` then becomes 3.
+  - Test(s): `tests/test_material_reading.py` new `test_the_older_shape_is_read_under_a_notice_that_names_its_release` (red first: no notice); affected tests 939 (938 passed, 1 skipped) and the material corpus (10 passed, 1 xfailed).
+
 - **2026-12-04 -- Fixed: `MaterialFamilies.gltf_props` reads the lobe extensions the `pbr` family holds values of, and says the rest (`core_utils/engines/scene_export/material_record.py`).** Transmission, specular, the index and clearcoat (`KHR_materials_transmission`, `_specular`, `_ior`, `_clearcoat`) are read as the core is, with glTF's default for a property an extension leaves unsaid; a lobe factor over its texture other than 1 is said, as a core one is. Every other extension of a material (unlit, the archived specular-glossiness, sheen) is said, not carried. None was read before, and nothing said so: a GLB's clearcoat crossed `gltf_to_fbx` as no coat.
   - Test(s): `tests/test_material_record.py` new `test_the_lobe_extensions_the_family_holds_are_read` (red first: every lobe value missing) and `test_what_no_value_holds_of_an_extension_is_said`; `tests/test_material_record.py` and `tests/test_gltf2fbx.py` pass (106).
 

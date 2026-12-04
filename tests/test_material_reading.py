@@ -15,6 +15,7 @@ import copy
 import json
 import os
 import unittest
+import warnings
 
 from pythontk.core_utils.engines.scene_export.material_reading import MaterialReading
 from pythontk.core_utils.engines.scene_export.material_record import MaterialFamilies
@@ -218,7 +219,7 @@ class TestTheEntry(unittest.TestCase):
 
 
 class TestTheOlderEntry(unittest.TestCase):
-    """The shape hand-offs wrote before the reading, read for one release: its
+    """The shape hand-offs wrote before the reading, read under a notice: its
     files, and a channel for each (``slots``) that a receiver used only where
     the file's name said no map type and no named file already held it."""
 
@@ -255,6 +256,16 @@ class TestTheOlderEntry(unittest.TestCase):
         self.assertNotIn("slots", read)
         self.assertNotIn("fbx_material", read)
         self.assertNotIn("carrier_material", MaterialReading.from_entry(self._old([], {})))
+
+    def test_the_older_shape_is_read_under_a_notice_that_names_its_release(self):
+        """Its window is a version the release gate holds (``Deprecation``), not a
+        sentence; an entry of this shape reads with no notice."""
+        with self.assertWarns(DeprecationWarning) as caught:
+            MaterialReading.from_entry(self._old([], {}))
+        self.assertIn("0.29.0", str(caught.warning))
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            MaterialReading.from_entry(MaterialReading.entry(TestTheEntry.READING))
 
     def test_a_host_shaders_entry_reads_as_the_pbr_family(self):
         self.assertEqual(MaterialReading.from_entry(self._old([], {}, shader_type="StingrayPBS"))["family"], "pbr")

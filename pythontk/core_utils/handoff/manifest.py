@@ -121,9 +121,10 @@ class HandoffManifest(_HandoffManifestInternal):
     #: 4: a reading states its shader's values (``props``), so a conversion
     #: cached before it did is no answer for one asked now.
     VERSION = 4
-    #: The oldest version this reader still reads: an older entry shape is read
-    #: for one release (``MaterialReading.from_entry``).  A document of any
-    #: other number is refused (:attr:`refused`).
+    #: The oldest version this reader still reads: 1 and 2 hold the entry shape
+    #: before the reading, read under ``MaterialReading.from_entry``'s notice,
+    #: and this is 3 once its release removes it.  A document of any other
+    #: number is refused (:attr:`refused`).
     OLDEST = 1
     #: Key naming which side wrote the instance groups, and therefore how their
     #: members are spelled -- :attr:`FORMAT_NAMES` or :attr:`FORMAT_PATHS`.  The
