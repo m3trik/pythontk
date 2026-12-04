@@ -81,7 +81,7 @@ class TestShadowAtlas(unittest.TestCase):
         from the TILE, with nothing checking tile <= cell.
 
         With an explicit undersized ``cell=`` the oversized tile wrote over
-        its neighbours' cells and published a rect spanning them -- and
+        its neighbors' cells and published a rect spanning them -- and
         ``write_tile``'s size guard could never catch it, because the rect it
         checks against had just been derived from ``tile.shape``. At the
         atlas edge it died instead with an opaque numpy broadcast error.

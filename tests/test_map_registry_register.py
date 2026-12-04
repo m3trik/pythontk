@@ -342,6 +342,23 @@ class TestPackedMapContract(RegistryStateGuard):
             {"R": 255, "G": 0, "B": 0, "A": 255},
         )
 
+    def test_alpha_is_transparency_where_a_layout_puts_opacity_in_alpha(self):
+        """A map's alpha is coverage only where its declared layout puts
+        Opacity there; a resize fills the color under its holes from that
+        (``ImgUtils.resize_image(alpha_is_transparency=True)``). Added: 2026-12-03"""
+        self.assertTrue(MapRegistry.alpha_is_transparency("Albedo_Transparency"))
+        for name in (
+            "Metallic_Smoothness",
+            "MSAO",
+            "Emissive_Mask",
+            "Base_Color",
+            "Opacity",
+            "No_Such_Map",
+            None,
+        ):
+            with self.subTest(name=name):
+                self.assertFalse(MapRegistry.alpha_is_transparency(name))
+
     def test_every_registered_packed_map_satisfies_the_contract(self):
         """Sweep the live registry: is_packed or replaces → the full trio.
 

@@ -33,7 +33,7 @@ matching :meth:`pythontk.ImgUtils.rasterize_uv_triangles`. An identity
 transfer (same layout both sides, ``supersample=1``) reproduces the source
 texel-for-texel to within the table's UV quantization (``uint16`` over
 [0, 1]: 1/16 texel at 4k, i.e. a bilinear weight of at most 6% on a
-neighbour -- invisible on textures, measurable on white noise).
+neighbor -- invisible on textures, measurable on white noise).
 
 Correspondence is **by triangle index**: ``src_tris[i]`` and ``dst_tris[i]``
 must be the same 3D triangle's two parameterizations, corner for corner. The
@@ -375,7 +375,7 @@ class UvTransfer(HelpMixin):
                 it.
             source_masks: Optional image or ``{source_id: mask}`` coverage
                 masks for the source images. Where given, the source's empty
-                texels are filled from their nearest covered neighbour BEFORE
+                texels are filled from their nearest covered neighbor BEFORE
                 sampling, so an island edge never bilinearly pulls in the
                 source's gutter/background.
             bilinear: Bilinear (default) vs nearest sampling.
@@ -1427,7 +1427,7 @@ class UvTransfer(HelpMixin):
         in that object's own lightmap UVs and often sharing one map with other
         objects through a per-object rect. So the source is read through that
         rect, and only the object's own island counts as source -- a
-        neighbour's texels across the cell edge are never sampled. Values are
+        neighbor's texels across the cell edge are never sampled. Values are
         HDR and are never clipped; the host reads and writes the file (EXR in
         both hosts, through different libraries).
 
@@ -1863,7 +1863,7 @@ class UvTransfer(HelpMixin):
 
         They transfer as they are: the transfer is a resample, and the source
         is what the artist shipped. Turned with their island they read as a
-        transfer artefact (black turned 180 degrees is yellow), so the map is
+        transfer artifact (black turned 180 degrees is yellow), so the map is
         named instead.
         """
         bad = (image[..., 2] < 0.5 * value_max) & (coverage > 0)
@@ -1899,7 +1899,7 @@ class UvTransfer(HelpMixin):
         flipped a normal map's green channel the wrong way.
 
         Anything that does not resolve to ``Normal_DirectX`` -- the untagged
-        ``Normal`` type, an unrecognised name -- is reported as OpenGL, which
+        ``Normal`` type, an unrecognized name -- is reported as OpenGL, which
         is the registry's own reading of an untagged map (see
         ``MapRegistry.NORMAL_TYPES``): the convention is unknown, and leaving
         it alone is the cheaper error, since flipping a guess inverts a map
@@ -1954,7 +1954,7 @@ class UvTransfer(HelpMixin):
     def save_map(cls, path: str, arr: "np.ndarray", value_max: float = 255.0) -> str:
         """Write *arr* (in ``0..value_max``) in the format *path*'s extension names.
 
-        16-bit grey where the format holds it (PNG, TIFF), else 8-bit; the
+        16-bit gray where the format holds it (PNG, TIFF), else 8-bit; the
         alpha is dropped where the format has none (JPEG, BMP).
 
         Raises:
@@ -1973,7 +1973,7 @@ class UvTransfer(HelpMixin):
             arr = arr[..., :3]
         if value_max > 255.0:
             if arr.ndim == 2 and ext in (".png", ".tif", ".tiff"):
-                # uint16 grey infers "I;16"; the mode= argument is gone in Pillow 13.
+                # uint16 gray infers "I;16"; the mode= argument is gone in Pillow 13.
                 Image.fromarray(np.rint(arr).astype(np.uint16)).save(path)
                 return path
             arr = arr / value_max * 255.0  # PIL has no 16-bit RGB writer
@@ -2036,9 +2036,9 @@ class UvTransfer(HelpMixin):
 
         Arrays are promoted to ``HxWxC`` float32; constants to ``(C,)``; every
         entry is widened to the common channel count by meaning, not position:
-        grey (or grey+alpha) fills the COLOUR channels, and an alpha the source
+        gray (or gray+alpha) fills the COLOR channels, and an alpha the source
         does not have is OPAQUE -- *value_max*, else guessed from the data.
-        Repeating grey into all four channels wrote a metal-0 map's region of a
+        Repeating gray into all four channels wrote a metal-0 map's region of a
         packed RGBA layout at alpha 0.
         """
         if isinstance(sources, dict):
@@ -2059,7 +2059,7 @@ class UvTransfer(HelpMixin):
                 c = np.asarray(arr, dtype=np.float32).reshape(-1)
                 norm[k] = c
                 channels = max(channels, len(c))
-        # Colour / alpha split of each layout: L, LA, RGB, RGBA.
+        # Color / alpha split of each layout: L, LA, RGB, RGBA.
         colour_of = {1: 1, 2: 1, 3: 3, 4: 3}
         for k, v in list(norm.items()):
             have = v.shape[2] if v.ndim == 3 else len(v)
@@ -2068,7 +2068,7 @@ class UvTransfer(HelpMixin):
             flat = v.reshape(-1, have)
             colour = flat[:, : colour_of[have]]
             want = colour_of[channels]
-            if colour.shape[1] < want:  # grey -> every colour channel
+            if colour.shape[1] < want:  # gray -> every colour channel
                 colour = np.repeat(colour, want, axis=1)
             parts = [colour]
             if channels in (2, 4):

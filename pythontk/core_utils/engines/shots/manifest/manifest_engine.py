@@ -108,7 +108,7 @@ class ShotManifest(_ShotManifestInternal):
     Layout is computed from the current store state (new shots append
     after the last existing shot; frame 1 when empty).
 
-    The pure, DCC-agnostic core.  Scene-reaching behaviour lives in the
+    The pure, DCC-agnostic core.  Scene-reaching behavior lives in the
     overridable hooks (:meth:`_resolve_fps`, :meth:`_measure_audio`,
     :meth:`_resolve_names_keep_missing`, :meth:`_filter_to_animated`,
     :meth:`_discover_scene_objects`, :meth:`rewire_audio`,
@@ -557,8 +557,8 @@ class ShotManifest(_ShotManifestInternal):
         """Return whether *behavior*'s expected keys exist on *obj* (hook).
 
         Pure default: ``True`` — no scene to verify against.  DCC subclasses
-        override to check the behaviour template's keyframes within
-        ``[start, end]`` (honouring *anchor_override* for distributed anchors).
+        override to check the behavior template's keyframes within
+        ``[start, end]`` (honoring *anchor_override* for distributed anchors).
         """
         return True
 
@@ -2487,7 +2487,7 @@ class ShotManifest(_ShotManifestInternal):
                 exists in the scene.  Defaults to :meth:`_object_exists`
                 (pure default: always ``True``).
             verify_fn: Callable ``(obj, behavior, start, end) -> bool``
-                that returns ``True`` when the expected behaviour keys
+                that returns ``True`` when the expected behavior keys
                 exist.  Defaults to :meth:`_verify_behavior` (pure default:
                 always ``True``).
             keyframe_range_fn: Callable ``(obj) -> (min_time, max_time)``

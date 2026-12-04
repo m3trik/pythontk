@@ -4,7 +4,7 @@
 
 Why this exists: a converter bakes a key on EVERY frame of every channel
 (FBX2glTF resamples per frame whatever the FBX carried, so a DCC-side key
-optimisation never reaches the deliverable), which makes the animation 10-15x
+optimization never reaches the deliverable), which makes the animation 10-15x
 the size of the motion in it. Measured on a production 4K assembly: 2,180,161
 keys over 18 clips, 23.5 MiB of a 155 MiB GLB, of which 148,347 (6.8%)
 reproduce every original sample within 1e-4 -- 0.1 mm of translation, 0.006
@@ -25,7 +25,7 @@ What it does, per sampler:
 * ``STEP`` -- drop every interior key whose value repeats its predecessor's:
   lossless, the held value is the same at every time.
 * ``CUBICSPLINE`` -- untouched; tangents at a dropped key are not derivable
-  from its neighbours.
+  from its neighbors.
 
 Refused, and left as exported: a sampler whose output accessor another sampler
 also reads (reducing it under one time input would freeze the other), a

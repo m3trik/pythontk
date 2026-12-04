@@ -658,7 +658,7 @@ class PreviewServerTestCase(unittest.TestCase):
         # exact thing". Demanding a keyword (an earlier cut of this required
         # "any") fails on a correct rewording -- "when the asset contains a
         # lightmapped material" means the same and has no "any" -- and a test
-        # that fails on correct behaviour gets weakened rather than fixed.
+        # that fails on correct behavior gets weakened rather than fixed.
         #
         # This one stays prose-checked even now the viewer reads the policy:
         # the off-CONDITION is the half no number carries, and the viewer
@@ -692,7 +692,7 @@ class PreviewServerTestCase(unittest.TestCase):
         # and no number carries it: a recipe that omits it has every baked
         # normal map read flat in a recipient's runtime where the preview
         # showed it -- the drift this pairing exists to stop, and how the
-        # relief first shipped. Its behaviour is pinned on the pixels
+        # relief first shipped. Its behavior is pinned on the pixels
         # (test_preview_viewer_live); here, that the recipe names it and its
         # row states the formula.
         self.assertIn("const RELIEF_GLSL", page)
@@ -721,9 +721,9 @@ class PreviewServerTestCase(unittest.TestCase):
             [float(v) for v in policy["keyLight"]["position"]],
             "the key light the page places disagrees with the published recipe",
         )
-        # And its COLOUR: the recipe states it linear, white as [1, 1, 1], and
+        # And its COLOR: the recipe states it linear, white as [1, 1, 1], and
         # the page builds the light white. A hex string ("#ffffff", the
-        # released recipe's) is no value a runtime reads as a colour.
+        # released recipe's) is no value a runtime reads as a color.
         self.assertEqual(policy["keyLight"]["color"], [1.0, 1.0, 1.0])
         self.assertIn("new THREE.DirectionalLight(0xffffff,", page)
 
@@ -1147,7 +1147,7 @@ class PreviewServerTestCase(unittest.TestCase):
 class PreviewScriptsTestCase(unittest.TestCase):
     """The viewer-script extension seam: registry -> serve root -> manifest.
 
-    The seam exists so the page gains behaviour by a module being *activated*
+    The seam exists so the page gains behavior by a module being *activated*
     rather than by the page being edited. Every assertion here is on the
     contract the page reads -- what the manifest names, and that the named URL
     actually resolves -- because that is the whole of what Python owns: the
@@ -1375,12 +1375,12 @@ class PreviewScriptsTestCase(unittest.TestCase):
 
         The packaged ``turntable`` script is exactly ``pivot.rotation.y += ...``
         and every other script is invited to transform the same group. That is
-        only a spin while the pivot's origin sits at the model's centre: the
-        model is centred on it, and nothing may move the pivot itself -- an
+        only a spin while the pivot's origin sits at the model's center: the
+        model is centered on it, and nothing may move the pivot itself -- an
         offset on it (the fitted mode's push in front of the viewer lived there)
         turns rotating it into an orbit. Invisible to every other test here,
         because the composed world transform is identical while nothing rotates.
-        The centring half is behaviour, and is run rather than read:
+        The centering half is behavior, and is run rather than read:
         ``test_preview_viewer_live`` pushes under a turned pivot and measures
         where the model lands.
         """
@@ -2553,7 +2553,7 @@ class PreviewDelivererTestCase(unittest.TestCase):
     def test_push_defers_to_a_deliverer_that_says_no_browser(self):
         """A deliverer built with ``open_browser=False`` holds when the caller
         says nothing. ``push()`` once carried its own ``"auto"`` as the default,
-        which travelled as the request's EXPLICIT answer and outranked the
+        which traveled as the request's EXPLICIT answer and outranked the
         deliverer's -- so an embedder (or this suite) that configured the
         deliverer once still got a real browser tab per push."""
         bridge = _StubPreviewBridge()
@@ -2773,7 +2773,7 @@ class PreviewDelivererTestCase(unittest.TestCase):
     def test_the_materials_line_says_how_the_preview_stated_them(self):
         """Read off the result alone: how many materials the file stated, the
         maps it named that were not found -- the one miss a render shows as
-        a flat colour -- and when the file's materials could not be read."""
+        a flat color -- and when the file's materials could not be read."""
         self.assertEqual(PreviewBridge.materials_summary(None), "")
         self.assertIn(
             "converter's own", PreviewBridge.materials_summary({"materials": []})
@@ -3970,7 +3970,7 @@ class PreviewGuestTestCase(unittest.TestCase):
         ``HKCR\\.js\\Content Type`` -- ``text/plain`` on a machine an installer
         touched -- so there the whole viewer stayed blank. The handler names
         the page's own types instead, on both listeners."""
-        mimetypes.guess_type("main.js")  # initialised, so the patch is the live table
+        mimetypes.guess_type("main.js")  # initialized, so the patch is the live table
         with unittest.mock.patch.dict(
             mimetypes.types_map, {".js": "text/plain", ".mjs": "text/plain"}
         ):
@@ -4106,7 +4106,7 @@ class PreviewGuestTestCase(unittest.TestCase):
 
     # -- names ----------------------------------------------------------
     def test_the_guest_listener_answers_admitted_names_only(self):
-        """The Host check is the guest listener's rebinding defence too, so a
+        """The Host check is the guest listener's rebinding defense too, so a
         proxy's public name is admitted by name rather than the check dropped."""
         self.assertEqual(self._guest("GET", "/", host="share.example.test")[0], 403)
         self.server.admit_host("share.example.test")

@@ -758,7 +758,7 @@ class IterUtils(HelpMixin):
         # run while its interior wandered far past the tolerance, and
         # every interior key was deleted. Being a ratio-free value test,
         # the creep was unit-independent -- degrees and meters alike --
-        # and compounded down joint chains into centimetre-scale drift in
+        # and compounded down joint chains into centimeter-scale drift in
         # shipped exports. Banding from the first value subsumes the old
         # endpoint-span guard (the last member is checked like any other).
         # ``near`` only says where a run CAN start; the band test decides
@@ -806,7 +806,7 @@ class IterUtils(HelpMixin):
         The kept set is: both endpoints, every local peak/valley, and both
         boundaries of every flat run (a hold).  Everything else is a
         monotone tween or a flat-run interior and is reproducible from
-        its neighbours, so it is dropped.  This is the key-selection half
+        its neighbors, so it is dropped.  This is the key-selection half
         of a reduce-to-extremes pass -- pair it with
         :meth:`MathUtils.fit_hermite_slopes` to restore the tangents.
 

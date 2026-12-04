@@ -2,7 +2,7 @@
 # coding=utf-8
 """Propose an articulated rig from the parts' geometry alone -- no DCC.
 
-A prop like a desk magnifier is modelled as a handful of rigid PARTS (one
+A prop like a desk magnifier is modeled as a handful of rigid PARTS (one
 mesh, or one group, per piece that moves on its own), each holding several
 SHELLS (connected pieces of geometry: a tube, its end housings, a wing knob).
 Where two parts touch, the shells there say how they move against each other:

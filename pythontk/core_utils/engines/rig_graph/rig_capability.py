@@ -10,7 +10,7 @@ that target, which is the whole reason fidelity in this system cannot lie.
 
 The manifest is a committed test artifact, guarded by a test that regenerates
 it and fails on a difference — the same drift guard this repo uses for its
-vendored template readers. So a builder that silently stops honouring a
+vendored template readers. So a builder that silently stops honoring a
 parameter is caught by the artifact changing, not by a user noticing a rig
 arrive wrong.
 
@@ -38,7 +38,7 @@ FIDELITIES = ("exact", "approximate", "lossy")
 
 @dataclass
 class RigOpCapability:
-    """One ``"<shape>/<op>"`` entry: what this target honours, and how well."""
+    """One ``"<shape>/<op>"`` entry: what this target honors, and how well."""
 
     #: A conformance result. An op with no fixture can still be built but can
     #: never grade ``exact`` -- nothing measured it -- so the planner always
@@ -80,7 +80,7 @@ class RigOpCapability:
         return out
 
     def accepts_param(self, path: str, value: Any) -> bool:
-        """Whether this op honours *value* at parameter *path*.
+        """Whether this op honors *value* at parameter *path*.
 
         Parameters:
             path (str): dotted path below ``params`` (e.g. ``"twist.mode"``).

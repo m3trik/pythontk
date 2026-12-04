@@ -108,7 +108,7 @@ class NormalizeTest(unittest.TestCase):
 
 
 class SchemeEnforcementTest(unittest.TestCase):
-    """The fetch path must honour the http(s)-only contract the class states.
+    """The fetch path must honor the http(s)-only contract the class states.
 
     ``is_url`` already rejects ``file://`` and ``ftp://`` and is tested doing
     so, but nothing consulted it on the way to ``urlopen`` -- which handles

@@ -243,7 +243,7 @@ class GlbPipeline(LoggingMixin):
             log.info("Source is already a GLB; publishing it unchanged.")
             if data_export:
                 # Said, not swallowed: an overlay the passes never run to read
-                # would otherwise publish the file as if it had been honoured.
+                # would otherwise publish the file as if it had been honored.
                 log.warning(
                     "data_export overlay (%s) ignored: a finished GLB is "
                     "published as authored, with no pass to read it.",

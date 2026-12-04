@@ -1,0 +1,702 @@
+{
+ "about": "Statements and the record MaterialFamilies built for these inputs on 2026-12-02, before a material's reading became a declared shape (MaterialReading): what building them through a reading must leave byte for byte.",
+ "cases": [
+  {
+   "case": "pbr, every map and value",
+   "family": "pbr",
+   "maps": {
+    "ambientOcclusion": "C:/tex/L_AO.png",
+    "baseColor": "C:/tex/L_Base.png",
+    "emission": "C:/tex/L_Glow.png",
+    "metallic": "C:/tex/L_Metal.png",
+    "normal": "C:/tex/L_Normal.png",
+    "opacity": "C:/tex/L_Base.png",
+    "roughness": "C:/tex/L_Rough.png"
+   },
+   "name": "ns:Painted",
+   "notes": [
+    "Material ns:Painted: its transmission is not stated (the record has no transmission); it reads as its opacity alone."
+   ],
+   "props": {
+    "alpha_cutoff": 0.4,
+    "alpha_mode": "MASK",
+    "base_color": [
+     0.8,
+     0.2,
+     0.1
+    ],
+    "base_weight": 0.9,
+    "emission_color": [
+     1.0,
+     0.5,
+     0.25
+    ],
+    "emission_weight": 4.0,
+    "metallic": 0.7,
+    "normal_scale": 0.5,
+    "opacity": 0.5,
+    "roughness": 0.35,
+    "transmission": 0.9,
+    "uv_offset": [
+     0.25,
+     0.5
+    ],
+    "uv_scale": [
+     3.0,
+     2.0
+    ]
+   },
+   "statement": {
+    "alphaCutoff": 0.4,
+    "alphaMode": "MASK",
+    "baseColorFactor": [
+     0.9,
+     0.9,
+     0.9,
+     0.5
+    ],
+    "baseColorTexture": "L_Base.png",
+    "emissiveFactor": [
+     4.0,
+     4.0,
+     4.0
+    ],
+    "emissiveTexture": "L_Glow.png",
+    "metallicFactor": 1.0,
+    "metallicTexture": "L_Metal.png",
+    "name": "ns:Painted",
+    "normalScale": 0.5,
+    "normalTexture": "L_Normal.png",
+    "occlusionTexture": "L_AO.png",
+    "roughnessFactor": 1.0,
+    "roughnessTexture": "L_Rough.png",
+    "sources": {
+     "L_AO.png": "C:/tex/L_AO.png",
+     "L_Base.png": "C:/tex/L_Base.png",
+     "L_Glow.png": "C:/tex/L_Glow.png",
+     "L_Metal.png": "C:/tex/L_Metal.png",
+     "L_Normal.png": "C:/tex/L_Normal.png",
+     "L_Rough.png": "C:/tex/L_Rough.png"
+    },
+    "uvTransform": {
+     "offset": [
+      0.25,
+      0.5
+     ],
+     "scale": [
+      3.0,
+      2.0
+     ]
+    }
+   },
+   "unlit": false
+  },
+  {
+   "case": "pbr, values alone",
+   "family": "pbr",
+   "maps": {},
+   "name": "Plain",
+   "notes": [],
+   "props": {
+    "base_color": [
+     0.1,
+     0.2,
+     0.3
+    ],
+    "metallic": 0.0,
+    "roughness": 0.6
+   },
+   "statement": {
+    "alphaMode": "OPAQUE",
+    "baseColorFactor": [
+     0.1,
+     0.2,
+     0.3,
+     1.0
+    ],
+    "emissiveFactor": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "metallicFactor": 0.0,
+    "name": "Plain",
+    "roughnessFactor": 0.6
+   },
+   "unlit": false
+  },
+  {
+   "case": "pbr, shaded unlit by the scene",
+   "family": "pbr",
+   "maps": {},
+   "name": "Shadow",
+   "notes": [],
+   "props": {
+    "base_color": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "opacity": 0.4
+   },
+   "statement": {
+    "alphaMode": "BLEND",
+    "baseColorFactor": [
+     0.0,
+     0.0,
+     0.0,
+     0.4
+    ],
+    "emissiveFactor": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "metallicFactor": 0.0,
+    "name": "Shadow",
+    "roughnessFactor": 1.0,
+    "unlit": true
+   },
+   "unlit": true
+  },
+  {
+   "case": "stingray_pbs, maps on",
+   "family": "stingray_pbs",
+   "maps": {
+    "ambientOcclusion": "C:/tex/L_AO.png",
+    "baseColor": "C:/tex/L_Base.png",
+    "emission": "C:/tex/L_Glow.png",
+    "metallic": "C:/tex/L_Metal.png"
+   },
+   "name": "L",
+   "notes": [],
+   "props": {
+    "base_color": [
+     0.5,
+     0.5,
+     0.5
+    ],
+    "emissive": [
+     1.0,
+     1.0,
+     1.0
+    ],
+    "emissive_intensity": 0.75,
+    "metallic": 0.0,
+    "roughness": 0.3,
+    "use_ao_map": 1.0,
+    "use_color_map": 1.0,
+    "use_emissive_map": 1.0,
+    "use_metallic_map": 1.0,
+    "uv_offset": [
+     0.25,
+     0.5
+    ],
+    "uv_scale": [
+     2.0,
+     3.0
+    ]
+   },
+   "statement": {
+    "alphaMode": "OPAQUE",
+    "baseColorFactor": [
+     1.0,
+     1.0,
+     1.0,
+     1.0
+    ],
+    "baseColorTexture": "L_Base.png",
+    "emissiveFactor": [
+     0.75,
+     0.75,
+     0.75
+    ],
+    "emissiveTexture": "L_Glow.png",
+    "metallicFactor": 1.0,
+    "metallicTexture": "L_Metal.png",
+    "name": "L",
+    "occlusionTexture": "L_AO.png",
+    "roughnessFactor": 0.3,
+    "sources": {
+     "L_AO.png": "C:/tex/L_AO.png",
+     "L_Base.png": "C:/tex/L_Base.png",
+     "L_Glow.png": "C:/tex/L_Glow.png",
+     "L_Metal.png": "C:/tex/L_Metal.png"
+    },
+    "uvTransform": {
+     "offset": [
+      0.25,
+      0.5
+     ],
+     "scale": [
+      2.0,
+      3.0
+     ]
+    }
+   },
+   "unlit": false
+  },
+  {
+   "case": "legacy, a phong",
+   "family": "legacy",
+   "maps": {
+    "baseColor": "C:/tex/L_Base.png"
+   },
+   "name": "P",
+   "notes": [],
+   "props": {
+    "DiffuseColor": [
+     0.5,
+     0.5,
+     0.5
+    ],
+    "DiffuseFactor": 0.8,
+    "EmissiveColor": [
+     0.2,
+     0.1,
+     0.0
+    ],
+    "EmissiveFactor": 1.0,
+    "ShadingModel": "phong",
+    "Shininess": 30.0,
+    "TransparencyFactor": 0.5,
+    "TransparentColor": [
+     0.9,
+     0.9,
+     0.9
+    ]
+   },
+   "statement": {
+    "alphaMode": "BLEND",
+    "baseColorFactor": [
+     0.8,
+     0.8,
+     0.8,
+     0.55
+    ],
+    "baseColorTexture": "L_Base.png",
+    "emissiveFactor": [
+     0.2,
+     0.1,
+     0.0
+    ],
+    "metallicFactor": 0.4,
+    "name": "P",
+    "roughnessFactor": 0.25,
+    "sources": {
+     "L_Base.png": "C:/tex/L_Base.png"
+    }
+   },
+   "unlit": false
+  },
+  {
+   "case": "legacy, a lambert",
+   "family": "legacy",
+   "maps": {},
+   "name": "Lm",
+   "notes": [],
+   "props": {
+    "ShadingModel": "lambert"
+   },
+   "statement": {
+    "alphaMode": "OPAQUE",
+    "baseColorFactor": [
+     0.8,
+     0.8,
+     0.8,
+     1.0
+    ],
+    "emissiveFactor": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "metallicFactor": 0.2,
+    "name": "Lm",
+    "roughnessFactor": 0.8
+   },
+   "unlit": false
+  },
+  {
+   "case": "unlit",
+   "family": "unlit",
+   "maps": {
+    "baseColor": "C:/tex/L_Base.png"
+   },
+   "name": "Flat",
+   "notes": [],
+   "props": {
+    "color": [
+     0.2,
+     0.6,
+     1.0
+    ],
+    "opacity": 1.0
+   },
+   "statement": {
+    "alphaMode": "OPAQUE",
+    "baseColorFactor": [
+     1.0,
+     1.0,
+     1.0,
+     1.0
+    ],
+    "baseColorTexture": "L_Base.png",
+    "emissiveFactor": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "metallicFactor": 0.0,
+    "name": "Flat",
+    "roughnessFactor": 1.0,
+    "sources": {
+     "L_Base.png": "C:/tex/L_Base.png"
+    },
+    "unlit": true
+   },
+   "unlit": false
+  }
+ ],
+ "record": {
+  "asset": {
+   "version": "2.0"
+  },
+  "extensionsUsed": [
+   "KHR_materials_emissive_strength",
+   "KHR_materials_unlit",
+   "KHR_texture_transform"
+  ],
+  "images": [
+   {
+    "uri": "L_Base.png"
+   },
+   {
+    "uri": "L_ORM.png"
+   },
+   {
+    "uri": "L_Normal.png"
+   },
+   {
+    "uri": "L_Glow.png"
+   },
+   {
+    "uri": "L_6f1ab15e_ORM.png"
+   }
+  ],
+  "materials": [
+   {
+    "alphaCutoff": 0.4,
+    "alphaMode": "MASK",
+    "doubleSided": false,
+    "emissiveFactor": [
+     1.0,
+     1.0,
+     1.0
+    ],
+    "emissiveTexture": {
+     "extensions": {
+      "KHR_texture_transform": {
+       "offset": [
+        0.25,
+        -1.5
+       ],
+       "scale": [
+        3.0,
+        2.0
+       ]
+      }
+     },
+     "index": 3
+    },
+    "extensions": {
+     "KHR_materials_emissive_strength": {
+      "emissiveStrength": 4.0
+     }
+    },
+    "name": "ns:Painted",
+    "normalTexture": {
+     "extensions": {
+      "KHR_texture_transform": {
+       "offset": [
+        0.25,
+        -1.5
+       ],
+       "scale": [
+        3.0,
+        2.0
+       ]
+      }
+     },
+     "index": 2,
+     "scale": 0.5
+    },
+    "occlusionTexture": {
+     "extensions": {
+      "KHR_texture_transform": {
+       "offset": [
+        0.25,
+        -1.5
+       ],
+       "scale": [
+        3.0,
+        2.0
+       ]
+      }
+     },
+     "index": 1
+    },
+    "pbrMetallicRoughness": {
+     "baseColorFactor": [
+      0.9,
+      0.9,
+      0.9,
+      0.5
+     ],
+     "baseColorTexture": {
+      "extensions": {
+       "KHR_texture_transform": {
+        "offset": [
+         0.25,
+         -1.5
+        ],
+        "scale": [
+         3.0,
+         2.0
+        ]
+       }
+      },
+      "index": 0
+     },
+     "metallicFactor": 1.0,
+     "metallicRoughnessTexture": {
+      "extensions": {
+       "KHR_texture_transform": {
+        "offset": [
+         0.25,
+         -1.5
+        ],
+        "scale": [
+         3.0,
+         2.0
+        ]
+       }
+      },
+      "index": 1
+     },
+     "roughnessFactor": 1.0
+    }
+   },
+   {
+    "alphaMode": "OPAQUE",
+    "doubleSided": false,
+    "emissiveFactor": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "name": "Plain",
+    "pbrMetallicRoughness": {
+     "baseColorFactor": [
+      0.1,
+      0.2,
+      0.3,
+      1.0
+     ],
+     "metallicFactor": 0.0,
+     "roughnessFactor": 0.6
+    }
+   },
+   {
+    "alphaMode": "BLEND",
+    "doubleSided": false,
+    "emissiveFactor": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "extensions": {
+     "KHR_materials_unlit": {}
+    },
+    "name": "Shadow",
+    "pbrMetallicRoughness": {
+     "baseColorFactor": [
+      0.0,
+      0.0,
+      0.0,
+      0.4
+     ],
+     "metallicFactor": 0.0,
+     "roughnessFactor": 1.0
+    }
+   },
+   {
+    "alphaMode": "OPAQUE",
+    "doubleSided": false,
+    "emissiveFactor": [
+     0.75,
+     0.75,
+     0.75
+    ],
+    "emissiveTexture": {
+     "extensions": {
+      "KHR_texture_transform": {
+       "offset": [
+        0.25,
+        -2.5
+       ],
+       "scale": [
+        2.0,
+        3.0
+       ]
+      }
+     },
+     "index": 3
+    },
+    "name": "L",
+    "occlusionTexture": {
+     "extensions": {
+      "KHR_texture_transform": {
+       "offset": [
+        0.25,
+        -2.5
+       ],
+       "scale": [
+        2.0,
+        3.0
+       ]
+      }
+     },
+     "index": 4
+    },
+    "pbrMetallicRoughness": {
+     "baseColorFactor": [
+      1.0,
+      1.0,
+      1.0,
+      1.0
+     ],
+     "baseColorTexture": {
+      "extensions": {
+       "KHR_texture_transform": {
+        "offset": [
+         0.25,
+         -2.5
+        ],
+        "scale": [
+         2.0,
+         3.0
+        ]
+       }
+      },
+      "index": 0
+     },
+     "metallicFactor": 1.0,
+     "metallicRoughnessTexture": {
+      "extensions": {
+       "KHR_texture_transform": {
+        "offset": [
+         0.25,
+         -2.5
+        ],
+        "scale": [
+         2.0,
+         3.0
+        ]
+       }
+      },
+      "index": 4
+     },
+     "roughnessFactor": 0.3
+    }
+   },
+   {
+    "alphaMode": "BLEND",
+    "doubleSided": false,
+    "emissiveFactor": [
+     0.2,
+     0.1,
+     0.0
+    ],
+    "name": "P",
+    "pbrMetallicRoughness": {
+     "baseColorFactor": [
+      0.8,
+      0.8,
+      0.8,
+      0.55
+     ],
+     "baseColorTexture": {
+      "index": 0
+     },
+     "metallicFactor": 0.4,
+     "roughnessFactor": 0.25
+    }
+   },
+   {
+    "alphaMode": "OPAQUE",
+    "doubleSided": false,
+    "emissiveFactor": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "name": "Lm",
+    "pbrMetallicRoughness": {
+     "baseColorFactor": [
+      0.8,
+      0.8,
+      0.8,
+      1.0
+     ],
+     "metallicFactor": 0.2,
+     "roughnessFactor": 0.8
+    }
+   },
+   {
+    "alphaMode": "OPAQUE",
+    "doubleSided": false,
+    "emissiveFactor": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "extensions": {
+     "KHR_materials_unlit": {}
+    },
+    "name": "Flat",
+    "pbrMetallicRoughness": {
+     "baseColorFactor": [
+      1.0,
+      1.0,
+      1.0,
+      1.0
+     ],
+     "baseColorTexture": {
+      "index": 0
+     },
+     "metallicFactor": 0.0,
+     "roughnessFactor": 1.0
+    }
+   }
+  ],
+  "textures": [
+   {
+    "source": 0
+   },
+   {
+    "source": 1
+   },
+   {
+    "source": 2
+   },
+   {
+    "source": 3
+   },
+   {
+    "source": 4
+   }
+  ],
+  "version": 2
+ }
+}

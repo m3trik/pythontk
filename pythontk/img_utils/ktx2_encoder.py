@@ -122,7 +122,7 @@ class Ktx2Encoder:
             size the way delivery pipelines usually want.
         uastc_quality: UASTC encode quality (0-4). 2 is the documented
             quality/speed balance.
-        uastc_rdo: UASTC rate-distortion optimisation lambda
+        uastc_rdo: UASTC rate-distortion optimization lambda
             (``--uastc_rdo_l``), or None for off: the blocks are steered toward
             what the Zstandard stage compresses, at a controlled quality cost.
             Measured on a 4K production set: ORM packs -30% at 1.0 (PSNR

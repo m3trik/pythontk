@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import math
 import logging
+import threading
 
 # OpenEXR is enabled by the package root (pythontk/__init__.py): a call here
 # made the resolver load this module, PIL and numpy at every import.
@@ -31,7 +32,7 @@ except ImportError as e:
     logging.getLogger(__name__).debug(f"# ImportError: {__file__}\n\t{e}")
     np = None  # type: ignore
 try:
-    from PIL import Image, ImageOps, ImageFilter, ImageChops, ImageDraw, ImageMode
+    from PIL import Image, ImageOps, ImageMode
 except ImportError as e:
     logging.getLogger(__name__).debug(f"# ImportError: {__file__}\n\t{e}")
     # Bind EVERY name the ``try`` imports, not just ``Image``. Two reasons, and the
@@ -40,9 +41,9 @@ except ImportError as e:
     # never created is invisible to late provisioning -- blendertk's
     # ``ensure_image_deps`` installs Pillow into Blender's Python *after* pythontk is
     # already imported and then rebinds these globals, but it can only repair names
-    # that exist. Leaving them out silently broke every ImageOps/ImageChops path in
+    # that exist. Leaving them out silently broke every ImageOps path in
     # Blender even once Pillow was present.
-    Image = ImageOps = ImageFilter = ImageChops = ImageDraw = ImageMode = None  # type: ignore
+    Image = ImageOps = ImageMode = None  # type: ignore
 
 # From this package:
 from pythontk.core_utils._core_utils import CoreUtils
@@ -112,8 +113,16 @@ class ImgUtils(
         "hdr": ImageFormat(True, True, "cv2"),
     }
 
-    recognized = tuple(image_formats)  # discovery / file dialogs
-    readable = tuple(e for e, f in image_formats.items() if f.read)  # load / scan
+    # A format's other spellings, each naming its row above: found and read as
+    # that format, never offered as an output choice of its own. They trail
+    # ``recognized`` / ``readable`` and stay out of ``writable``, whose order
+    # output combos persist by index.
+    _FORMAT_ALIASES: Dict[str, str] = {"tif": "tiff"}
+
+    recognized = tuple(image_formats) + tuple(_FORMAT_ALIASES)  # discovery / dialogs
+    readable = tuple(e for e, f in image_formats.items() if f.read) + tuple(
+        _FORMAT_ALIASES
+    )  # load / scan
     writable = tuple(
         e for e, f in image_formats.items() if f.write
     )  # convert / output menus
@@ -212,20 +221,57 @@ class ImgUtils(
     # that is 24-bit on disk, and its dry run would predict a mode the real run
     # could not produce. Only modes whose stored form DIFFERS are listed.
     _CONTAINER_MODE_FALLBACKS: Dict[str, Dict[str, str]] = {
-        # No grayscale and no palette; alpha survives.
-        "webp": {"L": "RGB", "P": "RGB", "I;16": "RGB", "LA": "RGBA"},
-        # No alpha of any kind, no palette, 8-bit only.
-        "jpg": {"LA": "L", "P": "RGB", "RGBA": "RGB", "I;16": "L"},
-        "jpeg": {"LA": "L", "P": "RGB", "RGBA": "RGB", "I;16": "L"},
-        # Writes 24-bit; alpha is dropped and 16-bit grayscale flattened.
-        "bmp": {"LA": "L", "RGBA": "RGB", "I;16": "L"},
-        "tga": {"I;16": "RGB"},
-        # Always palettised, whatever goes in.
-        "gif": {"L": "P", "LA": "P", "RGB": "P", "RGBA": "P", "I;16": "P"},
+        # Holds the rest, 16-bit included; a 32-bit integer band is stored as
+        # the 16 bits Pillow's writer kept of it (its own "I" support is
+        # deprecated), a float one reduced to 8-bit.
+        "png": {"PA": "RGBA", "I": "I;16", "F": "L", "CMYK": "RGB", "YCbCr": "RGB"},
+        # RGB or RGBA alone, 8-bit: no grayscale and no palette; alpha survives.
+        "webp": {
+            "1": "RGB", "L": "RGB", "P": "RGB", "I;16": "RGB", "I": "RGB", "F": "RGB",
+            "LA": "RGBA", "PA": "RGBA", "CMYK": "RGB", "YCbCr": "RGB",
+        },
+        # No alpha of any kind, no palette, 8-bit only; YCbCr reads back as RGB.
+        "jpg": {
+            "1": "L", "LA": "L", "P": "RGB", "PA": "RGB", "RGBA": "RGB", "I;16": "L",
+            "I": "L", "F": "L", "YCbCr": "RGB",
+        },
+        "jpeg": {
+            "1": "L", "LA": "L", "P": "RGB", "PA": "RGB", "RGBA": "RGB", "I;16": "L",
+            "I": "L", "F": "L", "YCbCr": "RGB",
+        },
+        # Writes 24-bit; alpha is dropped and high-bit grayscale flattened.
+        "bmp": {
+            "LA": "L", "PA": "RGB", "RGBA": "RGB", "I;16": "L", "I": "L", "F": "L",
+            "CMYK": "RGB", "YCbCr": "RGB",
+        },
+        "tga": {
+            "PA": "RGBA", "I;16": "RGB", "I": "RGB", "F": "RGB",
+            "CMYK": "RGB", "YCbCr": "RGB",
+        },
+        # Always palettized, whatever goes in.
+        "gif": {
+            "1": "P", "L": "P", "LA": "P", "RGB": "P", "RGBA": "P", "I;16": "P",
+            "I": "P", "F": "P", "PA": "P", "CMYK": "P", "YCbCr": "P",
+        },
+        # Holds every mode but YCbCr, which Pillow writes and cannot read back.
+        "tiff": {"YCbCr": "RGB"},
         # Basis Universal (KTX2) is 8-bit LDR: 16-bit grayscale flattens (a
-        # precision loss the optimizer announces), palettes unroll. The encoder
-        # stages exactly this stored mode to the PNG toktx reads.
-        "ktx2": {"1": "L", "P": "RGB", "PA": "RGBA", "I;16": "L"},
+        # precision loss the optimizer announces), palettes unroll, print and
+        # video color models become RGB. The encoder stages exactly this
+        # stored mode to the PNG toktx reads.
+        "ktx2": {
+            "1": "L", "P": "RGB", "PA": "RGBA", "I;16": "L", "I": "L",
+            "CMYK": "RGB", "YCbCr": "RGB",
+        },
+        # The float containers (OpenCV's writers) keep a high-bit band as it
+        # is, at its full scale. EXR stores 1-4 channels as given (an even
+        # count carries alpha), so only a palette unrolls; Radiance HDR stores
+        # RGB alone, a gray band repeated and alpha dropped.
+        "exr": {"1": "L", "P": "RGB", "PA": "RGBA", "CMYK": "RGB", "YCbCr": "RGB"},
+        "hdr": {
+            "1": "RGB", "L": "RGB", "LA": "RGB", "P": "RGB", "PA": "RGB",
+            "RGBA": "RGB", "CMYK": "RGB", "YCbCr": "RGB",
+        },
     }
 
     @classmethod
@@ -233,8 +279,8 @@ class ImgUtils(
         """The mode *ext* will actually store for an image in *mode*.
 
         Returns *mode* unchanged when the container can hold it — including for
-        every container with no entry in :attr:`_CONTAINER_MODE_FALLBACKS`
-        (PNG/TIFF hold everything; EXR/HDR go through the float path).
+        every container with no entry in :attr:`_CONTAINER_MODE_FALLBACKS`. A
+        format's other spelling (``.tif``) reads its row.
 
         Parameters:
             mode: Requested PIL mode.
@@ -245,6 +291,7 @@ class ImgUtils(
             rather than what was handed to the writer.
         """
         ext = (ext or "").lower().lstrip(".")
+        ext = cls._FORMAT_ALIASES.get(ext, ext)
         return cls._CONTAINER_MODE_FALLBACKS.get(ext, {}).get(mode, mode)
 
     @classmethod
@@ -286,20 +333,22 @@ class ImgUtils(
         # WebP stores an "L" map as RGB, which replicates the single channel
         # rather than truncating it. A band only disappears when the stored
         # mode has no counterpart carrying its data, and widening always has
-        # one — "L"/"P" -> RGB replicate or unroll, "RGB" -> "P" quantises but
-        # keeps colour, "I;16" -> "L" loses precision, not a channel. Across
+        # one — "L"/"P" -> RGB replicate or unroll, "RGB" -> "P" quantizes but
+        # keeps color, "I;16" -> "L" loses precision, not a channel. Across
         # every entry in _CONTAINER_MODE_FALLBACKS that leaves alpha as the one
         # band a container genuinely discards.
         return tuple(b for b in have if b == "A" and b not in kept)
 
     @classmethod
     def channels_carrying_data(cls, image, bands) -> Tuple[str, ...]:
-        """Which of *bands* actually hold varying data in *image*.
+        """Which of *bands* actually hold data in *image*.
 
         A dropped channel is only a LOSS if something was in it. Alpha that
         is uniformly opaque -- a lightmap, an albedo with no transparency --
         costs nothing, and warning about it trains the reader straight past
-        the line that matters.
+        the line that matters. Any other alpha is data, a constant one too:
+        a packed map's uniform 0.5 is its smoothness, and dropping it reads
+        as opaque, 1.0. Another band is data when it varies.
 
         Parameters:
             image: A PIL image.
@@ -324,7 +373,38 @@ class ImgUtils(
         return tuple(
             b
             for b in bands
-            if isinstance(extrema.get(b), tuple) and extrema[b][0] != extrema[b][1]
+            if isinstance(extrema.get(b), tuple)
+            and (
+                extrema[b] != (255, 255) if b == "A" else extrema[b][0] != extrema[b][1]
+            )
+        )
+
+    @classmethod
+    def channel_loss_warning(cls, image, ext: str) -> Optional[str]:
+        """The warning for writing *image* to *ext* when that discards a
+        channel holding data (:meth:`channels_carrying_data`), else None.
+
+        A PACKED map is the case that matters: its alpha is a material input
+        (MSAO keeps Smoothness there), so discarding it changes how the
+        surface renders. The wording lives here, once: :meth:`save_image`
+        says it while writing, and ``MapOptimizer`` in its dry run and before
+        its own widening write.
+
+        Parameters:
+            image: A PIL image.
+            ext: The container, with or without a leading dot.
+
+        Returns:
+            str | None: The warning, or None when no channel holding data is lost.
+        """
+        ext = (ext or "").lower().lstrip(".")
+        dropped = cls.dropped_channels(image.mode, ext)
+        carrying = cls.channels_carrying_data(image, dropped)
+        if not carrying:
+            return None
+        return (
+            f"channel {'/'.join(carrying)} carries data and is discarded by "
+            f"'{ext}' - use png, tga, tiff, webp or exr to keep it"
         )
 
     # Optional external DDS codec for block formats Pillow can't write (BC7, BC6H).
@@ -363,51 +443,63 @@ class ImgUtils(
         "I;32LS": 32,
     }
 
-    @staticmethod
-    def im_help(a=None):
-        """Get help documentation on a specific PIL image attribute
-        or list all available attributes.
+    #: Pillow's ``MAX_IMAGE_PIXELS`` is one process-wide value, and the map
+    #: builders load images on threads: :meth:`_pixel_guard_lifted` keeps the
+    #: cap each load holding it asked for, under this lock.
+    _pixel_guard_lock = threading.Lock()
+    _pixel_guard_caps: List[Optional[int]] = []
+    _pixel_guard_saved: Optional[int] = None
 
-        Parameters:
-            a (str): A specific PIL image attribute (ie. 'resize')
-                or if None given; list all available attributes.
+    @classmethod
+    @contextmanager
+    def _pixel_guard_lifted(cls, cap: Optional[int] = None):
+        """Raise Pillow's ``MAX_IMAGE_PIXELS`` to twice *cap* for the block
+        (``None``: lift it), so it neither warns nor refuses below twice the
+        cap. Holders on other threads, or nested, are kept: the guard sits at
+        the loosest any holds, so every other ``Image.open`` in the process
+        keeps that bound meanwhile, and the value the first one found comes
+        back when the last leaves. A save, raise and restore per call let one
+        thread restore the cap under another mid-load (a false refusal), and
+        the last one out left its raised cap for good.
         """
-        im = Image.new("RGB", (32, 32))
+        if not hasattr(Image, "MAX_IMAGE_PIXELS"):
+            yield
+            return
+        with cls._pixel_guard_lock:
+            if not cls._pixel_guard_caps:
+                cls._pixel_guard_saved = Image.MAX_IMAGE_PIXELS
+            cls._pixel_guard_caps.append(cap)
+            cls._hold_pixel_guard()
+        try:
+            yield
+        finally:
+            with cls._pixel_guard_lock:
+                cls._pixel_guard_caps.remove(cap)
+                cls._hold_pixel_guard()
 
-        if a is None:
-            for i in dir(im):
-                if i.startswith("_"):
-                    continue
-                print(i)
+    @classmethod
+    def _hold_pixel_guard(cls) -> None:
+        """Set Pillow's guard for the holders (the lock held): twice the
+        loosest cap, none while one asks for none, the saved value once none
+        is left."""
+        caps = cls._pixel_guard_caps
+        if not caps:
+            Image.MAX_IMAGE_PIXELS = cls._pixel_guard_saved
+        elif None in caps:
+            Image.MAX_IMAGE_PIXELS = None
         else:
-            print(help(getattr(im, a)))
-
-        del im
+            Image.MAX_IMAGE_PIXELS = 2 * max(caps)
 
     @classmethod
     @contextmanager
     def allow_large_images(cls):
-        """Context manager to safely load very large images.
-
-        Temporarily disables Pillow's MAX_IMAGE_PIXELS guard and suppresses
-        DecompressionBombWarning only within the context.
-        Restores original settings afterward.
+        """Context manager to load very large images: Pillow's
+        ``MAX_IMAGE_PIXELS`` guard is lifted inside it, for the whole process
+        (so it neither warns nor refuses), and put back after, safely across
+        threads (:meth:`_pixel_guard_lifted`).
         """
-        import warnings
-
-        # Localize warning filters to this context only
-        with warnings.catch_warnings():
-            if hasattr(Image, "DecompressionBombWarning"):
-                warnings.simplefilter("ignore", category=Image.DecompressionBombWarning)
-
-            orig_max_pixels = getattr(Image, "MAX_IMAGE_PIXELS", None)
-            if hasattr(Image, "MAX_IMAGE_PIXELS"):
-                Image.MAX_IMAGE_PIXELS = None
-            try:
-                yield
-            finally:
-                if hasattr(Image, "MAX_IMAGE_PIXELS"):
-                    Image.MAX_IMAGE_PIXELS = orig_max_pixels
+        with cls._pixel_guard_lifted():
+            yield
 
     @classmethod
     def ensure_image(
@@ -423,10 +515,10 @@ class ImgUtils(
             input_image (str | PIL.Image.Image): Image file path or loaded Image.
             mode (str, optional): Converts the image to the given mode (e.g., "L", "RGB").
             max_pixels (int | None, optional): Combined control for large-image behavior.
-                - > 0: Temporarily set Pillow's MAX_IMAGE_PIXELS to this value and suppress
-                  DecompressionBombWarning while loading (enables large image handling).
-                - 0: Do not override MAX_IMAGE_PIXELS and do not suppress warnings.
-                - None: Keep current global behavior unchanged.
+                - > 0: This load's own cap in place of Pillow's ``MAX_IMAGE_PIXELS``: an
+                  image over twice it is refused (``DecompressionBombError``), as Pillow
+                  refuses over twice its own, and nothing is warned below that.
+                - 0, None or less: Pillow's own guard, as the process set it.
 
         Returns:
             PIL.Image.Image: Valid image object, optionally converted to `mode`.
@@ -439,31 +531,24 @@ class ImgUtils(
         if isinstance(input_image, (str, os.PathLike)):
             input_image = str(input_image)
             try:
-                # Manage large image safety at call-site granularity
-                import warnings
-
-                with warnings.catch_warnings():
-                    if (max_pixels is not None and max_pixels > 0) and hasattr(
-                        Image, "DecompressionBombWarning"
-                    ):
-                        warnings.simplefilter(
-                            "ignore", category=Image.DecompressionBombWarning
-                        )
-
-                    orig_max = getattr(Image, "MAX_IMAGE_PIXELS", None)
-                    try:
-                        if max_pixels is not None and hasattr(
-                            Image, "MAX_IMAGE_PIXELS"
-                        ):
-                            # 0 means no override (keep current guard), >0 apply the provided cap
-                            if max_pixels > 0:
-                                Image.MAX_IMAGE_PIXELS = max_pixels
-                            # else leave as-is
+                if max_pixels is not None and max_pixels > 0:
+                    # This call's own cap, checked here as Pillow checks its
+                    # global one (refused over twice the cap), the global held
+                    # above it: setting it per call raced the other threads'.
+                    with cls._pixel_guard_lifted(max_pixels):
                         image = Image.open(input_image)
+                        pixels = image.size[0] * image.size[1]
+                        if pixels > 2 * max_pixels:
+                            image.close()
+                            raise Image.DecompressionBombError(
+                                f"Image size ({pixels} pixels) exceeds limit of "
+                                f"{2 * max_pixels} pixels, could be decompression "
+                                "bomb DOS attack."
+                            )
                         image.load()  # Force read the image (PIL is lazy)
-                    finally:
-                        if hasattr(Image, "MAX_IMAGE_PIXELS"):
-                            Image.MAX_IMAGE_PIXELS = orig_max
+                else:  # Pillow's own guard, as the process set it
+                    image = Image.open(input_image)
+                    image.load()
             except IOError as e:
                 raise IOError(
                     f"Unable to load image from path '{input_image}'. Error: {e}"
@@ -483,11 +568,11 @@ class ImgUtils(
 
         Pillow implements ``I;16`` / ``I`` -> ``L`` (and every 8-bit mode) as a
         CLIP at 255 and ``F`` -> ``L`` as a truncation, so a 16-bit map of
-        30000 (46% grey) converted to 255 and a float one of 0.5 to 0. Here a
+        30000 (46% gray) converted to 255 and a float one of 0.5 to 0. Here a
         16-bit, 32-bit integer or float grayscale source reaching an 8-bit
         mode is first reduced at its value (:meth:`convert_i_to_l`,
         :meth:`convert_f_to_l`); a conversion between high-bit modes, or from
-        an 8-bit one, is Pillow's own. The one place a source is normalised
+        an 8-bit one, is Pillow's own. The one place a source is normalized
         to a mode: :meth:`ensure_image` with a *mode* goes through it.
 
         Parameters:
@@ -529,27 +614,17 @@ class ImgUtils(
             allow_compatible (bool): If True, keep smaller compatible modes
                 (P, L) instead of upcasting. Default False (strict).
 
+        Every conversion is :meth:`convert_mode`'s, so a 16-bit or float map
+        reaching an 8-bit mode keeps its values (Pillow's own clips them white).
+
         Returns:
             PIL.Image.Image: The converted (or original) image.
         """
-        if not allow_compatible:
-            return image.convert(target_mode) if image.mode != target_mode else image
-
-        if target_mode == "RGB":
-            if image.mode in ["RGB", "P", "L"]:
+        if allow_compatible:
+            kept = {"RGB": ("P", "L"), "RGBA": ("P",)}.get(target_mode, ())
+            if image.mode in kept:
                 return image
-            return image.convert("RGB")
-        elif target_mode == "RGBA":
-            if image.mode in ["RGBA", "P"]:
-                return image
-            return image.convert("RGBA")
-        elif target_mode == "L":
-            # Always enforce L for grayscale maps to ensure single channel
-            if image.mode != "L":
-                return image.convert("L")
-            return image
-
-        return image.convert(target_mode) if image.mode != target_mode else image
+        return cls.convert_mode(image, target_mode)
 
     @staticmethod
     def assert_pathlike(obj: object, name: str = "argument") -> None:
@@ -869,7 +944,7 @@ class ImgUtils(
         Raises:
             ValueError: *name* names a format this class can read but not write.
             OSError: an EXR/HDR write failed (see :meth:`_save_via_cv2`), or a
-                16-bit colour TIFF write (:meth:`_save_high_bit_depth`).
+                16-bit color TIFF write (:meth:`_save_high_bit_depth`).
         """
         im = cls.ensure_image(image, mode)  # Now allows optional mode conversion
 
@@ -902,9 +977,16 @@ class ImgUtils(
             cls._save_dds_compressed(im, name, compression)
             return
 
+        lost = cls.channel_loss_warning(im, ext)
+        if lost:
+            cls.logger.warning(f"{os.path.basename(name)}: {lost}.")
+
         # Route float formats (EXR, HDR) through OpenCV — Pillow cannot write them.
+        # Their table rows only reshape bands (never reduce a high-bit source).
         if fmt is not None and fmt.backend == "cv2":
-            cls._save_via_cv2(im, name)
+            effective = cls.effective_mode(im.mode, ext)
+            stored = im if effective == im.mode else im.convert(effective)
+            cls._save_via_cv2(stored, name)
             return
 
         # 16-bit precision for PIL container formats (PNG/TIFF). Returns False when
@@ -922,8 +1004,8 @@ class ImgUtils(
         effective = cls.effective_mode(im.mode, ext)
         if effective != im.mode:
             if effective == "P" and im.mode in ("RGB", "L"):
-                # ADAPTIVE, not Pillow's default 216-colour WEB palette. This
-                # fallback replaced "let GifImagePlugin quantise on the way
+                # ADAPTIVE, not Pillow's default 216-color WEB palette. This
+                # fallback replaced "let GifImagePlugin quantize on the way
                 # out", which used an adaptive palette -- a bare convert("P")
                 # does not, and measured 49/255 max (19.4 mean) round-trip
                 # error on a gradient against the writer's own 17/2.76. A
@@ -934,11 +1016,13 @@ class ImgUtils(
                 # ``quantize()``, which accepts only RGB and L and raises
                 # ``ValueError: image has wrong mode`` on the LA / RGBA / I;16
                 # entries this same table maps to P. Those keep the plain
-                # convert, i.e. exactly their previous behaviour -- the
+                # convert, i.e. exactly their previous behavior -- the
                 # measured regression is on the RGB path.
                 im = im.convert(effective, palette=Image.Palette.ADAPTIVE)
             else:
-                im = im.convert(effective)
+                # Scaled, not clipped: a 16-bit or float map keeps its values
+                # in an 8-bit container (JPEG, BMP, WebP, TGA).
+                im = cls.convert_mode(im, effective)
 
         if ext == "webp":
             cls._assert_webp_dimensions(im, name)
@@ -1415,24 +1499,30 @@ class ImgUtils(
 
     @classmethod
     def are_identical(cls, imageA, imageB):
-        """Check if two images are the same.
+        """Check if two images are the same: size, mode and every pixel.
 
         Parameters:
             imageA (str/obj): An image or path to an image.
             imageB (str/obj): An image or path to an image.
 
         Returns:
-            (bool)
+            (bool) False for images of different sizes or modes. Palette
+            images compare by the colors they show, not their indices.
         """
         imA = cls.ensure_image(imageA)
         imB = cls.ensure_image(imageB)
-
-        if np.sum(np.array(ImageChops.difference(imA, imB))) == 0:
-            return True
-        return False
+        if imA.size != imB.size or imA.mode != imB.mode:
+            return False
+        if imA.mode in ("P", "PA"):
+            imA, imB = imA.convert("RGBA"), imB.convert("RGBA")
+        # Arrays, not ImageChops.difference: it refuses the high-bit modes
+        # (I, I;16, F) and compares only the region two sizes share.
+        return np.array_equal(np.asarray(imA), np.asarray(imB))
 
     @classmethod
-    def resize_image(cls, image, x, y, normal_map: bool = False):
+    def resize_image(
+        cls, image, x, y, normal_map: bool = False, alpha_is_transparency: bool = False
+    ):
         """Returns a resized copy of an image. It doesn't modify the original.
 
         Parameters:
@@ -1440,15 +1530,24 @@ class ImgUtils(
             x (int): Size in the x coordinate.
             y (int): Size in the y coordinate.
             normal_map (bool): Resample as a tangent-space normal map: in
-                float, renormalised to unit length, then encoded to 8 bits. A
+                float, renormalized to unit length, then encoded to 8 bits. A
                 plain 8-bit Lanczos clips its overshoot at hard edges, which
                 bends those normals -- measured on a production 4K atlas
                 halved, 0.07% of texels off by more than 3 degrees (worst
-                56); renormalised, every texel stays within 0.4 degrees. Only
+                56); renormalized, every texel stays within 0.4 degrees. Only
                 an 8-bit RGB/RGBA map whose texels are outward unit vectors
                 takes this path (alpha resamples as usual); anything else,
-                a two-channel XY map or a mislabelled colour map included,
+                a two-channel XY map or a mislabeled color map included,
                 resizes plainly.
+            alpha_is_transparency (bool): The alpha is coverage (a cutout's, a
+                blended surface's), not data. The color under each hole
+                (alpha 0) is never seen, but a filter reads it: resampled
+                straight, the black under a cutout's holes darkens its edge.
+                It is filled from the nearest visible texel first (alpha
+                dilation, :meth:`fill_empty_texels`), so the edge keeps its
+                color. Off, every band resamples straight, its color as
+                found, as a data alpha (a packed smoothness, a mask) needs.
+                ``MapRegistry.alpha_is_transparency`` says which a map type is.
 
         Returns:
             (obj) new image of the given size.
@@ -1458,14 +1557,67 @@ class ImgUtils(
             resized = cls._resize_normal_map(im, (x, y))
             if resized is not None:
                 return resized
-        return im.resize((x, y), Image.Resampling.LANCZOS)
+        return cls._resize_straight(im, (x, y), alpha_is_transparency)
 
     @classmethod
-    def ensure_pot(cls, image: Union[str, Image.Image]) -> Image.Image:
+    def _resize_straight(
+        cls, im: "Image.Image", size, alpha_is_transparency: bool = False
+    ) -> "Image.Image":
+        """*im* resized with Lanczos, alpha kept straight. Pillow premultiplies
+        RGBA and LA on every non-nearest resample, so a texel whose alpha is
+        data (a packed smoothness, a mask) came back with its color scaled by
+        it, and one of alpha 0 black; each band resized on its own keeps it,
+        as texture tools resample straight alpha by default. With
+        *alpha_is_transparency* the color under each hole is first filled
+        from the nearest visible texel (:meth:`resize_image` says why)."""
+        if im.mode not in ("RGBA", "LA"):
+            return im.resize(size, Image.Resampling.LANCZOS)
+        bands = list(im.split())
+        if alpha_is_transparency:
+            visible = np.asarray(bands[-1]) > 0
+            if visible.any() and not visible.all():
+                color = np.stack([np.asarray(band) for band in bands[:-1]], axis=-1)
+                filled = cls.fill_empty_texels(color, mask=visible)
+                bands[:-1] = [
+                    Image.fromarray(np.ascontiguousarray(filled[..., i]))
+                    for i in range(filled.shape[-1])
+                ]
+        return Image.merge(
+            im.mode, [band.resize(size, Image.Resampling.LANCZOS) for band in bands]
+        )
+
+    @staticmethod
+    def fit_within(size: Tuple[int, int], max_edge: Optional[int]) -> Tuple[int, int]:
+        """*size* with its longest edge capped at *max_edge*, the other derived
+        from the aspect (rounded, at least 1): the size a texture ceiling
+        resizes to. *size* itself when it already fits, or when *max_edge* is
+        ``0`` or ``None`` (no ceiling).
+
+        Example:
+            >>> ImgUtils.fit_within((4096, 1024), 1024)
+            (1024, 256)
+        """
+        width, height = size
+        if not max_edge or max(width, height) <= max_edge:
+            return width, height
+        scale = max_edge / float(max(width, height))
+        return max(1, round(width * scale)), max(1, round(height * scale))
+
+    @classmethod
+    def ensure_pot(
+        cls,
+        image: Union[str, Image.Image],
+        normal_map: bool = False,
+        alpha_is_transparency: bool = False,
+    ) -> Image.Image:
         """Resizes an image to the nearest Power of Two dimensions.
 
         Parameters:
             image (str/PIL.Image.Image): The input image.
+            normal_map (bool): Resample as a normal map, renormalized
+                (:meth:`resize_image`).
+            alpha_is_transparency (bool): The alpha is a cutout's coverage:
+                the color under its holes is filled first (:meth:`resize_image`).
 
         Returns:
             PIL.Image.Image: The resized image.
@@ -1485,7 +1637,9 @@ class ImgUtils(
         cls.logger.result(
             f"Resizing to POT: {width}x{height} -> {new_width}x{new_height}"
         )
-        return im.resize((new_width, new_height), Image.Resampling.LANCZOS)
+        return cls.resize_image(
+            im, new_width, new_height, normal_map, alpha_is_transparency
+        )
 
     @classmethod
     def format_bit_depth(cls, mode_or_image) -> str:
@@ -1529,7 +1683,7 @@ class ImgUtils(
             image = cls.enforce_mode(image, target_mode, allow_compatible=allow_palette)
 
         # If the image is already in a standard mode, don't mess with it based on bit depth
-        if image.mode in ("RGB", "RGBA", "L", "1", "P"):
+        if image.mode in ("RGB", "RGBA", "L", "LA", "1", "P"):
             return image
 
         # Adjust bit depth. Map the source's total bit depth to a standard,
@@ -1539,13 +1693,18 @@ class ImgUtils(
         # 'LA'/'F'/'YCbCr' converted to nonsensical targets — raising
         # ValueError ('F'->'I;32LS') or silently corrupting pixels
         # ('YCbCr'->'HSV'). A fixed canonical map avoids that.
+        # A mode with alpha keeps it: PA and La are a band and its alpha, not
+        # one 16-bit band.
         canonical = {1: "1", 8: "L", 16: "I;16", 24: "RGB", 32: "RGBA"}
         depth = cls.bit_depth.get(image.mode, 8)
-        target = canonical.get(depth, "RGB")
+        target = {"PA": "RGBA", "La": "LA"}.get(image.mode) or canonical.get(
+            depth, "RGB"
+        )
 
         if image.mode != target:
             try:
-                image = image.convert(target)
+                # Scaled, not clipped: a float or 32-bit map keeps its values.
+                image = cls.convert_mode(image, target)
             except (ValueError, OSError):
                 # Not every source mode converts to every canonical target on
                 # every PIL build (notably 16-bit -> 'I;16'); fall back to a
@@ -1554,7 +1713,7 @@ class ImgUtils(
                 # which made this fallback dead and let the error escape; the
                 # same held for 24-bit's 'RGB' target).
                 fallback = "RGB" if target != "RGB" else "RGBA"
-                image = image.convert(fallback)
+                image = cls.convert_mode(image, fallback)
 
         return image
 
@@ -1621,24 +1780,25 @@ class ImgUtils(
     def create_mask(
         cls, image, mask, background=(0, 0, 0, 255), foreground=(255, 255, 255, 255)
     ) -> Union[Image.Image, List[Image.Image]]:
-        """Create mask(s) from the given image(s).
+        """Create mask(s) from the given image(s): each pixel of the mask color
+        goes to *background*, every other pixel to *foreground*.
 
         Parameters:
-            images (str/obj/list): Image(s) or path(s) to an image.
-            mask (tuple)(image) = The color to isolate as a mask. (RGB) or (RGBA)
-                            or an Image(s) or path(s) to an image. The image's background color will be used.
+            image (str/obj/list): Image(s) or path(s) to an image.
+            mask (tuple/str/obj): The color to isolate, (RGB) or (RGBA); or an
+                image or path to one, whose background color (its uniform
+                corners, :meth:`get_background`) is used.
             background (tuple): Mask background color. (RGB) or (RGBA)
             foreground (tuple): Mask foreground color. (RGB) or (RGBA)
 
         Returns:
-            (obj/list) 'L' mode images. list if 'images' given as a list. else; single image.
+            (obj/list) 'L' mode image(s): a list when *image* is a list.
         """
         if not isinstance(mask, (tuple, list, set)):
             mask = cls.get_background(mask)
 
         im = cls.ensure_image(image)
         im = im.convert("RGBA")
-        width, height = im.size
         data = np.array(im)  # shape (height, width, 4) — rows first.
 
         r1, g1, b1, a1 = mask if len(mask) == 4 else tuple(mask) + (None,)
@@ -1651,14 +1811,9 @@ class ImgUtils(
             else ((r == r1) & (g == g1) & (b == b1))
         )
 
-        data[~matched] = foreground
-        data[matched] = background
-
-        # Force the corners to background color:
-        data[0, 0] = background  # top left
-        data[0, width - 1] = background  # top right
-        data[height - 1, 0] = background  # bottom left
-        data[height - 1, width - 1] = background  # bottom right
+        # The data is RGBA: an RGB color is opaque.
+        data[~matched] = tuple(foreground)[:4] + (255,) * (4 - len(foreground))
+        data[matched] = tuple(background)[:4] + (255,) * (4 - len(background))
 
         return Image.fromarray(data).convert("L")
 
@@ -1680,23 +1835,6 @@ class ImgUtils(
         background = cls.create_image(mode=im.mode, size=im.size, color=color)
 
         return Image.composite(im, background, mask).convert(mode)
-
-    @classmethod
-    def fill(cls, image, color=(0, 0, 0, 0)):
-        """
-        Parameters:
-            image (str/obj): An image or path to an image.
-            color (list): RGB or RGBA color values.
-
-        Returns:
-            (obj) image.
-        """
-        im = cls.ensure_image(image)
-
-        draw = ImageDraw.Draw(im)
-        draw.rectangle([(0, 0), im.size], fill=color)
-
-        return im
 
     @classmethod
     def get_background(cls, image, mode=None, average=False):
@@ -1809,7 +1947,7 @@ class ImgUtils(
         Parameters:
             image (str/obj): An image or path to an image, 8 bits a channel (its alpha is kept).
             swaps (list): The bands, each ``{"hue": 124, "to": 26, "width": 25, "saturation": 1.0, "value": 1.0}``:
-                the band's centre and its new hue in degrees, its half-width in degrees (default 30), and the
+                the band's center and its new hue in degrees, its half-width in degrees (default 30), and the
                 scales on a pixel's own saturation and value (default 1.0: kept), each result clamped to 1. A
                 ``None`` is a band that moves nothing (:meth:`swap_colors` gives one for a From with no hue).
             min_saturation (float): Pixels below this saturation (0-1) are left as they are.
@@ -1968,8 +2106,9 @@ class ImgUtils(
     def _hsv_arrays(rgb):
         """``(hue in degrees, saturation, value)`` arrays of an ``HxWx3`` float RGB array (0-1).
 
-        In floats: :meth:`convert_rgb_to_hsv` is Pillow's HSV mode, 8 bits a channel, whose hue steps by about
-        1.4 degrees, which shows as bands across a soft edge.
+        In floats: Pillow's HSV mode (``Image.convert("HSV")``) is 8 bits a
+        channel, whose hue steps by about 1.4 degrees, which shows as bands
+        across a soft edge.
         """
         high, low = rgb.max(axis=-1), rgb.min(axis=-1)
         spread = high - low
@@ -2000,26 +2139,6 @@ class ImgUtils(
         ][int(sector) % 6]
         m = value - chroma
         return np.stack([r + m, g + m, b + m], axis=-1)
-
-    @classmethod
-    def set_contrast(cls, image, level=255):
-        """
-        Parameters:
-            image (str/obj): An image or path to an image.
-            level (int): Contrast level from 0-255.
-
-        Returns:
-            (obj) image.
-        """
-        im = cls.ensure_image(image)
-
-        factor = (259 * (level + 255)) / (255 * (259 - level))
-
-        def adjust_contrast(c):
-            # make sure the contrast filter only return values within the range [0-255].
-            return int(max(0, min(255, 128 + factor * (c - 128))))
-
-        return im.point(adjust_contrast)  # Pass the contrast filter to im.point.
 
     @classmethod
     def gaussian_blur(
@@ -2105,7 +2224,7 @@ class ImgUtils(
         ``a ~ 0`` -- its mean, the noise averaged away -- and one straddling a
         step many times the noise gets ``a ~ 1``, the step kept. A LINEAR ramp
         (a light's falloff) passes through exactly at any ``a``, because a
-        window's mean of a ramp is its centre. Each texel then averages the
+        window's mean of a ramp is its center. Each texel then averages the
         lines of every window covering it.
 
         Log space, because a path tracer's noise is relative -- it scales with
@@ -2115,14 +2234,14 @@ class ImgUtils(
         (every DCC Python the bakes run in ships it), integral images in numpy
         where it is not -- the same result either way.
 
-        Only *mask* texels are read or written: every box sum is normalised by
+        Only *mask* texels are read or written: every box sum is normalized by
         the count of mask texels in its window, so gutters, background and the
         texels a bake refills are never averaged in, and everything outside
         the mask comes back untouched for the caller to refill from the result.
 
         Lone spikes (a firefly, a sample-starved black texel) are clamped to
-        their 3x3 neighbourhood's median first. The filter alone keeps them:
-        one texel far from its neighbours makes every window holding it look
+        their 3x3 neighborhood's median first. The filter alone keeps them:
+        one texel far from its neighbors makes every window holding it look
         like an edge. The median decides, not a Laplacian, because beside a
         straight shadow edge the median stays on the texel's own side -- an
         edge texel is not a spike.
@@ -2139,7 +2258,7 @@ class ImgUtils(
                 estimates it from the image: the robust spread (MAD) of the
                 Laplacian over the mask's interior, which a smooth signal adds
                 little to and an edge -- a thin line of texels -- cannot move.
-            outliers: How far from its neighbourhood's median, in noise sigmas,
+            outliers: How far from its neighborhood's median, in noise sigmas,
                 a texel must stand to be clamped as a spike; ``0`` disables it.
 
         Returns:
@@ -2169,7 +2288,7 @@ class ImgUtils(
         Nearest-neighbor via cv2's distance transform when available (one
         O(n) pass -- flood-filling a 2048 map by iteration is hundreds of
         full-image passes). Without cv2 (Blender's Python ships none) the
-        near ring is neighbour-averaged and the far field is filled from an
+        near ring is neighbor-averaged and the far field is filled from an
         image pyramid (:meth:`_fill_pyramid`) -- O(log n) passes, where the
         previous iterate-until-filled fallback paid one full-image pass per
         texel of distance.
@@ -2297,7 +2416,7 @@ class ImgUtils(
         item's own aspect and gives every item the SAME texels per unit of
         its extent -- the largest density at which they all fit
         (:meth:`pythontk.RectPacker.fit`). Each cell is a whole number of
-        texels, at least *gutter* texels from every neighbour and from the
+        texels, at least *gutter* texels from every neighbor and from the
         atlas edge (so ``2 * gutter`` between two cells, at every resolution;
         a tiled cell's gutter shrank to nothing when the cell was small), and
         every cell's padded slot lies on whole ``align x align`` blocks, so a
@@ -2677,7 +2796,7 @@ class ImgUtils(
 
         The crop keeps exactly the texels the island TOUCHES -- no pad. A pad
         admits edge-EXTENSION texels, which are not this object's lighting: a
-        point just past a wall panel's edge is coplanar with its neighbour,
+        point just past a wall panel's edge is coplanar with its neighbor,
         so it renders dark (a padded crop measured a 4.23% mean per-side edge
         error against 1.64%). Touched rather than fully covered texels,
         because the bounds must CONTAIN the island: cropping inside it leaves
@@ -2768,7 +2887,7 @@ class ImgUtils(
         Parameters:
             image: ``(H, W)`` or ``(H, W, C)`` atlas.
             pairs: ``(N, 4)`` -- ``(xa, ya, xb, yb)`` pixel positions, texel
-                ``i`` centred at ``i`` (``x = u * W - 0.5``,
+                ``i`` centered at ``i`` (``x = u * W - 0.5``,
                 ``y = (1 - v) * H - 0.5``), that must read the same value.
             iterations: Solver iterations.
             hold: ``(H, W)`` bool -- texels that never change: read, never
@@ -2807,12 +2926,12 @@ class ImgUtils(
         by more than it, their faces facing the same way within *coplanar* (a
         wall meeting a floor shares an edge but not its light) and lying on
         OPPOSITE sides of the edge (a decal along a panel's border is not its
-        neighbour). Each match is sampled twice per atlas texel along the
+        neighbor). Each match is sampled twice per atlas texel along the
         overlap, on the finer side, each sample the same 3D point read through
         both members; a T-junction (one long edge against two short ones)
         matches piecewise. Edges are compared in x-sorted blocks against only
         the edges whose bounds meet the block's, so a large group costs its
-        neighbourhoods, not every pair.
+        neighborhoods, not every pair.
 
         Parameters:
             edges: Per member, its OPEN mesh edges as ``(E, 16)`` rows
@@ -2902,7 +3021,7 @@ class ImgUtils(
     ) -> "np.ndarray":
         """Generate a normalized radial gradient as a 2D numpy array.
 
-        At the centre the value is 1.0 and it falls toward 0.0 at ``max_radius``
+        At the center the value is 1.0 and it falls toward 0.0 at ``max_radius``
         (or further). Useful for shadow/vignette opacity masks where a single
         contact point should be the brightest part and falloff increases with
         distance.
@@ -2911,14 +3030,14 @@ class ImgUtils(
             size: ``(width, height)`` in pixels.
             center: Origin of the gradient in *normalized* image coords
                 ``(u, v)`` where ``(0,0)`` is top-left and ``(1,1)`` is
-                bottom-right. ``(0.5, 1.0)`` = bottom-centre (common for
+                bottom-right. ``(0.5, 1.0)`` = bottom-center (common for
                 ground-contact shadows).
             max_radius: Distance (in pixels) at which the gradient hits 0.
                 ``None`` → image diagonal (full coverage).
             falloff_power: Exponent applied to the normalized distance before
                 inverting. ``1.0`` = linear; ``<1`` = sharper falloff near the
-                centre; ``>1`` = softer, lingers longer.
-            invert: If True, return ``1 - result`` (centre dark, edges bright).
+                center; ``>1`` = softer, lingers longer.
+            invert: If True, return ``1 - result`` (center dark, edges bright).
             dtype: Output dtype. ``None`` → ``float32``. Pass ``np.uint8`` to
                 get a 0-255 mask ready to use as an alpha channel.
 
@@ -3032,7 +3151,7 @@ class ImgUtils(
         Rows run along the second horizontal axis and columns along the first
         (:meth:`ShadowProjection.horizontal_axes`), with no image flip: this is
         data, indexed ``field[ib, ia]``. Triangles are area-filled at pixel
-        centres and their edges are splatted at half-pixel steps, so a member
+        centers and their edges are splatted at half-pixel steps, so a member
         thinner than a pixel (a chair leg, a diagonal brace) still registers
         as a one-pixel line instead of vanishing.
 
@@ -3072,11 +3191,11 @@ class ImgUtils(
         """The solid vertical spans of world meshes per footprint pixel: a
         depth-peeled :meth:`rasterize_height_fields`.
 
-        Per pixel the surface crossings at its centre (every triangle the
-        centre falls in, at the triangle's height there) are sorted and
+        Per pixel the surface crossings at its center (every triangle the
+        center falls in, at the triangle's height there) are sorted and
         paired into solid spans -- a closed mesh enters and leaves -- and the
         *spans* thickest are kept, the rest merged into their nearest
-        neighbour by gap so nothing solid is ever dropped (``spans=1`` is the
+        neighbor by gap so nothing solid is ever dropped (``spans=1`` is the
         hull ``rasterize_height_fields`` returns). Triangle edges are splatted
         at half-pixel steps as one hull span where the fill missed, so a
         member thinner than a pixel still registers. A seat over a stretcher
@@ -3162,7 +3281,7 @@ class ImgUtils(
             canvas: ``(u_lo, u_hi, w_lo, w_hi)`` to draw into a given canvas
                 (a baked plane keeps its rect); None fits the canvas to the
                 projected shadow plus its penumbra and *padding*.
-            contact / radius / height: The model's inputs — the base centre,
+            contact / radius / height: The model's inputs — the base center,
                 footprint radius and height of the occluder's bounding
                 cylinder. Pass the values the live expression reads (its
                 contact handle, its stamped constants) so the canvas
@@ -3200,37 +3319,21 @@ class ImgUtils(
             blur_amount=blur_amount,
         )
 
-    @classmethod
-    def convert_rgb_to_gray(cls, data):
-        """Convert an RGB Image data array to grayscale (luma weights).
-
-        Parameters:
-            data (str/PIL.Image.Image/np.ndarray): An image, path to an image,
-                or image data as a numpy array.
-
-        Returns:
-            (np.ndarray) 2D float array of luma values.
-        """
-        if not isinstance(data, np.ndarray):
-            data = np.array(cls.ensure_image(data))
-
-        return np.dot(data[..., :3], [0.2989, 0.5870, 0.1140])
-
     @staticmethod
     def kelvin_to_linear_rgb(
         kelvin: float, normalize: bool = True
     ) -> Tuple[float, float, float]:
-        """Blackbody colour temperature -> LINEAR RGB, normalised to max 1.0.
+        """Blackbody color temperature -> LINEAR RGB, normalized to max 1.0.
 
-        Sits with the other colour-space conversions here rather than on the
-        ``Color`` value type: it CONVERTS into a colour, it does not describe
+        Sits with the other color-space conversions here rather than on the
+        ``Color`` value type: it CONVERTS into a color, it does not describe
         one. Deliberately pure stdlib -- no numpy, no Pillow -- so it still
         answers when this module's optional imports degraded to ``None``.
 
-        For authoring light colour, where the value a renderer wants is linear
+        For authoring light color, where the value a renderer wants is linear
         and the number an artist thinks in is Kelvin -- 2700K domestic warm,
         3000K halogen, 3500-4100K office troffer, 5600K daylight, 6500K
-        neutral white. Returned linear, not display-referred: a light colour
+        neutral white. Returned linear, not display-referred: a light color
         picker's "warm white" is an sRGB-encoded value, and feeding that to a
         light makes it markedly too pale.
 
@@ -3242,7 +3345,7 @@ class ImgUtils(
         here and a host-side light set to 5000K are close but not identical.
 
         Parameters:
-            kelvin: Colour temperature.
+            kelvin: Color temperature.
             normalize: Scale so the largest channel is 1.0 (the usual want:
                 temperature sets the HUE and a separate intensity sets the
                 level). ``False`` keeps the fit's own relative magnitudes.
@@ -3254,16 +3357,16 @@ class ImgUtils(
 
     @classmethod
     def kelvin_tint(cls, kelvin: Optional[float]) -> Tuple[float, float, float]:
-        """A light's colour at *kelvin*: linear Rec.709 with unit luminance.
+        """A light's color at *kelvin*: linear Rec.709 with unit luminance.
 
-        Unit luminance keeps level and hue apart: changing a light's colour
-        temperature changes its colour, never how much light it gives (where
-        :meth:`kelvin_to_linear_rgb` normalises the brightest channel to 1, a
+        Unit luminance keeps level and hue apart: changing a light's color
+        temperature changes its color, never how much light it gives (where
+        :meth:`kelvin_to_linear_rgb` normalizes the brightest channel to 1, a
         warm light there gives less light than a neutral one of the same
         intensity).
 
         Parameters:
-            kelvin: Colour temperature; ``None`` or 0 is white.
+            kelvin: Color temperature; ``None`` or 0 is white.
 
         Returns:
             ``(r, g, b)`` linear floats whose :meth:`luminance` is 1.
@@ -3282,21 +3385,6 @@ class ImgUtils(
             float64, the input's shape without its channel axis.
         """
         return super().luminance(linear)
-
-    @classmethod
-    def convert_rgb_to_hsv(cls, image):
-        """Convert an RGB image to HSV mode.
-
-        Uses PIL's native conversion (H/S/V each 0-255, with H scaled from
-        0-360°). Note: PNG files cannot be saved as HSV.
-
-        Parameters:
-            image (str/obj): An image or path to an image.
-
-        Returns:
-            (PIL.Image.Image) image in "HSV" mode.
-        """
-        return cls.ensure_image(image, mode="RGB").convert("HSV")
 
     @classmethod
     def convert_i_to_l(cls, image):
@@ -3327,16 +3415,7 @@ class ImgUtils(
             return cls.convert_f_to_l(im)
 
         if data.dtype != np.uint8:
-            if im.mode.startswith("I;16"):
-                full = 65535.0
-            else:
-                peak = int(data.max(initial=0))
-                if peak <= 255:
-                    full = 255.0
-                elif peak <= 65535:
-                    full = 65535.0
-                else:
-                    full = float(np.iinfo(data.dtype).max)
+            full = cls._full_scale(im.mode, data)
             data = np.clip(data.astype(np.float64), 0, full) * (255.0 / full)
             data = np.clip(np.round(data), 0, 255).astype(np.uint8)
 
@@ -3405,7 +3484,9 @@ class ImgUtils(
                 default 0 for RGB, 255 for A -- a map type's absent value is
                 ``MapRegistry.absent_fills``.
             output_path (str): If given, saves image and returns path.
-            output_format (str): Save format, e.g., "png", "tga".
+            output_format (str): The container for an *output_path* with no
+                extension (``"png"``, ``"tga"``), appended to it; a path's own
+                extension picks the container, as :meth:`save_image` does.
             grayscale_to_rgb (bool): If True and only one RGB channel is assigned,
                                     its image will be duplicated across R, G, B.
             invert_channels (list): Channels whose image is inverted (e.g.
@@ -3464,7 +3545,9 @@ class ImgUtils(
         """Friendly wrapper: accepts PIL Image, numpy array, or list/tuple.
 
         - If Image: returns Image in the same mode (8-bit), converted to linear.
-        - Otherwise: converts input to numpy, applies sRGB->linear, returns numpy array float32 in [0,1].
+        - Otherwise: converts input to numpy, its scale read from its type
+          (integers at full scale: uint16 0-65535, others 0-255; floats 0-1),
+          applies sRGB->linear, returns numpy array float32 in [0,1].
         """
         return super().srgb_to_linear(data)
 
@@ -3508,7 +3591,7 @@ class ImgUtils(
         """Linear sRGB -> OKLab (L lightness 0..1, a green-red, b blue-yellow).
 
         Bjorn Ottosson's perceptual space: distances and hue angles track what
-        the eye sees, which is what a comparison of two renders' colour wants.
+        the eye sees, which is what a comparison of two renders' color wants.
         Chroma is ``hypot(a, b)``, hue ``atan2(b, a)``.
 
         Parameters:
@@ -3528,6 +3611,11 @@ class ImgUtils(
         reduction for linear light (average the light, then display it).
         Meant for shrinking; enlarging repeats cells.
 
+        Built, not adopted: Pillow's ``BOX`` filter matches it at a whole-number
+        reduction but not at another (100x70 to 33x23: cells off by up to
+        0.125 and the mean moved, measured), and it takes one float band at a
+        time.
+
         Parameters:
             array: HxW or HxWxC numeric array (any channel count).
             size: ``(width, height)`` of the result.
@@ -3541,15 +3629,19 @@ class ImgUtils(
     def sample_bilinear(cls, array, px, py) -> "np.ndarray":
         """*array* sampled at fractional pixel coordinates, bilinearly, edges clamped.
 
-        Coordinates are pixel CENTRES: ``(0, 0)`` reads the first pixel exactly,
-        ``(0.5, 0)`` halfway to its right neighbour.
+        Coordinates are pixel CENTERS: ``(0, 0)`` reads the first pixel exactly,
+        ``(0.5, 0)`` halfway to its right neighbor.
 
         Parameters:
             array: HxW or HxWxC numeric array.
             px, py: Same-shaped arrays of x (column) and y (row) coordinates.
 
         Returns:
-            The samples, *px*'s shape (plus C for a channelled array).
+            The samples, *px*'s shape (plus C for a channeled array).
+
+        Built, not adopted: SciPy's ``map_coordinates`` (order 1) does this, and
+        SciPy is not a dependency of this package; numpy does it in a dozen
+        lines.
         """
         return super().sample_bilinear(array, px, py)
 
@@ -3569,6 +3661,11 @@ class ImgUtils(
 
         Returns:
             float32 array ``(height, width[, C])``; bilinear, edges clamped.
+
+        Built, not adopted: Pillow's perspective ``transform`` samples one point
+        per output pixel, so a shrinking warp aliases (a one-pixel checker taken
+        from 512 to 30 pixels came out spread 0.17 around its 0.5 mean, against
+        0.0005 here, measured), and it takes one float band at a time.
         """
         return super().warp_quad(array, corners, size, supersample)
 
@@ -3576,7 +3673,7 @@ class ImgUtils(
     def convert_scene_linear(
         cls, image, src, dst="scene-linear Rec.709-sRGB", bgr=False
     ):
-        """Re-express linear light from one colour space's primaries in another's.
+        """Re-express linear light from one color space's primaries in another's.
 
         For renders made in a wide-gamut working space -- Maya renders in ACEScg
         by default, and so does what ``arnoldRenderToTexture`` writes -- whose
@@ -3592,13 +3689,13 @@ class ImgUtils(
         sRGB``, ``Linear Rec.709 (sRGB)``, ...) and every name and alias
         Blender 5.1's config does (``Linear Rec.709``, ``Linear DCI-P3 D65``,
         ``lin_rec709_srgb``, ``Linear ACEScg``, ...), case-insensitive. Nothing
-        is clipped: a colour outside *dst*'s gamut comes back with a negative
+        is clipped: a color outside *dst*'s gamut comes back with a negative
         component (ACEScg's pure red is (1.71, -0.13, -0.02) in Rec.709).
 
         Parameters:
             image: ``(..., C)`` array, ``C >= 3``; channels past the third
                 (alpha) ride through untouched.
-            src: The colour space *image* is in.
+            src: The color space *image* is in.
             dst: The one to return it in. Default linear Rec.709 / sRGB primaries.
             bgr: The first three channels are B, G, R (OpenCV's order).
 
@@ -3620,7 +3717,7 @@ class ImgUtils(
         channels and drawn from a fixed seed: unbiased, so a smooth gradient
         keeps its mean instead of terracing into contour bands; a value already
         on a code stays exactly on it; the grain left is at most half a code
-        and has no colour; and the same input always gives the same bytes.
+        and has no color; and the same input always gives the same bytes.
         Measured on a production room's lightmaps at 2K, rounding to nearest
         terraced the walls' gradients into contour bands 0.5-1% apart.
 
@@ -3678,7 +3775,7 @@ class ImgUtils(
 
         Returns:
             ``(codes, scalar)`` -- uint8 ``(..., 3)``, and the value to multiply
-            the decoded colour by to recover linear intensity.
+            the decoded color by to recover linear intensity.
         """
         return super().encode_hdr_pixels_for_web(rgb, percentile)
 
@@ -3698,7 +3795,7 @@ class ImgUtils(
             percentile: See :meth:`encode_hdr_pixels_for_web` (default: the peak).
 
         Returns:
-            ``(png_bytes, scalar)`` -- multiply the decoded colour by ``scalar`` to
+            ``(png_bytes, scalar)`` -- multiply the decoded color by ``scalar`` to
             recover linear intensity.
 
         Raises:
@@ -3716,7 +3813,7 @@ class ImgUtils(
         light is fifty times its walls and an 8-bit encode would clip exactly
         what a reflection shows. RGBE: three 8-bit mantissas over a shared
         exponent, run-length encoded, which three.js' ``RGBELoader`` and every
-        HDR tool read. Values stay as stored (linear; whatever colour space
+        HDR tool read. Values stay as stored (linear; whatever color space
         and unit the file is in); alpha is dropped, as are non-finite values
         and negatives, which RGBE cannot express.
 
@@ -3753,7 +3850,12 @@ class ImgUtils(
         return super().encode_hdr_radiance_pixels(rgb)
 
     @classmethod
-    def generate_mipmaps(cls, image: Union[str, Image.Image]) -> List[Image.Image]:
+    def generate_mipmaps(
+        cls,
+        image: Union[str, Image.Image],
+        normal_map: bool = False,
+        alpha_is_transparency: bool = False,
+    ) -> List[Image.Image]:
         """Generate a mipmap chain for an image.
 
         Note: PIL's writers (including DDS) cannot embed mip chains in a file;
@@ -3762,6 +3864,11 @@ class ImgUtils(
 
         Parameters:
             image (str | PIL.Image.Image): The input image.
+            normal_map (bool): Each level is resampled as a normal map,
+                renormalized (:meth:`resize_image`).
+            alpha_is_transparency (bool): The alpha is a cutout's coverage:
+                each level fills the color under its holes first
+                (:meth:`resize_image`).
 
         Returns:
             list[PIL.Image.Image]: ``[base, half, quarter, …]`` down to 1px on
@@ -3771,9 +3878,12 @@ class ImgUtils(
         chain = [base]
 
         while min(base.size) > 1:
-            base = base.resize(
-                (max(base.size[0] // 2, 1), max(base.size[1] // 2, 1)),
-                Image.Resampling.LANCZOS,
+            base = cls.resize_image(
+                base,
+                max(base.size[0] // 2, 1),
+                max(base.size[1] // 2, 1),
+                normal_map,
+                alpha_is_transparency,
             )
             chain.append(base)
 
@@ -3905,8 +4015,9 @@ class ImgUtils(
             base_name (str, optional): Base name for output files. If None, derived from image path.
             save (bool): Whether to save to disk. Defaults to True.
             **kwargs: Additional arguments for Image.save().
-                - output_format (str): Format to save as (default: "PNG").
-                - ext (str): Extension to use (default: "png").
+                - ext (str): The extension, which picks the container
+                  (default: *output_format*, else "png").
+                - output_format (str): The container when *ext* is not given.
 
         Returns:
             Dict[str, str | Image.Image]: Dictionary mapping source channel keys to

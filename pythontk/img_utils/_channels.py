@@ -8,7 +8,6 @@ handedness from how its X and Y channels integrate (the bodies behind the
 
 from __future__ import annotations
 
-import logging
 import os
 from typing import Dict, Union, Any, Optional
 
@@ -178,7 +177,11 @@ class _ImgChannelInternal:
         img = Image.merge(out_mode, bands)
 
         if output_path:
-            cls.save_image(img, output_path, format=output_format, **kwargs)
+            # The path's extension picks the container, as save_image
+            # dispatches; output_format names the one a bare path lacks.
+            if not os.path.splitext(output_path)[1] and output_format:
+                output_path = f"{output_path}.{output_format.lower().lstrip('.')}"
+            cls.save_image(img, output_path, **kwargs)
             return output_path
         return img
 
@@ -271,9 +274,10 @@ class _ImgChannelInternal:
         if save and output_dir:
             os.makedirs(output_dir, exist_ok=True)
 
-        # Extract format/extension from kwargs
-        output_format = kwargs.pop("output_format", "PNG")
-        ext = kwargs.pop("ext", "png")
+        # The extension picks the container (save_image dispatches by it);
+        # output_format names it when ext is not given.
+        output_format = kwargs.pop("output_format", None)
+        ext = (kwargs.pop("ext", None) or output_format or "png").lower()
         if not ext.startswith("."):
             ext = f".{ext}"
 
@@ -309,7 +313,10 @@ class _ImgChannelInternal:
             extracted = get_channel_data(img.mode, src_chan, default)
 
             if extracted is None:
-                # print(f"// Warning: Channel '{src_chan}' not found in image.")
+                cls.logger.warning(
+                    f"extract_channels: {base_name} has no '{src_chan}' channel "
+                    f"({img.mode}); skipped."
+                )
                 continue
 
             # Ensure L mode for single channels if they aren't already (getchannel returns L)
@@ -326,7 +333,7 @@ class _ImgChannelInternal:
 
             # Save
             out_path = os.path.join(output_dir, f"{base_name}{suffix}{ext}")
-            cls.save_image(extracted, out_path, format=output_format, **kwargs)
+            cls.save_image(extracted, out_path, **kwargs)
             results[src_chan] = out_path
 
         return results
@@ -367,7 +374,7 @@ class _ImgChannelInternal:
             - 1
         )
         length = np.linalg.norm(vectors, axis=-1, keepdims=True)
-        # A texel the resample cancelled to (near) zero has no direction left
+        # A texel the resample canceled to (near) zero has no direction left
         # to keep; it encodes as found rather than amplified noise.
         vectors = np.where(length > 1e-4, vectors / np.maximum(length, 1e-4), vectors)
         encoded = np.clip(np.rint((vectors + 1) * 127.5), 0, 255).astype(np.uint8)
@@ -431,7 +438,7 @@ class _ImgChannelInternal:
             return None
 
         except Exception as e:
-            logging.getLogger(__name__).warning(
+            cls.logger.warning(
                 f"Error detecting normal map format: {e}"
             )
             return None

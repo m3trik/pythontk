@@ -212,8 +212,8 @@ class TestModelRead(unittest.TestCase):
 
     def test_no_unit_is_measured_the_record_is_in_metres(self):
         """Articulation v2 (2026-11-08) states the record in glTF's frame,
-        in metres, and every reader's import already lands there (a glTF is
-        in metres; an engine's FBX importer converts the file's unit), so the
+        in meters, and every reader's import already lands there (a glTF is
+        in meters; an engine's FBX importer converts the file's unit), so the
         unit a runtime measured off the rest pose (``scale_of``) retired --
         it was no truth an anchored hinge keeps either: its translation moves
         as it turns. Added: 2026-11-08"""
@@ -816,7 +816,7 @@ class TestConformance(unittest.TestCase):
         """The anchored arm with its anchors on the identity's edge: a pure
         offset (an engine's default joint: the point off the pivot, the rest's axes)
         and a pure turn, a hair off the identity in each -- each anchored --
-        and the identity spelt as -q and unnormalised, which take the
+        and the identity spelled as -q and unnormalised, which take the
         anchorless path; and the arm's own anchors unnormalised. A port that
         ignores t or q, treats the identity by a tolerance, or reads an
         anchor's q unnormalised, fails these. Added: 2026-11-08"""
@@ -918,7 +918,7 @@ class TestRecordShape(unittest.TestCase):
     def test_v2_is_in_glTFs_frame_with_an_anchor_on_every_joint(self):
         """Articulation v2 (2026-11-08): every joint carries ``anchor: {t,
         q}`` (required; the identity by default), the record is in glTF's
-        frame (metres), a GLB carries it as it stands, and a version 1 record
+        frame (meters), a GLB carries it as it stands, and a version 1 record
         is refused, its version's help naming the fix. Added: 2026-11-08"""
         spec = ptk.SceneRecords.ARTICULATION
         self.assertEqual(spec.version, 2)

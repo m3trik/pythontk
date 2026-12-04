@@ -22,6 +22,7 @@ pure in-memory mode.
 
 from __future__ import annotations
 
+import copy
 import json
 import logging
 import math
@@ -435,12 +436,12 @@ class PureShotsHost:
 
 #: The severity each shot status is shown at -- a level of
 #: ``Palette.status()`` (valid, locked, success, info, warn, error) -- so a UI can
-#: mark it by shape as well as colour.  ``SHOT_PALETTE`` colours by it.
+#: mark it by shape as well as color.  ``SHOT_PALETTE`` colors by it.
 SHOT_STATUS_LEVELS: Dict[str, str] = {
     "csv_object": "valid",  # expected — no color
     "scene_discovered": "info",  # found in scene, not in CSV
     "missing_object": "error",  # referenced but missing
-    "missing_behavior": "warn",  # expected behaviour keys absent
+    "missing_behavior": "warn",  # expected behavior keys absent
     "stale_behavior": "info",  # keyed under an older effect recipe
     "user_animated": "info",  # custom user animation detected
     "additional": "warn",  # unexpected scene objects
@@ -778,7 +779,7 @@ class ShotStore(_ShotStoreInternal):
     """Central store for shot data with pluggable persistence.
 
     The one, DCC-agnostic store every host runs (``mtk.ShotStore`` and
-    ``btk.ShotStore`` are this class).  Scene-reaching behaviour goes through
+    ``btk.ShotStore`` are this class).  Scene-reaching behavior goes through
     its host adapter (:attr:`host`, a :class:`ShotsHost`): the scene hooks
     (:meth:`_scene_fps`, :meth:`has_animation`, :meth:`assess`,
     :meth:`_existing_objects`, :meth:`_keyed_windows`,
@@ -860,7 +861,7 @@ class ShotStore(_ShotStoreInternal):
     DEFAULT_FIT_MODE: str = "extend_only"
     DEFAULT_SNAP_WHOLE_FRAMES: bool = True
     #: The gap a NEW store starts with: the production spacing, so a new or
-    #: split-off shot does not share its seam frame with its neighbour
+    #: split-off shot does not share its seam frame with its neighbor
     #: (maintainer 2026-10-11).  A saved scene keeps the gap it saved.
     DEFAULT_GAP: float = 10.0
     #: The gap a saved payload without one reads as -- the default it was
@@ -915,8 +916,8 @@ class ShotStore(_ShotStoreInternal):
         # path, or "" for the scene's own shots): ``ManifestEdits.to_dict``
         # payloads, kept apart from the sheet and composed over it on load.
         self.manifest_edits: Dict[str, Dict[str, Any]] = {}
-        # The Shot Manifest's colour tags, ``{step_id: palette slot}`` per
-        # source, keyed as ``manifest_edits``: how the user organises the
+        # The Shot Manifest's color tags, ``{step_id: palette slot}`` per
+        # source, keyed as ``manifest_edits``: how the user organizes the
         # table, never an edit (``ManifestTags``).
         self.manifest_tags: Dict[str, Dict[str, str]] = {}
         # How the scene reads each sheet, keyed as ``manifest_edits``:
@@ -957,6 +958,9 @@ class ShotStore(_ShotStoreInternal):
         self._batch_depth: int = 0
         self._batch_events: List[tuple] = []
         self._dirty: bool = False
+        # Another store took this one's place as the active store: it writes
+        # nothing from then on (_retire_active, save).
+        self._replaced: bool = False
         # Boundary-snapshot ledger (session-only, never persisted).  One
         # stack per store — i.e. per scene — shared by every panel that
         # mutates shot boundaries, so an undo after ANY panel's edit
@@ -991,6 +995,10 @@ class ShotStore(_ShotStoreInternal):
         restore can faithfully re-create a shot the mutation removed (redo
         of an insert, undo of a delete).  A shot's keys live in the scene
         and survive both, so reconstruction loses nothing.
+
+        The metadata is copied whole: its take records are edited in place
+        (:meth:`rebase_takes`, :meth:`rescale_to_fps`), and a restore point
+        sharing them was moved by the very edit it undoes.
         """
         return [
             {
@@ -1001,7 +1009,7 @@ class ShotStore(_ShotStoreInternal):
                 "objects": list(s.objects),
                 "description": s.description,
                 "locked": s.locked,
-                "metadata": dict(s.metadata),
+                "metadata": copy.deepcopy(s.metadata),
             }
             for s in self.shots
         ]
@@ -1196,7 +1204,7 @@ class ShotStore(_ShotStoreInternal):
                         start=rec["start"],
                         end=rec["end"],
                         objects=list(rec["objects"]),
-                        metadata=dict(rec["metadata"]),
+                        metadata=copy.deepcopy(rec["metadata"]),
                         locked=rec["locked"],
                         description=rec["description"],
                     )
@@ -1204,20 +1212,21 @@ class ShotStore(_ShotStoreInternal):
                     self._notify(ShotDefined(shot=block))
                     self.mark_dirty()
                 else:
-                    # The name is put back as recorded, not re-validated: a
-                    # restore returns to a state the store already held, and
-                    # part-way through one two shots can briefly share a name
-                    # (undoing a swap).  update_shot below notifies the rename.
-                    self.shot_by_id(rec["shot_id"]).name = rec["name"]
-                    self.update_shot(
-                        rec["shot_id"],
-                        start=rec["start"],
-                        end=rec["end"],
-                        objects=rec["objects"],
-                        description=rec["description"],
-                        locked=rec["locked"],
-                        metadata=rec["metadata"],
-                    )
+                    # Put back field for field: a restore returns to a state
+                    # the store already held.  Nothing is re-validated (part-way
+                    # through one two shots can briefly share a name: undoing a
+                    # swap), and no take is rebased -- the recorded takes are
+                    # already the recorded bounds' (update_shot rebased them by
+                    # the undone move, so an undone move shifted every take).
+                    shot = self.shot_by_id(rec["shot_id"])
+                    shot.name = rec["name"]
+                    shot.start, shot.end = rec["start"], rec["end"]
+                    shot.objects = list(rec["objects"])
+                    shot.description = rec["description"]
+                    shot.locked = rec["locked"]
+                    shot.metadata = copy.deepcopy(rec["metadata"])
+                    self._notify(ShotUpdated(shot=shot))
+                    self.mark_dirty()
             if locks is not None:
                 restored = {tuple(pair) for pair in locks}
                 if restored != self.locked_gaps:
@@ -1439,16 +1448,31 @@ class ShotStore(_ShotStoreInternal):
                 active._flush_dirty()
             except Exception:
                 _log.warning("shot store: unsaved edits not flushed", exc_info=True)
-        ShotStore._active = None
+        ShotStore._retire_active()
         ShotStore._persistence = None
-        remove = getattr(persistence, "remove_callbacks", None)
-        if remove is not None:
-            try:
-                remove()
-            except Exception:
-                pass
+        ShotStore._remove_backend_callbacks(persistence)
         if active is not None:
             ShotStore._notify_invalidated()
+
+    @staticmethod
+    def _remove_backend_callbacks(persistence: Any) -> None:
+        """Tear down a backend's scene callbacks (its ``remove_callbacks``).
+
+        Dropping the reference alone leaks them, and a leaked before-save
+        callback can write the old store's data into a new scene: a failure
+        is said, and the store goes on.
+        """
+        remove = getattr(persistence, "remove_callbacks", None)
+        if remove is None:
+            return
+        try:
+            remove()
+        except Exception:
+            _log.warning(
+                "shot store: the backend's scene callbacks were not removed; "
+                "one left can write these shots into the next scene",
+                exc_info=True,
+            )
 
     @classmethod
     def _rehome_active(cls, active: "ShotStore", host: ShotsHost) -> None:
@@ -1478,7 +1502,7 @@ class ShotStore(_ShotStoreInternal):
         except Exception:  # an unreadable record is still the scene's: keep it
             saved = True
         if saved or not active.shots:
-            ShotStore._active = None
+            ShotStore._retire_active()
             if own_backend:
                 ShotStore._persistence = backend
             ShotStore._notify_invalidated()
@@ -1809,6 +1833,11 @@ class ShotStore(_ShotStoreInternal):
         finally:
             if snapshot and edit is not None:
                 self._settle_restore_point(edit)
+            elif snapshot:
+                # The host could not open the step, so the body never ran: the
+                # point is no edit's (the next undo restored a state no edit
+                # had left), and the redo branch the push cleared comes back.
+                self.discard_boundary_snapshot()
         if edit.refused is not None:
             on_refusal(edit.refused)
         elif edit.changed:
@@ -1944,9 +1973,9 @@ class ShotStore(_ShotStoreInternal):
     def is_empty(self) -> bool:
         """``True`` when the store declares no shots.
 
-        The scene-persistence adapters ask this before reacting to a scene
-        event (a frame-rate change) so an empty store is never marked dirty
-        and flushed onto a scene that had no store data.
+        Such a store holds no frame: a frame-rate change only records the new
+        rate (:meth:`rescale_to_fps`), so it is never marked dirty and flushed
+        onto a scene that had no store data.
         """
         return not self.shots
 
@@ -2016,7 +2045,9 @@ class ShotStore(_ShotStoreInternal):
         if self._batch_depth > 0:
             self._batch_events.append(event)
             return
-        for cb in self._listeners:
+        # A copy: a listener that unsubscribes as it reacts (a panel closing)
+        # must not cost the next one this event.
+        for cb in list(self._listeners):
             try:
                 cb(event)
             except Exception:
@@ -2142,17 +2173,15 @@ class ShotStore(_ShotStoreInternal):
             persistence = cls._persistence
             data = persistence.load() if persistence is not None else None
             if data:
-                cls._active = cls.from_dict(data)
+                cls._retire_active(cls.from_dict(data))
                 # Reconcile FPS: if the scene was saved at a different
-                # framerate, rescale shot timings to match the current one.
+                # framerate, rescale shot timings to match the current one
+                # (a record with no shots only takes the rate).
                 current_fps = cls._active._scene_fps()
-                if (
-                    cls._active.shots
-                    and abs(cls._active.scene_fps - current_fps) > 0.01
-                ):
+                if abs(cls._active.scene_fps - current_fps) > 0.01:
                     cls._active.rescale_to_fps(current_fps)
             else:
-                cls._active = cls()
+                cls._retire_active(cls())
                 cls._active._restore_user_prefs()
         # The active store follows the DCC's own undo and redo -- whichever
         # panel is open, or none (see follow_native_step).
@@ -2163,25 +2192,30 @@ class ShotStore(_ShotStoreInternal):
     def set_active(cls, store: "ShotStore") -> None:
         """Replace the active store instance (which follows the DCC's undo
         from then on, as :meth:`active`'s does)."""
-        cls._active = store
+        cls._retire_active(store)
         cls._install_native_undo_sync()
+
+    @classmethod
+    def _retire_active(cls, successor: Optional["ShotStore"] = None) -> None:
+        """Make *successor* the active store (``None``: none).  The store it
+        replaces writes nothing from then on (:meth:`save`): a write it queued
+        before (Maya flushes on idle) lands in whatever record the backend
+        reaches by then -- the next scene's, when a scene was opened."""
+        replaced = cls._active
+        if replaced is not None and replaced is not successor:
+            replaced._replaced = True
+        if successor is not None:
+            successor._replaced = False
+        cls._active = successor
 
     @classmethod
     def clear_active(cls) -> None:
         """Reset the active store and persistence backend, and stop following
         the DCC's undo (:meth:`active` subscribes again)."""
-        cls._active = None
+        cls._retire_active()
         cls._remove_native_undo_sync()
         if cls._persistence is not None:
-            # Tear down the backend's scene callbacks — dropping the
-            # reference alone leaks them, and a leaked before-save
-            # callback can write the OLD store's data into a new scene.
-            remove = getattr(cls._persistence, "remove_callbacks", None)
-            if remove is not None:
-                try:
-                    remove()
-                except Exception:
-                    pass
+            cls._remove_backend_callbacks(cls._persistence)
             cls._persistence = None
 
     # ---- invalidation listeners (class-level) ----------------------------
@@ -2266,7 +2300,7 @@ class ShotStore(_ShotStoreInternal):
         scene-opened job — the same entry point ``KeyStash`` exposes, so one
         adapter can serve either store.
         """
-        cls._active = None
+        cls._retire_active()
         cls._notify_invalidated()
 
     @classmethod
@@ -2283,9 +2317,10 @@ class ShotStore(_ShotStoreInternal):
 
     @classmethod
     def _notify_invalidated(cls) -> None:
-        """Fire all invalidation listeners."""
+        """Fire all invalidation listeners (a copy: one that unsubscribes as
+        it reacts costs the next none)."""
         event = StoreInvalidated()
-        for cb in cls._invalidation_listeners:
+        for cb in list(cls._invalidation_listeners):
             try:
                 cb(event)
             except Exception:
@@ -2309,13 +2344,13 @@ class ShotStore(_ShotStoreInternal):
         """Apply detection preferences from the cross-scene prefs file.
 
         Called when a fresh store is created (no per-scene persistence) so that
-        ``detection_mode`` etc. survive scene changes.  Silent no-op when the
-        file is absent or unreadable.  With no file, the prefs a host kept
-        before it existed (:meth:`ShotsHost.legacy_prefs`: Maya's QSettings)
-        are applied the same way and written through, so that read runs once
-        — pythontk stays zero-dep.
+        ``detection_mode`` etc. survive scene changes.  An unreadable file
+        changes nothing, and ``UserConfig.load_file`` says so.  With no file,
+        the prefs a host kept before it existed (:meth:`ShotsHost.legacy_prefs`:
+        Maya's QSettings) are applied the same way and written through, so that
+        read runs once — pythontk stays zero-dep.
         """
-        import json
+        from pythontk.core_utils.user_config import UserConfig
 
         try:
             path = self._prefs_path()
@@ -2328,12 +2363,7 @@ class ShotStore(_ShotStoreInternal):
                 self._apply_prefs(legacy)
                 self.save_user_prefs()
             return
-        try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-        except Exception:
-            return
-        if isinstance(data, dict):
-            self._apply_prefs(data)
+        self._apply_prefs(UserConfig.load_file(path))
 
     def _apply_prefs(self, data: Dict[str, Any]) -> None:
         """Take each readable value of a prefs document (the file's keys);
@@ -2384,7 +2414,7 @@ class ShotStore(_ShotStoreInternal):
                 },
             )
         except Exception:
-            pass
+            _log.warning("shot store: preferences not saved", exc_info=True)
 
     # ---- frame snapping --------------------------------------------------
 
@@ -2402,7 +2432,7 @@ class ShotStore(_ShotStoreInternal):
                 -- a start snaps down, an end up.  Rounded, a start could land
                 up to half a frame past a shot's first key (a retime leaves
                 keys on fractional frames: 984.556 -> 985), putting that key
-                in the span the bound gave up and in the neighbour's envelope
+                in the span the bound gave up and in the neighbor's envelope
                 from the next edit on.
 
         Returns:
@@ -2437,12 +2467,12 @@ class ShotStore(_ShotStoreInternal):
         Outward to whole frames (:meth:`snap`: a start down, an end up) and
         never shrinking. And never onto a contiguous seam: two shots that touch
         share ONE sample, the preceding shot's, so content landing on the frame
-        the grown bound shares with a touching neighbour would take that
-        neighbour's opening pose (measured 2026-09-23: A [0,50], B [50,100],
+        the grown bound shares with a touching neighbor would take that
+        neighbor's opening pose (measured 2026-09-23: A [0,50], B [50,100],
         A's key dragged to 60 -- B opened on A's pose and its own slipped a
         frame). The bound goes one frame past such a landing instead
         (maintainer decision, 2026-09-23): the shots still touch, and the
-        neighbour keeps its pose. Upstream mirrors it.
+        neighbor keeps its pose. Upstream mirrors it.
 
         Parameters:
             shot_id: The shot that grows.
@@ -2450,7 +2480,7 @@ class ShotStore(_ShotStoreInternal):
             seam_keyed: Whether the moving content holds a key ON a seam
                 frame (called with the frame) -- the shared sample a landing
                 would take. With none there nothing is displaced, and a step
-                would only shift the neighbour a frame for no pose. ``None``
+                would only shift the neighbor a frame for no pose. ``None``
                 assumes a key: the side that never loses a pose.
 
         Returns:
@@ -2784,6 +2814,26 @@ class ShotStore(_ShotStoreInternal):
         self.update_shot(shot_id, objects=list(shot.objects) + added, metadata=meta)
         return added
 
+    def _retagged(
+        self, shot: ShotBlock, renames: Dict[str, str]
+    ) -> Optional[Dict[str, Any]]:
+        """*shot*'s metadata with its :attr:`SYSTEM_MEMBERS` re-keyed through
+        *renames* (``{old: new}``), or ``None`` where none changes: a member
+        the system added stays the system's under its new name, where the
+        prune that follows a member edit dropped its old key."""
+        tagged = (shot.metadata or {}).get(self.SYSTEM_MEMBERS)
+        if not tagged:
+            return None
+        keys = {
+            self.member_key(old): self.member_key(new)
+            for old, new in renames.items()
+            if old in shot.objects
+        }
+        retagged = sorted({keys.get(k, k) for k in tagged})
+        if retagged == sorted(tagged):
+            return None
+        return {**shot.metadata, self.SYSTEM_MEMBERS: retagged}
+
     def system_members(self, shot: ShotBlock) -> set:
         """The :meth:`member_key` of every member of *shot* the shot system
         added (:meth:`add_system_members`) that the shot still holds."""
@@ -2961,20 +3011,20 @@ class ShotStore(_ShotStoreInternal):
     # ---- object removal --------------------------------------------------
 
     def remove_object_from_shots(self, obj_name: str) -> None:
-        """Remove *obj_name* from every shot's object list."""
-        changed = False
-        for shot in self.shots:
-            if obj_name in shot.objects:
-                shot.objects.remove(obj_name)
-                changed = True
-        if obj_name in self.pinned_objects:
-            self.pinned_objects.discard(obj_name)
-            changed = True
-        if obj_name in self.hidden_objects:
-            self.hidden_objects.discard(obj_name)
-            changed = True
-        if changed:
-            self.mark_dirty()
+        """Remove *obj_name* from every shot's members and from the
+        :attr:`OBJECT_SETS`: a member edit like any other, so the listeners
+        hear it and a system tag on it goes (:meth:`update_shot`)."""
+        with self.batch_update():
+            for shot in self.shots:
+                if obj_name in shot.objects:
+                    self.update_shot(
+                        shot.shot_id, objects=[o for o in shot.objects if o != obj_name]
+                    )
+            for attr in self.OBJECT_SETS:
+                held = getattr(self, attr)
+                if obj_name in held:
+                    held.discard(obj_name)
+                    self.mark_dirty()
 
     # ---- renaming --------------------------------------------------------
 
@@ -3046,7 +3096,9 @@ class ShotStore(_ShotStoreInternal):
                     continue
                 # update_shot sorts and de-duplicates: two names, one member.
                 self.update_shot(
-                    shot.shot_id, objects=[renames.get(o, o) for o in shot.objects]
+                    shot.shot_id,
+                    objects=[renames.get(o, o) for o in shot.objects],
+                    metadata=self._retagged(shot, renames),
                 )
                 changed = True
             for attr in self.OBJECT_SETS:
@@ -3061,7 +3113,7 @@ class ShotStore(_ShotStoreInternal):
             self.mark_dirty()
         return changed
 
-    # ---- serialisation ---------------------------------------------------
+    # ---- serialization ---------------------------------------------------
 
     @staticmethod
     def _options_record(rec: Any) -> Optional[Dict[str, Any]]:
@@ -3085,7 +3137,7 @@ class ShotStore(_ShotStoreInternal):
         return out
 
     def to_dict(self) -> Dict[str, Any]:
-        """Serialise shots and settings to a plain dict.  The helpers a build
+        """Serialize shots and settings to a plain dict.  The helpers a build
         placed (:attr:`placed_helpers`) are written only where there are any:
         a scene with none saves the bytes it always did."""
         out = {
@@ -3214,8 +3266,8 @@ class ShotStore(_ShotStoreInternal):
         this measure too; the deletes ask first, naming every shot.  A stale
         shot is empty as well (:meth:`stale_shots` is the narrower scope).
 
-        A key ON a bound counts only where no neighbour shares the frame: at
-        a zero gap it is the neighbour's as much as this shot's
+        A key ON a bound counts only where no neighbor shares the frame: at
+        a zero gap it is the neighbor's as much as this shot's
         (:data:`_BOUND_TOL`).  The pure model cannot see keys
         (:meth:`_members_keyed_windows`, :meth:`_keyed_windows`), so it never
         calls a shot empty.
@@ -3769,7 +3821,7 @@ class ShotStore(_ShotStoreInternal):
         try:
             cls.running_host().export_producer(True)
         except Exception:  # hooks unavailable -- never block a save
-            pass
+            _log.debug("shot store: export hook not registered", exc_info=True)
 
     @classmethod
     def _unregister_export_preparer(cls) -> None:
@@ -3779,7 +3831,7 @@ class ShotStore(_ShotStoreInternal):
 
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> "ShotStore":
-        """Restore from serialised data.
+        """Restore from serialized data.
 
         Parameters:
             data: Dict with ``"shots"`` list and optional
@@ -3920,7 +3972,16 @@ class ShotStore(_ShotStoreInternal):
         with the keys they bound (the key stash's rule; Maya's keys keep real
         time, so its shots rescale to follow them -- either way, shots stay
         with their keys).
+
+        A store with no shots (:meth:`is_empty`) holds no frame: the new rate
+        is recorded as the one its first shots will be typed at, and nothing
+        is written (a scene with no shots gets no store record).  Left at the
+        old rate, those shots were saved under it, and every reopen stretched
+        them by the change.
         """
+        if self.is_empty():
+            self.scene_fps = float(new_fps)
+            return
         if not self.host.keys_keep_time:
             if abs(float(new_fps) - self.scene_fps) < 0.01:
                 return
@@ -3984,7 +4045,14 @@ class ShotStore(_ShotStoreInternal):
         test), and writing it here copied whatever store saved last over the
         user's own preferences -- every test run reset them to defaults. The
         panel that changes a preference saves it (:meth:`save_user_prefs`).
+
+        A store another took the place of as the active store writes nothing:
+        the record the backend reaches is the next store's (a scene opened),
+        and a flush it queued before (Maya's, on idle) wrote this one's shots
+        over it.
         """
+        if self._replaced:
+            return
         if self._persistence is not None:
             self._persistence.save(self.to_dict())
         # Clear only after a successful write — clearing first would
@@ -3994,7 +4062,10 @@ class ShotStore(_ShotStoreInternal):
             try:
                 self.publish_export_view()
             except Exception:  # never let export projection break a save
-                pass
+                _log.warning(
+                    "shot store: export view not published; the save stands",
+                    exc_info=True,
+                )
         if self.shots:
             type(self)._register_export_preparer()
 
@@ -4008,46 +4079,6 @@ class ShotStore(_ShotStoreInternal):
         settings would have no effect — shots are already defined).
         """
         return not bool(self.shots)
-
-    def _overlaps_existing(self, candidate: Dict[str, Any]) -> bool:
-        """True if *candidate* overlaps any existing shot's range."""
-        c_start = candidate["start"]
-        c_end = candidate["end"]
-        for shot in self.shots:
-            if c_start < shot.end and c_end > shot.start:
-                return True
-        return False
-
-    def detect_and_define(self, overwrite: bool = False) -> List[ShotBlock]:
-        """Detect shot regions and define them in the store.
-
-        Convenience method that calls :meth:`detect_regions` and
-        :meth:`define_shot` for each candidate.  Wraps all mutations
-        in :meth:`batch_update` for a single ``BatchComplete`` event.
-
-        Parameters:
-            overwrite: If False (default), candidates that overlap
-                existing shots are skipped.
-
-        Returns:
-            List of newly created :class:`ShotBlock` instances.  Empty in the
-            pure core (``detect_regions`` returns ``[]``) until a host supplies
-            scene acquisition.
-        """
-        candidates = self.detect_regions()
-        created: List[ShotBlock] = []
-        with self.batch_update():
-            for cand in candidates:
-                if not overwrite and self._overlaps_existing(cand):
-                    continue
-                shot = self.define_shot(
-                    name=self.default_name(cand["name"]),
-                    start=cand["start"],
-                    end=cand["end"],
-                    objects=cand.get("objects", []),
-                )
-                created.append(shot)
-        return created
 
     @staticmethod
     def leaf_name(node) -> str:
@@ -4067,7 +4098,7 @@ class ShotStore(_ShotStoreInternal):
         discovery leaves out what a shot holds by.  A doc name is compared with
         a member by :meth:`names_member`, which reads a path's tail whole.
         """
-        return ShotStore.leaf_name(node).rsplit(":", 1)[-1]
+        return NodeNames.leaf(str(node))
 
     @staticmethod
     def member_names(members: Iterable[str]) -> Dict[str, str]:

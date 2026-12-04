@@ -4,18 +4,18 @@
 
 :meth:`CadImport.convert <pythontk.CadImport.convert>` writes one beside the meshes
 it makes: what the source file states about the product (its assembly tree, part
-names, placements, colours) and what its geometry measures (size, area, volume,
+names, placements, colors) and what its geometry measures (size, area, volume,
 integrated over the exact CAD surfaces, never read from a mesh), plus each mesh written from
 it and, when measured, how far that mesh strays from the surfaces. Later stages read
 the record instead of the CAD file, so none of them needs the CAD backend.
 
 Conventions every field shares:
 
-- Lengths are millimetres, the unit the import reads every file into whatever
+- Lengths are millimeters, the unit the import reads every file into whatever
   unit the file states. Areas are mm², volumes mm³.
 - Matrices are 4x4, row-major, translation in the last column, in the source's
   own axes (``source.up_axis`` says which is up).
-- Colours are linear RGBA, 0..1, as glTF's ``baseColorFactor`` states them. A STEP
+- Colors are linear RGBA, 0..1, as glTF's ``baseColorFactor`` states them. A STEP
   file states sRGB; the import converts it.
 - Paths are relative to the record's own folder, and the source is named by file
   name alone, so a delivered record names no folder of the machine that wrote it.
@@ -165,7 +165,8 @@ class CadPart(SchemaSpec):
         help=(
             "The part's identifier, unique in the record and file-safe: by default its "
             "part number, else its name (the conversion's `part_id` picks the key). "
-            "Parts sharing one are numbered in file order."
+            "Products sharing one are told apart by revision, else by shape (the "
+            "fingerprint's first eight hex digits), never by the file's order."
         ),
         required=True,
         example="Screw_M4",
@@ -182,6 +183,14 @@ class CadPart(SchemaSpec):
             "property); absent when blank or for IGES."
         ),
         example="91274A118",
+    )
+    revision: str = _field(
+        help=(
+            "The revision its CAD system states (a `Revision` property), when it "
+            "states one: with the part number, a part's identity across releases, "
+            "as STEP and PLM identify a part."
+        ),
+        example="C",
     )
     properties: Dict[str, Union[str, float, int]] = _field(
         help=(

@@ -133,7 +133,7 @@ class TestMapFactoryRefactored(unittest.TestCase):
         )
 
     def test_prepare_maps_unity_hdrp_rgb_layout(self):
-        """MSAO workflow honours mask_map_layout='rgb' end-to-end."""
+        """MSAO workflow honors mask_map_layout='rgb' end-to-end."""
         config = {"mask_map": True, "mask_map_layout": "rgb"}
         results = MapFactory.prepare_maps(
             self.texture_paths,
@@ -362,6 +362,33 @@ class TestMapFactoryRefactored(unittest.TestCase):
             }
             self.assertIn("Roughness", types)
             self.assertIn("Metallic", types)
+        finally:
+            shutil.rmtree(root, ignore_errors=True)
+
+    def test_supplement_finds_a_tif_sibling(self):
+        """Gap-fill finds a map saved as ``.tif``. Bug: the scan's patterns
+        come from ``ImgUtils.texture_file_types``, which spelled TIFF
+        ``tiff`` alone, and ``*.tiff`` never matches the ``.tif`` most tools
+        write. Fixed: 2026-12-03"""
+        root = os.path.join(self.test_dir, "discover_tif")
+        os.makedirs(root, exist_ok=True)
+        try:
+            for fn, mode, color in [
+                ("widget_BaseColor.png", "RGB", (128, 128, 128)),
+                ("widget_Roughness.tif", "L", 128),
+            ]:
+                ImgUtils.save_image(
+                    ImgUtils.create_image(mode, (8, 8), color),
+                    os.path.join(root, fn),
+                )
+            base_color = os.path.join(root, "widget_BaseColor.png")
+            sets = {MapFactory.get_base_texture_name(base_color): [base_color]}
+            result = MapFactory._supplement_sets_from_dir(sets, root)
+
+            types = {
+                MapFactory.resolve_map_type(p) for p in next(iter(result.values()))
+            }
+            self.assertIn("Roughness", types)
         finally:
             shutil.rmtree(root, ignore_errors=True)
 
@@ -1094,7 +1121,7 @@ class TestTextureProcessorLogic(unittest.TestCase):
         """`Base_Color` declares ``mode="RGB"``, so a packed cutout is
         flattened away before the write.
 
-        Flattening is defensible -- a base-colour alpha means transparency in
+        Flattening is defensible -- a base-color alpha means transparency in
         glTF/Unreal/Painter but SMOOTHNESS under Unity's Standard shader, so
         no single reclassification is right for every consumer. Doing it in
         SILENCE is the part nobody can defend: ``ImgUtils.dropped_channels``
@@ -1175,7 +1202,7 @@ class TestTextureProcessorLogic(unittest.TestCase):
 
         ``Emissive_Mask`` is pinned deliberately: it declares ``mode="RGBA"``
         without any packed-channel semantics, so the registry-derived rule
-        escalates it too. That is a SECOND behaviour change beyond the
+        escalates it too. That is a SECOND behavior change beyond the
         reported defect and it is correct -- JPEG drops its alpha the same
         way -- but it is listed here so it stays intentional rather than
         emergent. Measured: these two are the only types the derived rule
@@ -1445,6 +1472,22 @@ class TestMapFactoryImageInputRegressions(unittest.TestCase):
         self.assertEqual(
             sorted(os.listdir(maps)), ["mat_Glossiness.png", "mat_Specular.png"]
         )
+
+    def test_a_spec_gloss_conversion_keeps_its_aspect_under_image_size(self):
+        """``image_size`` caps the longest edge, aspect kept, as documented.
+        Bug: every map was resized to ``image_size`` square, so a 64x32 set
+        came back 16x16. Fixed: 2026-12-03"""
+        from PIL import Image
+
+        spec = Image.new("RGB", (64, 32), (128, 128, 128))
+        gloss = Image.new("L", (64, 32), 128)
+        diffuse = Image.new("RGB", (64, 32), (180, 120, 90))
+        maps = MapFactory.convert_spec_gloss_to_pbr(
+            spec, gloss, diffuse_map=diffuse, image_size=16
+        )
+        self.assertEqual([m.size for m in maps], [(16, 8)] * 3)
+        within = MapFactory.convert_spec_gloss_to_pbr(spec, gloss, image_size=64)
+        self.assertEqual([m.size for m in within], [(64, 32)] * 3)
 
     def test_a_spec_gloss_conversion_names_its_files_where_a_user_sees_it(self):
         """The written maps are the conversion's result: said at RESULT, which
@@ -1791,7 +1834,7 @@ class TestMapFactoryCancellation(unittest.TestCase):
     """``prepare_maps`` had no cancel checkpoint in either batch branch.
 
     mayatk's material updater runs it under ``@Cancelable(300)``, and every
-    live caller leaves ``max_workers`` at 1, so a cancelled scope was simply
+    live caller leaves ``max_workers`` at 1, so a canceled scope was simply
     never observed: the user held Esc, ``execution_monitor`` set the flag, and
     the batch ground through every remaining texture set. ``OperationCancelled``
     already derives from ``BaseException`` precisely so it slips past the loop's
@@ -1981,7 +2024,7 @@ class TestPrepareMapsNeverWritesOverAnInput(unittest.TestCase):
     destroyed a production ambient-occlusion bake (see `.claude/BACKLOG.md`
     2026-08-24).
 
-    Whether a base-colour alpha means transparency or smoothness is a product
+    Whether a base-color alpha means transparency or smoothness is a product
     question and is NOT what these pin. These pin the invariant that needs no
     product call: the inputs are not the scratch space.
     """

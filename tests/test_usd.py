@@ -15,7 +15,7 @@ import tempfile
 import unittest
 import zipfile
 
-from pythontk.file_utils.usd import USD_EXTENSIONS, UsdFile, UsdMeshWriter, UsdzPackager
+from pythontk.file_utils.usd._usd import USD_EXTENSIONS, UsdFile, UsdMeshWriter, UsdzPackager
 
 try:
     from pxr import Usd, UsdGeom  # noqa: F401 — optional deep validation
@@ -108,6 +108,19 @@ class TestSniffing(UsdTestCase):
     def test_extensions_constant(self):
         self.assertIn(".usdz", USD_EXTENSIONS)
         self.assertIn(".usda", USD_EXTENSIONS)
+
+    def test_crate_version_reads_the_header(self):
+        p = self.path("layer.usdc")
+        with open(p, "wb") as fh:
+            fh.write(b"PXR-USDC" + bytes([0, 8, 0]) + b"\x00" * 5)
+        self.assertEqual(UsdFile.crate_version(p), (0, 8, 0))
+
+    def test_a_layer_that_is_no_crate_has_no_crate_version(self):
+        p = self.path("layer.usda")
+        with open(p, "w") as fh:
+            fh.write("#usda 1.0\n")
+        self.assertIsNone(UsdFile.crate_version(p))
+        self.assertIsNone(UsdFile.crate_version(self.path("missing.usdc")))
 
 
 class TestUsdzPackager(UsdTestCase):

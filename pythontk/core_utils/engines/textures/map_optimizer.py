@@ -178,13 +178,6 @@ class MapOptimizer(LoggingMixin, HelpMixin):
     Op = Op
 
     @staticmethod
-    def _fit_within(width: int, height: int, max_size: int) -> Tuple[int, int]:
-        """Cap the longest edge at *max_size*, deriving the other from aspect."""
-        if width >= height:
-            return max_size, max(1, round(height * max_size / width))
-        return max(1, round(width * max_size / height)), max_size
-
-    @staticmethod
     def _snap_pot(
         width: int,
         height: int,
@@ -424,7 +417,7 @@ class MapOptimizer(LoggingMixin, HelpMixin):
         # map to a square (harmless while only an explicit max_size reached it,
         # automatic for every budgeted profile once enforce_budget existed).
         resize_to: Optional[Tuple[int, int]] = (
-            cls._fit_within(width, height, max_size)
+            ImgUtils.fit_within((width, height), max_size)
             if max_size and max(width, height) > max_size
             else None
         )
@@ -440,13 +433,14 @@ class MapOptimizer(LoggingMixin, HelpMixin):
             if (rw, rh) != pot:
                 pot_target = pot
         will_resize = resize_to is not None or pot_target is not None
-        # A normal map resamples AS one (ImgUtils.resize_image says why); the
-        # flag rides the size ops so apply stays a pure dispatcher.
-        resample: Dict[str, Any] = (
-            {"normal_map": True}
-            if map_type_key in MapRegistry.TANGENT_NORMAL_TYPES
-            else {}
-        )
+        # A normal map resamples AS one, and a cutout with the color under its
+        # holes filled first (ImgUtils.resize_image says why); the flags ride
+        # the size ops so apply stays a pure dispatcher.
+        resample: Dict[str, Any] = {}
+        if map_type_key in MapRegistry.TANGENT_NORMAL_TYPES:
+            resample["normal_map"] = True
+        if MapRegistry.alpha_is_transparency(map_type_key):
+            resample["alpha_is_transparency"] = True
 
         # --- 1. Depalettize before resize (preserves high-quality resampling)
         if will_resize and mode in ("P", "PA"):
@@ -688,8 +682,13 @@ class MapOptimizer(LoggingMixin, HelpMixin):
                 # this split exists to prevent (and it would silently ignore
                 # a budget's round-down).
                 w, h = op.params["size"]
+                flags = op.params
                 image = ImgUtils.resize_image(
-                    image, w, h, normal_map=op.params.get("normal_map", False)
+                    image,
+                    w,
+                    h,
+                    normal_map=flags.get("normal_map", False),
+                    alpha_is_transparency=flags.get("alpha_is_transparency", False),
                 )
         return image
 
@@ -882,7 +881,7 @@ class MapOptimizer(LoggingMixin, HelpMixin):
         the map type in hand: the registry's ``color_space`` becomes the KTX2
         transfer-function label ("sRGB"/"Linear"; unknown map types label sRGB
         — with UASTC derived above, a mislabel costs sampling correctness on a
-        map nothing recognises, and sRGB is the overwhelmingly common case).
+        map nothing recognizes, and sRGB is the overwhelmingly common case).
 
         Both :meth:`optimize_map` and :meth:`assess` route through here — same
         rationale as :meth:`resolve_quality`: a dry run that predicted a codec
@@ -1284,7 +1283,7 @@ class MapOptimizer(LoggingMixin, HelpMixin):
         # defaults off). The keep-original-bytes rule does not step in either,
         # because the mode changed -- also by design. Say it plainly, and say the
         # part that outlives the file size: a palette had already cost the source
-        # its colour precision, which on a normal map is a defect in the art.
+        # its color precision, which on a normal map is a defect in the art.
         if mode_before in ("P", "PA") and image.mode not in ("P", "PA"):
             # Only claim the upcast GREW the file when it did. A palettised 4K
             # map that is also resized comes out 96% smaller, and a note
@@ -1322,32 +1321,18 @@ class MapOptimizer(LoggingMixin, HelpMixin):
 
     @staticmethod
     def channel_loss_warning(image: "Image.Image", ext: str) -> Optional[str]:
-        """Warn when *ext* would discard a channel of *image* that holds data.
+        """Warn when *ext* would discard a channel of *image* that holds data:
+        :meth:`ImgUtils.channel_loss_warning`, whose one wording
+        :meth:`assess` says in a dry run, :meth:`optimize_map` while writing
+        and ``ImgUtils.save_image`` for any other caller.
 
-        A dropped channel is only a loss if something was in it. Alpha that is
-        uniformly opaque — a lightmap, an albedo with no transparency — costs
-        nothing, and shouting about it would train the reader past the line
-        that matters. A PACKED map is the case that matters: its alpha is a
-        material input (MSAO keeps Smoothness there), so discarding it changes
-        how the surface renders.
-
-        The wording lives here, once, for the same reason :class:`Op` carries
-        its own ``description``: :meth:`assess` must warn about this in a dry
-        run and :meth:`optimize_map` must say the same thing while writing.
         Note it is invisible to the plan — a container's limits are not an op,
         so it can never appear in ``reasons``.
 
         Returns:
             str | None: The warning, or None when nothing of substance is lost.
         """
-        lost = ImgUtils.dropped_channels(image.mode, ext)
-        carrying = ImgUtils.channels_carrying_data(image, lost)
-        if not carrying:
-            return None
-        return (
-            f"channel {'/'.join(carrying)} carries data and is discarded by "
-            f"'{ext.lstrip('.').lower()}' - use png/tga/webp to keep it"
-        )
+        return ImgUtils.channel_loss_warning(image, ext)
 
     @staticmethod
     def format_result(
@@ -1523,7 +1508,7 @@ class MapOptimizer(LoggingMixin, HelpMixin):
            (:attr:`RECOMPRESSIBLE_FORMATS`) is pending too when *recompress*
            is set -- ``assess`` never judges how well a file is compressed.
         2. **Claim** every output name serially, BEFORE any encode: two source
-           basenames can collapse onto one output name (suffix normalisation,
+           basenames can collapse onto one output name (suffix normalization,
            or a container change the template picked), and staging into a
            flat directory would collapse same-named maps from different
            folders -- the second+ claimant of a name stages into an ``altN``

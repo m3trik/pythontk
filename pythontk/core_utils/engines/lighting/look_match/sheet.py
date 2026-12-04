@@ -475,7 +475,7 @@ class LookSheet:
     def tiles(
         self, frames: Mapping[str, "np.ndarray"], columns: int = 2
     ) -> "Image.Image":
-        """Labelled frames in a grid, row by row: candidates side by side -- the
+        """Labeled frames in a grid, row by row: candidates side by side -- the
         reference among them -- to choose between by eye.
 
         Parameters:

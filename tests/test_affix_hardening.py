@@ -570,7 +570,7 @@ class ApplyAffixWholeNameTest(unittest.TestCase):
     back as the bare affix with the name gone.
 
     The guard is on EMPTINESS, not on case: case-folding is what usefully
-    normalises a sloppy lowercase affix, so ``body_geo`` still resolves to
+    normalizes a sloppy lowercase affix, so ``body_geo`` still resolves to
     ``body_GEO`` instead of doubling.
     """
 

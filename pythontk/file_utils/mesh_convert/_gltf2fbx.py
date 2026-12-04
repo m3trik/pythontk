@@ -13,10 +13,16 @@ classifies by filename), and a :class:`~pythontk.HandoffManifest` sidecar with
 what FBX cannot hold: the PBR maps a game shader is rebuilt from, what each
 Empty was, which nodes shared a mesh, and an animated file's clock.
 
+With ``records``, the FBX is one an engine importer of the scene records
+reads: the glTF's materials stated as the ``materials`` record on a root
+``data_export`` carrier (each
+material named as its FBX material, each map by the file written for it) and
+those files embedded, as a Scene Exporter's deliverable carries them.
+
 Carried: triangle / strip / fan primitives, welded back into shared control
 points (glTF splits a vertex wherever an attribute differs; the source mesh did
 not); the node hierarchy and mesh instancing; normals, two UV sets and vertex
-colour; core metallic-roughness materials and their textures (PNG / JPEG copied,
+color; core metallic-roughness materials and their textures (PNG / JPEG copied,
 KTX2 decoded through KTX-Software's ``ktx``); skins (Skin / Cluster deformers and
 a bind pose); one animation's translation / rotation / scale; and LOD groups
 (``MSFT_lod``: the levels back in the node tree as ``<base>_LOD<n>`` under a
@@ -33,7 +39,7 @@ children still inherit the transform: a skinned node with children gets a
 transform -- and its animation -- with the children linked under it.
 
 glTF and FBX share a coordinate system (right-handed, Y up). Lengths are written
-in centimetres with ``UnitScaleFactor`` 1, so a Maya scene in its default unit
+in centimeters with ``UnitScaleFactor`` 1, so a Maya scene in its default unit
 takes the file 1:1 and the importer converts for any other -- no root node
 carries a compensating scale.
 """
@@ -55,6 +61,8 @@ from pythontk.file_utils.mesh_convert._fbx_writer import (
     FbxNode,
     FbxWriter,
 )
+from pythontk.core_utils.engines.scene_export.material_reading import MaterialReading
+from pythontk.core_utils.engines.scene_export.material_record import MaterialFamilies
 from pythontk.file_utils.lod_chain import LodChain
 from pythontk.file_utils.mesh_convert.glb.edit import GlbEdit
 from pythontk.file_utils.mesh_convert.glb.lods import GlbLods
@@ -84,7 +92,7 @@ _UNDERSTOOD_EXTENSIONS = frozenset(
     }
 )
 
-#: glTF metres -> FBX centimetres.
+#: glTF meters -> FBX centimeters.
 _UNIT = 100.0
 
 #: The frame rates an animation's key spacing is snapped to (see ``_infer_fps``).
@@ -133,6 +141,16 @@ _ROLE_ROUGHNESS = "Roughness"
 _ROLE_OCCLUSION = "Occlusion"
 _ROLE_NORMAL = "Normal"
 _ROLE_EMISSION = "Emission Color"
+
+# The channels each texture slot of a glTF material drives, in a reading's
+# terms; the component each is read from is ``MaterialFamilies.GLTF_OUTPUTS``.
+_SLOT_CHANNELS = {
+    "base": ("baseColor", "opacity"),
+    "mr": ("roughness", "metallic"),
+    "normal": ("normal",),
+    "occlusion": ("ambientOcclusion",),
+    "emissive": ("emission",),
+}
 
 _IMAGE_KINDS = {
     "image/png": "png",
@@ -377,10 +395,13 @@ class _GltfToFbx(object):
         texture_dir: str,
         include_animation: bool,
         fps: Optional[float],
+        carry_records: bool = False,
     ):
         self.doc = doc
         self.gltf = doc.gltf
         self.texture_dir = texture_dir
+        self.carry_records = carry_records
+        self.image_files: Dict[int, Optional[str]] = {}
         self.include_animation = include_animation
         self.fps = fps
         self._next_id = 1000000
@@ -456,6 +477,8 @@ class _GltfToFbx(object):
 
         self._materials()
         self._models()
+        if self.carry_records:
+            self._carrier()
         self._skins()
         if self.include_animation:
             self._animation()
@@ -858,11 +881,19 @@ class _GltfToFbx(object):
             suffix = _map_suffix(role_set)
             if suffix and image not in classified:
                 classified[image] = f"{name}_{suffix}"
+        if self.carry_records:
+            # The record states each map's role: a file keeps its image's own name.
+            images = self.gltf.get("images") or []
+            for image in list(classified):
+                entry = images[image] if 0 <= image < len(images) else {}
+                if entry.get("name") or not str(entry.get("uri") or "data:").startswith("data:"):
+                    del classified[image]
         files = self._write_images(
             sorted({image for entries in refs.values() for _, image, _ in entries}),
             classified,
         )
 
+        self.image_files = files
         self.material_ids: Dict[Optional[int], int] = {}
         self.manifest_materials: List[Dict[str, Any]] = []
         textures: Dict[str, int] = {}
@@ -870,7 +901,11 @@ class _GltfToFbx(object):
             mat = materials[index] if index is not None else {}
             name = self.material_names[index]
             pbr = mat.get("pbrMetallicRoughness") or {}
-            base = list(pbr.get("baseColorFactor") or (0.8, 0.8, 0.8, 1.0))
+            # A material that names no color is glTF's default, white (what
+            # its entry states too); a primitive with no material at all
+            # gets a placeholder's gray.
+            unnamed = (0.8, 0.8, 0.8, 1.0) if index is None else (1.0, 1.0, 1.0, 1.0)
+            base = list(pbr.get("baseColorFactor") or unnamed)
             strength = (
                 (mat.get("extensions") or {})
                 .get("KHR_materials_emissive_strength", {})
@@ -900,26 +935,33 @@ class _GltfToFbx(object):
                 props.p("TransparencyFactor", "Number", "", "A", 1.0 - float(base[3]))
             self.material_ids[index] = mat_id
 
-            entries = refs.get(index)
-            if not entries:
-                continue
+            if index is None:
+                continue  # no material of the file's to state
             listed: List[str] = []
-            slot_paths: Dict[str, str] = {}
-            for slot, image, _ in entries:
+            maps: List[Dict[str, Any]] = []
+            unread: List[str] = []
+            for slot, image, _ in refs.get(index) or ():
+                # Each role glTF reads of the image; a base color's alpha is
+                # the opacity only where the material blends or cuts out.
+                channels = [
+                    channel
+                    for channel in _SLOT_CHANNELS[slot]
+                    if channel != "opacity" or mat.get("alphaMode", "OPAQUE") != "OPAQUE"
+                ]
                 path = files.get(image)
                 if not path:
+                    # Said, so a receiver names it; the channel is still the
+                    # image's, so no factor stands in for it.
+                    unread.extend(f"{channel}: its image could not be decoded" for channel in channels)
                     continue
                 if path not in listed:
                     listed.append(path)
-                channel = {
-                    "base": "baseColor",
-                    "normal": "normal",
-                    "emissive": "emission",
-                }.get(slot)
-                if channel:
-                    slot_paths[channel] = path
-                if slot == "base" and mat.get("alphaMode", "OPAQUE") != "OPAQUE":
-                    slot_paths["opacity"] = path
+                # Each by the component glTF reads it from.
+                for channel in channels:
+                    stated = {"channel": channel, "file": path}
+                    if channel in MaterialFamilies.GLTF_OUTPUTS:
+                        stated["output"] = MaterialFamilies.GLTF_OUTPUTS[channel]
+                    maps.append(stated)
                 prop = {
                     "base": "DiffuseColor",
                     "normal": "NormalMap",
@@ -929,15 +971,19 @@ class _GltfToFbx(object):
                     if path not in textures:
                         textures[path] = self._texture(path)
                     self._link(textures[path], mat_id, prop)
+            # The material's reading and what binds it; its objects are
+            # added per model in ``_models``. Its values cross here alone: an
+            # FBX lambert holds a color and no metal or roughness.
+            props = MaterialFamilies.gltf_props(mat, notes=unread)
+            reading = {"name": name, "family": "pbr", "props": props, "maps": maps}
+            if unread:
+                reading["unread"] = unread
             self.manifest_materials.append(
-                {
-                    "name": name,
-                    "shader_type": "gltf_pbr",
-                    "fbx_material": name,
-                    "objects": [],  # filled per model in _models
-                    "files": listed,
-                    "slots": slot_paths,
-                }
+                MaterialReading.entry(
+                    reading,
+                    files=listed,
+                    shader_type="gltf_pbr",
+                )
             )
         self.report["textures"] = sum(1 for p in files.values() if p)
         self.report["textures_missing"] = sum(1 for p in files.values() if not p)
@@ -1106,13 +1152,14 @@ class _GltfToFbx(object):
         return [v * _UNIT for v in t], euler, s
 
     def _model(
-        self, name: str, kind: str, parent_id: int, t, euler, s, heights=None
+        self, name: str, kind: str, parent_id: int, t, euler, s, heights=None, user=None
     ) -> int:
         """A *kind* (Mesh / LimbNode / Null / LodGroup) ``Model`` at local
         ``t, euler, s``, linked under *parent_id* (0: the root), with the node
         attribute a LimbNode, Null or LodGroup carries (a LodGroup's: its
         *heights* as percent thresholds, a DCC's own writer's spelling, measured
-        2026-11-10). Returns the model's id."""
+        2026-11-10), and *user*'s ``{name: text}`` as user string properties,
+        as a DCC writes a custom string attribute. Returns the model's id."""
         model_id = self._id()
         model = self._object(
             FbxNode("Model", FbxWriter.i64(model_id), f"{name}\x00\x01Model", kind),
@@ -1126,6 +1173,8 @@ class _GltfToFbx(object):
         props.p("Lcl Translation", "Lcl Translation", "", "A", *[float(v) for v in t])
         props.p("Lcl Rotation", "Lcl Rotation", "", "A", *[float(v) for v in euler])
         props.p("Lcl Scaling", "Lcl Scaling", "", "A", *[float(v) for v in s])
+        for key, text in (user or {}).items():
+            props.p(key, "KString", "", "U", text)
         model.add("MultiLayer", 0)
         model.add("MultiTake", 0)
         model.add("Shading", True)
@@ -1151,9 +1200,28 @@ class _GltfToFbx(object):
                 lod.p(*row)
         else:
             attr.add("TypeFlags", "Null")
-            self.empties.append({"name": name, "display_type": "PLAIN_AXES"})
+            if not user:  # a carrier is no empty of the scene's
+                self.empties.append({"name": name, "display_type": "PLAIN_AXES"})
         self._link(attr_id, model_id)
         return model_id
+
+    def _carrier(self) -> None:
+        """A root-level ``data_export`` carrier holding the ``materials``
+        record the glTF's materials state (``MaterialFamilies.from_gltf``):
+        each named as its FBX material, each map by the file it was written
+        to -- the names :meth:`MeshConvert.gltf_to_fbx` embeds them under."""
+        from pythontk.core_utils.engines.scene_export.material_record import MaterialFamilies
+        from pythontk.core_utils.engines.scene_export.scene_records import Scope, SceneRecords
+        from pythontk.core_utils.engines.scene_export.scene_store import SceneStoreBase
+
+        names = {i: self.material_names[i] for i in self.material_ids if i is not None}
+        if not names:
+            return
+        files = {i: os.path.basename(path) for i, path in self.image_files.items() if path}
+        payload = MaterialFamilies.from_gltf(self.gltf, names=names, images=files)
+        identity = ((0.0, 0.0, 0.0), (0.0, 0.0, 0.0), (1.0, 1.0, 1.0))
+        carrier = SceneStoreBase.name(Scope.DELIVERABLE)
+        self._model(carrier, "Null", 0, *identity, user={SceneRecords.MATERIALS.key: json.dumps(payload)})
 
     def _transform_model(self, i: Optional[int]) -> Optional[int]:
         """The model carrying node *i*'s own transform: a skinned mesh node's
@@ -1174,7 +1242,7 @@ class _GltfToFbx(object):
         }
         has_children = set(self.parent.values())
         taken = set(self.names.values())
-        by_material = {e["fbx_material"]: e for e in self.manifest_materials}
+        by_material = {e["name"]: e for e in self.manifest_materials}
         for i in self.order:
             name = self.names[i]
             heights = None
@@ -1204,7 +1272,7 @@ class _GltfToFbx(object):
                 for slot in geo["slots"]:
                     self._link(self.material_ids[slot], model_id)
                     entry = by_material.get(self.material_names[slot])
-                    if entry is not None and name not in entry["objects"]:
+                    if entry is not None and name not in entry.setdefault("objects", []):
                         entry["objects"].append(name)
             if i in self.skinned_nodes and i in has_children:
                 # Its children still inherit that transform: a Null pivot in
@@ -1668,6 +1736,7 @@ class _GltfToFbx(object):
         manifest: bool = True,
         overwrite: bool = False,
         report: Optional[Dict[str, Any]] = None,
+        records: bool = False,
     ) -> str:
         src = os.path.abspath(os.path.expanduser(os.path.expandvars(str(src))))
         if not os.path.isfile(src):
@@ -1690,11 +1759,18 @@ class _GltfToFbx(object):
             texture_dir=texture_dir,
             include_animation=include_animation,
             fps=fps,
+            carry_records=records,
         )
         build.build()
         from pythontk import __version__
 
         FbxWriter.write(dst, build.records(f"pythontk {__version__} gltf_to_fbx"))
+        if records:
+            from pythontk.file_utils.mesh_convert.fbx_media import FbxMedia
+
+            written = sorted({p for p in build.image_files.values() if p and os.path.isfile(p)})
+            if written:
+                FbxMedia.embed(dst, files=written)
         if manifest:
             build.manifest().write(dst)
         logger.info(

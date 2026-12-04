@@ -5,7 +5,7 @@
 Plenty of scene data names a file the way a file path cannot survive: as a file
 name plus the folder it was written from. A baked-lightmap marker does, an audio
 event does, a baked shadow silhouette does. That folder is history, not a
-contract -- a reorganised project, a scene migrated to another module, a
+contract -- a reorganized project, a scene migrated to another module, a
 teammate's machine with the project on another drive -- so every tool that reads
 such a record ends up needing the same four answers:
 
@@ -205,6 +205,43 @@ class FileDependencies(LoggingMixin):
             and name.lower() not in claims
             and not wrote(name.lower())
         }
+
+    @staticmethod
+    def free_path(
+        folder: str,
+        file_name: str,
+        refs: Iterable[Sequence[Any]],
+        owners: Iterable[Any] = (),
+        wrote: Optional[Callable[[str], bool]] = None,
+    ) -> str:
+        """The path a write naming *file_name* in *folder* takes.
+
+        The name itself, unless a reference other than *owners*' reads it
+        (:meth:`claims` of *refs*) or a file of that name sits on disk that no
+        reference reads and the host did not write (:meth:`strangers`):
+        another scene's, or one this scene stopped reading. Then the first
+        free ``<stem>_<k>`` (:meth:`FileUtils.unique_path`). A name only
+        *owners* read stays theirs to overwrite.
+
+        Parameters:
+            folder: The folder the write lands in.
+            file_name: The name it takes when free (``Box_shadow.png``).
+            refs: Every reference the host holds: ``(owner, path[, ...])``.
+            owners: The owners whose files this write replaces.
+            wrote: Whether the host wrote a file, handed its lower-case name;
+                ``None``: nothing on disk is the host's own to replace.
+
+        Returns:
+            The path, with forward slashes.
+        """
+        claims = FileDependencies.claims(refs)
+        stem, ext = os.path.splitext(file_name)
+        strangers = FileDependencies.strangers(
+            folder, stem, ext, claims, wrote or (lambda _name: False)
+        )
+        return FileUtils.unique_path(
+            folder, stem, ext, claims=claims, owners=list(owners), avoid=strangers
+        ).replace("\\", "/")
 
     @classmethod
     def remove_superseded(

@@ -4,7 +4,7 @@
 
 The public-API contract (``m3trik/docs/CODE_STANDARD.md`` s5) says a renamed,
 moved or removed public name keeps working as an alias for **one release**.
-Before this module the ecosystem honoured the first half of that rule seven
+Before this module the ecosystem honored the first half of that rule seven
 different ways -- an inline ``warnings.warn`` with a hand-picked ``stacklevel``,
 a per-cluster warn helper with a different one, a module ``__getattr__`` that
 warned and another that did not, a ``cmds.warning``, a logger call, a silent
@@ -46,7 +46,7 @@ Two rules the mechanism enforces rather than documents:
     * **A replacement is mandatory.** A deprecation nobody can act on is noise,
       so ``replacement`` must be non-empty -- either a name or the free text
       that stands in for one ("subprocess, or a dedicated git library").
-    * **Warning is not breaking.** Every shape leaves this release's behaviour
+    * **Warning is not breaking.** Every shape leaves this release's behavior
       exactly as it was; only the notice is new.
 
 The window is counted in calendar days as well as releases. ``since`` names

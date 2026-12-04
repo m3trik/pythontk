@@ -89,7 +89,7 @@ class TestPbr(unittest.TestCase):
         self.assertEqual(MaterialFamilies.entry("pbr", "a", {})["alphaMode"], "OPAQUE")
 
     def test_an_opacity_colour_reads_as_its_channels_mean(self):
-        """The one opacity rule, in the model: a colour's channels' mean
+        """The one opacity rule, in the model: a color's channels' mean
         (the hosts' producers and the record-less FBX read each wrote it, and
         the Unity importer took the lowest channel). Added: 2026-10-31"""
         tinted = MaterialFamilies.entry("pbr", "a", {"opacity": (0.25, 0.5, 0.75)})
@@ -115,7 +115,7 @@ class TestPbr(unittest.TestCase):
     def test_an_opacity_map_apart_from_the_colour_map_is_said(self):
         """REGRESSION (2026-10-24): a separate opacity map was dropped without
         a word, where the Stingray and legacy readers say it -- glTF takes
-        opacity from the colour map's alpha alone. One the colour map is
+        opacity from the color map's alpha alone. One the color map is
         says nothing."""
         notes = []
         maps = {"baseColor": "a_BaseColor.png", "opacity": "a_Opacity.png"}
@@ -772,7 +772,135 @@ class TestPacking(unittest.TestCase):
         )
         self.assertEqual(a, "rock_ORM.png")
         self.assertRegex(b, r"^rock_[0-9a-f]{8}_ORM\.png$")
-        self.assertIsNotNone(MaterialFamilies.packed_file(b))
+        # Each name finds its own image: the second pack never takes the first's name on the way.
+        for name, value in ((a, 50), (b, 90)):
+            with Image.open(MaterialFamilies.packed_file(name)) as image:
+                self.assertEqual(image.convert("RGB").getpixel((0, 0))[1], value, name)
+
+
+class TestPackingAStatedRead(unittest.TestCase):
+    """A reading states how an image reaches a channel: the component read,
+    and a scale and bias on it (an inversion is -1 and 1). The pack is a
+    generated image, so it reads each of its maps that way; one image the
+    graph already reads in glTF's layout is bound as it is, whatever its name.
+    Added: 2026-12-02"""
+
+    def setUp(self):
+        from PIL import Image
+
+        self.folder = tempfile.mkdtemp(prefix="material_read_")
+        self.addCleanup(shutil.rmtree, self.folder, ignore_errors=True)
+        self.mask = os.path.join(self.folder, "crate_Mask.png")
+        self.gloss = os.path.join(self.folder, "crate_Gloss.png")
+        Image.new("RGBA", (4, 4), (10, 20, 30, 40)).save(self.mask)
+        Image.new("L", (4, 4), 50).save(self.gloss)
+
+    def pixel(self, path):
+        from PIL import Image
+
+        with Image.open(path) as image:
+            return image.convert("RGB").getpixel((0, 0))
+
+    def record(self, maps, notes=None, name="crate"):
+        statement = MaterialFamilies.statement({"name": name, "family": "pbr", "maps": maps}, notes=notes)
+        return MaterialFamilies.payload(
+            [statement], pack=MaterialFamilies.pack_metallic_roughness, notes=notes
+        )
+
+    def test_the_component_a_read_states_is_the_one_packed(self):
+        path = MaterialFamilies.pack_metallic_roughness(
+            None,
+            self.mask,
+            self.mask,
+            reads={"roughness": {"output": "r"}, "metallic": {"output": "a"}},
+        )
+        self.assertEqual(self.pixel(path), (255, 10, 40))
+
+    def test_a_stated_inversion_is_packed_inverted(self):
+        path = MaterialFamilies.pack_metallic_roughness(
+            None, self.gloss, None, reads={"roughness": {"scale": -1.0, "bias": 1.0}}
+        )
+        self.assertEqual(self.pixel(path), (255, 205, 255))
+
+    def test_a_read_is_part_of_what_a_pack_is(self):
+        """The same files read another way are another pack, never a reused one."""
+        plain = MaterialFamilies.pack_metallic_roughness(None, self.gloss, None)
+        inverted = MaterialFamilies.pack_metallic_roughness(
+            None, self.gloss, None, reads={"roughness": {"scale": -1.0, "bias": 1.0}}
+        )
+        self.assertNotEqual(plain, inverted)
+        self.assertEqual(self.pixel(plain)[1], 50)
+        self.assertEqual(self.pixel(inverted)[1], 205)
+        self.assertEqual(
+            MaterialFamilies.pack_metallic_roughness(None, self.gloss, None, reads={"roughness": {}}),
+            plain,
+            "a read that says nothing is the whole image",
+        )
+
+    def test_a_reading_packs_by_its_reads(self):
+        record = self.record(
+            [
+                {"channel": "roughness", "file": self.gloss, "scale": -1.0, "bias": 1.0},
+                {"channel": "metallic", "file": self.mask, "output": "r"},
+            ]
+        )
+        name = MaterialFamilies.material_files(record, record["materials"][0])["metallicRoughnessTexture"]
+        self.assertEqual(self.pixel(MaterialFamilies.packed_file(name)), (255, 205, 10))
+
+    def test_one_image_read_in_gltfs_layout_is_bound_as_it_is(self):
+        """The graph says it is packed that way: its name need not."""
+        record = self.record(
+            [
+                {"channel": "ambientOcclusion", "file": self.mask, "output": "r"},
+                {"channel": "roughness", "file": self.mask, "output": "g"},
+                {"channel": "metallic", "file": self.mask, "output": "b"},
+            ]
+        )
+        files = MaterialFamilies.material_files(record, record["materials"][0])
+        self.assertEqual(files["metallicRoughnessTexture"], "crate_Mask.png")
+        self.assertEqual(files["occlusionTexture"], "crate_Mask.png")
+
+    def test_one_image_read_another_way_is_packed_by_its_reads(self):
+        record = self.record(
+            [
+                {"channel": "roughness", "file": self.mask, "output": "r"},
+                {"channel": "metallic", "file": self.mask, "output": "g"},
+            ]
+        )
+        name = MaterialFamilies.material_files(record, record["materials"][0])["metallicRoughnessTexture"]
+        self.assertNotEqual(name, "crate_Mask.png")
+        self.assertEqual(self.pixel(MaterialFamilies.packed_file(name)), (255, 10, 20))
+
+    def test_two_reads_of_one_image_in_a_record_are_two_packs(self):
+        statements = [
+            MaterialFamilies.statement(
+                {"name": name, "family": "pbr", "maps": [dict({"channel": "roughness", "file": self.gloss}, **read)]}
+            )
+            for name, read in (("plain", {}), ("inverted", {"scale": -1.0, "bias": 1.0}))
+        ]
+        record = MaterialFamilies.payload(statements, pack=MaterialFamilies.pack_metallic_roughness)
+        a, b = (
+            MaterialFamilies.material_files(record, m)["metallicRoughnessTexture"]
+            for m in record["materials"]
+        )
+        self.assertNotEqual(a, b)
+        self.assertEqual(self.pixel(MaterialFamilies.packed_file(a))[1], 50)
+        self.assertEqual(self.pixel(MaterialFamilies.packed_file(b))[1], 205)
+
+    def test_an_occlusion_map_gltf_cannot_bind_as_it_is_read_is_left_out_and_said(self):
+        """With no metal or roughness map there is no pack to read it into."""
+        notes = []
+        record = self.record([{"channel": "ambientOcclusion", "file": self.mask, "output": "g"}], notes)
+        self.assertNotIn("occlusionTexture", record["materials"][0])
+        self.assertEqual(len(notes), 1)
+        self.assertIn("crate_Mask.png", notes[0])
+
+    def test_an_occlusion_map_read_from_red_is_bound_as_it_is(self):
+        notes = []
+        record = self.record([{"channel": "ambientOcclusion", "file": self.mask, "output": "r"}], notes)
+        files = MaterialFamilies.material_files(record, record["materials"][0])
+        self.assertEqual(files["occlusionTexture"], "crate_Mask.png")
+        self.assertEqual(notes, [])
 
 
 @contextlib.contextmanager
@@ -921,6 +1049,323 @@ class TestTheValidatorReadsIt(unittest.TestCase):
         flat.pop("extensionsUsed")
         report = self.validator.validate_document(flat, self.folder)
         self.assertGreater(report["issues"]["numErrors"], 0)
+
+
+
+class TestLocate(unittest.TestCase):
+    """Where the files a record names are: a search folder, else one copy
+    under the walk root, never a guess between two."""
+
+    def test_a_name_is_found_in_a_folder_or_once_under_the_root_or_not_at_all(self):
+        root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, root, True)
+        for rel in ("near/albedo.png", "deep/a/normal.png", "deep/b/twin.png", "deep/c/twin.png"):
+            path = os.path.join(root, rel)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "wb") as fh:
+                fh.write(b"x")
+        found, missing, twins = MaterialFamilies.locate(
+            ["albedo.png", "normal.png", "twin.png", "gone.png"], [os.path.join(root, "near")], root
+        )
+        self.assertEqual(found, {
+            "albedo.png": os.path.join(root, "near", "albedo.png"),
+            "normal.png": os.path.join(root, "deep", "a", "normal.png"),
+        })
+        self.assertEqual(missing, ["twin.png", "gone.png"])
+        self.assertEqual(twins, {"twin.png": 2})
+
+
+class TestFromGltf(unittest.TestCase):
+    """A glTF document's materials as the record: glTF leaves a default
+    unsaid, the record states every value its readers require."""
+
+    GLTF = {
+        "asset": {"version": "2.0"},
+        "images": [{"name": "albedo", "uri": "maps/albedo.png"}, {"bufferView": 3, "mimeType": "image/png"}],
+        "samplers": [{"wrapS": 33071, "wrapT": 10497}],
+        "textures": [{"source": 0, "sampler": 0}, {"extensions": {"KHR_texture_basisu": {"source": 1}}}],
+        "materials": [
+            {"name": "bare"},
+            {
+                "name": "full",
+                "pbrMetallicRoughness": {"baseColorTexture": {"index": 0}, "metallicRoughnessTexture": {"index": 1}},
+                "alphaMode": "MASK",
+                "doubleSided": True,
+                "emissiveFactor": [1.0, 0.5, 0.25],
+                "extensions": {"KHR_materials_emissive_strength": {"emissiveStrength": 4.0}},
+            },
+            {"name": "unused"},
+        ],
+    }
+
+    def test_a_bare_material_states_gltfs_defaults(self):
+        record = MaterialFamilies.from_gltf(self.GLTF)
+        self.assertEqual(SceneRecords.problems("materials", record), [])
+        bare = record["materials"][0]
+        self.assertEqual(
+            bare,
+            {
+                "name": "bare",
+                "pbrMetallicRoughness": {"baseColorFactor": [1.0, 1.0, 1.0, 1.0], "metallicFactor": 1.0, "roughnessFactor": 1.0},
+                "emissiveFactor": [0.0, 0.0, 0.0],
+                "alphaMode": "OPAQUE",
+                "doubleSided": False,
+            },
+        )
+
+    def test_maps_are_named_by_the_files_given_or_their_own(self):
+        record = MaterialFamilies.from_gltf(self.GLTF, images={1: "full_ORM.png"})
+        self.assertEqual(SceneRecords.problems("materials", record), [])
+        full = next(m for m in record["materials"] if m["name"] == "full")
+        files = {
+            slot: record["images"][record["textures"][full["pbrMetallicRoughness"][slot]["index"]]["source"]]["uri"]
+            for slot in ("baseColorTexture", "metallicRoughnessTexture")
+        }
+        self.assertEqual(files, {"baseColorTexture": "albedo.png", "metallicRoughnessTexture": "full_ORM.png"})
+        self.assertEqual(full["alphaCutoff"], 0.5)  # MASK's default, said
+        self.assertEqual(record["extensionsUsed"], ["KHR_materials_emissive_strength"])
+
+    def test_only_the_named_materials_are_stated_under_the_names_given(self):
+        record = MaterialFamilies.from_gltf(self.GLTF, names={1: "full_MAT"})
+        self.assertEqual([m["name"] for m in record["materials"]], ["full_MAT"])
+
+    def test_the_source_is_left_as_it_was(self):
+        import copy
+
+        before = copy.deepcopy(self.GLTF)
+        MaterialFamilies.from_gltf(self.GLTF, names={1: "x"}, images={0: "y.png"})
+        self.assertEqual(self.GLTF, before)
+
+
+class TestTheValuesAHandOffCarries(unittest.TestCase):
+    """``MaterialFamilies.VALUE_CHANNELS``: a family's values a hand-off
+    carries, each by the channel whose map stands in for it."""
+
+    def test_each_is_a_value_of_its_family(self):
+        for family, values in MaterialFamilies.VALUE_CHANNELS.items():
+            self.assertLessEqual(set(values), set(MaterialFamilies.PROPS[family]), family)
+
+    def test_each_channel_is_one_the_map_registry_names(self):
+        from pythontk.core_utils.engines.textures.map_registry import MapRegistry
+
+        for values in MaterialFamilies.VALUE_CHANNELS.values():
+            for value, channel in values.items():
+                if channel is not None:
+                    self.assertIsNotNone(MapRegistry.resolve_type_from_channel(channel), value)
+
+    def test_a_channel_holds_one_value(self):
+        for values in MaterialFamilies.VALUE_CHANNELS.values():
+            channels = [channel for channel in values.values() if channel is not None]
+            self.assertEqual(len(channels), len(set(channels)))
+
+    def test_the_surface_values_and_the_lobes_a_plain_material_needs(self):
+        values = MaterialFamilies.VALUE_CHANNELS["pbr"]
+        self.assertEqual(values["base_color"], "baseColor")
+        self.assertEqual(values["specular_weight"], "specularWeight")
+        self.assertEqual(values["coat_roughness"], "coatRoughness")
+        # A weight or an index is beside any map: no channel is its own.
+        for value in ("base_weight", "emission_weight", "specular_ior", "coat_ior"):
+            self.assertIsNone(values[value], value)
+
+
+class TestGltfProps(unittest.TestCase):
+    """``MaterialFamilies.gltf_props``: a glTF material's factors as the
+    ``pbr`` family's values, the other way of what ``statement`` states."""
+
+    def test_factors_with_no_texture_are_the_values(self):
+        material = {
+            "pbrMetallicRoughness": {"baseColorFactor": [1, 0, 0, 0.25], "metallicFactor": 0.75, "roughnessFactor": 0.35},
+            "emissiveFactor": [0.5, 0.25, 0],
+            "extensions": {"KHR_materials_emissive_strength": {"emissiveStrength": 4.0}},
+        }
+        self.assertEqual(
+            MaterialFamilies.gltf_props(material),
+            {
+                "base_color": [1.0, 0.0, 0.0],
+                "metallic": 0.75,
+                "roughness": 0.35,
+                "emission_color": [0.5, 0.25, 0.0],
+                "emission_weight": 4.0,
+            },
+        )
+
+    def test_a_material_that_says_nothing_is_gltfs_defaults(self):
+        self.assertEqual(
+            MaterialFamilies.gltf_props({}),
+            {
+                "base_color": [1.0, 1.0, 1.0],
+                "metallic": 1.0,
+                "roughness": 1.0,
+                "emission_color": [0.0, 0.0, 0.0],
+                "emission_weight": 1.0,
+            },
+        )
+
+    def test_an_opacity_is_the_alpha_where_the_material_blends(self):
+        pbr = {"baseColorFactor": [1, 1, 1, 0.25]}
+        self.assertEqual(MaterialFamilies.gltf_props({"alphaMode": "BLEND", "pbrMetallicRoughness": pbr})["opacity"], 0.25)
+        self.assertNotIn("opacity", MaterialFamilies.gltf_props({"pbrMetallicRoughness": pbr}))
+
+    def test_a_gray_factor_over_its_texture_is_the_weight(self):
+        """A statement writes a weight over a map as a gray factor (the base
+        weight over a color map, the emission weight over a glow map): read
+        back as no value, a dimmed map crossed at full strength.
+        Fixed: 2026-12-03."""
+        notes = []
+        props = MaterialFamilies.gltf_props(
+            {
+                "pbrMetallicRoughness": {"baseColorFactor": [0.5, 0.5, 0.5, 1], "baseColorTexture": {"index": 0}},
+                "emissiveFactor": [0.25, 0.25, 0.25],
+                "emissiveTexture": {"index": 1},
+                "extensions": {"KHR_materials_emissive_strength": {"emissiveStrength": 2.0}},
+            },
+            notes=notes,
+        )
+        self.assertEqual(props["base_weight"], 0.5)
+        self.assertEqual(props["emission_weight"], 0.5)
+        self.assertNotIn("base_color", props)
+        self.assertNotIn("emission_color", props)
+        self.assertEqual(notes, [])
+
+    def test_it_is_the_other_way_of_the_statement(self):
+        reading = {
+            "name": "M",
+            "family": "pbr",
+            "props": {"base_weight": 0.5, "emission_weight": 0.25, "metallic": 0.0, "roughness": 0.5},
+            "maps": [{"channel": "baseColor", "file": "c.png"}, {"channel": "emission", "file": "e.png"}],
+        }
+        stated = MaterialFamilies.statement(reading)
+        material = {
+            "pbrMetallicRoughness": {
+                "baseColorFactor": stated["baseColorFactor"],
+                "baseColorTexture": {"index": 0},
+                "metallicFactor": stated["metallicFactor"],
+                "roughnessFactor": stated["roughnessFactor"],
+            },
+            "emissiveFactor": stated["emissiveFactor"],
+            "emissiveTexture": {"index": 1},
+        }
+        props = MaterialFamilies.gltf_props(material)
+        self.assertEqual(
+            {name: props[name] for name in ("base_weight", "emission_weight", "metallic", "roughness")},
+            reading["props"],
+        )
+
+    def test_the_lobe_extensions_the_family_holds_are_read(self):
+        """Transmission, specular, the index and clearcoat: values the ``pbr``
+        family holds, each a ratified extension's property, with glTF's
+        default for one an extension leaves unsaid (2026-12-04 review: none
+        was read, so a GLB's clearcoat crossed to FBX as no coat, unsaid)."""
+        props = MaterialFamilies.gltf_props(
+            {
+                "extensions": {
+                    "KHR_materials_transmission": {"transmissionFactor": 0.5},
+                    "KHR_materials_specular": {"specularFactor": 0.25, "specularColorFactor": [1, 0.5, 0]},
+                    "KHR_materials_ior": {"ior": 1.33},
+                    "KHR_materials_clearcoat": {"clearcoatFactor": 1.0},
+                }
+            }
+        )
+        lobes = ("transmission", "specular_weight", "specular_color", "specular_ior", "coat_weight", "coat_roughness")
+        self.assertTrue(set(lobes) <= set(MaterialFamilies.VALUE_CHANNELS["pbr"]))
+        self.assertEqual(
+            {value: props.get(value) for value in lobes},
+            {
+                "transmission": 0.5,
+                "specular_weight": 0.25,
+                "specular_color": [1.0, 0.5, 0.0],
+                "specular_ior": 1.33,
+                "coat_weight": 1.0,
+                "coat_roughness": 0.0,
+            },
+        )
+
+    def test_what_no_value_holds_of_an_extension_is_said(self):
+        """A lobe factor over its texture, and an extension the family holds
+        no value of (unlit, the archived specular-glossiness, sheen): not
+        carried, and said, led by the channel or the extension."""
+        notes = []
+        props = MaterialFamilies.gltf_props(
+            {
+                "extensions": {
+                    "KHR_materials_clearcoat": {
+                        "clearcoatFactor": 0.5,
+                        "clearcoatTexture": {"index": 0},
+                        "clearcoatRoughnessFactor": 0.2,
+                    },
+                    "KHR_materials_unlit": {},
+                    "KHR_materials_pbrSpecularGlossiness": {"diffuseFactor": [1, 0, 0, 1]},
+                    "KHR_materials_sheen": {"sheenColorFactor": [1, 1, 1]},
+                    "KHR_materials_emissive_strength": {"emissiveStrength": 2.0},
+                }
+            },
+            notes=notes,
+        )
+        self.assertNotIn("coat_weight", props)
+        self.assertEqual(props["coat_roughness"], 0.2)
+        self.assertEqual(
+            sorted(line.split(":")[0] for line in notes),
+            ["KHR_materials_pbrSpecularGlossiness", "KHR_materials_sheen", "KHR_materials_unlit", "coat"],
+        )
+        coat = next(line for line in notes if line.startswith("coat"))
+        self.assertIn("its texture is not carried", coat)
+        self.assertIn("0.5", coat)
+
+    def test_a_lobe_texture_is_said_whatever_its_factor(self):
+        """No reader carries a lobe's texture, so it is said even under a
+        factor of 1, where no factor note stands."""
+        notes = []
+        props = MaterialFamilies.gltf_props(
+            {
+                "extensions": {
+                    "KHR_materials_clearcoat": {"clearcoatFactor": 1.0, "clearcoatTexture": {"index": 0}},
+                    "KHR_materials_transmission": {"transmissionFactor": 1.0, "transmissionTexture": {"index": 1}},
+                }
+            },
+            notes=notes,
+        )
+        self.assertNotIn("coat_weight", props)
+        self.assertNotIn("transmission", props)
+        self.assertEqual(len(notes), 2, notes)
+        for line in notes:
+            self.assertIn("its texture is not carried", line)
+
+    def test_a_glow_texture_with_no_factor_emits_nothing(self):
+        # glTF's default emissive factor is black, whatever the texture holds.
+        self.assertEqual(MaterialFamilies.gltf_props({"emissiveTexture": {"index": 0}})["emission_weight"], 0.0)
+
+    def test_what_a_factor_over_its_texture_cannot_say_is_said(self):
+        """A tint over a texture, and a factor no weight holds: not carried,
+        and said by channel, so a receiver names it."""
+        notes = []
+        props = MaterialFamilies.gltf_props(
+            {
+                "alphaMode": "BLEND",
+                "pbrMetallicRoughness": {
+                    "baseColorFactor": [1, 0.5, 0.25, 0.5],
+                    "baseColorTexture": {"index": 0},
+                    "metallicFactor": 0.5,
+                    "metallicRoughnessTexture": {"index": 1},
+                },
+                "emissiveFactor": [1, 0, 0],
+                "emissiveTexture": {"index": 2},
+            },
+            notes=notes,
+        )
+        # The weight is the factor's peak; no value stands in a map's place.
+        self.assertEqual(props, {"base_weight": 1.0, "emission_weight": 1.0})
+        self.assertEqual([line.split(":")[0] for line in notes], ["baseColor", "opacity", "metallic", "emission"])
+        for line in notes:
+            self.assertIn("over its texture", line)
+
+    def test_every_value_is_one_the_family_carries(self):
+        material = {
+            "alphaMode": "BLEND",
+            "pbrMetallicRoughness": {"baseColorTexture": {"index": 0}},
+            "emissiveTexture": {"index": 1},
+        }
+        for props in (MaterialFamilies.gltf_props({"alphaMode": "BLEND"}), MaterialFamilies.gltf_props(material)):
+            self.assertLessEqual(set(props), set(MaterialFamilies.VALUE_CHANNELS["pbr"]))
 
 
 if __name__ == "__main__":

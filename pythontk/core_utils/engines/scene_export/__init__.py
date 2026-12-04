@@ -6,7 +6,7 @@ The pure half of both DCC Scene Exporters, layered model -> planner -> hooks:
 
 - :mod:`~pythontk.core_utils.engines.scene_export.scene_records` declares every
   tool-authored scene record once (:class:`Scope`, :class:`Kind`,
-  :class:`Merge`, :class:`RecordSpec`, the :class:`SceneRecords` catalogue).
+  :class:`Merge`, :class:`RecordSpec`, the :class:`SceneRecords` catalog).
 - :mod:`~pythontk.core_utils.engines.scene_export.scene_store` is the storage
   contract each DCC's ``DataNodes`` implements (:class:`SceneStoreBase`) and
   the crossings written on top of it.
@@ -32,7 +32,7 @@ The pure half of both DCC Scene Exporters, layered model -> planner -> hooks:
   ``HOST`` adapter (a :class:`SidecarHost`), the exporter's ``STORE`` (the
   host's :class:`SceneStoreBase`).
 
-Scene-reaching behaviour (reading carriers, writing the file, the DCC's
+Scene-reaching behavior (reading carriers, writing the file, the DCC's
 dialogs) is the DCC adapters' -- mayatk / blendertk ``env_utils`` -- injected
 through those seams, with pure defaults (:class:`PureSidecarHost`, no store).
 """

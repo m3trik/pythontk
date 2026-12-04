@@ -380,7 +380,7 @@ class TestCompareDeviation(_TempDirTestCase):
         m = ms.current_mesh()
         self.assertEqual(m.vertex_number(), 128 * 256 - 256 + 2)  # the fine sphere's
         self.assertTrue(m.has_vertex_color())
-        # The colours follow the distance: the pole lies on both spheres
+        # The colors follow the distance: the pole lies on both spheres
         # (viridis' dark start); the deepest sag, 0.85 of the range, is green.
         green = m.vertex_color_matrix()[:, 1]
         self.assertLess(green[0], 0.05)
@@ -414,7 +414,7 @@ class TestLods(_TempDirTestCase):
     """``MeshOps.lods``: a LOD chain of any mesh file, headless (2026-11-10).
 
     Each level is ``<stem>_LOD<n>`` beside LOD0, measured against it
-    (``compare``). A budget in millimetres is met by measure-and-adjust: no
+    (``compare``). A budget in millimeters is met by measure-and-adjust: no
     simplifier's own error bound held in the LOD bake-off (meshoptimizer's
     under-bounded the measured peak 2.4-3.6x)."""
 

@@ -7,7 +7,7 @@ Tool reports land in two places at once: a rich-text viewer (uitk's
 file. Formatting each by hand is how they drift, and how they break: the scene
 audit used to print ASCII tables through a logger and wrap the capture in
 ``<pre>``, so the viewer showed a monospace dump with no real tables, and a
-texture bucket labelled ``<512`` vanished as an unknown tag. A ``ReportDoc``
+texture bucket labeled ``<512`` vanished as an unknown tag. A ``ReportDoc``
 records WHAT the report says -- headings, key/value fields, tables, bullet
 items -- and renders it either way.
 """
@@ -37,7 +37,7 @@ class ReportDoc:
         )
         viewer_html, console_text = doc.to_html(), doc.to_text()
 
-    The HTML targets Qt's rich-text subset (tables, inline colour and weight --
+    The HTML targets Qt's rich-text subset (tables, inline color and weight --
     no class selectors, no flexbox) and is emitted without a single newline: a
     viewer that turns free newlines into ``<br>`` (uitk's ``RichTextFormatter``
     does) would otherwise tear the tables apart. Every plain value is
@@ -67,8 +67,8 @@ class ReportDoc:
         def __repr__(self) -> str:
             return f"ReportDoc.Inline({self.text!r})"
 
-    #: Tone name -> CSS colour. Palette-sourced so a report reads like the rest
-    #: of the dark theme; a tone that is not listed here is used as a CSS colour
+    #: Tone name -> CSS color. Palette-sourced so a report reads like the rest
+    #: of the dark theme; a tone that is not listed here is used as a CSS color
     #: verbatim, so a caller can pass ``"#ffcc00"`` without registering it.
     TONES: Dict[str, str] = {
         "heading": Palette.status()["info"][0],
@@ -167,7 +167,7 @@ class ReportDoc:
         return self
 
     def items(self, items: Iterable[Any], tone: Optional[str] = None) -> "ReportDoc":
-        """A bullet list; *tone* colours the bullets."""
+        """A bullet list; *tone* colors the bullets."""
         items = list(items)
         if items:
             self._blocks.append(("items", {"items": items, "tone": tone}))
@@ -181,7 +181,7 @@ class ReportDoc:
     # ---- inline values -----------------------------------------------------
     @classmethod
     def color(cls, tone: Optional[str]) -> Optional[str]:
-        """The CSS colour for *tone* (a :attr:`TONES` key, else used verbatim)."""
+        """The CSS color for *tone* (a :attr:`TONES` key, else used verbatim)."""
         if not tone:
             return None
         return cls.TONES.get(tone, tone)

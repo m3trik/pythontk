@@ -178,8 +178,8 @@ class TestFingerprint(unittest.TestCase):
         self.assertEqual(a.fingerprint("fade_in"), b.fingerprint("fade_in"))
 
     def test_colours_never_stale_a_pulse(self):
-        """A Build writes the colours only on a channel it creates, so a new
-        colour is no reason to re-key."""
+        """A Build writes the colors only on a channel it creates, so a new
+        color is no reason to re-key."""
         a = EffectRecipe()
         b = a.replace(pulse_bright=(1, 0, 0), pulse_dim=(0.2, 0.2, 0.2))
         self.assertEqual(a.fingerprint("pulse"), b.fingerprint("pulse"))

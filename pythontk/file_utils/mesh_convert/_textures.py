@@ -90,7 +90,7 @@ class _Textures:
 
     #: Slot semantics a chroma-subsampled codec may be used on. The WebP twin of
     #: :attr:`BASIS_BY_SEMANTIC`'s ETC1S row, and deliberately the same rule --
-    #: lossy only where the channels ARE colour and the eye is the judge. An
+    #: lossy only where the channels ARE color and the eye is the judge. An
     #: image nothing samples (semantic ``None``) is off the list for the reason
     #: the ``None`` row above takes UASTC: a mislabel should cost bytes, not
     #: pixels.
@@ -100,7 +100,7 @@ class _Textures:
     #: stand in for the other: a GLB image has no filename, only the slots that
     #: sample it, and the registry rule cannot see a slot. The registry's own
     #: measurement stands for both -- a 4K normal at WebP q95 deviates by
-    #: 122/255 against 9/255 for a base colour.
+    #: 122/255 against 9/255 for a base color.
     LOSSY_SAFE_SEMANTICS = frozenset({"color"})
 
     #: WebP save kwargs for everything else. Lossless WebP still comes in well
@@ -109,7 +109,9 @@ class _Textures:
     #: EFFORT, not fidelity: measured over a production room's 29 images,
     #: 75 wrote the same 27.7 MB as 100 in 14% less time, and the encodes
     #: are this pass's critical path (one 2K normal map is ~10 s of it).
-    LOSSLESS_WEBP: Dict[str, Any] = {"lossless": True, "quality": 75}
+    #: ``exact`` keeps the color under a clear texel, which WebP drops by
+    #: default and a filtered or mipmapped cut-out edge samples.
+    LOSSLESS_WEBP: Dict[str, Any] = {"lossless": True, "quality": 75, "exact": True}
 
     def __init__(self, mc: type) -> None:
         self._mc = mc  # the facade class: every name it exposes is read through it
@@ -186,6 +188,28 @@ class _Textures:
             note(mat.get("occlusionTexture"), "data")
             note(mat.get("normalTexture"), "normal")
         return semantics
+
+    def _cutout_images(self, edit) -> Set[int]:
+        """The images whose alpha is coverage: those only MASK and BLEND
+        materials sample, and only as their base color.
+
+        The color under a cutout's holes is never seen, only read by a
+        filter, so a resample fills it from the nearest visible texel first
+        (``ImgUtils.resize_image(alpha_is_transparency=True)``). An OPAQUE
+        material ignores alpha and shows the color under it, and any other
+        slot reads the texels as they are, so an image either samples keeps
+        that color as found.
+        """
+        cutouts: Set[int] = set()
+        kept: Set[int] = set()
+        for mat in edit.gltf.get("materials") or []:
+            base = (mat.get("pbrMetallicRoughness") or {}).get("baseColorTexture")
+            coverage = mat.get("alphaMode") in ("MASK", "BLEND")
+            for ref in edit.texture_infos(mat):
+                src = edit.image_for_texture(ref["index"])
+                if src is not None:
+                    (cutouts if coverage and ref is base else kept).add(src)
+        return cutouts - kept
 
     def _uastc_rdo_for(
         self, semantic: Optional[str], uastc_rdo: Optional[float]
@@ -349,7 +373,7 @@ class _Textures:
         always the right token: ``jpg`` is a legal filename suffix and the
         Scene Exporter's Texture File Type row offers it, but Pillow only knows
         ``JPEG`` and glTF only accepts ``image/jpeg`` -- ``JPG`` raises mid-encode
-        and, had it not, would write an invalid mime. Canonicalised through
+        and, had it not, would write an invalid mime. Canonicalized through
         :attr:`IMAGE_MIME_TYPES` rather than a private alias table, so the
         mapping stays the one glTF itself is keyed on. Both exporters carried a
         copy of this; the web policy and the pass now share one.
@@ -559,8 +583,10 @@ class _Textures:
             # Every image is classified by its SLOT semantic while the glTF
             # structure is in hand: KTX2 picks the codec and transfer by it,
             # WebP lossy or lossless, and every container resamples a normal
-            # map as one (ImgUtils.resize_image says why).
+            # map as one (ImgUtils.resize_image says why), and a cutout with
+            # the color under its holes filled first.
             semantic_by_image = self._image_semantics(edit)
+            cutouts = self._cutout_images(edit)
             #: Whether this pass hands a non-exempt image a container glTF core
             #: cannot read. Both are legal only through a TEXTURE-level
             #: extension (``KHR_texture_basisu`` / ``EXT_texture_webp``), which
@@ -583,23 +609,25 @@ class _Textures:
             )
 
             # Pass 1, phase A (serial, cheap): classify every image and collect
-            # ONE job per distinct (payload, exemption, semantic) triple. The
+            # ONE job per distinct (payload, exemption, semantic, cutout). The
             # exemption is part of the key because the same bytes named both as
             # a source texture and as a lightmap must not share the resized
             # encoding; the semantic for the same reason -- bytes sampled as a
             # normal map in one material and as base color in another need a
             # UASTC and an ETC1S encode respectively, and in WebP mode a
-            # lossless and a lossy one, and a normal map resamples as one.
+            # lossless and a lossy one, and a normal map resamples as one. A
+            # cutout too: the same bytes an OPAQUE material samples keep the
+            # color under their holes.
             before = after = 0
-            jobs: Dict[Tuple[str, bool, Optional[str]], bytes] = {}
+            jobs: Dict[Tuple[str, bool, Optional[str], bool], bytes] = {}
             #: job key -> did its pixels actually get resampled. Reported so a
             #: caller can say what HAPPENED instead of which mode ran: a ceiling
             #: is a clamp, so a run whose sources are all already within it
             #: resizes nothing, and a log that calls that "resized" reads as an
             #: upscale to whoever set the ceiling.
-            resized_by_key: Dict[Tuple[str, bool, Optional[str]], bool] = {}
-            labels: Dict[Tuple[str, bool, Optional[str]], Union[str, int]] = {}
-            key_by_index: Dict[int, Tuple[str, bool, Optional[str]]] = {}
+            resized_by_key: Dict[Tuple[str, bool, Optional[str], bool], bool] = {}
+            labels: Dict[Tuple[str, bool, Optional[str], bool], Union[str, int]] = {}
+            key_by_index: Dict[int, Tuple[str, bool, Optional[str], bool]] = {}
             for index, image in enumerate(images):
                 payload = edit._image_payload(image)
                 if not payload:
@@ -624,14 +652,19 @@ class _Textures:
                     after += len(payload)
                     continue
                 semantic = semantic_by_image.get(index)
-                key = (hashlib.sha256(payload).hexdigest(), is_exempt, semantic)
+                key = (
+                    hashlib.sha256(payload).hexdigest(),
+                    is_exempt,
+                    semantic,
+                    index in cutouts,
+                )
                 key_by_index[index] = key
                 jobs.setdefault(key, payload)
                 labels.setdefault(key, image.get("name") or index)
 
-            def _encode(key: Tuple[str, bool, Optional[str]]) -> Optional[bytes]:
+            def _encode(key: Tuple[str, bool, Optional[str], bool]) -> Optional[bytes]:
                 """Decode, resize and re-encode one job; ``None`` keeps the original."""
-                payload, is_exempt, semantic = jobs[key], key[1], key[2]
+                payload, (_, is_exempt, semantic, cutout) = jobs[key], key
                 try:
                     pil = Image.open(io.BytesIO(payload))
                     pil.load()
@@ -653,12 +686,8 @@ class _Textures:
                         if max_size
                         else secondary_max_size
                     )
-                if ceiling and max(target) > ceiling and not is_exempt:
-                    scale = ceiling / float(max(target))
-                    target = (
-                        max(1, round(target[0] * scale)),
-                        max(1, round(target[1] * scale)),
-                    )
+                if not is_exempt:
+                    target = ImgUtils.fit_within(target, ceiling)
                 # (codec, srgb) when this job takes a Basis encode, else None.
                 # A lightmap takes one only at the size it already has: it is
                 # never resampled, so only POT edges meet the snap below.
@@ -686,7 +715,10 @@ class _Textures:
                 resized_by_key[key] = target != pil.size
                 if target != pil.size:
                     pil = ImgUtils.resize_image(
-                        pil, *target, normal_map=semantic == "normal"
+                        pil,
+                        *target,
+                        normal_map=semantic == "normal",
+                        alpha_is_transparency=cutout,
                     )
                 if basis is not None:
                     codec, srgb = basis
@@ -784,24 +816,24 @@ class _Textures:
                 ):
                     # Lossy WebP is YUV 4:2:0 -- chroma at half resolution,
                     # quantized -- so it is only safe where the channels ARE
-                    # colour (:attr:`LOSSY_SAFE_SEMANTICS`).
+                    # color (:attr:`LOSSY_SAFE_SEMANTICS`).
                     #
                     # A lightmap (*is_exempt*) must round-trip pixel-exact: on
                     # near-black texels the subsampling shows as magenta/green
-                    # blotching and smears colour across atlas rect borders.
+                    # blotching and smears color across atlas rect borders.
                     # A normal or ORM map is worse off still, because its
-                    # channels are not colour at all -- X and Z of a normal,
+                    # channels are not color at all -- X and Z of a normal,
                     # and occlusion/metalness of an ORM, sit in the chroma
                     # planes and get resampled as if the eye were judging them.
                     # Measured on this pipeline's own maps, 4K sources through
-                    # the 2K ceiling at quality 85: base colour holds 37.6 dB,
+                    # the 2K ceiling at quality 85: base color holds 37.6 dB,
                     # while normal X falls to 31.7 dB and ORM metalness to
                     # 30.8 dB. That reads as smeared normals and flat, uniform
                     # roughness -- the deliverable looking like it shipped
                     # without those maps rather than with damaged ones.
                     save_kwargs = dict(self._mc.LOSSLESS_WEBP)
                 else:
-                    save_kwargs = {"quality": quality}
+                    save_kwargs = {"quality": quality, **({"exact": True} if pil_format == "WEBP" else {})}
                 buffer = io.BytesIO()
                 try:
                     pil.save(buffer, format=pil_format, **save_kwargs)

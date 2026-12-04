@@ -58,8 +58,8 @@ class _EffectRecipeInternal(object):
     def _rgb(value: Any, default: RGB) -> RGB:
         """*value* as three non-negative floats; *default* when it is not.
 
-        Not clamped to 1: an emissive colour may legitimately hold more (HDR).
-        Rounded to 6 decimals, the precision the colour editors compare at, so
+        Not clamped to 1: an emissive color may legitimately hold more (HDR).
+        Rounded to 6 decimals, the precision the color editors compare at, so
         a value that went through a picker reads back equal.
         """
         try:
@@ -111,13 +111,13 @@ class EffectRecipe(_EffectRecipeInternal):
     #: How many times the pulse beats before it holds bright to its end; -1
     #: (the default): as long as it shows. A sheet row's ``pulses`` sets its own.
     pulse_count: int = -1
-    #: The pulse's bright colour, read at intensity 1 -- LINEAR light, the
+    #: The pulse's bright color, read at intensity 1 -- LINEAR light, the
     #: space the attribute, the glTF factor and the Unity controller share.
     #: The linear value OF #0054DD (the production blue, adopted 2026-09-13),
-    #: at the 6 decimals an 8-bit colour editor hands back, and what the
+    #: at the 6 decimals an 8-bit color editor hands back, and what the
     #: channel's attribute preset seeds -- the DCC tests hold the three equal.
     pulse_bright: RGB = (0.0, 0.088656, 0.723055)
-    #: The dim colour, read at intensity 0. Black: the glow fades to nothing,
+    #: The dim color, read at intensity 0. Black: the glow fades to nothing,
     #: the look the channel had before it had two ends.
     pulse_dim: RGB = (0.0, 0.0, 0.0)
     #: Round audio key times to whole frames.
@@ -133,9 +133,9 @@ class EffectRecipe(_EffectRecipeInternal):
     #: attribute its envelope is stated on (:meth:`envelope`), the ramp it keys
     #: there and its phase (a ``fade`` ``in`` or ``out``, a ``pulse``; none
     #: for the clip, whose source sets it), and where it goes in a shot when its
-    #: behavior template says nowhere. The pulse's colours are not among its
+    #: behavior template says nowhere. The pulse's colors are not among its
     #: fields: a Build writes them only when it creates the channel, so a
-    #: revised object's colours survive a rebuild, and a changed colour is no
+    #: revised object's colors survive a rebuild, and a changed color is no
     #: reason to re-key.
     EFFECTS: ClassVar[Dict[str, Dict[str, Any]]] = {
         "fade_in": {
@@ -234,7 +234,7 @@ class EffectRecipe(_EffectRecipeInternal):
                 value = bool(value)
             object.__setattr__(self, f.name, value)
 
-    # ---- serialisation ---------------------------------------------------
+    # ---- serialization ---------------------------------------------------
 
     @classmethod
     def from_dict(cls, data: Optional[Dict[str, Any]]) -> "EffectRecipe":
@@ -250,7 +250,7 @@ class EffectRecipe(_EffectRecipeInternal):
         return cls(**{k: v for k, v in data.items() if k in known})
 
     def to_dict(self) -> Dict[str, Any]:
-        """Plain-dict form, every field (colours as lists)."""
+        """Plain-dict form, every field (colors as lists)."""
         out: Dict[str, Any] = {}
         for f in fields(self):
             value = getattr(self, f.name)
@@ -388,7 +388,7 @@ class EffectRecipe(_EffectRecipeInternal):
 
     @property
     def colors(self) -> Tuple[RGB, RGB]:
-        """``(bright, dim)`` -- the pulse's colour ramp."""
+        """``(bright, dim)`` -- the pulse's color ramp."""
         return self.pulse_bright, self.pulse_dim
 
     def pulse_cadence(self, fps: float) -> Dict[str, Optional[float]]:

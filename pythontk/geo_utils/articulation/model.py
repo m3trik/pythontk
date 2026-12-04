@@ -14,7 +14,7 @@ grab ever changes:
     joint's ``rotate_order`` exactly as Maya composes them (``"xyz"`` applies
     x first);
 ``tx`` / ``ty`` / ``tz``
-    a slide along the anchor's axes, in the rig's units (a record's metres).
+    a slide along the anchor's axes, in the rig's units (a record's meters).
 
 A joint's local transform is ``rest . A . pose(channels) . A^-1``, where
 ``pose`` is the slide after the turn ``E = R(rotate_order; rx, ry, rz)``::
@@ -393,8 +393,8 @@ class ArticulationModel(_ArticulationModelInternal):
     def is_identity(anchor: Optional[Mapping[str, Any]]) -> bool:
         """Whether *anchor* (``{"t", "q"}``, as a record states it) is the
         identity -- ``t`` exactly 0, ``q`` exactly the identity rotation once
-        normalised, either sign (``(0, 0, 0, 1)``, ``(0, 0, 0, -1)``,
-        ``(0, 0, 0, 2)``: the model normalises every quaternion it reads, and
+        normalized, either sign (``(0, 0, 0, 1)``, ``(0, 0, 0, -1)``,
+        ``(0, 0, 0, 2)``: the model normalizes every quaternion it reads, and
         ``q`` and ``-q`` are one rotation) -- the anchor of a joint whose part
         nests on its pivot. ``None`` (no anchor stated) is not: a record
         states every joint's."""
@@ -649,7 +649,7 @@ class ArticulationModel(_ArticulationModelInternal):
         """The chain's length: its bones (every joint's rest offset below the
         first, pivot to pivot) plus the held point's lever from its joint's
         pivot -- the scale the solver's damping, tolerance and step are
-        fractions of, so a rig in millimetres and one in metres solve alike.
+        fractions of, so a rig in millimeters and one in meters solve alike.
         A pivot is a joint's anchor point (its origin, for the identity), so
         a flat model's bones -- identity rests, anchored hinges -- have their
         length too."""

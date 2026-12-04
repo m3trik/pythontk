@@ -31,7 +31,7 @@ Two classes, because two callers need different amounts of it:
 - :class:`SequenceEncoder` -- frames already exist on disk; turn them into a
   movie. That is all a producer with its OWN capture loop needs (the WebXR
   preview's page recorder pushes frames in one at a time and then asks for an
-  mp4), and asking it to satisfy a capture interface it cannot honour would be
+  mp4), and asking it to satisfy a capture interface it cannot honor would be
   an LSP violation dressed up as reuse.
 - :class:`SequenceExporter` -- adds the multi-target plan: capture the source
   ONCE per image format and derive every encoded output from it, isolating a
@@ -1037,8 +1037,8 @@ class SequenceExporter(SequenceEncoder):
         captured on the returned :class:`ExportResult`\\ s rather than raised.
 
         Encoded targets are pre-flighted: with no ffmpeg they fail before any
-        frame is captured. Between plan steps the export honours the ambient
-        :class:`~pythontk.CancelScope` (a cancelled scope raises
+        frame is captured. Between plan steps the export honors the ambient
+        :class:`~pythontk.CancelScope` (a canceled scope raises
         :class:`~pythontk.OperationCancelled` out of it, after cleanup).
 
         Raises:

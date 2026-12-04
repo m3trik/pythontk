@@ -33,14 +33,14 @@ The core shots layer is complete on its own:
   trim / pad, and the Delete Shots scopes with their question -- once for both
   hosts (:class:`ShotReport`).
 - :mod:`~pythontk.core_utils.engines.shots.manifest` is the production-CSV ->
-  shot-plan pipeline (model, mapping files, keying behaviours, range
+  shot-plan pipeline (model, mapping files, keying behaviors, range
   resolution, the compute-then-commit :class:`ShotManifest`).
 
 A store's export record is declared in the scene-export engine
 (:mod:`~pythontk.core_utils.engines.scene_export`): :class:`ShotStore` produces
 its ``SceneRecords`` entry from the export's ``ExportContext``.
 
-Scene-reaching behaviour (framerate, animation queries, region detection,
+Scene-reaching behavior (framerate, animation queries, region detection,
 export projection, name resolution, undo pairing) goes through the store's host
 adapter, a :class:`ShotsHost` with pure defaults (:class:`PureShotsHost`):
 mayatk and blendertk each implement one (``MayaShotsHost``,

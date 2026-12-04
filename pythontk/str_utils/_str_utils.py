@@ -410,7 +410,7 @@ class StrUtils(
         A pattern that will not compile is NOT raised: the text came from a user
         mid-edit, where half a regex is a keystroke rather than a reason to
         abort. The value comes back untouched with the error worded, so the
-        caller reports it at its own severity (a tooltip greys it, an export
+        caller reports it at its own severity (a tooltip grays it, an export
         logs it).
 
         Parameters:
@@ -500,7 +500,7 @@ class StrUtils(
         A verbose companion to :meth:`replace_placeholders`, intended for building
         live previews / diagnostics (e.g. a tooltip that shows the resolved value
         of a user-typed pattern). It parses the ``{field}`` tokens in *text*
-        (honouring format specs like ``{n:03d}`` and attribute / index access such
+        (honoring format specs like ``{n:03d}`` and attribute / index access such
         as ``{obj.attr}`` / ``{seq[0]}`` — only the base name is reported), then
         splits them into the ones supplied in *kwargs* and the ones that are not.
 
@@ -1107,6 +1107,30 @@ class StrUtils(
         return f"{shown} {noun}s"
 
     @staticmethod
+    def listed(items: Iterable[object], limit: int = 5, sep: str = ", ") -> str:
+        """*items* as one line names them: the first *limit*, joined by *sep*, then a
+        count of the rest, so a message about a thousand objects stays one readable
+        line.
+
+        Parameters:
+            items: What to name, each shown as ``str(item)``.
+            limit: How many are named before the count; at least one is.
+            sep: What joins the named ones.
+
+        Returns:
+            str: ``"a, b and 2 more"``; ``""`` for no items.
+
+        Example:
+            >>> StrUtils.listed(["a", "b", "c", "d"], limit=2)
+            'a, b and 2 more'
+        """
+        names = [str(item) for item in items]
+        limit = max(1, int(limit))
+        rest = len(names) - limit
+        shown = sep.join(names[:limit])
+        return f"{shown} and {rest} more" if rest > 0 else shown
+
+    @staticmethod
     @CoreUtils.listify
     def truncate(
         string, length=75, mode="start", insert="..", head=None
@@ -1515,7 +1539,7 @@ class StrUtils(
             prefix: Prefix to remove (e.g. ``"Mat_"``).
             suffix: Suffix to remove (e.g. ``"_MAT"``).
             case_sensitive: Require an exact-case match on the affix core.
-                Defaults to False, preserving the released behaviour.
+                Defaults to False, preserving the released behavior.
 
         Returns:
             The string with the configured affixes removed. If neither matches,

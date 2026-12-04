@@ -147,7 +147,7 @@ class OpRegistry(_OpRegistryInternal):
 
         Enough for an agent or a human to discover the surface without reading
         the source. Defaults are stringified so the result round-trips through
-        JSON even when a default is not itself serialisable.
+        JSON even when a default is not itself serializable.
         """
         if name is not None:
             fn = self._ops.get(name)
@@ -191,7 +191,7 @@ class _MainThreadMarshallerInternal(object):
         """The ``QObject`` whose queued signal delivers a call to its own thread.
 
         A queued signal is the one hop that is portable across PySide2/PySide6
-        *and* honours thread affinity. The obvious-looking alternatives do not:
+        *and* honors thread affinity. The obvious-looking alternatives do not:
         ``QTimer.singleShot(0, functor)`` builds its helper object in the
         **calling** thread (so the functor is queued to the server's daemon
         thread, which runs no event loop, and never fires at all), and the
@@ -229,7 +229,7 @@ class MainThreadMarshaller(_MainThreadMarshallerInternal):
     goes through here, so a pure-Python op pays a negligible cost for the
     uniformity and no op can forget.
 
-    Degrades to a direct call whenever marshalling is unnecessary *or*
+    Degrades to a direct call whenever marshaling is unnecessary *or*
     impossible: no Qt, no ``QCoreApplication``, or already on the main thread.
     That is what lets the identical code path run under a plain test runner.
     """
@@ -237,7 +237,7 @@ class MainThreadMarshaller(_MainThreadMarshallerInternal):
     def __init__(self, disable_env=None, timeout=60.0):
         #: Env var that forces the direct-call path even when Qt looks live.
         #: Tests importing the plugin alongside other Qt users have no pumped
-        #: event loop, so marshalling would deadlock; a named opt-out keeps that
+        #: event loop, so marshaling would deadlock; a named opt-out keeps that
         #: bypass explicit and small. Production hosts never set it. ``None``:
         #: no opt-out.
         self.disable_env = disable_env
@@ -312,13 +312,13 @@ class MainThreadMarshaller(_MainThreadMarshallerInternal):
         """Call *fn*, on the main thread when one is reachable.
 
         The original exception propagates verbatim in every mode. *timeout*
-        applies only to the marshalled path: a blocked main thread (host
+        applies only to the marshaled path: a blocked main thread (host
         mid-bake, mid-render) raises :class:`TimeoutError` so the HTTP request
         fails visibly instead of hanging forever.
         """
         if not self.is_active():
             # No Qt, no QApplication, already on the main thread, or the explicit
-            # opt-out -- every case where marshalling is unnecessary or impossible.
+            # opt-out -- every case where marshaling is unnecessary or impossible.
             # Sharing the predicate with :meth:`is_active` is what keeps the
             # diagnostic honest: it can never report a mode this method won't take.
             return fn(*args, **kwargs)
@@ -751,7 +751,7 @@ class RpcPlugin(object):
             default_port: Port used when ``<PREFIX>_PORT`` is unset.
             host: Bind address. Loopback by default -- this is a local control
                 channel, not a service.
-            main_thread_timeout: Seconds a marshalled op may take.
+            main_thread_timeout: Seconds a marshaled op may take.
             announce: Write an instance record while serving, and require its
                 token on every op call (:class:`RpcInstances`).
             pump: For a host whose Python cannot keep a thread running (one
@@ -775,7 +775,7 @@ class RpcPlugin(object):
         self._op_lock = threading.Lock()
         self.pump = pump
         self._pumped = False
-        #: True while :meth:`serve` serves: its ops are never marshalled.
+        #: True while :meth:`serve` serves: its ops are never marshaled.
         self._served = False
         self.announce = announce
         #: This serving's record id and token (``None`` until it serves announced).
@@ -1095,7 +1095,7 @@ class RpcPlugin(object):
         Returns the bound address, or ``None`` when the gate declined. The
         no-op return is the whole point: importing a plugin package outside its
         host must stay free of side effects. ``<PREFIX>_AUTOSTART=0`` is an
-        explicit opt-out honoured even inside the host (tests rely on it).
+        explicit opt-out honored even inside the host (tests rely on it).
         """
         if self._env("AUTOSTART", "1") != "1":
             return None

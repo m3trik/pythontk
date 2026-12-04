@@ -56,15 +56,15 @@ class PlateEmitter(NamedTuple):
 
         Parameters:
             minimum / maximum: Opposite corners of the world axis-aligned box.
-            toward: World point the plate should face — the room's centre. The
+            toward: World point the plate should face — the room's center. The
                 displacement to it is only believed when it exceeds the plate's
                 own thickness: a ceiling grid's members sit IN the plane of any
-                centre derived from them, so the sign there is modelling noise,
+                center derived from them, so the sign there is modeling noise,
                 and trusting it aims half the fixtures at the ceiling (measured
                 on a production room: 2 of 4). Below that threshold the plate is
                 treated as coplanar and *up_axis* decides.
             offset: Clearance between the plate's surface and the light. Applied
-                on top of half the plate's thickness — pushing from the CENTRE by
+                on top of half the plate's thickness — pushing from the CENTER by
                 offset alone leaves the light inside any housing thicker than
                 twice it, where its own geometry blocks it.
             up_axis: Index of the host's up axis (Blender Z=2, Maya Y=1). Only
@@ -85,7 +85,7 @@ class PlateEmitter(NamedTuple):
         sign = 1.0
         if toward is not None:
             delta = float(toward[axis]) - center[axis]
-            # Floored at 1% of the long edge because a plate modelled as a flat
+            # Floored at 1% of the long edge because a plate modeled as a flat
             # plane — the common way to model a lens — has zero thickness, which
             # would hand the decision straight back to the noise this guards.
             coplanar = max(extents[axis], size_x * 0.01)
@@ -193,7 +193,7 @@ class PlateEmitter(NamedTuple):
             size_x, size_y = size_y, size_x
             tangent, bitangent = bitangent, tangent
 
-        # Re-centre on the rectangle rather than the centroid: an uneven vertex
+        # Re-center on the rectangle rather than the centroid: an uneven vertex
         # distribution (a subdivided half) pulls the mean off the middle.
         middle = cls._add(
             centroid,

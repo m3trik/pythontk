@@ -134,6 +134,35 @@
       }
     },
     {
+      "id": "instructions.coverage",
+      "title": "Say what holds each rule",
+      "summary": "What holds each rule of the packs in *source*: a check, review, or both.",
+      "effect": "read",
+      "target": "pythontk:AgentInstructions.coverage",
+      "dry_run": true,
+      "args": {
+        "type": "object",
+        "properties": {
+          "standard": {
+            "type": "string",
+            "description": "The document holding the table."
+          },
+          "source": {
+            "type": "string",
+            "description": "The packs' source folder (each `<name>.md` a pack)."
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "standard",
+          "source"
+        ]
+      },
+      "result": {
+        "type": "object"
+      }
+    },
+    {
       "id": "instructions.duplicates",
       "title": "Find duplicated rules",
       "summary": "Rules written more than once across the instruction files under *root*.",
@@ -151,6 +180,11 @@
             "type": "number",
             "description": "The share of words two rules must have in common (Jaccard, words of three letters or more).",
             "default": 0.6
+          },
+          "containment": {
+            "type": "number",
+            "description": "Above 0, the files are read by sentence instead of by bullet (their prose too; never a heading, a table or code), and two sentences also pair when that share of the shorter one's words is in the other: a short rule restated inside a longer one, which shares too few of the longer one's words to pair by *threshold*. Sentences under `SENTENCE_WORDS` words are left out.",
+            "default": 0.0
           }
         },
         "additionalProperties": false,
@@ -169,6 +203,50 @@
             }
           }
         }
+      }
+    },
+    {
+      "id": "instructions.init",
+      "title": "Start a codebase's agent instructions",
+      "summary": "Start the instruction tree of a codebase that takes no packs yet.",
+      "effect": "files",
+      "target": "pythontk:AgentInstructions.init",
+      "dry_run": true,
+      "args": {
+        "type": "object",
+        "properties": {
+          "root": {
+            "type": "string",
+            "description": "The codebase's root folder."
+          },
+          "packs": {
+            "anyOf": [
+              {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The starter packs to take (default: every one).",
+            "default": null
+          },
+          "mode": {
+            "type": "string",
+            "description": "`\"hook\"` for a repo, `\"import\"` for a workspace root.",
+            "default": "hook"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "root"
+        ]
+      },
+      "result": {
+        "type": "object"
       }
     },
     {
@@ -204,6 +282,35 @@
         "additionalProperties": false,
         "required": [
           "root"
+        ]
+      },
+      "result": {
+        "type": "object"
+      }
+    },
+    {
+      "id": "instructions.section",
+      "title": "Read one section of a standard",
+      "summary": "One numbered section of a standards document: its `## N.` heading up to the next heading of that level or above.",
+      "effect": "read",
+      "target": "pythontk:AgentInstructions.section",
+      "dry_run": true,
+      "args": {
+        "type": "object",
+        "properties": {
+          "standard": {
+            "type": "string",
+            "description": "The document."
+          },
+          "number": {
+            "type": "integer",
+            "description": "The section's number."
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "standard",
+          "number"
         ]
       },
       "result": {

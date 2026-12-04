@@ -81,7 +81,7 @@ class TestPlugsAndPaths(unittest.TestCase):
     """Identity is a prim path, so the grammar has to survive real paths."""
 
     def test_channel_splits_at_the_first_dot(self):
-        # A sanitised prim name cannot contain '.', so the first one ends the
+        # A sanitized prim name cannot contain '.', so the first one ends the
         # path -- that is WHY ids are paths, and it must hold for nested channels.
         self.assertEqual(
             RigGraph.split_plug("/rig/ctrls/ctrl_L.translate.x"),
@@ -1002,7 +1002,7 @@ class TestRigVerifyPlan(unittest.TestCase):
         entry = next(e for e in result["report"] if e["kind"] == "diverged")
         self.assertEqual(entry["record"], "r2")
         self.assertAlmostEqual(entry["detail"]["measured"], 1.0)
-        self.assertAlmostEqual(entry["detail"]["tolerance"], 0.005)  # 0.5 cm in metres
+        self.assertAlmostEqual(entry["detail"]["tolerance"], 0.005)  # 0.5 cm in meters
 
     def test_nothing_measurable_is_reported_never_passed_silently(self):
         from pythontk import RigVerify
@@ -1133,7 +1133,7 @@ class TestRigVerifyPlan(unittest.TestCase):
         self.assertAlmostEqual(RigVerify.default_tolerance("cm"), 1.0)
         self.assertAlmostEqual(RigVerify.default_tolerance("m"), 0.01)
         self.assertAlmostEqual(RigVerify.default_tolerance("unknown"), 1.0)
-        # A metre-scaled source that states no tolerance: a 5 cm miss demotes.
+        # A meter-scaled source that states no tolerance: a 5 cm miss demotes.
         result = {
             "built": ["r1"],
             "baked": [],
@@ -1274,7 +1274,7 @@ class TestRigTransfer(unittest.TestCase):
     def test_a_diverged_record_is_never_committed(self):
         from pythontk import RigTransfer
 
-        # Sampled at the origin, measured a metre away: a miss at 1 cm.
+        # Sampled at the origin, measured a meter away: a miss at 1 cm.
         builder = _FakeBuilder(self._result(), {"/a": (1.0, 0.0, 0.0)})
         result = RigTransfer.apply(
             self._section({"/a": {"1": [0.0, 0.0, 0.0]}}), builder, []
@@ -1309,7 +1309,7 @@ class TestRigTransfer(unittest.TestCase):
     def test_the_source_fallback_is_the_PRODUCERS_and_differs_by_direction(self):
         # A graph that omits its unit is assumed to be the OTHER app's
         # convention, and the two directions disagree: Maya samples in
-        # centimetres Y-up, Blender in metres Z-up. One shared constant here
+        # centimeters Y-up, Blender in meters Z-up. One shared constant here
         # scales every sample by 100 and swaps two axes for one of them --
         # which diverges every record and reads as "the rig would not transfer".
         from pythontk import RigTransfer
@@ -1329,7 +1329,7 @@ class TestRigTransfer(unittest.TestCase):
         # Blender producer: 1 m up in Y-up source space -> (0, 0, 1) m. Passes.
         kept = run(source_unit="m", source_up_axis="y")
         self.assertIn(("commit", "r1"), kept.calls)
-        # Maya's centimetre default on the same graph is 100x off: demoted.
+        # Maya's centimeter default on the same graph is 100x off: demoted.
         lost = run(source_unit="cm", source_up_axis="y")
         self.assertNotIn(("commit", "r1"), lost.calls)
 

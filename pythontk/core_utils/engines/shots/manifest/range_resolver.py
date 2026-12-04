@@ -149,7 +149,7 @@ class RangeResolver:
 
             In use_default mode audio steps still consult *duration_fn* so clips
             render at their real length; purely template-driven steps take the
-            uniform default so authoring isn't penalised for declaring behaviors.
+            uniform default so authoring isn't penalized for declaring behaviors.
             """
             if use_default:
                 if any(getattr(o, "kind", "") == "audio" for o in objs):
@@ -311,7 +311,7 @@ class RangeResolver:
         zero-length there), else its last resolved one, else a zero-length
         range at its doc predecessor's end -- the first step at the first
         placed step's start, else frame 1 -- so it lands between its
-        neighbours and the build's fit policy sizes it.
+        neighbors and the build's fit policy sizes it.
 
         Parameters:
             steps: The steps to build, in doc order.

@@ -48,6 +48,12 @@ OPERATIONS = (
         title="Sync agent instructions",
     ),
     Operation(
+        "instructions.init",
+        "pythontk:AgentInstructions.init",
+        effect="files",
+        title="Start a codebase's agent instructions",
+    ),
+    Operation(
         "instructions.measure",
         "pythontk:AgentInstructions.measure",
         title="Measure what a session loads",
@@ -56,6 +62,16 @@ OPERATIONS = (
         "instructions.duplicates",
         "pythontk:AgentInstructions.duplicates",
         title="Find duplicated rules",
+    ),
+    Operation(
+        "instructions.coverage",
+        "pythontk:AgentInstructions.coverage",
+        title="Say what holds each rule",
+    ),
+    Operation(
+        "instructions.section",
+        "pythontk:AgentInstructions.section",
+        title="Read one section of a standard",
     ),
     Operation(
         "operations.init",

@@ -794,7 +794,7 @@ class ExecutionMonitor:
                 a string is a path to an animated GIF to show instead.
             cancel_scope (CancelScope, optional): Scope flagged by the dialog's *Cancel*
                 button and by Esc, instead of interrupting the main thread. Also lets
-                the dialog tell the truth about whether cancelling can take effect.
+                the dialog tell the truth about whether canceling can take effect.
             escape_hold_seconds (float): Sustained Esc hold required to request cancel.
         """
 

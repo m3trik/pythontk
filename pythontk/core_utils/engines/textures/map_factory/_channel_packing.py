@@ -569,7 +569,7 @@ class _ChannelPackingInternal:
                 # Equality, not identity: the same packed map named in
                 # several slots arrives as EQUAL strings that are DISTINCT
                 # objects whenever the caller's spec crossed a JSON boundary
-                # (the export sidecar). Identity recognised only the first
+                # (the export sidecar). Identity recognized only the first
                 # slot; the others were then cleared below and took their
                 # black fills -- roughness 0, metallic 0, AO intact.
                 if slots[name] == src or not slots[name]:

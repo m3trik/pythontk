@@ -210,7 +210,7 @@ class TextureProcessor:
         A map type's declared mode is enforced before the write, so an RGBA
         source of a type declaring "RGB" is flattened -- a cutout packed into
         a `Base_Color` never reaches any shader. Flattening is defensible:
-        a base-colour alpha is TRANSPARENCY in glTF/Unreal/Painter and
+        a base-color alpha is TRANSPARENCY in glTF/Unreal/Painter and
         SMOOTHNESS under Unity's Standard shader, so no reclassification is
         right for every consumer of this registry. Doing it in SILENCE is
         not, and `ImgUtils.dropped_channels` already existed to say so.
@@ -1071,7 +1071,7 @@ class TextureProcessor:
     ) -> "Image.Image":
         """Create MRAO (Metallic R / Roughness G / AO B) map from components.
 
-        Honours ``mrao_layout`` in config: ``"rgb"`` (default, 3-channel
+        Honors ``mrao_layout`` in config: ``"rgb"`` (default, 3-channel
         industry-standard order) or ``"rgba"`` (4-channel mirror of MSAO with
         roughness in alpha).
         """
@@ -1122,7 +1122,7 @@ class TextureProcessor:
     ) -> "Image.Image":
         """Create Mask Map (MSAO) from components.
 
-        Honours ``mask_map_layout`` in config: ``"rgba"`` (default; HDRP Mask
+        Honors ``mask_map_layout`` in config: ``"rgba"`` (default; HDRP Mask
         Map: R=Metallic, G=AO, B=Detail, A=Smoothness) or ``"rgb"`` (3-channel
         parallel to MRAO: R=Metallic, G=Smoothness, B=AO).
         """

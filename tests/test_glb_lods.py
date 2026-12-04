@@ -84,12 +84,37 @@ class ApplyTest(unittest.TestCase):
         self.assertNotIn("extensionsUsed", gltf)
 
     def test_a_group_deep_in_a_tree_is_stated(self):
-        """3000 nodes deep: the paths are walked up, not recursed (2026-11-10
-        review: past the interpreter's recursion limit the pass raised)."""
+        """3000 nodes deep: nothing recurses the tree (2026-11-10 review: past
+        the interpreter's recursion limit the pass raised)."""
         depth = 3000
         nodes = [{"name": f"n{i}", "children": [i + 1]} for i in range(depth)]
         nodes += [{"name": "chair", "children": [depth + 1, depth + 2]}, {"name": "chair_LOD0"}, {"name": "chair_LOD1"}]
         self.assertEqual(GlbLods.apply({"nodes": nodes, "scenes": [{"nodes": [0]}]})["names"], ["chair"])
+
+    def test_placements_of_one_name_each_state_their_group(self):
+        """A CAD assembly's placements of one part share a display name, the
+        node name usd_to_glb writes: each placement's group is its own
+        (2026-12-04 review: the name paths collided, and both groups shipped
+        with every level drawn at once)."""
+        accessors, meshes = [], []
+        for count in (300, 120, 40):
+            accessors.append({"count": count * 3, "type": "SCALAR", "componentType": 5125})
+            meshes.append({"primitives": [{"attributes": {}, "indices": len(accessors) - 1}]})
+        nodes = [{"name": "asm", "children": [1, 6]}]
+        for at in (1, 6):
+            nodes += [
+                {"name": "Screw M4", "children": [at + 1]},
+                {"name": "screw", "children": [at + 2, at + 3, at + 4]},
+                {"name": "screw_LOD0", "mesh": 0},
+                {"name": "screw_LOD1", "mesh": 1},
+                {"name": "screw_LOD2", "mesh": 2},
+            ]
+        gltf = {"scenes": [{"nodes": [0]}], "nodes": nodes, "meshes": meshes, "accessors": accessors}
+        report = GlbLods.apply(gltf)
+        self.assertEqual((report["groups"], report["names"]), (2, ["screw", "screw"]))
+        for at in (1, 6):
+            self.assertEqual(nodes[at + 1]["children"], [at + 2])
+            self.assertEqual(nodes[at + 2]["extensions"]["MSFT_lod"], {"ids": [at + 3, at + 4]})
 
     def test_a_second_run_changes_nothing(self):
         gltf = _gltf()

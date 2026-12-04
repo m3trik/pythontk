@@ -68,8 +68,8 @@ class ShadowModel(NamedTuple):
     Lengths are along the bearing ``u`` (away from the light) and across it
     (``w``); both are measured from :attr:`anchor`, where the base disk's
     centre lands on the ground. The shadow runs from the projected base disk
-    (radius :attr:`base`, centred on the anchor) to the projected top disk
-    (radius :attr:`top`, centred :attr:`reach` further along ``u``).
+    (radius :attr:`base`, centered on the anchor) to the projected top disk
+    (radius :attr:`top`, centered :attr:`reach` further along ``u``).
     """
 
     #: Where the base-disk centre lands on the ground — 2D horizontal, world.
@@ -84,10 +84,10 @@ class ShadowModel(NamedTuple):
     #: How far past the anchor the top's projection lands, along ``u``.
     reach: float
     #: The base disk's projected radius (``radius x k_base``) — the footprint
-    #: on the ground, centred on the anchor.
+    #: on the ground, centered on the anchor.
     base: float
     #: The top disk's projected radius (``radius x k_top``) — the head of the
-    #: shadow, centred ``reach`` along ``u``.
+    #: shadow, centered ``reach`` along ``u``.
     top: float
     #: Extent across ``u`` (``2 x radius x max(k_top, k_base)``).
     width: float
@@ -236,7 +236,7 @@ class ShadowProjection:
     ) -> ShadowModel:
         """The shadow of the bounding cylinder standing on *contact*.
 
-        The cylinder has its base disk (radius *radius*) centred on *contact*
+        The cylinder has its base disk (radius *radius*) centered on *contact*
         and its top disk *height* above it. Each disk projects through the
         light onto the ground at its own factor ``k = (L - G) / (L - disk
         height)``; the shadow runs from the base disk's projection (the
@@ -326,7 +326,7 @@ class ShadowProjection:
         definition of a shadow plane's fade, which every reader evaluates each
         frame from the same placement :meth:`model` makes.
 
-        ``fade = clamp(dist * source * rise, 0, 1)``, the lengths in metres:
+        ``fade = clamp(dist * source * rise, 0, 1)``, the lengths in meters:
 
         - ``dist = intensity / max(0.001, stretch ** falloff_power)``, where
           ``stretch = max(1, length / max(1e-4, 2 * radius))`` and ``length``
@@ -340,19 +340,19 @@ class ShadowProjection:
         - ``rise = clamp(1 - max(0, C_up - ground) / max(0.001, fade_height),
           0, 1)``: a target rising off the ground fades out by *fade_height*.
 
-        The 1e-4 and 0.001 floors are guards, in metres as the model's are.
+        The 1e-4 and 0.001 floors are guards, in meters as the model's are.
 
         Parameters:
             contact, light, ground, radius, height, up, direction,
-                max_stretch: As :meth:`model`, in metres.
+                max_stretch: As :meth:`model`, in meters.
             intensity: The shadow's overall darkness, 0 to 1: the fade's
                 ceiling.
             falloff_power: The elongation falloff's exponent
                 (:attr:`DEFAULT_FALLOFF_POWER` when None).
             fade_height: The rise above the ground at which the shadow is
-                gone, in metres (twice *height*, the rigs' default, when None).
+                gone, in meters (twice *height*, the rigs' default, when None).
             source_ramp: The source's height over the contact at which the
-                shadow is all in, in metres (the plane's ``source_ramp``
+                shadow is all in, in meters (the plane's ``source_ramp``
                 times the record's ``unit_scale``); positive, as the record
                 requires -- a file that does not is floored at 1e-4, as every
                 port floors it.
@@ -519,7 +519,7 @@ class ShadowConformance:
     the model the reference makes of it; where a plane carrying the case's
     canvas lands (:meth:`ShadowModel.placement`); and how strongly it draws
     (:meth:`ShadowProjection.fade`, from the plane's fade terms as the
-    ``shadows`` record names them, its lengths in metres). The named cases come first -- each clamp and fallback the
+    ``shadows`` record names them, its lengths in meters). The named cases come first -- each clamp and fallback the
     model has -- then random ones, then the guards: the model scales with its
     lengths but for its guard constants (the overhead ``EPS``, the factors'
     1e-4 floors, the far point's 1e-3 scale floor), so each guard case sits
@@ -574,7 +574,7 @@ class ShadowConformance:
         Parameters:
             contact: The footprint centre on the target's underside.
             light: A positional source (ignored with *direction*).
-            direction: The way a directional source shines; normalised here,
+            direction: The way a directional source shines; normalized here,
                 so a case carries the unit vector a port is handed.
             ground, radius, height, max_stretch: As :meth:`ShadowProjection.model`.
             canvas: The plane's canvas fractions (:meth:`ShadowModel.rect`).
@@ -778,7 +778,7 @@ class ShadowConformance:
             cls.case(
                 (0.0, 0.5, 0.0), (1.0, 0.75, 0.0), name="fade_source_ramp", **flat
             ),
-            # The same under a centimetre rig's ramp, one centimetre.
+            # The same under a centimeter rig's ramp, one centimeter.
             cls.case(
                 (0.0, 0.5, 0.0),
                 (1.0, 0.5025, 0.0),

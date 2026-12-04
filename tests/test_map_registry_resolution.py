@@ -49,7 +49,7 @@ class ResolutionCriticalTest(BaseTestCase):
             )
 
     def test_unknown_name_defaults_to_critical(self):
-        # Fail-safe: unrecognised types are treated as critical so callers
+        # Fail-safe: unrecognized types are treated as critical so callers
         # don't silently downscale maps the registry doesn't know about.
         self.assertTrue(self.reg.is_resolution_critical("NotARealMap"))
         self.assertTrue(self.reg.is_resolution_critical(None))

@@ -122,6 +122,50 @@ class TestReading(_SidecarCase):
         )
 
 
+class TestVersions(_SidecarCase):
+    """A reader says which versions it reads, and refuses any other by number."""
+
+    def test_the_version_every_producer_writes(self):
+        self.assertEqual(HandoffManifest.VERSION, 4)
+        self.assertLessEqual(HandoffManifest.OLDEST, HandoffManifest.VERSION)
+
+    def test_a_version_this_reader_reads_is_not_refused(self):
+        for version in range(HandoffManifest.OLDEST, HandoffManifest.VERSION + 1):
+            self.write_sidecar({"version": version, "materials": [{"name": "M"}]})
+            m = HandoffManifest.read(self.payload)
+            self.assertIsNone(m.refused, version)
+            self.assertTrue(m.carries("materials"), version)
+
+    def test_a_sidecar_that_states_no_version_is_read(self):
+        self.write_sidecar({"materials": [{"name": "M"}]})
+        m = HandoffManifest.read(self.payload)
+        self.assertIsNone(m.refused)
+        self.assertTrue(m.carries("materials"))
+
+    def test_a_newer_version_is_refused_naming_both_numbers(self):
+        newer = HandoffManifest.VERSION + 1
+        self.write_sidecar({"version": newer, "materials": [{"name": "M"}]})
+        m = HandoffManifest.read(self.payload)
+        self.assertIn(str(newer), m.refused)
+        self.assertIn(str(HandoffManifest.VERSION), m.refused)
+        self.assertEqual(m.version, newer)
+
+    def test_a_refused_sidecar_carries_no_section(self):
+        self.write_sidecar({"version": HandoffManifest.VERSION + 1, "materials": [{"name": "M"}], "shots": {"a": 1}})
+        m = HandoffManifest.read(self.payload)
+        self.assertTrue(m.unreadable, "every caller that says a sidecar went unused says this one did")
+        self.assertFalse(m.carries("materials"))
+        self.assertFalse(m.carries("shots"))
+
+    def test_a_version_that_is_no_number_is_refused(self):
+        for version in ("3", 2.5, True, 0):
+            self.write_sidecar({"version": version, "materials": [{"name": "M"}]})
+            self.assertTrue(HandoffManifest.read(self.payload).refused, repr(version))
+
+    def test_one_built_in_memory_is_never_refused_for_stating_none(self):
+        self.assertIsNone(HandoffManifest.build(materials=[]).refused)
+
+
 class TestMappingSurface(unittest.TestCase):
     """It stands in for the plain dict the appliers used to pass around."""
 

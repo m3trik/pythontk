@@ -54,7 +54,7 @@ from pythontk.core_utils.app_launcher import AppLauncher
 from pythontk.core_utils.logging_mixin import LoggingMixin
 from pythontk.core_utils.handoff import script_template
 from pythontk.core_utils.handoff.handoff_scope import HandoffScope
-from pythontk.file_utils.usd import USD_EXTENSIONS
+from pythontk.file_utils.usd._usd import USD_EXTENSIONS
 
 if TYPE_CHECKING:  # import-time only: the runtime import is deferred into the body
     from pythontk.file_utils.temp_artifacts import TempArtifacts
@@ -445,11 +445,11 @@ class HandoffBridge(LoggingMixin):
         except Exception as e:  # noqa: BLE001
             self.logger.error(f"Failed to produce the export payload: {e}")
             return None
-        if payload is None:  # producer signalled a handled failure
+        if payload is None:  # producer signaled a handled failure
             return None
 
         result = self._deliver(payload, request)
-        if result is None:  # deliverer signalled a handled failure
+        if result is None:  # deliverer signaled a handled failure
             return None
 
         # The return leg. A one-way hand-off's default ingest is the identity, so
@@ -834,7 +834,7 @@ class HandoffBridge(LoggingMixin):
         push, a Unity send -- asks it the same question.
 
         ``"selected"`` is the default AND the fallback for any unknown value:
-        an unrecognised scope must never silently WIDEN a send to the whole
+        an unrecognized scope must never silently WIDEN a send to the whole
         scene. A host that cannot answer a widening hook (either returns
         ``None``) falls back to the selection for the same reason.
         """
@@ -1092,7 +1092,9 @@ class ScriptRunDeliverer(ScriptLaunchDeliverer):
     code is advisory: a DCC that crashes in teardown after saving still succeeded).
 
     The artifact path rides on :attr:`HandoffRequest.extras` under ``"output"``; the
-    rendered template receives it as ``__OUT_FILE__``. That is what turns a one-way
+    rendered template writes it at ``__OUT_FILE__`` (a hidden staging sibling, promoted
+    on success: :meth:`deliver`) and reads its own name as ``__ARTIFACT_FILE__``, for
+    whatever it names after the file the user gets. That is what turns a one-way
     "send" into "write me a file" -- and the file's *destination* is what distinguishes
     the two modes this serves. ``save_as`` hands it to the user (the target app's native
     scene format); ``round_trip`` hands it to :meth:`HandoffBridge._ingest`, which folds
@@ -1122,6 +1124,9 @@ class ScriptRunDeliverer(ScriptLaunchDeliverer):
         output = request.get("output")
         staged = self._staging_path(output) if output else ""
         context["OUT_FILE"] = script_template.ScriptTemplate.child_path(staged)
+        # The file the user gets: what a script names something after (the
+        # folder its media goes to), where the staging sibling's name would do.
+        context["ARTIFACT_FILE"] = script_template.ScriptTemplate.child_path(output)
         return context
 
     @staticmethod
@@ -1266,7 +1271,9 @@ class ScriptRoundTripDeliverer(ScriptRunDeliverer):
         # writes the one payload path, which the base already exposes as
         # __PAYLOAD_PATH__ / __FBX_PATH__.
         context = ScriptLaunchDeliverer._context(self, bridge, payload, request)
-        context["OUT_FILE"] = script_template.ScriptTemplate.child_path(payload.primary)
+        context["OUT_FILE"] = context["ARTIFACT_FILE"] = (
+            script_template.ScriptTemplate.child_path(payload.primary)
+        )
         return context
 
     def deliver(

@@ -882,8 +882,8 @@ class LoggerExt:
             title:      The group header text.
             items:      The lines listed under the title.
             level:      Log level name (``"INFO"``, ``"SUCCESS"``…) — only
-                        used to colour the title; items use ``item_color``.
-            item_color: CSS colour for item lines and the left-rule bar;
+                        used to color the title; items use ``item_color``.
+            item_color: CSS color for item lines and the left-rule bar;
                         muted gray by default so items recede visually
                         from the title.
             indent:     Total leading-column position of each item line.

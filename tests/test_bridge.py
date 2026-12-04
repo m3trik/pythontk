@@ -132,7 +132,7 @@ class TemplatesTest(unittest.TestCase):
             script_template.ScriptTemplate.declared_values(path, "BRIDGE_MODES"),
             ("roundtrip",),
         )
-        # Only the mode-flavoured reader folds it.
+        # Only the mode-flavored reader folds it.
         self.assertEqual(
             script_template.ScriptTemplate.declared_modes(path), (ROUND_TRIP,)
         )
@@ -1201,6 +1201,24 @@ class HandoffSaveAsTest(unittest.TestCase):
         self.assertIn("SCALE = 1.0", body)  # params ride along as usual
         self.assertFalse(re.findall(r"__[A-Z][A-Z0-9_]*__", body))  # all substituted
 
+    def test_the_file_the_user_gets_is_named_beside_its_staging_sibling(self):
+        """A save-mode script writes a hidden staging sibling (``__OUT_FILE__``),
+        promoted on success, so what it named after its scene -- the folder its
+        media goes to -- came out ``_asset_saving``. ``__ARTIFACT_FILE__`` is the
+        file the user gets. Added: 2026-12-03"""
+        (self.tmp / "_save_scene.py").write_text(
+            "BRIDGE_MODES = ('save_as',)\n"
+            'OUT = r"__OUT_FILE__"\n'
+            'ARTIFACT = r"__ARTIFACT_FILE__"\n',
+            encoding="utf-8",
+        )
+        br = self._bridge()
+        out = self.tmp / "asset.stub"
+        br.save_as(str(out))
+        body = self.runs[0]["script"]
+        self.assertIn(f'ARTIFACT = r"{str(out).replace(chr(92), "/")}"', body)
+        self.assertNotIn("__ARTIFACT_FILE__", body)
+
     @unittest.skipUnless(sys.platform == "win32", "the ANSI code page is Windows'")
     def test_the_paths_a_template_is_handed_are_ones_maya_can_open(self):
         """Maya opens and saves through the ANSI code page: under a folder named in
@@ -1365,7 +1383,7 @@ class HandoffSaveAsTest(unittest.TestCase):
             def _produce(self, objects, request):
                 return Payload(primary="x")
 
-        # Reading through the None default must not materialise a class-level dict.
+        # Reading through the None default must not materialize a class-level dict.
         self.assertIsNone(_Bare()._deliverer_for(HandoffRequest(mode=SEND_TO)))
         self.assertIsNone(HandoffBridge.deliverers)
         self.assertIsNone(_Bare.deliverers)
@@ -1503,6 +1521,21 @@ class HandoffRoundTripTest(unittest.TestCase):
         script = self.runs[0]["script"]
         payload = self.runs[0]["artifact"].replace("\\", "/")
         self.assertIn(f'OUT = r"{payload}"', script)
+
+    def test_the_artifact_file_is_the_payload_too(self):
+        """``__ARTIFACT_FILE__`` names the file the user gets: on a round trip,
+        the payload, as ``__OUT_FILE__`` is. Added: 2026-12-03"""
+        (self.tmp / "unwrap.py").write_text(
+            "BRIDGE_MODES = ('round_trip',)\n"
+            'FBX = r"__FBX_PATH__"\n'
+            'ARTIFACT = r"__ARTIFACT_FILE__"\n',
+            encoding="utf-8",
+        )
+        br = self._bridge()
+        br.round_trip(objects=["a"], template="unwrap")
+        script = self.runs[0]["script"]
+        payload = self.runs[0]["artifact"].replace("\\", "/")
+        self.assertIn(f'ARTIFACT = r"{payload}"', script)
 
     def test_a_failed_run_is_handled_and_never_ingests(self):
         br = self._bridge()

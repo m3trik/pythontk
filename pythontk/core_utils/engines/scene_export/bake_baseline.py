@@ -12,7 +12,7 @@ here, over plain values, so both DCC bakers run the same one:
 - :meth:`BakeBaseline.signature` fingerprints a mesh: an exact topology hash,
   its point count, and the points' first and second moments.  Moments, not a
   point hash: a ``.ma`` round trip keeps ~7 significant digits of float32 data
-  and would flip any quantised hash, while moments compared with tolerances
+  and would flip any quantized hash, while moments compared with tolerances
   relative to the object's size (:meth:`BakeBaseline.diff`) ride it out.
 - :meth:`BakeBaseline.neighbours` is the reach rule -- what a change shades.
 - :meth:`BakeBaseline.assess` reads the scene against the record and returns
@@ -159,7 +159,7 @@ class BakeBaseline:
 
     #: Record schema version, stamped into every :meth:`encode` -- the record
     #: declaration's, so the two cannot disagree.  A reader that does not
-    #: recognise it treats the record as absent.
+    #: recognize it treats the record as absent.
     FORMAT = SceneRecords.LIGHTMAP_BAKE_STATE.version
 
     #: Centroid drift tolerated, as a fraction of the object's size.
@@ -761,7 +761,7 @@ class BakeBaseline:
         - A participant that is gone is marked ``removed_at`` and pruned once
           no object within its reach still holds a map baked before it left.
 
-        Neighbours are kept at the default reach whatever reach a re-bake
+        Neighbors are kept at the default reach whatever reach a re-bake
         chose: the record states what is true, a re-bake chooses what to redo.
 
         Parameters:
@@ -991,7 +991,7 @@ class BakeBaseline:
 
         Parameters:
             lights: Light id -> its state (world matrix, keyable scalars,
-                colour, an upstream file path, and ``"on"``: whether it lit
+                color, an upstream file path, and ``"on"``: whether it lit
                 the bake, :meth:`lights_used`) -- the lights the bake
                 actually renders. A mapping that already holds
                 :attr:`ENVIRONMENT` / :attr:`SETTINGS` / :attr:`RULE` passes

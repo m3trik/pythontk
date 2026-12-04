@@ -30,7 +30,7 @@ from pythontk.core_utils.schema_spec import SchemaSpec
 
 _field = SchemaSpec.spec_field
 
-#: A colour: linear ``[r, g, b]``.
+#: A color: linear ``[r, g, b]``.
 _Colour = Tuple[float, float, float]
 
 
@@ -64,7 +64,7 @@ def _transport():
 @dataclass
 class RenderEffectsTrack(SchemaSpec):
     """One node's effects: which channels its subtree carries, and the
-    highlight's colour stops."""
+    highlight's color stops."""
 
     TYPED = True
 
@@ -189,7 +189,7 @@ class RenderEffectsMaterial(SchemaSpec):
 @dataclass
 class RenderEffectsRecord(SchemaSpec):
     """The ``render_effects`` record's payload: which nodes and materials
-    carry an animated effect, and the colours their curves scale."""
+    carry an animated effect, and the colors their curves scale."""
 
     TYPED = True
 

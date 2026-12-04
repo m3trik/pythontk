@@ -162,7 +162,7 @@ class _FbxMaterials:
         props: Mapping[str, Any], notes: List[str], name: Any
     ) -> Dict[str, Any]:
         """A Standard Surface's attributes in the ``pbr`` vocabulary: its
-        opacity colour and its transmission (glass) as the family reads them
+        opacity color and its transmission (glass) as the family reads them
         (``MaterialFamilies.opacity_scalar``, ``TRANSMISSION_NOTE``)."""
         return {
             "base_weight": props.get("Maya|base", 1.0),
@@ -346,7 +346,9 @@ class _FbxMaterials:
                     found[name] = path
             lookup = {name.casefold(): path for name, path in found.items()}
 
-            def pack(*maps: Optional[str], name: Optional[str] = None) -> Optional[str]:
+            def pack(
+                *maps: Optional[str], name: Optional[str] = None, reads=None
+            ) -> Optional[str]:
                 paths = [
                     lookup.get(MaterialFamilies.file_name(m).casefold()) if m else None
                     for m in maps
@@ -355,7 +357,7 @@ class _FbxMaterials:
                     return None
                 try:
                     packed = MaterialFamilies.pack_metallic_roughness(
-                        *paths, output_dir=store.dir_path(), name=name
+                        *paths, output_dir=store.dir_path(), name=name, reads=reads
                     )
                 except OSError as error:  # a preview's map: said, read as absent
                     logger.warning("Materials: %s", error)

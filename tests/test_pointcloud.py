@@ -171,7 +171,7 @@ class TestClusterByDistance(unittest.TestCase):
         )
 
     def test_cluster_by_distance_transitive_chain(self):
-        """Single-link: a chain of near-neighbours forms ONE cluster even though its ends
+        """Single-link: a chain of near-neighbors forms ONE cluster even though its ends
         are farther apart than the threshold."""
         points = [(0, 0, 0), (4, 0, 0), (8, 0, 0), (12, 0, 0)]
         clusters = PointCloud.cluster_by_distance(points, threshold=5)
@@ -401,6 +401,132 @@ class TestMatchClouds(unittest.TestCase):
         mapped = _apply_row_matrix(np, pts_a, m)
         dists, _ = PointCloud.nn_query(pts_b, mapped, k=1)
         self.assertLess(float(dists.max()), 0.01)
+
+
+class TestMatchOneToOne(unittest.TestCase):
+    """``PointCloud.match_one_to_one``: exact partners outright, the rest by
+    the least total distance. Added: 2026-12-03"""
+
+    def setUp(self):
+        self.np = _np()
+        if self.np is None:
+            self.skipTest("numpy not available")
+
+    def test_a_set_matched_to_its_mirror_never_reaches_the_solver(self):
+        """Every point of a grid has its mirror image in the grid, so each
+        pairs outright: one nearest-neighbor query, where the full assignment
+        built an n x n cost matrix (10,201 points here)."""
+        from unittest import mock
+
+        from pythontk.math_utils._math_utils import MathUtils
+
+        np = self.np
+        u, v = np.meshgrid(np.linspace(0, 1, 101), np.linspace(0, 1, 101))
+        points = np.column_stack([u.ravel(), v.ravel()])
+        mirrored = points * (-1.0, 1.0) + (1.0, 0.0)
+        refused = AssertionError("the solver was handed the matrix")
+        with mock.patch.object(
+            MathUtils, "linear_sum_assignment", side_effect=refused
+        ):
+            slots = PointCloud.match_one_to_one(mirrored, points, tolerance=1e-9)
+        self.assertEqual(sorted(slots), list(range(len(points))))
+        np.testing.assert_allclose(points[slots], mirrored, atol=1e-12)
+
+    def test_the_rest_take_the_least_total_distance_among_themselves(self):
+        import itertools
+
+        np = self.np
+        rng = np.random.default_rng(7)
+        targets = rng.uniform(0, 1, (7, 2))
+        sources = np.vstack([targets[:3], rng.uniform(0, 1, (4, 2))])
+        slots = PointCloud.match_one_to_one(sources, targets)
+        self.assertEqual(slots[:3], [0, 1, 2], "exact partners, outright")
+
+        def cost(rest):
+            return sum(
+                float(((sources[3 + i] - targets[j]) ** 2).sum())
+                for i, j in enumerate(rest)
+            )
+
+        best = min(itertools.permutations(range(3, 7)), key=cost)
+        self.assertAlmostEqual(cost(slots[3:]), cost(best), places=12)
+
+    def test_coincident_points_each_take_their_own_target(self):
+        np = self.np
+        points = np.array([[0.0, 0.0], [0.0, 0.0], [1.0, 0.0]])
+        slots = PointCloud.match_one_to_one(points, points)
+        self.assertEqual(sorted(slots), [0, 1, 2])
+        self.assertEqual(slots[2], 2)
+
+    def test_without_scipy_the_answer_is_the_same(self):
+        import sys
+        from unittest import mock
+
+        np = self.np
+        rng = np.random.default_rng(3)
+        targets = rng.uniform(0, 1, (40, 2))
+        sources = np.vstack([targets[:30], rng.uniform(0, 1, (10, 2))])
+        with_scipy = PointCloud.match_one_to_one(sources, targets)
+        blocked = {"scipy": None, "scipy.spatial": None, "scipy.optimize": None}
+        with mock.patch.dict(sys.modules, blocked):
+            without = PointCloud.match_one_to_one(sources, targets)
+        self.assertEqual(without, with_scipy)
+
+    def test_the_counts_must_match(self):
+        with self.assertRaises(ValueError):
+            PointCloud.match_one_to_one([[0.0, 0.0]], [[0.0, 0.0], [1.0, 1.0]])
+        self.assertEqual(PointCloud.match_one_to_one([], []), [])
+
+    def test_without_scipy_exact_partners_pair_outright_at_any_scale(self):
+        """The brute-force scan's distances lost precision to cancellation
+        (``|q|^2+|t|^2-2q.t``): exact partners came out up to 1.5e-8 apart on
+        a unit grid and past the default 1e-6 near 100 units, so a symmetric
+        set took the n x n solve. Fixed: 2026-12-03"""
+        import sys
+        from unittest import mock
+
+        from pythontk.math_utils._math_utils import MathUtils
+
+        np = self.np
+        u, v = np.meshgrid(np.linspace(0, 1, 41), np.linspace(0, 1, 41))
+        grid = np.column_stack([u.ravel(), v.ravel()])
+        blocked = {"scipy": None, "scipy.spatial": None, "scipy.optimize": None}
+        refused = AssertionError("the solver was handed the matrix")
+        for scale, tolerance in ((1.0, 1e-9), (250.0, 1e-6)):
+            with self.subTest(scale=scale):
+                points = grid * scale
+                mirrored = points * (-1.0, 1.0) + (scale, 0.0)
+                with mock.patch.dict(sys.modules, blocked), mock.patch.object(
+                    MathUtils, "linear_sum_assignment", side_effect=refused
+                ):
+                    slots = PointCloud.match_one_to_one(mirrored, points, tolerance)
+                np.testing.assert_allclose(points[slots], mirrored, atol=1e-9 * scale)
+
+    def test_without_scipy_a_large_rest_pairs_nearest_first(self):
+        """With no scipy the least-total-distance solve is pure Python, which
+        grows with the cube of the points (0.39 s at 400, minutes
+        past 2,000): a rest past ``EXACT_LIMIT`` pairs each with its nearest free
+        target instead, nearest pairs first. A mirror whose points all moved a
+        little still finds its partners. Fixed: 2026-12-03"""
+        import sys
+        from unittest import mock
+
+        from pythontk.math_utils._math_utils import MathUtils
+
+        np = self.np
+        rng = np.random.default_rng(11)
+        n = PointCloud.EXACT_LIMIT * 2
+        targets = rng.uniform(0, 1, (n, 2))
+        sources = targets + rng.normal(0, 2e-4, (n, 2))  # none within tolerance
+        blocked = {"scipy": None, "scipy.spatial": None, "scipy.optimize": None}
+        refused = AssertionError("the pure-Python solve was handed the matrix")
+        with mock.patch.dict(sys.modules, blocked), mock.patch.object(
+            MathUtils, "linear_sum_assignment", side_effect=refused
+        ):
+            slots = PointCloud.match_one_to_one(sources, targets, 1e-9)
+        self.assertEqual(sorted(slots), list(range(n)))
+        found = sum(1 for i, slot in enumerate(slots) if slot == i)
+        self.assertGreater(found / n, 0.99)
 
 
 class TestNnQuery(unittest.TestCase):

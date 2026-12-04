@@ -116,7 +116,16 @@ class HandoffManifest(_HandoffManifestInternal):
     #: The schema version every producer writes.  Bump this when the DOCUMENT
     #: changes shape in a way a reader must branch on -- not when a carrier gains
     #: a section, which :meth:`carries` already answers without a number.
-    VERSION = 2
+    #: 3: a :attr:`MATERIALS` entry is a ``MaterialReading`` and what binds it
+    #: (``MaterialReading.entry``), where it listed files and a channel for some.
+    #: 4: a reading states its shader's values (``props``), so a conversion
+    #: cached before it did is no answer for one asked now.
+    VERSION = 4
+    #: The oldest version this reader still reads: 1 and 2 hold the entry shape
+    #: before the reading, read under ``MaterialReading.from_entry``'s notice,
+    #: and this is 3 once its release removes it.  A document of any other
+    #: number is refused (:attr:`refused`).
+    OLDEST = 1
     #: Key naming which side wrote the instance groups, and therefore how their
     #: members are spelled -- :attr:`FORMAT_NAMES` or :attr:`FORMAT_PATHS`.  The
     #: instance replay's real discriminator, and the only thing that ever was: a
@@ -196,7 +205,7 @@ class HandoffManifest(_HandoffManifestInternal):
     #: dropped by the consumer, never deleted at the source: one route bakes
     #: before it writes and the other samples the live scene, so removing a
     #: constraint there would remove the motion it was about to record.  Both
-    #: halves of that judgement are :class:`~pythontk.RigMachinery`; a producer
+    #: halves of that judgment are :class:`~pythontk.RigMachinery`; a producer
     #: contributes what each node IS, a consumer what arrived.
     MACHINERY = "machinery"
     #: The scene records that cross a hand-off, keyed by record
@@ -273,7 +282,11 @@ class HandoffManifest(_HandoffManifestInternal):
         loaded = FileUtils.read_json(path, default=cls._UNREAD)
         if loaded is cls._UNREAD:
             return cls(path=path, unreadable=True)
-        return cls(loaded, path=path)
+        manifest = cls(loaded, path=path)
+        if manifest.refused:
+            # Its number alone: what it holds is in a shape this reader does not know.
+            return cls({cls.VERSION_KEY: manifest.version}, path=path, unreadable=True)
+        return manifest
 
     @property
     def path(self) -> Optional[str]:
@@ -318,6 +331,25 @@ class HandoffManifest(_HandoffManifestInternal):
     def version(self) -> Any:
         """The document's :attr:`VERSION` value, or ``None``."""
         return self._data.get(self.VERSION_KEY)
+
+    @property
+    def refused(self) -> Optional[str]:
+        """Why this reader does not read the document, naming both numbers, or
+        ``None``: its :attr:`version` is not one from :attr:`OLDEST` to
+        :attr:`VERSION` (a hand-off written by a newer toolkit than the one
+        reading it).  :meth:`read` then returns the number alone, marked
+        :attr:`unreadable`.  A document that states no version is read: a
+        sidecar written by hand says none.
+        """
+        version = self.version
+        if version is None:
+            return None
+        if type(version) is int and self.OLDEST <= version <= self.VERSION:
+            return None
+        return (
+            f"The hand-off's manifest is version {version!r}, and this reader reads "
+            f"versions {self.OLDEST} to {self.VERSION}: update the toolkit on this side."
+        )
 
     @property
     def format(self) -> Any:

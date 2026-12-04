@@ -407,7 +407,7 @@ class _MeshOpsInternal:
 
     @staticmethod
     def _distances(pml, ms, points, target: int, reach) -> Dict[str, Any]:
-        """Each of *points*' distance to mesh *target* of *ms*, summarised."""
+        """Each of *points*' distance to mesh *target* of *ms*, summarized."""
         import numpy as np
 
         if not len(points):
@@ -711,8 +711,8 @@ class MeshOps(HelpMixin, _MeshOpsInternal):
                 at the same count, an even stride through them), which bounds
                 the cost on any mesh size.
             heatmap_path: When given, write the denser of the two meshes there
-                with each vertex coloured by its distance to the other (viridis:
-                dark at 0, yellow at ``heatmap_range``); PLY keeps the colours.
+                with each vertex colored by its distance to the other (viridis:
+                dark at 0, yellow at ``heatmap_range``); PLY keeps the colors.
             heatmap_range: The distance the ramp tops out at (a budget makes it
                 read as "how close to failing"); default the peak.
         """

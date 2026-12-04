@@ -54,7 +54,7 @@ class _Media:
         """``{child index: parent index}`` over every node's ``children``.
 
         The first parent listed wins: glTF allows a node exactly one, so a
-        second is a malformed file rather than a choice to honour.
+        second is a malformed file rather than a choice to honor.
         """
         parents: Dict[int, int] = {}
         for index, node in enumerate(gltf.get("nodes") or []):

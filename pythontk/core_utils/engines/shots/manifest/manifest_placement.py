@@ -29,7 +29,7 @@ class PlacementScene(NamedTuple):
 
     Attributes:
         up: The up axis's index (1: ``Y``; 2: ``Z``).
-        unit: The placement's units in a metre: the units the bounds, the floor and the rays are
+        unit: The placement's units in a meter: the units the bounds, the floor and the rays are
             given in.
         scale: The scene's units in one of the placement's (a host may place in an internal
             unit, its rays', while its scene is in another); 1 where they are one.
@@ -294,7 +294,7 @@ class ManifestPlacement:
                 the row's step.
             delivery: The whole delivery's bounds: its middle says which side is outer. ``None``: the target's own.
             up: The up axis's index (1: ``Y``; 2: ``Z``).
-            unit: The scene's units in a metre (100 in a centimetre scene).
+            unit: The scene's units in a meter (100 in a centimeter scene).
             floor: The floor's height on the up axis, where a host knows it. ``None``: the delivery's lowest point.
             rays: What the host casts rays through (``ptk.ProbeRays``): what is seen decides among spots. ``None``:
                 bounds alone.
@@ -322,7 +322,7 @@ class ManifestPlacement:
     #: Which way a helper faces, along its own ``Z``, by what it is: a camera looks down its
     #: ``-Z`` (as the hosts' cameras do), a locator faces its ``+Z``.
     FORWARD: Dict[str, float] = {"camera": -1.0, "locator": 1.0}
-    #: A locator helper's size, in metres.
+    #: A locator helper's size, in meters.
     LOCATOR_SIZE = 0.1
 
     @staticmethod

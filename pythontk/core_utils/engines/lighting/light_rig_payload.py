@@ -11,7 +11,7 @@ against these, so a name added here fails its binding until it is mapped). A
 host's own library form (its light types and attribute names) is that host's,
 not this contract.
 
-Lengths are centimetres, angles degrees and the world Y-up (right-handed),
+Lengths are centimeters, angles degrees and the world Y-up (right-handed),
 whatever units and up axis the scene a rig is saved from or applied to works
 in -- positions, aim points, radii and any length an ``attrs`` or override
 value holds, rotations and cone angles alike -- so a rig saved in one scene
@@ -37,7 +37,7 @@ _Vec = Optional[List[float]]
 
 @dataclass
 class LightRigLight(SchemaSpec):
-    """One light of a rig, in the host-neutral spelling: lengths in centimetres,
+    """One light of a rig, in the host-neutral spelling: lengths in centimeters,
     angles in degrees."""
 
     TYPED = True
@@ -67,17 +67,17 @@ class LightRigLight(SchemaSpec):
 
     name: str = _field(help="The light's name in the rig's group.", required=True)
     type: str = _field(help="What kind of light.", required=True, choices=TYPES)
-    pos: _Vec = _field(help="World position, centimetres.")
+    pos: _Vec = _field(help="World position, centimeters.")
     rot: _Vec = _field(help="World rotation, degrees (xyz).")
     aim: _Vec = _field(
-        help="A world point the light faces (instead of rot), centimetres."
+        help="A world point the light faces (instead of rot), centimeters."
     )
     scale: _Vec = _field(
-        help="Scale; an area light's scales its plate, 2 centimetres square."
+        help="Scale; an area light's scales its plate, 2 centimeters square."
     )
     rotate_order: Optional[int] = _field(help="The host's rotate order index.")
     visible: Optional[bool] = _field(help="False: built hidden.")
-    kelvin: Optional[float] = _field(help="Colour temperature (instead of a colour).")
+    kelvin: Optional[float] = _field(help="Color temperature (instead of a color).")
     gobo: Optional[str] = _field(help="A gobo (slide) image's path.")
     gobo_rotate: Optional[float] = _field(help="The gobo's rotation, degrees.")
     intensity: Optional[float] = _field(help="Light intensity.")
@@ -85,7 +85,7 @@ class LightRigLight(SchemaSpec):
     cone: Optional[float] = _field(help="A spot's cone angle, degrees.")
     penumbra: Optional[float] = _field(help="A spot's penumbra, degrees.")
     dropoff: Optional[float] = _field(help="A spot's dropoff.")
-    radius: Optional[float] = _field(help="A soft light's radius, centimetres.")
+    radius: Optional[float] = _field(help="A soft light's radius, centimeters.")
     spread: Optional[float] = _field(help="An area light's spread, 0..1.")
     normalize: Optional[Union[bool, int]] = _field(help="Intensity per unit area.")
     samples: Optional[int] = _field(help="Light samples.")
@@ -95,7 +95,7 @@ class LightRigLight(SchemaSpec):
     volume: Optional[float] = _field(help="Volume contribution scale.")
     roundness: Optional[float] = _field(help="An area light's roundness.")
     camera: Optional[float] = _field(help="Visibility to camera rays.")
-    color: _Vec = _field(help="Linear RGB colour (in the scene's rendering space).")
+    color: _Vec = _field(help="Linear RGB color (in the scene's rendering space).")
     attrs: Optional[Dict[str, Any]] = _field(
         help="The host's own attributes, by its names."
     )
@@ -152,7 +152,7 @@ class LightRigFixture(SchemaSpec):
 @dataclass
 class LightRigPayload(SchemaSpec):
     """A light rig: its lights, and the plugs it overrides on nodes it does not
-    own. Lengths are centimetres and angles degrees, whatever units the scene
+    own. Lengths are centimeters and angles degrees, whatever units the scene
     works in."""
 
     TYPED = True
@@ -172,7 +172,7 @@ class LightRigPayload(SchemaSpec):
     )
     existing: Optional[Dict[str, Dict[str, Any]]] = _field(
         help="{node: {setting or attribute: value}} on scene lights it does not own "
-        "(a length in centimetres, an angle in degrees)."
+        "(a length in centimeters, an angle in degrees)."
     )
     materials: Optional[Dict[str, Dict[str, Any]]] = _field(
         help="{node: {attribute: value}} on materials (an emission level)."

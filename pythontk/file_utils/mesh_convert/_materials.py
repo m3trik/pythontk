@@ -127,7 +127,7 @@ class _Materials:
                 extrema = edit.alpha_extrema(img_idx)
                 # Skip uniform alpha (genuinely-transparent or genuinely-opaque
                 # textures) — only varying alpha indicates a real cutout mask
-                # whose per-pixel control was cancelled by baseColorFactor[3]=0.
+                # whose per-pixel control was canceled by baseColorFactor[3]=0.
                 if extrema is None or extrema[0] == extrema[1]:
                     continue
 

@@ -2095,7 +2095,7 @@ class TestLaunchHidden(_HiddenChildren):
 
 
 class TestSecretArgsStayOutOfTheLog(unittest.TestCase):
-    """A launcher passing a licence on the command line (unitytk's Unity batch
+    """A launcher passing a license on the command line (unitytk's Unity batch
     launches: -username, -password, -serial) left it in every DEBUG log line
     (2026-11-04 review): the logged command masks each secret's value."""
 

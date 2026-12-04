@@ -11,7 +11,7 @@ Suites, modules and script categories are never the unit -- a "5 passed" badge
 on a repo whose five test scripts assert two hundred things reads as far weaker
 coverage than it is, and is not comparable with a sibling package's number.
 Skipped tests are excluded from the count (they did not pass) but do not change
-the colour, so an all-green run with environment-gated skips still reads green.
+the color, so an all-green run with environment-gated skips still reads green.
 
 The generic half (:meth:`StatusBadge.render` / :meth:`StatusBadge.update`) draws
 any label/message/colour badge; :meth:`StatusBadge.test_status` and
@@ -212,7 +212,7 @@ class StatusBadge(_StatusBadgeInternal):
 
         Parameters:
             message: Right-hand text, e.g. ``"1234 passed"``.
-            color: Shields colour name.
+            color: Shields color name.
             label: Left-hand text.
             style: Optional shields style (e.g. ``"flat-square"``). Omitted ->
                 a plain ``.svg`` URL. Purely cosmetic; pass whatever the rest of
@@ -249,7 +249,7 @@ class StatusBadge(_StatusBadgeInternal):
             failed: Failures + errors.
 
         Returns:
-            Tuple of the badge message and colour.
+            Tuple of the badge message and color.
         """
         if passed == 0 and failed == 0:
             # Nothing ran at all -- discovery found no tests, or the runner
@@ -279,7 +279,7 @@ class StatusBadge(_StatusBadgeInternal):
         Parameters:
             readme_path: Markdown file to stamp.
             message: Right-hand badge text.
-            color: Shields colour name.
+            color: Shields color name.
             label: Left-hand badge text; also identifies the badge to replace.
             link: Optional href the badge points at.
             style: Optional shields style.

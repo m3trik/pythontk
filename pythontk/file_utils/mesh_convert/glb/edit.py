@@ -84,7 +84,7 @@ class GlbEdit:
         #: decode of an atlas rather than one cache each.
         self._channel_extrema: Dict[Tuple[int, str], Optional[Tuple[int, int]]] = {}
         #: Texture path -> texture index, shared by every channel writer on
-        #: this session so a map used as both base colour and emissive is
+        #: this session so a map used as both base color and emissive is
         #: embedded once rather than once per channel.
         self.embedded: Dict[str, int] = {}
         #: Image ENTRIES this session embedded, relocated out of the JSON
@@ -209,7 +209,7 @@ class GlbEdit:
         is the normal case, because an FBX exported with embedded media
         carries its whole PBR set into the GLB, and the sidecar then
         re-applies the channels FBX translation drops. Measured on a
-        production room: base colour, diffuse and emissive were each
+        production room: base color, diffuse and emissive were each
         present twice, 23 MB of duplicate payload costing 31 MB on disk
         once base64 inflated the second copy -- a quarter of the file.
 
@@ -277,8 +277,33 @@ class GlbEdit:
             return None
         return source
 
+    @staticmethod
+    def texture_infos(node: Any) -> List[dict]:
+        """Every textureInfo under *node* (a material, or the materials list):
+        each ``*Texture`` dict holding an integer ``index``, an extension's
+        (``KHR_materials_*``) included -- the one shape every glTF slot that
+        samples a texture takes."""
+        found: List[dict] = []
+
+        def walk(item: Any) -> None:
+            if isinstance(item, dict):
+                for key, value in item.items():
+                    if (
+                        key.endswith("Texture")
+                        and isinstance(value, dict)
+                        and isinstance(value.get("index"), int)
+                    ):
+                        found.append(value)
+                    walk(value)
+            elif isinstance(item, list):
+                for each in item:
+                    walk(each)
+
+        walk(node)
+        return found
+
     def base_color_image(self, mat: dict) -> Optional[int]:
-        """Index of *mat*'s base-colour image, or ``None`` if it has none.
+        """Index of *mat*'s base-color image, or ``None`` if it has none.
 
         The shared front half of both alpha repairs: material -> pbr ->
         baseColorTexture -> texture -> image, bounds-checked at each hop.
@@ -485,6 +510,16 @@ class GlbEdit:
             # writers have finished embedding.
             cls.relocate_embedded_images(edit)
             cls.write(edit)
+
+    @classmethod
+    def new(cls, glb_path: str, gltf: Optional[dict] = None) -> "GlbEdit":
+        """An edit session for a GLB not yet on disk: *gltf* (default an empty
+        glTF 2.0 document), no BIN until a writer appends one
+        (:meth:`append_bin_views`); :meth:`write` creates the file."""
+        edit = cls(glb_path, struct.pack("<I", 2), gltf if gltf is not None else {"asset": {"version": "2.0"}}, 0)
+        edit._rest = b""
+        edit.rest_dirty = edit.dirty = True
+        return edit
 
     @classmethod
     def read(cls, glb_path: str) -> "GlbEdit":

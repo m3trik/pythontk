@@ -92,7 +92,7 @@ class _MathClusteringInternal:
             return assignment
 
         # Validate matrix and extract dimensions
-        if not cost_matrix:
+        if len(cost_matrix) == 0:  # an array's truth is ambiguous
             return ([], [])
 
         n_rows = len(cost_matrix)

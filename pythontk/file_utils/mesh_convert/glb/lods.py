@@ -58,43 +58,36 @@ class GlbLods:
         """
         nodes = gltf.get("nodes") or []
         parent = cls._tree_parents(nodes)
-        paths: Dict[int, str] = {}
+
+        def name_of(index: int) -> str:
+            return str(nodes[index].get("name") or f"node{index}")
 
         def path_of(index: int) -> str:
-            # Walked up, not recursed: a deep tree or a malformed file's cycle
-            # must not overflow the stack.
-            chain, walk, seen = [], index, set()
-            while walk is not None and walk not in paths and walk not in seen:
-                seen.add(walk)
-                chain.append(walk)
-                walk = parent.get(walk)
-            above = paths.get(walk, "") if walk is not None else ""
-            for node_index in reversed(chain):
-                above = paths[node_index] = above + "|" + str(nodes[node_index].get("name") or f"node{node_index}")
-            return paths[index]
+            # The node's index over its name: names repeat (a CAD assembly's
+            # placements of one part share one), and LodChain reads a level by
+            # its leaf, the name.
+            return f"{index}|{name_of(index)}"
 
-        rows = []
-        index_of: Dict[str, int] = {}
-        for index, node in enumerate(nodes):
-            path = path_of(index)
-            index_of.setdefault(path, index)
-            above = parent.get(index)
-            rows.append(
-                {
-                    "path": path,
-                    "parent": path_of(above) if above is not None else None,
-                    "triangles": cls._triangles(gltf, node),
-                }
-            )
+        def index_of(path: str) -> int:
+            return int(path.split("|", 1)[0])
+
+        rows = [
+            {
+                "path": path_of(index),
+                "parent": path_of(parent[index]) if index in parent else None,
+                "triangles": cls._triangles(gltf, node),
+            }
+            for index, node in enumerate(nodes)
+        ]
         report: Dict[str, Any] = {"groups": 0, "levels": 0, "names": []}
-        for group in LodChain.groups(rows):
-            if group["issues"] or group["parent"] is None:
-                continue
-            levels = [index_of[p] for p in group["levels"]]
+        valid = [g for g in LodChain.groups(rows) if not g["issues"] and g["parent"] is not None]
+        for group in sorted(valid, key=lambda g: index_of(g["parent"])):
+            levels = [index_of(p) for p in group["levels"]]
             if any(cls.EXTENSION in (nodes[i].get("extensions") or {}) for i in levels):
                 continue
-            name = group["parent"].rsplit("|", 1)[-1]
-            cls._state(gltf, index_of[group["parent"]], levels, (heights or {}).get(name))
+            holder = index_of(group["parent"])
+            name = name_of(holder)
+            cls._state(gltf, holder, levels, (heights or {}).get(name))
             report["groups"] += 1
             report["levels"] += len(levels)
             report["names"].append(name)

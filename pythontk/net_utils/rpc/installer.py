@@ -95,7 +95,7 @@ class _PluginInstallerInternal(object):
 
         Derived from ``_IGNORE`` rather than restating it, so the freshness
         check and the copy cannot disagree about what ships. They must not:
-        a pattern the copy honours but the check doesn't would mark every
+        a pattern the copy honors but the check doesn't would mark every
         install stale forever, rebuilding the plugin on every hand-off.
         ``ignore_patterns`` matches plain *names*, and dropping a directory
         drops its subtree — hence matching against each path part.

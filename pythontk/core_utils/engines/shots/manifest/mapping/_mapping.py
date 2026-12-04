@@ -515,7 +515,7 @@ class Mapping(_MappingInternal):
             * otherwise → resolve through :func:`templates` (built-in + user tiers).
 
         The file is validated against :class:`MappingSpec`: warnings (e.g. an
-        unrecognised key) are logged; hard errors (unknown audio method, missing
+        unrecognized key) are logged; hard errors (unknown audio method, missing
         required key, wrong structure) raise :class:`~pythontk.SchemaError` so the
         caller can surface a precise message instead of a stack trace.
 
@@ -605,7 +605,7 @@ class Mapping(_MappingInternal):
         ``tooltip``, ``section`` (the title a UI groups it under; ``""``:
         none), ``default``, and for a choice ``choices`` as
         ``[(label, value, tooltip), ...]`` -- a ``field`` choice offers that
-        schema field's allowed values (labelled from ``choices`` where given,
+        schema field's allowed values (labeled from ``choices`` where given,
         else spelled out), so the list can never drift from what the field
         accepts.
         """

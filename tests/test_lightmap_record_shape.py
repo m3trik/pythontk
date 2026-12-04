@@ -33,7 +33,7 @@ DAG_ENTRY = {
     "scaleOffset": [0.5, 0.5, 0.5, 0.0],
     "hierarchy": ["ROOM", "PROPS:props", "PROPS:crate"],
 }
-#: The probe that host hands the builder: in its working unit (centimetres),
+#: The probe that host hands the builder: in its working unit (centimeters),
 #: its box the ``[min, max]`` points the host keeps and its own ``unit_scale``
 #: beside it.
 DAG_PROBE = {
@@ -44,7 +44,7 @@ DAG_PROBE = {
 }
 #: That host's lights, one of each kind, as its producer hands them to the
 #: builder, the name -- the scene's bookkeeping -- left out: every
-#: light its type, position, direction, colour, intensity and unit; a spot's
+#: light its type, position, direction, color, intensity and unit; a spot's
 #: angle, penumbra and radius, a point's radius, a rect's right, width and
 #: height.
 DAG_LIGHTS = [

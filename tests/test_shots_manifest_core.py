@@ -1845,7 +1845,7 @@ class TestStatusRollup(unittest.TestCase):
 
     def test_a_hand_edited_step_is_marked_apart_from_a_locked_one(self):
         """Edited-by-hand and locked shared one severity, so a panel drew both
-        with the lock's glyph and colour: two states, one mark.
+        with the lock's glyph and color: two states, one mark.
         Fixed: 2026-11-22
         """
         from pythontk.core_utils.engines.shots.shot_model import SHOT_STATUS_LEVELS
@@ -5080,7 +5080,7 @@ class TestManifestPlacement(unittest.TestCase):
     placing row is given where the scene has none -- read from bounds alone.
     The cases each host's making of a helper is held to."""
 
-    BOX = ((-10.0, 100.0, 40.0), (10.0, 120.0, 60.0))  # a part 20 cm across, 1.1 m up, half a metre out
+    BOX = ((-10.0, 100.0, 40.0), (10.0, 120.0, 60.0))  # a part 20 cm across, 1.1 m up, half a meter out
     ROOM = ((-100.0, 0.0, -100.0), (100.0, 250.0, 100.0))  # the delivery around it, its floor at 0
 
     def setUp(self):
@@ -5102,7 +5102,7 @@ class TestManifestPlacement(unittest.TestCase):
         self.assertAlmostEqual(position[2], 50.0 + distance * math.cos(rise), places=6, msg="at the distance that frames it")
 
     def test_a_tiny_part_is_framed_with_what_it_sits_on(self):
-        dot = ((-0.5, 110.0, 49.5), (0.5, 111.0, 50.5))  # a centimetre across
+        dot = ((-0.5, 110.0, 49.5), (0.5, 111.0, 50.5))  # a centimeter across
         position, _ = self.P.first_pose("view", dot, self.ROOM, unit=100.0)
         self.assertGreater(position[2] - 50.0, 30.0, "never a macro of a dot: the least it frames is a 6 cm radius")
 
@@ -5142,7 +5142,7 @@ class TestManifestPlacement(unittest.TestCase):
             self.assertEqual(self.P.first_pose(purpose, latch, whole, **kw), made(latch, whole, eyes=eyes, owners=["LATCH"]), purpose)
 
     def test_the_up_axis_and_the_unit_are_the_scenes(self):
-        # A Z-up scene in metres: the same part, the same room.
+        # A Z-up scene in meters: the same part, the same room.
         box = ((-0.1, -0.6, 1.0), (0.1, -0.4, 1.2))
         room = ((-1.0, -1.0, 0.0), (1.0, 1.0, 2.5))
         position, aim = self.P.first_pose("stand", box, room, up=2, unit=1.0)
@@ -5397,7 +5397,7 @@ class TestThePlacingRowsHelpers(_EngineCase):
         plan = P.plan("point", target, scene)
         self.assertEqual(plan.matrix[12:], list(plan.position) + [1.0], "the position last, as a row")
         self.assertEqual(plan.matrix[3::4][:3], [0.0, 0.0, 0.0])
-        cm = PlacementScene(up=1, unit=100.0, scale=0.01, floor=0.0)  # placed in centimetres, a scene in metres
+        cm = PlacementScene(up=1, unit=100.0, scale=0.01, floor=0.0)  # placed in centimeters, a scene in meters
         big = PlacementTarget("LATCH", "ROOT", tuple(tuple(c * 100 for c in v) for v in target.box), tuple(tuple(c * 100 for c in v) for v in target.whole))
         self.assertTrue(all(abs(a - b) < 1e-9 for a, b in zip(P.plan("stand", big, cm).position, P.plan("stand", target, scene).position)),
                         "measured in the placement's units, made in the scene's")

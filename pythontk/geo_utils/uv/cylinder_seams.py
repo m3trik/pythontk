@@ -15,7 +15,7 @@ part -- *clean and minimal*:
   the quad **bands** between consecutive rings. Non-quad faces (n-gon caps,
   triangle fans) form **cap** regions.
 - Every band is classified by how its lengthwise edges sit against the
-  band's own axis (the line through its two ring centres, so a bent or
+  band's own axis (the line through its two ring centers, so a bent or
   mitered tube is read locally): a **wall** runs along the axis (a
   cylinder, a slight taper); a **cone** is tilted further (a chamfer, a
   flare, a funnel) but still develops exactly as a sector; a **flat** band
@@ -80,7 +80,7 @@ COPLANAR_EPS_DEG = 0.5
 DEFAULT_FLAT_ANGLE = 60.0
 
 #: Default trim ratio: a band shorter than this fraction of its ring radius
-#: is *trim* (a fillet, a bevel, a bead) and joins a neighbour instead of
+#: is *trim* (a fillet, a bevel, a bead) and joins a neighbor instead of
 #: counting on its own.
 DEFAULT_TRIM_RATIO = 0.12
 
@@ -449,7 +449,7 @@ class CylinderSeams:
                 flat -- closed rings; steeper ones (cones) are cut open on the
                 column. Lower it to keep more bevels as rings.
             trim_ratio: Bands shorter than this fraction of their ring radius
-                are trim (fillets, bevels, beads) and ride a neighbour instead
+                are trim (fillets, bevels, beads) and ride a neighbor instead
                 of becoming shells of their own.
         """
         self.edge_class, self.irregular = self._classify_edges()
@@ -535,8 +535,8 @@ class CylinderSeams:
             height = float(np.mean([np.linalg.norm(v) for v in vecs])) if vecs else 0.0
             radius = 0.5 * (ring_radius[r1] + ring_radius[r2])
             self.band_size.append(height / radius if radius > 1e-9 else float("inf"))
-            # Band axis: the line through the two ring centres; a washer's
-            # centres coincide, so fall back to its (shared) ring plane normal.
+            # Band axis: the line through the two ring centers; a washer's
+            # centers coincide, so fall back to its (shared) ring plane normal.
             axis = ring_center[r2] - ring_center[r1]
             if np.linalg.norm(axis) < 0.2 * height:
                 n1 = self._plane_normal(ring_verts[r1])
@@ -559,7 +559,7 @@ class CylinderSeams:
     ) -> None:
         """WALL: cylinder-like. CONE: tilted past the taper tolerance but
         short of flat -- a strip too, developed as a sector. FLAT: annulus /
-        disc. Trim bands join a neighbour, taking its kind."""
+        disc. Trim bands join a neighbor, taking its kind."""
         band_kind: List[Optional[int]] = []
         for gen, size in zip(self.band_gen, self.band_size):
             if size < trim_ratio:
@@ -593,13 +593,13 @@ class CylinderSeams:
             if band_kind[bi] == CONE:
                 band_kind[bi] = FLAT
 
-        # Trim bands join a neighbour, taking its kind; the ring between them
-        # is never cut. A wall neighbour is preferred (a fillet is the
+        # Trim bands join a neighbor, taking its kind; the ring between them
+        # is never cut. A wall neighbor is preferred (a fillet is the
         # rounding of the wall's edge -- it rides the strip and the seam hides
         # in the crease beyond it), the smoother one if both sides are walls;
-        # otherwise the neighbour across the smoothest ring. A join never
+        # otherwise the neighbor across the smoothest ring. A join never
         # crosses a sharp crease (a bead between two hard rings stays its own
-        # ring), and a trim band waits for its trim neighbours to resolve
+        # ring), and a trim band waits for its trim neighbors to resolve
         # before settling for a flat side, so a fillet chain reaches its wall.
         self.joined = set()  # (ring, band) pairs never cut
 
@@ -629,14 +629,14 @@ class CylinderSeams:
                     continue
                 best = min(options)
                 if best[0] != 0 and unresolved:
-                    continue  # a trim neighbour may still bring a wall
+                    continue  # a trim neighbor may still bring a wall
                 _, _, kind, r = best
                 band_kind[bi] = kind
                 self.joined.add((r, bi))
                 pending.remove(bi)
                 progressed = True
             if not progressed:
-                # Only trim (or crease-locked) neighbours left: settle for the
+                # Only trim (or crease-locked) neighbors left: settle for the
                 # smoothest resolved side, else stand alone as a ring.
                 for bi in list(pending):
                     options, _ = options_for(bi, prefer_wall=False)
@@ -676,7 +676,7 @@ class CylinderSeams:
                 cuts.update(e for e in ch if self._edge_is_crease(e, angle))
                 continue
             if any((ri, bi) in self.joined for bi in self.bands_at_ring[ri]):
-                continue  # a trim band and the neighbour it joined
+                continue  # a trim band and the neighbor it joined
             strips = {k in (WALL, CONE) for k in kinds}
             if len(strips) == 2:
                 cuts.update(ch)  # a strip meets a flat band: always a seam
@@ -944,7 +944,7 @@ class CylinderSeams:
         ends = [bi for bi in run if any(len(at_ring[r]) == 1 for r in band_keys[bi])]
         if ends:
             order = [ends[0]]
-            # First ring: the one not shared with a run neighbour.
+            # First ring: the one not shared with a run neighbor.
             r_prev = next(r for r in band_keys[order[0]] if len(at_ring[r]) == 1)
         else:
             # A cycle (torus): start at its crossing cut ring so the strip's

@@ -173,7 +173,7 @@ class LookMatch:
         regions: Optional[Sequence[str]] = None,
         size: Optional[Tuple[int, int]] = None,
     ) -> Dict[str, Dict[str, Tuple[float, float, float, float]]]:
-        """Each region's mean display colour in each of *frames* and in the
+        """Each region's mean display color in each of *frames* and in the
         reference: ``{region: {label: (r, g, b, luma)}}`` in 0..255 codes.
 
         The plain numbers a person reads a frame by -- what a measure's score
@@ -310,7 +310,7 @@ class LookMatch:
         kelvin: Sequence[str] = (),
         **options,
     ) -> FitResult:
-        """Fit *free* layers' weights and *kelvin* layers' colour temperatures (see
+        """Fit *free* layers' weights and *kelvin* layers' color temperatures (see
         :class:`LookFit` for *options*); the session moves on to the result."""
         fit = LookFit(
             self.predictor, self.target, size or self.size, self.measures, **options
@@ -368,7 +368,7 @@ class LookMatch:
         """The mix as a light rig payload (version 1, look-match spelling).
 
         Each active light layer contributes its spec's lights at
-        ``intensity * gain * weight``, coloured by its tint expressed in the
+        ``intensity * gain * weight``, colored by its tint expressed in the
         scene's rendering space. Emission layers become material overrides
         (their manifest ``target``: ``{"node", "attr", "scale"}``); viewer-only
         panels cannot ship and are listed under ``source.viewer_only``.
@@ -378,7 +378,7 @@ class LookMatch:
                 by for the viewer to show it at weight 1 (1: the WebXR viewer
                 draws a bake as stored, as the renderer does; pi until
                 2026-11-07, while it drew baked light pi below).
-            color_space: The scene's rendering space, for the light colours.
+            color_space: The scene's rendering space, for the light colors.
             min_weight: Lights below it are left out.
             group: The scene group the rig's lights live under.
         """

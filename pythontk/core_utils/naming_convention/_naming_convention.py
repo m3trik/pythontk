@@ -54,7 +54,7 @@ CONFIG_NAME = "naming_convention"
 CONFIG_PACKAGE = "pythontk"
 
 #: Env var pointing at an explicit convention file (a project or studio share),
-#: honoured ahead of the per-user doc by :class:`UserConfig`'s discovery.
+#: honored ahead of the per-user doc by :class:`UserConfig`'s discovery.
 CONFIG_ENV_VAR = "PYTHONTK_NAMING_CONVENTION"
 
 #: Shipped, read-only convention presets (the store's built-in tier).

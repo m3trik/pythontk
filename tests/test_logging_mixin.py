@@ -1374,7 +1374,7 @@ class LoggingMixinQualityPassRegressionTest(BaseTestCase):
         self.assertEqual(records, ["Totals", "  alpha", "  beta"])
 
     def test_log_group_level_means_the_same_thing_on_both_paths(self):
-        """``level`` is the group's severity, not a per-path knob: it colours
+        """``level`` is the group's severity, not a per-path knob: it colors
         the title on a patched logger and picks the log method on the plain
         fallback. A mismatch here would make the same call render as INFO in a
         panel and WARNING in a log file."""
@@ -1382,7 +1382,7 @@ class LoggingMixinQualityPassRegressionTest(BaseTestCase):
         class Foo(LoggingMixin):
             pass
 
-        # Patched path: the title carries the level's colour.
+        # Patched path: the title carries the level's color.
         widget = MockTextWidget()
         handler = DefaultTextLogHandler(widget, use_html=True)
         handler.setLevel(logging.DEBUG)
@@ -1704,7 +1704,7 @@ class TextHandlerScopeTest(unittest.TestCase):
         self.assertIs(b.logger.get_text_handler(), GlobalDefault)
 
     def test_an_instance_still_resolves_to_its_class(self):
-        """Documented behaviour of the getter: it returns a CLASS whether a
+        """Documented behavior of the getter: it returns a CLASS whether a
         class or an instance was set, because _add_handler constructs it."""
 
         class Custom:

@@ -12,7 +12,7 @@ call site and drifted between them.
 
 A plan is that sequencing made declarative.  The consumer names its steps once,
 in order; this class decides which ones survive their gate, runs them, reports
-progress, honours a stop request and applies the per-step error policy::
+progress, honors a stop request and applies the per-step error policy::
 
     plan = manifest.plan(on_error=self._log_failure)
     plan.add(None, "Importing the FBX", import_file)

@@ -380,5 +380,32 @@ class TestConsumed(unittest.TestCase):
         self.assertFalse(scope.cancelled)
 
 
+class TestReport(unittest.TestCase):
+    """``CancelScope.report``: one checkpoint for a loop that reports its
+    progress, honoring the callback's ``False`` and the ambient scope alike.
+    Added: 2026-12-03"""
+
+    def test_the_callback_hears_each_step(self):
+        heard = []
+        CancelScope.report(lambda *step: heard.append(step), 1, 4, "Sampling frame 1")
+        self.assertEqual(heard, [(1, 4, "Sampling frame 1")])
+
+    def test_a_false_cancels_and_none_does_not(self):
+        CancelScope.report(lambda *step: None, 1, 4, "a callback that only prints")
+        with self.assertRaises(OperationCancelled) as caught:
+            CancelScope.report(lambda *step: False, 2, 4, "Sampling frame 2")
+        self.assertIn("Sampling frame 2", str(caught.exception))
+
+    def test_the_ambient_scope_is_checked_with_or_without_a_callback(self):
+        CancelScope.report(None, 1, 4, "no callback and no scope: nothing to do")
+        scope = CancelScope("bake")
+        with scope.activate():
+            CancelScope.report(lambda *step: True, 1, 4, "live")
+            scope.cancel("esc")
+            with self.assertRaises(OperationCancelled):
+                CancelScope.report(lambda *step: True, 2, 4, "after Esc")
+        self.assertTrue(scope.consumed)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

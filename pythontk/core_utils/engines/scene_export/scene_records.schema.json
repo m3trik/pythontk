@@ -1587,7 +1587,7 @@
     },
     "RenderEffectsTrack": {
       "type": "object",
-      "description": "One node's effects: which channels its subtree carries, and the highlight's colour stops.",
+      "description": "One node's effects: which channels its subtree carries, and the highlight's color stops.",
       "properties": {
         "node": {
           "type": "string",
@@ -1744,7 +1744,7 @@
     },
     "RenderEffectsRecord": {
       "type": "object",
-      "description": "The ``render_effects`` record's payload: which nodes and materials carry an animated effect, and the colours their curves scale.",
+      "description": "The ``render_effects`` record's payload: which nodes and materials carry an animated effect, and the colors their curves scale.",
       "properties": {
         "version": {
           "type": "integer",

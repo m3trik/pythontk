@@ -127,7 +127,7 @@ class TextLayoutTest(BaseTestCase):
         self.assertEqual(LoggerExt.strip_html(text), "a b")
 
     def test_box_is_geometry_only(self):
-        """Colour, CSS and emission are the logger's: ``box`` returns rows
+        """Color, CSS and emission are the logger's: ``box`` returns rows
         of glyphs and NBSP fill, and the width they measure."""
         layout = TextLayout()
         lines, width = layout.box("Title", ["a", "bb"], max_width=40)

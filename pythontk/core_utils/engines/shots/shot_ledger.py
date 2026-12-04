@@ -7,7 +7,7 @@ outlive the reason they were made:
 * **Gap holds** - a stepped out-tangent on the last key before an inter-shot
   gap, so the gap plays as a hold instead of interpolating across it.
 * **Boundary keys** - a sample on a shot bound, so a shot's content is its own
-  and a neighbour's move cannot retime it.
+  and a neighbor's move cannot retime it.
 
 * **Authored keys** - the samples a behavior (a manifest fade, a highlight)
   keys on its own channels, so re-applying it replaces exactly those and a
@@ -25,7 +25,7 @@ so the write can be released exactly.  A boundary key additionally records the
 bound it was made for, so it can FOLLOW that bound rather than be stranded by
 it.
 
-It is pure bookkeeping: matching, remapping and serialisation live here; the
+It is pure bookkeeping: matching, remapping and serialization live here; the
 DCC adapter supplies the scene reads and writes.
 
 Times are matched by TOLERANCE, never by equality - a key sits where the last
@@ -399,7 +399,7 @@ class ShotEditLedger(_ShotEditLedgerInternal):
             hi: A window's end: every claim in ``[lo, hi]``, ends included
                 and matched EXACTLY -- unlike :meth:`shift`, never inflated,
                 because the window is the cut's own: a caller that cut an
-                open end (a neighbour's shared sample) deflated it already.
+                open end (a neighbor's shared sample) deflated it already.
 
         Returns:
             The number of claims dropped.
@@ -595,7 +595,7 @@ class ShotEditLedger(_ShotEditLedgerInternal):
     # A claim is a (curve, time) pair, so anything that MOVES a key has to move
     # the claim with it.  Without this a rigid shot ripple would strand every
     # claim at the frame the key used to be on: the system would then neither
-    # release its own step (it can no longer find it) nor recognise the moved
+    # release its own step (it can no longer find it) nor recognize the moved
     # key as its own (nothing is recorded where it landed).
 
     def shift(self, curve: str, lo: float, hi: float, delta: float) -> int:
@@ -722,7 +722,7 @@ class ShotEditLedger(_ShotEditLedgerInternal):
             moved = True
         return moved
 
-    # ---- serialisation ----------------------------------------------------
+    # ---- serialization ----------------------------------------------------
 
     def to_dict(self) -> Dict[str, Any]:
         """Plain-dict form for the scene payload.  Empty registers are

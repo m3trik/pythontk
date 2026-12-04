@@ -52,7 +52,7 @@ class _MapInventoryInternal:
         # so the caller's spelling is normalized. `convert_normal_map_format`
         # takes its format case-insensitively, so a caller passing "opengl" is
         # reasonable -- and would otherwise build the map type "Normal_opengl",
-        # putting a type nothing in the taxonomy recognises into the inventory.
+        # putting a type nothing in the taxonomy recognizes into the inventory.
         conventions = {
             t[len("Normal_") :].lower(): t
             for t in registry.NORMAL_TYPES
@@ -268,7 +268,7 @@ class _MapInventoryInternal:
 
         Covered when the type is present outright, or when a single-source
         conversion derives it from something that is. That second arm is what
-        makes the judgement work across packings as well as loose maps: the
+        makes the judgment work across packings as well as loose maps: the
         registry declares ``Roughness <- Smoothness`` *and*
         ``Roughness <- ORM``, so a surviving ORM demonstrably covers an MSAO's
         metallic / AO / smoothness channels. Shared by both redundancy passes
@@ -302,7 +302,7 @@ class _MapInventoryInternal:
 
         Rivalry is judged by channel coverage, not by name: a packing is a
         rival only when a more-preferred one covers at least one channel it
-        carries, so ``Albedo_Transparency`` (base colour + opacity) is never
+        carries, so ``Albedo_Transparency`` (base color + opacity) is never
         weighed against an ORM. Preference is
         :meth:`MapRegistry.packed_precedence` — a total order, so the survivor
         does not depend on which rival was judged first.

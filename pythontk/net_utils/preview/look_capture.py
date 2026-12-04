@@ -233,7 +233,7 @@ class LookCapture:
                 to the template's maps by name stem, the probe by ``_Probe``.
             manifest: The template's ``lightmaps`` record (its probe, placed
                 in the record's units beside its ``unit_scale``).
-            probe: ``{"position", "box"}`` in metres overriding the record's
+            probe: ``{"position", "box"}`` in meters overriding the record's
                 placement of the probe (a panorama taken elsewhere;
                 ``"box": None`` reads it as distant).
             maps: ``{map file name: image stem}`` the template lights its
@@ -270,7 +270,7 @@ class LookCapture:
     @staticmethod
     def _placement(manifest: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
         """The record's probe as the viewer places it: ``{"position", "box"}``
-        in metres (each length times the record's ``unit_scale``), or ``None``."""
+        in meters (each length times the record's ``unit_scale``), or ``None``."""
         from pythontk.file_utils.mesh_convert._mesh_convert import MeshConvert
 
         return MeshConvert._probe_in_metres(manifest)
@@ -306,7 +306,7 @@ class LookCapture:
         materials took a map.
 
         Parameters:
-            lights: The bake's lights in metres
+            lights: The bake's lights in meters
                 (:meth:`MeshConvert.lights_in_metres`), drawn into the probe's
                 highlight copies as the deliverable draws them
                 (:meth:`MeshConvert.highlight_probe_layers`) -- added to the
@@ -408,7 +408,7 @@ class LookCapture:
     def _file_probe(self) -> Optional[Dict[str, Any]]:
         """The template's own reflection probe as a payload's (decoded once),
         or ``None``: the file its record names, from the bufferView of that
-        name (``SceneRecords.GLB_MEDIA``), placed in metres."""
+        name (``SceneRecords.GLB_MEDIA``), placed in meters."""
         if self._probe_payload is None:
             entry = self.manifest.get("probe") or {}
             place = self._placement(self.manifest)
@@ -472,8 +472,8 @@ class LookCapture:
     ) -> Tuple["np.ndarray", List[Dict[str, Any]]]:
         """Which object every pixel shows: ``(uint8 RGB image, legend)``.
 
-        Each mesh in a flat colour of its own (unlit, unaliased); the legend
-        names each colour's object path and material -- what a target's
+        Each mesh in a flat color of its own (unlit, unaliased); the legend
+        names each color's object path and material -- what a target's
         ``objects`` regions read (``LookTarget.objects``).
         """
         options = {"camera": dict(camera or self.camera or {}) or None, "scale": scale}

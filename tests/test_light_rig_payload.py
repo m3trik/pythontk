@@ -98,18 +98,18 @@ class TestLightRigPayload(unittest.TestCase):
             any("meshes" in e for e in LightRigPayload.validate(no_meshes).errors)
         )
 
-    def test_lengths_are_centimetres_and_angles_degrees_whatever_the_scene(self):
+    def test_lengths_are_centimeters_and_angles_degrees_whatever_the_scene(self):
         """A rig saved in one scene lights another, whatever units either works
         in: the contract fixes them, and its published schema says which
         (2026-10-19: positions rode the scene's working unit, radii cm)."""
         doc = LightRigPayload.json_schema()
         props = doc["$defs"]["LightRigLight"]["properties"]
         for name in ("pos", "aim", "radius", "scale"):
-            self.assertIn("centimetres", props[name]["description"], name)
+            self.assertIn("centimeters", props[name]["description"], name)
         for name in ("rot", "cone", "penumbra", "gobo_rotate"):
             self.assertIn("degrees", props[name]["description"], name)
         for summary in (doc["description"], doc["$defs"]["LightRigLight"]["description"]):
-            self.assertIn("centimetres", summary)
+            self.assertIn("centimeters", summary)
             self.assertIn("degrees", summary)
 
     def test_settings_and_notes_are_declared_fields(self):

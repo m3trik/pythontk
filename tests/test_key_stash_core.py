@@ -4,7 +4,7 @@
 
 Pure-Python, DCC-free.  Covers :class:`StashedClip` derived ranges and
 serialization, :class:`KeyStash` CRUD / observer / batch / persistence /
-singleton behaviour, the preview record, the frame-rate rule, the saved
+singleton behavior, the preview record, the frame-rate rule, the saved
 record's golden case, and the store over a fake host adapter
 (:class:`KeyStashHost`): what each host differs by, and nothing else.
 """
@@ -301,6 +301,70 @@ class KeyStashPersistenceTest(unittest.TestCase):
         finally:
             Fps30._active = None
             Fps30.set_persistence(None)
+
+    def test_an_empty_stash_takes_a_new_rate_and_writes_nothing(self):
+        """An empty stash holds no key time: a rate change makes the new rate
+        its own without a write (the shared scene hook now reaches it), so a
+        clip stashed next is saved under the rate its times were read at.
+        Bug: it kept the rate it opened at, and a reopen rescaled the clip."""
+
+        class Clock(KeyStash):
+            HOST = _FakeHost(fps=24.0)
+
+        backend = _MemoryBackend()
+        Clock.set_persistence(backend)
+        try:
+            store = Clock.active()
+            Clock.HOST.fps = 30.0
+            store.rescale_to_fps(30.0)
+            self.assertEqual(backend.saves, 0)
+            store.add_clip(["|a"], _curves(("|a", "tx", [30, 60])))
+            Clock.invalidate()
+            self.assertEqual(Clock.active().clips[0].times, [30, 60])
+        finally:
+            Clock._active = None
+            Clock.set_persistence(None)
+
+    def test_a_loaded_record_with_no_clips_takes_the_scenes_rate(self):
+        class Fps30(KeyStash):
+            HOST = _FakeHost(fps=30.0)
+
+        backend = _MemoryBackend(KeyStash(scene_fps=24.0).to_dict())
+        Fps30.set_persistence(backend)
+        try:
+            store = Fps30.active()
+            self.assertEqual(store.scene_fps, 30.0)
+            store.add_clip(["|a"], _curves(("|a", "tx", [30])))
+            self.assertEqual(backend.data["scene_fps"], 30.0)
+        finally:
+            Fps30._active = None
+            Fps30.set_persistence(None)
+
+    def test_a_write_queued_before_a_scene_change_is_dropped(self):
+        """A stash another took the place of writes nothing: its flush queued
+        on idle landed in the next scene's record (bug)."""
+        queue = []
+
+        class _Idle(_FakeHost):
+            def schedule_flush(self, store):
+                queue.append(store._flush_dirty)
+
+        class Deferred(KeyStash):
+            HOST = _Idle()
+
+        backend = _MemoryBackend()
+        Deferred.set_persistence(backend)
+        try:
+            Deferred.active().add_clip(["|a"], _curves(("|a", "tx", [1, 2])))
+            backend.data = KeyStash().to_dict()  # scene B opened: no clips
+            Deferred.invalidate()
+            self.assertEqual(Deferred.active().clips, [])
+            for flush in queue:
+                flush()
+            self.assertEqual(backend.data["clips"], [])
+        finally:
+            Deferred._active = None
+            Deferred.set_persistence(None)
 
     def test_rescale_is_noop_for_same_fps(self):
         store = KeyStash(scene_fps=24.0)

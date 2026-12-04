@@ -210,7 +210,7 @@ class TestProcessBatch(unittest.TestCase, _LoggerCaptureMixin):
         count. When the tie resolved to the island colour the mask inverted,
         the retry filled the ISLANDS, and process_batch still returned RETRIED:
         destroyed maps reported as a successful recovery. (Worse than the older
-        behaviour, which failed loudly with MASK_FAILURE.)
+        behavior, which failed loudly with MASK_FAILURE.)
         """
         a = self._edge_island(range(0, 6))
         b = self._edge_island(range(10, 16))
@@ -332,7 +332,7 @@ class TestProcessBatch(unittest.TestCase, _LoggerCaptureMixin):
 
     def test_16bit_height_is_rescaled_not_clipped(self):
         """Regression: Painter exports Height as ``I;16``. Pillow's I;16 ->
-        L/RGBA convert CLIPS at 255, so a mid-grey (~32767) height map
+        L/RGBA convert CLIPS at 255, so a mid-gray (~32767) height map
         loaded as solid white, its bg looked uniform, the composite came
         out white and the mask seeded from it was empty — every masked
         type then filled solid with its default bg."""
@@ -380,7 +380,7 @@ class TestProcessBatch(unittest.TestCase, _LoggerCaptureMixin):
 
     def test_masks_union_all_types_and_tolerate_content_in_corners(self):
         """Regression (Painter export, padding off): Height's flat content
-        equals its grey bg, so a mask keyed off Height alone covered ~5% of
+        equals its gray bg, so a mask keyed off Height alone covered ~5% of
         the islands and every map came out ~85% default bg. Base_Color has
         a real black bg but islands touch two corners, so its bg was never
         detected. Masks must be the UNION over every type of
@@ -388,7 +388,7 @@ class TestProcessBatch(unittest.TestCase, _LoggerCaptureMixin):
         + dominance rather than four identical corners."""
         size = (16, 16)
         # Two disjoint islands: A = cols 0-6, B = cols 9-15, all rows.
-        # Height: everything mid-grey (flat), one bump per island.
+        # Height: everything mid-gray (flat), one bump per island.
         h_a = Image.new("L", size, 127)
         h_a.putpixel((2, 2), 200)
         h_b = Image.new("L", size, 127)
@@ -840,7 +840,7 @@ class TestSeedMasks(unittest.TestCase, _LoggerCaptureMixin):
         """Mirror of test_solid_bg_tolerates_content_in_corners, with the
         content strip on the LEFT so it is the first corner scanned.
 
-        Both colours hold exactly two corners, so corner count ties. The old
+        Both colors hold exactly two corners, so corner count ties. The old
         tie-break was ``max()``, which returns the FIRST maximum -- i.e. scan
         order -- so the 40% content strip won and the mask came out inverted:
         the composite fills the islands instead of the background, and because
@@ -861,8 +861,8 @@ class TestSeedMasks(unittest.TestCase, _LoggerCaptureMixin):
     def test_a_transparent_bg_is_found_whatever_rgb_lies_under_it(self):
         """Bug (found recording the app's demo, 11-29): a transparent background is keyed on alpha alone, as the
         docstring says, since exporters write arbitrary RGB under alpha 0 (a Painter export with "Dilation +
-        transparent" padding writes the dilated colours there). The corners were counted by their whole RGBA, so
-        four transparent corners with four colours under them pooled into nothing and no background was found."""
+        transparent" padding writes the dilated colors there). The corners were counted by their whole RGBA, so
+        four transparent corners with four colors under them pooled into nothing and no background was found."""
         a = np.zeros((10, 10, 4), dtype=np.uint8)
         a[2:8, 2:8] = (200, 40, 40, 255)  # an island, 36%
         for i, (y, x) in enumerate([(0, 0), (0, 9), (9, 0), (9, 9)]):
@@ -1287,8 +1287,8 @@ class TestNormalOutputMode(unittest.TestCase, _LoggerCaptureMixin):
         one order the bad write is masked by the map that follows it, so a
         single-order test silently passes even with the guard removed.
         """
-        # An off-centre green so an inversion is unmistakable: invert_channels
-        # would turn 60 into 195, not a neighbouring value.
+        # An off-center green so an inversion is unmistakable: invert_channels
+        # would turn 60 into 195, not a neighboring value.
         green = 60
         dx = self._write_normal("Normal_DirectX", green=green)
         gl = self._write_normal("Normal_OpenGL", green=green)

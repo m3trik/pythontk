@@ -50,11 +50,11 @@ logger = logging.getLogger(__name__)
 
 @dataclass(frozen=True)
 class Codec:
-    """Pluggable (de)serialiser for a :class:`PresetStore`'s on-disk format.
+    """Pluggable (de)serializer for a :class:`PresetStore`'s on-disk format.
 
     *load* parses file text into a dict, *dump* renders a dict back to text, and
     *ext* is the file extension (with leading dot).  The default
-    :data:`JSON_CODEC` preserves the historical JSON behaviour; a caller needing
+    :data:`JSON_CODEC` preserves the historical JSON behavior; a caller needing
     another format (e.g. mayatk's YAML behavior templates) injects its own, so
     pythontk itself stays dependency-free.
     """
@@ -64,7 +64,7 @@ class Codec:
     dump: Callable[[Any], str]
 
     def __post_init__(self):
-        # Honour the documented "with leading dot" contract leniently: a caller
+        # Honor the documented "with leading dot" contract leniently: a caller
         # injecting ``Codec("yaml", …)`` gets ``.yaml`` rather than a dotless
         # extension that would silently break path-building / discovery globs.
         if self.ext and not self.ext.startswith("."):
@@ -79,7 +79,7 @@ JSON_CODEC = Codec(
 
 # Sidecar (in ``user_dir``) recording the last-selected preset name, so a GUI
 # can restore the *active* preset across sessions and a headless runner can
-# honour "last used". A dotfile with no ``.json`` extension so the ``*.json``
+# honor "last used". A dotfile with no ``.json`` extension so the ``*.json``
 # discovery glob never picks it up (same convention as ``.migrated``).
 ACTIVE_SENTINEL = ".active"
 
@@ -229,7 +229,7 @@ class PresetStore(_PresetStoreInternal):
         user_dir: Explicit writable directory. When omitted it is derived from
             *package*/*name* under :func:`user_config_root`. (uitk passes its own
             already-migrated dir here so both layers agree.)
-        codec: On-disk (de)serialiser (see :class:`Codec`). Defaults to
+        codec: On-disk (de)serializer (see :class:`Codec`). Defaults to
             :data:`JSON_CODEC`; pass a YAML codec to back ``*.yaml`` templates.
         mark: Write the ``.domain`` marker that lets ``PresetLibrary`` find
             this store (once per process, only when the folder exists).

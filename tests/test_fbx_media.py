@@ -6,7 +6,7 @@ The fixture is a synthetic 7700 FBX built the way the SDK lays one out
 (64-bit records, nested NULL sentinels, the 16-byte footer id, 16-byte
 alignment padding, version echo, magic). The round-trip identity that pins
 the writer here was also checked by hand against two Maya-written files
-(a 21 MB rigged prop and a 366 MB production assembly): both re-serialised
+(a 21 MB rigged prop and a 366 MB production assembly): both re-serialized
 byte for byte.
 """
 
@@ -202,7 +202,7 @@ SDK_IDS = (
 def _scene_info(rows):
     """The ``SceneInfo`` a writer puts in ``FBXHeaderExtension``, its
     ``Properties70`` *rows* ``{name: text}`` (``KString`` each, a ``*Url`` one
-    labelled ``Url``, as Maya writes them)."""
+    labeled ``Url``, as Maya writes them)."""
     props = [
         ("P", [key.encode(), b"KString", b"Url" if key.endswith("Url") else b"", b"", value.encode()], [])
         for key, value in rows.items()
@@ -863,7 +863,7 @@ class FbxMediaTestCase(unittest.TestCase):
 
     def test_downsize_resamples_a_normal_map_as_one(self):
         """A map the registry names a normal map is resized in float and
-        renormalised (``ImgUtils.resize_image(normal_map=True)``): this pass
+        renormalized (``ImgUtils.resize_image(normal_map=True)``): this pass
         is where the pipeline's normals actually shrink, so the GLB texture
         pass after it never resamples them again."""
         from PIL import Image
@@ -891,6 +891,33 @@ class FbxMediaTestCase(unittest.TestCase):
         # The same pixels named as colour take the plain resample.
         with Image.open(io.BytesIO(payloads["crease_Base_Color.png"])) as image:
             self.assertGreater(unit_length_error(image), 0.1)
+
+    def test_downsize_keeps_a_cutouts_edge(self):
+        """A map the registry says holds Opacity in its alpha (an
+        Albedo_Transparency) is resized as a cutout
+        (``ImgUtils.resize_image(alpha_is_transparency=True)``): the color
+        under its holes is filled first, so its edge keeps its color. A data
+        alpha resizes straight. Added: 2026-12-03"""
+        from PIL import Image
+        from conftest import cutout_map, edge_darkening
+
+        buffer = io.BytesIO()
+        cutout_map((64, 64)).save(buffer, format="PNG")
+        src = build_fbx(
+            os.path.join(self.dir, "cutouts.fbx"),
+            {
+                "leaf_Albedo_Transparency.png": buffer.getvalue(),
+                "leaf_Metallic_Smoothness.png": buffer.getvalue(),
+            },
+        )
+        out = os.path.join(self.dir, "cutouts_small.fbx")
+        self.assertEqual(FbxMedia.downsize(src, out, max_size=27)["resized"], 2)
+        payloads = ExpandGrayscaleTestCase._payloads(out)
+        with Image.open(io.BytesIO(payloads["leaf_Albedo_Transparency.png"])) as image:
+            self.assertEqual(image.size, (27, 27))
+            self.assertLessEqual(edge_darkening(image), 1)
+        with Image.open(io.BytesIO(payloads["leaf_Metallic_Smoothness.png"])) as image:
+            self.assertGreater(edge_darkening(image), 20)
 
     def test_zero_ceiling_and_exempt_names_write_nothing(self):
         out = os.path.join(self.dir, "untouched.fbx")
@@ -1470,7 +1497,7 @@ class MergeTakesTestCase(unittest.TestCase):
             )
 
     #: Maya's computed tangents as its exporter writes them: cubic keys whose
-    #: slopes the importer recomputes from the neighbouring keys.
+    #: slopes the importer recomputes from the neighboring keys.
     COMPUTED = {
         "spline": CUBIC | AUTO | TIME_INDEPENDENT,
         "clamped": CUBIC | AUTO | TIME_INDEPENDENT | CLAMP,
@@ -1480,10 +1507,10 @@ class MergeTakesTestCase(unittest.TestCase):
     def test_each_take_plays_its_own_tangents_beside_a_boundary(self):
         """Bug (review 2026-10-12): a take's last key and the next take's first
         key are end keys alone, and merged each gained the other as its
-        neighbour, so the importer recomputed their tangents and every edge
+        neighbor, so the importer recomputed their tangents and every edge
         segment changed shape -- auto tangents, take A at 7.5 played 8.19
         alone and 6.32 merged.
-        Fixed: 2026-10-13 -- each key whose neighbours the merge changed is
+        Fixed: 2026-10-13 -- each key whose neighbors the merge changed is
         written with the slopes it plays alone (a user tangent, broken where
         its sides differ)."""
         a = [(1, 0.0), (4, 6.0), (8, 2.0), (10, 9.0)]
@@ -3418,7 +3445,7 @@ class SplitPivotInstancesTestCase(unittest.TestCase):
 
 
 def build_placeholder_fbx(path: str, record, material="NS:openpbr_MAT") -> str:
-    """An FBX as Maya writes an openPBRSurface: a grey Lambert placeholder
+    """An FBX as Maya writes an openPBRSurface: a gray Lambert placeholder
     (DiffuseColor 0.5, no transparency), its ``materials`` record on the
     ``data_export`` carrier."""
 
@@ -3474,7 +3501,7 @@ class StateMaterialsTestCase(unittest.TestCase):
     """``state_materials``: the FBX states each material as its ``materials``
     record does, so a reader of the file's own materials sees its colour.
     Measured 2026-10-05 (Maya 2025 -> Unity): an openPBRSurface reached the
-    FBX as a grey Lambert placeholder, and Unity's own import showed it grey.
+    FBX as a gray Lambert placeholder, and Unity's own import showed it gray.
     Added: 2026-10-31"""
 
     def setUp(self):

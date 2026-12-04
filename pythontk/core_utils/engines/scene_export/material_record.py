@@ -11,7 +11,7 @@ image, glTF's own layout (roughness G, metal B, occlusion R when packed with
 them); a UV transform rides ``KHR_texture_transform``, an unlit surface
 ``KHR_materials_unlit``, and emission above 1 ``KHR_materials_emissive_strength``
 (``emissiveFactor`` is capped at 1). Images are named by file name (``uri``),
-the files travelling with the delivery. So the Khronos glTF Validator checks
+the files traveling with the delivery. So the Khronos glTF Validator checks
 the record as it stands, any glTF reader reads it, and the GLB build copies
 it (``MeshConvert.apply_glb_materials``) instead of translating it: an FBX
 carries the record by name on its carrier, each material's ``name`` the FBX
@@ -48,6 +48,7 @@ validator cannot read it, and every reader translated it its own way).
 """
 
 import hashlib
+import json
 import math
 import os
 from dataclasses import dataclass
@@ -386,10 +387,13 @@ class MaterialFamilies:
       Surface, aiStandardSurface, openPBR, Blender's Principled):
       ``base_color``, ``base_weight``, ``metallic``, ``roughness``,
       ``emission_color``, ``emission_weight``, ``opacity`` (its scalar part,
-      or the opacity colour: :meth:`opacity_scalar`), ``opacity_driven``,
+      or the opacity color: :meth:`opacity_scalar`), ``opacity_driven``,
       ``transmission`` (its weight: the record states none, and says so), and
       optionally ``alpha_mode`` / ``alpha_cutoff``, ``normal_scale`` and
-      ``uv_offset`` / ``uv_scale`` (the maps' UV transform);
+      ``uv_offset`` / ``uv_scale`` (the maps' UV transform); and the lobes'
+      values a hand-off carries and the record does not state, by OpenPBR's
+      own parameter names (``specular_weight``, ``coat_roughness``, ...:
+      :attr:`VALUE_CHANNELS`);
     - ``stingray_pbs`` -- a StingrayPBS by its own attribute names
       (``use_color_map``, ``base_color``, ``emissive_intensity``, the opacity
       graph's ``opacity`` or ``mask_threshold``, ``uv_offset``,
@@ -446,6 +450,13 @@ class MaterialFamilies:
             "double_sided",
             "uv_offset",
             "uv_scale",
+            "specular_weight",
+            "specular_color",
+            "specular_ior",
+            "coat_weight",
+            "coat_color",
+            "coat_roughness",
+            "coat_ior",
         ),
         "stingray_pbs": (
             "use_color_map",
@@ -476,6 +487,45 @@ class MaterialFamilies:
             "Shininess",
         ),
         "unlit": ("color", "opacity", "opacity_driven"),
+    }
+
+    #: Family -> the values a hand-off carries (``MaterialWalk`` reads them off
+    #: a shader by its host's table, and an engine sets them by the same), each
+    #: by the logical channel whose map stands in for it: a value is never read
+    #: from, or set on, a channel a map drives. ``None``: a weight or an index
+    #: no channel of a reading holds, so it is carried beside any map.
+    #:
+    #: Each is in OpenPBR's unit and range, but the emission weight (below).
+    #: The names the family had are kept; a lobe's are OpenPBR's own. Beside
+    #: each: OpenPBR's parameter where the name differs, then the ratified
+    #: glTF property that states the same, and where the two differ.
+    VALUE_CHANNELS: Dict[str, Dict[str, Optional[str]]] = {
+        "pbr": {
+            "base_color": "baseColor",  # baseColorFactor's RGB
+            "base_weight": None,  # glTF has none: its base color is the product
+            "metallic": "metallic",  # base_metalness; metallicFactor
+            "roughness": "roughness",  # specular_roughness; roughnessFactor
+            "emission_color": "emission",  # emissiveFactor
+            # What the emission color is multiplied by, 1 showing it as it
+            # is: Standard Surface's emission weight, a Principled BSDF's
+            # strength, KHR_materials_emissive_strength (a multiplier with no
+            # unit). OpenPBR's emission_luminance is in nits, a thousand of
+            # them rendering as a weight of 1: a host whose shader holds nits
+            # states that scale in its table's row.
+            "emission_weight": None,
+            "opacity": "opacity",  # geometry_opacity; baseColorFactor's alpha
+            # transmission_weight; KHR_materials_transmission.transmissionFactor
+            "transmission": "transmission",
+            # KHR_materials_specular.specularFactor (a texture holds it in its alpha)
+            "specular_weight": "specularWeight",
+            "specular_color": "specular",  # KHR_materials_specular.specularColorFactor
+            "specular_ior": None,  # KHR_materials_ior.ior
+            "coat_weight": "coat",  # KHR_materials_clearcoat.clearcoatFactor
+            "coat_color": "coatColor",  # glTF has none: its coat has no color
+            # KHR_materials_clearcoat.clearcoatRoughnessFactor
+            "coat_roughness": "coatRoughness",
+            "coat_ior": None,  # glTF has none: its coat's index is 1.5
+        },
     }
 
     #: The conversion of FBX's legacy models: FBX2glTF's (Phong and Blinn
@@ -519,6 +569,22 @@ class MaterialFamilies:
     #: The extensions the record may use, by what states them.
     UNLIT_EXTENSION = "KHR_materials_unlit"
     STRENGTH_EXTENSION = "KHR_materials_emissive_strength"
+
+    #: The ratified lobe extensions :meth:`gltf_props` reads a ``pbr`` value
+    #: from (:attr:`VALUE_CHANNELS`): ``{extension: ((property, its texture,
+    #: value, glTF's default, components), ...)}``.
+    _GLTF_LOBES: Dict[str, Tuple[Tuple[str, Optional[str], str, float, int], ...]] = {
+        "KHR_materials_transmission": (("transmissionFactor", "transmissionTexture", "transmission", 0.0, 1),),
+        "KHR_materials_specular": (
+            ("specularFactor", "specularTexture", "specular_weight", 1.0, 1),
+            ("specularColorFactor", "specularColorTexture", "specular_color", 1.0, 3),
+        ),
+        "KHR_materials_ior": (("ior", None, "specular_ior", 1.5, 1),),
+        "KHR_materials_clearcoat": (
+            ("clearcoatFactor", "clearcoatTexture", "coat_weight", 0.0, 1),
+            ("clearcoatRoughnessFactor", "clearcoatRoughnessTexture", "coat_roughness", 0.0, 1),
+        ),
+    }
     TRANSFORM_EXTENSION = "KHR_texture_transform"
 
     #: The packed image's name: its sources' base name and this suffix -- the
@@ -569,26 +635,131 @@ class MaterialFamilies:
                 as the record does, and keeps a path in ``sources`` (``{file
                 name: path}``), where a packer reads it.
             unlit: The scene shades it unlit whatever it wears (a projected
-                shadow's plane): its base colour and opacity alone.
+                shadow's plane): its base color and opacity alone.
             notes: Where a sentence about what the record cannot state goes
                 (a glass's transmission); dropped when ``None``.
+
+        The older spelling of :meth:`statement`: a reading whose every map
+        drives its channel with the whole image.
 
         Raises:
             KeyError: *family* is not a :attr:`FAMILIES` key.
         """
+        return cls.statement(
+            {
+                "name": name,
+                "family": family,
+                "props": props or {},
+                "maps": [
+                    {"channel": channel, "file": image}
+                    for channel, image in (maps or {}).items()
+                ],
+                "unlit": unlit,
+            },
+            notes=notes,
+        )
+
+    #: The output of an image glTF itself reads a role from; a role not here
+    #: glTF reads from the whole image.
+    GLTF_OUTPUTS: Dict[str, str] = {
+        "ambientOcclusion": "r",
+        "roughness": "g",
+        "metallic": "b",
+        "opacity": "a",
+    }
+
+    #: The roles a delivery packs into one generated image, by the statement
+    #: field each one's map is named in. The pack reads each as its reading
+    #: states (:meth:`read_of`), so a map of these is stated however the graph
+    #: reads it.
+    PACKED_FIELDS: Dict[str, str] = {
+        "ambientOcclusion": "occlusionTexture",
+        "roughness": "roughnessTexture",
+        "metallic": "metallicTexture",
+    }
+
+    @classmethod
+    def read_of(cls, stated: Mapping[str, Any]) -> Dict[str, Any]:
+        """How a reading's map reaches its channel, where that is more than
+        the whole image as it is: the one component read (``output``: ``r``,
+        ``g``, ``b`` or ``a``) and the ``scale`` and ``bias`` on it off 1 and
+        0 (an inversion is -1 and 1). Empty for the whole image."""
+        found: Dict[str, Any] = {}
+        if stated.get("output") in ("r", "g", "b", "a"):
+            found["output"] = stated["output"]
+        scale = cls.as_float(stated.get("scale"), 1.0)
+        bias = cls.as_float(stated.get("bias"), 0.0)
+        if scale != 1.0:
+            found["scale"] = scale
+        if bias != 0.0:
+            found["bias"] = bias
+        return found
+
+    @classmethod
+    def gltf_holds(cls, stated: Mapping[str, Any]) -> bool:
+        """Whether glTF can state a reading's map as the graph has it: read
+        whole, or by the output glTF itself reads that role from (occlusion R,
+        roughness G, metal B, opacity A), with no scale or bias on it -- an
+        inverted map, or a role read from another component, is no glTF map."""
+        read = cls.read_of(stated)
+        return not read or read == {"output": cls.GLTF_OUTPUTS.get(stated.get("channel"))}
+
+    @classmethod
+    def statement(
+        cls, reading: Mapping[str, Any], *, notes: Optional[List[str]] = None
+    ) -> Dict[str, Any]:
+        """The STATEMENT of a material's *reading* (``MaterialReading``: its
+        name, family, values and each image by the channel it drives).
+
+        What a delivery states of it. A roughness, metal or occlusion map
+        (:attr:`PACKED_FIELDS`) is stated however the graph reads it, with that
+        read in ``reads`` (``{channel: read}``, :meth:`read_of`; absent for the
+        whole image): the record packs those roles into a generated image, and
+        the pack reads each as stated. Any other map is stated only where glTF
+        holds it as the graph has it (:meth:`gltf_holds`), else left out and
+        said in *notes*; a tiled image is stated by one of its tiles, and that
+        is said too; and a channel glTF's model has no role for
+        (:attr:`MAP_CHANNELS` aside) is not stated, as it never was. What binds
+        a reading to a scene (its objects, its carrier's name for it) is a
+        hand-off's, and no part of a statement. *reading* is left as it was.
+
+        Parameters:
+            reading: A ``MaterialReading``'s mapping.
+            notes: Where a sentence about what the record cannot state goes;
+                dropped when ``None``.
+
+        Raises:
+            KeyError: Its family is not a :attr:`FAMILIES` key.
+        """
+        family, name = reading.get("family"), reading.get("name")
+        props = reading.get("props") or {}
+        unlit = bool(reading.get("unlit"))
         method = cls.FAMILIES.get(family)
         if method is None:
             raise KeyError(
                 f"{family!r} is no material family (known: {', '.join(cls.FAMILIES)})."
             )
-        given = {
-            channel: str(image)
-            for channel, image in (maps or {}).items()
-            if channel in cls.MAP_CHANNELS and image
-        }
+        given: Dict[str, str] = {}
+        reads: Dict[str, Dict[str, Any]] = {}
+        for stated in reading.get("maps") or ():
+            channel, image = stated.get("channel"), stated.get("file")
+            if channel not in cls.MAP_CHANNELS or not image:
+                continue
+            if channel in cls.PACKED_FIELDS:
+                reads[channel] = cls.read_of(stated)
+            elif not cls.gltf_holds(stated):
+                if notes is not None:
+                    notes.append(
+                        f"Material {name}: its {channel} map {cls.file_name(image)} is read "
+                        "in a way glTF cannot state (inverted, scaled, or from another "
+                        "component of the image); it is left out."
+                    )
+                continue
+            given[channel] = cls._one_tile(str(image), channel, name, notes)
         files = {channel: cls.file_name(image) for channel, image in given.items()}
         found = getattr(cls, method)(props or {}, files)
         found["name"] = name
+        found["reads"] = reads
         sources = {
             cls.file_name(image): image
             for image in given.values()
@@ -608,6 +779,26 @@ class MaterialFamilies:
             if notes is not None:
                 notes.append(f"Material {name}: {sentence}")
         return cls.finish(found)
+
+    @classmethod
+    def _one_tile(
+        cls, image: str, channel: str, name: Any, notes: Optional[List[str]]
+    ) -> str:
+        """*image* as one file: itself, or the one tile a tile set is stated
+        by (``TiledPath.representative``: its first on disk, else the first
+        tile's name), said in *notes*. glTF holds one image per map."""
+        from pythontk.file_utils.tiled_path import TiledPath
+
+        one = TiledPath.representative(image)
+        if not one or one == image:
+            return image
+        if notes is not None:
+            notes.append(
+                f"Material {name}: its {channel} map {cls.file_name(image)} is a tile "
+                f"set; glTF holds one image per map, so its tile {cls.file_name(one)} "
+                "alone is stated."
+            )
+        return one
 
     @classmethod
     def finish(cls, entry: Mapping[str, Any]) -> Dict[str, Any]:
@@ -648,6 +839,16 @@ class MaterialFamilies:
             kept = {k: str(v) for k, v in sources.items() if k in named and v}
             if kept:
                 out["sources"] = kept
+        reads = entry.get("reads")
+        if isinstance(reads, Mapping):
+            stated = {
+                channel: cls.read_of(read)
+                for channel, read in reads.items()
+                if isinstance(read, Mapping) and out.get(cls.PACKED_FIELDS.get(channel))
+            }
+            stated = {channel: read for channel, read in stated.items() if read}
+            if stated:
+                out["reads"] = stated
         scale = cls.as_float(entry.get("normalScale"), 1.0)
         if out.get("normalTexture") and scale != 1.0:
             out["normalScale"] = scale
@@ -875,6 +1076,161 @@ class MaterialFamilies:
         return document.payload()
 
     @classmethod
+    def from_gltf(
+        cls,
+        gltf: Mapping[str, Any],
+        names: Optional[Mapping[int, str]] = None,
+        images: Optional[Mapping[int, str]] = None,
+    ) -> Dict[str, Any]:
+        """The record a glTF document's materials state.
+
+        glTF leaves a default unsaid; a record states every value its readers
+        require (:class:`MaterialEntry`), so each material is written out with
+        glTF 2.0's defaults -- base color white, metal and roughness 1, no
+        emission, ``OPAQUE``, single sided, a ``MASK``'s cutoff 0.5 -- its
+        textures and samplers with it, each image by a file name. A texture
+        whose image has no file name is left out. *gltf* is left as it was.
+
+        Parameters:
+            gltf: A glTF 2.0 document (a GLB's JSON, ``UsdMaterials.read``'s).
+            names: ``{material index: name}``: state these materials alone,
+                under these names (a converter's own names for them); every
+                named material under its own name when ``None``.
+            images: ``{image index: file name}`` the delivery carries each
+                image as; an image it does not name takes its ``uri``'s file
+                name, else its ``name``.
+
+        Returns:
+            The record's payload, version stamped (as :meth:`payload`'s).
+        """
+        import copy
+
+        stated_images = []
+        for index, image in enumerate(gltf.get("images") or []):
+            image = image if isinstance(image, Mapping) else {}
+            uri = str(image.get("uri") or "")
+            own = cls.file_name(uri) if uri and not uri.startswith("data:") else str(image.get("name") or "")
+            stated_images.append({"uri": (images or {}).get(index) or own})
+        textures = []
+        for texture in gltf.get("textures") or []:
+            texture = dict(texture) if isinstance(texture, Mapping) else {}
+            carried = texture.pop("extensions", None) or {}
+            if "source" not in texture:  # a KTX2 / WebP source, carried decoded
+                for extension in carried.values():
+                    if isinstance(extension, Mapping) and "source" in extension:
+                        texture["source"] = extension["source"]
+                        break
+            textures.append(texture)
+        like = {"textures": textures, "images": stated_images, "samplers": gltf.get("samplers") or []}
+        materials = gltf.get("materials") or []
+        if names is None:
+            names = {i: m.get("name") for i, m in enumerate(materials) if isinstance(m, Mapping)}
+        document = _Document(None, None)
+        for index, name in names.items():
+            if not name or not 0 <= index < len(materials):
+                continue
+            material = copy.deepcopy(dict(materials[index]))
+            material["name"] = str(name)
+            pbr = material.setdefault("pbrMetallicRoughness", {})
+            pbr["baseColorFactor"] = cls.as_floats(pbr.get("baseColorFactor"), 4, 1.0)
+            pbr["metallicFactor"] = cls.as_float(pbr.get("metallicFactor"), 1.0)
+            pbr["roughnessFactor"] = cls.as_float(pbr.get("roughnessFactor"), 1.0)
+            material["emissiveFactor"] = cls.as_floats(material.get("emissiveFactor"), 3, 0.0)
+            material["alphaMode"] = material.get("alphaMode") or "OPAQUE"
+            if material["alphaMode"] == "MASK":
+                material["alphaCutoff"] = cls.as_float(material.get("alphaCutoff"), 0.5)
+            else:
+                material.pop("alphaCutoff", None)
+            material["doubleSided"] = bool(material.get("doubleSided"))
+            document.add_material(material, like)
+        return document.payload()
+
+    @classmethod
+    def gltf_props(
+        cls, material: Mapping[str, Any], notes: Optional[List[str]] = None
+    ) -> Dict[str, Any]:
+        """A glTF material's factors as the ``pbr`` family's values (a
+        reading's ``props``, :attr:`VALUE_CHANNELS`): the other way of what
+        :meth:`statement` states of them, with glTF 2.0's defaults for what
+        the material leaves unsaid.
+
+        A factor with no texture is the value. A factor over its texture is
+        the weight beside the map where the family holds one, by its peak
+        (a statement writes the base weight over a color map, and the emission
+        weight over a glow map, as a gray factor): never a value in the map's
+        place. The emissive strength multiplies either. An opacity is the
+        base color's alpha where the material blends and no texture gives it
+        (a cutout's is its map's; an opaque material's alpha is ignored, as
+        glTF says). The ratified lobe extensions the family holds a value of
+        are read as the core is (:attr:`_GLTF_LOBES`); any other extension of
+        the material (unlit, the archived specular-glossiness, sheen) is said,
+        not carried.
+
+        Parameters:
+            material: One of a glTF 2.0 document's ``materials``.
+            notes: Where a sentence goes, led by its channel or extension, for
+                what no value holds: a factor over its texture (a tint, a
+                metal, roughness or alpha factor other than 1), a lobe's
+                texture (no reader carries one), an extension; dropped when
+                ``None``.
+        """
+        pbr = material.get("pbrMetallicRoughness") or {}
+        base = cls.as_floats(pbr.get("baseColorFactor"), 4, 1.0)
+        glow = cls.as_floats(material.get("emissiveFactor"), 3, 0.0)
+        blends = material.get("alphaMode") == "BLEND"
+        strength = cls.as_float(
+            ((material.get("extensions") or {}).get(cls.STRENGTH_EXTENSION) or {}).get("emissiveStrength"), 1.0
+        )
+        held: Dict[str, Any] = {}
+
+        def unsaid(channel: str, factor: Any) -> None:
+            if notes is not None:
+                notes.append(f"{channel}: its factor over its texture is not carried ({factor})")
+
+        def weight(channel: str, color: List[float]) -> float:
+            """*color*'s peak, as the weight beside a map; a tint is unsaid."""
+            if max(color) - min(color) > 1e-6:
+                unsaid(channel, color)
+            return max(color)
+
+        if pbr.get("baseColorTexture"):
+            held["base_weight"] = weight("baseColor", base[:3])
+            if material.get("alphaMode", "OPAQUE") != "OPAQUE" and abs(base[3] - 1.0) > 1e-6:
+                unsaid("opacity", base[3])
+        else:
+            held["base_color"] = base[:3]
+            if blends:
+                held["opacity"] = base[3]
+        for value, field in (("metallic", "metallicFactor"), ("roughness", "roughnessFactor")):
+            factor = cls.as_float(pbr.get(field), 1.0)
+            if not pbr.get("metallicRoughnessTexture"):
+                held[value] = factor
+            elif abs(factor - 1.0) > 1e-6:
+                unsaid(value, factor)
+        if material.get("emissiveTexture"):
+            held["emission_weight"] = strength * weight("emission", glow)
+        else:
+            held.update(emission_color=glow, emission_weight=strength)
+        for name, extension in (material.get("extensions") or {}).items():
+            if name not in cls._GLTF_LOBES:
+                if name != cls.STRENGTH_EXTENSION and notes is not None:
+                    notes.append(f"{name}: not carried")
+                continue
+            extension = extension if isinstance(extension, Mapping) else {}
+            for field, texture, value, default, size in cls._GLTF_LOBES[name]:
+                stated = extension.get(field)
+                factor = cls.as_floats(stated, size, default) if size > 1 else cls.as_float(stated, default)
+                if not (texture and extension.get(texture)):
+                    held[value] = factor
+                elif notes is not None:  # no reader carries a lobe's map
+                    off = any(abs(f - 1.0) > 1e-6 for f in (factor if size > 1 else [factor]))
+                    notes.append(
+                        f"{cls.VALUE_CHANNELS['pbr'][value] or value}: its texture is not carried"
+                        + (f", nor its factor over it ({factor})" if off else "")
+                    )
+        return held
+
+    @classmethod
     def materials_by_name(
         cls, record: Optional[Mapping[str, Any]]
     ) -> Dict[str, Dict[str, Any]]:
@@ -912,6 +1268,50 @@ class MaterialFamilies:
                 if name and name not in names:
                     names.append(name)
         return names
+
+    @classmethod
+    def locate(
+        cls, names: Iterable[str], search_dirs: Iterable[str] = (), walk_root: str = ""
+    ) -> Tuple[Dict[str, str], List[str], Dict[str, int]]:
+        """Where the files a record names (by FILE NAME) are now: each a pack
+        the latest write made (:meth:`packed_file`, fresher than any same-named
+        file a folder holds), else the first of *search_dirs* holding it, else
+        the one file of that name under *walk_root* (never a guess between
+        same-named copies). The rule every delivery that references or embeds
+        a record's maps resolves them by (``FbxMedia.embed_dependencies``, a
+        USD write's materials).
+
+        Returns:
+            ``({name: path}, [names found nowhere], {name: copies found under
+            walk_root, where more than one})``.
+        """
+        from pythontk.file_utils.file_dependencies import FileDependencies
+
+        dirs = [d for d in search_dirs if d]
+        found: Dict[str, str] = {}
+        missing: List[str] = []
+        for name in names:
+            path = cls.packed_file(name) or next(
+                (p for d in dirs for p in [os.path.join(d, name)] if os.path.isfile(p)),
+                None,
+            )
+            if path is None:
+                missing.append(name)
+            else:
+                found[name] = path
+        twins: Dict[str, int] = {}
+        if missing and walk_root and os.path.isdir(walk_root):
+            hits: Dict[str, List[str]] = {}
+            for hit in FileDependencies.find_files(missing, walk_root):
+                hits.setdefault(os.path.basename(hit).casefold(), []).append(hit)
+            for name in list(missing):
+                paths = hits.get(name.casefold()) or []
+                if len(paths) == 1:
+                    missing.remove(name)
+                    found[name] = paths[0]
+                elif paths:
+                    twins[name] = len(paths)
+        return found, missing, twins
 
     @classmethod
     def material_files(
@@ -978,9 +1378,9 @@ class MaterialFamilies:
           is kept: a constant is the material's, and 1 is matte, the absent
           value itself.
         - ``emissiveTexture``: no emission -- the factor would light the
-          surface the map's colour never reaches (a missing glow map read
+          surface the map's color never reaches (a missing glow map read
           white); its strength goes with it.
-        - any other slot: the map alone (a colour its factor, a flat
+        - any other slot: the map alone (a color its factor, a flat
           normal, no occlusion).
         """
         container = dict((s, c) for c, s in cls.TEXTURE_SLOTS).get(slot)
@@ -1036,20 +1436,36 @@ class MaterialFamilies:
         metallic: Optional[str],
         *,
         unique: bool = False,
+        reads: Optional[Mapping[str, Mapping[str, Any]]] = None,
     ) -> Optional[str]:
         """The file name a pack of these maps is written under: their base
         name (``MapRegistry``'s, of the roughness map, else the metal, else the
         occlusion) and :attr:`PACKED_SUFFIX`, ``.png`` -- or ``None`` with no
         metal or roughness map to pack. *unique* puts a digest of the maps'
-        paths before the suffix: the name a record gives a second pack its
-        base name would collide with."""
+        paths, and of *reads* where they say something
+        (:meth:`pack_metallic_roughness`), before the suffix: the name a
+        record gives a second pack its base name would collide with."""
         if not (roughness or metallic):
             return None
         base = cls._pack_base(occlusion, roughness, metallic)
         if unique:
             key = "|".join(str(p or "") for p in (occlusion, roughness, metallic))
+            key += cls._reads_key(reads)
             base = f"{base}_{hashlib.sha1(key.encode('utf-8')).hexdigest()[:8]}"
         return f"{base}{cls.PACKED_SUFFIX}.png"
+
+    @classmethod
+    def _reads_key(cls, reads: Optional[Mapping[str, Mapping[str, Any]]]) -> str:
+        """*reads* as text, one spelling per meaning: empty where every map is
+        read whole, so a pack of whole images is named and hashed as it
+        always was."""
+        stated = {
+            channel: cls.read_of(read)
+            for channel, read in (reads or {}).items()
+            if channel in cls.PACKED_FIELDS and isinstance(read, Mapping)
+        }
+        stated = {channel: read for channel, read in stated.items() if read}
+        return json.dumps(stated, sort_keys=True) if stated else ""
 
     @classmethod
     def pack_metallic_roughness(
@@ -1060,10 +1476,17 @@ class MaterialFamilies:
         *,
         output_dir: Optional[str] = None,
         name: Optional[str] = None,
+        reads: Optional[Mapping[str, Mapping[str, Any]]] = None,
     ) -> Optional[str]:
         """Pack the maps into one image in glTF's layout -- occlusion R,
         roughness G, metal B, a channel with no map white (its factor carries
         it) -- and return its path, or ``None`` when there is nothing to pack.
+
+        Each map is read as *reads* states it (a reading's own terms,
+        :meth:`read_of`): one component of the image, and a scale and bias on
+        it, so a gloss map packs inverted and a mask's alpha packs as the
+        metal it drives. A map with no read is the whole image, as its name
+        classifies it (below).
 
         The packed image is a DELIVERY file: written into the pack store
         (:attr:`PACK_STORE`, a ``TempArtifacts`` folder per content hash of
@@ -1084,6 +1507,10 @@ class MaterialFamilies:
             output_dir: Where to write; the pack store when ``None``.
             name: The file name to write under; :meth:`packed_name` when
                 ``None``.
+            reads: ``{channel: read}`` by the role's logical channel
+                (:attr:`PACKED_FIELDS`): its ``output`` (``r``, ``g``, ``b``,
+                ``a``), ``scale`` and ``bias``. A read is part of what a pack
+                is: the same files read another way are another pack.
 
         Raises:
             FileNotFoundError: A source map is not a file.
@@ -1099,7 +1526,8 @@ class MaterialFamilies:
                     f"The map {cls.file_name(path)} is not at {path}: relink it, or "
                     "remove it from the material, and export again."
                 )
-        digest = cls._content_hash(sources)
+        how = cls._reads_key(reads)
+        digest = cls._content_hash(sources, how)
         file_name = name or cls.packed_name(*sources)
         if output_dir:
             folder = output_dir
@@ -1119,7 +1547,7 @@ class MaterialFamilies:
             except OSError:
                 pass
         else:
-            cls._write_pack(path, sources, digest)
+            cls._write_pack(path, sources, digest, json.loads(how) if how else {})
         if not output_dir:
             cls._packed[file_name.casefold()] = path
         return path
@@ -1135,14 +1563,15 @@ class MaterialFamilies:
         return path if path and os.path.isfile(path) else None
 
     @classmethod
-    def _content_hash(cls, sources: Tuple[Optional[str], ...]) -> str:
+    def _content_hash(cls, sources: Tuple[Optional[str], ...], how: str = "") -> str:
         """The SHA-256 of *sources*' bytes by role (occlusion, roughness,
-        metal) and :attr:`PACK_FORMAT`: what a pack of them is.
+        metal), :attr:`PACK_FORMAT` and *how* they are read
+        (:meth:`_reads_key`; empty for whole images): what a pack of them is.
 
         Raises:
             OSError: A source cannot be read.
         """
-        digest = hashlib.sha256(cls.PACK_FORMAT.encode("utf-8"))
+        digest = hashlib.sha256((cls.PACK_FORMAT + how).encode("utf-8"))
         for role, path in zip("ORM", sources):
             digest.update(role.encode("ascii"))
             if not path:
@@ -1155,8 +1584,15 @@ class MaterialFamilies:
         return digest.hexdigest()
 
     @classmethod
-    def _write_pack(cls, path: str, sources: Tuple[Optional[str], ...], stamp: str) -> None:
-        """Write the pack of *sources* to *path*, stamped, atomically.
+    def _write_pack(
+        cls,
+        path: str,
+        sources: Tuple[Optional[str], ...],
+        stamp: str,
+        reads: Optional[Mapping[str, Mapping[str, Any]]] = None,
+    ) -> None:
+        """Write the pack of *sources* to *path*, stamped, atomically, each
+        read as *reads* states it (:meth:`_read_band`).
 
         Raises:
             OSError: A source cannot be read as an image, or *path* cannot be
@@ -1169,7 +1605,12 @@ class MaterialFamilies:
 
         try:
             image = MapFactory.pack_orm_texture(
-                *sources, save=False, fill_values={"R": 255, "G": 255, "B": 255}
+                *(
+                    cls._read_band(source, (reads or {}).get(channel))
+                    for channel, source in zip(cls.PACKED_FIELDS, sources)
+                ),
+                save=False,
+                fill_values={"R": 255, "G": 255, "B": 255},
             )
         except Exception as error:  # noqa: BLE001 -- Pillow raises its own kinds
             raise OSError(
@@ -1191,6 +1632,29 @@ class MaterialFamilies:
                 f"({error}): free space, or point PYTHONTK_TEMP_ROOT at a writable "
                 "folder, and export again."
             ) from error
+
+    @classmethod
+    def _read_band(cls, path: Optional[str], read: Optional[Mapping[str, Any]]) -> Any:
+        """*path* as the packer takes it: itself where *read* says nothing
+        (the whole image, classified by its name), else the one band *read*
+        states -- the component, or the image's gray value, times the scale
+        plus the bias, held in 0 to 1."""
+        if not path or not read:
+            return path
+        from pythontk.img_utils._img_utils import ImgUtils
+
+        output = read.get("output")
+        if output:
+            band = ImgUtils.ensure_image(path, mode="RGBA").getchannel(output.upper())
+        else:
+            band = ImgUtils.ensure_image(path, mode="L")
+        scale = cls.as_float(read.get("scale"), 1.0)
+        bias = cls.as_float(read.get("bias"), 0.0)
+        if (scale, bias) != (1.0, 0.0):
+            band = band.point(
+                [max(0, min(255, int(round(v * scale + bias * 255.0)))) for v in range(256)]
+            )
+        return band
 
     @classmethod
     def _stamp_of(cls, path: str) -> Optional[str]:
@@ -1249,13 +1713,13 @@ class MaterialFamilies:
     # ------------------------------------------------------------- families
     @classmethod
     def _pbr(cls, props: Mapping[str, Any], maps: Mapping[str, str]) -> Dict[str, Any]:
-        """A metallic-roughness surface: the base colour times its weight
-        (the weight alone over a colour map), each map standing in for its
-        value (factor 1), the emission colour times its weight (the weight
+        """A metallic-roughness surface: the base color times its weight
+        (the weight alone over a color map), each map standing in for its
+        value (factor 1), the emission color times its weight (the weight
         alone over a map), the opacity's scalar part as the alpha -- its map
-        is the colour map's alpha, which glTF reads -- blending wherever the
+        is the color map's alpha, which glTF reads -- blending wherever the
         opacity is driven or below 1, unless the host states the mode. An
-        opacity map apart from the colour map is said: glTF cannot carry it,
+        opacity map apart from the color map is said: glTF cannot carry it,
         and so is a transmission (:attr:`TRANSMISSION_NOTE`)."""
         weight = cls.as_float(props.get("base_weight"), 1.0)
         color = maps.get("baseColor")
@@ -1311,7 +1775,7 @@ class MaterialFamilies:
     ) -> Dict[str, Any]:
         """A StingrayPBS: a map is used while its ``use_*_map`` switch is on,
         and then stands in for its value (the factor is 1); emission is the
-        colour (or map) times ``emissive_intensity``. The opacity graph says
+        color (or map) times ``emissive_intensity``. The opacity graph says
         itself through its attributes: ``mask_threshold`` is the masked one,
         ``opacity`` the transparent one, neither the opaque one -- whose
         opacity the graph ignores. Its ``uv_offset`` / ``uv_scale`` are the
@@ -1366,14 +1830,14 @@ class MaterialFamilies:
         cls, props: Mapping[str, Any], maps: Mapping[str, str]
     ) -> Dict[str, Any]:
         """An FBX legacy model (Phong, Blinn, Lambert, or anything a reader
-        cannot name otherwise) under :attr:`LEGACY_POLICY`: the diffuse colour
-        times its factor -- the factor alone over a colour map -- opaque by
-        one minus the transparent colour's mean times its factor, emission the
+        cannot name otherwise) under :attr:`LEGACY_POLICY`: the diffuse color
+        times its factor -- the factor alone over a color map -- opaque by
+        one minus the transparent color's mean times its factor, emission the
         same way, and Phong's and Blinn's metallic 0.4 with roughness
         sqrt(2 / (2 + shininess)), every other model's 0.2 and 0.8. Unlike
-        FBX2glTF, any transparency -- a value, or a map (which only the colour
+        FBX2glTF, any transparency -- a value, or a map (which only the color
         map's alpha can carry) -- blends: FBX2glTF judged a lens from the
-        colour map's alpha alone and shipped it opaque."""
+        color map's alpha alone and shipped it opaque."""
         model = str(props.get("ShadingModel") or "").lower()
         color = maps.get("baseColor")
         factor = cls.as_float(props.get("DiffuseFactor"), 1.0)
@@ -1424,7 +1888,7 @@ class MaterialFamilies:
     def _unlit(
         cls, props: Mapping[str, Any], maps: Mapping[str, str]
     ) -> Dict[str, Any]:
-        """A host's unlit model: its colour (or colour map) and opacity, shown
+        """A host's unlit model: its color (or color map) and opacity, shown
         as they are, blending wherever the opacity is driven or below 1."""
         color = maps.get("baseColor")
         opacity = cls._unit(cls.opacity_scalar(props.get("opacity")))
@@ -1452,10 +1916,10 @@ class MaterialFamilies:
 
     @classmethod
     def opacity_scalar(cls, value: Any, default: float = 1.0) -> float:
-        """An opacity as the record states it, one number: a colour's (or a
-        transparency colour's) channels' mean, a scalar as it is, *default*
+        """An opacity as the record states it, one number: a color's (or a
+        transparency color's) channels' mean, a scalar as it is, *default*
         when it is neither. The one rule every reader of a host's opacity
-        colour applies (the hosts' producers and the record-less FBX read)."""
+        color applies (the hosts' producers and the record-less FBX read)."""
         if isinstance(value, (list, tuple)) and value:
             channels = cls.as_floats(value, len(value), default)
             return sum(channels) / len(channels)
@@ -1554,13 +2018,15 @@ class _Document:
             pbr["baseColorTexture"] = info(st["baseColorTexture"])
         metal, rough = st.get("metallicTexture"), st.get("roughnessTexture")
         occlusion = st.get("occlusionTexture")
+        reads = st.get("reads") or {}
         unpacked = False
         if metal or rough:
             sources = st.get("sources") or {}
             maps = ", ".join(mf.file_name(p) for p in (rough, metal) if p)
             try:
                 packed, with_occlusion = self.packed(
-                    *(sources.get(m, m) if m else None for m in (occlusion, rough, metal))
+                    *(sources.get(m, m) if m else None for m in (occlusion, rough, metal)),
+                    reads=reads,
                 )
             except OSError as error:
                 raise type(error)(
@@ -1583,6 +2049,19 @@ class _Document:
                         "absent (a metal map's factor dielectric, its roughness "
                         "factor kept)."
                     )
+        if occlusion and not mf.gltf_holds(
+            dict(reads.get("ambientOcclusion") or {}, channel="ambientOcclusion")
+        ):
+            # Bound on its own, glTF reads it from red as it is: any other
+            # read needs the pack, and there is none.
+            if self.notes is not None:
+                self.notes.append(
+                    f"Material {name}: its occlusion map {mf.file_name(occlusion)} is "
+                    "read in a way glTF cannot state (inverted, scaled, or from "
+                    "another component of the image) and no pack of its metal and "
+                    "roughness maps holds it; it is left out."
+                )
+            occlusion = None
         if occlusion:
             material["occlusionTexture"] = info(occlusion)
         if st.get("normalTexture"):
@@ -1630,28 +2109,45 @@ class _Document:
 
     # ----------------------------------------------------------------- parts
     def packed(
-        self, occlusion: Optional[str], rough: Optional[str], metal: Optional[str]
+        self,
+        occlusion: Optional[str],
+        rough: Optional[str],
+        metal: Optional[str],
+        reads: Optional[Mapping[str, Mapping[str, Any]]] = None,
     ) -> Tuple[Optional[str], bool]:
         """The image a material's metal and roughness maps are bound through,
         and whether its occlusion is in it: one map already in glTF's layout
-        as it is, else the pack's (once per set of sources; a pack whose
-        name another set's pack holds is asked for a unique one, so each
-        file name in the record is one image)."""
+        as it is, else the pack's (once per set of sources and their *reads*;
+        a pack whose name another set's pack holds is asked for a unique
+        one, so each file name in the record is one image).
+
+        One map is in glTF's layout where the graph reads it so (roughness
+        from its green, metal from its blue, its occlusion from its red), or,
+        with no read stated, where its name says so (an ORM)."""
         mf = MaterialFamilies
-        if (
-            metal
-            and rough
-            and metal == rough
-            and mf.is_packed_metallic_roughness(metal)
-            and occlusion in (None, metal)
-        ):
-            return metal, occlusion == metal
-        key = (occlusion, rough, metal)
+        how = mf._reads_key(reads)
+        if metal and rough and metal == rough and occlusion in (None, metal):
+            layout = mf._reads_key(
+                {
+                    channel: {"output": mf.GLTF_OUTPUTS[channel]}
+                    for channel in mf.PACKED_FIELDS
+                    if occlusion or channel != "ambientOcclusion"
+                }
+            )
+            if how == layout or (not how and mf.is_packed_metallic_roughness(metal)):
+                return metal, occlusion == metal
+        paths = (occlusion, rough, metal)
+        key = paths + (how,)
         if key not in self._packs:
-            packed = self._pack(key, None)
+            given = json.loads(how) if how else None
+            unique = mf.packed_name(*paths, unique=True, reads=given)
+            # Asked before it is written: a pack written under a name another
+            # holds would answer for that other wherever the name is looked up.
+            taken = self._pack_names.get(mf.packed_name(*paths).casefold())
+            packed = self._pack(paths, unique if taken not in (None, key) else None, given)
             taken = self._pack_names.get(mf.file_name(packed).casefold()) if packed else None
-            if taken is not None and taken != key:
-                packed = self._pack(key, mf.packed_name(*key, unique=True))
+            if taken not in (None, key):  # a packer that names its own way
+                packed = self._pack(paths, unique, given)
             if packed:
                 self._pack_names[mf.file_name(packed).casefold()] = key
             self._packs[key] = packed
@@ -1659,13 +2155,23 @@ class _Document:
         return packed, bool(packed and occlusion)
 
     def _pack(
-        self, key: Tuple[Optional[str], ...], name: Optional[str]
+        self,
+        paths: Tuple[Optional[str], ...],
+        name: Optional[str],
+        reads: Optional[Mapping[str, Mapping[str, Any]]] = None,
     ) -> Optional[str]:
-        """*key*'s pack under *name* (its own when ``None``): the packer's, or
-        -- with none -- the name a pack would take."""
+        """*paths*' pack under *name* (its own when ``None``), each read as
+        *reads* states: the packer's, or -- with none -- the name a pack
+        would take. The packer is handed a name or reads only where there is
+        one, so a packer of whole images is called as it always was."""
         if self.pack is None:
-            return name or MaterialFamilies.packed_name(*key)
-        return self.pack(*key, name=name) if name else self.pack(*key)
+            return name or MaterialFamilies.packed_name(*paths)
+        how: Dict[str, Any] = {}
+        if name:
+            how["name"] = name
+        if reads:
+            how["reads"] = reads
+        return self.pack(*paths, **how)
 
     def texture(self, file_name: str, sampler: Optional[Mapping[str, Any]] = None) -> int:
         """The texture index of *file_name* sampled by *sampler* (``None``:

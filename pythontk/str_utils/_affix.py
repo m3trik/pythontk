@@ -321,7 +321,7 @@ class _StrAffixInternal:
         # whose name IS its affix ("Cam" under a ``_CAM`` rule, or a literal
         # "GEO" under ``_GEO``) stripped to nothing and came back as the bare
         # affix, losing the name. Guarding on emptiness rather than on case is
-        # what keeps the case-folded strip that normalises a sloppy lowercase
+        # what keeps the case-folded strip that normalizes a sloppy lowercase
         # affix -- "body_geo" still becomes "body_GEO" instead of doubling.
         if not core.strip("_"):
             core = string

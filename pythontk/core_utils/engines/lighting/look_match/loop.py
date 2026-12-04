@@ -6,7 +6,7 @@ A round of lighting work used to be ten steps by hand -- bake the lights that
 changed, capture them, fit, write the mix, draw the sheet, shoot the exact
 frame, score it. :class:`LookLoop` runs them from one *rig file*: the roles of a
 rig (a key, a rim, a practical...), each a light payload with its weight, its
-colour temperature and whether the fit may move it.
+color temperature and whether the fit may move it.
 
 Only what changed is baked: a role's layer is re-baked when its payload differs
 from the one its layer was baked from, so a round that only moves weights bakes
@@ -22,7 +22,7 @@ Rig file, version 1::
 
     {"version": 1,
      "roles": {"key": {"lights": [...], "kelvin": 4300, "weight": 1.0, "free": true,
-                       "fit_kelvin": true},       # the fit may move its colour too
+                       "fit_kelvin": true},       # the fit may move its color too
                "glow": {"materials": {...}, "weight": 0.05}},   # an emission role
      "base": {"materials": {...}},                # overrides every bake shares
      "objects": ["LightmapBaker_SET"],             # what the bake covers
@@ -147,7 +147,7 @@ class LookLoop:
         return out
 
     def mix_of(self, rig: Mapping[str, Any]) -> LightMix:
-        """The rig's mix: each role at its weight, colour temperature and
+        """The rig's mix: each role at its weight, color temperature and
         specular scale (``"specular"``, Arnold's ``aiSpecular``)."""
         return LightMix(
             {

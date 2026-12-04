@@ -420,7 +420,7 @@ class Workspace(_WorkspaceInternal):
         A record that names a project file this way survives the project being
         moved or mounted elsewhere; one outside it is kept absolute rather than
         as a ``../`` chain, which would name a different file once the project
-        moved without its neighbours. Read back by :meth:`absolute`.
+        moved without its neighbors. Read back by :meth:`absolute`.
 
         Parameters:
             path: An absolute path (a relative one is returned as given).
@@ -532,7 +532,7 @@ class Workspace(_WorkspaceInternal):
     @classmethod
     def find_containing(cls, path: str) -> Optional["Workspace"]:
         """The nearest marked workspace containing *path* (file or directory),
-        walking up — the shared analogue of mayatk's
+        walking up — the shared analog of mayatk's
         ``EnvUtils.find_workspace_using_path``. None when no marker is found."""
         if not path:
             return None

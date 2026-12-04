@@ -183,7 +183,7 @@ class PreviewServer(LoggingMixin):
     #: It has to clear 60s, and by a margin. Chrome and Edge throttle
     #: ``setInterval`` in a hidden tab to roughly once per minute, and *hidden*
     #: is the normal state here: the user is working in the DCC with the
-    #: preview minimised or on another tab. A window sized to the viewer's own
+    #: preview minimized or on another tab. A window sized to the viewer's own
     #: 1s cadence would read a throttled-but-perfectly-live page as gone and
     #: pop a second tab over the DCC on every push -- worse than the missing
     #: relaunch it set out to fix. Prompt detection of a genuinely closed tab
@@ -229,7 +229,7 @@ class PreviewServer(LoggingMixin):
     #: module is a file in ``features/``; one with modules of its own (a
     #: host-free model beside its three.js adapter) is a folder, every module
     #: in which is served with its entry. This is the *extension registry*:
-    #: the viewer page itself stays the stable path and gains behaviour by a
+    #: the viewer page itself stays the stable path and gains behavior by a
     #: module being activated, never by being edited (OCP). A script is an ES
     #: module whose default export is called once with the page's viewer API
     #: -- see ``docs/webxr_preview.md`` for that surface and :meth:`add_script`
@@ -546,7 +546,7 @@ class PreviewServer(LoggingMixin):
             # The bindability probe in `_resolve_port` releases the port before
             # the real bind, so another process can take it in the gap. A
             # pinned port must still fail loudly, but ``port=None`` asked for
-            # "stable if you can, ephemeral otherwise" -- honour that against
+            # "stable if you can, ephemeral otherwise" -- honor that against
             # the race too, not just against a port that was already taken.
             if self._requested_port is not None:
                 raise
@@ -809,7 +809,7 @@ class PreviewServer(LoggingMixin):
         makes that value part of the DELIVERABLE rather than of the session
         looking at it. Each dial is written into the glTF's own field (see
         :meth:`MeshConvert.set_glb_normal_scale`), so the file states it once,
-        every runtime honours it, and the next load reads it back with nothing
+        every runtime honors it, and the next load reads it back with nothing
         to re-apply.
 
         Both the served copy and -- when it still exists and is not the served
@@ -1129,7 +1129,7 @@ class PreviewServer(LoggingMixin):
 
         *netloc* is the public name a proxy forwards (``name``, or
         ``name:port`` off the default port -- as a ``Host`` header spells it).
-        The Host check is the guest listener's DNS-rebinding defence too, so a
+        The Host check is the guest listener's DNS-rebinding defense too, so a
         proxy's name is named rather than the check dropped. :meth:`share`
         admits its tunnel's name itself; this is for a transport of your own.
         The owner's listener never admits one.
@@ -1352,7 +1352,7 @@ class PreviewServer(LoggingMixin):
             the still's served path RELATIVE to the page, or None when it
             landed beside the deliverable, off the serve root -- where it is
             already where its owner keeps it. Relative because the page is the
-            one that follows it: a browser honours ``download`` only on the
+            one that follows it: a browser honors ``download`` only on the
             page's own origin, and the page is as validly open at
             ``localhost`` as at the ``127.0.0.1`` this server's :attr:`url`
             spells -- an absolute link navigated a ``localhost`` tab to the

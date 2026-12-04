@@ -122,7 +122,7 @@ class TableMixin:
             title: The group header text.
             items: The lines listed under the title. Empty means nothing worth
                 a section, so nothing is emitted — never a bare orphan title.
-            level: Severity of the group, case-insensitive. Colours the title
+            level: Severity of the group, case-insensitive. Colors the title
                 on a patched logger and selects the log method on the plain
                 fallback — one meaning on both paths, so a caller never has to
                 know which one it hit.

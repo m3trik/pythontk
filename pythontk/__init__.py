@@ -5,7 +5,7 @@ import os as _os
 from pythontk.core_utils.module_resolver import bootstrap_package
 
 __package__ = "pythontk"
-__version__ = "0.27.7"
+__version__ = "0.28.0"
 
 """Expose toolkit utilities with explicit resolver include maps for clarity."""
 
@@ -78,12 +78,20 @@ DEFAULT_INCLUDE = {
     # Zero-dep USD primitives: sniffing, spec-compliant USDZ packaging, and a
     # usda mesh author + OBJ converters (the no-DCC publish path). DCC-native
     # USD I/O lives downstream in mayatk/blendertk ``env_utils.usd``.
-    "file_utils.usd": [
+    "file_utils.usd._usd": [
         "USD_EXTENSIONS",
         "UsdFile",
         "UsdzPackager",
         "UsdMeshWriter",
     ],
+    # Work on written USD layers over the interpreter's own pxr (a host's, or
+    # the optional pythontk[usd] extra): LOD variant sets, skinning methods.
+    "file_utils.usd.layers": ["UsdLayers"],
+    # A CAD import's record as one layered USD asset (interface, payload,
+    # look, geometry), parts instanced, profiles as LOD variants.
+    "file_utils.usd.asset": ["UsdAsset"],
+    # glTF materials (the materials record) as UsdPreviewSurface networks, and back.
+    "file_utils.usd.materials": ["UsdMaterials"],
     "file_utils.temp_artifacts": ["TempArtifacts", "CachedArtifact", "ScratchTwins"],
     # Batch-rename executor (dry-run + one-record report) shared by the file
     # tenant here and the mayatk / blendertk scene-naming engines.
@@ -153,7 +161,6 @@ DEFAULT_INCLUDE = {
     "geo_utils.shadow_horizon": [
         "ShadowHorizon",
         "HeightFieldMap",
-        "HorizonMap",
         "ShadowHorizonConformance",
     ],
     # Where a thing placed for a purpose first stands (a viewpoint, a camera, an arrow), by bounds and the rays a
@@ -223,7 +230,7 @@ DEFAULT_INCLUDE = {
         "HierarchyBaselineStore",
     ],
     # The lightmap bake baseline: what each map was baked against, the stale
-    # rule a re-bake of what changed runs (moved / deformed / neighbours /
+    # rule a re-bake of what changed runs (moved / deformed / neighbors /
     # lighting) and its dry-run report -- one rule for both DCC bakers.
     "core_utils.engines.scene_export.bake_baseline": ["BakeBaseline", "StaleReport"],
     # Scene records -- every tool-authored scene channel declared ONCE (key,
@@ -258,6 +265,10 @@ DEFAULT_INCLUDE = {
     # terms, stated as glTF states it -- what each host's producer and the
     # FBX reader of a record-less file share.
     "core_utils.engines.scene_export.material_record": ["MaterialFamilies"],
+    "core_utils.engines.scene_export.material_reading": ["MaterialReading"],
+    "core_utils.engines.scene_export.material_corpus": ["MaterialCorpus"],
+    "core_utils.engines.scene_export.material_walk": ["MaterialWalk"],
+    "core_utils.engines.scene_export.material_graph": ["MaterialGraph"],
     "core_utils.engines.scene_export.export_snapshot": [
         "ExportContext",
         "ExportSnapshot",
@@ -530,7 +541,7 @@ DEFAULT_INCLUDE = {
     # panels): a declaration and its published forms, its run context and
     # result payloads, the host seam, and the catalog that discovers,
     # validates and runs them.
-    "core_utils.agent_instructions": "AgentInstructions",
+    "core_utils.agent_instructions._agent_instructions": "AgentInstructions",
     "core_utils.operation_catalog.operation": [
         "Operation",
         "OperationEntry",
@@ -795,7 +806,7 @@ MOVED_NAMES = {
     "GlbFades.apply_channels": ("pythontk.GlbFades.apply_curves", "0.21.0"),
     # Emissive groups become materials (2026-11-07): a group's faces wear a
     # copy of their material per group, its emission keyed by the weight, so
-    # the masks (vertex colours, the _EMask texture), the slots and the
+    # the masks (vertex colors, the _EMask texture), the slots and the
     # emissive_groups record retire; an old scene converts in one action.
     "RegionGroup": ("pythontk.EmissiveGroupsModel", "0.21.0"),
     "RegionGroupRegistry": ("pythontk.EmissiveGroupsModel", "0.21.0"),
@@ -813,7 +824,7 @@ MOVED_NAMES = {
     "EmissiveGroupsModel.merge_carrier": ("pythontk.EmissiveGroupsModel.transfer_in", "0.21.0"),
     "EmissiveGroupsModel.discard_carrier": ("pythontk.EmissiveGroupsModel.transfer_in", "0.21.0"),
     "SceneRecords.EMISSIVE_GROUPS": ("pythontk.SceneRecords.VISIBILITY", "0.21.0"),
-    # The host seam those masks spoke (stores, carrier weights, colour sets,
+    # The host seam those masks spoke (stores, carrier weights, color sets,
     # mask bakes) gives way to the material seam: each old member to the one
     # that now does its job, or, for the masks, to the conversion's removal.
     "EmissiveGroupsHost.add_members": ("pythontk.EmissiveGroupsHost.assign", "0.21.0"),
@@ -896,7 +907,7 @@ MOVED_NAMES = {
     # The 'articulation' record v2 (2026-11-08): one layout, two containers --
     # a GLB carries the record as it stands, its joints and parts bound by
     # name, so the index-bound block (and the aliases it was renamed from)
-    # retires; the record is in metres (glTF's frame), so no runtime measures
+    # retires; the record is in meters (glTF's frame), so no runtime measures
     # its unit off the rest pose.
     "ArticulationBlock": ("pythontk.ArticulationRecord", "0.21.0"),
     "ArticulationBlockRig": ("pythontk.ArticulationRecord", "0.21.0"),
@@ -937,6 +948,39 @@ MOVED_NAMES = {
     # placing row's pointer is a pointer, whatever is drawn at it.
     "ManifestPlacement.ARROW": ("pythontk.ManifestPlacement.POINTER", "0.27.0"),
     "SpotPlacement.ARROW": ("pythontk.SpotPlacement.POINTER", "0.27.0"),
+    # Removed with no caller left (2026-12-03), each a narrower copy of the
+    # call named: detection's regions are defined one by one (``define_shot``);
+    # an end grown without its keys, and a duration, are bounds given whole.
+    "ShotStore.detect_and_define": ("pythontk.ShotStore.detect_regions", "0.28.0"),
+    "ShotSequencer.expand_shot": (
+        "pythontk.ShotSequencer.resize_shot_bounds",
+        "0.28.0",
+    ),
+    "ShotSequencer.set_shot_duration": ("pythontk.ShotSequencer.resize_shot", "0.28.0"),
+    # Removed with no caller left (2026-12-03), each a restatement of the
+    # Pillow call named, with defects of its own (fill overwrote the caller's
+    # image; convert_rgb_to_gray misread a grayscale one).
+    "ImgUtils.set_contrast": ("PIL.ImageEnhance.Contrast", "0.28.0"),
+    "ImgUtils.convert_rgb_to_hsv": ("PIL.Image.Image.convert('HSV')", "0.28.0"),
+    "ImgUtils.convert_rgb_to_gray": ("PIL.Image.Image.convert('L')", "0.28.0"),
+    "ImgUtils.fill": ("PIL.Image.new(mode, size, color)", "0.28.0"),
+    "ImgUtils.im_help": ("help(PIL.Image.Image)", "0.28.0"),
+    # Kept "for one release" in prose from 2026-09, with no notice and no
+    # caller left: the windows closed long ago (2026-12-04).
+    "HorizonMap": ("pythontk.HeightFieldMap", "0.28.0"),
+    "ShotPlanner.objects_to_adopt": (
+        "pythontk.core_utils.engines.shots.shot_apply.ShotApply.apply (objects_for)",
+        "0.28.0",
+    ),
+    "MeshConvert.OPTIMIZE_WORKERS": ("pythontk.ImgUtils.ENCODE_WORKERS", "0.28.0"),
+    "PointerChannel.color_key": (
+        "pythontk.file_utils.mesh_convert.glb.fades.PointerChannel.color_stops",
+        "0.28.0",
+    ),
+    "DEFAULT_COLOR": (
+        "pythontk.file_utils.mesh_convert.glb.fades.PointerChannel.color_stops (each stop's fallback)",
+        "0.28.0",
+    ),
 }
 
 bootstrap_package(globals(), include=DEFAULT_INCLUDE, moved=MOVED_NAMES)

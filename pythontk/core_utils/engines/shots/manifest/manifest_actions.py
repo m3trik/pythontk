@@ -827,7 +827,7 @@ class ManifestActions(_ManifestActionsInternal):
     @staticmethod
     def word(cell: str) -> str:
         """An Action cell as its word: lower case, anything but letters and digits an underscore
-        (``"Pick Up"`` -> ``pick_up``). Nothing else about a cell is normalised."""
+        (``"Pick Up"`` -> ``pick_up``). Nothing else about a cell is normalized."""
         return re.sub(r"[^0-9a-z]+", "_", (cell or "").strip().lower()).strip("_")
 
     @staticmethod

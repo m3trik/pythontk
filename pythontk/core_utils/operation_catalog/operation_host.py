@@ -52,7 +52,7 @@ class OperationHost(Protocol):
                 ``entry["args"]``), whether it is a dry run (the catalog never
                 asks a host to dry-run an entry whose ``dry_run`` is false) and
                 the scenes to open first.
-            scope: The cancel scope to honour, if the caller holds one.
+            scope: The cancel scope to honor, if the caller holds one.
             on_progress: Called with ``(fraction, message)`` as it goes.
         """
 

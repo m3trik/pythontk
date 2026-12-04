@@ -167,7 +167,7 @@ class TestExecutionMonitor(BaseTestCase):
         """Without a scope, Esc still falls back to the legacy interrupt.
 
         Back-compat only: callers that have not adopted ``CancelScope`` keep the
-        old (unsafe) behaviour rather than silently losing cancellation.
+        old (unsafe) behavior rather than silently losing cancellation.
         """
         mock_is_escape.side_effect = [False] * 5 + [True] * 100
 
@@ -1163,7 +1163,7 @@ class TestExecutionMonitor(BaseTestCase):
 
     def test_show_long_execution_dialog_sidecar_first_on_every_platform(self):
         """The Tk sidecar is the primary dialog on Linux too (the zenity /
-        kdialog paths are fallbacks): a clean exit code is honoured before any
+        kdialog paths are fallbacks): a clean exit code is honored before any
         native tool is looked up."""
         with patch("sys.platform", "linux"):
             with patch("shutil.which", return_value=None) as which:

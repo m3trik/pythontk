@@ -15,7 +15,7 @@ merging the takes an importer would otherwise play only one of into one
 embedding the files the scene records name by file name -- the lightmaps, the
 reflection probe, the shadow maps -- so a deliverable needs nothing beside it
 (:meth:`FbxMedia.embed_dependencies`). Everything else is copied byte for
-byte. Only the record headers are re-serialised, because binary FBX stores
+byte. Only the record headers are re-serialized, because binary FBX stores
 every record's end as an *absolute* offset, so one payload that changes size
 moves every header after it.
 
@@ -100,7 +100,7 @@ class _Record:
 
 
 class _FbxMediaInternal:
-    """Parse and re-serialise helpers for :class:`FbxMedia`."""
+    """Parse and re-serialize helpers for :class:`FbxMedia`."""
 
     #: Containers rewritten in place. Anything else (DDS, TGA, EXR, ...) is
     #: left as found: the point is to shrink what the converter will read and
@@ -167,7 +167,7 @@ class _FbxMediaInternal:
 
     @classmethod
     def _measure(cls, record: _Record, hlen: int) -> int:
-        """Set and return the serialised size of *record* and its subtree."""
+        """Set and return the serialized size of *record* and its subtree."""
         size = hlen + 1 + len(record.name) + len(record.payload) + len(record.tail)
         for child in record.children:
             size += cls._measure(child, hlen)
@@ -759,7 +759,7 @@ class _FbxMediaInternal:
 
     @classmethod
     def _write_part(cls, target: str, version, roots, footer_id, magic):
-        """Serialise into a tracked ``.part`` beside *target*; return its path.
+        """Serialize into a tracked ``.part`` beside *target*; return its path.
 
         :meth:`FileUtils.atomic_write` with the promotion left to the caller:
         the replace has to wait until its mmap closes, because Windows refuses
@@ -1402,8 +1402,11 @@ class FbxMedia(_FbxMediaInternal):
         The same rule :meth:`MeshConvert.optimize_glb_textures` applies to the
         GLB afterwards -- longest edge to *max_size*, aspect kept, Lanczos, a
         normal map (by its registry filename type here, its slot there)
-        resampled as one (``ImgUtils.resize_image(normal_map=True)``) --
-        so an image this shrinks is one that pass would have shrunk anyway;
+        resampled as one (``ImgUtils.resize_image(normal_map=True)``), a
+        cutout (an Albedo_Transparency here, a MASK or BLEND material's base
+        color there) with the color under its holes filled first
+        (``alpha_is_transparency=True``) -- so an image this shrinks is one
+        that pass would have shrunk anyway;
         pass its ceiling and the deliverable is unchanged. Each image keeps
         its container, so the ``Filename`` the SDK extracts it under still
         describes the bytes. The PNG level defaults low because the result is
@@ -1446,16 +1449,18 @@ class FbxMedia(_FbxMediaInternal):
                     "FbxMedia: %s left at %s (mode %s)", name, image.size, image.mode
                 )
                 return None
-            scale = max_size / float(max(image.size))
-            target = tuple(max(1, round(edge * scale)) for edge in image.size)
+            target = ImgUtils.fit_within(image.size, max_size)
             # Only a filename here, no material slot: the registry classifies
             # it, and resize_image still declines a map whose texels are not
-            # unit normals, so a misnamed one only costs the probe.
-            normal = (
-                registry.resolve_type_from_path(name)
-                in MapRegistry.TANGENT_NORMAL_TYPES
+            # unit normals, so a misnamed one only costs the probe. A cutout
+            # is a type whose layout puts Opacity in its alpha.
+            map_type = registry.resolve_type_from_path(name)
+            return ImgUtils.resize_image(
+                image,
+                *target,
+                normal_map=map_type in MapRegistry.TANGENT_NORMAL_TYPES,
+                alpha_is_transparency=MapRegistry.alpha_is_transparency(map_type),
             )
-            return ImgUtils.resize_image(image, *target, normal_map=normal)
 
         return cls._rewrite_images(
             src,
@@ -2128,8 +2133,8 @@ class FbxMedia(_FbxMediaInternal):
         the colour, emission and opacity the record states.
 
         Maya's FBX writer has no mapping for some surfaces: an openPBRSurface
-        reaches the file as a grey Lambert placeholder, which a stock reader
-        shows grey whatever the material was (measured 2026-10-05, Maya 2025
+        reaches the file as a gray Lambert placeholder, which a stock reader
+        shows gray whatever the material was (measured 2026-10-05, Maya 2025
         -> Unity). The record (the file's own carrier's, else a referenced
         module's, as every reader takes it) names each material as the file
         does, namespace included; a material named only by its leaf joins by
@@ -3080,40 +3085,11 @@ class FbxMedia(_FbxMediaInternal):
             sections = {record.name: record for record in roots}
             report["named"] = cls._dependency_names(roots)
             inside = {name.casefold() for name, _r in cls._video_records(roots)}
-            found: List[Tuple[str, str]] = []
-            for name in report["named"]:
-                if name.casefold() in inside:
-                    report["present"].append(name)
-                    continue
-                # A packed metal / roughness image the export's producer wrote
-                # first: a delivery file of the pack store, in no scene folder
-                # (``MaterialFamilies.packed_file``), and fresher than any
-                # same-named file a folder holds.
-                path = MaterialFamilies.packed_file(name) or next(
-                    (
-                        p
-                        for d in dirs
-                        for p in [os.path.join(d, name)]
-                        if os.path.isfile(p)
-                    ),
-                    None,
-                )
-                if path is None:
-                    report["missing"].append(name)
-                else:
-                    found.append((name, path))
-            twins: Dict[str, int] = {}
-            if report["missing"] and walk_root:
-                hits: Dict[str, List[str]] = {}
-                for hit in FileDependencies.find_files(report["missing"], walk_root):
-                    hits.setdefault(os.path.basename(hit).casefold(), []).append(hit)
-                for name in list(report["missing"]):
-                    paths = hits.get(name.casefold()) or []
-                    if len(paths) == 1:
-                        report["missing"].remove(name)
-                        found.append((name, paths[0]))
-                    elif paths:
-                        twins[name] = len(paths)
+            report["present"] = [n for n in report["named"] if n.casefold() in inside]
+            located, report["missing"], twins = MaterialFamilies.locate(
+                [n for n in report["named"] if n.casefold() not in inside], dirs, walk_root
+            )
+            found: List[Tuple[str, str]] = list(located.items())
             hlen = cls._header_fmt(version >= 7500)[1]
             extra = [cls._named(path) for path in files]
             added = cls._add_media(sections, [*found, *extra], hlen)
@@ -3420,7 +3396,7 @@ class FbxMedia(_FbxMediaInternal):
         writer declares the span itself (a host's retired take fit) is a
         suspend / restore of the artist's scene (CODE_STANDARD section 13),
         and it had to PREDICT the span before the write -- it missed the
-        ancestors the plug-in carries along and modelled only keyed curves.
+        ancestors the plug-in carries along and modeled only keyed curves.
         The FBX SDK's own take API (``FbxAnimStack.SetLocalTimeSpan``) is
         Autodesk's native binding, a dependency pythontk cannot take. A take
         split over a predicted extent (``FBXExportSplitAnimationIntoTakes``)
@@ -3544,8 +3520,8 @@ class FbxMedia(_FbxMediaInternal):
         Geometry, materials and media are copied byte for byte. Between two
         takes' keys -- frames no take keys -- the curve interpolates as the
         earlier take's last key says. A key whose tangent the importer
-        computes from its neighbours (Maya's spline, clamped, auto) and whose
-        neighbours the merge changed -- a take's end key, the next take's
+        computes from its neighbors (Maya's spline, clamped, auto) and whose
+        neighbors the merge changed -- a take's end key, the next take's
         first beside it -- is written as a user tangent carrying the slopes
         it plays in its own take (broken at a seam whose sides differ), so
         each take plays as it does alone, between frames too.
@@ -4179,7 +4155,7 @@ class FbxMedia(_FbxMediaInternal):
 
     @classmethod
     def rewrite(cls, src: str, dst: str) -> None:
-        """Re-serialise *src* to *dst* unchanged -- the writer's own round trip.
+        """Re-serialize *src* to *dst* unchanged -- the writer's own round trip.
 
         With nothing replaced every offset lands where it was, so the output
         is byte-identical to the input; that is the invariant a test pins,

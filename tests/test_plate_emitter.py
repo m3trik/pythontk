@@ -33,14 +33,14 @@ class TestPlateEmitter(unittest.TestCase):
         self.assertEqual(plate.normal, (0.0, 0.0, -1.0))
 
     def test_the_light_clears_the_plates_own_thickness(self):
-        """Pushed from the CENTRE by offset alone it stays inside the housing."""
+        """Pushed from the CENTER by offset alone it stays inside the housing."""
         mn, mx = self._troffer(y=3.9, thickness=0.104)
         plate = self._cls().from_bounds(mn, mx, toward=(0, 0, 0), offset=0.01)
         self.assertAlmostEqual(plate.position[2], 3.9 - 0.052 - 0.01, places=6)
         self.assertLess(plate.position[2], mn[2], "light is inside its own housing")
 
     def test_a_coplanar_reference_resolves_to_down_not_to_noise(self):
-        """A ceiling grid's own centre lies in its plane; the sign there is noise."""
+        """A ceiling grid's own center lies in its plane; the sign there is noise."""
         for delta in (0.0, 0.0001, -0.0001):
             mn, mx = self._troffer(y=3.9)
             plate = self._cls().from_bounds(mn, mx, toward=(0, 0, 3.9 + delta))
@@ -49,13 +49,13 @@ class TestPlateEmitter(unittest.TestCase):
             )
 
     def test_a_zero_thickness_plane_still_resolves_to_down(self):
-        """A lens modelled as a flat plane has no thickness to threshold against."""
+        """A lens modeled as a flat plane has no thickness to threshold against."""
         mn, mx = (-1.862, -0.361, 3.9), (1.862, 0.361, 3.9)
         plate = self._cls().from_bounds(mn, mx, toward=(0, 0, 3.9001))
         self.assertEqual(plate.normal, (0.0, 0.0, -1.0))
 
     def test_a_genuinely_displaced_reference_is_believed(self):
-        """Far enough to be a real direction, not modelling noise."""
+        """Far enough to be a real direction, not modeling noise."""
         mn, mx = self._troffer(y=3.9)
         plate = self._cls().from_bounds(mn, mx, toward=(0, 0, 10.0))
         self.assertEqual(plate.normal, (0.0, 0.0, 1.0))

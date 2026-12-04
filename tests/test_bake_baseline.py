@@ -171,7 +171,7 @@ class TestDiff(unittest.TestCase):
 
     def test_float_noise_of_a_saved_scene_stays_within_tolerance(self):
         """``.ma`` keeps ~7 significant digits of float32 vertex data. A
-        quantised point hash flips on that; moments with tolerances relative
+        quantized point hash flips on that; moments with tolerances relative
         to the object's size must not -- near the origin, and on an object
         whose frozen points sit 1234 units out, where the noise is ~1e-4."""
         rng = np.random.default_rng(7)
@@ -437,7 +437,7 @@ class TestAssess(unittest.TestCase):
 
     def test_a_non_target_change_is_kept_stale_across_a_commit(self):
         """The commit records the CURRENT state, so the reasons it differed
-        are kept, and so is the neighbour its old place would have lost."""
+        are kept, and so is the neighbor its old place would have lost."""
         moved = room(A=part(state((6.0, 0.0, 0.0))))
         later = BB.advance(first_bake(), moved, baked={"|grp|C": dict(INFO)})
         report = BB.assess(later, moved)

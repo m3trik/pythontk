@@ -774,7 +774,7 @@ class AudioUtils(HelpMixin):
             num_bins: Number of (min, max) pairs to return.
 
         Returns:
-            List of ``(min_sample, max_sample)`` tuples normalised to
+            List of ``(min_sample, max_sample)`` tuples normalized to
             [-1.0, 1.0].  Empty list if the file cannot be read.
         """
         try:

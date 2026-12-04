@@ -178,7 +178,7 @@ class ScriptRunner(_ScriptRunnerInternal):
                 printed none).
             FileNotFoundError / subprocess.TimeoutExpired: from the launch itself.
             pythontk.OperationCancelled: when *on_output* returned ``False`` (or an
-                ambient :class:`pythontk.CancelScope` was cancelled).
+                ambient :class:`pythontk.CancelScope` was canceled).
         """
         from pythontk.file_utils.temp_artifacts import TempArtifacts
 

@@ -31,8 +31,8 @@ there. The rules, each forced by a real scene:
 
 Where a purpose needs the person's eyes and none are given, they are those of the ``stand`` spot for the same part.
 
-Lengths a caller passes as a setting (``stand_off``, ``gap``...) are metres; positions and boxes are in the scene's
-units (``unit`` of them in a metre). The level axes turn from the first after up (``X``) toward the second (``Z``
+Lengths a caller passes as a setting (``stand_off``, ``gap``...) are meters; positions and boxes are in the scene's
+units (``unit`` of them in a meter). The level axes turn from the first after up (``X``) toward the second (``Z``
 where ``Y`` is up, ``-Y`` where ``Z`` is: the same turn in both frames).
 
 A port of these rules to another runtime is held to them by the golden cases of
@@ -181,38 +181,38 @@ class SpotPlacement(_SpotPlacementInternal):
         rays: What the host casts rays and checks room through (:class:`SpotRays`); ``None``: bounds alone, the
             plain first pose.
         up: The up axis's index (1: ``Y``; 2: ``Z``).
-        unit: The scene's units in a metre (100 in a centimetre scene).
+        unit: The scene's units in a meter (100 in a centimeter scene).
     """
 
-    #: Metres between a viewpoint and the side of what its user faces.
+    #: Meters between a viewpoint and the side of what its user faces.
     STAND_OFF = 1.5
-    #: A person's eyes above the floor, in metres.
+    #: A person's eyes above the floor, in meters.
     EYE_HEIGHT = 1.6
-    #: A person's room to stand, in metres: half their shoulders and an arm's bend.
+    #: A person's room to stand, in meters: half their shoulders and an arm's bend.
     BODY_RADIUS = 0.35
-    #: What a person steps over, in metres: the body's room starts this far above the floor.
+    #: What a person steps over, in meters: the body's room starts this far above the floor.
     KNEES = 0.3
-    #: The farthest a viewpoint stands back to see its part whole, in metres.
+    #: The farthest a viewpoint stands back to see its part whole, in meters.
     MOST_BACK = 3.0
     #: The share of the view's height a part fills, at most, where a viewpoint stands back to see it whole.
     FILL = 0.8
-    #: How far above the floor's lowest point its walkable top may be, in metres (higher is a table or a step).
+    #: How far above the floor's lowest point its walkable top may be, in meters (higher is a table or a step).
     FLOOR_RISE = 0.3
-    #: How far below a part's lowest point the floor may lie, in metres.
+    #: How far below a part's lowest point the floor may lie, in meters.
     FLOOR_DEPTH = 100.0
-    #: A hit this close short of a sampled point still sees it, in metres.
+    #: A hit this close short of a sampled point still sees it, in meters.
     NEAR = 0.02
-    #: A camera's room in free space, as a radius in metres.
+    #: A camera's room in free space, as a radius in meters.
     FREE = 0.05
-    #: Metres between a pointer's tip and its part.
+    #: Meters between a pointer's tip and its part.
     GAP = 0.04
-    #: A pointer's length, tip to tail, in metres.
+    #: A pointer's length, tip to tail, in meters.
     POINTER = 0.13
     #: A picture's vertical field of view, in degrees.
     VIEW_ANGLE = 30.0
     #: The room around a picture's part (1: it just fits).
     MARGIN = 1.4
-    #: The least a picture frames, as a radius in metres: a smaller part is shown with what it sits on.
+    #: The least a picture frames, as a radius in meters: a smaller part is shown with what it sits on.
     LEAST_FRAMED = 0.06
     #: An arrow within this many degrees of the line of sight is end-on (seen as a dot).
     END_ON = 30.0
@@ -283,7 +283,7 @@ class SpotPlacement(_SpotPlacementInternal):
     def floor_near(
         self, target: Bounds, depth: Optional[float] = None
     ) -> Tuple[float, bool]:
-        """The floor around *target*: the lowest top that rays cast straight down, one to three metres out from its
+        """The floor around *target*: the lowest top that rays cast straight down, one to three meters out from its
         side, land on. A ray goes on through every top it lands on, so a ceiling or a shelf over the floor never
         stands for it; a face it meets turned away (a thing's inside: a wall's foot that reaches below the floor) is
         no top. ``(floor, found)``; not found, the target's lowest point."""
@@ -323,7 +323,7 @@ class SpotPlacement(_SpotPlacementInternal):
                     # A top, met from above.
                     if MathUtils.dot_product(hit.normal, up) > 0.0:
                         floor = top - gone if floor is None else min(floor, top - gone)
-                    gone += 1.0e-3 * u  # on from a millimetre past it
+                    gone += 1.0e-3 * u  # on from a millimeter past it
         return (float(low[ui]), False) if floor is None else (floor, True)
 
     # ---- the outer side ------------------------------------------------------------------------------------------
@@ -380,9 +380,9 @@ class SpotPlacement(_SpotPlacementInternal):
                 a body's width of it.
             field_of_view: Their view's vertical angle in degrees: they stand back for the part to fill no more than
                 :attr:`FILL` of it, up to :attr:`MOST_BACK` (0: at the stand-off).
-            stand_off, eye_height, body_radius: Metres (defaults :attr:`STAND_OFF`, :attr:`EYE_HEIGHT`,
+            stand_off, eye_height, body_radius: Meters (defaults :attr:`STAND_OFF`, :attr:`EYE_HEIGHT`,
                 :attr:`BODY_RADIUS`).
-            body_height: The height they need clear, metres; 0: up to their eyes and a body's radius over.
+            body_height: The height they need clear, meters; 0: up to their eyes and a body's radius over.
             grounded: Whether a spot needs ground under it at the floor's height. ``None``: where rays find floor
                 around the target within :attr:`FLOOR_RISE` of *floor*.
         """
@@ -441,8 +441,8 @@ class SpotPlacement(_SpotPlacementInternal):
 
         Parameters:
             eyes: Where the person's eyes are. ``None``: those of :meth:`stand`'s spot.
-            gap, length: Metres between the tip and the part, and tip to tail (defaults :attr:`GAP`, :attr:`POINTER`).
-            travel: How far it bobs away from the part along its axis, in metres: the room it needs is its sweep.
+            gap, length: Meters between the tip and the part, and tip to tail (defaults :attr:`GAP`, :attr:`POINTER`).
+            travel: How far it bobs away from the part along its axis, in meters: the room it needs is its sweep.
         """
         tip, aim, _found = self._point(
             target, delivery, eyes, owners, gap, length, travel
@@ -960,7 +960,7 @@ class SpotPlacementConformance(object):
             "HANDLE",
             (0.15, 1.45, 0.03),
             (0.25, 1.55, 0.07),
-        )  # a metre over its top is over the ceiling
+        )  # a meter over its top is over the ceiling
         ceiling = {
             "owner": "CEILING",
             "low": [-6.0, 2.3, -6.0],

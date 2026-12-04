@@ -16,7 +16,7 @@ units (frames along, value up), so the two hosts meet in one shape:
 ``segments()`` emits the span dicts the uitk sequencer's
 ``CurveUtils.build_curve_path`` draws, so a track row's mini curve and a
 graph editor's full curve are one reading.  ``MathUtils.evaluate_hermite`` is
-the vectorised cousin for dense sample runs (key reduction); this class
+the vectorized cousin for dense sample runs (key reduction); this class
 evaluates one curve at a time, numpy-free, with the host's infinity modes.
 """
 
@@ -92,7 +92,7 @@ class KeyCurve:
         curve_id: The host's opaque name for the curve (an animCurve node, an
             fcurve's ``obj|data_path|index``) -- what an edit names it by.
         label: Display name (``"pCube1.translateX"``).
-        color: Display colour, ``"#RRGGBB"``.
+        color: Display color, ``"#RRGGBB"``.
         weighted: True when a handle's LENGTH is meaningful (Blender, Maya
             weighted tangents); False when only its slope is (Maya's default).
         pre_infinity / post_infinity: :data:`INFINITY_MODES`.
@@ -246,7 +246,7 @@ class KeyCurve:
         The curve itself, cubic extrema included -- what framing a curve
         means -- and, past its keys, every repeat a repeating infinity plays
         there.  *handles* also takes in the control points, what the track
-        rows' normalised preview fits.
+        rows' normalized preview fits.
 
         Parameters:
             t0: Window start; default the first key.
@@ -370,7 +370,7 @@ class KeyCurve:
         """A copy with keys *indices* moved by ``(dt, dv)``.
 
         The time step is clamped so no moved key reaches an unmoved
-        neighbour (both hosts refuse two keys on one frame); the handles
+        neighbor (both hosts refuse two keys on one frame); the handles
         ride along, being vectors from their key.
 
         Parameters:
@@ -591,8 +591,8 @@ class KeyCurve:
 
         Read off the END key's own interpolation (Blender's rule; Maya's
         reads the end tangent, which the adapter maps the same way): a held
-        end extends flat, a linear one along the line to its neighbour, a
-        Bezier one along its outer handle.  A degenerate end -- its neighbour
+        end extends flat, a linear one along the line to its neighbor, a
+        Bezier one along its outer handle.  A degenerate end -- its neighbor
         on the same frame, a vertical handle -- extends flat, as Blender's
         does.
         """
@@ -638,7 +638,7 @@ class KeyCurve:
             j = i - 1
             while j >= 0 and j in moved_set:
                 j -= 1
-            # A neighbour already nearer than TIME_EPS stops the move; the
+            # A neighbor already nearer than TIME_EPS stops the move; the
             # limit never turns it around.
             if j >= 0 and dt < 0:
                 dt = max(dt, min(0.0, times[j] - times[i] + TIME_EPS))

@@ -24,7 +24,7 @@ an adapter each host's ``AutoInstancer`` injects.
 
 **Why only these live here.** The auto-instancing domain was already
 *decomposed* per the charter's first rule: the general point-set math (PCA
-alignment, nearest-neighbour, proximity clustering, positional hashing) is a
+alignment, nearest-neighbor, proximity clustering, positional hashing) is a
 data-type primitive and stays as :class:`~pythontk.geo_utils.pointcloud.PointCloud`;
 what remains — the multi-pass separated-part clustering pipeline and the
 signature-bucket merge, domain-specific and not genericisable — is the

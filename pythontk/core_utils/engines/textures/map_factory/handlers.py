@@ -178,7 +178,7 @@ class MRAOMapHandler(WorkflowHandler):
     """Handles MRAO packing (Metallic R, Roughness G, AO B by default).
 
     Mirror of :class:`ORMMapHandler` for pipelines that prefer the Unity-style
-    M/R/AO channel order. Honours ``mrao_layout`` config (``"rgb"`` /
+    M/R/AO channel order. Honors ``mrao_layout`` config (``"rgb"`` /
     ``"rgba"``) to optionally produce a 4-channel layout parallel to MSAO.
     """
 

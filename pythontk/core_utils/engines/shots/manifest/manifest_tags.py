@@ -1,16 +1,16 @@
 # !/usr/bin/python
 # coding=utf-8
-"""The Shot Manifest's colour tags: a colour per step, the user's and the automatic.
+"""The Shot Manifest's color tags: a color per step, the user's and the automatic.
 
-A tag is a palette *slot* key (``"tag3"``, :meth:`Palette.tags`), never a colour:
-the UI owns the palette, so a recoloured slot recolours every step holding it,
+A tag is a palette *slot* key (``"tag3"``, :meth:`Palette.tags`), never a color:
+the UI owns the palette, so a recolored slot recolors every step holding it,
 and nothing saved in a scene records a hue.  Two layers, the user's shown over
 the automatic:
 
 * **the user's** -- ``{step_id: slot}`` per source on the scene's
   ``ShotStore.manifest_tags``, keyed and found as the Local Edits layers are
   (``ManifestEdits.layer_key``: the sheet's path, else its file name; ``""``
-  for the scene's own shots).  Not an edit: a tag organises the
+  for the scene's own shots).  Not an edit: a tag organizes the
   table, changes nothing a Build reads, and shows whether Local Edits is on or
   off.
 * **the automatic** -- the mapping template's ``color_by`` rule
@@ -39,10 +39,10 @@ class _ManifestTagsInternal(object):
 
 
 class ManifestTags(_ManifestTagsInternal):
-    """Colour tags on the Shot Manifest's steps (see the module docstring)."""
+    """Color tags on the Shot Manifest's steps (see the module docstring)."""
 
     #: ``color_by`` rule -> the value that groups steps (``None``: no automatic
-    #: colour).  The mapping schema's ``color_by`` choices are these names, so
+    #: color).  The mapping schema's ``color_by`` choices are these names, so
     #: a new rule is one entry here.
     RULES: Dict[str, Optional[Callable[[Any], str]]] = {
         "none": None,
@@ -53,24 +53,24 @@ class ManifestTags(_ManifestTagsInternal):
     def auto(
         cls, steps: Iterable[Any], rule: str, slots: Sequence[str]
     ) -> Dict[str, str]:
-        """``{step_id: slot}``: the automatic colours *rule* gives *steps*.
+        """``{step_id: slot}``: the automatic colors *rule* gives *steps*.
 
         Steps sharing a group value share a slot; groups take *slots* in the
         order they first appear, wrapping after the last, so a sheet's first
-        sections all get distinct colours -- walked in contrast order
-        (``Palette.contrast_order``), so neighbouring groups never get
-        neighbouring hues: taken in turn, a hue-ordered palette coloured a
+        sections all get distinct colors -- walked in contrast order
+        (``Palette.contrast_order``), so neighboring groups never get
+        neighboring hues: taken in turn, a hue-ordered palette colored a
         sheet's sections as one gradient and hid where each began and ended
         (2026-10-10).  A step with no value (a detected step has no section)
         gets none.  Pass the sheet's steps ahead of the shown ones
         (``[*sheet, *shown]``): the order then comes from the sheet, so hiding
-        steps never reshuffles the colours, and a step the sheet lacks (one
+        steps never reshuffles the colors, and a step the sheet lacks (one
         Local Edits added) still gets its group's.
 
         Parameters:
             steps: Objects with a ``step_id`` and what *rule* reads
                 (``BuilderStep``).
-            rule: A :attr:`RULES` name; ``"none"`` or an unknown name colours
+            rule: A :attr:`RULES` name; ``"none"`` or an unknown name colors
                 nothing.
             slots: The palette's slot keys, in order.
 

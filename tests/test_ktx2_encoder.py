@@ -332,14 +332,17 @@ class Ktx2EncoderRunTest(_TempDirTestCase):
         self.assertGreaterEqual(budgets[4096], 3 * Ktx2Encoder.DEFAULT_TIMEOUT)
 
     def test_staged_modes_match_the_fallback_table(self):
-        """Every ktx2 row of ``_CONTAINER_MODE_FALLBACKS``, measured where it
-        actually applies — the scratch PNG handed to toktx. (The Pillow rows
-        of that table are measured in test_img.py; these are the encoder's.)
-        """
+        """Every mode a source opens as (float is refused by name, below) is
+        staged in the mode ``effective_mode`` names for ktx2, measured where
+        it applies: the scratch PNG handed to toktx. (The Pillow rows of that
+        table are measured in test_img.py; these are the encoder's.) Bug: a
+        CMYK or YCbCr source had no row, so the PNG staging raised "cannot
+        write mode CMYK as PNG". Fixed: 2026-12-04"""
         from pythontk import ImgUtils
 
         enc = Ktx2Encoder(toktx="toktx-test-bin")
-        for mode, expected in ImgUtils._CONTAINER_MODE_FALLBACKS["ktx2"].items():
+        for mode in ("1", "L", "LA", "P", "PA", "RGB", "RGBA", "I", "I;16", "CMYK", "YCbCr"):
+            expected = ImgUtils.effective_mode(mode, "ktx2")
             staged_modes = []
 
             def fake_run(argv, **kw):
@@ -415,7 +418,7 @@ class Ktx2EncoderRunTest(_TempDirTestCase):
 
         with Image.open(staged) as out:
             self.assertEqual(out.mode, "L")
-            values = list(out.get_flattened_data())
+            values = np.asarray(out).ravel().tolist()
         self.assertEqual(len(set(values)), 256, "the ramp was clipped, not rescaled")
         self.assertEqual((values[0], values[-1]), (0, 255))
 
@@ -433,7 +436,7 @@ class Ktx2EncoderRunTest(_TempDirTestCase):
 
         with Image.open(staged) as out:
             self.assertEqual(out.mode, "L")
-            self.assertEqual(len(set(out.get_flattened_data())), 256)
+            self.assertEqual(np.unique(np.asarray(out)).size, 256)
 
     def test_big_endian_sixteen_bit_source_is_reduced_not_refused(self):
         """``I;16B`` is what Pillow hands back for a big-endian 16-bit TIFF,
@@ -449,7 +452,7 @@ class Ktx2EncoderRunTest(_TempDirTestCase):
         with Image.open(staged) as out:
             self.assertEqual(out.mode, "L")
             # Rescaled, not clipped: a full-scale ramp keeps all 256 steps.
-            self.assertEqual(len(set(out.get_flattened_data())), 256)
+            self.assertEqual(np.unique(np.asarray(out)).size, 256)
 
     def test_palettised_source_keeps_its_transparency(self):
         """``effective_mode`` is mode-only, so it maps every "P" to "RGB" and

@@ -84,8 +84,8 @@ class TestLookFit(unittest.TestCase):
             )
 
     def test_it_recovers_the_colour_temperatures_that_made_the_reference(self):
-        """Colour temperature is a lighting control too: a hue the weights cannot
-        reach is the light's colour."""
+        """Color temperature is a lighting control too: a hue the weights cannot
+        reach is the light's color."""
         start = self.truth.with_entries(
             {"left": {"kelvin": 5000}, "right": {"kelvin": 4000}}
         ).with_weights({"left": 0.8})

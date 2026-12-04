@@ -67,22 +67,22 @@ class MapCompositor(ptk.LoggingMixin):
     """Alpha-composite layered texture maps and auto-generate the
     complementary DirectX/OpenGL normal map when one is missing.
 
-    Status messages are emitted via ``self.logger`` with HTML colouring.
+    Status messages are emitted via ``self.logger`` with HTML coloring.
     Attach to a Qt text widget with ``self.logger.setup_logging_redirect(widget)``.
     Progress-bar updates flow through ``progress_callback(percent)``.
 
     Alpha handling at partial-alpha edges
     -------------------------------------
     Source pixels with ``0 < alpha < 255`` have their RGB rewritten to the
-    resolved background colour before each composite/paste so the blend
+    resolved background color before each composite/paste so the blend
     reduces to ``bg ↔ bg`` at edges instead of ``bg ↔ 0``. This kills the
     dark-rim halos exporters seed by leaving ``RGB=0`` in transparent
     regions. The trade-off is intentional: partial-alpha pixels lose their
     authored RGB. That's correct for value maps (Roughness, Metallic,
     Ambient_Occlusion, Height) where alpha is purely a content mask. For
-    colour maps with deliberate partial-alpha content (e.g. feathered
+    color maps with deliberate partial-alpha content (e.g. feathered
     foliage in Albedo_Transparency, soft-blended Base_Color edges), edge
-    colour will be flattened to the registry default — bake the blend
+    color will be flattened to the registry default — bake the blend
     upstream if that matters.
     """
 
@@ -122,7 +122,7 @@ class MapCompositor(ptk.LoggingMixin):
         self._written_paths: List[str] = []
         # Drops the noisy fully-qualified logger name prefix from every
         # record without sacrificing the level tag (which still carries
-        # colour information).
+        # color information).
         self.logger.hide_logger_name()
 
     # Back-compat alias for the original camelCase attribute name.
@@ -338,7 +338,7 @@ class MapCompositor(ptk.LoggingMixin):
         Masks come from :meth:`_seed_masks` (a union over every map type in
         the batch) and are aligned positionally — ``self.masks[n]`` is
         assumed to apply to the n-th layer of any map type. This relies on
-        all map types having the same per-layer ordering. The fill colour
+        all map types having the same per-layer ordering. The fill color
         is recorded per type in ``_known_bg`` so the second composite pass
         uses it instead of re-probing corners.
         """
@@ -352,7 +352,7 @@ class MapCompositor(ptk.LoggingMixin):
             bg = map_backgrounds.get(key)
             if bg is None:
                 # No registered default: average the first layer's corners
-                # once so every layer of the type shares ONE fill colour.
+                # once so every layer of the type shares ONE fill color.
                 bg = ptk.get_background(layers[0][1], "RGBA", average=True)
             bg = tuple(bg)
             target_mode = map_modes.get(key)
@@ -379,7 +379,7 @@ class MapCompositor(ptk.LoggingMixin):
 
         The composite pipeline is 8-bit RGBA (``alpha_composite`` /
         ``paste``), and Pillow implements ``I;16 -> L/RGBA`` as a CLIP at
-        255 — a Painter 16-bit Height map (mid-grey ~32767) converted
+        255 — a Painter 16-bit Height map (mid-gray ~32767) converted
         implicitly loaded as solid white: its corners looked uniform, the
         composite came out white, and any mask seeded from it was empty.
         Routing through :meth:`ptk.ImgUtils.convert_i_to_l` (÷257, dtype-
@@ -400,10 +400,10 @@ class MapCompositor(ptk.LoggingMixin):
         return out
 
     # Share of a layer's pixels the candidate bg must occupy for a type to
-    # count as a mask source. Guards against a corner colour that is merely
+    # count as a mask source. Guards against a corner color that is merely
     # content: real padding-off exports run 40-70% bg (a tightly packed set
     # still >10%), whereas an edge-to-edge (fully dilated) export's most
-    # common colour is a flat *content* value that rarely exceeds a few
+    # common color is a flat *content* value that rarely exceeds a few
     # percent outside Height/Normal.
     _BG_MIN_SHARE = 0.1
 
@@ -415,7 +415,7 @@ class MapCompositor(ptk.LoggingMixin):
 
         Four identical corners are the clean signal, but a padding-off
         export routinely runs an island into a corner, so a majority (>= 2
-        of 4, pooled over every layer) is accepted when that colour also
+        of 4, pooled over every layer) is accepted when that color also
         holds :attr:`_BG_MIN_SHARE` of every layer. A transparent bg is
         the same rule keyed on alpha alone — exporters write arbitrary RGB
         under alpha 0. Returns the RGBA tuple, or None when nothing
@@ -429,12 +429,12 @@ class MapCompositor(ptk.LoggingMixin):
                 counts[key] = counts.get(key, 0) + 1
         if not counts:
             return None
-        # Rank the corner colours by the AREA they actually cover, not by how
+        # Rank the corner colors by the AREA they actually cover, not by how
         # many corners they touch. A padding-off export runs content into the
         # corners, so a large island can tie the true background on corner
         # count -- and `max()` breaks a tie by scan order, which is arbitrary.
         # Picking the loser there inverts every mask: the composite then fills
-        # the islands instead of the background, and because the wrong colour
+        # the islands instead of the background, and because the wrong color
         # is recorded the second pass "succeeds" via `_known_bg`, so the batch
         # reports RETRIED over silently destroyed maps. Coverage cannot tie
         # that way, and the gates below are unchanged.
@@ -472,7 +472,7 @@ class MapCompositor(ptk.LoggingMixin):
         transparent or opaque).
 
         Per-layer masks are OR-combined across types: content that is flat
-        in one map (a Height map's mid-grey is both its bg AND its
+        in one map (a Height map's mid-gray is both its bg AND its
         undisplaced surface; a Normal map's ``(127,127,255)`` likewise) is
         textured in another, so no single type is trusted to outline the
         islands. Types whose layer count differs from the majority are
@@ -481,7 +481,7 @@ class MapCompositor(ptk.LoggingMixin):
         Sources are also vetted for reliability: a type whose own layer
         masks overlap past :attr:`_MASK_OVERLAP_MAX` (dilated islands, or a
         "background" that is really content) is dropped whenever at least
-        one clean type exists, so one bad export cannot bleed a neighbour's
+        one clean type exists, so one bad export cannot bleed a neighbor's
         padding into the union. Only when every source agrees the layers
         overlap is the batch warned — that is a genuine data issue.
 
@@ -596,9 +596,9 @@ class MapCompositor(ptk.LoggingMixin):
         )
         self.logger.log_group(title, [ptk.format_path(fp, "file") for fp, _ in layers])
 
-        # Resolve the effective fill colour used both for the alpha_composite
+        # Resolve the effective fill color used both for the alpha_composite
         # pre-fill and the final solid bg. When corners are transparent, fall
-        # back to the registered default; otherwise honour the artist's
+        # back to the registered default; otherwise honor the artist's
         # opaque bg so we don't override a deliberate non-default choice.
         if bg[3] == 0:
             fill_bg = registry.get_map_backgrounds().get(key, bg)
@@ -734,8 +734,8 @@ class MapCompositor(ptk.LoggingMixin):
         Destructive on partial alpha — partial-alpha pixels lose their
         authored RGB and adopt ``bg`` instead. Fully-opaque pixels are
         untouched. This is correct for value maps where alpha is a content
-        mask; for colour maps with deliberate partial-alpha content, this
-        flattens edge colour. See :class:`MapCompositor` docstring for the
+        mask; for color maps with deliberate partial-alpha content, this
+        flattens edge color. See :class:`MapCompositor` docstring for the
         wider rationale. No-op for non-RGBA inputs.
         """
         if image.mode != "RGBA":

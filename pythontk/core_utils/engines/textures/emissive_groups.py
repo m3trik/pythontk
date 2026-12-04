@@ -586,8 +586,8 @@ class _EmissiveGroupsModelInternal:
     @classmethod
     def _coloured(cls, members, entry, table) -> bool:
         """Whether a state (*entry*, of *table*) sets its group's tint: the
-        state is coloured, the group already tinted, or any state of its table
-        colours it -- then every state keys the tint, so each switch is whole."""
+        state is colored, the group already tinted, or any state of its table
+        colors it -- then every state keys the tint, so each switch is whole."""
         white = [1.0, 1.0, 1.0]
         if entry["tint"] != white or cls._tinted(members):
             return True
@@ -1122,7 +1122,7 @@ class EmissiveGroupsModel(_EmissiveGroupsModelInternal, ptk.LoggingMixin, ptk.He
             The states stored, cleaned.
 
         Raises:
-            ValueError: No state, a malformed one, or a coloured state on a
+            ValueError: No state, a malformed one, or a colored state on a
                 group whose emission cannot be tinted (named, with why).
         """
         members = cls._known(name)

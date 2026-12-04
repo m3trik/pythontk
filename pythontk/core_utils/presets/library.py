@@ -338,7 +338,7 @@ class PresetLibrary(_PresetLibraryInternal):
     Parameters:
         root: The presets root. Defaults to ``UserConfig.user_config_root()`` --
             the same root every ``PresetStore`` and uitk ``PresetManager``
-            resolves under (``$UITK_PRESETS_ROOT`` honoured).
+            resolves under (``$UITK_PRESETS_ROOT`` honored).
 
     Example:
         >>> lib = PresetLibrary()
@@ -811,7 +811,7 @@ class PresetLibrary(_PresetLibraryInternal):
         a later local edit reads as one) -- both only once the bundle is written.
         Without: a backup of every user preset (optionally only the stores in
         *keys*), tags and ids kept as they are. Every exported preset is given an
-        id first, so a later import of the same bundle recognises it.
+        id first, so a later import of the same bundle recognizes it.
         """
         if collection is not None:
             header = self.collection(collection)

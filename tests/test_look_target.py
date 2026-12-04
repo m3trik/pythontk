@@ -273,8 +273,8 @@ class TestLookTarget(unittest.TestCase):
         )
 
     def test_regions_sharing_a_marker_read_it_once(self):
-        """One nearest-colour assignment per marker file, whatever the regions
-        painting it: each colour rebuilt the whole palette's distances."""
+        """One nearest-color assignment per marker file, whatever the regions
+        painting it: each color rebuilt the whole palette's distances."""
         from unittest import mock
 
         from pythontk.core_utils.engines.lighting.look_match import target as module

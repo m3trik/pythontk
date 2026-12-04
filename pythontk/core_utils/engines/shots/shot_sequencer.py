@@ -78,6 +78,10 @@ _EPS = 1e-6
 _CONTENT_REACH = 1.0e7
 # Frames within which a key is ON a frame: the DCC writers' own tolerance.
 _KEY_TOL = 1.0e-3
+# The least span a retime leaves (frames), as an editor's clip stops at its
+# least length: retimed into none, every key lands on one frame and each curve
+# keeps one of them.
+_RETIME_FLOOR = 1.0
 
 _log = logging.getLogger(__name__)
 
@@ -207,7 +211,7 @@ class _ShotSequencerHooks(object):
         *window* (a run about to LEAVE), the derived slope of the keys it
         leaves behind: the last key before it keeps its IN half, the first
         after it its OUT half, each at the angle it plays now.  A derived
-        slope is computed from both neighbours, so with the run gone those
+        slope is computed from both neighbors, so with the run gone those
         keys re-derive and the content they close or open plays differently
         (:meth:`move_sequences_to_shot`; a gap hold's stepped key's IN half
         excepted, BACKLOG 2026-10-11, the held tail).  Returns the halves
@@ -411,10 +415,10 @@ class ShotSequencer(_ShotSequencerHooks):
         maintainer 2026-10-10: an op on one shot never changes what another
         plays inside its own span -- a keyless seam pulled apart re-timed the
         shot before it from its first frame).  An edit that moves its
-        neighbours BEFORE it writes its own new bound opens a gap that its
+        neighbors BEFORE it writes its own new bound opens a gap that its
         next write closes, and judged move by move that transient gap is a
         split: Move to Shot growing its destination around what it is about
-        to land, a slide rippling its neighbour out of the way before the
+        to land, a slide rippling its neighbor out of the way before the
         pivot follows.  Pinned there, the seam is a key the landing has to
         fight.  Inside this block :meth:`_opened_seams` judges each pair on
         the bounds declared here (:meth:`ShotPlanner.boundary_splits`
@@ -450,7 +454,7 @@ class ShotSequencer(_ShotSequencerHooks):
         shot's own pose (:meth:`ShotPlanner.keyless_seam`).  The KEYED
         shared sample keeps :meth:`ShotPlanner.boundary_splits` without
         *pending*: its copy is how a landing on the seam leaves the
-        neighbour its opening pose (``ShotStore.enclosing_bounds``)."""
+        neighbor its opening pose (``ShotStore.enclosing_bounds``)."""
         return ShotPlanner.boundary_splits(
             self.store, plan, pending=self._pending_bounds_map
         )
@@ -535,7 +539,7 @@ class ShotSequencer(_ShotSequencerHooks):
         if not objects:
             return " · ".join(parts)
         where = (
-            str(objects[0]).split("|")[-1]
+            ShotStore.leaf_name(objects[0])
             if len(objects) == 1
             else f"{len(objects)} objects"
         )
@@ -935,7 +939,7 @@ class ShotSequencer(_ShotSequencerHooks):
 
         Nothing is overwritten and nothing is trimmed: the destination grows
         to enclose whatever landed (:meth:`extend_shot_to_fit`), rippling its
-        neighbours so their spacing is preserved.
+        neighbors so their spacing is preserved.
 
         After the move, ``shot.objects`` is recomputed for the destination and
         every source shot that lost content.
@@ -1013,7 +1017,7 @@ class ShotSequencer(_ShotSequencerHooks):
             # What leaves a source gave the shots beside it their poses on the
             # facing bounds; pinned before anything moves (the destination is
             # edited by the move itself).  A FLUSH bound's sample is the
-            # neighbour's pose too, and is copied, not carried: its facing
+            # neighbor's pose too, and is copied, not carried: its facing
             # slope is held here, and a copy is put back once the run has
             # moved (:meth:`_seam_samples_of`).  The keys the run leaves
             # behind keep the slopes they play into their own content first:
@@ -1177,7 +1181,7 @@ class ShotSequencer(_ShotSequencerHooks):
         # ---- 3. open the room, THEN land in it ----------------------------
         # Growing the destination afterwards cannot work: content that lands
         # past its end sits inside the NEXT shot's span, where the extend
-        # probe disowns it (it cannot tell a neighbour's keys from its own)
+        # probe disowns it (it cannot tell a neighbor's keys from its own)
         # and the following ripple would drag it straight back out again.
         # Making room first means the arriving content only ever lands on
         # empty timeline -- which is also what makes the operation read as
@@ -1224,7 +1228,7 @@ class ShotSequencer(_ShotSequencerHooks):
                     self._drop_claimed_seam_copy(seq, target, dest.start)
             # A run landing on the destination's last frame -- or a head block
             # becoming the last key before the next shot -- is the next shot's
-            # opening pose's new neighbour: pinned first, that pose keeps its
+            # opening pose's new neighbor: pinned first, that pose keeps its
             # value and the slope its own content plays (a landing a frame away
             # re-derived it -- the next shot opened 0.97 off, 2026-10-11).
             self._hold_landing_neighbour(dest, placements, groups, head_groups)
@@ -1232,7 +1236,7 @@ class ShotSequencer(_ShotSequencerHooks):
             for seq, _source_id, target in placements:
                 send(seq, target)
                 for side in seam_samples.get(id(seq), ()):
-                    # The run's sample on a flush seam stays the neighbour's:
+                    # The run's sample on a flush seam stays the neighbor's:
                     # a copy of the landed key goes back to its frame (where
                     # the run sat when it left, a ripple included).
                     frame = seq["start"] if side == "start" else seq["end"]
@@ -1284,7 +1288,7 @@ class ShotSequencer(_ShotSequencerHooks):
         *dest_id*: its first key on the source's start, its last on the
         source's end.
 
-        That sample is the neighbour's pose too -- the closing pose of the
+        That sample is the neighbor's pose too -- the closing pose of the
         shot before, by the fencepost, or the opening one of the shot after
         -- so it is copied, not carried (the rule a shot move follows).
         Carried, the curve's first key left with the run and every shot
@@ -1358,7 +1362,7 @@ class ShotSequencer(_ShotSequencerHooks):
     def _hold_landing_neighbour(self, dest, placements, sources, heads=()) -> int:
         """Pin the pose and facing slope the shot after *dest* opens on
         (:meth:`_pin_bound_poses`) for each anim run of *placements* that
-        becomes that pose's new neighbour: one landing on *dest*'s last
+        becomes that pose's new neighbor: one landing on *dest*'s last
         frame, or a head block (its source in *heads*) landing past the last
         key of its curve that stays before the next shot -- that shot played
         the stayed key's hold or extrapolation, and would play the block's.
@@ -1384,7 +1388,7 @@ class ShotSequencer(_ShotSequencerHooks):
                 lo, hi = seq["start"] - _KEY_TOL, seq["end"] + _KEY_TOL
                 still = [t for t in keys if not lo <= t <= hi]
                 if not still or max(still) > end + _KEY_TOL:
-                    continue  # the next shot's left neighbour is not the block
+                    continue  # the next shot's left neighbor is not the block
             elif end < dest.end - 1.0:
                 continue  # lands clear of the destination's end
             pinned += self._pin_bound_poses(
@@ -1602,7 +1606,7 @@ class ShotSequencer(_ShotSequencerHooks):
         (:meth:`_pin_bound_poses`): the previous shot's end, the next shot's
         start -- neither in *skip*, and only across a gap unless *flush*.
         *flush* (a delete): a seam shared with *shot_id* is pinned too -- the
-        frame is the neighbour's once *shot_id* is gone (the delete's cut
+        frame is the neighbor's once *shot_id* is gone (the delete's cut
         leaves a flush closing sample to the next shot), and where the next
         shot then lands is the closing rule's (:meth:`_close_flush_seams`) --
         and so is every curve crossing *window* keyless, which the closing
@@ -1611,7 +1615,7 @@ class ShotSequencer(_ShotSequencerHooks):
 
         The one rule (maintainer 2026-10-10): an op on one shot never changes
         what another plays inside its own span.  The keys leaving were the
-        neighbours' too wherever a curve's segment crossed into them -- the
+        neighbors' too wherever a curve's segment crossed into them -- the
         ramp out of the previous shot's last key, the value the leaving shot's
         last key held over every shot after it.  Measured 2026-10-11 on a
         production assembly at gap 10: deleting "A01_2" left "A02" playing
@@ -1737,18 +1741,24 @@ class ShotSequencer(_ShotSequencerHooks):
         "extend to the keys I set" gesture, whose keys sit just past either
         bound.  ``None`` (the default, the implicit auto-extend) keeps the
         envelope rule -- the trailing gap only, the leading gap belonging to
-        the previous shot (see :meth:`_key_extent`).  A neighbour's span is
+        the previous shot (see :meth:`_key_extent`).  A neighbor's span is
         never read either way.
 
-        Neighbouring shots ripple by the head/tail deltas so spacing is
+        Neighboring shots ripple by the head/tail deltas so spacing is
         preserved.  Scene edits are batched (:meth:`_content_batch`).
 
         Returns:
             ``(head_delta, tail_delta)`` — the amount the start/end moved.
+
+        Raises:
+            ValueError: If *shot_id* does not exist, or *mode* or *edge* is
+                none of its values.
         """
         shot = self.shot_by_id(shot_id)
         if shot is None:
             raise ValueError(f"No shot with id {shot_id}")
+        self._check_choice("mode", mode, ("fit", "trim", "extend"))
+        self._check_choice("edge", edge, ("both", "leading", "trailing"))
 
         sequences = self.collect_shot_sequences(shot_id)
 
@@ -1812,7 +1822,7 @@ class ShotSequencer(_ShotSequencerHooks):
         # Outward: rounded to the NEAREST frame, a start could land past the
         # first key and an end short of the last -- fractional content is what
         # a retime leaves (a trim put "Step 4.1"'s start at 985 over a key at
-        # 984.556, handing that key to the neighbour's envelope).  The edge
+        # 984.556, handing that key to the neighbor's envelope).  The edge
         # *edge* excludes is not snapped at all: it does not move.
         new_start = (
             shot.start if edge == "trailing" else self.store.snap(new_start, "down")
@@ -1828,7 +1838,7 @@ class ShotSequencer(_ShotSequencerHooks):
         with self._content_batch():
             # A redundant key sitting ON a bound that is moving inward goes
             # first (see _key_extent), then the shot's own samples follow the
-            # shrinking bounds BEFORE the neighbours ripple onto the frames it
+            # shrinking bounds BEFORE the neighbors ripple onto the frames it
             # is giving up.  A GROWING edge waits for the reconcile after the
             # ripple: with carry_gap the frames it uncovers are still the
             # gap's until the ripple has moved that content away.
@@ -1854,7 +1864,7 @@ class ShotSequencer(_ShotSequencerHooks):
             # where they are -- enclosed, which is the whole point of an
             # extend.  Rippled from the OLD bound (carry_gap's reading of "the
             # pivot's trailing gap rides"), the very keys the grow reached for
-            # rode away with the neighbour and landed outside the shot again:
+            # rode away with the neighbor and landed outside the shot again:
             # measured, extending "S0" [0, 50] over its gap key at 55 grew the
             # shot to 55 and moved the key to 60.  A SHRINKING edge still
             # ripples from the old bound -- nothing of the shot's is left
@@ -1909,15 +1919,31 @@ class ShotSequencer(_ShotSequencerHooks):
         shot = self.shot_by_id(shot_id)
         if shot is None:
             raise ValueError(f"No shot with id {shot_id}")
-        _start, inner_end, _out_start, _out_end, _on_bound = self._key_extent(
-            shot, False
-        )
-        ends = [s["end"] for s in self.collect_shot_sequences(shot_id)]
-        if inner_end is not None:
-            ends.append(inner_end)
-        if not ends:
+        bounds = self._content_bounds(shot)
+        return None if bounds is None else bounds[1]
+
+    def _content_bounds(self, shot: ShotBlock) -> Optional[Tuple[float, float]]:
+        """``(first, last)``: the frames *shot*'s content spans inside its
+        range, read as the trim reads them (:meth:`fit_shot_to_content`): the
+        sequences it plays and every key it holds, a hold's head and tail
+        included (:meth:`_key_extent`), snapped outward.  ``None`` when it
+        holds nothing the sequencer reads.  Behind :meth:`content_end` and
+        the room a negative pad may take back (:meth:`_empty_room`)."""
+        first, last, _out_start, _out_end, _on_bound = self._key_extent(shot, False)
+        sequences = self.collect_shot_sequences(shot.shot_id)
+        starts = [s["start"] for s in sequences]
+        ends = [s["end"] for s in sequences]
+        if first is not None:
+            starts.append(first)
+        if last is not None:
+            ends.append(last)
+        if not starts or not ends:
             return None
-        return self.store.snap(min(shot.end, max(ends)), "up")
+        snap = self.store.snap
+        return (
+            snap(max(shot.start, min(starts)), "down"),
+            snap(min(shot.end, max(ends)), "up"),
+        )
 
     def extend_shot_to_fit(
         self, shot_id: int, edge: str = "both", reach: Optional[float] = None
@@ -1925,7 +1951,7 @@ class ShotSequencer(_ShotSequencerHooks):
         """Expand shot boundaries outward to enclose all of its sequences.
 
         If sequences extend past the current head or tail, the shot grows
-        to cover them and neighbouring shots ripple outward.  *edge* limits
+        to cover them and neighboring shots ripple outward.  *edge* limits
         the growth to one end; *reach* (frames) is the user's "extend to the
         keys I set" form -- keys within *reach* of either bound, in the gaps
         only (see :meth:`fit_shot_to_content`).
@@ -2008,7 +2034,7 @@ class ShotSequencer(_ShotSequencerHooks):
         clip drag grows by (``ShotStore.enclosing_bounds``): outward to whole
         frames, and one frame past a contiguous seam the landing would sit on
         when the object holds a key there -- rounded and unstepped, a clip
-        onto the seam opened the neighbour on the dragged pose.
+        onto the seam opened the neighbor on the dragged pose.
 
         Parameters:
             shot_id: Shot the object belongs to.
@@ -2035,7 +2061,7 @@ class ShotSequencer(_ShotSequencerHooks):
         # clip travels the drag distance plus the ripple.  Measured on a
         # production assembly: a segment dragged +20 past the shot end came
         # out +38, its keys interleaved with the next shot's and their
-        # auto tangents recomputed flat in the new neighbourhood.  Before the
+        # auto tangents recomputed flat in the new neighborhood.  Before the
         # move the keys still sit at their old times inside the pivot, which
         # the ripple plan excludes, so nothing can reach them.  (The per-key
         # drag path orders it the same way.)
@@ -2153,11 +2179,11 @@ class ShotSequencer(_ShotSequencerHooks):
         self.slide_shot(shot_id, new_start, direction="downstream")
 
     def _clamp_slide_start(self, shot, new_start: float, rippled: Optional[str]):
-        """Hold *new_start* inside the room the neighbours are NOT making.
+        """Hold *new_start* inside the room the neighbors are NOT making.
 
         A slide moves the shot whole and ripples ONE side, or neither — so
         the other side has to hold.  Without that the pivot slides straight
-        over its neighbour and the store ends up with two shots claiming one
+        over its neighbor and the store ends up with two shots claiming one
         span, which makes key ownership (and every envelope derived from it)
         ambiguous: exactly the corruption the inner gap-edge drag already
         guards against, reached instead through the gesture that moves a
@@ -2183,21 +2209,21 @@ class ShotSequencer(_ShotSequencerHooks):
         if idx is None:
             return new_start
         # Tail first, head second: the head clamp wins a tie, so a shot with
-        # nowhere to go stays put rather than swapping which neighbour it
+        # nowhere to go stays put rather than swapping which neighbor it
         # overlaps.  (A shot that started inside valid bounds always has
         # room, so the two cannot actually conflict.)
         if rippled != "downstream" and idx + 1 < len(sorted_s):
             nxt = sorted_s[idx + 1]
             # Not just the span: the shot's content -- its trailing tail in
-            # the gap included -- must stop short of the neighbour.  Measured
+            # the gap included -- must stop short of the neighbor.  Measured
             # 2026-09-07: "Step 6" slid onto "Step 7" arrived with its
             # highlight lead-out (2131.2) inside Step 7's span, and the
             # landing-zone push then moved Step 7's keys by a different
-            # delta, tearing the pulse.  A tail lands before the neighbour's
+            # delta, tearing the pulse.  A tail lands before the neighbor's
             # start; a shot with no tail may still close the gap entirely
             # (contiguous shots share their boundary sample).
             # The shot's own envelope, read by the ONE content scan
-            # (:meth:`_key_extent`): its trailing gap up to the neighbour.
+            # (:meth:`_key_extent`): its trailing gap up to the neighbor.
             # A second walk here would be the same question asked twice, and
             # would answer it differently -- it counted a flat bake's keys,
             # which are not content and block no slide.
@@ -2230,7 +2256,7 @@ class ShotSequencer(_ShotSequencerHooks):
             new_start: Desired new start frame.
             direction: ``"downstream"`` ripples shots after this one;
                 ``"upstream"`` ripples shots before this one; ``None``
-                ripples neither -- the shot slides between its neighbours,
+                ripples neither -- the shot slides between its neighbors,
                 clamped by both (a gap handle's plain drag).
             _enforce: If True (default), call :meth:`_enforce_gap_holds`
                 after the operation.  Pass False when batching multiple
@@ -2252,7 +2278,7 @@ class ShotSequencer(_ShotSequencerHooks):
     def _closing_slide_start(
         self, shot: ShotBlock, new_start: float, direction: Optional[str]
     ) -> float:
-        """*new_start* for a slide, one frame short of a neighbour it would
+        """*new_start* for a slide, one frame short of a neighbor it would
         land flush on with a different pose (:meth:`_close_flush_seams`): the
         band move (``move_shot``), a gap handle's slide, the scoped gap
         collapse.  The slide's own layout (:meth:`_slid_bounds`) is the plan:
@@ -2290,9 +2316,14 @@ class ShotSequencer(_ShotSequencerHooks):
         (A [0, 60] still, B [100, 160] moved to 60: 0.5 for 1.0).  The poses
         both bounds play are pinned first (:meth:`_pin_bound_poses`), so
         neither shot plays the retime.  Rippled upstream, the shot before
-        moves with *shot* and the gap keeps its width.  Returns the curves
-        retimed."""
+        moves with *shot* and the gap keeps its width.  An edit that declares
+        the start lands elsewhere (:meth:`pending_bounds`) closes no gap: a
+        head pad's removal puts it back (:meth:`add_shot_space`).  Returns
+        the curves retimed."""
         if direction == "upstream":
+            return 0
+        declared, _end = self._pending_bounds_map.get(shot.shot_id, (None, None))
+        if declared is not None and abs(declared - new_start) > _EPS:
             return 0
         shots = self.sorted_shots()
         idx = next(i for i, s in enumerate(shots) if s.shot_id == shot.shot_id)
@@ -2340,7 +2371,7 @@ class ShotSequencer(_ShotSequencerHooks):
         """``{shot_id: (start, end)}`` once *shot* has slid by *delta* and the
         *direction* side rippled with it: the :meth:`pending_bounds` of a
         slide.  Its two steps -- the ripple, then the pivot -- each leave the
-        pivot and its rippled neighbour a gap apart for a moment, and the
+        pivot and its rippled neighbor a gap apart for a moment, and the
         seam between them is not split: both sides' content moves by the
         same delta."""
         shots = self.sorted_shots()
@@ -2354,12 +2385,13 @@ class ShotSequencer(_ShotSequencerHooks):
         return {s.shot_id: (snap(s.start + delta), snap(s.end + delta)) for s in moving}
 
     def _slide(self, shot, old_start, old_end, new_start, delta, direction, enforce):
-        """The ordered ripple + content move behind :meth:`slide_shot`, a
-        gap it closes over the shot before retimed first
-        (:meth:`_retime_closed_gap`)."""
-        self._retime_closed_gap(shot, new_start, direction)
-        with self.pending_bounds(self._slid_bounds(shot, delta, direction)):
-            self._slide_moves(shot, old_start, old_end, new_start, delta, direction)
+        """The ordered ripple + content move behind :meth:`slide_shot` and
+        :meth:`set_shot_start`, one content batch, a gap it closes over the
+        shot before retimed first (:meth:`_retime_closed_gap`)."""
+        with self._content_batch():
+            self._retime_closed_gap(shot, new_start, direction)
+            with self.pending_bounds(self._slid_bounds(shot, delta, direction)):
+                self._slide_moves(shot, old_start, old_end, new_start, delta, direction)
         if enforce:
             self._enforce_gap_holds()
         self.store.mark_dirty()
@@ -2406,14 +2438,14 @@ class ShotSequencer(_ShotSequencerHooks):
         That is the user's rule for a BOUND change (2026-09-06: "only the
         current shot changes, everything else ripples"): a fade tail parked
         in the gap is "everything else".  Left behind, a grow swallowed it
-        into the shot and a shrink landed the neighbour on it; a retime's
+        into the shot and a shrink landed the neighbor on it; a retime's
         stretched keys landed on it too (measured: one Shift drag merged 80
         keys away on every baked curve of the production assembly).  A
         WHOLE-SHOT move already carries its gap inside its own envelope
         (:meth:`_move_shot_content`) and passes ``carry_gap=False``, or the
         same keys would move twice.  A sample ON *after_frame* in the gap
         stays with the pivot; the carry never cuts into a shot it moves, so a
-        bound on or past the neighbour's start moves the neighbour whole.
+        bound on or past the neighbor's start moves the neighbor whole.
         """
         plan = ShotPlanner.plan_ripple_downstream(
             self.store, shot_id, after_frame, delta, carry_gap=carry_gap
@@ -2636,13 +2668,13 @@ class ShotSequencer(_ShotSequencerHooks):
         """Resolve *shot_id*'s claimed samples against the bounds it is ABOUT
         to have, before anything else moves onto the frames they sit on.
 
-        A bound move on this shot is a ripple on its neighbours, and the
+        A bound move on this shot is a ripple on its neighbors, and the
         ripple lands their keys on exactly the frames a shrinking bound just
         gave up — where this shot's own end/start samples still sit.  Run
         afterwards, the reconcile finds those samples wedged between the
-        neighbour's arrivals: the frame the bound moved to is occupied, and
+        neighbor's arrivals: the frame the bound moved to is occupied, and
         the plateau test that would call the sample redundant now reads the
-        NEIGHBOUR's poses, so it is disowned and left behind as content of a
+        NEIGHBOR's poses, so it is disowned and left behind as content of a
         shot that never authored it.
 
         Measured 2026-09-06 on the production assembly, and the report that
@@ -2704,38 +2736,6 @@ class ShotSequencer(_ShotSequencerHooks):
 
     # ---- resize -------------------------------------------------------------
 
-    def expand_shot(
-        self,
-        shot_id: int,
-        new_end: float,
-    ) -> float:
-        """Expand a shot's end frame and ripple downstream shots.
-
-        Only expands — if *new_end* is not greater than the current end,
-        no change is made.
-
-        Parameters:
-            shot_id: ID of the shot to expand.
-            new_end: Desired new end frame.
-
-        Returns:
-            The delta by which the shot was expanded (0 if unchanged).
-        """
-        shot = self.shot_by_id(shot_id)
-        if shot is None:
-            raise ValueError(f"No shot with id {shot_id}")
-        if new_end <= shot.end:
-            return 0.0
-        delta = new_end - shot.end
-        old_end = shot.end
-        # Ripple first, then the bound (resize_shot_bounds' order): written
-        # first, a flush neighbour read as no neighbour and its seam was
-        # never split -- see :meth:`add_shot_space`.
-        self.ripple_downstream(shot_id, old_end, delta)
-        shot.end = self.store.snap(new_end)
-        self.reconcile_system_edits()
-        return delta
-
     def resize_object(
         self,
         shot_id: int,
@@ -2757,17 +2757,22 @@ class ShotSequencer(_ShotSequencerHooks):
             old_start: Original first frame of the object segment.
             old_end: Original last frame of the object segment.
             new_start: Desired first frame after the resize.
-            new_end: Desired last frame after the resize.
+            new_end: Desired last frame after the resize.  An inverted
+                range is swapped, and one under a frame keeps a frame
+                (:meth:`_floored_span`).
         """
         shot = self.shot_by_id(shot_id)
         if shot is None:
             raise ValueError(f"No shot with id {shot_id}")
 
-        new_start = self.store.snap(new_start)
-        new_end = self.store.snap(new_end)
+        # Normalized as resize_shot does: a reversed span plays the keys
+        # backwards.
+        snap = self.store.snap
+        new_start, new_end = sorted((snap(new_start), snap(new_end)))
+        new_start, new_end = self._floored_span(old_start, old_end, new_start, new_end)
 
         # Ripple FIRST by however much the shot's envelope has to grow, then
-        # scale: a key scaled past the old end into the neighbour's window
+        # scale: a key scaled past the old end into the neighbor's window
         # rode the ripple (the order :meth:`resize_shot` fixed the same way).
         prior_start = shot.start
         prior_end = shot.end
@@ -2789,41 +2794,6 @@ class ShotSequencer(_ShotSequencerHooks):
         self.reconcile_system_edits()
         self.store.mark_dirty()
 
-    def set_shot_duration(self, shot_id: int, new_duration: float) -> None:
-        """Change a shot's duration and ripple-shift all downstream shots.
-
-        The shot's *start* stays fixed; its *end* moves, and every
-        downstream shot shifts by the same delta.
-
-        Parameters:
-            shot_id: ID of the shot to resize.
-            new_duration: Desired duration in frames.
-        """
-        shot = self.shot_by_id(shot_id)
-        if shot is None:
-            raise ValueError(f"No shot with id {shot_id}")
-
-        delta = new_duration - shot.duration
-        if abs(delta) < _EPS:
-            return
-
-        old_end = shot.end
-        new_end = self.store.snap(shot.start + new_duration)
-
-        # A growing end ripples FIRST and a shrinking one AFTER the scale --
-        # see :meth:`resize_shot` (and its pending bounds).
-        with self.pending_bounds({shot_id: (shot.start, new_end)}):
-            if delta > 0:
-                self.ripple_downstream(shot_id, old_end, delta)
-            self.scale_shot_keys(shot.start, old_end, shot.start, new_end)
-            if delta < 0:
-                self.ripple_downstream(shot_id, old_end, delta)
-        shot.end = new_end
-        # Retimed with the keys.
-        self.store.rebase_takes(shot, shot.start, old_end, scaled=True)
-        self.reconcile_system_edits()
-        self.store.mark_dirty()
-
     def resize_shot(
         self,
         shot_id: int,
@@ -2836,7 +2806,8 @@ class ShotSequencer(_ShotSequencerHooks):
         Both edges may move.  Keyframes are scaled from the old range
         into the new one.  Downstream shots are shifted by any change
         in the tail, and upstream shots are shifted by any change in
-        the head.
+        the head.  A range under one frame keeps one, the edge that moved
+        further giving way (:meth:`_floored_span`).
 
         Parameters:
             shot_id: ID of the shot to resize.
@@ -2858,19 +2829,20 @@ class ShotSequencer(_ShotSequencerHooks):
         if new_end < new_start:
             new_start, new_end = new_end, new_start
         old_start, old_end = shot.start, shot.end
+        new_start, new_end = self._floored_span(old_start, old_end, new_start, new_end)
         if abs(new_start - old_start) < _EPS and abs(new_end - old_end) < _EPS:
             return
 
         # Every GROWING edge ripples FIRST, then the scale, then every
         # SHRINKING edge ripples: the scale must write into an empty span and
-        # never reach a neighbour's keys.
+        # never reach a neighbor's keys.
         #
-        # A grow vacates the room first.  A neighbour's move window is read
+        # A grow vacates the room first.  A neighbor's move window is read
         # from ITS start, so a key scaled past the old end into that window
         # rode away with the ripple: measured, doubling [0, 50] to [0, 100]
         # beside a shot at 60 sent the key scaled to 80 on to 130.
         #
-        # A shrink closes the room AFTER.  Rippled first, the neighbours --
+        # A shrink closes the room AFTER.  Rippled first, the neighbors --
         # and this shot's own trailing-gap content -- land inside the span its
         # content still occupies whenever the shrink is wider than the gap,
         # and the scale then retimes THEIR keys with its own.  Measured
@@ -2880,10 +2852,10 @@ class ShotSequencer(_ShotSequencerHooks):
         # shot that belonged beyond it.
         tail_delta = new_end - old_end
         head_delta = new_start - old_start
-        # A flush neighbour on a retimed edge keeps its own pose and slope
+        # A flush neighbor on a retimed edge keeps its own pose and slope
         # there: a curve crossing that seam keyless is pinned first, so the
         # DCC's retime (:meth:`scale_shot_keys`) has a key to hold the
-        # neighbour's half on (BACKLOG 2026-10-11: keyless, the next shot
+        # neighbor's half on (BACKLOG 2026-10-11: keyless, the next shot
         # opened 0.08 off).
         self._pin_retimed_seams(shot, head_delta, tail_delta)
         # The retimed content fills the new span, its closing pose landing on
@@ -2912,6 +2884,41 @@ class ShotSequencer(_ShotSequencerHooks):
             # follow it or be cleaned up.
             self.reconcile_system_edits()
         self.store.mark_dirty()
+
+    @staticmethod
+    def _floored_span(
+        old_start: float,
+        old_end: float,
+        new_start: float,
+        new_end: float,
+        room: Tuple[Optional[float], Optional[float]] = (None, None),
+    ) -> Optional[Tuple[float, float]]:
+        """``(new_start, new_end)`` for a retime of ``[old_start, old_end]``,
+        widened to the least span a retime leaves: one frame, or the old span
+        where that is less, so a drag that shrinks never grows a shot.
+        Retimed into none, every key would land on one frame and each curve
+        keep one of them.  The edge that moved further gives way and stops
+        that far from the other, as an editor's clip stops at its least
+        length.
+
+        Parameters:
+            room: ``(lo, hi)``, the neighbors' facing bounds the span may
+                not cross (``None``: open on that side).
+
+        Returns:
+            The span, or ``None`` when *room* cannot hold it either way.
+        """
+        floor = min(_RETIME_FLOOR, max(old_end - old_start, 0.0))
+        if new_end - new_start >= floor - _EPS:
+            return new_start, new_end
+        lo, hi = room
+        tries = [(new_start, new_start + floor), (new_end - floor, new_end)]
+        if abs(new_end - old_end) < abs(new_start - old_start):
+            tries.reverse()  # the start moved further: it gives way
+        for start, end in tries:
+            if (lo is None or start >= lo - _EPS) and (hi is None or end <= hi + _EPS):
+                return start, end
+        return None
 
     def _pin_retimed_seams(self, shot, head_delta: float, tail_delta: float) -> int:
         """Pin the pose every content curve plays on each FLUSH seam of *shot*
@@ -2942,8 +2949,8 @@ class ShotSequencer(_ShotSequencerHooks):
         self, shot, new_start: float, new_end: float, grow_from_new: bool = False
     ) -> Dict[str, Any]:
         """Before a plain edge edit of *shot* to ``[new_start, new_end]``
-        ripples its neighbours: what each side plays across every moved edge,
-        pinned; and the ripple of each edge a FLUSH neighbour shrinks onto
+        ripples its neighbors: what each side plays across every moved edge,
+        pinned; and the ripple of each edge a FLUSH neighbor shrinks onto
         (``{"start": apply, "end": apply}``, each a callable running it; an
         edge left out takes the plain ripple).
 
@@ -2952,7 +2959,7 @@ class ShotSequencer(_ShotSequencerHooks):
         keeps playing to -- its new bound for a shrink; for a grow its old
         one, or the new one when the ripple runs from there
         (*grow_from_new*, :meth:`fit_shot_to_content`: the keys the shot grew
-        over stay with it) -- and on the neighbour's facing bound, each
+        over stay with it) -- and on the neighbor's facing bound, each
         claimed for that bound.  A curve crossing the edge keyless ran from a key that stays
         to one the ripple moves, and both shots played it re-timed (BACKLOG
         2026-10-11: SOL "C02_2" 0.096 off over 55 frames after a flush
@@ -2962,12 +2969,12 @@ class ShotSequencer(_ShotSequencerHooks):
         split's to pin (:meth:`_reconcile_boundaries`).
 
         A flush shrink closes the seam again on the new bound: flush where
-        *shot*'s pose there and the neighbour's on the old seam agree, a
+        *shot*'s pose there and the neighbor's on the old seam agree, a
         frame short where they differ -- the closing rule
         (:meth:`_close_flush_seams`, maintainer 2026-10-11), so there the
-        neighbour moves one frame less than the edge.  The old seam's sample
-        is the neighbour's from here: its claims are re-named for it, and the
-        neighbour's window reaches over the frames *shot* gave up, so it
+        neighbor moves one frame less than the edge.  The old seam's sample
+        is the neighbor's from here: its claims are re-named for it, and the
+        neighbor's window reaches over the frames *shot* gave up, so it
         rides."""
         shots = self.sorted_shots()
         idx = next(i for i, s in enumerate(shots) if s.shot_id == shot.shot_id)
@@ -2989,7 +2996,7 @@ class ShotSequencer(_ShotSequencerHooks):
         content = self._content_objects() if sides else []
         for edge, before, after, close, opening, flush in sides:
             # Flush, the old seam's sample changes sides: *shot*'s claim on it
-            # is the neighbour's from here.
+            # is the neighbor's from here.
             if flush and edge == "end":
                 self._rename_seam_claims(
                     opening, (shot.shot_id, "end"), (after.shot_id, "start")
@@ -3082,7 +3089,7 @@ class ShotSequencer(_ShotSequencerHooks):
         clamp: bool = True,
     ) -> None:
         """Move a shot's boundaries to ``[new_start, new_end]`` WITHOUT
-        touching its keyframes, rippling neighbours by the edge deltas.
+        touching its keyframes, rippling neighbors by the edge deltas.
 
         The counterpart to :meth:`resize_shot`: same envelope bookkeeping,
         but the shot's own content stays exactly where the animator put it.
@@ -3094,7 +3101,7 @@ class ShotSequencer(_ShotSequencerHooks):
         new bounds.  They are not deleted; they simply stop being counted
         as this shot's content until a boundary covers them again.
 
-        EVERY edge move ripples the neighbours on that side by the same
+        EVERY edge move ripples the neighbors on that side by the same
         delta, so a gap keeps its width unless it is the thing being
         dragged: growing pushes them away, shrinking pulls them in behind
         the bound.  A shrink used to leave them where they were, which
@@ -3102,21 +3109,21 @@ class ShotSequencer(_ShotSequencerHooks):
         a gap changed width without anyone asking it to.
 
         The ripple runs BEFORE the pivot's bounds are written, and that
-        order is load-bearing in BOTH directions: a neighbour's move window
+        order is load-bearing in BOTH directions: a neighbor's move window
         is bounded by the pivot's boundary, so while that boundary is still
         the OLD one the window cannot reach the keys a shrink is about to
         strand.  Write the new bounds first and the window widens over them:
         measured on a two-shot scene sharing one curve, shrinking B's head
         from 60 to 80 swept B's own stranded key at 70 along with the
         upstream ripple, to 90.  Landing positions are unaffected — the
-        neighbour ends one gap-width from the pivot's NEW bound either way,
+        neighbor ends one gap-width from the pivot's NEW bound either way,
         so a ripple can never run it onto the pivot.  Earlier still, this
         shot's own claimed bound samples are resolved against the bounds it
         is about to have (:meth:`_reconcile_pending_bounds`): the ripple lands
-        the neighbour on exactly the frames a shrink gave up, and a sample
+        the neighbor on exactly the frames a shrink gave up, and a sample
         still sitting there afterwards is stranded mid-content.
 
-        Everything beyond the moved bound moves WHOLE: a neighbour's window
+        Everything beyond the moved bound moves WHOLE: a neighbor's window
         is its envelope (its span and the gap after it), so its head keys and
         the lead-out hanging in the gap before a head grow ride with it, and
         a grow never claims what it covers.  The user's rule (2026-09-06):
@@ -3132,8 +3139,8 @@ class ShotSequencer(_ShotSequencerHooks):
         never passes an animator's key of a curve that moves in the shot --
         the same rule :meth:`fit_shot_to_content` trims by, read from the same
         scan (:meth:`_key_extent`).  Keys a bound passed used to be stranded
-        where the neighbour's ripple then landed, interleaving two shots'
-        animation; cutting content off to the neighbour is Ctrl's gesture,
+        where the neighbor's ripple then landed, interleaving two shots'
+        animation; cutting content off to the neighbor is Ctrl's gesture,
         which moves nothing else.  The one key a shrink may pass is a
         redundant, unclaimed key sitting ON the bound (a disowned pin), which
         is cut as the bound goes by.
@@ -3172,16 +3179,16 @@ class ShotSequencer(_ShotSequencerHooks):
 
         # A redundant key ON a bound moving inward goes first, then the
         # shot's own samples follow the SHRINKING bounds BEFORE the
-        # neighbours ripple onto the frames it is giving up
+        # neighbors ripple onto the frames it is giving up
         # (:meth:`_reconcile_pending_bounds`).  A growing edge waits for the
         # reconcile after the ripple: with carry_gap the frames it uncovers
         # are still the gap's until the ripple has moved that content away.
         self._cut_passed_bound_keys(on_bound, old_start, old_end, new_start, new_end)
         # What each side plays across a moved edge is pinned first, and a
-        # shrinking edge a neighbour is FLUSH with closes that seam again on
+        # shrinking edge a neighbor is FLUSH with closes that seam again on
         # the new bound, under the closing rule -- before the pending
         # reconcile, which would move the old seam's sample with this shot's
-        # bound when it is the neighbour's now.
+        # bound when it is the neighbor's now.
         closing = self._hold_edge_neighbours(shot, new_start, new_end)
         self._reconcile_pending_bounds(
             shot_id,
@@ -3224,9 +3231,10 @@ class ShotSequencer(_ShotSequencerHooks):
         Behind every edge gesture that moves no other shot -- Ctrl and Shift
         on a gap edge, Ctrl on the active shot's own edge, the inner edge of
         a gap-body drag.  The value is snapped through the store and clamped
-        at the shot's opposite edge (zero duration is the floor): an edge
-        dragged past the far one would store inverted bounds and hand
-        :meth:`scale_shot_keys` an inverted range.
+        at the shot's opposite edge (zero duration is the floor; a retime
+        keeps a frame, :meth:`_floored_span`): an edge dragged past the far
+        one would store inverted bounds and hand :meth:`scale_shot_keys` an
+        inverted range.
 
         ``scale=False`` moves the bound and leaves every key where it is, so
         the frames that change hands take their keys with them: an object
@@ -3236,17 +3244,17 @@ class ShotSequencer(_ShotSequencerHooks):
         (Shift) retimes the shot's keys into the new span instead, and
         membership stands.
 
-        Without *push* an edge stops at the neighbour on its side: the shot
+        Without *push* an edge stops at the neighbor on its side: the shot
         grows into the gap and no further, so at a gap of zero it cannot grow
         at all.  With *push* (the Ctrl drag of a shot's own edge, 2026-10-06:
         neither modifier "allows for me to drag to encompass keys in the
         adjacent shot so they become members of the current shot") the edge
-        may cross the neighbour's facing bound, which gives way -- the
-        neighbour shrinks, keeping at least one frame, and the keys it gave
-        up are this shot's.  A neighbour FLUSH with the edge follows a shrink
+        may cross the neighbor's facing bound, which gives way -- the
+        neighbor shrinks, keeping at least one frame, and the keys it gave
+        up are this shot's.  A neighbor FLUSH with the edge follows a shrink
         too, so the seam moves and the keys uncovered go to it rather than
         into a gap that was never there.  A retime never pushes: it writes
-        keys across its new span, and the neighbour's would be among them.
+        keys across its new span, and the neighbor's would be among them.
 
         Callers reconcile the system's samples afterwards
         (:meth:`reconcile_system_edits`): the gap-body drag edits two edges
@@ -3257,7 +3265,7 @@ class ShotSequencer(_ShotSequencerHooks):
             new_start: The start's new frame (``None``: it stays).
             new_end: The end's new frame (``None``: it stays).
             scale: Retime the shot's keys into the new span (Shift).
-            push: Let the edge cross the neighbour's facing bound (Ctrl).
+            push: Let the edge cross the neighbor's facing bound (Ctrl).
 
         Returns:
             ``True`` when any bound changed.
@@ -3275,7 +3283,7 @@ class ShotSequencer(_ShotSequencerHooks):
         ne = old_e if new_end is None else snap(new_end)
         if ns > ne:
             if new_start is not None and new_end is not None:
-                # An inverted range, normalised as resize_shot_bounds does.
+                # An inverted range, normalized as resize_shot_bounds does.
                 ns, ne = ne, ns
             elif new_start is not None:
                 ns = ne  # one edge past the other: zero duration is the floor
@@ -3295,13 +3303,13 @@ class ShotSequencer(_ShotSequencerHooks):
             ne = min(ne, nxt.start if not push else max(nxt.end - 1.0, nxt.start))
         if ns > ne:
             # Both edges given, the span asked for lying wholly past a
-            # neighbour: the clamp that held one edge carried it past the
-            # other.  Zero duration at that neighbour's bound is the floor.
+            # neighbor: the clamp that held one edge carried it past the
+            # other.  Zero duration at that neighbor's bound is the floor.
             if ns > wanted_s:
                 ne = ns
             else:
                 ns = ne
-        prev_end = nxt_start = None  # the neighbours' new facing bounds
+        prev_end = nxt_start = None  # the neighbors' new facing bounds
         if push and prev is not None:
             if ns < prev.end - _EPS or abs(prev.end - old_s) < _EPS:
                 prev_end = ns
@@ -3309,10 +3317,10 @@ class ShotSequencer(_ShotSequencerHooks):
             if ne > nxt.start + _EPS or abs(nxt.start - old_e) < _EPS:
                 nxt_start = ne
         if not scale:
-            # An edge closing a GAP onto the neighbour's facing bound stops a
+            # An edge closing a GAP onto the neighbor's facing bound stops a
             # frame short where the two poses differ (the closing rule).  A
             # push past that bound is not a closing: the frames it takes are
-            # the neighbour's content, one pose each.
+            # the neighbor's content, one pose each.
             ns, ne = self._closing_edges(
                 shot,
                 prev if prev_end is None else None,
@@ -3326,6 +3334,19 @@ class ShotSequencer(_ShotSequencerHooks):
             # before the shot's own are (maintainer 2026-10-12, "same rule"):
             # left there, the retimed shot was written across them.
             ns, ne = self._closing_edges(shot, prev, nxt, ns, ne, retime=True)
+            floored = self._floored_span(
+                old_s,
+                old_e,
+                ns,
+                ne,
+                room=(
+                    None if prev is None else prev.end,
+                    None if nxt is None else nxt.start,
+                ),
+            )
+            if floored is None:
+                return False
+            ns, ne = floored
         if abs(ns - old_s) < _EPS and abs(ne - old_e) < _EPS:
             return False
 
@@ -3336,7 +3357,7 @@ class ShotSequencer(_ShotSequencerHooks):
                 self._retime_closing_gap(shot, nxt, ne, nxt.start)
             self.scale_shot_keys(old_s, old_e, ns, ne)
         # (giver, receiver, lo, hi): the frames that changed hands, the
-        # neighbour's side ``None`` where they came from or went to a gap.
+        # neighbor's side ``None`` where they came from or went to a gap.
         before = prev if prev_end is not None else None
         after = nxt if nxt_start is not None else None
         handed = []
@@ -3350,7 +3371,7 @@ class ShotSequencer(_ShotSequencerHooks):
             handed.append((shot, after, ne, old_e))
         shot.start, shot.end = ns, ne
         self.store.rebase_takes(shot, old_s, old_e, scaled=scale)
-        # A neighbour giving way moves a bound, never its keys: its takes keep their frames.
+        # A neighbor giving way moves a bound, never its keys: its takes keep their frames.
         if prev_end is not None:
             old_prev = (prev.start, prev.end)
             prev.end = prev_end
@@ -3368,7 +3389,7 @@ class ShotSequencer(_ShotSequencerHooks):
         self, shot, prev, nxt, ns: float, ne: float, retime: bool = False
     ):
         """``(ns, ne)`` for an edge edit of *shot*, each a frame short of the
-        neighbour (*prev* / *nxt*, ``None`` where it moves or is absent) it
+        neighbor (*prev* / *nxt*, ``None`` where it moves or is absent) it
         would close a gap onto with a different pose
         (:meth:`_close_flush_seams`).  The edge's own new bounds are the
         plan; the poses are read where each shot ends and starts now.
@@ -3453,25 +3474,10 @@ class ShotSequencer(_ShotSequencerHooks):
         delta = new_start - shot.start
         if abs(delta) < _EPS:
             return
-
-        old_end = shot.end
-        slid = self._slid_bounds(shot, delta, direction)
-        self._retime_closed_gap(shot, new_start, direction)
-
-        with self._content_batch(), self.pending_bounds(slid):
-            # Vacate the destination side first for forward moves (see
-            # slide_shot) so the pivot's keys can't be double-shifted.
-            # The pivot carries its own trailing gap; the ripple must not.
-            if ripple and delta > 0:
-                self.ripple_downstream(shot_id, old_end, delta, carry_gap=False)
-                self._move_shot_content(shot, new_start)
-            else:
-                self._move_shot_content(shot, new_start)
-                if ripple:
-                    self.ripple_downstream(shot_id, old_end, delta, carry_gap=False)
-        # reconcile, not just enforce: this moved a shot BOUND, which is exactly
-        # when a boundary sample the system created has to follow it or be
-        # cleaned up.
+        # The slide's own ordered moves; then a reconcile, not just an
+        # enforce: this moved a shot BOUND, which is exactly when a boundary
+        # sample the system created has to follow it or be cleaned up.
+        self._slide(shot, shot.start, shot.end, new_start, delta, direction, False)
         self.reconcile_system_edits()
         self.store.mark_dirty()
 
@@ -3482,7 +3488,7 @@ class ShotSequencer(_ShotSequencerHooks):
 
         Other shots shift to accommodate.  Keyframes move with their
         shots.  Durations are preserved; gaps use the store's current
-        gap setting (locked gaps are honoured).
+        gap setting (locked gaps are honored).
 
         Parameters:
             shot_id:    The shot to relocate.
@@ -3498,9 +3504,9 @@ class ShotSequencer(_ShotSequencerHooks):
         # A hand-rolled version moved each shot's keys over the window
         # ``[shot.start, shot.end]``, which loses anything sitting in the
         # trailing gap (fade tails) and re-derives the collision ordering
-        # the planner already solves.  The planner also honours locked gaps
+        # the planner already solves.  The planner also honors locked gaps
         # by ADJACENCY, so a lock only survives between shots that stay
-        # neighbours.
+        # neighbors.
         plan = ShotPlanner.plan_reorder(self.store, shot_id, target_pos, self.store.gap)
         self._apply_order_plan(plan)
 
@@ -3518,15 +3524,15 @@ class ShotSequencer(_ShotSequencerHooks):
         Each shot takes the other's position with its keys, members and
         duration; every other shot keeps its position, and the order is laid
         out as :meth:`move_shot_to_position` lays one out (the store's gap,
-        locked gaps between shots that stay neighbours kept).
+        locked gaps between shots that stay neighbors kept).
 
-        A field named in *retain* stays where it was instead of travelling:
+        A field named in *retain* stays where it was instead of traveling:
         the two shots exchange its values, so the shot that lands in a place
         takes the field of the shot that left it -- retain ``"name"`` and the
         animation trades places under names that stay in order.  Retained
         ``metadata`` -- the manifest step a place pairs with -- keeps that
         place's members its shot holds no keys for there too, the keyed
-        ones travelling with their keys (:meth:`_exchange_place_members`),
+        ones traveling with their keys (:meth:`_exchange_place_members`),
         and its take names, over the spans of the animation that lands there
         (``ShotStore.takes_over``: the spans are the keys').
 
@@ -3713,7 +3719,7 @@ class ShotSequencer(_ShotSequencerHooks):
         Named ``Shot_<n>`` (the next number the store accepts), as long as the
         store's ``initial_shot_length`` (the Shots window's Initial Length),
         and placed as :meth:`insert_shot` places it, one store gap from its
-        neighbour.  One definition for the Shot Sequencer's and the Shots
+        neighbor.  One definition for the Shot Sequencer's and the Shots
         window's buttons, so the two cannot drift.
 
         Parameters:
@@ -4047,17 +4053,21 @@ class ShotSequencer(_ShotSequencerHooks):
         them declares takes, the merged shot is its own clip, as each was.
 
         Parameters:
-            shot_ids: Two or more ids.  Unknown ids are ignored; order does
-                not matter (the earliest START wins).
+            shot_ids: Two or more ids.  Unknown and repeated ids are
+                ignored; order does not matter (the earliest START wins).
             name: Name for the merged shot.  Defaults to the keeper's.
 
         Returns:
             The surviving :class:`ShotBlock`.
 
         Raises:
-            ValueError: If fewer than two of *shot_ids* resolve to shots.
+            ValueError: If fewer than two of *shot_ids* resolve to shots, or
+                a shot not among them lies between them (the merged shot
+                would swallow it).
         """
-        shots = [s for s in (self.shot_by_id(i) for i in shot_ids) if s is not None]
+        # A repeated id is one shot: each repeat folded in removed the keeper.
+        found = (self.shot_by_id(i) for i in shot_ids)
+        shots = list({s.shot_id: s for s in found if s is not None}.values())
         if len(shots) < 2:
             raise ValueError("merge_shots needs at least two existing shots")
         shots.sort(key=lambda s: (s.start, s.shot_id))
@@ -4065,6 +4075,20 @@ class ShotSequencer(_ShotSequencerHooks):
 
         new_start = min(s.start for s in shots)
         new_end = max(s.end for s in shots)
+        merged_ids = {s.shot_id for s in shots}
+        between = [
+            repr(s.name)
+            for s in self.sorted_shots()
+            if s.shot_id not in merged_ids
+            and s.start < new_end - _EPS
+            and s.end > new_start + _EPS
+        ]
+        if between:
+            raise ValueError(
+                f"merge_shots: {', '.join(between)} "
+                f"{'lies' if len(between) == 1 else 'lie'} between the shots to "
+                "merge, and the merged shot would swallow it"
+            )
         objects: List[str] = []
         for s in shots:  # union, first-seen order, so track order is stable
             for obj in s.objects:
@@ -4166,16 +4190,18 @@ class ShotSequencer(_ShotSequencerHooks):
             at_frame: Frame to cut on.  Must lie strictly inside the shot.
             name: Name for the tail.  Defaults to its family's next
                 (``<name>_2``, then ``_3``; :meth:`_tail_name`).
-            gap: Frames to open between the halves (0 = contiguous).
+            gap: Frames to open between the halves (0 = contiguous); never
+                negative.
 
         Returns:
             The newly created tail :class:`ShotBlock`.
 
         Raises:
             ValueError: If *shot_id* does not exist, *at_frame* is not
-                strictly inside it (a cut on a bound divides nothing), or the
-                store refuses the tail's *name* -- checked before the head is
-                trimmed, so a refused name leaves the shot whole.
+                strictly inside it (a cut on a bound divides nothing), *gap*
+                is negative (the tail would ride back over the head), or the
+                store refuses the tail's *name* -- each checked before the
+                head is trimmed, so a refusal leaves the shot whole.
         """
         shot = self.shot_by_id(shot_id)
         if shot is None:
@@ -4195,7 +4221,15 @@ class ShotSequencer(_ShotSequencerHooks):
     def _split_at(
         self, shot, at: float, tail_name: str, tail_end: float, gap
     ) -> ShotBlock:
-        """The validated half of :meth:`split_shot`: trim, define, ripple."""
+        """The validated half of :meth:`split_shot`: trim, define, ripple.
+        A negative *gap* is refused here, before anything is cut, so every
+        host's ``split_shot`` shares the check."""
+        gap = float(gap)
+        if gap < 0:
+            raise ValueError(
+                f"Split gap {gap:g} is negative: the tail would ride back over "
+                "the head"
+            )
         shot_id = shot.shot_id
         head_takes, tail_takes = self._split_takes(shot, at, tail_name)
         if head_takes is not None:
@@ -4268,18 +4302,23 @@ class ShotSequencer(_ShotSequencerHooks):
 
     # ---- padding / spacing ----------------------------------------------------
 
-    def _leading_room(self, shot_id: int) -> float:
-        """Empty frames between a shot's start and its first piece of content.
+    def _empty_room(self, shot: ShotBlock) -> Tuple[float, float]:
+        """``(head, tail)``: the empty frames before *shot*'s content and
+        after it (:meth:`_content_bounds`), what a negative pad may take back.
+        Past the head room it would drag keys out through the start, a delete
+        dressed up as a pad; past the tail room it strands them behind the
+        end while the next shot is pulled back onto them.
 
-        Zero when the shot is empty — there is no room to reclaim from a shot
-        that holds nothing, and treating its whole span as slack would let a
-        pad silently resize it to a point.
+        A shot that holds nothing has no head room: there is no content to
+        pull back toward its start.  Its whole span is tail room, since a
+        shrinking end leaves nothing behind (:meth:`add_shot_space` still
+        refuses a pad that leaves no shot).
         """
-        sequences = self.collect_shot_sequences(shot_id)
-        if not sequences:
-            return 0.0
-        shot = self.shot_by_id(shot_id)
-        return max(0.0, min(s["start"] for s in sequences) - shot.start)
+        bounds = self._content_bounds(shot)
+        if bounds is None:
+            return 0.0, shot.end - shot.start
+        first, last = bounds
+        return max(0.0, first - shot.start), max(0.0, shot.end - last)
 
     def add_shot_space(
         self, shot_id: int, frames: float, edge: str = "leading"
@@ -4303,7 +4342,9 @@ class ShotSequencer(_ShotSequencerHooks):
         genuinely new room rather than an existing gap being eaten.
 
         A negative *frames* removes that much room, which is how the same
-        control does both directions.
+        control does both directions -- but only EMPTY room, read as the trim
+        reads content (:meth:`_empty_room`): a removal stops at the first
+        key at the head and at the last at the tail.
 
         Parameters:
             shot_id: The shot to pad.
@@ -4315,27 +4356,30 @@ class ShotSequencer(_ShotSequencerHooks):
             The head delta is always 0 for a leading pad: that is the point.
 
         Raises:
-            ValueError: If *shot_id* does not exist.
+            ValueError: If *shot_id* does not exist, or *edge* is none of
+                the three.
         """
         shot = self.shot_by_id(shot_id)
         if shot is None:
             raise ValueError(f"No shot with id {shot_id}")
+        self._check_choice("edge", edge, ("leading", "trailing", "both"))
         frames = float(frames)
         if abs(frames) < _EPS:
             return 0.0, 0.0
 
         head = frames if edge in ("leading", "both") else 0.0
         tail = frames if edge in ("trailing", "both") else 0.0
-        if head == 0.0 and tail == 0.0:
-            return 0.0, 0.0
 
         old_start, old_end = shot.start, shot.end
-        if head < 0:
-            # Removing head room pulls the content back toward the anchored
-            # start, so it may only reclaim room that is actually EMPTY --
-            # past that it would drag keys out through the head and into the
-            # upstream gap, which is a delete dressed up as a pad.
-            head = -min(-head, self._leading_room(shot_id))
+        if head < 0 or tail < 0:
+            # Both rooms are read before anything moves: the head removal
+            # carries the content and the end together, so the tail room
+            # stands.
+            head_room, tail_room = self._empty_room(shot)
+            if head < 0:
+                head = -min(-head, head_room)
+            if tail < 0:
+                tail = -min(-tail, tail_room)
             if abs(head) < _EPS and abs(tail) < _EPS:
                 return 0.0, 0.0
         # A shot may not be padded into nothing; both ends push the tail out,
@@ -4350,10 +4394,19 @@ class ShotSequencer(_ShotSequencerHooks):
                 # the content and every following shot end up *frames* later
                 # while the head holds, which is exactly "empty room at the
                 # front".  ``slide_shot`` owns the ordering that keeps the
-                # pivot's keys out of a neighbour's not-yet-read envelope.
-                self.slide_shot(
-                    shot_id, old_start + head, direction="downstream", _enforce=False
-                )
+                # pivot's keys out of a neighbor's not-yet-read envelope.
+                # A removal slides back toward the shot before, which read as
+                # closing the gap to it: declared, the start goes back and
+                # that gap's keys are not retimed into a frame
+                # (:meth:`_retime_closed_gap`).
+                declared = {shot_id: (old_start, None)} if head < 0 else {}
+                with self.pending_bounds(declared):
+                    self.slide_shot(
+                        shot_id,
+                        old_start + head,
+                        direction="downstream",
+                        _enforce=False,
+                    )
                 # The start's claimed samples rode with the content and are
                 # its opening pose now: left to follow the start back, they
                 # stretched the shot's first segment (SOL harness: "A01_2"
@@ -4377,7 +4430,7 @@ class ShotSequencer(_ShotSequencerHooks):
                 if tail > 0:
                     # Room AFTER the content: ripple first, from the end as
                     # it stands, then write it (resize_shot_bounds' order).
-                    # Written first, a flush neighbour read as no neighbour:
+                    # Written first, a flush neighbor read as no neighbor:
                     # its envelope took the seam sample the shot ends on, and
                     # a keyless seam was never seen to split -- both shots
                     # played differently (2026-10-11: a 10-frame pad moved
@@ -4513,47 +4566,54 @@ class ShotSequencer(_ShotSequencerHooks):
                 ripple never asks -- so it changes nothing for those.
 
         Returns:
-            ``True`` when any shot was repositioned.
+            ``True`` when any shot was repositioned: read from the bounds, so
+            shots already that far apart say ``False``.
+
+        Raises:
+            ValueError: If *scope* is none of the four.
         """
+        self._check_choice("scope", scope, ("all", "start", "end", "start_end"))
         sorted_s = self.sorted_shots()
         if not sorted_s:
             return False
+        before = {s.shot_id: (s.start, s.end) for s in sorted_s}
 
+        idx = next((i for i, s in enumerate(sorted_s) if s.shot_id == shot_id), None)
         if scope == "all":
             self.respace(
                 gap=gap, start_frame=sorted_s[0].start, respect_locks=respect_locks
             )
-            return True
+        elif idx is not None:
+            if scope in ("start", "start_end") and idx > 0:
+                self.move_shot(shot_id, sorted_s[idx - 1].end + gap)
+                # move_shot ripples neighbors — re-derive the ordering before
+                # positioning the successor.
+                sorted_s = self.sorted_shots()
+                idx = next(
+                    (i for i, s in enumerate(sorted_s) if s.shot_id == shot_id),
+                    idx,
+                )
+            if scope in ("end", "start_end") and idx < len(sorted_s) - 1:
+                self.move_shot(sorted_s[idx + 1].shot_id, sorted_s[idx].end + gap)
+        return {s.shot_id: (s.start, s.end) for s in self.sorted_shots()} != before
 
-        if shot_id is None:
-            return False
-        idx = next((i for i, s in enumerate(sorted_s) if s.shot_id == shot_id), None)
-        if idx is None:
-            return False
+    @staticmethod
+    def _check_choice(option: str, value: Any, allowed: Tuple[str, ...]) -> None:
+        """Raise ``ValueError`` naming *option*'s *allowed* values when *value*
+        is none of them: an unknown one fell through to another behavior,
+        unsaid (a scope moved nothing, an edge padded nothing or trimmed
+        both, a mode fit)."""
+        if value not in allowed:
+            names = ", ".join(repr(a) for a in allowed)
+            raise ValueError(f"{option} must be one of {names}; got {value!r}")
 
-        moved = False
-        if scope in ("start", "start_end") and idx > 0:
-            self.move_shot(shot_id, sorted_s[idx - 1].end + gap)
-            moved = True
-            # move_shot ripples neighbors — re-derive the ordering before
-            # positioning the successor.
-            sorted_s = self.sorted_shots()
-            idx = next(
-                (i for i, s in enumerate(sorted_s) if s.shot_id == shot_id),
-                idx,
-            )
-        if scope in ("end", "start_end") and idx < len(sorted_s) - 1:
-            self.move_shot(sorted_s[idx + 1].shot_id, sorted_s[idx].end + gap)
-            moved = True
-        return moved
-
-    # ---- serialisation --------------------------------------------------------
+    # ---- serialization --------------------------------------------------------
 
     def to_dict(self) -> Dict[str, Any]:
-        """Serialise shots and settings to a plain dict."""
+        """Serialize shots and settings to a plain dict."""
         return self.store.to_dict()
 
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> "ShotSequencer":
-        """Restore from serialised data (a store of :attr:`STORE_CLASS`)."""
+        """Restore from serialized data (a store of :attr:`STORE_CLASS`)."""
         return cls(store=cls.STORE_CLASS.from_dict(data))

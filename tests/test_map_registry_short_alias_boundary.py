@@ -353,6 +353,58 @@ class LogicalChannelTypeTest(BaseTestCase):
             self.assertIsNone(MapRegistry.resolve_type_from_channel(bad))
 
 
+class ChannelReadsTest(BaseTestCase):
+    """Map type -> the channels a file of it drives, and how each is read: what
+    a file's name says of it, in the terms a material's reading states a map."""
+
+    INVERTED = {"scale": -1.0, "bias": 1.0}
+
+    def test_a_plain_type_drives_its_channel_whole(self):
+        for channel, map_type in MapRegistry.LOGICAL_CHANNEL_TYPES.items():
+            if channel == "height":  # a height map reaches the surface as a bump
+                continue
+            self.assertEqual(MapRegistry.channel_reads(map_type), {channel: {}}, map_type)
+
+    def test_another_spelling_of_a_channels_map_drives_that_channel(self):
+        for map_type, channel in (
+            ("Diffuse", "baseColor"),
+            ("Normal_OpenGL", "normal"),
+            ("Normal_DirectX", "normal"),
+            ("Height", "bump"),
+        ):
+            self.assertEqual(MapRegistry.channel_reads(map_type), {channel: {}}, map_type)
+
+    def test_a_gloss_map_is_the_roughness_inverted(self):
+        for map_type in ("Glossiness", "Smoothness"):
+            self.assertEqual(MapRegistry.channel_reads(map_type), {"roughness": self.INVERTED}, map_type)
+
+    def test_a_packed_type_states_each_channel_by_its_layout(self):
+        self.assertEqual(
+            MapRegistry.channel_reads("ORM"),
+            {"ambientOcclusion": {"output": "r"}, "roughness": {"output": "g"}, "metallic": {"output": "b"}},
+        )
+        self.assertEqual(
+            MapRegistry.channel_reads("MSAO"),
+            {
+                "metallic": {"output": "r"},
+                "ambientOcclusion": {"output": "g"},
+                "roughness": dict(self.INVERTED, output="a"),
+            },
+        )
+        self.assertEqual(
+            MapRegistry.channel_reads("Metallic_Smoothness"),
+            {"metallic": {}, "roughness": dict(self.INVERTED, output="a")},
+        )
+        self.assertEqual(
+            MapRegistry.channel_reads("Albedo_Transparency"),
+            {"baseColor": {}, "opacity": {"output": "a"}},
+        )
+
+    def test_a_type_no_reading_has_a_channel_for_reads_as_nothing(self):
+        for map_type in ("Displacement", "NotAType", "", None):
+            self.assertEqual(MapRegistry.channel_reads(map_type), {}, map_type)
+
+
 class LongAliasBoundaryTest(_RegistryTestCase):
     """The boundary rule is about EVIDENCE, not about how long the alias is.
 
@@ -384,7 +436,7 @@ class LongAliasBoundaryTest(_RegistryTestCase):
                 )
 
     def test_camelcase_glued_long_aliases_still_resolve(self):
-        """The counterweight: a capitalised glued alias IS a suffix.
+        """The counterweight: a capitalized glued alias IS a suffix.
 
         This is what rules out the 'require a non-alphabetic predecessor'
         alternative -- every one of these has a lowercase letter in front of

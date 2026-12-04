@@ -25,6 +25,11 @@ if TYPE_CHECKING:
 class PointCloud:
     """Stateless point-cloud geometry (alignment / clustering / hashing)."""
 
+    #: The most points :meth:`match_one_to_one` hands the least-total-distance
+    #: solve with no scipy: its pure-Python Hungarian grows with the cube of the
+    #: points (0.39 s at 400, about 20 s at 1,600, measured).
+    EXACT_LIMIT = 500
+
     @staticmethod
     def _refine_rotation(
         r_stack,
@@ -434,11 +439,111 @@ class PointCloud:
             q = query[start : start + chunk]
             d_sq = np.sum(q**2, axis=1)[:, None] + t_sq[None, :] - 2.0 * (q @ target.T)
             part = np.argpartition(d_sq, k - 1, axis=1)[:, :k]
-            d_part = np.sqrt(np.maximum(np.take_along_axis(d_sq, part, axis=1), 0))
+            # The expanded form cancels, erring by about eps * |q|^2 (1.5e-8 on
+            # a unit grid, past 1e-6 near 100 units): the k it picked are
+            # measured again directly.
+            d_part = np.linalg.norm(q[:, None, :] - target[part], axis=2)
             order = np.argsort(d_part, axis=1)
             out_d[start : start + chunk] = np.take_along_axis(d_part, order, axis=1)
             out_i[start : start + chunk] = np.take_along_axis(part, order, axis=1)
         return out_d, out_i
+
+    @staticmethod
+    def match_one_to_one(sources, targets, tolerance: float = 1e-6) -> List[int]:
+        """Pair each of *sources* with a distinct one of *targets* (as many):
+        a source whose nearest target lies within *tolerance* and is no other
+        source's nearest takes it outright, and the rest take the assignment
+        with the least total squared distance among themselves
+        (:meth:`MathUtils.linear_sum_assignment`). With no scipy, a rest past
+        :attr:`EXACT_LIMIT` pairs nearest first instead (:meth:`_nearest_first`):
+        the pure-Python solve would take minutes.
+
+        So a set matched against its own mirror image -- each point's partner
+        in it -- costs one :meth:`nn_query`, not an n x n cost matrix and its
+        solve, which grow at least with the square of the points.
+
+        Parameters:
+            sources, targets: ``(n, d)`` points.
+            tolerance: How near a source's nearest target must lie to be taken
+                outright.
+
+        Returns:
+            For each source, the index of its target; each index once.
+
+        Raises:
+            ValueError: The counts differ.
+        """
+        import numpy as np
+
+        from pythontk.math_utils._math_utils import MathUtils
+
+        src = np.asarray(sources, dtype=float)
+        dst = np.asarray(targets, dtype=float)
+        if len(src) != len(dst):
+            raise ValueError(
+                f"match_one_to_one: {len(src)} sources for {len(dst)} targets."
+            )
+        n = len(src)
+        if not n:
+            return []
+        src, dst = src.reshape(n, -1), dst.reshape(n, -1)
+        dist, nearest = PointCloud.nn_query(dst, src)
+        dist, nearest = dist[:, 0], nearest[:, 0]
+        close = dist <= tolerance
+        claims = np.bincount(nearest[close], minlength=n)
+        sure = close & (claims[nearest] == 1)
+        out = np.full(n, -1, dtype=int)
+        out[sure] = nearest[sure]
+        rest = np.flatnonzero(~sure)
+        if rest.size:
+            free = np.ones(n, dtype=bool)
+            free[out[sure]] = False
+            slots = np.flatnonzero(free)
+            a, b = src[rest], dst[slots]
+            try:
+                from scipy.optimize import linear_sum_assignment  # noqa: F401
+
+                exact = True
+            except ImportError:
+                exact = rest.size <= PointCloud.EXACT_LIMIT
+            if not exact:
+                out[rest] = slots[PointCloud._nearest_first(a, b)]
+                return out.tolist()
+            cost = (a * a).sum(1)[:, None] + (b * b).sum(1)[None, :] - 2.0 * a @ b.T
+            rows, cols = MathUtils.linear_sum_assignment(cost)
+            out[rest[rows]] = slots[cols]
+        return out.tolist()
+
+    @staticmethod
+    def _nearest_first(sources: "np.ndarray", targets: "np.ndarray") -> "np.ndarray":
+        """A distinct index into *targets* (as many) for each of *sources*.
+
+        In rounds: each still-unpaired source, nearest first, takes the first
+        still-free of its eight nearest targets, and the rest ask again. Near
+        :meth:`match_one_to_one`'s least total distance at one nearest-neighbor
+        query a round, where the pure-Python solve grows with the cube.
+        """
+        import numpy as np
+
+        out = np.full(len(sources), -1, dtype=int)
+        unpaired = np.arange(len(sources))
+        free = np.arange(len(targets))
+        while unpaired.size:
+            dist, nearest = PointCloud.nn_query(
+                targets[free], sources[unpaired], k=min(8, free.size)
+            )
+            taken = np.zeros(free.size, dtype=bool)
+            won = np.full(unpaired.size, -1)
+            for i in np.argsort(dist[:, 0], kind="stable"):
+                for j in nearest[i]:
+                    if not taken[j]:
+                        taken[j] = True
+                        won[i] = j
+                        break
+            paired = won >= 0
+            out[unpaired[paired]] = free[won[paired]]
+            unpaired, free = unpaired[~paired], free[~taken]
+        return out
 
     @staticmethod
     def match_clouds(
@@ -746,7 +851,7 @@ class PointCloud:
 
         Two points join the same cluster when they are within ``threshold`` of each
         other (Euclidean); clusters grow transitively (single-link), so a chain of
-        near-neighbours forms one cluster even when its ends are far apart. A spatial
+        near-neighbors forms one cluster even when its ends are far apart. A spatial
         hash grid sized to ``threshold`` keeps this ~O(N) — each point only compares
         against the 3**d surrounding cells — while giving the same result as the
         naive O(N^2) pairwise scan.
@@ -773,7 +878,7 @@ class PointCloud:
         dims = len(pts[0])
         threshold_sq = threshold * threshold
         # Cell size == threshold guarantees any two points within threshold land in
-        # the same or an adjacent cell, so the 3**d neighbourhood is exact.
+        # the same or an adjacent cell, so the 3**d neighborhood is exact.
         cell = threshold if threshold > 0 else 1.0
 
         def cell_of(p):

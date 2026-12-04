@@ -7,6 +7,7 @@ import json
 import functools
 import traceback
 from collections.abc import Mapping
+from contextlib import contextmanager
 from typing import Any, Callable, Iterable, Union, List, Tuple, Optional
 
 # From this package:
@@ -223,7 +224,7 @@ class FileUtils(HelpMixin):
         if not base:
             return None
         # A subdirectory entry's drive (the "C:" of a drive-relative "C:new")
-        # names no root, so it cannot be honoured -- and left on, os.path.join
+        # names no root, so it cannot be honored -- and left on, os.path.join
         # would discard *base* and hand back the relative entry unchanged.
         text = os.path.splitdrive(text)[1]
         return os.path.normpath(os.path.join(base, text.strip("/\\").strip()))
@@ -265,7 +266,7 @@ class FileUtils(HelpMixin):
         Relative to *base* wherever a relative spelling reaches it --
         ``sound/vo.wav`` under it, a ``../`` chain beside it
         (``../library/hit.wav``) -- so a teammate's copy of the project,
-        mounted anywhere beside the same neighbours, resolves the same file;
+        mounted anywhere beside the same neighbors, resolves the same file;
         ``"."`` for *base* itself. Absolute where none does: another drive or
         share, or no *base* (an unsaved scene). Forward slashes either way.
 
@@ -1274,11 +1275,11 @@ class FileUtils(HelpMixin):
         encoding: str = "utf-8",
         sort_keys: bool = False,
     ) -> None:
-        """Serialise *data* to *filepath* atomically, creating parent dirs.
+        """Serialize *data* to *filepath* atomically, creating parent dirs.
 
-        Serialises BEFORE touching the file, which is the whole difference
+        Serializes BEFORE touching the file, which is the whole difference
         from the retired :meth:`set_json`: that one truncated the target and
-        then serialised, so a value ``json`` could not encode destroyed the
+        then serialized, so a value ``json`` could not encode destroyed the
         previous contents. Here an unencodable value raises with the existing
         file untouched, and the write itself goes through
         :meth:`atomic_write_text`, so a reader sees either the old document or
@@ -1286,13 +1287,13 @@ class FileUtils(HelpMixin):
 
         Parameters:
             filepath (str): Destination path; missing parents are created.
-            data: Any JSON-serialisable value.
+            data: Any JSON-serializable value.
             indent: ``json.dumps`` indent; ``None`` for the compact form.
             encoding (str): Text encoding (default "utf-8").
             sort_keys (bool): Sort object keys, for a stable diff.
 
         Raises:
-            TypeError: *data* is not JSON-serialisable (before any write).
+            TypeError: *data* is not JSON-serializable (before any write).
         """
         content = json.dumps(data, indent=indent, sort_keys=sort_keys)
         parent = os.path.dirname(os.path.abspath(os.fspath(filepath)))
@@ -1851,6 +1852,105 @@ class FileUtils(HelpMixin):
             result["added"].append(final)
             result["io"] = True
         return result
+
+    @classmethod
+    def remove_files(
+        cls,
+        paths: Iterable[str],
+        warn: Optional[Callable[[str], Any]] = None,
+        keep: Iterable[str] = (),
+    ) -> List[str]:
+        """Remove each file of *paths* still on disk; return the ones removed.
+
+        A cleanup's one call: a path already gone, empty or repeated is
+        skipped, a folder is never removed, a file one of *keep* names
+        (:meth:`is_same_file`: however spelled) stays, and a file that cannot
+        go -- held open by another program, read-only -- stays, and *warn*
+        gets one message naming each with its reason (:meth:`describe_lock`),
+        where a hand-written ``except OSError: pass`` left it unsaid.
+
+        Weighed: :meth:`move_to_trash` keeps a file restorable and touches
+        nothing where the trash would not keep it;
+        :meth:`FileDependencies.remove_superseded` sets aside what a write's
+        references no longer read; ``TempArtifacts`` removes the folders it
+        registered, whole, as far as they will go. None removes the named files
+        a cleanup made and says which stayed.
+
+        Parameters:
+            paths: The files to remove.
+            warn: Called once with that message when a file stays (a logger's
+                ``warning``); ``None`` keeps the call quiet.
+            keep: Files something still reads, which stay.
+
+        Returns:
+            list: The paths removed, as *paths* spelled them, in their order.
+
+        Example:
+            >>> FileUtils.remove_files([])
+            []
+        """
+        keep = [k for k in keep if k]
+        removed, kept = [], []
+        for path in dict.fromkeys(p for p in paths if p):
+            if not os.path.isfile(path):
+                continue
+            if any(cls.is_same_file(path, k) for k in keep):
+                continue
+            try:
+                os.remove(path)
+            except OSError as error:
+                why = cls.describe_lock(path) or error.strerror or str(error)
+                kept.append(f"{path} ({why})")
+            else:
+                removed.append(path)
+        if kept and warn is not None:
+            from pythontk.str_utils._str_utils import StrUtils
+
+            warn(
+                f"Not removed, {StrUtils.counted(len(kept), 'file')} left on "
+                f"disk: {StrUtils.listed(kept)}."
+            )
+        return removed
+
+    @staticmethod
+    @contextmanager
+    def held_aside(paths: Iterable[str]):
+        """Hold each file of *paths* out of its folder for the block.
+
+        Its name is free inside the block -- a rebuild writes its new file
+        there, where a free-name rule would have written ``<name>_1`` beside
+        it -- and a clean exit lets the held file go, replaced. A raise puts
+        each back, over whatever the block left at its name, so a failed
+        rebuild hands the old files back, and re-raises the block's error.
+        Held in a scoped :class:`TempArtifacts` store, which keeps (and
+        names) one that could not go back; the others still go.
+
+        Parameters:
+            paths: The files to hold; one not on disk, or repeated, is skipped.
+
+        Yields:
+            list: The paths held, as *paths* spelled them, in their order.
+        """
+        import shutil
+
+        from pythontk.file_utils.temp_artifacts import TempArtifacts
+
+        held = {}
+        with TempArtifacts.scoped("held_aside") as store:
+            try:
+                for path in dict.fromkeys(p for p in paths if p):
+                    if os.path.isfile(path):
+                        temp = store.path(extension=os.path.splitext(path)[1])
+                        shutil.move(path, temp)
+                        held[path] = temp
+                yield list(held)
+            except BaseException:
+                for path, temp in held.items():
+                    try:
+                        shutil.move(temp, path)
+                    except OSError:
+                        pass  # the store keeps it, and names it (its __exit__)
+                raise
 
     @staticmethod
     def move_to_trash(path: str) -> Optional[str]:

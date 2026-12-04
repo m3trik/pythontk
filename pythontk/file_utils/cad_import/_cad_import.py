@@ -2,19 +2,19 @@
 # coding=utf-8
 """Engineering CAD (STEP, IGES) to meshes, an assembled GLB and a record of the product's truth.
 
-The first stage of a CAD-to-content pipeline, with no DCC and no licence:
+The first stage of a CAD-to-content pipeline, with no DCC and no license:
 
     >>> record = CadImport.convert("product.step", profiles=["hero", "realtime"], verify=True)  # doctest: +SKIP
 
 writes, in ``product_cad/`` beside the file:
 
 - ``product_<profile>.glb`` per profile: the whole assembly (tree, names,
-  colours, every placement), in metres and +Y up, valid to the Khronos validator.
-- ``parts/<part>_<profile>.obj`` per unique part per profile: millimetres, the
-  source's axes, exact surface normals, one material per colour. Repeated parts
+  colors, every placement), in meters and +Y up, valid to the Khronos validator.
+- ``parts/<part>_<profile>.obj`` per unique part per profile: millimeters, the
+  source's axes, exact surface normals, one material per color. Repeated parts
   (fasteners) are tessellated once and placed by the record.
 - ``product.cad.json``: the :class:`~pythontk.CadRecord` -- tree, placements,
-  colours, each part's size, area and volume integrated over its exact
+  colors, each part's size, area and volume integrated over its exact
   surfaces, its part number, the properties its CAD system wrote and a
   fingerprint of its shape, the meshes, and with ``verify`` each mesh's
   measured deviation from its part's exact surfaces.
@@ -133,24 +133,63 @@ class _CadImportInternal:
         ``HX-100`` and ``HX_100`` stay two parts."""
         return _UNSAFE_ID.sub("_", name).strip("._") or "Part"
 
+    #: The properties a CAD system states a part's revision in (NX writes
+    #: ``Revision``); OpenCascade's product reading keeps no revision of its own.
+    REVISION_KEYS = ("Revision", "REVISION", "revision", "Rev", "REV")
+
     @classmethod
-    def _part_ids(cls, names: Iterable[str]) -> List[str]:
-        """Each name made file-safe, numbered where two would collide.
+    def _revision(cls, properties: Mapping[str, Any]) -> Optional[str]:
+        """The revision *properties* state, or None."""
+        for key in cls.REVISION_KEYS:
+            value = properties.get(key)
+            if value is not None and str(value).strip():
+                return str(value).strip()
+        return None
+
+    @classmethod
+    def _part_ids(
+        cls,
+        names: Iterable[str],
+        facts: Optional[Sequence[Mapping[str, Any]]] = None,
+        parts: Optional[Sequence[Mapping[str, Any]]] = None,
+    ) -> List[str]:
+        """Each name made file-safe; where products share one, told apart the
+        way STEP and PLM identify a part -- by revision, else by shape (eight
+        hex of the fingerprint) -- so an id never depends on the file's order.
+        Pieces split from one product share its name by design and are
+        numbered in that product's own order; whatever still meets (one shape
+        defined twice) is numbered, its copies being alike.
 
         Compared ignoring case: the ids name files, and "Bolt" and "bolt" are
         one file on a case-insensitive filesystem.
         """
-        ids: List[str] = []
+        bases = [cls._file_safe(name) for name in names]
+        facts = list(facts or [{} for _ in bases])
+        parts = list(parts or [{} for _ in bases])
+        groups: Dict[str, List[int]] = {}
+        for index, base in enumerate(bases):
+            groups.setdefault(base.casefold(), []).append(index)
+        ids = list(bases)
+        for members in groups.values():
+            products = {parts[i].get("product") for i in members}
+            if len(members) < 2 or (len(products) == 1 and None not in products):
+                continue
+            revisions = {facts[i].get("revision") for i in members}
+            for i in members:
+                tag = facts[i].get("revision") if len(revisions) > 1 else None
+                tag = tag or (facts[i].get("fingerprint") or "")[:8]
+                if tag:
+                    ids[i] = cls._file_safe(f"{bases[i]}_{tag}")
+        final: List[str] = []
         taken = set()
-        for name in names:
-            base = cls._file_safe(name)
-            candidate, n = base, 1
+        for candidate in ids:
+            base, n = candidate, 1
             while candidate.casefold() in taken:
                 n += 1
                 candidate = f"{base}_{n}"
             taken.add(candidate.casefold())
-            ids.append(candidate)
-        return ids
+            final.append(candidate)
+        return final
 
     @classmethod
     def _part_key(cls, part_id: Union[PartKey, Sequence[PartKey]]) -> List[PartKey]:
@@ -228,8 +267,9 @@ class _CadImportInternal:
                     f"{parts[i]['name']!r} as {ids[i]!r}" for i in members
                 )
                 cls.logger.warning(
-                    f"{len(members)} parts share the id {values[members[0]]!r}, numbered in file order: "
-                    f"{named}. Choose a key that tells them apart with part_id."
+                    f"{len(members)} parts of different products share the id {values[members[0]]!r}, "
+                    f"told apart by revision or shape: {named}. Choose a key that tells them apart "
+                    "with part_id, or give each its own revision."
                 )
 
     @staticmethod
@@ -257,15 +297,6 @@ class _CadImportInternal:
         text = "%.6g|" % scale + "|".join("%.6f" % (round(n, 6) + 0.0) for n in numbers)
         return hashlib.sha256(text.encode("ascii")).hexdigest()[:16]
 
-    @staticmethod
-    def _material_name(color: Optional[Sequence[float]]) -> str:
-        """One name per colour, so a colour shared across parts is one material."""
-        if color is None:
-            return "cad_default"
-        return "cad_" + "".join(
-            f"{round(min(max(c, 0.0), 1.0) * 255):02x}" for c in color
-        )
-
     @classmethod
     def _write_obj(cls, path: str, mesh: Dict[str, Any], title: str) -> None:
         """*mesh* as a Wavefront OBJ with vertex normals, its MTL beside it.
@@ -274,7 +305,7 @@ class _CadImportInternal:
         (``OCP.RWObj``); its glTF writer covers the assembled GLB.
         """
         stem = os.path.splitext(os.path.basename(path))[0]
-        names = [cls._material_name(c) for c in mesh["colors"]]
+        names = [cls.material_name(c) for c in mesh["colors"]]
         lines = [f"# {title}\n", f"mtllib {stem}.mtl\n"]
         lines += ["v %.9g %.9g %.9g\n" % tuple(p) for p in mesh["vertices"]]
         lines += ["vn %.6g %.6g %.6g\n" % tuple(n) for n in mesh["normals"]]
@@ -315,7 +346,7 @@ class _CadImportInternal:
 
     @classmethod
     def _write_heatmap(cls, path: str, mesh: Dict[str, Any], budget: float) -> None:
-        """*mesh* as an ASCII PLY, each vertex coloured by its deviation over *budget*.
+        """*mesh* as an ASCII PLY, each vertex colored by its deviation over *budget*.
 
         Written here for the OBJ writer's reason (the wheel has no PLY mesh
         writer), and so the CAD import needs no PyMeshLab; its faces come in
@@ -534,6 +565,17 @@ class CadImport(HelpMixin, LoggingMixin, _CadImportInternal):
         return {"name": name, "chord": chord, "angle": angle, "budget": budget}
 
     # ------------------------------------------------------------ convert
+    @staticmethod
+    def material_name(color: Optional[Sequence[float]]) -> str:
+        """The material a color takes in a record's meshes (``cad_<rrggbbaa>``,
+        ``cad_default`` for none): one name per color, so a color shared across
+        parts is one material, and a placement's own color names its zone."""
+        if color is None:
+            return "cad_default"
+        return "cad_" + "".join(
+            f"{round(min(max(c, 0.0), 1.0) * 255):02x}" for c in color
+        )
+
     @classmethod
     def convert(
         cls,
@@ -549,8 +591,8 @@ class CadImport(HelpMixin, LoggingMixin, _CadImportInternal):
 
         Parameters:
             path: The source (``.step``/``.stp``/``.iges``/``.igs``), in any
-                unit it states; everything written is in millimetres (the GLBs
-                in metres, as glTF states them).
+                unit it states; everything written is in millimeters (the GLBs
+                in meters, as glTF states them).
             output_dir: Where to write; default ``<stem>_cad`` beside the source.
             profiles: The profiles to tessellate at (names or mappings, see
                 :meth:`profile`); one GLB and one mesh per part per profile.
@@ -561,7 +603,7 @@ class CadImport(HelpMixin, LoggingMixin, _CadImportInternal):
                 tessellate a part over its profile's budget again, tighter,
                 until it is within (see the module docstring); each mesh's
                 deviation and the chord it took are recorded.
-            heatmaps: With *verify*, also write each mesh as a PLY coloured by
+            heatmaps: With *verify*, also write each mesh as a PLY colored by
                 its deviation (``parts/<part>_<profile>.deviation.ply``).
             part_id: What a part's ``id`` is, tried in order; the first key
                 that yields a non-blank value wins, else the part's name.
@@ -570,8 +612,8 @@ class CadImport(HelpMixin, LoggingMixin, _CadImportInternal):
                 system wrote it: ``"Part Number"``), or a callable taking the
                 part's facts (``name``, ``part_number``, ``fingerprint``,
                 ``properties``) and returning a string or None. Ids are made
-                file-safe; parts that share one are numbered, and named in a
-                warning.
+                file-safe; products that share one are told apart by revision,
+                else by shape, and named in a warning.
 
         Returns:
             The record's path: ``<output_dir>/<stem>.cad.json``.
@@ -617,13 +659,14 @@ class CadImport(HelpMixin, LoggingMixin, _CadImportInternal):
                 {
                     "name": occ_part["name"],
                     "part_number": occ_part["part_number"],
+                    "revision": cls._revision(occ_part["properties"] or {}),
                     "fingerprint": cls._fingerprint(figures),
                     "properties": occ_part["properties"],
                     "figures": figures,
                 }
             )
         values = cls._identify(facts, chain)
-        ids = cls._part_ids(values)
+        ids = cls._part_ids(values, facts, doc.parts)
         cls._report_shared_ids(doc.parts, values, ids)
         parts = []
         for pid, occ_part, fact in zip(ids, doc.parts, facts):
@@ -636,7 +679,7 @@ class CadImport(HelpMixin, LoggingMixin, _CadImportInternal):
                 "volume": figures["volume"],
                 "meshes": [],
             }
-            for key in ("part_number", "fingerprint"):
+            for key in ("part_number", "revision", "fingerprint"):
                 if fact[key] is not None:
                     part[key] = fact[key]
             if fact["properties"]:

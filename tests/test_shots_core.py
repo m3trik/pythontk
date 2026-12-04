@@ -321,7 +321,7 @@ class TestPlanRipple(_ShotTest):
         parked in the gap after the pivot included (the user's rule, 2026-09-06:
         "only the current shot changes, everything else ripples").  Without it
         a fade tail in that gap stayed put while the next shot moved, and a
-        grow swallowed it or a shrink landed the neighbour on it.  The pivot's
+        grow swallowed it or a shrink landed the neighbor on it.  The pivot's
         own bound sample stays: the window opens just past ``after_frame``."""
         store = _store(
             [
@@ -348,9 +348,9 @@ class TestPlanRipple(_ShotTest):
     def test_carry_gap_never_cuts_into_the_shot_it_moves(self):
         """A bound moved ONTO the next shot's start leaves that shot its own
         opening sample.  The key-drag handlers ripple BEFORE the dragged keys
-        land, so the sample on that frame is the NEIGHBOUR's opening pose, not
+        land, so the sample on that frame is the NEIGHBOR's opening pose, not
         the pivot's: a window opening just past it stranded the pose in the
-        gap, one frame past the landed key, with the neighbour opening on
+        gap, one frame past the landed key, with the neighbor opening on
         nothing (measured 2026-09-22).  The carried window trims the gap and
         never the shot it moves."""
         store = _store([ShotBlock(1, "A", 0, 10, []), ShotBlock(2, "B", 20, 30, [])])
@@ -358,7 +358,7 @@ class TestPlanRipple(_ShotTest):
         self.assertEqual(
             (plan.moves[2].env_start, plan.moves[2].env_lo_open), (20, False)
         )
-        # Short of the neighbour it still trims the gap: the sample on the
+        # Short of the neighbor it still trims the gap: the sample on the
         # bound stays with the pivot and the rest of the gap rides.
         gap = ShotPlanner.plan_ripple_downstream(store, 1, 15, 5, carry_gap=True)
         self.assertEqual((gap.moves[2].env_start, gap.moves[2].env_lo_open), (15, True))
@@ -384,7 +384,7 @@ class TestPlanRipple(_ShotTest):
     def test_carry_gap_upstream_never_cuts_into_the_shot_it_moves(self):
         """The mirror: a key dragged onto the PREVIOUS shot's keyed end grows
         the pivot's head to that end, and capping the window there cut the
-        neighbour's own closing sample off -- stranded inside the gap it left
+        neighbor's own closing sample off -- stranded inside the gap it left
         (measured 2026-09-22).  Only a bound in the gap caps the window."""
         store = _store([ShotBlock(1, "P", 0, 10, []), ShotBlock(2, "A", 20, 30, [])])
         onto = ShotPlanner.plan_ripple_upstream(store, 2, 10, -10, carry_gap=True)
@@ -410,10 +410,10 @@ class TestPlanRipple(_ShotTest):
 
     def test_a_bound_dragged_into_the_neighbour_still_ripples_it(self):
         """A key dragged INSIDE the next shot grows the pivot past that shot's
-        start; the neighbour is downstream by ORDER and must still move, and it
+        start; the neighbor is downstream by ORDER and must still move, and it
         moves WHOLE.  The carried window opening at the new bound stripped the
-        keys the bound now covered off it -- the neighbour played torn.  The
-        drag grammar keeps neighbours intact (keeping covered keys is Ctrl's
+        keys the bound now covered off it -- the neighbor played torn.  The
+        drag grammar keeps neighbors intact (keeping covered keys is Ctrl's
         job), and the sample on a CONTIGUOUS start stays the pivot's
         fencepost."""
         store = _store([ShotBlock(1, "A", 0, 30, []), ShotBlock(2, "B", 30, 60, [])])
@@ -1031,8 +1031,8 @@ class TestMemberIdentity(_ShotTest):
 
     def test_every_status_names_its_severity(self):
         """A UI marks a status by its severity (a glyph, an icon), not only
-        by its colour: SHOT_STATUS_LEVELS names the level each status is
-        coloured as."""
+        by its color: SHOT_STATUS_LEVELS names the level each status is
+        colored as."""
         from pythontk import Palette
         from pythontk.core_utils.engines.shots.shot_model import (
             SHOT_PALETTE,
@@ -1048,7 +1048,7 @@ class TestMemberIdentity(_ShotTest):
 
 
 # ===========================================================================
-# ShotStore — CRUD / observer / gap-lock / snap / compute_gap / (de)serialise
+# ShotStore — CRUD / observer / gap-lock / snap / compute_gap / (de)serialize
 # ===========================================================================
 
 
@@ -1366,7 +1366,7 @@ class TestShotStoreSerialisation(_ShotTest):
 
         data = s.to_dict()
         restored = ShotStore.from_dict(data)
-        # A restored store must serialise back to the identical dict.
+        # A restored store must serialize back to the identical dict.
         self.assertEqual(restored.to_dict(), data)
 
     def test_a_new_store_defaults_to_the_production_gap(self):
@@ -2209,7 +2209,7 @@ class TestTheSharedBodiesOverAHost(_HostTest):
     def test_scene_edit_settles_its_point_by_what_the_hosts_step_recorded(self):
         """The restore point's books are the store's, once for every host:
         tagged with the step's marker; dropped when nothing reached the queue
-        and the records held still, or when the body cancelled."""
+        and the records held still, or when the body canceled."""
         host = _FakeHost()
         store = ShotStore(host=host)
         store.define_shot("A", 0, 10)
@@ -2568,7 +2568,11 @@ class TestShotNames(_ShotTest):
         s = ShotStore([], host=Detecting())
         s.define_shot("Shot_1", 0, 10)
         s.define_shot("Shot_2", 20, 30)
-        created = s.detect_and_define()
+        # As the Shot Sequencer's Detect names a found cluster.
+        created = [
+            s.define_shot(s.default_name(c["name"]), c["start"], c["end"])
+            for c in s.detect_regions()
+        ]
         self.assertEqual([c.name for c in created], ["Shot_3", "Shot_4"])
         self.assertEqual(s.default_name("Walk"), "Walk")
         self.assertEqual(s.default_name("Walk Cycle"), "Shot_5")
@@ -2638,6 +2642,71 @@ class TestUserPrefs(_ShotTest):
         # The temp override (set in setUp) keeps prefs out of the real config root.
         path = ShotStore._prefs_path()
         self.assertEqual(str(path.parent), self._prefs_tmp)
+
+    def test_an_unreadable_prefs_file_is_said_and_changes_nothing(self):
+        """Bug: an unreadable prefs file was dropped without a word, by a read
+        restated beside ``UserConfig.load_file``, which says so.
+        Fixed: 2026-12-03"""
+        from pythontk.core_utils import user_config
+
+        ShotStore._prefs_path().write_text("{not json", encoding="utf-8")
+        s = ShotStore([])
+        s.detection_mode = "all"
+        with self.assertLogs(user_config.logger, level="WARNING") as caught:
+            s._restore_user_prefs()
+        self.assertEqual(s.detection_mode, "all")
+        self.assertTrue(any("could not read" in m for m in caught.output), caught.output)
+
+    def test_a_prefs_save_that_fails_is_said(self):
+        """Bug: a failed write left the preferences unsaved without a word.
+        Fixed: 2026-12-03"""
+        from unittest import mock
+
+        from pythontk.core_utils.user_config import UserConfig
+
+        s = ShotStore([])
+        with mock.patch.object(UserConfig, "save_file", side_effect=OSError("disk full")):
+            with self.assertLogs(shot_model._log, level="WARNING") as caught:
+                s.save_user_prefs()
+        self.assertTrue(any("preferences" in m for m in caught.output), caught.output)
+
+
+class TestAFailureAStoreOutlivesIsSaid(_ShotTest):
+    """A failure the store goes on past -- a backend's callbacks not removed,
+    the export view not published -- is logged, never raised. Bug: each was
+    passed over in silence, and a callback left behind can write the old
+    store's data into a new scene. Fixed: 2026-12-03"""
+
+    class _Backend:
+        def load(self):
+            return None
+
+        def save(self, data):
+            pass
+
+        def remove_callbacks(self):
+            raise RuntimeError("the scene callback is gone")
+
+    def test_a_backend_whose_callbacks_stay_is_said_on_clear(self):
+        ShotStore._persistence = self._Backend()
+        with self.assertLogs(shot_model._log, level="WARNING") as caught:
+            ShotStore.clear_active()
+        self.assertIsNone(ShotStore._persistence)
+        self.assertTrue(any("callbacks" in m for m in caught.output), caught.output)
+
+    def test_an_export_view_that_fails_is_said_and_the_save_stands(self):
+        from unittest import mock
+
+        backend = self._Backend()
+        backend.save = mock.Mock()
+        s = ShotStore([])
+        s._persistence = backend
+        s.auto_publish_export = True
+        with mock.patch.object(ShotStore, "publish_export_view", side_effect=RuntimeError("no carrier")):
+            with self.assertLogs(shot_model._log, level="WARNING") as caught:
+                s.save()
+        backend.save.assert_called_once()
+        self.assertTrue(any("export view" in m for m in caught.output), caught.output)
 
 
 class TestStoreHooks(_ShotTest):
@@ -3026,7 +3095,7 @@ class TestExportViewRefresh(_ShotTest):
         self.assertIsNone(ShotStore([]).publish_export_view())
 
     def test_refresh_without_active_store_creates_no_shots(self):
-        # ``active()`` materialises an empty in-memory store on first access;
+        # ``active()`` materializes an empty in-memory store on first access;
         # the refresh must ride that without inventing content to publish.
         ShotStore.refresh_export_view()
         self.assertEqual(ShotStore.active().shots, [])
@@ -3909,7 +3978,7 @@ class TestSnapEnclosesContent(unittest.TestCase):
     a shot's first key -- a retime leaves keys on fractional frames: measured
     on the production assembly, a trim moved "Step 4.1"'s start to 985 over
     its fade's first key at 984.556, leaving that key in the span the trim
-    gave up, where the neighbour's envelope carries it on the next edit.
+    gave up, where the neighbor's envelope carries it on the next edit.
     Added: 2026-09-19
     """
 
@@ -3978,7 +4047,7 @@ class TestEnclosingBounds(unittest.TestCase):
 
     def test_an_unkeyed_seam_has_no_pose_to_protect(self):
         """With no key ON the seam nothing is displaced: a step would only shift
-        the neighbour a frame. The predicate is asked about the seam frame."""
+        the neighbor a frame. The predicate is asked about the seam frame."""
         store = self._store((0, 50), (50, 100))
         asked = []
 
@@ -4861,12 +4930,12 @@ class TestBoundaryLedgerTags(unittest.TestCase):
 
 
 class TestOrderedPhaseOverwrites(unittest.TestCase):
-    """Phase 1 must let keys pass their neighbours.
+    """Phase 1 must let keys pass their neighbors.
 
     Its topological order only orders the moves the PLAN contains.  A shared
     curve can carry keys no shot owns (keys inside a shot that does not list
     that object); those never move, and a clamping "move" semantic collapses
-    the travelling key onto the first one it meets — landing it at the wrong
+    the traveling key onto the first one it meets — landing it at the wrong
     frame, duplicated.  Reproduced on a real production scene.
     """
 
@@ -5122,93 +5191,6 @@ class TestFollowNativeStep(unittest.TestCase):
         self.assertEqual(store.shot_by_id(0).end, 40.0)
 
 
-class TestObjectsToAdopt(unittest.TestCase):
-    """The rule deciding what a moving shot may carry.
-
-    A mover shifts a shot's own object list within a window, so anything
-    keyed in that window but missing from the list is left behind — the shot
-    moves and part of its animation does not.  Membership goes stale for
-    ordinary reasons (a renamed object, an object animated after the shots
-    were authored), so the window has to be consulted; but claiming purely
-    on time steals keys at a shared boundary.
-    """
-
-    def test_an_object_no_shot_owns_is_adopted(self):
-        self.assertEqual(
-            ShotPlanner.objects_to_adopt({"orphan": [10.0, 20.0]}, set(), 0.0, 50.0),
-            ["orphan"],
-        )
-
-    def test_an_object_the_shot_already_lists_is_skipped(self):
-        self.assertEqual(
-            ShotPlanner.objects_to_adopt({"mine": [10.0]}, {"mine"}, 0.0, 50.0), []
-        )
-
-    def test_keys_outside_the_window_do_not_qualify(self):
-        self.assertEqual(
-            ShotPlanner.objects_to_adopt({"late": [80.0]}, set(), 0.0, 50.0), []
-        )
-
-    def test_a_gapped_window_is_half_open(self):
-        """With a gap, the upper bound is the NEXT shot's own opening sample."""
-        self.assertEqual(
-            ShotPlanner.objects_to_adopt({"edge": [50.0]}, set(), 0.0, 50.0), []
-        )
-        self.assertEqual(
-            ShotPlanner.objects_to_adopt({"edge": [0.0]}, set(), 0.0, 50.0), ["edge"]
-        )
-
-    def test_a_closed_upper_bound_takes_the_shared_sample(self):
-        """Contiguous: the shared sample is this shot's closing fencepost."""
-        self.assertEqual(
-            ShotPlanner.objects_to_adopt(
-                {"edge": [50.0]}, set(), 0.0, 50.0, hi_closed=True
-            ),
-            ["edge"],
-        )
-
-    def test_an_open_lower_bound_declines_the_shared_sample(self):
-        """The same sample seen from the FOLLOWING shot: not its to move."""
-        self.assertEqual(
-            ShotPlanner.objects_to_adopt(
-                {"edge": [40.0]}, set(), 40.0, 60.0, lo_open=True
-            ),
-            [],
-        )
-
-    def test_the_two_flags_partition_a_shared_sample(self):
-        """Exactly one of the two adjacent shots claims it — never both, never
-        neither.  This is what replaced the owner exemption: the resized-shot
-        case (B ends where C starts) now falls out of the window itself."""
-        keyed = {"B": [20.0, 30.0, 40.0]}
-        preceding = ShotPlanner.objects_to_adopt(
-            keyed, set(), 20.0, 40.0, hi_closed=True
-        )
-        following = ShotPlanner.objects_to_adopt(keyed, set(), 40.0, 60.0, lo_open=True)
-        self.assertEqual(preceding, ["B"], "the shared sample is the owner's")
-        self.assertEqual(following, [], "and the next shot must not claim it too")
-
-    def test_stale_membership_far_from_any_boundary_is_still_adopted(self):
-        """An object animated after the shots were authored: no flag involved,
-        it simply has a key inside the window being moved."""
-        self.assertEqual(
-            ShotPlanner.objects_to_adopt(
-                {"shared": [10.0, 500.0]}, set(), 480.0, 520.0
-            ),
-            ["shared"],
-        )
-
-    def test_the_result_is_sorted_and_deduplicated(self):
-        got = ShotPlanner.objects_to_adopt(
-            {"b": [1.0, 2.0], "a": [3.0]}, set(), 0.0, 10.0
-        )
-        self.assertEqual(got, ["a", "b"])
-
-    def test_empty_inputs_are_harmless(self):
-        self.assertEqual(ShotPlanner.objects_to_adopt({}, set(), 0.0, 10.0), [])
-        self.assertEqual(ShotPlanner.objects_to_adopt({"x": []}, None, 0.0, 10.0), [])
-
-
 class TestFencepostEnvelope(unittest.TestCase):
     """Contiguous shots share one sample; the preceding shot owns it.
 
@@ -5297,7 +5279,7 @@ class TestBoundarySplits(unittest.TestCase):
         self.assertEqual(ShotPlanner.boundary_splits(st, plan), [(0, 1, 40.0, 55.0)])
 
     def test_a_pending_bound_closes_a_transient_split(self):
-        """BACKLOG 2026-10-07: Move to Shot ripples the neighbour BEFORE it
+        """BACKLOG 2026-10-07: Move to Shot ripples the neighbor BEFORE it
         writes its own grown bound, so the plan alone opens 40 -> 45 for a
         moment.  The caller's final end closes it: no split is reported, and
         no keyless seam is pinned in the landing's way."""
@@ -5737,6 +5719,237 @@ class TestRenamedBehaviors(unittest.TestCase):
         self.assertFalse(store.rename_behaviors(ShotStore.BEHAVIOR_RENAMES))
         self.assertTrue(store.rename_behaviors({"my_own": "theirs"}))
         self.assertEqual(shot.metadata["behaviors"][0]["behavior"], "theirs")
+
+
+class TestRestorePointsHoldTheirTakes(_ShotTest):
+    """A restore point is the state it recorded: undo puts each take back
+    where it was, redo where the edit left it.  Bug: the point shared its take
+    records with the live shot, and the restore rebased the recorded takes by
+    the undone move, so an undone move shifted every take by the move."""
+
+    @staticmethod
+    def _takes(store):
+        return store.take_records(store.shot_by_id(0))
+
+    def test_undoing_a_move_keeps_the_takes_on_their_content(self):
+        store = ShotStore()
+        store.define_shot("A", 0, 100)
+        store.set_takes(0, [("Wave", 20, 60)])
+        with store.scene_edit("move"):
+            shot = store.shot_by_id(0)
+            shot.start, shot.end = 50.0, 150.0  # as ShotSequencer.slide_shot writes them
+        store.restore_boundary_snapshot()
+        self.assertEqual(self._takes(store), [{"name": "Wave", "start": 20.0, "end": 60.0}])
+        store.redo_boundary_snapshot()
+        shot = store.shot_by_id(0)
+        self.assertEqual((shot.start, shot.end), (50.0, 150.0))
+        self.assertEqual(self._takes(store), [{"name": "Wave", "start": 20.0, "end": 60.0}])
+
+    def test_undoing_a_trim_gives_a_cut_take_back_whole(self):
+        store = ShotStore()
+        store.define_shot("A", 0, 100)
+        store.set_takes(0, [("Wave", 0, 30)])
+        with store.scene_edit("trim"):
+            shot = store.shot_by_id(0)
+            old = (shot.start, shot.end)
+            shot.start = 20.0
+            store.rebase_takes(shot, *old)  # an edge drag: the keys stay
+        self.assertEqual(self._takes(store), [{"name": "Wave", "start": 0.0, "end": 10.0}])
+        store.restore_boundary_snapshot()
+        self.assertEqual(self._takes(store), [{"name": "Wave", "start": 0.0, "end": 30.0}])
+
+
+class TestAnEmptyStoreTakesTheScenesRate(_HostTest):
+    """A store with no shots holds no frame: a rate change makes the new rate
+    its own, without a write, so the first shots are saved under the rate they
+    were typed at.  Bug: the hosts skipped an empty store, it kept the rate it
+    opened at, and every reopen stretched the shots by the change."""
+
+    def _host(self, record):
+        class Clock(_FakeHost):
+            fps = 24.0
+
+            def scene_fps(self):
+                return self.fps
+
+        class Scene:
+            def load(self):
+                return record.get("data")
+
+            def save(self, data):
+                record["data"] = data
+
+        host = Clock()
+        host.backend = Scene()
+        ShotStore.set_host(host)
+        return host
+
+    def test_shots_typed_after_a_rate_change_reopen_where_they_were(self):
+        record = {}
+        host = self._host(record)
+        store = ShotStore.active()
+        host.fps = 30.0
+        store.rescale_to_fps(30.0)  # the host's frame-rate hook
+        self.assertNotIn("data", record)  # no shots: nothing is written
+        self.assertEqual(store.scene_fps, 30.0)
+        store.define_shot("Intro", 0, 120)
+        ShotStore.invalidate()
+        self.assertEqual([(s.start, s.end) for s in ShotStore.active().shots], [(0.0, 120.0)])
+
+    def test_a_loaded_record_with_no_shots_takes_the_scenes_rate(self):
+        record = {"data": {"scene_fps": 24.0, "shots": []}}
+        host = self._host(record)
+        host.fps = 30.0
+        store = ShotStore.active()
+        self.assertEqual(store.scene_fps, 30.0)
+        store.define_shot("Intro", 0, 120)
+        self.assertEqual(record["data"]["scene_fps"], 30.0)
+
+
+class TestAReplacedStoreWritesNothing(_HostTest):
+    """A store that is no longer the active one writes nothing: a write it
+    queued (Maya flushes on idle) lands in whatever record the backend reaches
+    by then.  Bug: scene A's queued flush wrote A's shots over scene B's."""
+
+    def _deferred(self, record):
+        queue = []
+
+        class Deferred(_FakeHost):
+            def schedule_flush(self, store):
+                queue.append(store._flush_dirty)
+
+        class Scene:
+            def load(self):
+                return record.get("data")
+
+            def save(self, data):
+                record["data"] = data
+
+        host = Deferred()
+        host.backend = Scene()
+        ShotStore.set_host(host)
+        return queue
+
+    def test_a_write_queued_before_a_scene_change_is_dropped(self):
+        record = {}
+        queue = self._deferred(record)
+        ShotStore.active().define_shot("SceneA", 0, 50)
+        record["data"] = {"shots": [{"shot_id": 0, "name": "SceneB", "start": 0, "end": 80}]}
+        ShotStore.invalidate()  # scene B opened
+        self.assertEqual([s.name for s in ShotStore.active().shots], ["SceneB"])
+        for flush in queue:
+            flush()  # idle
+        self.assertEqual([s["name"] for s in record["data"]["shots"]], ["SceneB"])
+
+    def test_a_store_replaced_by_set_active_writes_nothing_and_writes_again_once_back(self):
+        record = {}
+        queue = self._deferred(record)
+        first = ShotStore.active()
+        first.define_shot("First", 0, 50)
+        second = ShotStore()
+        ShotStore.set_active(second)
+        for flush in queue:
+            flush()
+        self.assertNotIn("data", record)
+        ShotStore.set_active(first)
+        first.save()
+        self.assertEqual([s["name"] for s in record["data"]["shots"]], ["First"])
+
+
+class TestListenersThatUnsubscribe(_ShotTest):
+    """A listener that unsubscribes while an event is delivered costs no other
+    listener that event (bug: the list was iterated as it shrank)."""
+
+    def test_the_next_store_listener_still_hears_it(self):
+        store = ShotStore()
+        heard = []
+
+        def first(_event):
+            heard.append("first")
+            store.remove_listener(first)
+
+        store.add_listener(first)
+        store.add_listener(lambda _event: heard.append("second"))
+        store.define_shot("A", 0, 10)
+        self.assertEqual(heard, ["first", "second"])
+
+    def test_the_next_invalidation_listener_still_hears_it(self):
+        heard = []
+
+        def first(_event):
+            heard.append("first")
+            ShotStore.remove_invalidation_listener(first)
+
+        ShotStore.add_invalidation_listener(first)
+        ShotStore.add_invalidation_listener(lambda _event: heard.append("second"))
+        ShotStore.invalidate()
+        self.assertEqual(heard, ["first", "second"])
+
+
+class TestAnEditWhoseStepNeverOpened(_ShotTest):
+    """An edit whose undo step the host could not open ran nothing, so it
+    leaves no restore point and costs no redo (bug: the point stayed, and the
+    next undo restored a state no edit had left)."""
+
+    def test_it_leaves_the_ledger_as_it_was(self):
+        class Refusing(shot_model.PureShotsHost):
+            refuse = False
+
+            @contextmanager
+            def undo_step(self, store, label, snapshot):
+                if self.refuse:
+                    raise RuntimeError("could not open the undo chunk")
+                with super().undo_step(store, label, snapshot) as edit:
+                    yield edit
+
+        host = Refusing()
+        store = ShotStore(host=host)
+        store.define_shot("A", 0, 10)
+        with store.scene_edit("grow"):
+            store.update_shot(0, end=20)
+        store.restore_boundary_snapshot()  # a redo now waits
+        host.refuse = True
+        with self.assertRaises(RuntimeError):
+            with store.scene_edit("move"):
+                pass
+        self.assertFalse(store.has_boundary_snapshot())
+        self.assertTrue(store.has_boundary_snapshot(redo=True))
+
+
+class TestRemovingAnObjectFromShots(_ShotTest):
+    """Removing an object is a member edit like any other: the listeners hear
+    it, and the object leaves every set that names a member."""
+
+    def test_it_is_heard_and_leaves_every_object_set(self):
+        store = ShotStore()
+        store.define_shot("A", 0, 10, objects=["a", "b"])
+        store.add_system_members(0, ["c"])
+        for attr in ShotStore.OBJECT_SETS:
+            getattr(store, attr).add("a")
+        events = []
+        store.add_listener(events.append)
+        store.remove_object_from_shots("a")
+        store.remove_object_from_shots("c")
+        self.assertEqual(store.shot_by_id(0).objects, ["b"])
+        for attr in ShotStore.OBJECT_SETS:
+            self.assertNotIn("a", getattr(store, attr), attr)
+        self.assertFalse(store.system_members(store.shot_by_id(0)))
+        self.assertEqual([type(e).__name__ for e in events], ["BatchComplete"] * 2)
+        store.update_shot(0, objects=["b", "c"])  # a hand adds it back: the hand's
+        self.assertEqual(store.system_members(store.shot_by_id(0)), set())
+
+
+class TestARenamedSystemMemberKeepsItsTag(_ShotTest):
+    """A member the shot system added stays the system's when the host follows
+    its rename (bug: the tag was keyed by the old name and pruned, so the
+    manifest read the renamed member as a hand's edit)."""
+
+    def test_the_tag_follows_the_rename(self):
+        store = ShotStore()
+        store.define_shot("A", 0, 10, objects=["door"])
+        store.add_system_members(0, ["lid"])
+        store.rename_members({"lid": "lid_geo"})
+        self.assertEqual(store.system_members(store.shot_by_id(0)), {"lid_geo"})
 
 
 if __name__ == "__main__":

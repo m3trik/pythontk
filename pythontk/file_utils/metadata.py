@@ -50,7 +50,7 @@ class MetadataInternal(LoggingMixin):
 
         # Atomic. The sidecar is written beside a file in a user
         # project folder -- the exact case atomic_write_text's docstring
-        # names -- and this truncated it before serialising, so an
+        # names -- and this truncated it before serializing, so an
         # interrupted save left a stub that _load_sidecar then read as
         # "no metadata". (The missing encoding= on the old open() was
         # harmless: json.dump defaults to ensure_ascii=True, so the bytes

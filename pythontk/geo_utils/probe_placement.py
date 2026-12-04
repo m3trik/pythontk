@@ -17,9 +17,9 @@ in and put a probe where it could not see the room in each of the others:
   cabinet those parts live in; with its front open the room's lights show
   through, so the point read as lit open air -- a production probe was
   two-thirds cabinet interior, lent dark to every reflection (2026-10-15).
-* **Against something.** A surface a few centimetres from the camera fills
+* **Against something.** A surface a few centimeters from the camera fills
   half the panorama, and every reflection the probe lends shows it.
-* **Too high.** Half a room's height is eye level in a room and five metres up
+* **Too high.** Half a room's height is eye level in a room and five meters up
   in a hall; with no ceiling (outdoors) it was half the tallest building's.
 * **All or nothing.** One open side (a courtyard, a ground with no walls)
   read the whole room as open, so its walls and floor reflected as if
@@ -332,7 +332,7 @@ class ProbeHost(Protocol):
     units and the up axis alone have host-free answers, and they are each
     host's own facts."""
 
-    #: The host's internal linear unit in metres (Maya: 0.01 -- centimetres,
+    #: The host's internal linear unit in meters (Maya: 0.01 -- centimeters,
     #: whatever the scene's UI unit; Blender: the scene's ``scale_length``).
     internal_m: float
     #: The up axis, as an index (Maya: Y, 1; Blender: Z, 2).
@@ -399,7 +399,7 @@ class ProbePlacement:
     #: a ground plane walled an open scene in at wherever its first ray landed.
     WALL_FACING: float = 0.5
     #: The most the probe stands above its floor: half a room's height is eye
-    #: level in a room and five metres up in a hall, and outdoors there is no
+    #: level in a room and five meters up in a hall, and outdoors there is no
     #: half to take.
     MAX_HEIGHT_M: float = 2.0
     #: The least room it keeps from any surface it sees: nearer, a surface
@@ -411,7 +411,7 @@ class ProbePlacement:
     #: How far an open face is pushed: read as distant, while the closed
     #: faces still project.
     OPEN_FAR_M: float = 1000.0
-    #: How far around a point its room is measured from as well (metres,
+    #: How far around a point its room is measured from as well (meters,
     #: along the floor's axes, from open air the point reaches without
     #: crossing a surface): what stands beside one point -- a column at 30 cm,
     #: the car roof under it, a shelf over it -- fills that point's cones and
@@ -452,11 +452,11 @@ class ProbePlacement:
         self.host: ProbeHost = host
         self._extents: Dict[Any, Box] = {}
         self._lights: Optional[Tuple[List[Tuple[Vec, Optional[Any]]], bool]] = None
-        #: The host's internal linear unit in metres, and its up axis.
+        #: The host's internal linear unit in meters, and its up axis.
         self.INTERNAL_M: float = float(host.internal_m)
         self.up: int = int(host.up)
         self.flat = [a for a in range(3) if a != self.up]
-        #: A centimetre in the internal unit: how near two hits are one plane,
+        #: A centimeter in the internal unit: how near two hits are one plane,
         #: and a light is reached.
         self._cm = 0.01 / self.INTERNAL_M
         self.baked = list(dict.fromkeys(host.nodes(baked)))
@@ -528,7 +528,7 @@ class ProbePlacement:
         A face is open when it is open from *point*; a closed one takes the
         farthest wall any of the points found for it -- the floor past a car
         roof one point stood over, the wall behind the column another stood
-        beside. A neighbour counts only when *point* reaches it in a straight
+        beside. A neighbor counts only when *point* reaches it in a straight
         line (a wall between is another room) and it is not inside anything.
         """
         base = self.faces(point, scene_units=False)
@@ -566,7 +566,7 @@ class ProbePlacement:
         Each face is measured by a cone of rays (:attr:`WALL_RINGS`) along its
         axis. A face more than half of whose rays meet nothing is open. Else
         its wall is the farthest plane :attr:`WALL_SHARE` of the hits that
-        face it squarely (:attr:`WALL_FACING`) land on, within a centimetre --
+        face it squarely (:attr:`WALL_FACING`) land on, within a centimeter --
         furniture between the point and a wall is passed over -- and where no
         plane gathers them (a curved or turned wall, a slope), the axis ray's
         own hit, else their median. A face no hit faces squarely is open.

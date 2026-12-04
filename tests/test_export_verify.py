@@ -520,7 +520,7 @@ class TestGlbReader(_FixtureCase):
 
         ``motion_span`` compared each key only against the one before it, so a
         channel drifting by less than *tolerance* per key read as perfectly
-        static however far it travelled. Measured: 400 keys stepping 0.0005
+        static however far it traveled. Measured: 400 keys stepping 0.0005
         each -- half the 1e-3 default -- move 0.2 m in total (a 13-second
         camera pan) and the method returned ``None``. The same 0.2 m delivered
         as one jump between two keys was detected, so the gate's answer
@@ -861,7 +861,7 @@ class TestFbxFile(_FixtureCase):
         one channel keyed on two layers. ``take_spans`` then measured whichever
         curve was written last: a stack keyed 1-100 measured 5-50, the origin
         every clip is cut against (2026-10-04 review). A name that is not
-        unique among the targets is labelled ``name#uid``; a channel keyed on
+        unique among the targets is labeled ``name#uid``; a channel keyed on
         two layers is their union."""
         second = TICK / FbxFile.TICKS_PER_SECOND
         wide, narrow = (("a", "d|Y"), (1, 100)), (("b", "d|Y"), (5, 50))
@@ -1028,7 +1028,7 @@ class TestFbxCurveEvaluation(unittest.TestCase):
     def test_computed_slopes_are_maya_s(self):
         """Maya's three computed tangents, per key (value per frame here, at
         30 fps): spline is the central difference (an end, its one secant);
-        clamped is spline but flat beside a neighbour closer than 0.05 in
+        clamped is spline but flat beside a neighbor closer than 0.05 in
         Maya's internal unit -- radians on a rotation, so 2.865 degrees in the
         file; auto is flat at an end or an extremum, else spline capped at
         three times either side's secant (no overshoot)."""

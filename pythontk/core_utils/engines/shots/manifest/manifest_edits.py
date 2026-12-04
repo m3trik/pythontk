@@ -124,7 +124,7 @@ class _ManifestEditsInternal(object):
     @classmethod
     def _layer_keys(cls, store: Any) -> List[str]:
         """Every source *store* keeps a Shot Manifest layer for -- edits,
-        colour tags or the options it is read with -- in the order first
+        color tags or the options it is read with -- in the order first
         saved."""
         keys: List[str] = []
         for layers in cls._LAYERS:
@@ -273,7 +273,7 @@ class ManifestEdits(_ManifestEditsInternal):
     @classmethod
     def layer_key(cls, store: Any, source: str) -> Optional[str]:
         """The key *source*'s Shot Manifest layers -- these edits and its
-        colour tags (``ManifestTags``) -- are saved under on *store*, or
+        color tags (``ManifestTags``) -- are saved under on *store*, or
         ``None`` when it keeps none.
 
         The sheet's path first (spelled either way: separators, and this

@@ -1111,6 +1111,126 @@ class FileTest(BaseTestCase):
         self.addCleanup(os.chmod, path, stat.S_IREAD | stat.S_IWRITE)
         self.assertEqual(FileUtils.describe_lock(path), "read-only")
 
+    @unittest.skipUnless(os.name == "nt", "file locking is a Windows behavior")
+    def test_remove_files_names_what_it_could_not_remove(self):
+        """A cleanup's one call: a free file goes, a missing, empty or repeated
+        path is skipped, and a held one stays, named with its holder in ONE
+        warning -- where a hand-written ``except OSError: pass`` was silent."""
+        import pythontk as ptk
+
+        temp = ptk.TempArtifacts("remove_files", policy="scoped")
+        self.addCleanup(temp.cleanup)
+        free = temp.path(extension=".png")
+        with open(free, "wb") as fh:
+            fh.write(b"png")
+        held = self._locked_file()
+        said = []
+        removed = FileUtils.remove_files(
+            [free, "", held, free, held + ".missing"], warn=said.append
+        )
+        self.assertEqual(removed, [free])
+        self.assertFalse(os.path.exists(free))
+        self.assertTrue(os.path.exists(held))
+        self.assertEqual(len(said), 1, said)
+        self.assertIn(held, said[0])
+        self.assertIn("in use by", said[0])
+
+    def test_remove_files_is_quiet_when_everything_goes(self):
+        import pythontk as ptk
+
+        temp = ptk.TempArtifacts("remove_files", policy="scoped")
+        self.addCleanup(temp.cleanup)
+        paths = [temp.path(extension=".png") for _ in range(2)]
+        for path in paths:
+            with open(path, "wb") as fh:
+                fh.write(b"png")
+        said = []
+        self.assertEqual(FileUtils.remove_files(paths, warn=said.append), paths)
+        self.assertEqual(said, [])
+        self.assertEqual(FileUtils.remove_files(paths), [], "already gone: skipped")
+
+    def test_remove_files_keeps_a_file_something_still_reads(self):
+        """A file *keep* names stays, however spelled: a cleanup removes what
+        it made, never a map another plane still reads (both hosts' shadow
+        rigs wrote that comparison themselves). Added: 2026-12-03"""
+        import pythontk as ptk
+
+        temp = ptk.TempArtifacts("remove_files", policy="scoped")
+        self.addCleanup(temp.cleanup)
+        read, unread = (temp.path(extension=".png") for _ in range(2))
+        for path in (read, unread):
+            with open(path, "wb") as fh:
+                fh.write(b"png")
+        spelled = os.path.join(os.path.dirname(read), ".", os.path.basename(read))
+        removed = FileUtils.remove_files([read, unread], keep=[spelled, ""])
+        self.assertEqual(removed, [unread])
+        self.assertTrue(os.path.exists(read))
+        folder = temp.dir_path(name="kept_folder")  # made on the call
+        self.assertEqual(FileUtils.remove_files([folder]), [])
+        self.assertTrue(os.path.isdir(folder), "a folder is never removed")
+
+    def test_held_aside_frees_the_names_and_puts_them_back_on_a_raise(self):
+        """``held_aside``: inside the block a held file's name is free (a
+        rebuild writes its new file there), a clean exit lets the held file go,
+        and a raise puts each back over what the block left. Added: 2026-12-03"""
+        import pythontk as ptk
+
+        temp = ptk.TempArtifacts("held_aside", policy="scoped")
+        self.addCleanup(temp.cleanup)
+        kept, missing = temp.path(extension=".png"), temp.path(extension=".png")
+
+        def write(data):
+            with open(kept, "wb") as fh:
+                fh.write(data)
+
+        def read():
+            with open(kept, "rb") as fh:
+                return fh.read()
+
+        write(b"old")
+        with FileUtils.held_aside([kept, missing, kept]) as held:
+            self.assertEqual(held, [kept], "a missing or repeated path: skipped")
+            self.assertFalse(os.path.exists(kept))
+            write(b"new")
+        self.assertEqual(read(), b"new")
+
+        with self.assertRaises(RuntimeError):
+            with FileUtils.held_aside([kept]):
+                write(b"half")
+                raise RuntimeError("the rebuild failed")
+        self.assertEqual(read(), b"new")
+
+    def test_held_aside_puts_back_every_file_it_can(self):
+        """A file that could not go back kept every file after it out of its
+        folder too. Each goes back on its own now, the block's error is still
+        the one raised, and the one left waits in the store, which names it.
+        Fixed: 2026-12-03"""
+        import shutil
+        from unittest import mock
+
+        import pythontk as ptk
+
+        temp = ptk.TempArtifacts("held_aside", policy="scoped")
+        self.addCleanup(temp.cleanup)
+        first, second = temp.path(extension=".png"), temp.path(extension=".png")
+        for path in (first, second):
+            with open(path, "wb") as fh:
+                fh.write(b"old")
+        real_move = shutil.move
+
+        def move(src, dst):
+            if dst == first:  # the move back of the first
+                raise OSError("locked")
+            return real_move(src, dst)
+
+        with mock.patch.object(shutil, "move", side_effect=move):
+            with self.assertRaises(RuntimeError):
+                with FileUtils.held_aside([first, second]):
+                    raise RuntimeError("the rebuild failed")
+        self.assertFalse(os.path.exists(first))
+        with open(second, "rb") as fh:
+            self.assertEqual(fh.read(), b"old")
+
     # -------------------------------------------------------------------------
     # describe_unwritable Tests
     # -------------------------------------------------------------------------
@@ -1433,7 +1553,7 @@ class FileTest(BaseTestCase):
         """Maintainer rule, 2026-09-23: relative to the SCENE'S OWN project
         wherever a relative spelling reaches -- a shared library beside the
         project is a ``../`` chain, so a teammate who mounts the project with
-        its neighbours resolves the same file.  (Spelled from the SESSION's
+        its neighbors resolves the same file.  (Spelled from the SESSION's
         project the chain drifted -- measured 2026-09-22 -- which is why the
         base is the scene's and a Save As re-spells it.)"""
         root = os.path.abspath("/work/proj")
@@ -1915,8 +2035,8 @@ class JsonPrimitiveTest(unittest.TestCase):
 
     def test_an_unencodable_value_leaves_the_existing_file_intact(self):
         """The failure mode ``set_json`` had: it truncated the file, THEN
-        serialised, so a value json could not encode destroyed the previous
-        contents. Serialise first, write second."""
+        serialized, so a value json could not encode destroyed the previous
+        contents. Serialize first, write second."""
         p = self.path()
         FileUtils.write_json(p, {"good": 1})
         with self.assertRaises(TypeError):
@@ -1983,7 +2103,7 @@ class AtomicJsonWriterAdoptionTest(unittest.TestCase):
     """The five non-atomic JSON writers are down to the deprecated one.
 
     ``atomic_write_text`` existed and was composed at two sites while five
-    writers truncated their target and serialised into it. Four are migrated
+    writers truncated their target and serialized into it. Four are migrated
     to ``write_json``; the fifth is ``set_json``, which is on its way out.
 
     ``QcLog.finalize`` had NO test of any kind, so its migration is covered
@@ -2689,7 +2809,7 @@ class TestImportFiles(unittest.TestCase):
         self.assertFalse(result["cancelled"])
 
     def test_each_file_left_out_is_logged(self):
-        """Bug: a script caller learnt of a skipped file only by reading the
+        """Bug: a script caller learned of a skipped file only by reading the
         result's ``skipped`` -- nothing said it. Fixed: 2026-10-31"""
         bad = self._write(os.path.join(self.src, "bad.hdr"), b"bad")
         good = self._write(os.path.join(self.src, "good.hdr"))

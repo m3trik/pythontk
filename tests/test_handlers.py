@@ -28,7 +28,7 @@ from pythontk.core_utils.engines.textures.map_registry import MapRegistry
 
 
 class TestBaseColorHandlerAlbedoTransparencyFailure(unittest.TestCase):
-    """BaseColorHandler must honour the requested output slot even when the
+    """BaseColorHandler must honor the requested output slot even when the
     transparency pack fails, instead of silently degrading to a Base_Color map."""
 
     def setUp(self):

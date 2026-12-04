@@ -56,7 +56,7 @@ later agree on what a gutter is.
 What the model does NOT know
 ----------------------------
 It prices demand, not placement. Two effects push in opposite directions and
-neither is modelled exactly:
+neither is modeled exactly:
 
 - Real packers interlock concave charts and beat a pure area sum.
 - No packer achieves 100% fill, and a page holding one oversized chart wastes
@@ -334,7 +334,7 @@ class UvBudget(HelpMixin):
         the gutter with the map, which keeps a layout's *normalized* spacing
         constant across resolutions. Mipmapping does not scale that way: each
         mip level halves the map, so a gutter of ``g`` pixels survives only
-        ``log2(g)`` levels before neighbouring islands average together and
+        ``log2(g)`` levels before neighboring islands average together and
         bleed. A chain of ``mip_levels`` levels therefore needs at least
         ``2**mip_levels`` pixels of gutter regardless of map size, and on small
         maps that floor is what binds, not the ratio.
@@ -490,9 +490,9 @@ class UvBudget(HelpMixin):
             # LPT minimizes the FULLEST page, which is not the same as keeping
             # every page inside capacity, and the gap is reachable rather than
             # theoretical: 5,5,4,4,3,3,3 fits three pages of 9 exactly, while
-            # LPT puts 5+3+3 on one and overflows to 11. Levelling is a
-            # presentation preference, so a levelled layout that does not fit
-            # is simply discarded in favour of the FFD one that does.
+            # LPT puts 5+3+3 on one and overflows to 11. Leveling is a
+            # presentation preference, so a leveled layout that does not fit
+            # is simply discarded in favor of the FFD one that does.
             even = cls.partition_lpt(sizes, len(packed))
             if all(sum(by_key[k] for k in page) <= capacity for page in even):
                 packed = even
@@ -640,7 +640,7 @@ class UvBudget(HelpMixin):
         alternates: bool = True,
         map_sizes: Optional[Iterable[int]] = None,
     ) -> BudgetPlan:
-        """Solve in whichever direction the caller pinned, and table the neighbours.
+        """Solve in whichever direction the caller pinned, and table the neighbors.
 
         Exactly one of *density* or *pages* drives the solve; the other is the
         answer. Alternates are the configurations a person actually weighs next
@@ -657,7 +657,7 @@ class UvBudget(HelpMixin):
             mip_levels: Mip levels that must stay bleed-free.
             fill: Usable page fraction; None uses :attr:`FILL_DEFAULT`.
             level: Re-balance pages with LPT once the count is known.
-            alternates: Build the neighbouring rows. False solves one row only.
+            alternates: Build the neighboring rows. False solves one row only.
             map_sizes: Sizes offered as alternates; None uses one power-of-two
                 step either side of *map_size*.
 

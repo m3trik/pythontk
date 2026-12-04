@@ -284,7 +284,7 @@ class SceneListing:
         (*filter_suffix*), a folder ending in the *structure* pattern
         (:meth:`filter_by_folder_structure`; blank: no filter). First, each of
         the scene's *references* that is neither one of *files* nor one of the
-        *foreign* scenes found (a row stands for its reference), once, labelled
+        *foreign* scenes found (a row stands for its reference), once, labeled
         by its home workspace (``"<name> (<workspace>)"``, else ``"<name>
         (External)"``). Last, the *foreign* scenes of a checked foreign type
         (*foreign_extensions* among *extensions*) not listed yet. Each label is

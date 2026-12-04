@@ -236,7 +236,7 @@ class RigPlanner:
                 # asked for becomes mandatory. `policy` has already fallen back
                 # to the graph's default, so there is nothing further to consult.
                 wanted = dict(policy.verify or {})
-                # A tolerance nobody stated is a physical centimetre in the
+                # A tolerance nobody stated is a physical centimeter in the
                 # graph's unit, never "1.0" of whatever unit that happens to be.
                 wanted.setdefault("tolerance", RigVerify.default_tolerance(unit))
                 verify[record.id] = dict(wanted, fidelity=entry.fidelity)

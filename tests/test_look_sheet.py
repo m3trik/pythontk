@@ -145,12 +145,12 @@ class TestLookSheet(unittest.TestCase):
     def test_a_measure_reads_good_or_bad_as_the_summary_does(self):
         """One rule for a miss: the residuals inside the tolerance. The sheet
         judged every non-log measure by its score over 15, whatever its scale:
-        a warmth the summary called out read good, a grey's hue read bad."""
+        a warmth the summary called out read good, a gray's hue read bad."""
         from pythontk.core_utils.engines.lighting.look_match.measures import (
             MeasureResult,
         )
 
-        results = {  # warmth: scale 5; hue: scale 30, weighed down on a grey
+        results = {  # warmth: scale 5; hue: scale 30, weighed down on a gray
             "warmth": MeasureResult("warmth", 0.0, 0.0, 1.0, np.asarray([0.2]), "OKLab b x100"),
             "hue": MeasureResult("hue", 0.0, 0.0, 20.0, np.asarray([0.067]), "degrees"),
             "mean": MeasureResult("mean", 0.5, 0.5, 0.05, np.asarray([0.05]), "log"),

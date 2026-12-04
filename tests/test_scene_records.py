@@ -111,7 +111,7 @@ class TestRegistry(SceneRecordsCase):
 
     def test_ordered_follows_dependencies_against_declaration_order(self):
         """The registry's own records are DECLARED in dependency order, so they
-        cannot prove ``after`` is honoured; two unregistered specs handed in
+        cannot prove ``after`` is honored; two unregistered specs handed in
         reader-first can."""
         d = RecordSpec("d", Scope.DELIVERABLE, 1, "t", "d")
         r = RecordSpec("r", Scope.DELIVERABLE, 1, "t", "d", after=("d",))
@@ -1192,7 +1192,7 @@ class TestHandoff(SceneRecordsCase):
                 self.assertTrue(spec.assembly.strip())
 
     def test_the_render_effects_are_described_channel_by_channel(self):
-        """The render effects record carried a highlight ramp and its colour stops
+        """The render effects record carried a highlight ramp and its color stops
         that the record's description never mentioned, so a reader of the
         deliverable had no way to know the scene pulses: every effect the
         glTF channel table knows must be named, stops included."""
@@ -3185,7 +3185,7 @@ class TestShadowsText(unittest.TestCase):
     def test_the_text_rebuilds_the_fade(self):
         """The fade a reader builds from the text alone is
         ``ShadowProjection.fade`` -- a point source and a sun, a metre and a
-        centimetre rig's ramp, every term in play.
+        centimeter rig's ramp, every term in play.
         Added: 2026-11-07."""
         from pythontk.geo_utils.shadow_projection import ShadowProjection
 

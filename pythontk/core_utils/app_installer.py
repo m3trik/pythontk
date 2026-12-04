@@ -148,7 +148,7 @@ class AppInstaller:
         exe_name = plat_info.get("executable", executable or name)
 
         # Check PATH first (already installed globally). *add_to_path* is
-        # honoured on this early return too: a tool found in the catalog is on
+        # honored on this early return too: a tool found in the catalog is on
         # no PATH, and "ensure put it on PATH" must not depend on whether this
         # call is the one that downloaded it.
         existing = cls.get_path(
@@ -432,7 +432,7 @@ class AppInstaller:
                 for member in zf.namelist():
                     resolved = os.path.realpath(os.path.join(dest, member))
                     # Both sides are already realpath'd, so is_under's pure
-                    # string test is the whole judgement -- and it normalizes
+                    # string test is the whole judgment -- and it normalizes
                     # case, which a bare startswith does not: on Windows a
                     # member landing in `C:\Dest\x` under a `C:\dest` root read
                     # as an escape and aborted a legitimate install.
@@ -659,7 +659,7 @@ class AppInstaller:
 
     @staticmethod
     def _current_platform() -> str:
-        """Return normalised platform key: ``windows``, ``linux``, or ``darwin``."""
+        """Return normalized platform key: ``windows``, ``linux``, or ``darwin``."""
         return platform.system().lower()
 
     @staticmethod

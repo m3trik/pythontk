@@ -146,7 +146,7 @@ class TestProject(unittest.TestCase):
 
 class TestNormalMapResample(unittest.TestCase):
     """A normal map's resize and POT snap resample it AS a normal map:
-    in float, renormalised, so a crease does not bend its normals."""
+    in float, renormalized, so a crease does not bend its normals."""
 
     def test_a_normal_maps_resize_ops_carry_the_flag(self):
         image = hard_edge_normal_map((64, 64))
@@ -165,6 +165,39 @@ class TestNormalMapResample(unittest.TestCase):
         resize = [op for op in plan if op.kind == "resize"]
         self.assertEqual(len(resize), 1)
         self.assertFalse(resize[0].params.get("normal_map"))
+
+
+class TestCutoutResample(unittest.TestCase):
+    """A map whose layout puts Opacity in its alpha resizes as a cutout
+    (``MapRegistry.alpha_is_transparency``): the color under its holes is
+    filled first, so its edge keeps its color; a data alpha resizes straight.
+    Added: 2026-12-03"""
+
+    def test_a_cutouts_resize_ops_carry_the_flag(self):
+        from conftest import cutout_map, edge_darkening
+
+        image = cutout_map((64, 64))
+        for kwargs in ({"max_size": 27}, {"force_pot": True, "max_size": 48}):
+            with self.subTest(**kwargs):
+                plan = MapOptimizer.plan(
+                    image, map_type_key="Albedo_Transparency", **kwargs
+                )
+                sized = [op for op in plan if op.kind in ("resize", "force_pot")]
+                self.assertTrue(sized)
+                self.assertTrue(
+                    all(op.params.get("alpha_is_transparency") for op in sized)
+                )
+                self.assertLessEqual(edge_darkening(MapOptimizer.apply(image, plan)), 1)
+
+    def test_a_data_alpha_resizes_straight(self):
+        from conftest import cutout_map
+
+        plan = MapOptimizer.plan(
+            cutout_map((64, 64)), max_size=27, map_type_key="Metallic_Smoothness"
+        )
+        resize = [op for op in plan if op.kind == "resize"]
+        self.assertEqual(len(resize), 1)
+        self.assertFalse(resize[0].params.get("alpha_is_transparency"))
 
 
 class TestPotCeiling(unittest.TestCase):
@@ -491,12 +524,12 @@ class TestPaletteUpcastIsExplained(_TextureFixture):
     (5.98 MB -> 11.23 MB and 7.40 MB -> 13.94 MB) and the cause went
     unexplained for weeks. Both sources were mode "P": 8-bit palette PNGs.
     Upcasting them to RGB is deliberate -- `allow_palette` defaults to False --
-    so the growth is correct behaviour, but nothing said which of resize,
+    so the growth is correct behavior, but nothing said which of resize,
     re-encode or bit depth had tripled the file, and the keep-original-bytes
     rule does not fire because the mode changed, by design.
 
     The finding underneath is the one worth surfacing: the palette had already
-    cost the source its colour precision before any of this ran, which on a
+    cost the source its color precision before any of this ran, which on a
     normal map is a real defect in the art.
     """
 
@@ -1463,7 +1496,7 @@ class TestDeliveryBudget(_TextureFixture):
 
 
 class LossyQualityTest(_TextureFixture):
-    """The three vetoes in resolve_quality, and that assess honours all of them.
+    """The three vetoes in resolve_quality, and that assess honors all of them.
 
     The dry run and the real run must reach the same verdict — a preview that
     promised lossy while the run refused it would be worse than no preview.
@@ -1657,7 +1690,7 @@ class HighPrecisionContainerTest(_TextureFixture):
         plan = MapOptimizer.plan(image, map_type_key="Roughness")
         reduced = MapOptimizer.apply(image, plan)
         self.assertEqual(reduced.mode, "L")
-        values = list(reduced.get_flattened_data())
+        values = np.asarray(reduced).ravel().tolist()
         self.assertEqual(len(set(values)), 256, "the ramp was clipped, not rescaled")
         self.assertEqual((values[0], values[-1]), (0, 255))
 
@@ -1708,7 +1741,7 @@ class ContainerModeAgreementTest(_TextureFixture):
             path, output_dir=self.test_dir, output_type="png", map_type="Height"
         )
         with Image.open(written) as out:
-            data = list(out.get_flattened_data())
+            data = np.asarray(out).ravel().tolist()
             self.assertEqual(out.mode, report["predicted"]["mode"])
             self.assertGreater(len(set(data)), 200, "the float range was flattened")
             self.assertEqual(max(data), 255)
@@ -1730,11 +1763,11 @@ class ContainerModeAgreementTest(_TextureFixture):
 
         self.assertEqual(reduced.mode, "L")
         # Rescaled, not clipped: the full-scale ramp keeps its 64 steps.
-        self.assertEqual(len(set(reduced.get_flattened_data())), 64)
+        self.assertEqual(np.unique(np.asarray(reduced)).size, 64)
 
 
 class PackedMapIntegrityTest(_TextureFixture):
-    """A packed map's channels are independent data, not colour.
+    """A packed map's channels are independent data, not color.
 
     Optimize must carry all of them through — including for a map whose
     filename the registry does not resolve, which is the common case for
@@ -2287,7 +2320,7 @@ class TestReEncodeNeverInflates(unittest.TestCase):
     def test_a_deliberate_mode_promotion_is_still_allowed_to_grow(self):
         """Grayscale -> RGB must NOT be reverted by the size rule.
 
-        The promotion is a correctness step, not an optimisation, so the rule
+        The promotion is a correctness step, not an optimization, so the rule
         has to leave it alone even though it inflates the file substantially.
         """
         from PIL import Image

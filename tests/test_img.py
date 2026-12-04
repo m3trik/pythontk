@@ -472,7 +472,7 @@ class ImgTest(BaseTestCase):
     def test_resize_image_normal_map_keeps_unit_length(self):
         """A plain 8-bit Lanczos clips its overshoot at a hard crease and
         bends those normals; ``normal_map=True`` resamples in float and
-        renormalises, so every texel decodes to a unit vector."""
+        renormalizes, so every texel decodes to a unit vector."""
         source = hard_edge_normal_map((64, 64))
         self.assertGreater(
             unit_length_error(ImgUtils.resize_image(source, 27, 27)), 0.1
@@ -481,6 +481,18 @@ class ImgTest(BaseTestCase):
         self.assertEqual(resized.size, (27, 27))
         self.assertEqual(resized.mode, "RGB")
         self.assertLess(unit_length_error(resized), 0.01)
+
+    def test_pot_and_mips_renormalize_a_normal_map_when_told(self):
+        """ensure_pot and generate_mipmaps take resize_image's normal_map.
+        Bug: neither could be told, so a normal map's texels came back off
+        unit length. Fixed: 2026-12-04"""
+        source = hard_edge_normal_map((48, 48))  # rounds to 64
+        self.assertGreater(unit_length_error(ImgUtils.ensure_pot(source)), 0.1)
+        pot = ImgUtils.ensure_pot(source, normal_map=True)
+        self.assertEqual(pot.size, (64, 64))
+        self.assertLess(unit_length_error(pot), 0.01)
+        for level in ImgUtils.generate_mipmaps(source, normal_map=True)[1:]:
+            self.assertLess(unit_length_error(level), 0.01, level.size)
 
     def test_resize_image_normal_map_keeps_alpha(self):
         source = hard_edge_normal_map((64, 64), mode="RGBA")
@@ -840,6 +852,24 @@ class ImgTest(BaseTestCase):
         self.assertEqual(result.mode, "RGBA")
         self.assertEqual(result.getpixel((0, 0))[3], 64)
 
+    def test_srgb_to_linear_reads_the_scale_by_type_not_by_value(self):
+        """Integers are read at their full scale, floats as 0-1, alpha with
+        them. Bug: the scale was guessed from the data's maximum, so an 8-bit
+        map whose brightest value is 1 read as white, and a float one that
+        overshoots 1 (a resample's ringing, a highlight) as 0-255 data: near
+        black. Fixed: 2026-12-03"""
+        dark = ImgUtils.srgb_to_linear(np.array([[0, 1]], np.uint8))
+        self.assertLess(float(dark.max()), 0.001)
+        over = ImgUtils.srgb_to_linear(np.array([0.5, 1.02], np.float32))
+        self.assertAlmostEqual(float(over[0]), 0.21404, places=4)
+        self.assertEqual(float(over[1]), 1.0)
+        deep = ImgUtils.srgb_to_linear(np.array([65535], np.uint16))
+        self.assertAlmostEqual(float(deep[0]), 1.0, places=5)
+        rgba = ImgUtils.srgb_to_linear(np.array([[[255, 255, 255, 51]]], np.uint8))
+        self.assertAlmostEqual(float(rgba[0, 0, 3]), 0.2, places=5)
+        plain = ImgUtils.srgb_to_linear([255, 0, 0])
+        self.assertAlmostEqual(float(plain[0]), 1.0, places=5)
+
     def test_gaussian_blur_preserves_float_array(self):
         """Regression: blurring a float numpy array in [0,1] must preserve its
         magnitude rather than truncating it to uint8 (all-zero) via the PIL path."""
@@ -995,6 +1025,26 @@ class ImgTest(BaseTestCase):
         self.assertEqual(mask.getpixel((1, 1)), 0)  # matched -> background (black)
         self.assertEqual(mask.getpixel((2, 2)), 255)  # unmatched -> foreground
 
+    def test_create_mask_reads_the_corners_like_any_pixel(self):
+        """A shape reaching a corner keeps it: each corner is read as it is,
+        never forced to the background."""
+        im = Image.new("RGB", (4, 4), (200, 200, 200))
+        im.putpixel((1, 1), (10, 20, 30))
+        mask = ImgUtils.create_mask(im, (10, 20, 30))
+        corners = [(0, 0), (3, 0), (0, 3), (3, 3)]
+        self.assertEqual([mask.getpixel(c) for c in corners], [255] * 4)
+        self.assertEqual(mask.getpixel((1, 1)), 0)
+
+    def test_create_mask_takes_rgb_colors(self):
+        """Background and foreground may be RGB, as the docstring says (they
+        raised a broadcast error against the RGBA data)."""
+        im = Image.new("RGB", (4, 4), (200, 200, 200))
+        im.putpixel((1, 1), (10, 20, 30))
+        mask = ImgUtils.create_mask(
+            im, (10, 20, 30), background=(40, 40, 40), foreground=(220, 220, 220)
+        )
+        self.assertEqual((mask.getpixel((1, 1)), mask.getpixel((0, 0))), (40, 220))
+
     # -------------------------------------------------------------------------
     # Fill Tests
     # -------------------------------------------------------------------------
@@ -1005,21 +1055,6 @@ class ImgTest(BaseTestCase):
         bg = ImgUtils.get_background(input_path, "RGB")
         mask = ImgUtils.create_mask(input_path, bg)
         result = ImgUtils.fill_masked_area(input_path, (0, 255, 0), mask)
-        self.assertEqual(result.mode, "RGB")
-
-    def test_fill_solid_color(self):
-        """Test fill fills image with color."""
-        result = ImgUtils.fill(self.im_h.copy(), (127, 127, 127))
-        self.assertEqual(result.mode, "RGB")
-
-    def test_fill_black(self):
-        """Test fill with black color."""
-        result = ImgUtils.fill(self.im_h.copy(), (0, 0, 0))
-        self.assertEqual(result.mode, "RGB")
-
-    def test_fill_white(self):
-        """Test fill with white color."""
-        result = ImgUtils.fill(self.im_h.copy(), (255, 255, 255))
         self.assertEqual(result.mode, "RGB")
 
     # -------------------------------------------------------------------------
@@ -1137,10 +1172,12 @@ class ImgTest(BaseTestCase):
         deep = Image.new("I;16", (4, 1))
         deep.putdata([0, 4000, 30000, 65535])
         out = ImgUtils.swap_hues(deep, [{"hue": 0, "to": 120}])
-        self.assertEqual((out.mode, list(out.getdata())), ("I;16", [0, 4000, 30000, 65535]))
+        pixels = np.asarray(out).ravel().tolist()
+        self.assertEqual((out.mode, pixels), ("I;16", [0, 4000, 30000, 65535]))
         gray = Image.new("L", (2, 1))
         gray.putdata([10, 200])
-        self.assertEqual(list(ImgUtils.swap_hues(gray, [{"hue": 0, "to": 120}]).getdata()), [10, 200])
+        swapped = ImgUtils.swap_hues(gray, [{"hue": 0, "to": 120}])
+        self.assertEqual(np.asarray(swapped).ravel().tolist(), [10, 200])
 
     def test_swap_hues_of_a_palette_image_is_rgb_not_quantized_again(self):
         """Bug: a palette image went back through Pillow's web palette, so every color shifted, swapped or not.
@@ -1179,43 +1216,8 @@ class ImgTest(BaseTestCase):
                 ImgUtils.swap_colors(im, [{"from": (40, 160, 60), "to": (30, 60, 200)}])
 
     # -------------------------------------------------------------------------
-    # Contrast Tests
-    # -------------------------------------------------------------------------
-
-    def test_set_contrast(self):
-        """Test set_contrast adjusts image contrast."""
-        result = ImgUtils.set_contrast(
-            os.path.join(self.test_dir, "im_Mixed_AO_L.png"), 255
-        )
-        self.assertEqual(result.mode, "L")
-
-    def test_set_contrast_zero(self):
-        """Test set_contrast with zero value (no contrast)."""
-        result = ImgUtils.set_contrast(
-            os.path.join(self.test_dir, "im_Mixed_AO_L.png"), 0
-        )
-        self.assertEqual(result.mode, "L")
-
-    def test_set_contrast_mid(self):
-        """Test set_contrast with mid value."""
-        result = ImgUtils.set_contrast(
-            os.path.join(self.test_dir, "im_Mixed_AO_L.png"), 128
-        )
-        self.assertEqual(result.mode, "L")
-
-    # -------------------------------------------------------------------------
     # Color Space Conversion Tests
     # -------------------------------------------------------------------------
-
-    def test_convert_rgb_to_gray(self):
-        """Test convert_rgb_to_gray converts to grayscale array."""
-        result = ImgUtils.convert_rgb_to_gray(self.im_h)
-        self.assertEqual(str(type(result)), "<class 'numpy.ndarray'>")
-
-    def test_convert_rgb_to_hsv(self):
-        """Test convert_rgb_to_hsv converts to HSV color space."""
-        result = ImgUtils.convert_rgb_to_hsv(self.im_h)
-        self.assertEqual(result.mode, "HSV")
 
     def test_convert_i_to_l(self):
         """Test convert_i_to_l converts I mode to L mode."""
@@ -1238,9 +1240,9 @@ class ImgTest(BaseTestCase):
         ramp = np.linspace(0, 1, 256, dtype=np.float32).reshape(16, 16)
         result = ImgUtils.convert_f_to_l(Image.fromarray(ramp, mode="F"))
         self.assertEqual(result.mode, "L")
-        self.assertEqual(len(set(result.get_flattened_data())), 256)
-        self.assertEqual(min(result.get_flattened_data()), 0)
-        self.assertEqual(max(result.get_flattened_data()), 255)
+        data = np.asarray(result)
+        self.assertEqual(np.unique(data).size, 256)
+        self.assertEqual((int(data.min()), int(data.max())), (0, 255))
 
     def test_convert_f_to_l_clamps_out_of_range_hdr(self):
         """Above-unit data is genuine HDR. Clamping it is the honest 8-bit
@@ -1249,9 +1251,7 @@ class ImgTest(BaseTestCase):
         wrap. Below-zero is clamped for the same reason."""
         hdr = np.linspace(-2.0, 8.0, 256, dtype=np.float32).reshape(16, 16)
         result = ImgUtils.convert_f_to_l(Image.fromarray(hdr, mode="F"))
-        data = list(result.get_flattened_data())
-        self.assertEqual(min(data), 0)
-        self.assertEqual(max(data), 255)
+        self.assertEqual(result.getextrema(), (0, 255))
 
     def test_the_reduction_twins_dispatch_on_dtype(self):
         """Each twin destroys the other's input if it takes the name
@@ -1269,22 +1269,9 @@ class ImgTest(BaseTestCase):
             for label, source in (("integer", integer), ("float", floating)):
                 with self.subTest(entry_point=name, source=label):
                     result = getattr(ImgUtils, name)(source)
-                    data = list(result.get_flattened_data())
                     self.assertEqual(result.mode, "L")
-                    self.assertEqual(len(set(data)), 256)
-                    self.assertEqual((min(data), max(data)), (0, 255))
-
-    def test_convert_rgb_to_hsv_high_hue(self):
-        """Hues above 255 degrees (blues/violets) must not crash or wrap.
-
-        Regression: the old per-pixel implementation stored 0-360 hues in a
-        uint8 array (OverflowError on numpy >= 2)."""
-        violet = Image.new("RGB", (2, 2), (127, 0, 255))  # hue ~270 degrees
-        result = ImgUtils.convert_rgb_to_hsv(violet)
-        self.assertEqual(result.mode, "HSV")
-        # PIL scales hue to 0-255: 270 degrees -> ~191.
-        h = result.getpixel((0, 0))[0]
-        self.assertAlmostEqual(h, 270 / 360 * 255, delta=2)
+                    self.assertEqual(np.unique(np.asarray(result)).size, 256)
+                    self.assertEqual(result.getextrema(), (0, 255))
 
     def test_generate_mipmaps_returns_chain(self):
         """generate_mipmaps returns the full chain down to 1px (regression:
@@ -1333,7 +1320,7 @@ class ImgTest(BaseTestCase):
         self.assertEqual(out.getpixel((0, 0))[0], 128)
 
     def test_ensure_image_scales_a_high_bit_source_to_an_8_bit_mode(self):
-        """The one place a source is normalised to a mode: an 8-bit target
+        """The one place a source is normalized to a mode: an 8-bit target
         takes a 16-bit or float image at its value, never clipped."""
         flat16 = Image.fromarray(np.full((2, 2), 30000, dtype=np.uint16))
         self.assertEqual(ImgUtils.ensure_image(flat16, mode="L").getpixel((0, 0)), 117)
@@ -1367,16 +1354,12 @@ class ImgTest(BaseTestCase):
         self.assertTrue(ImgUtils.are_identical(img1, img2))
 
     def test_are_identical_different_sizes(self):
-        """Test are_identical - WARNING: Only compares overlap region, not full size.
-
-        Note: ImageChops.difference only compares the overlapping region of two images.
-        If the overlapping pixels are identical, it returns True even if sizes differ.
-        """
+        """Images of different sizes are not identical. Bug: only the region
+        they share was compared (``ImageChops.difference``), so a black 50x50
+        matched a black 100x100. Fixed: 2026-12-03"""
         small = ImgUtils.create_image("RGB", (50, 50), (0, 0, 0))
         large = ImgUtils.create_image("RGB", (100, 100), (0, 0, 0))
-        # Both are black, so the overlapping 50x50 region is identical
-        # This is actual behavior - size difference is NOT detected
-        self.assertTrue(ImgUtils.are_identical(small, large))
+        self.assertFalse(ImgUtils.are_identical(small, large))
 
     def test_are_identical_different_sizes_different_colors(self):
         """Test are_identical with different sizes and colors."""
@@ -1385,12 +1368,107 @@ class ImgTest(BaseTestCase):
         self.assertFalse(ImgUtils.are_identical(small, large))
 
     def test_are_identical_different_modes(self):
-        """Test are_identical with different modes raises ValueError."""
+        """Images of different modes are not identical. Bug: the question
+        raised ValueError (``ImageChops.difference`` refuses them).
+        Fixed: 2026-12-03"""
         rgb = ImgUtils.create_image("RGB", (100, 100), (128, 128, 128))
         gray = ImgUtils.create_image("L", (100, 100), 128)
-        # ImageChops.difference raises ValueError when modes don't match
-        with self.assertRaises(ValueError):
-            ImgUtils.are_identical(rgb, gray)
+        self.assertFalse(ImgUtils.are_identical(rgb, gray))
+
+    def test_are_identical_compares_high_bit_maps(self):
+        """A 16-bit or float map is compared too. Bug: ValueError
+        (``ImageChops.difference`` refuses I, I;16 and F). Fixed: 2026-12-03"""
+        for mode, value, other in (("I;16", 30000, 15000), ("F", 0.5, 0.25)):
+            with self.subTest(mode=mode):
+                a, b = Image.new(mode, (4, 4), value), Image.new(mode, (4, 4), value)
+                self.assertTrue(ImgUtils.are_identical(a, b))
+                b.putpixel((3, 3), other)
+                self.assertFalse(ImgUtils.are_identical(a, b))
+
+
+class PixelLimitAcrossThreadsTest(unittest.TestCase):
+    """Pillow's ``MAX_IMAGE_PIXELS`` is one process-wide value, and the map
+    builders load images on threads. Each load saved it, raised it and put back
+    what it saved: a load that started inside another's saved the raised value,
+    so when the first finished first, the second opened under the restored cap
+    and was refused, then left the raised cap behind for good."""
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.dir, True)
+        self.path = os.path.join(self.dir, "twenty.png")
+        Image.new("L", (20, 20), 0).save(self.path)  # 400 pixels
+        self.addCleanup(setattr, Image, "MAX_IMAGE_PIXELS", Image.MAX_IMAGE_PIXELS)
+        Image.MAX_IMAGE_PIXELS = 100  # the process's own cap refuses 400 (over 2x)
+
+    def test_overlapping_loads_keep_their_cap_and_restore_the_process_cap(self):
+        import threading
+        from unittest import mock
+
+        real_open = Image.open
+        inside = {"a": threading.Event(), "b": threading.Event()}
+        go = {"a": threading.Event(), "b": threading.Event()}
+        errors = {}
+
+        def held_open(fp, *args, **kwargs):
+            name = threading.current_thread().name
+            inside[name].set()
+            go[name].wait(10)
+            return real_open(fp, *args, **kwargs)
+
+        def load():
+            try:
+                ImgUtils.ensure_image(self.path, max_pixels=1000)
+            except Exception as error:  # noqa: BLE001 -- asserted below
+                errors[threading.current_thread().name] = repr(error)
+
+        with mock.patch.object(Image, "open", held_open):
+            a = threading.Thread(target=load, name="a")
+            a.start()
+            self.assertTrue(inside["a"].wait(10))
+            b = threading.Thread(target=load, name="b")
+            b.start()
+            self.assertTrue(inside["b"].wait(10))
+            go["a"].set()
+            a.join(10)
+            go["b"].set()
+            b.join(10)
+
+        self.assertEqual(errors, {})
+        self.assertEqual(Image.MAX_IMAGE_PIXELS, 100)
+
+    def test_a_load_over_its_cap_is_refused(self):
+        with self.assertRaises(Image.DecompressionBombError):
+            ImgUtils.ensure_image(self.path, max_pixels=150)  # 400 > 2 x 150
+
+    def test_other_loads_keep_a_bound_while_one_holds_the_lift(self):
+        """The lift set Pillow's guard to None while any load held it, so every
+        other ``Image.open`` in the process (a default ``ensure_image``, another
+        library's) went unguarded meanwhile. It holds twice the loosest cap a
+        holder asked for, and lifts only for ``allow_large_images``.
+        Fixed: 2026-12-03"""
+        from unittest import mock
+
+        real_open = Image.open
+        seen = []
+
+        def watched_open(fp, *args, **kwargs):
+            seen.append(Image.MAX_IMAGE_PIXELS)
+            return real_open(fp, *args, **kwargs)
+
+        with mock.patch.object(Image, "open", watched_open):
+            ImgUtils.ensure_image(self.path, max_pixels=1000)
+            with ImgUtils.allow_large_images():
+                ImgUtils.ensure_image(self.path, max_pixels=1000)
+        self.assertEqual(seen, [2000, None])
+        self.assertEqual(Image.MAX_IMAGE_PIXELS, 100)
+
+    def test_a_negative_cap_is_pillows_own_guard(self):
+        """A cap below zero was ignored, as 0 is; read as a cap, it refused
+        every image (over twice a negative). Fixed: 2026-12-03"""
+        Image.MAX_IMAGE_PIXELS = 1000  # the process's own cap takes 400
+        image = ImgUtils.ensure_image(self.path, max_pixels=-1)
+        self.assertEqual(image.size, (20, 20))
 
 
 class TestImgUtilsMemory(unittest.TestCase):
@@ -1554,7 +1632,7 @@ class TestImgUtilsMemory(unittest.TestCase):
         AO, roughness AND metallic inputs reaches the exporter's sidecar as
         three EQUAL path strings that are three DISTINCT objects (the sidecar
         is a JSON round trip). The resolver matched slots to the packed source
-        by identity, so only the first slot was recognised: the other two
+        by identity, so only the first slot was recognized: the other two
         stayed a packed path, were cleared as "carries no channel", and took
         their black fills. Measured on a production delivery: AO intact,
         roughness 0 and metallic 0 at every sampled texel.
@@ -2235,7 +2313,7 @@ class DenoiseImageTest(unittest.TestCase):
     def test_a_bad_sample_is_healed_and_poisons_nothing(self):
         """One NaN or inf texel -- a renderer's rare bad sample -- turned the
         WHOLE map NaN: every statistic it touched went with it, 0 * NaN
-        included. It now reads as absent and is written from its neighbours."""
+        included. It now reads as absent and is written from its neighbors."""
         clean = self._ramp_with_a_shadow()
         noisy = self._noisy(clean)
         for bad in (np.nan, np.inf):
@@ -2276,7 +2354,7 @@ class DenoiseImageTest(unittest.TestCase):
 
     def test_a_zero_channel_barely_tints_its_neighbours(self):
         """A channel at exactly zero sat ~14 log units under its lit
-        neighbours (floored against the MAP's level) and dragged that
+        neighbors (floored against the MAP's level) and dragged that
         channel's window means: the texel two over lost 42% of its blue.
         Floored against its own texel's level it drags half as far."""
         image = self._noisy(np.stack([self._ramp_with_a_shadow()[..., 0]] * 3, 2))
@@ -2299,9 +2377,18 @@ class ImageFormatCapabilityTest(unittest.TestCase):
 
     # --- table integrity -------------------------------------------------
     def test_derived_sets_match_table(self):
-        fmts = ImgUtils.image_formats
-        self.assertEqual(ImgUtils.recognized, tuple(fmts))
-        self.assertEqual(ImgUtils.readable, tuple(e for e, f in fmts.items() if f.read))
+        """A format's other spellings (``.tif``) are found and read as it, and
+        never offered as an output choice of their own: output combos persist
+        their choice by index. Fixed: 2026-12-03 (``.tif`` was found by no
+        scan or dialog)."""
+        fmts, aliases = ImgUtils.image_formats, ImgUtils._FORMAT_ALIASES
+        self.assertIn("tif", aliases)
+        self.assertEqual(ImgUtils.recognized, tuple(fmts) + tuple(aliases))
+        self.assertEqual(
+            ImgUtils.readable,
+            tuple(e for e, f in fmts.items() if f.read) + tuple(aliases),
+        )
+        self.assertTrue(all(fmts[target].read for target in aliases.values()))
         self.assertEqual(
             ImgUtils.writable, tuple(e for e, f in fmts.items() if f.write)
         )
@@ -2744,7 +2831,7 @@ class PackAtlasRectsTest(unittest.TestCase):
         return max(bc0 - ac1, ac0 - bc1, br0 - ar1, ar0 - br1)
 
     def test_every_cell_keeps_its_gutter_at_a_low_resolution(self):
-        """The production report: at a low resolution neighbouring cells met
+        """The production report: at a low resolution neighboring cells met
         with no gutter (the tiled layout's inset shrinks with its cell) and a
         cell under a texel vanished while its object still sampled there. Every
         cell must stay 2 x gutter from every other at every resolution."""
@@ -3141,14 +3228,14 @@ class ResizeIntoCellTest(unittest.TestCase):
     """
 
     def _ramp(self, w=64, h=8):
-        x = np.arange(w, dtype=np.float32) + 0.5  # texel centres
+        x = np.arange(w, dtype=np.float32) + 0.5  # texel centers
         return np.tile(x[None, :], (h, 1)), x
 
     def test_edge_centers_land_source_edges_on_border_texel_centers(self):
         img, _x = self._ramp(64)
         out, cov = ImgUtils.resize_into_cell(img, (9, 4), edge_centers=True)
         self.assertEqual(out.shape, (4, 9))
-        step = 64 / 8  # output centres span the source edge to edge
+        step = 64 / 8  # output centers span the source edge to edge
         # Interior texels: a box mean of a ramp is its centre.
         for i in range(1, 8):
             self.assertAlmostEqual(float(out[0, i]), i * step, places=4)
@@ -3214,7 +3301,7 @@ class ResizeIntoCellTest(unittest.TestCase):
         for x0 in (0.0, panel):
             src = np.tile(field(x0 + u * panel)[None, :], (4, 1)).astype(np.float32)
             cells.append(ImgUtils.resize_into_cell(src, (n, 2), edge_centers=True)[0])
-        # Published: source edges on border-texel centres -> u=1 / u=0 read the
+        # Published: source edges on border-texel centers -> u=1 / u=0 read the
         # border texels themselves.
         a, b = float(cells[0][0, -1]), float(cells[1][0, 0])
         self.assertLess(abs(a - b) / ((a + b) / 2), 0.06)
@@ -3463,7 +3550,7 @@ class AtlasSeamPairsTest(unittest.TestCase):
         self.assertEqual(len(pairs), 0)
 
     def test_a_decal_along_a_border_is_not_matched(self):
-        """Both faces on the SAME side of the edge: a decal, not a neighbour."""
+        """Both faces on the SAME side of the edge: a decal, not a neighbor."""
         rects = [(0.4, 0.4, 0.05, 0.05), (0.4, 0.4, 0.55, 0.05)]
         base, decal = self._quad(0, 1, 0, 1), self._quad(0.5, 1, 0, 1)
         self.assertEqual(len(ImgUtils.atlas_seam_pairs([base, decal], rects, 64)), 0)
@@ -3695,7 +3782,7 @@ class FillEmptyTexelsTest(unittest.TestCase):
             mask.astype(np.float32), mask, iterations=1, return_mask=True
         )
         near = ring & ~mask
-        # One texel out, a neighbour average of a single island IS that island.
+        # One texel out, a neighbor average of a single island IS that island.
         single = np.isclose(approx[near], exact[near], atol=1e-5).all(axis=-1)
         self.assertGreater(float(single.mean()), 0.9)
         self.assertTrue((approx > 0).all())
@@ -4010,7 +4097,7 @@ class GaussianBlurNumpyFallbackTest(unittest.TestCase):
         self.assertEqual(out.shape, (32, 32))
         self.assertEqual(out.dtype, np.uint8)
         self.assertLess(int(out[16, 16]), 255)  # spread the impulse
-        self.assertGreater(int(out[16, 17]), 0)  # energy bled to neighbours
+        self.assertGreater(int(out[16, 17]), 0)  # energy bled to neighbors
 
     def test_rgba_channel_restricted(self):
         rgba = (np.random.RandomState(0).rand(16, 16, 4) * 255).astype(np.uint8)
@@ -4174,17 +4261,30 @@ class BitDepthAndBlurChannelRegressionTest(unittest.TestCase):
             ("YCbCr", "RGB"),
             ("LAB", "RGB"),
             ("HSV", "RGB"),
-            ("LA", "I;16"),
         ):
             with self.subTest(mode=mode):
                 out = ImgUtils.set_bit_depth(Image.new(mode, (4, 4)), "__unknown__")
                 self.assertEqual(out.mode, expected)
 
     def test_set_bit_depth_leaves_standard_modes_untouched(self):
-        for mode in ("RGB", "RGBA", "L", "1", "P"):
+        for mode in ("RGB", "RGBA", "L", "LA", "1", "P"):
             with self.subTest(mode=mode):
                 out = ImgUtils.set_bit_depth(Image.new(mode, (4, 4)), "__unknown__")
                 self.assertEqual(out.mode, mode)
+
+    def test_set_bit_depth_keeps_alpha_and_scales_high_bit_values(self):
+        """A two-band mode is a band and its alpha, and a float or 32-bit map
+        keeps its values. Bug: LA and PA (16 bits in all) were read as one
+        16-bit band and converted to I;16, their alpha dropped and an 8-bit
+        value left near black; F and I were clipped (a float 0.5 to black).
+        Fixed: 2026-12-03"""
+        pa = Image.new("RGBA", (4, 4), (10, 20, 30, 50)).convert("PA")
+        out = ImgUtils.set_bit_depth(pa, "__unknown__")
+        self.assertEqual((out.mode, out.getpixel((0, 0))), ("RGBA", (10, 20, 30, 50)))
+        la = ImgUtils.set_bit_depth(Image.new("LA", (4, 4), (100, 50)), "__unknown__")
+        self.assertEqual(la.getpixel((0, 0)), (100, 50))
+        half = ImgUtils.set_bit_depth(Image.new("F", (4, 4), 0.5), "__unknown__")
+        self.assertEqual(half.getpixel((0, 0))[:3], (128, 128, 128))
 
     def test_gaussian_blur_la_alpha_pil_path(self):
         """gaussian_blur(channel='A') on an LA image must resolve the alpha band
@@ -4249,7 +4349,7 @@ class TestKelvinToLinearRgb(unittest.TestCase):
     def test_returns_linear_not_srgb(self):
         """The whole point: a light wants linear, and the fit outputs sRGB.
 
-        At 2700K the sRGB green is ~0.66; linearised it must be markedly
+        At 2700K the sRGB green is ~0.66; linearized it must be markedly
         lower. Handing a light the display-referred value makes it too pale.
         """
         self.assertLess(self._fn()(2700)[1], 0.5)
@@ -4339,6 +4439,23 @@ class WebPWriteTest(unittest.TestCase):
         ImgUtils.save_image(self.src, path)
         self.assertEqual(self._max_error(path), 0)
 
+    def test_a_transparent_pixel_keeps_its_color(self):
+        """The color under an alpha of 0 is data: a packed map's metallic and
+        occlusion under a smoothness of 0, a cutout's fill under its holes.
+        Bug: WebP's writer dropped it to black unless told ``exact``, lossless
+        or not. Fixed: 2026-12-04"""
+        color = np.full((16, 16, 3), (200, 120, 40), np.uint8)
+        alpha = np.full((16, 16, 1), 255, np.uint8)
+        alpha[:, :8] = 0
+        packed = Image.fromarray(np.concatenate([color, alpha], axis=2))
+        for name, quality, limit in (("lossless.webp", None, 0), ("lossy.webp", 90, 8)):
+            with self.subTest(name):
+                path = self._path(name)
+                ImgUtils.save_image(packed, path, quality=quality)
+                back = np.asarray(Image.open(path).convert("RGBA"), np.int16)
+                under = np.abs(back[:, :8, :3] - color[:, :8]).max()
+                self.assertLessEqual(under, limit)
+
     def test_quality_makes_it_lossy(self):
         lossless, lossy = self._path("b.webp"), self._path("c.webp")
         ImgUtils.save_image(self.src, lossless)
@@ -4385,7 +4502,7 @@ class EffectiveModeTest(unittest.TestCase):
         shutil.rmtree(self.test_dir, ignore_errors=True)
 
     def test_lossless_containers_hold_everything(self):
-        for ext in ("png", "tiff"):
+        for ext in ("png", "tiff", "tif"):
             for mode in ("L", "LA", "P", "RGB", "RGBA", "I;16"):
                 self.assertEqual(ImgUtils.effective_mode(mode, ext), mode)
 
@@ -4407,23 +4524,32 @@ class EffectiveModeTest(unittest.TestCase):
         self.assertEqual(ImgUtils.effective_mode("L", "xyz"), "L")
 
     def test_table_matches_what_pillow_actually_writes(self):
-        """The table is a measurement; this is the measurement."""
+        """The table is a measurement; this is the measurement. The float
+        containers are OpenCV's writers: measured by the bands it reads back."""
         for ext, fallbacks in ImgUtils._CONTAINER_MODE_FALLBACKS.items():
             if ext in ImgUtils.DELIVERY_FORMATS:
                 # Not a Pillow writer: the ktx2 rows are measured against the
                 # encoder's staged PNG instead — test_ktx2_encoder.py,
                 # ``test_staged_modes_match_the_fallback_table``.
                 continue
+            cv2 = None
+            if ImgUtils.image_formats[ext].backend == "cv2":
+                try:
+                    import cv2
+                except ImportError:
+                    continue
             for mode in fallbacks:
                 path = os.path.join(
                     self.test_dir, f"m_{ext}_{mode.replace(';', '')}.{ext}"
                 )
                 ImgUtils.save_image(Image.new(mode, (8, 8)), path)
-                self.assertEqual(
-                    Image.open(path).mode,
-                    ImgUtils.effective_mode(mode, ext),
-                    f"{mode} -> .{ext}",
-                )
+                expected = ImgUtils.effective_mode(mode, ext)
+                if cv2 is None:
+                    self.assertEqual(Image.open(path).mode, expected, f"{mode} -> .{ext}")
+                    continue
+                data = cv2.imread(path, cv2.IMREAD_UNCHANGED)
+                bands = 1 if data.ndim == 2 else data.shape[2]
+                self.assertEqual(bands, len(Image.new(expected, (1, 1)).getbands()), f"{mode} -> .{ext}")
 
     def test_modes_jpeg_used_to_reject_now_save(self):
         """Regression: save_image special-cased only RGBA, so P / LA / I;16
@@ -4432,6 +4558,86 @@ class EffectiveModeTest(unittest.TestCase):
             path = os.path.join(self.test_dir, f"j_{mode.replace(';', '')}.jpg")
             ImgUtils.save_image(Image.new(mode, (16, 16)), path)
             self.assertTrue(os.path.isfile(path), mode)
+
+    def test_every_mode_saves_to_every_pillow_container(self):
+        """Bug: PA, 32-bit integer, float, CMYK and YCbCr images raised
+        OSError or ValueError on PNG, JPEG, BMP, TGA or GIF writes (a float
+        map from numpy is mode F). Fixed: 2026-12-03"""
+        modes = ("1", "L", "LA", "P", "PA", "RGB", "RGBA", "I", "I;16", "F", "CMYK", "YCbCr")
+        for ext in ("png", "jpg", "bmp", "tga", "gif", "tiff", "webp"):
+            for mode in modes:
+                with self.subTest(ext=ext, mode=mode):
+                    path = os.path.join(self.test_dir, f"e_{mode.replace(';', '')}.{ext}")
+                    ImgUtils.save_image(Image.new(mode, (8, 8)), path)
+                    self.assertTrue(os.path.isfile(path))
+
+    def test_every_mode_keeps_its_values_in_the_mode_it_is_said_to(self):
+        """A ramp, not a blank image: each container stores the mode
+        effective_mode names, readably, and a 16-bit, 32-bit or float source
+        keeps its values, scaled. Bug: WebP and GIF had no row for 32-bit
+        integer or float images, so Pillow's own conversion clipped a 0-65535
+        ramp white past 255 and truncated a 0-1 float one to black (a 0.98
+        error); effective_mode named a mode the file did not hold (1-bit, CMYK
+        and YCbCr in WebP, 1-bit in GIF and JPEG, YCbCr in JPEG); a YCbCr TIFF
+        was written that Pillow cannot read; and WebP blacked out the gray
+        under an LA image's transparent pixels. Fixed: 2026-12-04"""
+        import numpy as np
+
+        ramp = np.linspace(0.0, 1.0, 64).reshape(8, 8)
+        gray = Image.fromarray((ramp * 255).astype(np.uint8))
+        rgb = Image.merge(
+            "RGB", (gray, gray.rotate(90), gray.transpose(Image.Transpose.FLIP_LEFT_RIGHT))
+        )
+        sources = {
+            "1": gray.point(lambda v: 255 if v > 127 else 0).convert("1"),
+            "L": gray,
+            "LA": Image.merge("LA", (gray, gray.rotate(90))),
+            "RGB": rgb,
+            "RGBA": Image.merge("RGBA", (*rgb.split(), gray.rotate(90))),
+            "I": Image.fromarray((ramp * 65535).astype(np.int32)),
+            "I;16": Image.fromarray((ramp * 65535).astype(np.uint16)),
+            "F": Image.fromarray(ramp.astype(np.float32)),
+            "CMYK": rgb.convert("CMYK"),
+            "YCbCr": rgb.convert("YCbCr"),
+        }
+
+        def gray_of(image):
+            """Its first band's content on a 0-1 scale, whatever its depth."""
+            if image.mode in ("I", "I;16"):
+                return np.asarray(image, np.float64) / 65535.0
+            if image.mode == "F":
+                return np.asarray(image, np.float64)
+            return np.asarray(image.convert("L"), np.float64) / 255.0
+
+        for ext in ("png", "jpg", "bmp", "tga", "gif", "tiff", "tif", "webp"):
+            for mode, source in sources.items():
+                with self.subTest(ext=ext, mode=mode):
+                    path = os.path.join(self.test_dir, f"v_{mode.replace(';', '')}.{ext}")
+                    ImgUtils.save_image(source, path)
+                    with Image.open(path) as back:
+                        back.load()
+                        self.assertEqual(back.mode, ImgUtils.effective_mode(mode, ext))
+                        error = np.abs(gray_of(source) - gray_of(back)).max()
+                    # Within a JPEG's or a palette's loss; a clipped ramp is 0.98.
+                    self.assertLess(error, 0.1)
+
+    def test_an_alpha_a_container_drops_is_said_unless_opaque(self):
+        """A container with no alpha (JPEG, Radiance HDR) drops it: said when
+        the alpha holds anything but opaque white -- a packed map's data, a
+        mask -- and quiet when it is opaque. Bug: always quiet.
+        Fixed: 2026-12-03"""
+        data = Image.new("RGBA", (8, 8), (10, 20, 30, 128))
+        # Radiance HDR is written through OpenCV, an optional dependency.
+        for ext in ("jpg", "hdr") if HAS_CV2 else ("jpg",):
+            with self.subTest(ext=ext):
+                with self.assertLogs(ImgUtils.logger, "WARNING") as caught:
+                    ImgUtils.save_image(data, os.path.join(self.test_dir, f"a.{ext}"))
+                self.assertTrue(any("channel A" in m for m in caught.output), caught.output)
+        opaque = Image.new("RGBA", (8, 8), (10, 20, 30, 255))
+        with self.assertLogs(ImgUtils.logger, "WARNING") as caught:
+            ImgUtils.logger.warning("the only warning")
+            ImgUtils.save_image(opaque, os.path.join(self.test_dir, "o.jpg"))
+        self.assertEqual(len(caught.output), 1, caught.output)
 
     def test_high_entropy_jpeg_survives_optimize(self):
         """Regression: q95 + 4:4:4 + optimize=True overflowed Pillow's buffer.
@@ -4466,7 +4672,7 @@ class EffectiveModeTest(unittest.TestCase):
         GIF is always palettised, so ``_CONTAINER_MODE_FALLBACKS`` coerces
         RGB -> P before the write. A bare ``convert("P")`` takes Pillow's
         default 216-colour WEB palette, where the ``GifImagePlugin`` write this
-        fallback replaced quantised ADAPTIVELY. Measured on a gradient:
+        fallback replaced quantized ADAPTIVELY. Measured on a gradient:
         49/255 max (19.4 mean) round-trip error against the plugin's 17/2.76 --
         a visible banding regression from a change meant only to pick the mode.
         """
@@ -4483,7 +4689,7 @@ class EffectiveModeTest(unittest.TestCase):
         back = np.asarray(Image.open(path).convert("RGB"), np.int16)
         error = np.abs(back - ramp.astype(np.int16))
 
-        # The plugin's own adaptive quantisation scores 17 max / 2.76 mean; the
+        # The plugin's own adaptive quantization scores 17 max / 2.76 mean; the
         # WEB palette scores 49 / 19.4. Bound between them, nearer the good one.
         self.assertLess(int(error.max()), 30, "palette looks non-adaptive")
         self.assertLess(float(error.mean()), 6.0, "palette looks non-adaptive")
@@ -4548,6 +4754,7 @@ class ImgKtx2RoutingTest(BaseTestCase):
 
     def test_effective_mode_flattens_sixteen_bit(self):
         self.assertEqual(ImgUtils.effective_mode("I;16", "ktx2"), "L")
+        self.assertEqual(ImgUtils.effective_mode("I", "ktx2"), "L")
         self.assertEqual(ImgUtils.effective_mode("P", "ktx2"), "RGB")
 
     def test_save_image_routes_to_registered_encoder(self):
@@ -4871,6 +5078,15 @@ class ChannelsCarryingDataTest(unittest.TestCase):
         img = ImgUtils.create_image("RGB", (4, 4), (255, 0, 0))
         self.assertEqual(ImgUtils.channels_carrying_data(img, ("A",)), ())
 
+    def test_a_constant_alpha_short_of_opaque_is_data(self):
+        """A packed map's uniform alpha is its constant smoothness: dropped,
+        it reads as opaque, 1.0. Bug: only a VARYING band counted, so a
+        constant 0.5 went without a word. Fixed: 2026-12-03"""
+        for alpha in (0, 128):
+            with self.subTest(alpha=alpha):
+                img = ImgUtils.create_image("RGBA", (4, 4), (255, 0, 0, alpha))
+                self.assertEqual(ImgUtils.channels_carrying_data(img, ("A",)), ("A",))
+
 
 class ComposeRectTest(unittest.TestCase):
     """``ImgUtils.compose_rect`` -- two UV rects folded into one."""
@@ -5087,6 +5303,192 @@ class ImgUtilsReportingTest(unittest.TestCase):
         noisy = Image.new("L", (2, 1))
         noisy.putpixel((1, 0), 200)
         self.assertEqual(ImgUtils.is_image_constant(noisy), (False, None))
+
+
+def _ramp16():
+    """A 16-bit gray ramp, 0..65535 across 256 texels: mid-gray on average."""
+    im = Image.fromarray(np.tile(np.linspace(0, 65535, 256).astype(np.uint16), (4, 1)))
+    assert im.mode.startswith("I;16"), im.mode
+    return im
+
+
+class HighBitMapsKeepTheirValuesTest(unittest.TestCase):
+    """A 16-bit or float map reaching an 8-bit mode is scaled at its value
+    (``ImgUtils.convert_mode``). Bug: ``enforce_mode`` and ``save_image``'s
+    container fallbacks used Pillow's own convert, which clips at 255, so a
+    16-bit height map came out white."""
+
+    def test_enforce_mode_scales_a_16_bit_map(self):
+        for compatible in (False, True):
+            out = ImgUtils.enforce_mode(_ramp16(), "L", allow_compatible=compatible)
+            self.assertAlmostEqual(float(np.asarray(out).mean()), 127.5, delta=1.0)
+        rgb = ImgUtils.enforce_mode(_ramp16(), "RGB")
+        self.assertAlmostEqual(float(np.asarray(rgb).mean()), 127.5, delta=1.0)
+
+    def test_enforce_mode_scales_a_float_map(self):
+        im = Image.fromarray(np.tile(np.linspace(0, 1, 256, dtype=np.float32), (4, 1)))
+        out = ImgUtils.enforce_mode(im, "L")
+        self.assertAlmostEqual(float(np.asarray(out).mean()), 127.5, delta=1.0)
+
+    def test_an_8_bit_container_keeps_a_16_bit_maps_values(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for ext in ("jpg", "bmp", "webp", "tga"):
+                path = os.path.join(tmp, f"height.{ext}")
+                ImgUtils.save_image(_ramp16(), path)
+                with Image.open(path) as saved:
+                    mean = float(np.asarray(saved.convert("L")).mean())
+                self.assertAlmostEqual(mean, 127.5, delta=3.0, msg=ext)
+
+    def test_a_float_container_keeps_the_unit_range_of_each_mode(self):
+        try:
+            import cv2
+        except ImportError:
+            self.skipTest("cv2 unavailable")
+        with tempfile.TemporaryDirectory() as tmp:
+            sources = {
+                "i16": _ramp16(),
+                "f": Image.fromarray(np.tile(np.linspace(0, 1, 256, dtype=np.float32), (4, 1))),
+                "l": Image.fromarray(np.tile(np.arange(256, dtype=np.uint8), (4, 1))),
+            }
+            for name, im in sources.items():
+                path = os.path.join(tmp, f"{name}.exr")
+                ImgUtils.save_image(im, path)
+                data = cv2.imread(path, cv2.IMREAD_UNCHANGED)
+                self.assertAlmostEqual(float(data.max()), 1.0, delta=0.01, msg=name)
+                self.assertAlmostEqual(float(data.min()), 0.0, delta=0.01, msg=name)
+            la = Image.merge("LA", [sources["l"], sources["l"]])
+            ImgUtils.save_image(la, os.path.join(tmp, "la.hdr"))  # raised a raw cv2.error
+
+
+class ResizeKeepsDataInAlphaTest(unittest.TestCase):
+    """A resize filters each band on its own: a map whose alpha is data (a
+    packed smoothness, a mask) keeps the color of every texel. Bug: Pillow
+    premultiplies RGBA on every non-nearest resample, so a texel of alpha 3
+    came back (170, 85, 85) and one of alpha 0 black."""
+
+    def _rgba(self, alpha):
+        return Image.new("RGBA", (8, 8), (200, 100, 50, alpha))
+
+    def test_resize_image(self):
+        for alpha in (0, 3, 255):
+            out = ImgUtils.resize_image(self._rgba(alpha), 4, 4)
+            self.assertEqual(out.mode, "RGBA")
+            np.testing.assert_allclose(out.getpixel((1, 1)), (200, 100, 50, alpha), atol=1)
+
+    def test_ensure_pot_and_mipmaps(self):
+        im = Image.new("RGBA", (6, 6), (200, 100, 50, 3))
+        np.testing.assert_allclose(ImgUtils.ensure_pot(im).getpixel((3, 3)), (200, 100, 50, 3), atol=1)
+        chain = ImgUtils.generate_mipmaps(self._rgba(3))
+        np.testing.assert_allclose(chain[1].getpixel((1, 1)), (200, 100, 50, 3), atol=1)
+
+    def test_a_luminance_alpha_map(self):
+        im = Image.new("LA", (8, 8), (180, 2))
+        np.testing.assert_allclose(ImgUtils.resize_image(im, 4, 4).getpixel((1, 1)), (180, 2), atol=1)
+
+
+class FitWithinTest(unittest.TestCase):
+    """``fit_within`` caps the longest edge, the other from the aspect: the
+    size every texture ceiling resizes to. Added: 2026-12-03"""
+
+    def test_the_longest_edge_takes_the_ceiling(self):
+        self.assertEqual(ImgUtils.fit_within((4096, 1024), 1024), (1024, 256))
+        self.assertEqual(ImgUtils.fit_within((1000, 3000), 512), (171, 512))
+        self.assertEqual(ImgUtils.fit_within((5000, 2), 100), (100, 1))
+
+    def test_a_size_that_fits_or_no_ceiling_is_kept(self):
+        for ceiling in (2048, 0, None):
+            with self.subTest(ceiling=ceiling):
+                self.assertEqual(ImgUtils.fit_within((2048, 512), ceiling), (2048, 512))
+
+
+class ResizeKeepsACutoutsEdgeTest(unittest.TestCase):
+    """A cutout's alpha is coverage: ``alpha_is_transparency=True`` fills each
+    hole's color from the nearest visible texel before the straight resample
+    (alpha dilation), so the visible edge keeps its color. Bug: every band
+    resampled straight (the data-alpha fix above), so the black under the
+    holes bled into the edge: a dark fringe around every cutout resized.
+    Fixed: 2026-12-03"""
+
+    def test_the_edge_keeps_its_color(self):
+        from conftest import cutout_map, edge_darkening
+
+        for mode in ("RGBA", "LA"):
+            with self.subTest(mode=mode):
+                cutout = cutout_map(mode=mode)
+                straight = ImgUtils.resize_image(cutout, 6, 6)
+                self.assertGreater(edge_darkening(straight), 20)
+                resized = ImgUtils.resize_image(cutout, 6, 6, alpha_is_transparency=True)
+                self.assertEqual(resized.mode, mode)
+                self.assertLessEqual(edge_darkening(resized), 1)
+                # The coverage itself resamples as it did.
+                self.assertEqual(
+                    resized.getchannel("A").tobytes(), straight.getchannel("A").tobytes()
+                )
+
+    def test_pot_and_mips_keep_the_edge_when_told(self):
+        """ensure_pot and generate_mipmaps take resize_image's
+        alpha_is_transparency. Bug: neither could be told the alpha is a
+        cutout's, so both darkened its edge. Fixed: 2026-12-04"""
+        from conftest import cutout_map, edge_darkening
+
+        cutout = cutout_map(size=(24, 24))  # rounds to 32
+        self.assertGreater(edge_darkening(ImgUtils.ensure_pot(cutout)), 20)
+        pot = ImgUtils.ensure_pot(cutout, alpha_is_transparency=True)
+        self.assertEqual(pot.size, (32, 32))
+        self.assertLessEqual(edge_darkening(pot), 1)
+        for level in ImgUtils.generate_mipmaps(cutout_map(), alpha_is_transparency=True)[1:]:
+            self.assertLessEqual(edge_darkening(level), 1, level.size)
+
+    def test_a_map_with_no_holes_or_nothing_visible_resizes_as_before(self):
+        from conftest import cutout_map
+
+        for image in (
+            Image.new("RGBA", (16, 16), (200, 100, 50, 128)),
+            Image.new("RGBA", (16, 16), (200, 100, 50, 0)),
+            cutout_map().convert("RGB"),
+        ):
+            with self.subTest(mode=image.mode, extrema=image.getextrema()):
+                self.assertEqual(
+                    ImgUtils.resize_image(image, 6, 6, alpha_is_transparency=True).tobytes(),
+                    ImgUtils.resize_image(image, 6, 6).tobytes(),
+                )
+
+
+class PackedChannelsKeepTheirContainerTest(unittest.TestCase):
+    """A packed or extracted map is written in its path's format, as
+    ``save_image`` dispatches. Bug: the default ``output_format="PNG"`` reached
+    Pillow as ``format=``, so a ``.tga`` held PNG bytes, and the Map Packer's
+    "JPG" raised ``KeyError``."""
+
+    def _bands(self):
+        return {ch: Image.new("L", (4, 4), value) for ch, value in zip("RGB", (10, 20, 30))}
+
+    def test_pack_writes_the_paths_format(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for ext, expected, fmt in (("tga", "TGA", None), ("jpg", "JPEG", "JPG"), ("tif", "TIFF", "TIF")):
+                path = os.path.join(tmp, f"packed.{ext}")
+                kwargs = {"output_format": fmt} if fmt else {}
+                ImgUtils.pack_channels(self._bands(), output_path=path, **kwargs)
+                with Image.open(path) as saved:
+                    self.assertEqual(saved.format, expected, ext)
+
+    def test_output_format_names_the_extension_a_bare_path_lacks(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = ImgUtils.pack_channels(
+                self._bands(), output_path=os.path.join(tmp, "packed"), output_format="TGA"
+            )
+            self.assertTrue(out.endswith(".tga"), out)
+            with Image.open(out) as saved:
+                self.assertEqual(saved.format, "TGA")
+
+    def test_extract_writes_the_extension_it_names(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            rgb = Image.merge("RGB", list(self._bands().values()))
+            out = ImgUtils.extract_channels(
+                rgb, {"R": {"suffix": "_r"}}, output_dir=tmp, base_name="m", ext="tga"
+            )
+            with Image.open(out["R"]) as saved:
+                self.assertEqual(saved.format, "TGA")
 
 
 if __name__ == "__main__":

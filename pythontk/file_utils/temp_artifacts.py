@@ -113,7 +113,7 @@ class TempArtifacts(LoggingMixin):
             the entries flat, ``<dir>/<prefix>_<tag>``, for an artifact that must
             sit beside another file (:meth:`FileUtils.atomic_write`'s ``.part``,
             a project cache); its sweep matches the prefix there, so give it one
-            no neighbour extends.
+            no neighbor extends.
         max_age_days: Age past which :meth:`sweep_stale` reclaims an entry, judged
             by the newest file in it. ``None``: never by age (a project-resident
             cache a saved scene references).

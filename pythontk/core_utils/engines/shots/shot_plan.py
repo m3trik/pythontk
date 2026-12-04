@@ -298,62 +298,6 @@ class ShotPlanner(_ShotPlannerInternal):
         return t <= hi + eps if hi_closed else t < hi - eps
 
     @staticmethod
-    def objects_to_adopt(
-        keyed: Dict[str, Sequence[float]],
-        owned: Optional[Iterable[str]],
-        lo: float,
-        hi: float,
-        lo_open: bool = False,
-        hi_closed: bool = False,
-        eps: float = _EPS,
-    ) -> List[str]:
-        """Objects a moving shot may claim over the window it is about to move.
-
-        DEPRECATED (2026-09-05, kept for one release): the hosts no longer
-        write adopted objects into a shot's member list -- ``ShotApply.apply``
-        takes ``objects_for`` and moves the whole keyed content of every
-        envelope instead, so membership stays a label (see that parameter).
-        Nothing in the ecosystem calls this any more.
-
-        A mover shifts a shot's OWN object list within a window, so anything
-        keyed inside that window but missing from the list is left behind:
-        the shot moves and part of its animation does not.  Membership goes
-        stale for ordinary reasons invisible beforehand — a renamed object
-        leaves an entry that resolves to nothing, and an object animated
-        after the shots were authored belongs to no shot at all.
-
-        Adoption is purely the mover's own window: a key inside it is going
-        to be moved, so the object holding it must be listed or it is left
-        behind.  No ownership exemption is needed — :meth:`in_window`
-        partitions the timeline, so a key at a shared boundary is inside
-        exactly one shot's window and can never be claimed twice.
-
-        Parameters:
-            keyed: ``{object_name: [key_time, ...]}`` for every candidate.
-            owned: Names the shot already lists (adopted objects exclude these).
-            lo: Window start.
-            hi: Window end.
-            lo_open: Exclude a key sitting exactly on *lo* (the preceding
-                shot's closing fencepost).
-            hi_closed: Include a key sitting exactly on *hi* (this shot's own
-                closing fencepost, shared with the next shot's start).
-            eps: Float tolerance on the window bounds.
-
-        Returns:
-            Sorted names to add to the shot.
-        """
-        owned = set(owned or ())
-        add = []
-        for name, times in keyed.items():
-            if name in owned:
-                continue
-            if any(
-                ShotPlanner.in_window(t, lo, hi, lo_open, hi_closed, eps) for t in times
-            ):
-                add.append(name)
-        return sorted(add)
-
-    @staticmethod
     def move_windows(
         plan: MovePlan,
     ) -> List[Tuple[float, float, bool, bool, float]]:
@@ -391,8 +335,8 @@ class ShotPlanner(_ShotPlannerInternal):
         first place, so the derivation lives here.
 
         The envelope comes from the layout as it stands NOW, which is the
-        point: when a ripple has already moved a neighbour away there is no
-        shared sample left to decline, and when it has not, the neighbour
+        point: when a ripple has already moved a neighbor away there is no
+        shared sample left to decline, and when it has not, the neighbor
         still owns its own fencepost.
 
         Parameters:
@@ -447,14 +391,14 @@ class ShotPlanner(_ShotPlannerInternal):
         Both ids are reported because the split is only a *split* on curves
         BOTH shots animate.  Where only the following shot has keys, that
         sample was never shared — it is that shot's opening pose alone and
-        should travel with it, not stay behind on a curve its neighbour has
+        should travel with it, not stay behind on a curve its neighbor has
         no stake in.  The caller decides that per curve; this reports the
         boundary.
 
         Shots absent from the plan are treated as stationary.
 
         *pending* is the caller's FINAL word on bounds the plan alone does
-        not know: an edit that ripples its neighbours BEFORE it writes its own
+        not know: an edit that ripples its neighbors BEFORE it writes its own
         grown bound (Move to Shot making room for what it is about to land)
         opens a gap here that its next write closes.  Judged on the plan
         alone that is a split -- and a keyless seam pinned on it is a key the
@@ -529,7 +473,7 @@ class ShotPlanner(_ShotPlannerInternal):
         The seam a split has to pin.  Two flush shots share the segment that
         crosses their seam when no key sits on it, so pulling the following
         shot away re-times that segment: the preceding shot's last key gains
-        a moved neighbour, its derived tangent re-derives, and the shot plays
+        a moved neighbor, its derived tangent re-derives, and the shot plays
         differently from its first frame (measured 2026-10-07: keys 0/40/100
         under A [0, 50] and B [50, 100], B moved 10 frames -- A 1.21 off, B
         1.10).  A shape-preserving key ON the seam -- the preceding shot's own
@@ -732,7 +676,7 @@ class ShotPlanner(_ShotPlannerInternal):
         width -- correctly yields nothing.
 
         A shot the plan does not mention does not move, which is exactly the
-        ``delta = 0`` this reads: an unmoved neighbour is what makes a gap
+        ``delta = 0`` this reads: an unmoved neighbor is what makes a gap
         change width in the first place.
 
         Returns them in timeline order; the caller decides when to run each,
@@ -784,7 +728,7 @@ class ShotPlanner(_ShotPlannerInternal):
         bound and that shot travels too.  A bound change wants exactly that:
         the pivot's content stays and everything beyond the bound ripples,
         the tail parked in the gap included -- otherwise a grow swallowed the
-        tail and a shrink landed the neighbour on it.  A whole-shot move
+        tail and a shrink landed the neighbor on it.  A whole-shot move
         carries its own trailing gap already (its envelope reaches the next
         shot's start), so it leaves this off or the same keys would move
         twice.  A sample ON ``after_frame`` in that gap stays with the pivot.
@@ -793,17 +737,17 @@ class ShotPlanner(_ShotPlannerInternal):
         that reaches that shot's own start (a key dragged onto its keyed
         start, or into it) leaves the shot its whole envelope, opening sample
         included.  The key-drag handlers ripple BEFORE the dragged keys land,
-        so the sample on such a bound is the neighbour's own pose, and
+        so the sample on such a bound is the neighbor's own pose, and
         opening the window past it stranded that pose in the gap (measured
-        2026-09-22) -- the drag grammar keeps neighbours intact.
+        2026-09-22) -- the drag grammar keeps neighbors intact.
         """
         shots = store.sorted_shots()
         if not shots or abs(delta) < _EPS:
             return MovePlan()
 
         # With a real pivot, "downstream" is every shot AFTER it in order --
-        # a bound dragged INTO the neighbour (a key landing inside its span)
-        # sits past that neighbour's start, and selecting by frame would leave
+        # a bound dragged INTO the neighbor (a key landing inside its span)
+        # sits past that neighbor's start, and selecting by frame would leave
         # the very shot the drag overran where it was.  Pivot -1 (insert,
         # delete: no shot is exempt) keeps the frame rule.
         pivot_idx = next(
@@ -883,7 +827,7 @@ class ShotPlanner(_ShotPlannerInternal):
         Parameters:
             store: The shots to lay out.
             order: Every shot id of *store*, each once, in the new timeline order.
-            gap: Frames between neighbours whose gap is not a kept lock.
+            gap: Frames between neighbors whose gap is not a kept lock.
 
         Returns:
             The plan; empty when *order* is the current order or there are fewer
@@ -1026,7 +970,7 @@ class ShotMove:
     ``env_lo_open`` / ``env_hi_closed`` carry the fencepost decision for a
     SHARED sample — see :meth:`_ShotPlannerInternal._envelope_for`.  Both
     default to the plain half-open window, so a move built by hand (rather
-    than from a shot's neighbours) behaves exactly as before.
+    than from a shot's neighbors) behaves exactly as before.
     """
 
     shot_id: int
@@ -1054,7 +998,7 @@ class MovePlan:
 
     ``moves`` is keyed by ``shot_id`` and covers every shot considered
     by the planner.  ``sequence`` is the execution order the executor
-    must honour to avoid transient envelope collisions.  Only shots
+    must honor to avoid transient envelope collisions.  Only shots
     that actually move appear in ``sequence``.
 
     ``parked`` lists shots whose moves form a collision cycle (each
@@ -1082,7 +1026,7 @@ class GapRetime:
     on a 12-shot production assembly, collapsing a 135-frame gap to 15 left the
     gap's own key sitting 13 frames PAST the following shot's content, and the
     preceding shot -- which had not moved at all -- lost 42 of its 109 frames
-    to the tangent change that key's new neighbour caused.
+    to the tangent change that key's new neighbor caused.
 
     The retime is anchored at the gap's LEFT edge, because that edge is the
     preceding shot's end and travels with it: content at ``lo + d`` lands at

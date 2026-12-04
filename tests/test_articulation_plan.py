@@ -5,7 +5,7 @@
 Pure Python, no DCC. The plan here is made the way mayatk's
 ``ArticulatedRig.create`` makes it: the production magnifier's parts (the
 ``test_articulation`` point shells) placed in a world that scales them by 2,
-turns them and moves them, analysed, each joint moved into the rig group's
+turns them and moves them, analyzed, each joint moved into the rig group's
 space, checked, and given an end control on the head. The cases are the ones
 mayatk's ``test_articulated_rig.py`` pins on the built rig, stated of the
 plan: the proposal, the checks, the rest the record ships (the model the
@@ -479,7 +479,7 @@ class TestRecord(unittest.TestCase):
         refused by the plan itself -- its record, its check -- naming the
         joint and the fix: the record wrote every joint's identity anchor
         whatever the plan said, so the anchor was dropped silently and the
-        producers' refusal could never fire. The identity, however spelt
+        producers' refusal could never fire. The identity, however spelled
         (``-q``, an unnormalised ``q``), stands. Added: 2026-11-08"""
         spec, _placed, _planned = _magnifier()
         for anchor in (
@@ -508,8 +508,8 @@ class TestRecord(unittest.TestCase):
 
     def test_the_identity_anchor_is_the_identity_however_it_is_spelt(self):
         """``is_identity``: ``t`` exactly 0 and ``q`` the identity rotation
-        once normalised, either sign -- what the model reads as the identity
-        (it normalises every quaternion; ``q`` and ``-q`` are one rotation).
+        once normalized, either sign -- what the model reads as the identity
+        (it normalizes every quaternion; ``q`` and ``-q`` are one rotation).
         A hair off either is not. Added: 2026-11-08"""
         same = ArticulationModel.is_identity
         for q in ([0, 0, 0, 1], [0, 0, 0, -1], [0, 0, 0, 2], [0.0, 0.0, 0.0, 0.5]):
@@ -560,7 +560,7 @@ class TestEndControl(unittest.TestCase):
         frame = ArticulationPlan.frames(spec)[head["link"]]
         end = spec["end"]["frame"]
         _close(self, end[0:12], frame[0:12], 1e-12)  # aligned with the joint
-        # centred on the head's geometry in that frame
+        # centered on the head's geometry in that frame
         _world_m, inverse = _world()
         to_frame = _mul(inverse, ArticulationPlan._inverse(frame))
         local = [_apply(q, to_frame) for s in placed[5]["shells"] for q in s]

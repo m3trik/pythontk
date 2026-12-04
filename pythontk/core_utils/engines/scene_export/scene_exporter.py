@@ -477,7 +477,7 @@ class SceneExporterBase(LoggingMixin):
     def _emit_progress(self, message: Optional[str]) -> bool:
         """Report the current position; False when the caller asked to stop.
 
-        A ``False`` from the callback is honoured only while nothing has been
+        A ``False`` from the callback is honored only while nothing has been
         written. Once the write starts the deliverable is finished regardless
         -- a GLB abandoned between its conversion and its texture pass is a
         file that looks complete and is not -- and the request is reported
@@ -955,8 +955,8 @@ class SceneExporterBase(LoggingMixin):
         self, written: str, plan: List[Dict[str, Any]], author: Callable[[str, List[Dict[str, Any]]], List[str]]
     ) -> List[str]:
         """State a written USD layer's LOD groups (*plan*: ``LodChain.variant_plan``)
-        as variant sets ``LOD`` through the host's *author* (its
-        ``UsdUtils.author_lod_variants``), and say what came of it -- the one
+        as variant sets ``LOD`` through *author* (``UsdLayers.author_lod_variants``,
+        over the host's own USD), and say what came of it -- the one
         report every host's exporter gives. A ``.usdz`` is packaged already
         (and AR Quick Look reads no LOD): said, left as is. Returns the groups
         stated, by prim path."""
@@ -979,6 +979,111 @@ class SceneExporterBase(LoggingMixin):
                 f"(a namespace the writer stripped?), so they ship as plain prims: {', '.join(missed)}."
             )
         return stated
+
+    def _state_usd_materials(
+        self,
+        written: str,
+        uv_sets: Iterable[str],
+        read_inputs: Callable[[], Tuple[Iterable[Dict[str, Any]], Iterable[str], str]],
+    ) -> Dict[str, str]:
+        """Write the ``materials`` record this run ships into the USD layer it
+        wrote, as ``UsdPreviewSurface`` networks over the host's own Material
+        prims (``ptk.UsdMaterials``): the statement the FBX and the GLB carry,
+        so the layer loses nothing a host's own conversion drops (a chained
+        normal map, a packed map) and reads the same from either host. Each map
+        the record names is copied into ``textures/`` beside the layer, which
+        names it there: a pack the write made, else the file the scene itself
+        uses (the ``sources`` of the host's statements), else found as the FBX
+        delivery finds a name (``ptk.MaterialFamilies.locate``). *read_inputs*
+        returns the host's ``(statements, search folders, walk root)``, called
+        inside the step's guard; *uv_sets* is the UV primvar each ``texCoord``
+        reads. Nothing here fails the export: the deliverable has shipped, so a
+        failure, or a map that cannot be copied, is said and left. A
+        ``.usdz`` is packaged already: said, left as the host wrote it.
+        Returns ``{material name: Material prim path}``."""
+        snapshot = getattr(self.task_manager, "_scene_snapshot", None)
+        record = snapshot.record("materials") if snapshot is not None else None
+        if not record or not record.get("materials"):
+            return {}
+        if str(written).lower().endswith(".usdz"):
+            self.logger.info(
+                "USD: the .usdz keeps the materials its host wrote (a packaged layer)."
+            )
+            return {}
+        if not os.path.isfile(str(written)):
+            return {}
+        try:
+            return self._write_usd_materials(written, record, tuple(uv_sets), read_inputs)
+        except Exception as error:  # noqa: BLE001 -- the deliverable already shipped
+            self.logger.warning(f"USD: the materials record was not written into the layer: {error}")
+            self.logger.debug("USD materials step failed.", exc_info=True)
+            return {}
+
+    def _write_usd_materials(self, written: str, record: Dict[str, Any], uv_sets, read_inputs) -> Dict[str, str]:
+        """:meth:`_state_usd_materials`' work, inside its guard."""
+        import copy
+        import shutil
+
+        entries, search_dirs, walk_root = read_inputs()
+        names = [i.get("uri") for i in record.get("images") or [] if i.get("uri")]
+        used = {
+            name.casefold(): path
+            for entry in entries
+            for name, path in ((entry or {}).get("sources") or {}).items()
+            if os.path.isfile(str(path))
+        }
+        files = {
+            n: p
+            for n in names
+            for p in [ptk.MaterialFamilies.packed_file(n) or used.get(n.casefold())]
+            if p
+        }
+        found, _missing, twins = ptk.MaterialFamilies.locate(
+            [n for n in names if n not in files], search_dirs, walk_root
+        )
+        files.update(found)
+        document = copy.deepcopy(record)
+        folder = os.path.join(os.path.dirname(os.path.abspath(written)), "textures")
+        missing, placed = [], 0
+        for image in document.get("images") or []:
+            uri = image.get("uri")
+            source = files.get(uri)
+            if not source:
+                missing.append(uri)
+                continue
+            target = os.path.join(folder, ptk.MaterialFamilies.file_name(uri))
+            try:
+                os.makedirs(folder, exist_ok=True)
+                if os.path.normcase(os.path.abspath(source)) != os.path.normcase(target):
+                    shutil.copyfile(source, target)  # no permission bits: a read-only source stays rewritable
+            except OSError as error:
+                if not os.path.isfile(target):
+                    self.logger.warning(f"USD: {uri} could not be copied beside the layer ({error}).")
+                    missing.append(uri)
+                    continue
+                self.logger.warning(f"USD: {uri} could not be copied ({error}); the copy already there is kept.")
+            image["uri"] = "./textures/" + ptk.MaterialFamilies.file_name(uri)
+            placed += 1
+        written_materials = ptk.UsdMaterials.write(written, document, uv_sets=uv_sets, only_existing=True)
+        self.logger.info(
+            f"USD: {len(written_materials)} material(s) written from the materials "
+            f"record as UsdPreviewSurface, {placed} map(s) in textures/."
+        )
+        skipped = [
+            m.get("name") for m in document["materials"] if m.get("name") not in written_materials
+        ]
+        if skipped:
+            self.logger.warning(
+                f"USD: {len(skipped)} material(s) of the record name no material the "
+                f"layer holds, so they keep the host's network: {', '.join(map(str, skipped))}."
+            )
+        if missing:
+            self.logger.warning(
+                f"USD: {len(missing)} map(s) the record names were not found, or not copied"
+                + (f" ({len(twins)} under {walk_root} more than once)" if twins else "")
+                + f", so the layer names them as the record does: {', '.join(map(str, missing))}."
+            )
+        return written_materials
 
     def _glb_created(self, path: str) -> None:
         """Say the run's GLB landed at *path*, and keep it for the run's last

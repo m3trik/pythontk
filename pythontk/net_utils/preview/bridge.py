@@ -2,7 +2,7 @@
 # coding=utf-8
 """The hand-off bridge whose target is a live preview page.
 
-:class:`PreviewBridge` specialises :class:`pythontk.HandoffBridge` for one
+:class:`PreviewBridge` specializes :class:`pythontk.HandoffBridge` for one
 delivery shape -- geometry pushed to a browser -- and owns everything about it
 that is host-independent: the glTF-appropriate export defaults and the
 ``push`` / ``publish_file`` / ``url`` / ``share`` / ``stop`` surface. A DCC package supplies only the mixin that reads its selection
@@ -26,7 +26,7 @@ from pythontk.net_utils.preview.server import PreviewServer
 class PreviewBridge(HandoffBridge):
     """Hand-off bridge whose target is a live preview page rather than an application.
 
-    Sibling of :class:`pythontk.ScriptLaunchBridge`: both specialise the
+    Sibling of :class:`pythontk.ScriptLaunchBridge`: both specialize the
     hand-off skeleton for one delivery shape. Everything about pushing geometry
     to a browser is host-independent -- the glTF-appropriate export defaults,
     the publish call, the URL -- so a DCC package supplies only what pythontk
@@ -46,10 +46,10 @@ class PreviewBridge(HandoffBridge):
     def lightmap_search_dirs(self) -> Sequence[str]:
         """Extra directories the lightmap pass resolves the record's files against.
 
-        The record travelling inside the FBX names its maps and its probe by
+        The record traveling inside the FBX names its maps and its probe by
         FILE NAME alone, and ``MeshConvert.apply_glb_lightmaps`` finds each in
         the folders it is handed, then beside the GLB. Without the host's own
-        answer, a reorganised project or another machine misses every lookup
+        answer, a reorganized project or another machine misses every lookup
         -- so the push previews unlit with the bake sitting on disk one folder
         away, which reads as a broken bake rather than a stale path.
 
@@ -234,7 +234,7 @@ class PreviewBridge(HandoffBridge):
                 otherwise -- so a deliverer configured once (``open_browser=
                 False`` for a test suite or an embedder) is not overruled by a
                 caller that said nothing. It was ``"auto"`` here too, and that
-                travelled as the request's EXPLICIT answer: every push through
+                traveled as the request's EXPLICIT answer: every push through
                 a deliverer that said ``False`` still opened a tab.
             glb_options: The Scene Exporter's GLB rows for *this* push only
                 -- ``{row key: combo value}`` keyed by
@@ -438,7 +438,7 @@ class PreviewBridge(HandoffBridge):
         wrote (``MeshConvert.apply_glb_materials``): each material as the
         FBX's ``materials`` record states it, else as the file's own reads --
         so a preview says when a map the record names was not found, the one
-        miss a render shows as a flat colour rather than an error. Lives here
+        miss a render shows as a flat color rather than an error. Lives here
         for the reason :meth:`lightmap_summary` does: it reads only the
         result, so it is the same line in every host's panel.
         """

@@ -245,7 +245,7 @@ class PreviewDeliverer(Deliverer):
         self, request: Optional[HandoffRequest], logger: Any
     ) -> Optional[ExportRun]:
         """The GLB rows *request* builds with, as a run; ``None`` when one
-        cannot be honoured (an unknown container -- the export refuses it
+        cannot be honored (an unknown container -- the export refuses it
         too), with the reason logged.
 
         The deliverer's :attr:`glb_options` with the request's own laid over
