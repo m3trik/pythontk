@@ -385,6 +385,21 @@ class TestRoundTrip(_Close):
         self.assertNotIn("baseColorTexture", packed["pbrMetallicRoughness"])
         self.assertJsonClose(packed["pbrMetallicRoughness"]["baseColorFactor"], [0.5, 0.5, 0.5, 1.0])
 
+    def test_two_materials_on_one_prim_are_said(self):
+        """USD holds one prim per name: a material whose name makes the same
+        identifier as an earlier one's replaces it there, and that is said."""
+        document = {
+            "materials": [
+                {"name": "Steel A", "pbrMetallicRoughness": {"baseColorFactor": [1.0, 0.0, 0.0, 1.0]}},
+                {"name": "Steel_A", "pbrMetallicRoughness": {"baseColorFactor": [0.0, 0.0, 1.0, 1.0]}},
+            ],
+        }
+        with self.assertLogs("pythontk.file_utils.usd.materials", "WARNING") as said:
+            UsdMaterials.write(self.path, document)
+        self.assertIn("'Steel A' and 'Steel_A'", " ".join(said.output))
+        (steel,) = UsdMaterials.read(self.path)["materials"]
+        self.assertJsonClose(steel["pbrMetallicRoughness"]["baseColorFactor"], [0.0, 0.0, 1.0, 1.0])
+
     def test_a_layer_pxr_cannot_read_raises(self):
         """A damaged layer is no "no materials" (2026-12-04 review: it read as
         an empty look): pxr's own error, a RuntimeError."""

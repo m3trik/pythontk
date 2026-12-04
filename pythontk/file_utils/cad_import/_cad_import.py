@@ -297,17 +297,6 @@ class _CadImportInternal:
         text = "%.6g|" % scale + "|".join("%.6f" % (round(n, 6) + 0.0) for n in numbers)
         return hashlib.sha256(text.encode("ascii")).hexdigest()[:16]
 
-    @staticmethod
-    def material_name(color: Optional[Sequence[float]]) -> str:
-        """The material a color takes in a record's meshes (``cad_<rrggbbaa>``,
-        ``cad_default`` for none): one name per color, so a color shared across
-        parts is one material, and a placement's own color names its zone."""
-        if color is None:
-            return "cad_default"
-        return "cad_" + "".join(
-            f"{round(min(max(c, 0.0), 1.0) * 255):02x}" for c in color
-        )
-
     @classmethod
     def _write_obj(cls, path: str, mesh: Dict[str, Any], title: str) -> None:
         """*mesh* as a Wavefront OBJ with vertex normals, its MTL beside it.
@@ -576,6 +565,17 @@ class CadImport(HelpMixin, LoggingMixin, _CadImportInternal):
         return {"name": name, "chord": chord, "angle": angle, "budget": budget}
 
     # ------------------------------------------------------------ convert
+    @staticmethod
+    def material_name(color: Optional[Sequence[float]]) -> str:
+        """The material a color takes in a record's meshes (``cad_<rrggbbaa>``,
+        ``cad_default`` for none): one name per color, so a color shared across
+        parts is one material, and a placement's own color names its zone."""
+        if color is None:
+            return "cad_default"
+        return "cad_" + "".join(
+            f"{round(min(max(c, 0.0), 1.0) * 255):02x}" for c in color
+        )
+
     @classmethod
     def convert(
         cls,

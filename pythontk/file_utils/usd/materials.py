@@ -188,13 +188,20 @@ class UsdMaterials(HelpMixin, _UsdMaterialsInternal):
         if not only_existing and not stage.GetPrimAtPath(scope):
             stage.DefinePrim(scope, "Scope")
         written: Dict[str, str] = {}
+        first: Dict[str, str] = {}  # prim path -> the material written there first
         for material in document.get("materials") or []:
             name = Tf.MakeValidIdentifier(material.get("name") or "material")
             if only_existing and name not in existing:
                 continue
-            path = existing.get(name) or f"{scope}/{name}"
-            cls._material(stage, str(path), material, document, uv_sets)
-            written[material.get("name") or name] = str(path)
+            path = str(existing.get(name) or f"{scope}/{name}")
+            if path in first:
+                logger.warning(
+                    f"UsdMaterials: materials {first[path]!r} and {material.get('name') or name!r} are both "
+                    f"written to {path} (USD holds one prim per name), so the later replaces the earlier."
+                )
+            first.setdefault(path, material.get("name") or name)
+            cls._material(stage, path, material, document, uv_sets)
+            written[material.get("name") or name] = path
         return written
 
     @classmethod
