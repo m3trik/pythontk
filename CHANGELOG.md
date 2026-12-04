@@ -1,6 +1,8 @@
 # pythontk — Changelog
 
 ## 2026
+- **2026-12-04 -- Docs: the file_utils README's USD section is a list (`pythontk/file_utils/README.md`).** `UsdLayers`, `UsdAsset` and `UsdMaterials` each get a line, where one 180-word sentence held all three; a placement's own color joins `UsdAsset`'s line from a paragraph of its own.
+
 - **2026-12-04 -- Docs: the build-sheet guide is tighter (`docs/build_sheets.md`).** Code names a sheet's author never meets are cut from the prose (the format's own keys stay), the ghost's settings are said once in the words table, and a row's own helper gets a paragraph of its own instead of a table cell. The four tables and the sentence `test_shots_manifest_actions.py` holds to the templates are unchanged. 4,936 words to 4,700.
 
 - **2026-12-04 -- Docs: the front page is shorter (`docs/README.md`).** Each infrastructure entry, package row and guide link is a line now, and the internals are gone (the resolver, the module walk, how an operation host runs); every example stays, with the outputs `test_doc_audit.py` pins. 1,994 words to 1,225.

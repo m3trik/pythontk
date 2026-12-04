@@ -45,15 +45,15 @@ The end-to-end DCC → GLB → headset pipeline this serves is documented in [Li
 
 `_usd.py` is pure Python, no `pxr` import, so it runs on any interpreter. `UsdFile` sniffs format by magic bytes and inspects USDZ packages; `UsdzPackager` is a spec-compliant `.usdz` writer/verifier over stdlib `zipfile` (stored-never-compressed, 64-byte alignment, default layer first); `UsdMeshWriter` authors a textured mesh as a `.usda` layer with `UsdPreviewSurface`, composed by `obj_to_usd` / `obj_to_usdz` — the no-DCC, no-license publish path (e.g. Metashape OBJ → QuickLook-ready USDZ). The dependency-free floor beneath `mayatk`/`blendertk`'s own USD adapters. `UsdFile.crate_version` reads the binary format version a `.usdc` is written in (USD 23.11 reads up to 0.8.0).
 
-`layers.py`, `asset.py` and `materials.py` call `pxr`: the interpreter's own USD inside a host, or Pixar's `usd-core` on a bare interpreter (the `pythontk[usd]` extra; never install it into a host). `UsdLayers` works on written layers: LOD groups as a variant set `LOD` and back (`author_lod_variants`, `expand_lod_variants`, the one implementation both Scene Exporters and USD imports call), and the skinning method a layer states. `UsdAsset.write(record)` writes a `CadImport` record as one layered asset a scene references -- `<name>.usda` (the interface: the root prim, kind component, a payload) over `payload.usda` (look over geometry), `look.usda` (a `UsdPreviewSurface` per record color and each binding) and `geo.usdc` (each tessellation once; every placement its part as a group over `<part>_LOD<n>` levels, finest chord first, in a variant set `LOD`, each level an instanceable reference to its tessellation) -- in meters, +Y up by default (the record's GLBs' frame; `up_axis="z"` for SimReady's), its faces bound to color zones the look layer alone defines, so a finish on the interface re-states a zone everywhere; prim paths depend on the record's identities alone, and each placement carries the record's facts (`cad` custom data):
+`layers.py`, `asset.py` and `materials.py` call `pxr`: the interpreter's own USD inside a host, or Pixar's `usd-core` on a bare interpreter (the `pythontk[usd]` extra; never install it into a host).
+
+- **`UsdLayers`** works on written layers: LOD groups as a variant set `LOD` and back (`author_lod_variants`, `expand_lod_variants`, the one implementation both Scene Exporters and USD imports call), and the skinning method a layer states.
+- **`UsdAsset.write(record)`** writes a `CadImport` record as one layered asset a scene references: an interface `<name>.usda` (the root prim, kind component, a payload) over `payload.usda`, which layers `look.usda` (a `UsdPreviewSurface` per color, and the bindings) over `geo.usdc` (each tessellation once; each placement its part over `<part>_LOD<n>` levels, finest first, in a variant set `LOD`, each level an instanceable reference). Meters, +Y up by default (`up_axis="z"` for SimReady's). Faces bind to color zones only the look layer defines, so a finish on the interface restates a zone everywhere; a placement with a color of its own is not instanced (its color replaces its part's; a face's own color stays). Prim paths depend on the record's identities alone, and each placement carries the record's facts (`cad` custom data).
+- **`UsdMaterials`** writes glTF materials (the `materials` record) as `UsdPreviewSurface` networks, over a host's Material prim of the same name, and reads them back; both Scene Exporters' USD and `UsdAsset` write through it.
 
 ```python
 ptk.UsdAsset.write(ptk.CadImport.convert("product.step", profiles=("hero", "realtime")))
 ```
-
-`UsdMaterials` states glTF materials -- the `materials` record -- as `UsdPreviewSurface` networks (`write`, over a host's Material prim of the same name) and reads them back (`read`): both Scene Exporters' USD and `UsdAsset` write theirs through it.
-
-A placement with a color of its own is the one that is not instanced: its color replaces its part's, and a face with a color of its own keeps it.
 
 ## Mesh processing (`mesh_ops.py`)
 
