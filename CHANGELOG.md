@@ -1,6 +1,9 @@
 # pythontk — Changelog
 
 ## 2026
+- **2026-12-04 -- Added: `CadImport.material_name` and `UsdMaterials.author`, the two rules `UsdAsset` reached as private methods (`file_utils/cad_import/_cad_import.py`, `file_utils/usd/materials.py`, `file_utils/usd/asset.py`).** `material_name` is the color-zone rule a record's meshes follow, which any backend writing a record names its colors by, so it is public; `author` writes a document's materials into a stage the caller holds and saves (`write` is it, opening and saving a layer). `UsdAsset` and its tests call them by these names.
+  - Test(s): the USD, asset and CAD suites pass (147); `check_api_surface.py pythontk --check` passes.
+
 - **2026-12-04 -- Fixed: `UsdMaterials.write` leaves out a map whose image is embedded, and says so (`file_utils/usd/materials.py`).** A GLB's document names its images by `bufferView`, with no `uri`, and the write raised a `KeyError` on the first such map. USD names a map by its file, so such a map is now written as no map (its factor kept, a warning naming the material and the map), the way `read` reads a map that names no file.
   - Test(s): `tests/test_usd_materials.py` new `test_an_embedded_map_is_left_out_and_said` (failed before: `KeyError: 'uri'`); the USD suites pass (131).
 

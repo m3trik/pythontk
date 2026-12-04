@@ -274,7 +274,7 @@ class TestCadAsset(unittest.TestCase):
         finish = root.GetVariantSets().AddVariantSet("finish")
         finish.AddVariant("green")
         finish.SetVariantSelection("green")
-        zone = CadImport._material_name([0.8, 0.1, 0.1, 1.0])  # the screws' red
+        zone = CadImport.material_name([0.8, 0.1, 0.1, 1.0])  # the screws' red
         with finish.GetVariantEditContext():
             shader = UsdShade.Shader(self.stage.OverridePrim(f"/product/mtl/{zone}/surface"))
             shader.CreateInput("diffuseColor", Sdf.ValueTypeNames.Color3f).Set(Gf.Vec3f(0.0, 1.0, 0.0))

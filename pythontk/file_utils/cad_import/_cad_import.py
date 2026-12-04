@@ -298,8 +298,10 @@ class _CadImportInternal:
         return hashlib.sha256(text.encode("ascii")).hexdigest()[:16]
 
     @staticmethod
-    def _material_name(color: Optional[Sequence[float]]) -> str:
-        """One name per color, so a color shared across parts is one material."""
+    def material_name(color: Optional[Sequence[float]]) -> str:
+        """The material a color takes in a record's meshes (``cad_<rrggbbaa>``,
+        ``cad_default`` for none): one name per color, so a color shared across
+        parts is one material, and a placement's own color names its zone."""
         if color is None:
             return "cad_default"
         return "cad_" + "".join(
@@ -314,7 +316,7 @@ class _CadImportInternal:
         (``OCP.RWObj``); its glTF writer covers the assembled GLB.
         """
         stem = os.path.splitext(os.path.basename(path))[0]
-        names = [cls._material_name(c) for c in mesh["colors"]]
+        names = [cls.material_name(c) for c in mesh["colors"]]
         lines = [f"# {title}\n", f"mtllib {stem}.mtl\n"]
         lines += ["v %.9g %.9g %.9g\n" % tuple(p) for p in mesh["vertices"]]
         lines += ["vn %.6g %.6g %.6g\n" % tuple(n) for n in mesh["normals"]]

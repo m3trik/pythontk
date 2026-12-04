@@ -162,15 +162,23 @@ class UsdMaterials(HelpMixin, _UsdMaterialsInternal):
         if layer is None:
             raise FileNotFoundError(f"no USD layer at {usd_path}")
         stage = Usd.Stage.Open(layer)
-        written = cls._author(stage, document, scope, uv_sets, only_existing)
+        written = cls.author(stage, document, scope, uv_sets, only_existing)
         layer.Save()
         return written
 
     @classmethod
-    def _author(
-        cls, stage, document: Mapping[str, Any], scope: Optional[str], uv_sets: Sequence[str], only_existing: bool = False
+    def author(
+        cls,
+        stage,
+        document: Mapping[str, Any],
+        scope: Optional[str] = None,
+        uv_sets: Sequence[str] = ("st",),
+        only_existing: bool = False,
     ) -> Dict[str, str]:
-        """Write *document*'s materials on *stage*'s edit target; see :meth:`write`."""
+        """Write *document*'s materials on the edit target of *stage*, a
+        ``Usd.Stage`` the caller holds and saves: :meth:`write` for a layer
+        being built (the other parameters and the return as :meth:`write`
+        takes and gives them)."""
         from pxr import Tf, UsdShade
 
         existing = {p.GetName(): p.GetPath() for p in stage.Traverse() if p.IsA(UsdShade.Material)}

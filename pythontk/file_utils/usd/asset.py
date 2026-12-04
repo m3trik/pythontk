@@ -39,7 +39,7 @@ and placements, so no reader converts anything. Names are the record's, each
 a USD prim name (:meth:`UsdAsset._prim_name`), the record's own spelling
 kept as each prim's ``displayName``; a placed part is kind ``subcomponent``. The record is the contract this reads, not the CAD file,
 so any backend that writes one writes this asset too (a placement's own color
-is named by the import's color-zone rule, ``CadImport._material_name``).
+is named by the import's color-zone rule, ``CadImport.material_name``).
 
 The meshes are read from the record's OBJ files with their ``usemtl`` groups,
 each a color zone; ``UsdMeshWriter``'s reader merges a file into one mesh and
@@ -356,7 +356,7 @@ class UsdAsset(HelpMixin, _UsdAssetInternal):
                     for name, rgba in level["colors"].items()
                     if part.get("color") and all(abs(a - b) < 1e-4 for a, b in zip(rgba, part["color"]))
                 ),
-                CadImport._material_name(part.get("color")),
+                CadImport.material_name(part.get("color")),
             )
             parts[part["id"]] = {
                 "prim": prim,
@@ -460,7 +460,7 @@ class UsdAsset(HelpMixin, _UsdAssetInternal):
             group, shared = f"{paths[index]}/{part['prim']}", not node.get("color")
             # A placement's own color: its faces of the part's color take that
             # color's zone (the placement is not instanced, so they are its own).
-            own = None if shared else CadImport._material_name(node["color"])
+            own = None if shared else CadImport.material_name(node["color"])
 
             def recolor(mesh: str, level: Dict[str, Any]) -> None:
                 for at, zone in zones_of(mesh, level):
@@ -507,7 +507,7 @@ class UsdAsset(HelpMixin, _UsdAssetInternal):
                     colors.setdefault(name, level["colors"].get(name, (0.8, 0.8, 0.8, 1.0)))
         for node in data["nodes"]:
             if node["part"] and node.get("color"):
-                colors.setdefault(CadImport._material_name(node["color"]), node["color"])
+                colors.setdefault(CadImport.material_name(node["color"]), node["color"])
         # A zone is any backend's material name: its prim is that name's USD
         # spelling (the geometry binds the same), its own spelling the
         # material's displayName, as a placement's is.
@@ -520,7 +520,7 @@ class UsdAsset(HelpMixin, _UsdAssetInternal):
                 for name, rgba in colors.items()
             ]
         }
-        written = UsdMaterials._author(stage, document, scope, ("st",))
+        written = UsdMaterials.author(stage, document, scope, ("st",))
         for name in colors:
             if cls._prim_name(name) != name:
                 stage.GetPrimAtPath(written[cls._prim_name(name)]).SetDisplayName(name)
