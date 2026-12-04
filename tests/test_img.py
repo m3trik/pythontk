@@ -482,6 +482,18 @@ class ImgTest(BaseTestCase):
         self.assertEqual(resized.mode, "RGB")
         self.assertLess(unit_length_error(resized), 0.01)
 
+    def test_pot_and_mips_renormalize_a_normal_map_when_told(self):
+        """ensure_pot and generate_mipmaps take resize_image's normal_map.
+        Bug: neither could be told, so a normal map's texels came back off
+        unit length. Fixed: 2026-12-04"""
+        source = hard_edge_normal_map((48, 48))  # rounds to 64
+        self.assertGreater(unit_length_error(ImgUtils.ensure_pot(source)), 0.1)
+        pot = ImgUtils.ensure_pot(source, normal_map=True)
+        self.assertEqual(pot.size, (64, 64))
+        self.assertLess(unit_length_error(pot), 0.01)
+        for level in ImgUtils.generate_mipmaps(source, normal_map=True)[1:]:
+            self.assertLess(unit_length_error(level), 0.01, level.size)
+
     def test_resize_image_normal_map_keeps_alpha(self):
         source = hard_edge_normal_map((64, 64), mode="RGBA")
         resized = ImgUtils.resize_image(source, 27, 27, normal_map=True)
@@ -5410,6 +5422,20 @@ class ResizeKeepsACutoutsEdgeTest(unittest.TestCase):
                 self.assertEqual(
                     resized.getchannel("A").tobytes(), straight.getchannel("A").tobytes()
                 )
+
+    def test_pot_and_mips_keep_the_edge_when_told(self):
+        """ensure_pot and generate_mipmaps take resize_image's
+        alpha_is_transparency. Bug: neither could be told the alpha is a
+        cutout's, so both darkened its edge. Fixed: 2026-12-04"""
+        from conftest import cutout_map, edge_darkening
+
+        cutout = cutout_map(size=(24, 24))  # rounds to 32
+        self.assertGreater(edge_darkening(ImgUtils.ensure_pot(cutout)), 20)
+        pot = ImgUtils.ensure_pot(cutout, alpha_is_transparency=True)
+        self.assertEqual(pot.size, (32, 32))
+        self.assertLessEqual(edge_darkening(pot), 1)
+        for level in ImgUtils.generate_mipmaps(cutout_map(), alpha_is_transparency=True)[1:]:
+            self.assertLessEqual(edge_darkening(level), 1, level.size)
 
     def test_a_map_with_no_holes_or_nothing_visible_resizes_as_before(self):
         from conftest import cutout_map

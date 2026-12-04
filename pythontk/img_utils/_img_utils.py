@@ -1600,11 +1600,20 @@ class ImgUtils(
         return max(1, round(width * scale)), max(1, round(height * scale))
 
     @classmethod
-    def ensure_pot(cls, image: Union[str, Image.Image]) -> Image.Image:
+    def ensure_pot(
+        cls,
+        image: Union[str, Image.Image],
+        normal_map: bool = False,
+        alpha_is_transparency: bool = False,
+    ) -> Image.Image:
         """Resizes an image to the nearest Power of Two dimensions.
 
         Parameters:
             image (str/PIL.Image.Image): The input image.
+            normal_map (bool): Resample as a normal map, renormalized
+                (:meth:`resize_image`).
+            alpha_is_transparency (bool): The alpha is a cutout's coverage:
+                the color under its holes is filled first (:meth:`resize_image`).
 
         Returns:
             PIL.Image.Image: The resized image.
@@ -1624,7 +1633,9 @@ class ImgUtils(
         cls.logger.result(
             f"Resizing to POT: {width}x{height} -> {new_width}x{new_height}"
         )
-        return cls._resize_straight(im, (new_width, new_height))
+        return cls.resize_image(
+            im, new_width, new_height, normal_map, alpha_is_transparency
+        )
 
     @classmethod
     def format_bit_depth(cls, mode_or_image) -> str:
@@ -3835,7 +3846,12 @@ class ImgUtils(
         return super().encode_hdr_radiance_pixels(rgb)
 
     @classmethod
-    def generate_mipmaps(cls, image: Union[str, Image.Image]) -> List[Image.Image]:
+    def generate_mipmaps(
+        cls,
+        image: Union[str, Image.Image],
+        normal_map: bool = False,
+        alpha_is_transparency: bool = False,
+    ) -> List[Image.Image]:
         """Generate a mipmap chain for an image.
 
         Note: PIL's writers (including DDS) cannot embed mip chains in a file;
@@ -3844,6 +3860,11 @@ class ImgUtils(
 
         Parameters:
             image (str | PIL.Image.Image): The input image.
+            normal_map (bool): Each level is resampled as a normal map,
+                renormalized (:meth:`resize_image`).
+            alpha_is_transparency (bool): The alpha is a cutout's coverage:
+                each level fills the color under its holes first
+                (:meth:`resize_image`).
 
         Returns:
             list[PIL.Image.Image]: ``[base, half, quarter, …]`` down to 1px on
@@ -3853,8 +3874,12 @@ class ImgUtils(
         chain = [base]
 
         while min(base.size) > 1:
-            base = cls._resize_straight(
-                base, (max(base.size[0] // 2, 1), max(base.size[1] // 2, 1))
+            base = cls.resize_image(
+                base,
+                max(base.size[0] // 2, 1),
+                max(base.size[1] // 2, 1),
+                normal_map,
+                alpha_is_transparency,
             )
             chain.append(base)
 
