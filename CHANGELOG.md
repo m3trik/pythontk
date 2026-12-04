@@ -1,6 +1,9 @@
 # pythontk — Changelog
 
 ## 2026
+- **2026-12-04 -- Changed: the FBX tick rate is stated once (`file_utils/mesh_convert/_fbx_writer.py`, `file_utils/mesh_convert/export_fingerprint.py`).** The writer's `FBX_TICKS_PER_SECOND` and the fingerprint's are the reader's `FbxFile.TICKS_PER_SECOND` now, where each held its own copy of the number.
+  - Tests: `test_fbx_writer.py`, `test_gltf2fbx.py`, `test_export_verify.py` and `test_glb_lods.py` pass (222).
+
 - **2026-12-04 -- Fixed: GLB to FBX names an animated property it does not convert (`file_utils/mesh_convert/_gltf2fbx.py`).** A `KHR_animation_pointer` channel (an animated material or light property) names no node, so it fell out at the node check and the report's `skipped` said nothing; it is listed there now, by its pointer.
   - Tests: `test_gltf2fbx.py` `test_a_pointer_channel_is_named_among_what_was_skipped` failed on the old code (`None`); the file passes (37).
 
