@@ -259,6 +259,11 @@ class _UsdToGlb:
         meshes = [p for p in stage.Traverse(predicate) if p.IsA(UsdGeom.Mesh)]
         uv_sets = cls._uv_sets(stage, [UsdGeom.Mesh(p) for p in meshes])
         drawn = {str(path) for p in meshes for path in p.GetPath().GetPrefixes()}
+        def where(prim) -> str:
+            """A prim's own path: an instance proxy's is its prototype's, so
+            every placement of a part names the one prim."""
+            return str(prim.GetPrimInPrototype().GetPath() if prim.IsInstanceProxy() else prim.GetPath())
+
         document: Dict[str, Any] = {}  # the materials the meshes wear, read as they bind them
         looks: Dict[str, Tuple[Optional[int], bool]] = {}  # material prim -> (index, its own doubleSided)
         sides: Dict[Tuple[str, bool], int] = {}  # (material prim, doubleSided written) -> index
@@ -277,7 +282,7 @@ class _UsdToGlb:
                     document.setdefault("materials", []).append({"name": "default", "doubleSided": True})
                     sides[key] = len(document["materials"]) - 1
                 return sides[key]
-            path = str(prim.GetPrimInPrototype().GetPath() if prim.IsInstanceProxy() else prim.GetPath())
+            path = where(prim)
             if path not in looks:
                 index = UsdMaterials.read_material(prim, document, uv_sets, resolve=True)
                 looks[path] = (index, bool(index is not None and document["materials"][index].get("doubleSided")))
@@ -335,8 +340,8 @@ class _UsdToGlb:
             bound = []
             for owner in owners:
                 material = UsdShade.MaterialBindingAPI(owner).ComputeBoundMaterial()[0]
-                bound.append(str(material.GetPath()) if material else "")
-            key = (str(prim.GetPrimInPrototype().GetPath() if prim.IsInstanceProxy() else prim.GetPath()), tuple(bound))
+                bound.append(where(material.GetPrim()) if material else "")
+            key = (where(prim), tuple(bound))
             if key in mesh_cache:
                 return mesh_cache[key]
             parts = cls._parts(prim, uv_sets)

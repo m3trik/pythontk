@@ -1,6 +1,9 @@
 # pythontk — Changelog
 
 ## 2026
+- **2026-12-04 -- Fixed: `usd_to_glb` writes a part that carries its own look once, however often it is placed (`file_utils/mesh_convert/_usd2glb.py`).** The mesh cache keyed each placement by the path of the material it binds, and a material inside the part's prototype has a different proxy path under every placement, so each placement read the mesh again and wrote another copy into the GLB. Meshes and materials are keyed by their own prim, the prototype's for a proxy.
+  - Test(s): `tests/test_usd2glb.py` new `test_an_instanced_part_wearing_its_own_look_is_one_mesh` (failed before: two meshes); the USD suites pass (83).
+
 - **2026-12-04 -- Added: `CadImport.material_name` and `UsdMaterials.author`, the two rules `UsdAsset` reached as private methods (`file_utils/cad_import/_cad_import.py`, `file_utils/usd/materials.py`, `file_utils/usd/asset.py`).** `material_name` is the color-zone rule a record's meshes follow, which any backend writing a record names its colors by, so it is public; `author` writes a document's materials into a stage the caller holds and saves (`write` is it, opening and saving a layer). `UsdAsset` and its tests call them by these names.
   - Test(s): the USD, asset and CAD suites pass (147); `check_api_surface.py pythontk --check` passes.
 

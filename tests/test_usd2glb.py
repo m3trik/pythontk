@@ -245,6 +245,35 @@ class TestStage(unittest.TestCase):
         meshes = {self.gltf["nodes"][worlds[name][0][0]]["mesh"] for name in ("bolt_a", "bolt_b")}
         self.assertEqual(len(meshes), 1)  # the prototype's mesh, folded into each placement's node
 
+    def test_an_instanced_part_wearing_its_own_look_is_one_mesh(self):
+        """A prototype that carries its own material (an asset's Looks inside
+        it) placed twice is one mesh, not one per placement (2026-12-04
+        review: the cache keyed it by each placement's proxy path of the
+        material, so each placement read and wrote it again)."""
+        from pxr import Usd, UsdGeom, UsdShade
+
+        path = os.path.join(self.out, "own_look.usda")
+        stage = Usd.Stage.CreateNew(path)
+        UsdGeom.Xform.Define(stage, "/root")
+        stage.CreateClassPrim("/proto")
+        material = UsdShade.Material.Define(stage, "/proto/Looks/Steel")
+        surface = UsdShade.Shader.Define(stage, "/proto/Looks/Steel/surface")
+        surface.CreateIdAttr("UsdPreviewSurface")
+        material.CreateSurfaceOutput().ConnectToSource(surface.ConnectableAPI(), "surface")
+        body = UsdGeom.Mesh.Define(stage, "/proto/body")
+        body.CreatePointsAttr([(0, 0, 0), (1, 0, 0), (0, 1, 0)])
+        body.CreateFaceVertexCountsAttr([3])
+        body.CreateFaceVertexIndicesAttr([0, 1, 2])
+        UsdShade.MaterialBindingAPI.Apply(body.GetPrim()).Bind(material)
+        for name in ("a", "b"):
+            placed = UsdGeom.Xform.Define(stage, f"/root/{name}").GetPrim()
+            placed.GetReferences().AddInternalReference("/proto")
+            placed.SetInstanceable(True)
+        stage.GetRootLayer().Save()
+        gltf, _ = _read_glb(ptk.MeshConvert.usd_to_glb(path, os.path.join(self.out, "own_look.glb")))
+        self.assertEqual(len(gltf["meshes"]), 1)
+        self.assertEqual(len(gltf["materials"]), 1)
+
     def test_an_instanced_mesh_is_read_once(self):
         """A part placed many times costs one read of its mesh, not one per placement."""
         from unittest import mock
