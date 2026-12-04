@@ -1,6 +1,9 @@
 # pythontk — Changelog
 
 ## 2026
+- **2026-12-04 -- Fixed: `MaterialGraph.diff` names a value that came back another shape (`core_utils/engines/scene_export/material_graph.py`).** A number saved and a list rebuilt (a socket rebuilt as a vector) raised `TypeError`, and a saved `0` read as an empty list or mapping, so `0` against `{}` was no difference. Each is now one line: `surface.values.Coat Weight: 0.5 became [0.5, 0.5, 0.5]`.
+  - Test(s): `tests/test_material_graph.py` new `test_a_number_that_came_back_a_list_is_named` (red first: the `TypeError`).
+
 - **2026-12-04 -- Tests: the image checks read pixels through numpy, on any Pillow the package takes (`tests/test_img.py`, `tests/test_ktx2_encoder.py`, `tests/test_map_optimizer.py`, `tests/test_mesh_convert.py`).** `Image.getdata` is deprecated since Pillow 12.1, and its successor `get_flattened_data` is 12.1's, above the `Pillow>=9.1` floor; library code reads neither.
   - Test(s): the 11 changed tests pass.
 

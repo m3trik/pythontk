@@ -113,6 +113,21 @@ class TestDiff(unittest.TestCase):
         self.assertIn("surface", line)
         self.assertIn("Coat Weight", line)
 
+    def test_a_number_that_came_back_a_list_is_named(self):
+        """A socket rebuilt with another shape (a float saved, a vector
+        rebuilt) is one difference named, and a zero is a number, not an empty
+        list or mapping (2026-12-04 review: a TypeError, and ``0`` read as
+        ``[]`` or ``{}``)."""
+        for saved, rebuilt in ((0.5, [0.5, 0.5, 0.5]), ([0.5, 0.5, 0.5], 0.5), (0, []), (0, {})):
+            with self.subTest(saved=saved, rebuilt=rebuilt):
+                ours, other = copy.deepcopy(_doc()), copy.deepcopy(_doc())
+                ours["nodes"][0]["values"]["Coat Weight"] = saved
+                other["nodes"][0]["values"]["Coat Weight"] = rebuilt
+                self.assertEqual(
+                    MaterialGraph.diff(ours, other),
+                    [f"surface.values.Coat Weight: {saved!r} became {rebuilt!r}"],
+                )
+
     def test_each_loss_the_audit_measured_is_seen(self):
         cases = {
             "a ramp's stops": lambda d: d["nodes"][5]["settings"]["color_ramp"]["elements"].pop(1),

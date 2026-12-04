@@ -206,7 +206,7 @@ class MaterialGraph(SchemaSpec):
     def _value_diff(cls, a: Any, b: Any, tolerance: float, where: str) -> List[str]:
         """The lines *b* differs from *a* by, each naming where."""
         if isinstance(a, Mapping) or isinstance(b, Mapping):
-            a, b = a or {}, b or {}
+            a, b = ({} if a is None else a), ({} if b is None else b)
             if not (isinstance(a, Mapping) and isinstance(b, Mapping)):
                 return [f"{where}: {a!r} became {b!r}"]
             found: List[str] = []
@@ -214,7 +214,10 @@ class MaterialGraph(SchemaSpec):
                 found.extend(cls._value_diff(a.get(key), b.get(key), tolerance, f"{where}.{key}"))
             return found
         if isinstance(a, (list, tuple)) or isinstance(b, (list, tuple)):
-            a, b = list(a or ()), list(b or ())
+            a, b = (() if a is None else a), (() if b is None else b)
+            if not (isinstance(a, (list, tuple)) and isinstance(b, (list, tuple))):
+                return [f"{where}: {a!r} became {b!r}"]
+            a, b = list(a), list(b)
             if len(a) != len(b):
                 return [f"{where}: {len(a)} became {len(b)}"]
             found = []
