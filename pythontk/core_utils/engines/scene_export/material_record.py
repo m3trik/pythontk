@@ -1170,8 +1170,9 @@ class MaterialFamilies:
             material: One of a glTF 2.0 document's ``materials``.
             notes: Where a sentence goes, led by its channel or extension, for
                 what no value holds: a factor over its texture (a tint, a
-                metal, roughness, alpha or lobe factor other than 1), an
-                extension; dropped when ``None``.
+                metal, roughness or alpha factor other than 1), a lobe's
+                texture (no reader carries one), an extension; dropped when
+                ``None``.
         """
         pbr = material.get("pbrMetallicRoughness") or {}
         base = cls.as_floats(pbr.get("baseColorFactor"), 4, 1.0)
@@ -1221,8 +1222,12 @@ class MaterialFamilies:
                 factor = cls.as_floats(stated, size, default) if size > 1 else cls.as_float(stated, default)
                 if not (texture and extension.get(texture)):
                     held[value] = factor
-                elif any(abs(f - 1.0) > 1e-6 for f in (factor if size > 1 else [factor])):
-                    unsaid(cls.VALUE_CHANNELS["pbr"][value] or value, factor)
+                elif notes is not None:  # no reader carries a lobe's map
+                    off = any(abs(f - 1.0) > 1e-6 for f in (factor if size > 1 else [factor]))
+                    notes.append(
+                        f"{cls.VALUE_CHANNELS['pbr'][value] or value}: its texture is not carried"
+                        + (f", nor its factor over it ({factor})" if off else "")
+                    )
         return held
 
     @classmethod

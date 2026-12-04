@@ -1307,6 +1307,28 @@ class TestGltfProps(unittest.TestCase):
             sorted(line.split(":")[0] for line in notes),
             ["KHR_materials_pbrSpecularGlossiness", "KHR_materials_sheen", "KHR_materials_unlit", "coat"],
         )
+        coat = next(line for line in notes if line.startswith("coat"))
+        self.assertIn("its texture is not carried", coat)
+        self.assertIn("0.5", coat)
+
+    def test_a_lobe_texture_is_said_whatever_its_factor(self):
+        """No reader carries a lobe's texture, so it is said even under a
+        factor of 1, where no factor note stands."""
+        notes = []
+        props = MaterialFamilies.gltf_props(
+            {
+                "extensions": {
+                    "KHR_materials_clearcoat": {"clearcoatFactor": 1.0, "clearcoatTexture": {"index": 0}},
+                    "KHR_materials_transmission": {"transmissionFactor": 1.0, "transmissionTexture": {"index": 1}},
+                }
+            },
+            notes=notes,
+        )
+        self.assertNotIn("coat_weight", props)
+        self.assertNotIn("transmission", props)
+        self.assertEqual(len(notes), 2, notes)
+        for line in notes:
+            self.assertIn("its texture is not carried", line)
 
     def test_a_glow_texture_with_no_factor_emits_nothing(self):
         # glTF's default emissive factor is black, whatever the texture holds.
