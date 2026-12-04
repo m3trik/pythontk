@@ -1,6 +1,9 @@
 # pythontk — Changelog
 
 ## 2026
+- **2026-12-04 -- Fixed: `MaterialWalk.inputs` folds an emission weight into the emission color when the shader has no input for it, as it does a base weight (`core_utils/engines/scene_export/material_walk.py`).** Such a shader shows the color times the weight; the weight was dropped, so an emission at weight 0 (a white color left unlit) would glow. Maya's and Blender's shader rows all take the weight, so neither host's result changes.
+  - Test(s): `tests/test_material_walk.py` new `test_an_emission_weight_the_shader_has_no_input_for_goes_into_its_color` (red first: the weight-0 color glowed).
+
 - **2026-12-04 -- Fixed: `MaterialGraph.diff` names a value that came back another shape (`core_utils/engines/scene_export/material_graph.py`).** A number saved and a list rebuilt (a socket rebuilt as a vector) raised `TypeError`, and a saved `0` read as an empty list or mapping, so `0` against `{}` was no difference. Each is now one line: `surface.values.Coat Weight: 0.5 became [0.5, 0.5, 0.5]`.
   - Test(s): `tests/test_material_graph.py` new `test_a_number_that_came_back_a_list_is_named` (red first: the `TypeError`).
 

@@ -857,6 +857,16 @@ class TestValuesSet(unittest.TestCase):
         props = {"base_color": [0.8, 0.4, 0.2], "base_weight": 0.5}
         self.assertEqual(MaterialWalk.inputs(self.ROW, props), {"Tint": [0.4, 0.2, 0.1]})
 
+    def test_an_emission_weight_the_shader_has_no_input_for_goes_into_its_color(self):
+        """As a base weight does: a shader with an emission color alone shows
+        the color times the weight, so an emission at weight 0 stays dark
+        (2026-12-04 review: the weight was dropped, and the color glowed)."""
+        row = {"kind": "shader", "values": {"Glow": "emission_color"}}
+        for weight, shown in ((0.0, [0.0, 0.0, 0.0]), (2.0, [2.0, 1.0, 0.0])):
+            with self.subTest(weight=weight):
+                props = {"emission_color": [1.0, 0.5, 0.0], "emission_weight": weight}
+                self.assertEqual(MaterialWalk.inputs(row, props), {"Glow": shown})
+
     def test_a_base_weight_the_shader_holds_is_set_as_it_is(self):
         row = {"kind": "shader", "values": {"Tint": "base_color", "Weight": "base_weight"}}
         props = {"base_color": [0.8, 0.4, 0.2], "base_weight": 0.5}

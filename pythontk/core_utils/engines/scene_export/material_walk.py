@@ -511,8 +511,9 @@ class MaterialWalk:
             row: The shader's row (``{"values": ...}``, :meth:`graph`).
             props: A reading's values in its family's vocabulary.
 
-        A value the row names no input for is left out, but for a base weight:
-        it goes into the base color, which is what such a shader shows. Every
+        A value the row names no input for is left out, but for a weight of a
+        color (base, emission): it goes into its color, which is what such a
+        shader shows. Every
         input the row names for a value is listed (two names of one value: a
         host sets the one its version has). A color is three numbers; the
         host fits the number to the input (a scalar into a color fills it),
@@ -522,10 +523,11 @@ class MaterialWalk:
         """
         rows = [(name, *cls._value_row(answer)) for name, answer in ((row or {}).get("values") or {}).items()]
         held = {value: cls._number(number) for value, number in (props or {}).items()}
-        weight, color = held.get("base_weight"), held.get("base_color")
-        takes_weight = any(value == "base_weight" for _, value, _ in rows)
-        if not takes_weight and isinstance(weight, float) and isinstance(color, list):
-            held["base_color"] = [component * weight for component in color]
+        for weight_of, color_of in (("base_weight", "base_color"), ("emission_weight", "emission_color")):
+            weight, color = held.get(weight_of), held.get(color_of)
+            takes_weight = any(value == weight_of for _, value, _ in rows)
+            if not takes_weight and isinstance(weight, float) and isinstance(color, list):
+                held[color_of] = [component * weight for component in color]
         found: Dict[str, Any] = {}
         for name, value, scale in rows:
             number = held.get(value)
