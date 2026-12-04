@@ -4627,7 +4627,8 @@ class EffectiveModeTest(unittest.TestCase):
         mask -- and quiet when it is opaque. Bug: always quiet.
         Fixed: 2026-12-03"""
         data = Image.new("RGBA", (8, 8), (10, 20, 30, 128))
-        for ext in ("jpg", "hdr"):
+        # Radiance HDR is written through OpenCV, an optional dependency.
+        for ext in ("jpg", "hdr") if HAS_CV2 else ("jpg",):
             with self.subTest(ext=ext):
                 with self.assertLogs(ImgUtils.logger, "WARNING") as caught:
                     ImgUtils.save_image(data, os.path.join(self.test_dir, f"a.{ext}"))

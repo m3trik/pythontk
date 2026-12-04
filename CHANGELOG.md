@@ -1,6 +1,9 @@
 # pythontk — Changelog
 
 ## 2026
+- **2026-12-04 -- Tests: two checks pass on the Linux runner (`tests/test_material_reading.py`, `tests/test_img.py`).** Two spellings of a map's file are one path by the running platform's own rule (`os.path.normcase`), and the test spelled the second the Windows way everywhere: it now folds it as the platform it runs on would. Radiance HDR is written through OpenCV, an optional dependency the CI runners lack: the alpha-drop test writes it only where cv2 is installed, as the file's other cv2 tests do.
+  - Tests: both failed on the Ubuntu runner (PR 103) and in a Linux copy of the old tree (cv2 hidden for the second); both pass there and on Windows, where the two files pass (474).
+
 - **2026-12-04 -- Docs: "recolor" and "colorway" in American spelling (`core_utils/color.py`, `core_utils/engines/shots/manifest/manifest_tags.py`, `tests/test_color.py`).** The workspace's spelling check now knows the British forms of both words, so the ones prose still held are swapped.
   - Tests: `check_english_only.py` passes.
 

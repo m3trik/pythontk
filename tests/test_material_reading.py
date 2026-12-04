@@ -169,9 +169,11 @@ class TestTheEntry(unittest.TestCase):
         self.assertNotIn("carrier_material", MaterialReading.entry(self.READING))
 
     def test_files_are_the_images_no_map_states(self):
-        """A file the reader could not place still crosses: a receiver places it by its name."""
+        """A file the reader could not place still crosses: a receiver places it by its name.
+        A map's file spelled another way this platform reads as the same path is no loose file."""
+        pack = "c:\\SRC\\pack.png" if os.name == "nt" else "C:/src/./pack.png"
         entry = MaterialReading.entry(
-            self.READING, files=["C:/src/crate.png", "C:/src/glow_a.png", "c:\\SRC\\pack.png", "C:/src/glow_a.png"]
+            self.READING, files=["C:/src/crate.png", "C:/src/glow_a.png", pack, "C:/src/glow_a.png"]
         )
         self.assertEqual(entry["files"], ["C:/src/glow_a.png"])
         self.assertNotIn("files", MaterialReading.entry(self.READING, files=["C:/src/crate.png"]))
