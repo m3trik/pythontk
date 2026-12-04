@@ -325,7 +325,8 @@ class UsdMaterials(HelpMixin, _UsdMaterialsInternal):
     @classmethod
     def read(cls, usd_path: str, uv_sets: Sequence[str] = ("st",), resolve: bool = False) -> Dict[str, Any]:
         """The glTF document the stage at *usd_path* states its materials as:
-        every Material prim whose surface is a ``UsdPreviewSurface``, by its
+        every Material prim whose surface is a ``UsdPreviewSurface`` (each
+        prim once, an instance's however often it is placed), named by its
         prim name, its maps by the asset paths they read -- as authored, or
         with *resolve* each one's resolved path (a reader that opens the
         files). The inverse of :meth:`write` (*uv_sets* as it took them).
@@ -345,20 +346,52 @@ class UsdMaterials(HelpMixin, _UsdMaterialsInternal):
             stage = None
         seen = set()
         for prim in stage.Traverse(Usd.TraverseInstanceProxies()) if stage is not None else ():
-            if not prim.IsA(UsdShade.Material) or prim.GetName() in seen:
+            if not prim.IsA(UsdShade.Material):
                 continue
-            source = UsdShade.Material(prim).ComputeSurfaceSource()[0]
-            if not source or source.GetIdAttr().Get() != "UsdPreviewSurface":
-                continue
-            seen.add(prim.GetName())
-            doc["materials"].append(cls._read_material(prim, source, doc, uv_sets, resolve))
+            # By prim, not name: each asset of a composed stage may name its
+            # own material alike.
+            key = prim.GetPrimInPrototype().GetPath() if prim.IsInstanceProxy() else prim.GetPath()
+            if key not in seen:
+                seen.add(key)
+                cls.read_material(prim, doc, uv_sets, resolve)
         for key in ("textures", "images", "samplers"):
             if not doc[key]:
                 del doc[key]
-        used = sorted({e for m in doc["materials"] for e in cls._used(m)})
-        if used:
-            doc["extensionsUsed"] = used
         return doc
+
+    @classmethod
+    def read_material(
+        cls, prim, document: Dict[str, Any], uv_sets: Sequence[str] = ("st",), resolve: bool = False
+    ) -> Optional[int]:
+        """Read the Material *prim* into *document*, a glTF document, in place:
+        its material, each map it reads (an image, texture or sampler the
+        document holds is shared) and the extensions it uses. :meth:`read` is
+        this over a stage's materials; a writer of only what its meshes wear
+        calls it as each binds one.
+
+        Parameters:
+            prim: A ``UsdShade.Material`` prim (``Usd.Prim``).
+            document: The glTF document read into; its lists are made as needed.
+            uv_sets: The primvar each ``texCoord`` reads, as :meth:`read` takes them.
+            resolve: Write each map's resolved path, not its authored one.
+
+        Returns:
+            Its index in ``document["materials"]``, or ``None`` when its surface
+            is not a ``UsdPreviewSurface``.
+        """
+        from pxr import UsdShade
+
+        source = UsdShade.Material(prim).ComputeSurfaceSource()[0] if prim.IsA(UsdShade.Material) else None
+        if not source or source.GetIdAttr().Get() != "UsdPreviewSurface":
+            return None
+        for key in ("materials", "textures", "images", "samplers"):
+            document.setdefault(key, [])
+        material = cls._read_material(prim, source, document, uv_sets, resolve)
+        document["materials"].append(material)
+        used = cls._used(material)
+        if used:
+            document["extensionsUsed"] = sorted(set(document.get("extensionsUsed") or ()) | set(used))
+        return len(document["materials"]) - 1
 
     @staticmethod
     def _used(material: Mapping[str, Any]) -> List[str]:

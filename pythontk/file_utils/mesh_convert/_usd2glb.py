@@ -13,10 +13,10 @@ mesh written once and reused, and each ``LOD`` variant set a ``MSFT_lod`` group
 (every level expanded by ``UsdLayers.expand_lod_variants``, stated by
 ``GlbLods``; a reader without the extension draws LOD0; a level drawing no
 fewer triangles than the one before it is left out, as ``GlbLods.merge``
-leaves it). The materials are
-what ``UsdMaterials.read`` reads back, their maps embedded (a package's read
-out of it). Static: time samples, skeletons, point instancers, cameras and
-lights are not carried, and said.
+leaves it). The materials are the ones its meshes wear, as ``UsdMaterials``
+reads them, their maps embedded (a package's read out of it). Static: time
+samples, skeletons, point instancers, cameras and lights are not carried, and
+said.
 
 Weighed (2026-12-02): ``usd2gltf`` (MIT; skips instance proxies, reads no
 units or up axis, has no LODs, and maps a texture transform and a map's scale
@@ -258,8 +258,16 @@ class _UsdToGlb:
         meshes = [p for p in stage.Traverse(predicate) if p.IsA(UsdGeom.Mesh)]
         uv_sets = cls._uv_sets(stage, [UsdGeom.Mesh(p) for p in meshes])
         drawn = {str(path) for p in meshes for path in p.GetPath().GetPrefixes()}
-        document = UsdMaterials.read(read, uv_sets=uv_sets, resolve=True)
-        material_index = {m["name"]: i for i, m in enumerate(document["materials"])}
+        document: Dict[str, Any] = {}  # the materials the meshes wear, read as they bind them
+        material_index: Dict[str, Optional[int]] = {}
+
+        def material_of(prim) -> Optional[int]:
+            # By prim, not name: each asset of a composed stage may name its
+            # own material alike; an instance's material is read once.
+            key = str(prim.GetPrimInPrototype().GetPath() if prim.IsInstanceProxy() else prim.GetPath())
+            if key not in material_index:
+                material_index[key] = UsdMaterials.read_material(prim, document, uv_sets, resolve=True)
+            return material_index[key]
 
         gltf: Dict[str, Any] = {
             "asset": {"version": "2.0", "generator": "pythontk usd_to_glb"},
@@ -314,8 +322,9 @@ class _UsdToGlb:
                     entry["attributes"][name] = accessor(rows.astype(np.float32), kind, _VERTICES, name == "POSITION")
                 small = len(attributes["POSITION"]) < 65535
                 entry["indices"] = accessor(triangles.astype(np.uint16 if small else np.uint32), "SCALAR", _INDICES)
-                if material is not None and material.GetName() in material_index:
-                    entry["material"] = material_index[material.GetName()]
+                worn = material_of(material) if material is not None else None
+                if worn is not None:
+                    entry["material"] = worn
                 primitives.append(entry)
             index = None
             if primitives:

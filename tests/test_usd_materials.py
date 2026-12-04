@@ -322,6 +322,36 @@ class TestRoundTrip(_Close):
         self.assertNotIn("metallicRoughnessTexture", odd["pbrMetallicRoughness"])
         self.assertJsonClose(odd["emissiveFactor"], [0.1, 0.2, 0.3])
 
+    def test_each_material_prim_is_read_once(self):
+        """Two Material prims of one name are two materials (each asset of a
+        composed stage keeps its own Looks; 2026-12-04 review: the second was
+        dropped), and a material inside an instance is read once, however
+        often it is placed."""
+        from pxr import Gf, Sdf, Usd, UsdShade
+
+        stage = Usd.Stage.Open(self.path)
+
+        def material(at, rgb):
+            made = UsdShade.Material.Define(stage, at)
+            surface = UsdShade.Shader.Define(stage, f"{at}/surface")
+            surface.CreateIdAttr("UsdPreviewSurface")
+            surface.CreateInput("diffuseColor", Sdf.ValueTypeNames.Color3f).Set(Gf.Vec3f(*rgb))
+            made.CreateSurfaceOutput().ConnectToSource(surface.ConnectableAPI(), "surface")
+
+        material("/root/a/Metal", (1, 0, 0))
+        material("/root/b/Metal", (0, 0, 1))
+        stage.CreateClassPrim("/proto")
+        material("/proto/Looks/Paint", (0, 1, 0))
+        for name in ("p1", "p2"):
+            placed = stage.DefinePrim(f"/root/{name}", "Xform")
+            placed.GetReferences().AddInternalReference("/proto")
+            placed.SetInstanceable(True)
+        stage.GetRootLayer().Save()
+        materials = UsdMaterials.read(self.path)["materials"]
+        self.assertEqual([m["name"] for m in materials], ["Metal", "Metal", "Paint"])
+        colors = [m["pbrMetallicRoughness"]["baseColorFactor"][:3] for m in materials]
+        self.assertEqual(colors, [[1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, 1.0, 0.0]])
+
     def test_a_layer_that_is_not_there_reads_as_no_materials(self):
         doc = UsdMaterials.read(os.path.join(self.out, "missing.usda"))
         self.assertEqual(doc["materials"], [])

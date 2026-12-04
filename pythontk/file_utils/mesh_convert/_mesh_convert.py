@@ -2726,8 +2726,8 @@ class MeshConvert(HelpMixin):
         ``materialBind`` subset a primitive wearing its bound material, UVs
         flipped to glTF's top-left origin, an instance's mesh written once and
         reused, a transform holding one unmoved mesh as that mesh's node, and
-        each ``LOD`` variant set a ``MSFT_lod`` group. The materials are what
-        ``UsdMaterials.read`` reads back, their maps embedded. Static: time
+        each ``LOD`` variant set a ``MSFT_lod`` group. The materials are the
+        ones its meshes wear, as ``UsdMaterials`` reads them, their maps embedded. Static: time
         samples, skeletons and point instancers are not carried, and said.
         Needs ``pxr`` (``pythontk[usd]``, or a host's own).
 

@@ -1,6 +1,9 @@
 # pythontk — Changelog
 
 ## 2026
+- **2026-12-04 -- Fixed: materials of one name stay apart in `usd_to_glb` and `UsdMaterials.read`; added `UsdMaterials.read_material` (`file_utils/usd/materials.py`, `file_utils/mesh_convert/_usd2glb.py`).** Both kept one material per name, so in a stage composed of assets that each name a material alike (two `Looks/Metal`), the second was dropped and its meshes wore the first one's look. `read` now reads each Material prim once (an instance's once, however often it is placed). `usd_to_glb` reads a material when a mesh first binds it, by prim, so the GLB holds the materials its meshes wear, and an unbound look's maps are no longer embedded. `read_material` reads one prim into a glTF document; `read` is built on it.
+  - Test(s): `tests/test_usd_materials.py` new `test_each_material_prim_is_read_once`; `tests/test_usd2glb.py` new `test_each_mesh_wears_its_own_material_of_a_shared_name` (both failed before); the affected modules pass (pythontk 25 modules, 1,920 passed, 10 skipped; material_corpus 10 passed, 1 xfailed; unity_e2e passed).
+
 - **2026-12-04 -- Fixed: placements of one name each keep their LOD group in a GLB (`file_utils/mesh_convert/glb/lods.py`).** `GlbLods.apply` keyed each node by its name path, so sibling nodes of one name (a CAD assembly's placements of a part share their record's name, the display name `usd_to_glb` writes) pooled their levels into one malformed group: no `MSFT_lod` was written, and every level of every placement drew at once. Nodes are keyed by index now; a level is still read by its name.
   - Test(s): `tests/test_glb_lods.py` new `test_placements_of_one_name_each_state_their_group`; `tests/test_usd2glb.py` new `test_placements_of_one_name_each_keep_their_lod_group` (both failed before); the LOD, `usd_to_glb` and `LodChain` suites pass (116).
 

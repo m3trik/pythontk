@@ -300,6 +300,38 @@ class TestStage(unittest.TestCase):
         self.assertEqual(len(lod0), 2)
         self.assertTrue(all("MSFT_lod" in n.get("extensions", {}) for n in lod0), lod0)
 
+    def test_each_mesh_wears_its_own_material_of_a_shared_name(self):
+        """Each asset of a composed stage may name its material alike (two
+        Looks/Metal): each mesh wears its own (2026-12-04 review: both wore
+        the first). A look no mesh wears is left out, with its maps."""
+        from pxr import Gf, Sdf, Usd, UsdGeom, UsdShade
+
+        path = os.path.join(self.out, "same_material_names.usda")
+        stage = Usd.Stage.CreateNew(path)
+        UsdGeom.SetStageUpAxis(stage, UsdGeom.Tokens.y)
+        UsdGeom.SetStageMetersPerUnit(stage, 1.0)
+        for asset, rgb in (("A", (1, 0, 0)), ("B", (0, 0, 1)), ("C", (0, 1, 0))):
+            material = UsdShade.Material.Define(stage, f"/{asset}/Looks/Metal")
+            surface = UsdShade.Shader.Define(stage, f"/{asset}/Looks/Metal/surface")
+            surface.CreateIdAttr("UsdPreviewSurface")
+            surface.CreateInput("diffuseColor", Sdf.ValueTypeNames.Color3f).Set(Gf.Vec3f(*rgb))
+            material.CreateSurfaceOutput().ConnectToSource(surface.ConnectableAPI(), "surface")
+            if asset == "C":
+                continue  # a look no mesh wears
+            body = UsdGeom.Mesh.Define(stage, f"/{asset}/{asset.lower()}_body")
+            body.CreatePointsAttr([(0, 0, 0), (1, 0, 0), (0, 1, 0)])
+            body.CreateFaceVertexCountsAttr([3])
+            body.CreateFaceVertexIndicesAttr([0, 1, 2])
+            UsdShade.MaterialBindingAPI.Apply(body.GetPrim()).Bind(material)
+        stage.GetRootLayer().Save()
+        gltf, _ = _read_glb(ptk.MeshConvert.usd_to_glb(path, os.path.join(self.out, "same_material_names.glb")))
+        worn = {
+            mesh["name"]: gltf["materials"][mesh["primitives"][0]["material"]]["pbrMetallicRoughness"]["baseColorFactor"][:3]
+            for mesh in gltf["meshes"]
+        }
+        self.assertEqual(worn, {"a_body": [1.0, 0.0, 0.0], "b_body": [0.0, 0.0, 1.0]})
+        self.assertEqual(len(gltf["materials"]), 2)
+
     def test_the_materials_are_what_usd_materials_reads_their_maps_embedded(self):
         painted = next(m for m in self.gltf["materials"] if m["name"] == "painted")
         texture = self.gltf["textures"][painted["pbrMetallicRoughness"]["baseColorTexture"]["index"]]
