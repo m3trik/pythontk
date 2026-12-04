@@ -256,7 +256,8 @@ class TestWriteAndRead(_ProjectCase):
         old = self._file("old", "t_bake_cache_x_0123abcd.bk", data=b"{}")
         with open(old + ".source.json", "w") as fh:
             json.dump({"source": "C:/somewhere/hero.fbx"}, fh)
-        self.assertEqual(self.bakes.source_of(old), "C:/somewhere/hero.fbx")
+        with self.assertWarns(DeprecationWarning):
+            self.assertEqual(self.bakes.source_of(old), "C:/somewhere/hero.fbx")
         self.assertIsNone(self.bakes.source_of(""))
 
     def test_a_legacy_sidecar_is_read_under_a_notice_that_names_its_release(self):

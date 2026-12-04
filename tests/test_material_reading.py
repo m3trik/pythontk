@@ -226,36 +226,39 @@ class TestTheOlderEntry(unittest.TestCase):
     def _old(self, files, slots, **more):
         return dict({"name": "Crate", "shader_type": "principled_bsdf", "fbx_material": "Crate", "objects": ["body"], "files": files, "slots": slots}, **more)
 
+    def _read(self, files, slots, **more):
+        """An entry of the older shape, read under its notice."""
+        with self.assertWarns(DeprecationWarning):
+            return MaterialReading.from_entry(self._old(files, slots, **more))
+
     def test_an_entry_of_this_shape_is_itself(self):
         entry = MaterialReading.entry(TestTheEntry.READING, files=["C:/t/x.png"], objects=["body"])
         self.assertEqual(MaterialReading.from_entry(entry), entry)
 
     def test_a_slot_whose_file_names_no_type_is_a_stated_map(self):
-        read = MaterialReading.from_entry(self._old(["C:/t/crate.png"], {"baseColor": "C:/t/crate.png"}))
+        read = self._read(["C:/t/crate.png"], {"baseColor": "C:/t/crate.png"})
         self.assertEqual(read["maps"], [{"channel": "baseColor", "file": "C:/t/crate.png"}])
         self.assertNotIn("files", read)
         self.assertEqual(MaterialReading.check(read), [])
 
     def test_a_slot_whose_file_names_a_type_is_left_to_the_name(self):
         """The name stood over the slot: a packed map wired into the metallic input is still its packing."""
-        read = MaterialReading.from_entry(self._old(["C:/t/Crate_MSAO.png"], {"metallic": "C:/t/Crate_MSAO.png"}))
+        read = self._read(["C:/t/Crate_MSAO.png"], {"metallic": "C:/t/Crate_MSAO.png"})
         self.assertEqual(read["maps"], [])
         self.assertEqual(read["files"], ["C:/t/Crate_MSAO.png"])
 
     def test_a_slot_a_named_file_already_holds_is_not_stated(self):
-        read = MaterialReading.from_entry(
-            self._old(["C:/t/Crate_BaseColor.png", "C:/t/crate.png"], {"baseColor": "C:/t/crate.png"})
-        )
+        read = self._read(["C:/t/Crate_BaseColor.png", "C:/t/crate.png"], {"baseColor": "C:/t/crate.png"})
         self.assertEqual(read["maps"], [])
         self.assertEqual(read["files"], ["C:/t/Crate_BaseColor.png", "C:/t/crate.png"])
 
     def test_what_bound_it_is_read_by_its_newer_name(self):
-        read = MaterialReading.from_entry(self._old([], {}, fbx_material="Crate_fbxsafe", shader_type="gltf_pbr"))
+        read = self._read([], {}, fbx_material="Crate_fbxsafe", shader_type="gltf_pbr")
         self.assertEqual(read["carrier_material"], "Crate_fbxsafe")
         self.assertEqual((read["family"], read["shader_type"], read["objects"]), ("pbr", "gltf_pbr", ["body"]))
         self.assertNotIn("slots", read)
         self.assertNotIn("fbx_material", read)
-        self.assertNotIn("carrier_material", MaterialReading.from_entry(self._old([], {})))
+        self.assertNotIn("carrier_material", self._read([], {}))
 
     def test_the_older_shape_is_read_under_a_notice_that_names_its_release(self):
         """Its window is a version the release gate holds (``Deprecation``), not a
@@ -268,7 +271,7 @@ class TestTheOlderEntry(unittest.TestCase):
             MaterialReading.from_entry(MaterialReading.entry(TestTheEntry.READING))
 
     def test_a_host_shaders_entry_reads_as_the_pbr_family(self):
-        self.assertEqual(MaterialReading.from_entry(self._old([], {}, shader_type="StingrayPBS"))["family"], "pbr")
+        self.assertEqual(self._read([], {}, shader_type="StingrayPBS")["family"], "pbr")
 
 
 class TestPlacement(unittest.TestCase):
@@ -406,7 +409,8 @@ class TestPlacement(unittest.TestCase):
             "files": ["C:/t/Crate_Normal.png", "C:/t/crate.png"],
             "slots": {"normal": "C:/t/Crate_Normal.png", "baseColor": "C:/t/crate.png"},
         }
-        placed = MaterialReading.placement(old)
+        with self.assertWarns(DeprecationWarning):
+            placed = MaterialReading.placement(old)
         self.assertEqual(placed["named"], ["C:/t/Crate_Normal.png"])
         self.assertEqual(placed["stated"], [{"channel": "baseColor", "file": "C:/t/crate.png"}])
 
