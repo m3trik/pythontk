@@ -1,6 +1,9 @@
 # pythontk — Changelog
 
 ## 2026
+- **2026-12-04 -- Docs: the material graph, the walk and the corpus's PNG writer name what they weighed (`core_utils/engines/scene_export/material_graph.py`, `material_walk.py`, `material_corpus.py`).** CODE_STANDARD section 15 asks code that builds what an open standard covers to say why. A capture keeps a host's node types as plain data, because MaterialX and UsdShade each state a graph in a node library of their own and a capture is rebuilt in the host that saved it; the walk reads a host's dump through a small table, where MaterialX would be a new dependency for its nine node kinds; the corpus writes its one-color PNGs by hand, because the hosts' Python ships no Pillow. Where a material leaves its host, `MaterialReading` carries it in OpenPBR's and `UsdUVTexture`'s terms.
+  - Test(s): docstrings only; the 25 affected pythontk modules pass (2280, 2 skipped).
+
 - **2026-12-04 -- Added: `ImgUtils.ensure_pot` and `generate_mipmaps` take `resize_image`'s `normal_map` and `alpha_is_transparency` (`img_utils/_img_utils.py`).** Neither could be told what a map holds, so a normal map came back with its texels off unit length and a cutout with its edge darkened by the black under its holes. Told, both resample through `resize_image`, which renormalizes a normal map and fills the color under a cutout's holes first; untold, they resize as before.
   - Test(s): `tests/test_img.py` new `test_pot_and_mips_renormalize_a_normal_map_when_told` and `test_pot_and_mips_keep_the_edge_when_told` (red first: neither function took the option; each also holds the untold resize's error, over 0.1 off unit length and over 20 levels darker at the edge); the 25 affected pythontk modules pass (2280, 2 skipped).
 

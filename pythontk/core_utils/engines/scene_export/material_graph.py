@@ -30,6 +30,15 @@ is common is the structure:
 A host maps this onto the walk's graph (:class:`~pythontk.MaterialWalk`) with a
 small table of its own node types, so the reading of a network and the saving
 of one start from the same capture.
+
+Weighed (CODE_STANDARD section 15): MaterialX and UsdShade, the open forms of
+a shading graph. Each states a graph in a node library of its own (MaterialX's
+standard nodes, a renderer's registry for UsdShade), so a host's node types
+would reach either only through a definition written for each, and come back
+whole only where both ends hold it. A capture is rebuilt in the host that
+saved it, so it keeps the host's words, as plain data. Where a material leaves
+its host the open terms carry it: :class:`~pythontk.MaterialReading` states it
+in OpenPBR's channels and ``UsdUVTexture``'s terms, for USD and glTF.
 """
 
 from dataclasses import dataclass

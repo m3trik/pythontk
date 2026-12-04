@@ -275,7 +275,10 @@ class MaterialCorpus:
 
     @staticmethod
     def _png(rgba: bytes, size: int) -> bytes:
-        """A *size* x *size* PNG of one color."""
+        """A *size* x *size* PNG of one color, written by hand: a host's
+        builder writes the case images inside the host, whose own Python ships
+        no Pillow (neither Maya 2025's nor Blender 5.1's), and one color needs
+        only the format's three chunks."""
 
         def chunk(kind: bytes, data: bytes) -> bytes:
             body = kind + data

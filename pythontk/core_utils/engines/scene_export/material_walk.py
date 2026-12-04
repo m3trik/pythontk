@@ -53,6 +53,12 @@ capture of a material (a :class:`~pythontk.MaterialGraph` document that kept
 its files) onto it, by a table of the host's own node types. The same table
 says which input of a shader holds which value, so one row reads a shader's
 values (:meth:`MaterialWalk.graph`) and sets them (:meth:`MaterialWalk.inputs`).
+
+Weighed (CODE_STANDARD section 15): a MaterialX document as the walk's input.
+The walk needs its nine kinds, which a host's dump maps its own nodes onto
+with a small table; MaterialX would be a new dependency of pythontk (numpy and
+Pillow are its only ones) for the same nine nodes. What the walk returns is
+in the open terms (:class:`~pythontk.MaterialReading`).
 """
 
 from typing import Any, Dict, List, Mapping, Optional, Tuple
