@@ -59,6 +59,67 @@ class TestTheStatement(unittest.TestCase):
     def test_a_type_outside_usdlux_is_an_error(self):
         self.assertFalse(LightStatement.validate({"type": "PointLight"}).ok)
 
+    def test_a_value_that_is_no_light_is_an_error(self):
+        """A size below 0, a rect, disk or cylinder with no area, a cone's
+        softness outside 0 to 1 or angle outside (0, 180], a temperature at
+        or below 0 kelvin, and a number that is not finite are no light.
+        Added: 2026-12-05"""
+        nan, inf = float("nan"), float("inf")
+        for bad, said in (
+            ({"type": "SphereLight", "radius": -0.1}, "radius"),
+            ({"type": "SphereLight", "radius": inf}, "radius"),
+            ({"type": "RectLight", "width": -1.0, "height": -1.0}, "width"),
+            ({"type": "RectLight", "width": 0.0, "height": 1.0}, "area"),
+            ({"type": "RectLight", "height": 0.0}, "area"),  # its width UsdLux's 1
+            ({"type": "DiskLight", "radius": 0.0}, "area"),
+            ({"type": "CylinderLight", "radius": 0.0}, "area"),
+            ({"type": "CylinderLight", "length": 0.0}, "area"),
+            ({"type": "DistantLight", "angle": -0.5}, "angle"),
+            ({"type": "SphereLight", "shaping:cone:softness": 1.5}, "softness"),
+            ({"type": "SphereLight", "shaping:cone:softness": -0.1}, "softness"),
+            ({"type": "SphereLight", "shaping:cone:angle": 0.0}, "cone:angle"),
+            ({"type": "SphereLight", "shaping:cone:angle": 181.0}, "cone:angle"),
+            ({"type": "SphereLight", "colorTemperature": 0.0}, "colorTemperature"),
+            ({"type": "SphereLight", "intensity": nan}, "intensity"),
+            ({"type": "SphereLight", "exposure": inf}, "exposure"),
+            ({"type": "SphereLight", "diffuse": nan}, "diffuse"),
+            ({"type": "SphereLight", "color": [1.0, nan, 0.0]}, "color"),
+        ):
+            with self.subTest(light=bad):
+                errors = LightStatement.validate(bad).errors
+                self.assertTrue(errors, bad)
+                self.assertTrue(any(said in e for e in errors), errors)
+
+    def test_a_light_at_its_ranges_ends_fits(self):
+        """A point (radius 0), a hard sun (angle 0), a cone past 90 degrees
+        (UsdLux allows it, to 180) and the softness's ends are lights."""
+        for good in (
+            {"type": "SphereLight", "radius": 0.0, "treatAsPoint": True},
+            {"type": "DistantLight", "angle": 0.0},
+            {"type": "SphereLight", "shaping:cone:angle": 180.0, "shaping:cone:softness": 1.0},
+            {"type": "SphereLight", "shaping:cone:angle": 120.0, "shaping:cone:softness": 0.0},
+            {"type": "RectLight", "width": 0.01, "height": 2.0},
+            {"type": "CylinderLight", "radius": 0.01, "length": 2.0},
+            {"type": "SphereLight", "colorTemperature": 1000.0, "attrs": {"host": {"x": float("inf")}}},
+        ):
+            with self.subTest(light=good):
+                res = LightStatement.validate(good)
+                self.assertEqual((res.errors, res.warnings), ([], []))
+
+    def test_its_json_schema_carries_each_range(self):
+        properties = LightStatement.json_schema()["properties"]
+        for key in ("radius", "width", "height", "length", "angle"):
+            self.assertEqual(properties[key]["minimum"], 0, key)
+        self.assertEqual(
+            (properties["shaping:cone:angle"]["exclusiveMinimum"], properties["shaping:cone:angle"]["maximum"]),
+            (0, 180),
+        )
+        self.assertEqual(
+            (properties["shaping:cone:softness"]["minimum"], properties["shaping:cone:softness"]["maximum"]),
+            (0, 1),
+        )
+        self.assertEqual(properties["colorTemperature"]["exclusiveMinimum"], 0)
+
     def test_a_key_left_out_is_usdluxs_fallback(self):
         self.assertEqual(LightStatement.fallback("DistantLight", "intensity"), 50000.0)
         self.assertEqual(LightStatement.fallback("SphereLight", "intensity"), 1.0)

@@ -22,12 +22,15 @@ table's (``ptk.LightFactors``, ``light_factors.py``).
 No USD library is imported here, at any time.
 """
 
+import math
 from dataclasses import dataclass
 from typing import Any, ClassVar, Dict, Tuple
 
 from pythontk.core_utils.schema_spec import SchemaSpec, ValidationResult
 
 _field = SchemaSpec.spec_field
+#: A size or an angle: none below 0 (JSON Schema's keywords, ``spec_field(bounds=)``).
+_NOT_NEGATIVE = {"minimum": 0}
 
 
 @dataclass
@@ -90,6 +93,14 @@ class LightStatement(SchemaSpec):
     }
     #: Keys USD holds as plain attributes, not inputs (:meth:`usd_attribute`).
     ATTRIBUTES = ("treatAsPoint",)
+    #: The sizes whose product is a light's emitting surface, by type: a type
+    #: here with a resolved size of 0 has no area, so is no light (a
+    #: SphereLight of radius 0 is a point, a DistantLight has no surface).
+    AREAS: ClassVar[Dict[str, Tuple[str, ...]]] = {
+        "RectLight": ("width", "height"),
+        "DiskLight": ("radius",),
+        "CylinderLight": ("radius", "length"),
+    }
 
     type: str = _field(help="The UsdLux type.", required=True, choices=TYPES)
     intensity: float = _field(help="Intensity, nits.")
@@ -109,24 +120,32 @@ class LightStatement(SchemaSpec):
     color_temperature: float = _field(
         help="Color temperature, kelvin: USD's own blackbody, at the luminance of white.",
         key="colorTemperature",
+        bounds={"exclusiveMinimum": 0},
     )
     diffuse: float = _field(help="Its diffuse contribution's multiplier.")
     specular: float = _field(help="Its specular contribution's multiplier.")
     shadow_enable: bool = _field(help="Whether it casts shadows.", key="shadow:enable")
-    radius: float = _field(help="A SphereLight's, DiskLight's or CylinderLight's radius, meters.")
+    radius: float = _field(
+        help="A SphereLight's, DiskLight's or CylinderLight's radius, meters.",
+        bounds=_NOT_NEGATIVE,
+    )
     treat_as_point: bool = _field(
         help="A SphereLight renderers may treat as a point (radius 0).",
         key="treatAsPoint",
     )
-    width: float = _field(help="A RectLight's width (its local X), meters.")
-    height: float = _field(help="A RectLight's height (its local Y), meters.")
-    length: float = _field(help="A CylinderLight's length (its local X), meters.")
-    angle: float = _field(help="A DistantLight's angular diameter, degrees.")
+    width: float = _field(help="A RectLight's width (its local X), meters.", bounds=_NOT_NEGATIVE)
+    height: float = _field(help="A RectLight's height (its local Y), meters.", bounds=_NOT_NEGATIVE)
+    length: float = _field(help="A CylinderLight's length (its local X), meters.", bounds=_NOT_NEGATIVE)
+    angle: float = _field(help="A DistantLight's angular diameter, degrees.", bounds=_NOT_NEGATIVE)
     shaping_cone_angle: float = _field(
-        help="A cone's half angle, degrees (a spot).", key="shaping:cone:angle"
+        help="A cone's half angle, degrees (a spot): past 0, to 180 (UsdLux allows a cone past 90).",
+        key="shaping:cone:angle",
+        bounds={"exclusiveMinimum": 0, "maximum": 180},
     )
     shaping_cone_softness: float = _field(
-        help="A cone's soft edge, 0 (hard) to 1.", key="shaping:cone:softness"
+        help="A cone's soft edge, 0 (hard) to 1.",
+        key="shaping:cone:softness",
+        bounds={"minimum": 0, "maximum": 1},
     )
     attrs: Dict[str, Dict[str, Any]] = _field(
         help="What only a host states: {host: {attribute: value}}, by the host's names."
@@ -167,14 +186,52 @@ class LightStatement(SchemaSpec):
 
     @classmethod
     def validate(cls, data: Any) -> ValidationResult:
-        """:meth:`SchemaSpec.validate`, and a key another type has is an error."""
+        """:meth:`SchemaSpec.validate` (each declared range among it), and what
+        is no light: a key another type has, a number that is not finite (a
+        color's components too; ``attrs`` are the host's own), and a rect,
+        disk or cylinder with no area (:attr:`AREAS`, each size resolved)."""
         res = super().validate(data)
-        if isinstance(data, dict) and data.get("type") in cls.TYPES:
-            own = set(cls.SIZES[data["type"]])
-            for key in data:
-                if any(key in sizes for sizes in cls.SIZES.values()) and key not in own:
-                    res.errors.append(f"{key}: a {data['type']} has no {key}")
-                elif key in cls.SHAPING and data["type"] == "DistantLight":
-                    res.errors.append(f"{key}: a DistantLight has no cone")
+        if not isinstance(data, dict):
+            return res
+        specs = cls._specs()
+        for key in cls.COMMON:
+            if specs[key].get("bounds"):
+                continue  # its range says it, finite or not
+            value = data.get(key)
+            if isinstance(value, (list, tuple)) and not all(
+                cls._finite(v) for v in value
+            ):
+                res.errors.append(f"{key}: {list(value)!r} holds a number that is not finite")
+            elif isinstance(value, float) and not math.isfinite(value):
+                res.errors.append(f"{key}: {value!r} is not a finite number")
+        light_type = data.get("type")
+        if light_type not in cls.TYPES:
+            return res
+        own = set(cls.SIZES[light_type])
+        for key in data:
+            if any(key in sizes for sizes in cls.SIZES.values()) and key not in own:
+                res.errors.append(f"{key}: a {light_type} has no {key}")
+            elif key in cls.SHAPING and light_type == "DistantLight":
+                res.errors.append(f"{key}: a DistantLight has no cone")
+        flat = [
+            key
+            for key in cls.AREAS.get(light_type, ())
+            if cls._finite(size := data.get(key, cls.fallback(light_type, key)))
+            and size == 0
+        ]
+        if flat:
+            res.errors.append(
+                f"{', '.join(flat)}: a {light_type} of {' and '.join(f'{k} 0' for k in flat)} "
+                "has no area, so is no light"
+            )
         return res
+
+    @staticmethod
+    def _finite(value: Any) -> bool:
+        """Whether *value* is a number that is finite (a bool is no number)."""
+        return (
+            isinstance(value, (int, float))
+            and not isinstance(value, bool)
+            and math.isfinite(value)
+        )
 

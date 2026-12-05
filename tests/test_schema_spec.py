@@ -798,5 +798,64 @@ class DeclaredKeyTest(unittest.TestCase):
             Clash.validate({})
 
 
+@dataclass
+class Ranged(SchemaSpec):
+    """A shape whose numbers fall in a range (an open standard's own)."""
+
+    TYPED = True
+    level: Optional[float] = SchemaSpec.spec_field(
+        help="A level.", bounds={"minimum": 0, "exclusiveMaximum": 1}
+    )
+    angle: Optional[float] = SchemaSpec.spec_field(
+        help="An angle.", key="cone:angle", bounds={"exclusiveMinimum": 0, "maximum": 180}
+    )
+
+
+class BoundsTest(unittest.TestCase):
+    """A number's range is declared once, in JSON Schema's own keywords
+    (``bounds``): ``validate`` holds a value to it and the JSON Schema carries
+    it, so a reader in another language holds the same range. Added: 2026-12-05"""
+
+    def test_a_value_inside_its_range_or_at_an_inclusive_end_fits(self):
+        for data in ({"level": 0}, {"level": 0.999}, {"cone:angle": 180}, {"cone:angle": 1e-9}, {}):
+            with self.subTest(data=data):
+                self.assertEqual(Ranged.validate(data).errors, [])
+
+    def test_a_value_outside_its_range_is_an_error_naming_the_end(self):
+        for data, said in (
+            ({"level": -0.5}, "minimum 0"),
+            ({"level": 1.0}, "below 1"),
+            ({"cone:angle": 0.0}, "above 0"),
+            ({"cone:angle": 180.5}, "maximum 180"),
+        ):
+            with self.subTest(data=data):
+                errors = Ranged.validate(data).errors
+                self.assertEqual(len(errors), 1, errors)
+                self.assertIn(said, errors[0])
+                self.assertTrue(errors[0].startswith(next(iter(data))), errors)
+
+    def test_a_number_that_is_not_finite_is_in_no_range(self):
+        for value in (float("nan"), float("inf"), -float("inf")):
+            with self.subTest(value=value):
+                errors = Ranged.validate({"level": value}).errors
+                self.assertEqual(len(errors), 1, errors)
+                self.assertIn("finite", errors[0])
+
+    def test_a_value_that_is_no_number_is_the_type_checks_alone(self):
+        errors = Ranged.validate({"level": "high"}).errors
+        self.assertEqual(errors, ["level: expected number, got string"])
+        self.assertEqual(Ranged.validate({"level": None}).errors, [])
+
+    def test_the_json_schema_carries_the_range(self):
+        properties = Ranged.json_schema()["properties"]
+        self.assertEqual((properties["level"]["minimum"], properties["level"]["exclusiveMaximum"]), (0, 1))
+        self.assertEqual((properties["cone:angle"]["exclusiveMinimum"], properties["cone:angle"]["maximum"]), (0, 180))
+        json.dumps(Ranged.json_schema())
+
+    def test_a_keyword_that_is_no_range_is_refused_where_it_is_declared(self):
+        with self.assertRaises(SchemaError):
+            SchemaSpec.spec_field(help="x", bounds={"min": 0})
+
+
 if __name__ == "__main__":
     unittest.main()

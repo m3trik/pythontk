@@ -51,6 +51,7 @@ import copy
 import dataclasses
 import enum
 import logging
+import math
 import os
 import types
 import typing
@@ -86,6 +87,14 @@ _OBJECT_ORIGINS = (dict, collections.abc.Mapping, collections.abc.MutableMapping
 # The JSON Schema keyword for each scalar annotation -- bool BEFORE int, which
 # it subclasses.
 _SCALARS = (("boolean", bool), ("integer", int), ("number", float), ("string", str))
+# JSON Schema's numeric range keywords (``spec_field(bounds=)``): each with the
+# test a number in range passes, and how an error names the end it missed.
+_BOUNDS = {
+    "minimum": (lambda v, end: v >= end, "below its minimum {end}"),
+    "maximum": (lambda v, end: v <= end, "above its maximum {end}"),
+    "exclusiveMinimum": (lambda v, end: v > end, "not above {end}"),
+    "exclusiveMaximum": (lambda v, end: v < end, "not below {end}"),
+}
 
 
 class SchemaError(ValueError):
@@ -371,7 +380,8 @@ class _SchemaSpecInternal(object):
     def _object_schema(cls, spec: type, defs: Dict[str, Any]) -> Dict[str, Any]:
         """*spec* as a JSON Schema object: its fields' types from their
         annotations (a ``nested=`` schema from its metadata), ``help`` as each
-        description, ``choices`` as each enum, the required keys.
+        description, ``choices`` as each enum, ``bounds`` beside the type, the
+        required keys.
 
         Raises:
             SchemaError: A typed spec whose annotation and ``nested=`` name
@@ -395,6 +405,8 @@ class _SchemaSpecInternal(object):
                 fragment = dict(hinted)
             if m["choices"] is not None:
                 fragment["enum"] = list(m["choices"])
+            if m.get("bounds"):
+                fragment.update(m["bounds"])
             if m["help"]:
                 fragment["description"] = m["help"]
             if m.get("readers"):
@@ -450,6 +462,23 @@ class _SchemaSpecInternal(object):
                 if arg is not type(None) and cls._specs_in(arg):
                     return cls._pruned_value(arg, value, path, dropped)
         return value
+
+    @staticmethod
+    def _bound_errors(meta: Dict[str, Any], value: Any) -> List[str]:
+        """How a number *value* misses its field's ``bounds``: none for a value
+        that is no number (the type check's) or a field with none; a number
+        that is not finite is in no range."""
+        bounds = meta.get("bounds")
+        if not bounds or isinstance(value, bool) or not isinstance(value, (int, float)):
+            return []
+        if not math.isfinite(value):
+            return [f"{value!r} is not a finite number"]
+        return [
+            f"{value!r} is {said.format(end=end)}"
+            for keyword, end in bounds.items()
+            for passes, said in (_BOUNDS[keyword],)
+            if not passes(value, end)
+        ]
 
     @staticmethod
     def _is_whole(value: Any) -> bool:
@@ -790,9 +819,9 @@ class SchemaSpec(_SchemaSpecInternal):
         """Validate a raw ``dict`` against this schema.
 
         Errors: not-a-mapping, missing required key, bad ``choices`` value,
-        nested-schema errors, anything a field's ``validate`` callable
-        reports, and -- on a :attr:`TYPED` schema -- a value its annotation
-        does not admit.  Warnings: unrecognized top-level keys
+        a number outside its ``bounds`` (or not finite), nested-schema errors,
+        anything a field's ``validate`` callable reports, and -- on a
+        :attr:`TYPED` schema -- a value its annotation does not admit.  Warnings: unrecognized top-level keys
         (``_``-prefixed keys are reserved for annotations and skipped).
         """
         res = ValidationResult()
@@ -834,6 +863,9 @@ class SchemaSpec(_SchemaSpecInternal):
                     res.errors.append(f"{name}: expected a mapping for nested schema")
             elif cls.TYPED:
                 cls._type_errors(hints.get(name, Any), value, name, res)
+            res.errors.extend(
+                f"{name}: {e}" for e in _SchemaSpecInternal._bound_errors(m, value)
+            )
 
             validator = m["validate"]
             if validator is not None:
@@ -1039,6 +1071,7 @@ class SchemaSpec(_SchemaSpecInternal):
         default_factory: Any = MISSING,
         readers: Sequence[str] = (),
         key: Optional[str] = None,
+        bounds: Optional[Mapping[str, float]] = None,
     ):
         """A :func:`dataclasses.field` carrying schema metadata.
 
@@ -1070,15 +1103,28 @@ class SchemaSpec(_SchemaSpecInternal):
                 (``"shadow:enable"``); every derived form (validation, the
                 JSON Schema, the reference, :meth:`from_dict` /
                 :meth:`to_dict`) speaks it. ``None``: the field's name.
+            bounds: The range a number value falls in, in JSON Schema's own
+                keywords (``minimum``, ``maximum``, ``exclusiveMinimum``,
+                ``exclusiveMaximum``): :meth:`validate` holds a number to
+                them, a number that is not finite failing every range, and
+                :meth:`json_schema` writes them beside the type. A value that
+                is no number is left to the type check.
 
         Raises:
             SchemaError: An extension declared required: what only some
-                readers use cannot be what every file must carry.
+                readers use cannot be what every file must carry; or a
+                *bounds* keyword that is none of JSON Schema's range keywords.
         """
         readers = (readers,) if isinstance(readers, str) else tuple(readers)
         if readers and required:
             raise SchemaError(
                 f"an extension for {', '.join(readers)} cannot be required"
+            )
+        unknown = sorted(set(bounds or ()) - set(_BOUNDS))
+        if unknown:
+            raise SchemaError(
+                f"bounds {', '.join(unknown)}: JSON Schema's range keywords are "
+                f"{', '.join(_BOUNDS)}"
             )
         meta = {
             _META: {
@@ -1090,6 +1136,7 @@ class SchemaSpec(_SchemaSpecInternal):
                 "validate": validate,
                 "readers": readers,
                 "key": key,
+                "bounds": dict(bounds) if bounds else None,
             }
         }
         if default is not MISSING:
