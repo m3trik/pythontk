@@ -67,7 +67,8 @@ class PlateEmitter(NamedTuple):
                 on top of half the plate's thickness — pushing from the CENTER by
                 offset alone leaves the light inside any housing thicker than
                 twice it, where its own geometry blocks it.
-            up_axis: Index of the host's up axis (Blender Z=2, Maya Y=1). Only
+            up_axis: Index of the scene's up axis (Blender Z=2; Maya's
+                ``upAxis``, Y=1 by default). Only
                 consulted for the coplanar case, where "down" is the sole useful
                 answer; an ambiguous plate on another axis keeps +axis, which is
                 arbitrary but deterministic.
