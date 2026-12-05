@@ -93,12 +93,11 @@ class ExportContext:
             timeline's and ship whole.
         unit_scale: The meters one scene unit is in the file this write
             produces -- stated by its WRITER (:attr:`WRITER_UNITS`, filled by
-            the host's ``FbxUtils.export_context``), and the label every
-            producer gives the lengths it records in scene units (a record's
-            ``unit_scale``). No producer converts: the lengths stay as the
-            scene holds them, and the label says what the writer made of
-            them. ``None`` when no writer stated one: the producer labels its
-            record with the scene's unit.
+            the host's ``FbxUtils.export_context``): a writer that converts
+            the unit changes the file's numbers, never this. A producer turns
+            the lengths it reads in scene units into meters by it, the unit
+            every record states (:attr:`SceneRecords.FRAME`). ``None`` when no
+            writer stated one: the producer reads the scene's unit.
         animated: Whether this write carries animation at all -- stated by
             its WRITER, as :attr:`unit_scale` is (the host's
             ``FbxUtils.export_context``: Maya's FBX ``Animation`` include
@@ -192,9 +191,9 @@ class ExportContext:
         return float(rule(float(scene_unit), dict(options or {})))
 
     def unit(self, scene_unit: Callable[[], float]) -> float:
-        """The unit label a producer gives its record: :attr:`unit_scale`, or
-        -- no writer stated one -- *scene_unit()*, the scene's meters per
-        unit, read only then."""
+        """The meters per scene unit a producer turns its lengths into meters
+        by: :attr:`unit_scale`, or -- no writer stated one -- *scene_unit()*,
+        the scene's meters per unit, read only then."""
         return self.unit_scale if self.unit_scale is not None else scene_unit()
 
     PIPELINE = "pipeline"
