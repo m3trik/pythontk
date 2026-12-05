@@ -527,10 +527,54 @@ class TestTheVersion1Upgrade(unittest.TestCase):
         no_key = LightRigPayload.upgrade({"version": 1, "materials": {}}, "bare")[0]
         self.assertEqual(no_key["lights"], [])
 
-    def test_a_light_the_statement_does_not_hold_is_refused_with_its_cure(self):
-        self.assertRefused("photometric", "IES", "photometric", "rebuild")
-        self.assertRefused("ellipse", "OVAL", "ELLIPSE", "rebuild")
-        self.assertRefused("gobo", "PATTERN", "gobo", "rebuild")
+    def test_a_light_the_statement_does_not_hold_is_left_out_and_named(self):
+        """As the design's upgrade says: a light the statement does not hold
+        is left out of the upgraded rig and named in the notice, why and its
+        cure; the rest of the rig upgrades. Changed: 2026-12-05 (the whole
+        rig was refused)."""
+        for name, light, why in (
+            ("photometric", "IES", "photometric"),
+            ("ellipse", "OVAL", "ELLIPSE"),
+            ("gobo", "PATTERN", "gobo"),
+        ):
+            with self.subTest(rig=name):
+                out, notice = LightRigPayload.upgrade(_rig(name), name)
+                self.assertEqual(out["lights"], [])
+                for said in (repr(name), light, why, "left out", "rebuild"):
+                    self.assertIn(said, notice)
+
+    def test_a_rig_with_one_light_the_statement_does_not_hold_stays_loadable(self):
+        """A gobo, textures, filters, a type outside version 1's list and a key
+        version 1 does not declare each leave their light out, named with why
+        and the cure, and the rest upgrades. Added: 2026-12-05"""
+        payload = {
+            "version": 1,
+            "source": {"tool": "look-match"},
+            "lights": [
+                {"name": "PATTERN", "type": "spot", "gobo": "slide.png"},
+                {"name": "PAINTED", "type": "spot", "textures": {"color": "a.png"}},
+                {"name": "FILTERED", "type": "spot", "filters": ["blocker"]},
+                {"name": "STRANGE", "type": "volumeLight"},
+                {"name": "ODD", "type": "point", "glow": 1.0},
+                {"name": "KEY", "type": "point", "intensity": 2.0},
+            ],
+        }
+        out, notice = LightRigPayload.upgrade(payload, "studio")
+        self.assertEqual([light["name"] for light in out["lights"]], ["KEY"])
+        self.assertEqual(out["source"]["host"], self.first)
+        for name, why in (
+            ("PATTERN", "gobo"),
+            ("PAINTED", "textures"),
+            ("FILTERED", "filters"),
+            ("STRANGE", "volumeLight"),
+            ("ODD", "glow"),
+        ):
+            with self.subTest(light=name):
+                said = next((s for s in notice.split("; ") if name in s), "")
+                self.assertIn(why, said, notice)
+        self.assertIn("left out", notice)
+        self.assertIn("save the rig again", notice)
+        self.assertNotIn("KEY", notice)
 
     def test_a_light_through_a_pending_factor_is_refused_by_name(self):
         # A point with normalize off at radius 0 (its radius unsaid): its
@@ -545,6 +589,39 @@ class TestTheVersion1Upgrade(unittest.TestCase):
         self.assertIs(bulb["normalize"], False)
         self.assertClose(bulb["intensity"], 10.0 / math.pi)
         self.assertClose(bulb["radius"], 0.05)
+
+    def test_a_kelvin_whose_blackbody_has_no_blue_upgrades(self):
+        """At or below about 1500 K USD's blackbody has no blue: that channel
+        of the statement's color multiplies zero and is stated as 1.0 (it
+        divided by zero). Added: 2026-12-05"""
+        for kelvin in (1000.0, 1200.0):
+            with self.subTest(kelvin=kelvin):
+                payload = {
+                    "version": 1,
+                    "group": "G",
+                    "host": self.first,
+                    "lights": [{"name": "candle", "type": "point", "pos": [0, 100, 0], "kelvin": kelvin, "intensity": 1000.0}],
+                }
+                out, _notice = LightRigPayload.upgrade(payload, "candle")
+                (light,) = out["lights"]
+                blackbody = ImgUtils.blackbody_rgb(kelvin)
+                self.assertEqual(blackbody[2], 0.0)
+                self.assertEqual(light["color"][2], 1.0)
+                drawn = _rec709(blackbody, "ACEScg")
+                self.assertClose([c * b for c, b in zip(light["color"][:2], blackbody[:2])], drawn[:2])
+                res = LightRigStatement.validate(light)
+                self.assertEqual((res.errors, res.warnings), ([], []))
+
+    def test_a_kelvin_in_the_blackbodys_own_space_is_white(self):
+        """Where the renderer draws in Rec.709, the blackbody's own space, the
+        color is white: nothing is divided. Added: 2026-12-05"""
+        from pythontk.core_utils.engines.lighting._light_rig_upgrade import _LightRigUpgrade
+
+        upgrade = _LightRigUpgrade({"version": 1})
+        upgrade.spec = {"kelvin": {"replaces_color": True}, "rendering_space": "Linear Rec.709"}
+        for kelvin in (1000.0, 4500.0):
+            with self.subTest(kelvin=kelvin):
+                self.assertEqual(upgrade._color("K", [1.0, 1.0, 1.0], True, kelvin), [1.0, 1.0, 1.0])
 
     def test_a_rig_that_names_no_one_host_is_refused(self):
         self.assertRefused("mixed", "pointLight", "POINT")

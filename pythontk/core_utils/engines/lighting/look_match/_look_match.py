@@ -378,7 +378,10 @@ class LookMatch:
         (their manifest ``target``: ``{"node", "attr", "scale"}``); viewer-only
         panels cannot ship and are listed under ``source.viewer_only``.
         ``source.host`` names the host the version 1 specs were read as, and
-        ``source.table`` the light factor table's version.
+        ``source.table`` the light factor table's version; ``source.notices``
+        holds each version 1 spec's upgrade notice (what it assumed, and each
+        light it left out), and a layer whose every light was left out is
+        listed under ``source.unbuilt``.
 
         Parameters:
             gain: Light units per layer unit -- what a bake multiplies a light
@@ -405,7 +408,7 @@ class LookMatch:
         existing = self.layers.stamp.get("existing")
         if existing:
             rig["existing"] = existing
-        viewer_only, unbuilt, hosts = [], [], []
+        viewer_only, unbuilt, hosts, notices = [], [], [], []
 
         def build_material(rig, name, info, weight) -> bool:
             target = info.get("target")
@@ -423,7 +426,8 @@ class LookMatch:
             v1 = {"version": 1, "lights": spec["lights"], "source": {"tool": "look-match"}}
             if "host" in spec:
                 v1["host"] = spec["host"]
-            upgraded, _notice = LightRigPayload.upgrade(v1, f"layer {name}")
+            upgraded, notice = LightRigPayload.upgrade(v1, f"layer {name}")
+            notices.append(notice)
             if upgraded["source"]["host"] not in hosts:
                 hosts.append(upgraded["source"]["host"])
             return upgraded["lights"]
@@ -434,9 +438,12 @@ class LookMatch:
             spec = info.get("spec") or {}
             if not spec.get("lights"):
                 return False
+            lights = statements(name, spec)
+            if not lights:
+                return False  # every light left out, its notice says why
             tint = np.asarray(ImgUtils.kelvin_tint(mix.kelvin(name)), np.float64)
             peak = float(tint.max())
-            for light in statements(name, spec):
+            for light in lights:
                 out = LightRigStatement.whitened(light, gain * weight * peak)
                 out["color"] = [round(float(c / peak), 5) for c in tint]
                 if mix.specular(name) != 1.0:
@@ -464,6 +471,8 @@ class LookMatch:
         }
         if len(hosts) == 1:
             rig["source"]["host"] = hosts[0]
+        if notices:
+            rig["source"]["notices"] = notices
         checked = LightRigPayload.validate(rig)
         if checked.errors:  # a role's lights spelled outside the contract
             raise ValueError(
@@ -673,6 +682,8 @@ class LookMatch:
         print(
             f"{args.out}: {len(rig['lights'])} lights; viewer-only: {rig['source']['viewer_only'] or 'none'}"
         )
+        for notice in rig["source"].get("notices") or ():
+            print(notice)
 
     @classmethod
     def _cli_layers(cls, args) -> None:

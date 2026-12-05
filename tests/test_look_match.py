@@ -147,17 +147,25 @@ class TestLookMatch(unittest.TestCase):
         self.assertAlmostEqual(sum(shares.values()), 1.0, places=5)
         self.assertIn("key", shares)
 
-    def test_a_rig_outside_the_payload_contract_is_refused(self):
-        """The writer holds itself to LightRigPayload: a role's light spelled
-        outside it never reaches a host as a half-built rig."""
+    def test_a_layer_light_no_version_2_light_holds_is_left_out_and_said(self):
+        """A version 1 spec's light the statement does not hold (a type outside
+        version 1's list) is left out by the upgrade, as a library rig's is:
+        its layer builds nothing and is listed ``unbuilt``, and the upgrade's
+        notice rides the rig's ``source.notices``, naming it -- never a light
+        dropped unsaid. Changed: 2026-12-05 (the rig was refused; the notice
+        was discarded)."""
         match = LookMatch.open(self.session)
         frame = match.layers.load("key")
         match.layers.add(
             "laser", frame, spec={"lights": [{"name": "L_X", "type": "laser"}]}
         )
-        with self.assertRaises(ValueError) as ctx:
-            match.to_rig(LightMix({"laser": {"weight": 1.0}}))
-        self.assertIn("laser", str(ctx.exception))
+        rig = match.to_rig(LightMix({"laser": {"weight": 1.0}, "fill": {"weight": 1.0}}))
+        self.assertEqual([light["name"] for light in rig["lights"]], ["L_FILL"])
+        self.assertEqual(rig["source"]["unbuilt"], ["laser"])
+        said = " ".join(rig["source"]["notices"])
+        for text in ("layer laser", "L_X", "laser", "left out"):
+            self.assertIn(text, said)
+        self.assertEqual(LightRigPayload.validate(rig).errors, [])
 
     def test_a_rig_carries_each_light_at_its_weight_gain_and_colour(self):
         """Version 2: each layer's light is its statement (a version 1 spec

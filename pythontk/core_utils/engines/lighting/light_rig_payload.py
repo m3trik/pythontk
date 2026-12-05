@@ -331,8 +331,11 @@ class LightRigPayload(SchemaSpec):
         renders it, its color from that host's rendering space to linear
         Rec.709, its lengths in meters and a spot's cone as its half angle; what
         the statement does not hold rides in its ``attrs`` under the host's
-        name. The rig's other keys are carried, and ``source`` records the host
-        and the table's version. Pure: *payload* is not changed.
+        name. A light the statement does not hold yet (a gobo, textures or
+        filters, a photometric light, a shape UsdLux has none for, a type or a
+        key version 1 does not declare) is left out, the rest upgrading. The
+        rig's other keys are carried, and ``source`` records the host and the
+        table's version. Pure: *payload* is not changed.
 
         Parameters:
             payload: A version 1 rig.
@@ -341,11 +344,13 @@ class LightRigPayload(SchemaSpec):
 
         Returns:
             The version 2 payload, and the notice: one paragraph saying what the
-            upgrade assumed and which lights went through a pending entry.
+            upgrade assumed, which lights went through a pending entry, and
+            each light it left out, with why and the cure.
 
         Raises:
             ValueError: The rig cannot be read as version 2, in one sentence
-                naming it and the cure (a light to rebuild, a ``"host"`` to add).
+                naming it and the cure (a ``"host"`` to add, a light through a
+                factor still pending to rebuild).
         """
         from pythontk.core_utils.engines.lighting._light_rig_upgrade import (
             _LightRigUpgrade,

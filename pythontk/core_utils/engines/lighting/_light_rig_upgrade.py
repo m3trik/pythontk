@@ -8,8 +8,12 @@ rendering space, its lengths in centimeters and its angles in degrees. How
 version 1 spells each host's light is data (``light_rig_v1.json``); which
 host saved a rig is read from its ``host`` key, else its lights' type names,
 else its source tool. A light's host attributes become what the host's version
-2 read states, no more. What cannot be read is refused, naming the rig and the
-cure; what was assumed or left out is said once, in the notice.
+2 read states, no more. A light the statement does not hold yet (a gobo,
+textures or filters, a photometric light, a shape UsdLux has none for, a type
+or a key version 1 does not declare) is left out of the upgraded rig, the rest
+upgrading. What cannot be read otherwise is refused, naming the rig and the
+cure; what was assumed or left out is said once, in the notice, each light
+left out by name with why and its cure.
 """
 
 import copy
@@ -29,6 +33,11 @@ from pythontk.math_utils.quaternion import Quaternion
 
 #: Meters per centimeter: version 1's lengths.
 _CM = 0.01
+
+
+class _LeftOut(Exception):
+    """A light the statement does not hold yet: left out of the upgraded rig,
+    its sentence (the light, why, the cure) said in the notice."""
 
 
 class _LightRigUpgrade(object):
@@ -56,6 +65,8 @@ class _LightRigUpgrade(object):
         self.notes: List[str] = []
         self.colored = False
         self.outside: List[str] = []
+        #: The lights left out, each its sentence (:class:`_LeftOut`).
+        self.left_out: List[str] = []
 
     @classmethod
     def data(cls) -> Dict[str, Any]:
@@ -79,7 +90,12 @@ class _LightRigUpgrade(object):
         if self.payload.get("lights"):
             self.host, why = self._saving_host()
             self.spec = self.data()["hosts"][self.host]
-        lights = [self._light(light) for light in self.payload.get("lights") or []]
+        lights = []
+        for light in self.payload.get("lights") or []:
+            try:
+                lights.append(self._light(light))
+            except _LeftOut as left:
+                self.left_out.append(str(left))
         out: Dict[str, Any] = {"version": 2}
         for key, value in self.payload.items():
             if key not in ("version", "host"):
@@ -167,23 +183,34 @@ class _LightRigUpgrade(object):
             parts.append(
                 f"Colors outside Rec.709, kept unclamped: {', '.join(self.outside)}."
             )
+        if self.left_out:
+            parts.append(
+                "The light statement does not hold these yet, so they are left out "
+                f"(the rig saved again holds the rest alone): {'; '.join(self.left_out)}."
+            )
         return " ".join(parts + self.notes)
 
     # ------------------------------------------------------------------ a light
     def _light(self, light: Dict[str, Any]) -> Dict[str, Any]:
-        """*light* as a version 2 light: its statement, name and transform."""
+        """*light* as a version 2 light: its statement, name and transform.
+
+        Raises:
+            _LeftOut: The statement does not hold it yet (before anything of
+                it is noted).
+        """
         name = light.get("name")
         unknown = sorted(set(light) - self._LIGHT_KEYS)
         if unknown:
-            raise self.refused(
-                f"light {name!r} carries {', '.join(unknown)}, which version 1 does "
-                "not declare: remove them and load it again."
+            raise _LeftOut(
+                f"{name}, which carries {', '.join(unknown)}, which version 1 does not "
+                "declare: remove them from the saved rig and load it again before it "
+                "is saved"
             )
         for key in self._UNSTATED:
             if light.get(key):
-                raise self.refused(
-                    f"light {name!r} carries {key}, which the light statement does not "
-                    "hold yet: rebuild the light without it and save the rig again."
+                raise _LeftOut(
+                    f"{name}, which carries {key}: rebuild the light without it and "
+                    "save the rig again"
                 )
         host, spec = self.host, self.spec
         label = LightFactors.label(host)
@@ -191,25 +218,27 @@ class _LightRigUpgrade(object):
         host_type = spec["neutral_types"].get(kind, kind)
         why = self.data()["refused_types"].get(kind) or LightFactors.refusal(host, host_type)
         if why:
-            raise self.refused(
-                f"light {name!r} is {why}: rebuild it as a point, spot, area or "
-                "directional light, or leave it out, and save the rig again."
+            raise _LeftOut(
+                f"{name}, {why}: rebuild it as a point, spot, area or directional "
+                "light and save the rig again"
             )
         if host_type not in LightFactors.lights(host):
-            raise self.refused(
-                f"light {name!r} is of type {kind!r}, which is no {label} light a rig "
-                f"builds ({', '.join(LightFactors.lights(host))}): rebuild it as one "
-                "and save the rig again."
+            raise _LeftOut(
+                f"{name}, of type {kind!r}, which is no {label} light a rig builds "
+                f"({', '.join(LightFactors.lights(host))}): rebuild it as one and "
+                "save the rig again"
             )
-        noted = [k for k in LightRigLight.NOTES if light.get(k) is not None]
-        if noted:
-            self.notes.append(f"{name}: its {', '.join(noted)} not carried: notes build nothing.")
 
         attrs = copy.deepcopy(light.get("attrs") or {})
         for key, attr in spec["neutral_settings"].items():
             if key in light:  # the neutral name wins, as version 1 built it
                 attrs[attr] = copy.deepcopy(light[key])
         inputs = spec["inputs"]
+        # Its shape first: a shape the statement does not hold leaves it out.
+        statement_type, sizes = self._shape(name, host_type, attrs, light)
+        noted = [k for k in LightRigLight.NOTES if light.get(k) is not None]
+        if noted:
+            self.notes.append(f"{name}: its {', '.join(noted)} not carried: notes build nothing.")
 
         def take(key: str) -> Any:
             attr, default = inputs[key]
@@ -230,7 +259,6 @@ class _LightRigUpgrade(object):
         if enabled and temperature is None:
             temperature = kelvin_spec["default"]
 
-        statement_type, sizes = self._shape(name, host_type, attrs, light)
         # Its radius, read without taking it: a factor may hold only at a radius.
         radius = attrs.get(*inputs["radius"]) if "radius" in inputs else None
         try:
@@ -330,16 +358,20 @@ class _LightRigUpgrade(object):
         self, name: str, host_type: str, attrs: Dict[str, Any], light: Dict[str, Any]
     ) -> Tuple[Optional[str], Dict[str, float]]:
         """``(the statement type, its sizes in meters)`` of an area light, its
-        shape and size attributes taken from *attrs*; ``(None, {})`` for another."""
+        shape and size attributes taken from *attrs*; ``(None, {})`` for another.
+
+        Raises:
+            _LeftOut: A shape the statement does not hold.
+        """
         area = self.spec["areas"].get(host_type)
         if area is None:
             return None, {}
         shape = attrs.pop(area["attr"], area["default"]) if area["attr"] else area["default"]
         if shape not in area["shapes"]:
             why = (area.get("refused") or {}).get(shape, "a shape a version 1 rig does not upgrade")
-            raise self.refused(
-                f"light {name!r} has the {host_type} shape {shape!r}, {why}: rebuild it "
-                "as a rectangle or a disk and save the rig again."
+            raise _LeftOut(
+                f"{name}, of the {host_type} shape {shape!r}, {why}: rebuild it as a "
+                "rectangle or a disk and save the rig again"
             )
         spec = area["shapes"][shape]
         scale = list(light.get("scale") or (1.0, 1.0, 1.0))
@@ -366,8 +398,12 @@ class _LightRigUpgrade(object):
         Where the renderer replaces the color with its temperature, it writes
         the temperature's Rec.709 blackbody as its rendering space's primaries
         (measured: MtoA in ACEScg): the statement's color is what turns USD's
-        blackbody into that, white in a Rec.709 space.
+        blackbody into that, white in a Rec.709 space. A channel the blackbody
+        does not carry (blue, at or below about 1500 K) multiplies zero, so it
+        is stated as 1.0.
         """
+        import numpy as np
+
         from pythontk.img_utils._img_utils import ImgUtils
 
         color = [float(c) for c in color]
@@ -378,9 +414,11 @@ class _LightRigUpgrade(object):
                     f"{name}: its color is not carried: {LightFactors.label(self.host)}'s "
                     "renderer replaces it with its color temperature."
                 )
-            blackbody = ImgUtils.blackbody_rgb(float(temperature))
+            blackbody = np.asarray(ImgUtils.blackbody_rgb(float(temperature)), np.float64)
             rendered = ImgUtils.convert_scene_linear(blackbody, self.spec["rendering_space"])
-            return [float(r) / b for r, b in zip(rendered, blackbody)]
+            if rendered is blackbody:  # drawn in the blackbody's own space
+                return [1.0, 1.0, 1.0]
+            return [float(r) / float(b) if b else 1.0 for r, b in zip(rendered, blackbody)]
         if white:
             return color
 
