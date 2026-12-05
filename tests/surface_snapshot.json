@@ -3039,6 +3039,13 @@
   },
   {
     "kind": "class",
+    "module": "pythontk.core_utils.engines.lighting.light_transfer",
+    "name": "LightMatch",
+    "qualname": "LightMatch",
+    "tier": "root"
+  },
+  {
+    "kind": "class",
     "module": "pythontk.core_utils.engines.lighting.light_layers",
     "name": "LightMix",
     "qualname": "LightMix",
@@ -3098,6 +3105,13 @@
     "module": "pythontk.core_utils.engines.lighting.light_statement",
     "name": "LightStatement",
     "qualname": "LightStatement",
+    "tier": "root"
+  },
+  {
+    "kind": "class",
+    "module": "pythontk.core_utils.engines.lighting.light_transfer",
+    "name": "LightTransfer",
+    "qualname": "LightTransfer",
     "tier": "root"
   },
   {
@@ -4855,6 +4869,13 @@
     "module": "pythontk.file_utils.usd.layers",
     "name": "UsdLayers",
     "qualname": "UsdLayers",
+    "tier": "root"
+  },
+  {
+    "kind": "class",
+    "module": "pythontk.file_utils.usd.lights",
+    "name": "UsdLightPass",
+    "qualname": "UsdLightPass",
     "tier": "root"
   },
   {

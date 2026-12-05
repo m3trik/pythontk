@@ -218,8 +218,11 @@ class TestModelRead(unittest.TestCase):
         it was no truth an anchored hinge keeps either: its translation moves
         as it turns. Added: 2026-11-08"""
         self.assertFalse(hasattr(ArticulationModel, "scale_of"))
-        self.assertTrue(ptk.SceneRecords.ARTICULATION.in_frame)
-        self.assertEqual(ptk.SceneRecords.FRAME.length, "metre")
+        # Lengths in meters, as the frame's; its channels' degrees keep it
+        # out of the frame until its next version (2026-12-05).
+        self.assertFalse(ptk.SceneRecords.ARTICULATION.in_frame)
+        self.assertIn("degrees", ptk.SceneRecords.ARTICULATION.outside_frame)
+        self.assertEqual(ptk.SceneRecords.FRAME.length, "meter")
 
 
 class TestAnchor(unittest.TestCase):
@@ -922,7 +925,7 @@ class TestRecordShape(unittest.TestCase):
         is refused, its version's help naming the fix. Added: 2026-11-08"""
         spec = ptk.SceneRecords.ARTICULATION
         self.assertEqual(spec.version, 2)
-        self.assertTrue(spec.in_frame)
+        self.assertFalse(spec.in_frame)  # its degrees: outside_frame (2026-12-05)
         self.assertTrue(spec.glb_verbatim)
         schema = ptk.ArticulationRecord.json_schema()["$defs"]
         self.assertIn("anchor", schema["ArticulationJoint"]["required"])

@@ -119,6 +119,7 @@ order = [
     "net_utils/preview/kernel",
     "net_utils/preview",
     "file_utils/mesh_convert",
+    "file_utils/usd/lights",
     "core_utils/engines",
     "core_utils/operation_catalog",
     "core_utils/handoff",

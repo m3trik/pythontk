@@ -26,6 +26,12 @@ class TestEntry(unittest.TestCase):
         self.assertEqual(entry["axis_up"], "Y")
         self.assertNotIn("hidden", LightTransfer.entry(["key"], SUN, hidden=False))
 
+    def test_samples_ride_only_when_given(self):
+        """An animated input's samples, in the statement's units. Added: 2026-12-05"""
+        entry = LightTransfer.entry(["key"], POINT, samples={"intensity": [(1, 2.0), (10, 4.0)]})
+        self.assertEqual(entry[LightTransfer.SAMPLES], {"intensity": [[1.0, 2.0], [10.0, 4.0]]})
+        self.assertNotIn(LightTransfer.SAMPLES, LightTransfer.entry(["key"], POINT))
+
     def test_a_statement_that_does_not_validate_is_refused_naming_the_light(self):
         with self.assertRaises(ValueError) as caught:
             LightTransfer.entry(["rig", "key"], {"type": "DistantLight", "radius": 1.0})

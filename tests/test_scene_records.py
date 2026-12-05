@@ -495,7 +495,9 @@ class TestContracts(SceneRecordsCase):
         it, and its version's help names the fix, a re-export."""
         spec = SR.ARTICULATION
         self.assertTrue(spec.glb_verbatim)
-        self.assertTrue(spec.in_frame)
+        # Its lengths are in the frame; its degrees are not (2026-12-05):
+        # ``test_a_record_outside_the_frame_says_what_departs``.
+        self.assertFalse(spec.in_frame)
         self.assertEqual(spec.version, 2)
         self.assertEqual(SR.shape(spec).__name__, "ArticulationRecord")
         self.assertIn("anchor", spec.assembly)
@@ -3352,7 +3354,7 @@ class TestShadowsText(unittest.TestCase):
 
     def test_the_text_rebuilds_the_fade(self):
         """The fade a reader builds from the text alone is
-        ``ShadowProjection.fade`` -- a point source and a sun, a metre and a
+        ``ShadowProjection.fade`` -- a point source and a sun, a meter and a
         centimeter rig's ramp, every term in play.
         Added: 2026-11-07."""
         from pythontk.geo_utils.shadow_projection import ShadowProjection
@@ -3541,11 +3543,62 @@ class TestPublishedContract(SceneRecordsCase):
 
     def test_it_states_the_frame_and_the_transport(self):
         doc = SR.json_schema()
-        self.assertEqual(doc["x-frame"]["length"], "metre")
+        self.assertEqual(doc["x-frame"]["length"], "meter")
         self.assertEqual(doc["x-frame"]["up"], "+Y")
         self.assertEqual(doc["x-frame"]["time"], "second")
         self.assertEqual(doc["x-transport"]["marker"], "curveProxy")
         json.dumps(doc)
+
+    def test_the_frame_states_radians_and_linear_rec709_color(self):
+        """The frame is the one statement of the units every record of ours
+        moves into: glTF's meters, radians and seconds, +Y up, and linear
+        Rec.709 color (the scene data design, section C). Added: 2026-12-05"""
+        frame = SR.json_schema()["x-frame"]
+        self.assertEqual(frame["angle"], "radian")
+        self.assertEqual(frame["color"], "linear Rec.709")
+        self.assertIn("angles in radians", SR.FRAME.text)
+        self.assertIn("colors in linear Rec.709", SR.FRAME.text)
+
+    def test_a_record_outside_the_frame_says_what_departs(self):
+        """A record not yet in the frame moves at its own next version, and
+        the field that said otherwise leaves then (rule 3): its declaration
+        names what departs (``outside_frame``), so the reference renders it.
+        Articulation v2's channels and limits are degrees, so it is not in the
+        frame its lengths are. Added: 2026-12-05"""
+        articulation = SR.ARTICULATION
+        self.assertFalse(articulation.in_frame)
+        self.assertIn("degrees", articulation.outside_frame)
+        self.assertIn("limits", articulation.outside_frame)
+        for spec in (SR.LIGHTMAPS, SR.SHADOWS):
+            with self.subTest(record=spec.key):
+                self.assertFalse(spec.in_frame)
+                self.assertIn("unit_scale", spec.outside_frame)
+        props = SR.json_schema()["properties"]
+        for spec in SR.deliverable():
+            with self.subTest(record=spec.key):
+                if spec.outside_frame:
+                    self.assertEqual(props[spec.key]["x-outside-frame"], spec.outside_frame)
+                else:
+                    self.assertNotIn("x-outside-frame", props[spec.key])
+        with self.assertRaises(ValueError):
+            RecordSpec("x", Scope.DELIVERABLE, 1, owner="Test", description="x", in_frame=True, outside_frame="degrees")
+
+    def test_every_deliverable_says_what_a_usd_export_carries(self):
+        """A USD export states a fact in USD's own schemas or not at all: each
+        deliverable declares which (``usd``), and the reference renders it as
+        its USD column. Added: 2026-12-05"""
+        props = SR.json_schema()["properties"]
+        for spec in SR.deliverable():
+            with self.subTest(record=spec.key):
+                self.assertTrue(spec.usd)
+                self.assertEqual(props[spec.key]["x-usd"], spec.usd)
+        self.assertIn("UsdPreviewSurface", SR.MATERIALS.usd)
+        self.assertIn("variant set", SR.LODS.usd)
+        for spec in (SR.LIGHTMAPS, SR.SHADOWS, SR.HANDOFF, SR.VISIBILITY, SR.SHOTS):
+            with self.subTest(not_carried=spec.key):
+                self.assertTrue(spec.usd.startswith("not carried"))
+        self.assertIn("UsdPhysics", SR.ARTICULATION.usd)
+        self.assertIn("UsdMedia", SR.AUDIO.usd)
 
     def test_the_handoff_is_a_glb_extras_property(self):
         extras = SR.json_schema()["$defs"]["GlbExtras"]["properties"]

@@ -92,6 +92,8 @@ DEFAULT_INCLUDE = {
     "file_utils.usd.asset": ["UsdAsset"],
     # glTF materials (the materials record) as UsdPreviewSurface networks, and back.
     "file_utils.usd.materials": ["UsdMaterials"],
+    # Each light of an exported layer made the light its statement states.
+    "file_utils.usd.lights": ["UsdLightPass"],
     "file_utils.temp_artifacts": ["TempArtifacts", "CachedArtifact", "ScratchTwins"],
     # Batch-rename executor (dry-run + one-record report) shared by the file
     # tenant here and the mayatk / blendertk scene-naming engines.

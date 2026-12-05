@@ -526,6 +526,15 @@ class RecordSpec:
         in_frame: Whether this version states its values in
             :attr:`SceneRecords.FRAME`; a record moves into it with a
             version of its own, and until then its assembly states its units.
+        outside_frame: What this version states outside the frame, which
+            its next version moves into it (the field that says otherwise
+            leaving then): ``""`` for a record in the frame, or one nothing
+            of which is known to depart. Rendered in the reference's frame
+            column (``x-outside-frame``).
+        usd: What a USD export carries for a deliverable record: the USD
+            schema it is written as, else ``"not carried"`` and why (a USD
+            export carries no record of ours as such). Rendered as the
+            reference's USD column (``x-usd``).
     """
 
     key: str
@@ -553,6 +562,8 @@ class RecordSpec:
     clauses: Tuple[Clause, ...] = ()
     nodes: Optional[Tuple[str, Union[str, Tuple[str, ...]]]] = None
     in_frame: bool = False
+    outside_frame: str = ""
+    usd: str = ""
 
     def narrowed(self, payload: Any, nodes: Iterable[str]) -> Any:
         """*payload* with only the entries (:attr:`nodes`) describing a node
@@ -615,6 +626,11 @@ class RecordSpec:
             raise ValueError(
                 f"{self.key!r} is transient, so it is produced for every write: "
                 "declare it Kind.DERIVED."
+            )
+        if self.in_frame and self.outside_frame:
+            raise ValueError(
+                f"{self.key!r} is in the frame, so nothing of it departs: drop "
+                "outside_frame, or declare in_frame False until its next version."
             )
 
     def is_current(self, payload: Any) -> bool:
@@ -866,32 +882,43 @@ _SHADOW_SILHOUETTE = Clause(
 )
 _SHADOW_CLAUSES = (_SHADOW_PLACEMENT, _SHADOW_SILHOUETTE)
 
+#: A deliverable a USD export does not carry (:attr:`RecordSpec.usd`).
+_NO_USD = "not carried: USD has no schema for it and nothing reads it there"
+#: What lightmaps and shadows state outside the frame until their next version.
+_RECORD_UNIT = "lengths in the record's unit, times unit_scale for meters"
+
 
 @dataclass(frozen=True)
 class Frame:
     """The frame every record value is stated in: glTF 2.0's, so a reader in
     any engine converts from one frame, in one place, and never learns which
-    producer wrote a file (:attr:`SceneRecords.FRAME`).
+    producer wrote a file (:attr:`SceneRecords.FRAME`). It is the one
+    statement of the units every record of ours moves into.
 
     A record moves into it with a version of its own and says so
     (:attr:`RecordSpec.in_frame`); until then its assembly states its own
-    units.
+    units, and its declaration what departs (:attr:`RecordSpec.outside_frame`).
+    A statement in an open standard's terms keeps that standard's units (a
+    light's UsdLux nits, stops, kelvin and degrees).
     """
 
-    length: str = "metre"
+    length: str = "meter"
     up: str = "+Y"
     forward: str = "+Z"
     handedness: str = "right"
+    angle: str = "radian"
     rotation: str = "unit quaternion (x, y, z, w)"
     time: str = "second"
+    color: str = "linear Rec.709"
 
     @property
     def text(self) -> str:
         """The frame in one phrase, for the generated references."""
         return (
             f"{self.length}s, {self.handedness}-handed with {self.up} up and "
-            f"{self.forward} forward, rotations as a {self.rotation} and times "
-            f"in {self.time}s (glTF 2.0's frame)"
+            f"{self.forward} forward, angles in {self.angle}s, rotations as a "
+            f"{self.rotation}, times in {self.time}s and colors in "
+            f"{self.color} (glTF 2.0's frame)"
         )
 
 
@@ -1260,6 +1287,7 @@ class SceneRecords:
             "MaterialRecord",
         ),
         export_scoped=True,
+        usd="UsdPreviewSurface networks, written from the record (`UsdMaterials`)",
         assembly=(
             "Every material's inputs are exactly as its 'materials' entry "
             "states them, whatever an importer makes of the file's own "
@@ -1299,6 +1327,10 @@ class SceneRecords:
         kind=Kind.DERIVED,
         consumers=("unity", "glb", "verifier"),
         shape=("pythontk.core_utils.engines.shots.animation_record", "AnimationRecord"),
+        usd=(
+            "not carried: USD has no schema for shots and nothing reads them "
+            "there; the animation is the stage's own time samples"
+        ),
         # Version 3 (2026-11-05): one take per shot, so the takes are the
         # timing and the record keeps only what a clip cannot hold -- v1's
         # 'start', 'end' and 'clip_mode' restated the takes -- and the frame
@@ -1356,6 +1388,7 @@ class SceneRecords:
         consumers=("unity", "glb"),
         shape=("pythontk.audio_utils.audio_record", "AudioRecord"),
         glb_verbatim=True,
+        usd="not carried; UsdMedia's SpatialAudio is the door when a consumer reads it",
         assembly=(
             "Each cue plays its 'sound' in its 'clip' -- the file's take of "
             "that name, or the file's one take when 'clip' is empty (a file "
@@ -1408,6 +1441,8 @@ class SceneRecords:
         glb_verbatim=True,
         export_scoped=True,
         nodes=("objects", "name"),
+        outside_frame=_RECORD_UNIT,
+        usd=_NO_USD,
         assembly=(
             "Each 'objects' entry lights one object with a baked lightmap: "
             "the image 'map' names, wired to no material, read through the "
@@ -1485,6 +1520,8 @@ class SceneRecords:
         glb_verbatim=True,
         export_scoped=True,
         nodes=("planes", "name"),
+        outside_frame=_RECORD_UNIT,
+        usd=_NO_USD,
         assembly=" ".join(
             (_SHADOW_PLANE, _SHADOW_MODEL, _SHADOW_FADE, _SHADOW_HORIZON)
         ),
@@ -1511,6 +1548,7 @@ class SceneRecords:
         shape=("pythontk.file_utils.lod_record", "LodsRecord"),
         export_scoped=True,
         nodes=("groups", "name"),
+        usd="not carried: its levels ride the variant set `LOD`",
         assembly=(
             "Each group's node gets one LOD group over its levels, in order, "
             "each level drawn down to its height on screen, the object culled "
@@ -1525,7 +1563,9 @@ class SceneRecords:
     #: lengths were the file's own and a runtime measured their unit off the
     #: rest pose); and every joint carries an anchor frame its channels turn
     #: and slide in, the identity where a DCC rig nests the joint on its
-    #: pivot. Version 1 is refused: re-export.
+    #: pivot. Version 1 is refused: re-export. Its lengths are the frame's,
+    #: its channels' rotations and limits degrees (2026-12-05: the frame
+    #: states radians), so it is in the frame at version 3.
     ARTICULATION = RecordSpec(
         "articulation",
         Scope.DELIVERABLE,
@@ -1541,7 +1581,11 @@ class SceneRecords:
         consumers=("unity", "glb"),
         shape=("pythontk.geo_utils.articulation.record", "ArticulationRecord"),
         glb_verbatim=True,
-        in_frame=True,
+        outside_frame="its channels' rotations and their limits, in degrees",
+        usd=(
+            "not carried; UsdPhysics joints (in its degrees, converted at the "
+            "writer) are the door when a consumer reads it"
+        ),
         # A rig ships when any of its joints does: an export of one prop of a
         # scene of rigs states that prop's rig alone.
         export_scoped=True,
@@ -1612,6 +1656,7 @@ class SceneRecords:
         # names no node a reader could narrow it by.
         export_scoped=True,
         glb_verbatim=True,
+        usd=_NO_USD,
         assembly=(
             "Render effects over time, per 'tracks' entry on the subtree under "
             "its 'node' and per 'materials' entry on every material of that "
@@ -1663,6 +1708,7 @@ class SceneRecords:
             "pythontk.core_utils.engines.scene_export.handoff_record",
             "HandoffBlock",
         ),
+        usd=_NO_USD,
     )
     #: Keys a scene may still hold for a record retired whole, which nothing
     #: reads: cleared from a carrier (:meth:`SceneStoreBase.migrate`) and
@@ -2709,8 +2755,10 @@ class SceneRecords:
         ``$defs`` holds every shape, and ``GlbExtras`` the blocks a GLB's
         root ``extras`` holds, by the same keys. ``x-frame``,
         ``x-transport`` and ``x-media`` state :attr:`FRAME`,
-        :attr:`TRANSPORT` and :attr:`GLB_MEDIA`, and each record's
-        ``x-in-frame`` whether its version is in the frame. A
+        :attr:`TRANSPORT` and :attr:`GLB_MEDIA`, each record's
+        ``x-in-frame`` whether its version is in the frame (and
+        ``x-outside-frame`` what departs, where its declaration names it),
+        and its ``x-usd`` what a USD export carries for it. A
         reader in any language validates a delivery against it or generates
         its types from it (``m3trik/scripts/sync_scene_records.py`` publishes
         it). A shape one record holds whole and another nests is defined once.
@@ -2753,6 +2801,9 @@ class SceneRecords:
         for spec in cls.deliverable():
             records[spec.key] = entry(spec, cls.shape(spec), spec.version)
             records[spec.key]["x-in-frame"] = spec.in_frame
+            if spec.outside_frame:
+                records[spec.key]["x-outside-frame"] = spec.outside_frame
+            records[spec.key]["x-usd"] = spec.usd
         blocks = {
             spec.key: entry(spec, cls.shape(spec), spec.version)
             for spec in cls.glb_records()

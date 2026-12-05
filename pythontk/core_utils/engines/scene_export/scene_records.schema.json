@@ -1,14 +1,16 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "SceneRecords",
-  "description": "What a deliverable's data_export node holds: each record's JSON under its key. A record whose x-in-frame is true states its values in metres, right-handed with +Y up and +Z forward, rotations as a unit quaternion (x, y, z, w) and times in seconds (glTF 2.0's frame); any other states its units in its assembly. An animated value rides, in an FBX, on a curve proxy per take: a transform named `<target>__<channel>`, the target by its leaf name (no path, no namespace: a reader joins a record's node or material to its curve by that leaf), carrying the `curveProxy` user property, whose `scale.x` holds the curve -- a child of the node for a node channel (visibility, opacity, highlight), of the export's carrier node for a material channel (emission, tint_r, tint_g, tint_b). A node channel plays on its proxy's parent wherever the file carries the proxy; only a track with no proxy joins a node by name, the exact name first, then the one node of its leaf, a tie never guessed; visibility steps. In a GLB it rides on the property itself, per clip, through `KHR_animation_pointer` channels, presence as a stepped scale of the node. A record animating anything else states its own carrier in its assembly. The files the lightmaps record names -- its maps, its probe and the probe's highlight copies -- and the shadows record names -- each plane's horizon map, silhouette and atlas -- ride a GLB that carries the record, each as the bufferView whose glTF `name` is the file's name (the audio record's sounds ride none yet). A reader joins the record's name to that view by file name, both lower-cased (str.lower, toLowerCase); two views that join one name hold neither. The bufferView's `extras.mimeType` states its bytes -- the file itself where a glTF reader reads its format, else a web encoding of it: an HDR lightmap as 8-bit sRGB (`image/png`, `image/webp`, `image/ktx2`) whose decoded linear texels times `extras.scale` (a finite positive number) are the map, an HDR probe or highlight copy as Radiance RGBE (`image/vnd.radiance`). An FBX embeds each file itself, under the same name. A field naming its readers (x-readers) is an optional extension the others ignore.",
+  "description": "What a deliverable's data_export node holds: each record's JSON under its key. A record whose x-in-frame is true states its values in meters, right-handed with +Y up and +Z forward, angles in radians, rotations as a unit quaternion (x, y, z, w), times in seconds and colors in linear Rec.709 (glTF 2.0's frame); any other states its units in its assembly. An animated value rides, in an FBX, on a curve proxy per take: a transform named `<target>__<channel>`, the target by its leaf name (no path, no namespace: a reader joins a record's node or material to its curve by that leaf), carrying the `curveProxy` user property, whose `scale.x` holds the curve -- a child of the node for a node channel (visibility, opacity, highlight), of the export's carrier node for a material channel (emission, tint_r, tint_g, tint_b). A node channel plays on its proxy's parent wherever the file carries the proxy; only a track with no proxy joins a node by name, the exact name first, then the one node of its leaf, a tie never guessed; visibility steps. In a GLB it rides on the property itself, per clip, through `KHR_animation_pointer` channels, presence as a stepped scale of the node. A record animating anything else states its own carrier in its assembly. The files the lightmaps record names -- its maps, its probe and the probe's highlight copies -- and the shadows record names -- each plane's horizon map, silhouette and atlas -- ride a GLB that carries the record, each as the bufferView whose glTF `name` is the file's name (the audio record's sounds ride none yet). A reader joins the record's name to that view by file name, both lower-cased (str.lower, toLowerCase); two views that join one name hold neither. The bufferView's `extras.mimeType` states its bytes -- the file itself where a glTF reader reads its format, else a web encoding of it: an HDR lightmap as 8-bit sRGB (`image/png`, `image/webp`, `image/ktx2`) whose decoded linear texels times `extras.scale` (a finite positive number) are the map, an HDR probe or highlight copy as Radiance RGBE (`image/vnd.radiance`). An FBX embeds each file itself, under the same name. A field naming its readers (x-readers) is an optional extension the others ignore.",
   "x-frame": {
-    "length": "metre",
+    "length": "meter",
     "up": "+Y",
     "forward": "+Z",
     "handedness": "right",
+    "angle": "radian",
     "rotation": "unit quaternion (x, y, z, w)",
-    "time": "second"
+    "time": "second",
+    "color": "linear Rec.709"
   },
   "x-transport": {
     "marker": "curveProxy",
@@ -51,7 +53,8 @@
         "unity",
         "glb"
       ],
-      "x-in-frame": false
+      "x-in-frame": false,
+      "x-usd": "UsdPreviewSurface networks, written from the record (`UsdMaterials`)"
     },
     "animation": {
       "description": "shot definitions -- per shot its clip name, the name of the file's take for it, and what a clip cannot hold: its description and its metadata -- and the scene's frame rate (a scene that animates and declares no shot states the rate alone); the clip name is the join key to the imported animation clip",
@@ -62,7 +65,8 @@
         "glb",
         "verifier"
       ],
-      "x-in-frame": false
+      "x-in-frame": false,
+      "x-usd": "not carried: USD has no schema for shots and nothing reads them there; the animation is the stage's own time samples"
     },
     "audio": {
       "description": "the scene's sounds cut into cues per clip: each the sound (the delivered audio file's name), when it starts and stops in seconds from the clip's start, and where in the sound it starts; the cues are the source's, and what a Unity user adds in the model importer's Events tab is Unity's",
@@ -72,7 +76,8 @@
         "unity",
         "glb"
       ],
-      "x-in-frame": false
+      "x-in-frame": false,
+      "x-usd": "not carried; UsdMedia's SpatialAudio is the door when a consumer reads it"
     },
     "lightmaps": {
       "description": "per-object baked-lightmap records: map file name, scaleOffset, and the object's scene hierarchy (which tells apart objects that share a name); the bake's reflection probe, when it captured one -- its HDR's file name, capture point and projection box -- with copies of it for groups of receivers; and the lights the maps were baked from -- every length times unit_scale is metres",
@@ -82,7 +87,9 @@
         "unity",
         "glb"
       ],
-      "x-in-frame": false
+      "x-in-frame": false,
+      "x-outside-frame": "lengths in the record's unit, times unit_scale for meters",
+      "x-usd": "not carried: USD has no schema for it and nothing reads it there"
     },
     "shadows": {
       "description": "shadow planes: per plane its node name, the source and contact it follows, its horizon map, the projection model's constants and its fade's terms, and its projected silhouette (an extension) -- every length times unit_scale is metres",
@@ -92,7 +99,9 @@
         "unity",
         "glb"
       ],
-      "x-in-frame": false
+      "x-in-frame": false,
+      "x-outside-frame": "lengths in the record's unit, times unit_scale for meters",
+      "x-usd": "not carried: USD has no schema for it and nothing reads it there"
     },
     "lods": {
       "description": "LOD groups: per group its node name, its level nodes (LOD0, the most detailed, first) and each level's switch height, a fraction of the screen's height, the last the cull",
@@ -101,7 +110,8 @@
       "x-readers": [
         "unity"
       ],
-      "x-in-frame": false
+      "x-in-frame": false,
+      "x-usd": "not carried: its levels ride the variant set `LOD`"
     },
     "articulation": {
       "description": "articulated rigs: per rig its joints (node name, parent joint, rest translate and rotation, the anchor frame its channels turn and slide in, rotate order, channels with limits and grab weights) and the parts a hand grabs, each with the joint it rides -- in metres",
@@ -111,7 +121,9 @@
         "unity",
         "glb"
       ],
-      "x-in-frame": true
+      "x-in-frame": false,
+      "x-outside-frame": "its channels' rotations and their limits, in degrees",
+      "x-usd": "not carried; UsdPhysics joints (in its degrees, converted at the writer) are the door when a consumer reads it"
     },
     "render_effects": {
       "description": "which nodes carry an animated render effect -- 'visibility', 'opacity', 'highlight' with its colour stops 'highlight_color' and 'highlight_color_dim' -- and which materials an animated 'emission'; each curve rides the file's animated-value transport, per clip",
@@ -122,7 +134,8 @@
         "glb",
         "verifier"
       ],
-      "x-in-frame": false
+      "x-in-frame": false,
+      "x-usd": "not carried: USD has no schema for it and nothing reads it there"
     },
     "handoff": {
       "description": "the standalone-reader contract: the approved scene part by part and the lighting it was approved under",
@@ -132,7 +145,8 @@
         "glb",
         "unity"
       ],
-      "x-in-frame": false
+      "x-in-frame": false,
+      "x-usd": "not carried: USD has no schema for it and nothing reads it there"
     }
   },
   "$defs": {

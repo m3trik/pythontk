@@ -19,6 +19,9 @@ One entry per light the sending host's read adapter states:
   node's rotation (the FBX route: the exporter reconciles a light's axis,
   measured): the light's -Z and local X in the sender's world axes, and
   which of them is up.
+- ``samples``: only for an input the host animates, ``{key: [[time, value],
+  ...]}`` in the statement's units; a writer converts each sample as it
+  converts the key's value.
 
 Both hosts' bridges write and read this section through this class alone, so
 the entry is declared once. Placement is the carrier node's; a light's world
@@ -51,6 +54,7 @@ class LightTransfer(object):
     AIM = "aim"
     RIGHT = "right"
     AXIS_UP = "axis_up"
+    SAMPLES = "samples"
 
     @staticmethod
     def spelled(path: Iterable[str]) -> str:
@@ -67,6 +71,7 @@ class LightTransfer(object):
         aim: Optional[Sequence[float]] = None,
         right: Optional[Sequence[float]] = None,
         axis_up: Optional[str] = None,
+        samples: Optional[Mapping[str, Sequence[Sequence[Any]]]] = None,
     ) -> Dict[str, Any]:
         """One light's entry.
 
@@ -75,6 +80,7 @@ class LightTransfer(object):
             light: Its statement (:class:`~pythontk.LightStatement`).
             hidden: It contributes nothing.
             aim, right, axis_up: Where the carrier loses the node's rotation (module docstring).
+            samples: An animated input's ``[time, value]`` pairs by key, in the statement's units.
 
         Raises:
             ValueError: The path is empty, or the statement does not validate (named by its path).
@@ -96,6 +102,14 @@ class LightTransfer(object):
             out[cls.RIGHT] = [float(v) for v in right]
         if axis_up is not None:
             out[cls.AXIS_UP] = str(axis_up)
+        if samples:
+            out[cls.SAMPLES] = {
+                str(key): [
+                    [float(time), list(value) if isinstance(value, (list, tuple)) else value]
+                    for time, value in pairs
+                ]
+                for key, pairs in samples.items()
+            }
         return out
 
     @classmethod
