@@ -1,6 +1,9 @@
 # pythontk — Changelog
 
 ## 2026
+- **2026-12-05 -- Fixed: a conversion that is no delivery keeps its lights (`file_utils/mesh_convert/_mesh_convert.py` `MeshConvert.fbx_to_glb(strip_lights=)`; `_fbx2gltf.py`).** `fbx_to_glb` took every GLB's `KHR_lights_punctual` ("a delivery GLB carries no light", below), so extapps' Mesh Converter, which converts a person's file, dropped the file's lights unasked. `strip_lights` (True by default) states it: the delivery paths keep the default and strip and name each light (`GlbPipeline.build`, so both hosts' Scene Exporters and the preview; the highlight pass's geometry in `_highlights.py`; mayatk's `EnvUtils` scene save as GLB), and the Mesh Converter passes False, keeping the lights and their animation channels, its report's `lights_left_out` empty.
+  - Tests: `tests/test_mesh_convert.py` `test_a_conversion_that_keeps_lights_keeps_them_and_their_animation` failed first (an unexpected keyword); `TestBakedLightsLeaveTheGlb` 7 passed.
+
 - **2026-12-05 -- Fixed: a rig whose version is no number is refused with its cure (`core_utils/engines/lighting/light_rig.py` `LightRig.normalize`, `load`, `apply`).** A `"version"` written as text raised a TypeError at the library's door. A version that is no whole number of 1 or more (text, `null`, a fraction, a bool, 0) is refused as the door's other refusals are, naming the rig and the cure (make it the version it was saved as, 1 to 2); a whole number written as a float (`2.0`) reads as that version.
   - Tests: `tests/test_light_rig.py` `test_a_version_that_is_no_number_is_refused_with_its_cure` failed first; with `test_light_rig_payload` and `test_look_match`, 85 passed.
 

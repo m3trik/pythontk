@@ -455,6 +455,7 @@ class MeshConvert(HelpMixin):
         report: Optional[Dict[str, Any]] = None,
         hdr_codec: Any = None,
         lights: Optional[Sequence[Mapping[str, Any]]] = None,
+        strip_lights: bool = True,
     ) -> str:
         """Convert an FBX file to a binary glTF 2.0 (GLB) file.
 
@@ -524,6 +525,13 @@ class MeshConvert(HelpMixin):
                            takes them), forwarded to :meth:`apply_glb_lightmaps`:
                            drawn into the probe and its copies where the FBX's
                            record names a probe not drawn yet.
+            strip_lights:  Leave out every ``KHR_lights_punctual`` light, and
+                           the channels animating one, each node kept
+                           (:meth:`strip_glb_baked_lights`): a delivery GLB
+                           states no light (the default; every exporter's and
+                           :class:`GlbPipeline`'s build). ``False`` keeps the
+                           converter's lights, for a general conversion that
+                           is no delivery.
             shadow_dirs:   Directories to find the shadow rigs' maps in
                            (:meth:`apply_glb_shadows`) where the FBX does not
                            embed them -- the horizon data maps, the
@@ -545,7 +553,8 @@ class MeshConvert(HelpMixin):
                            ``"lights_left_out"`` (the nodes whose light the
                            GLB does not carry, :meth:`strip_glb_baked_lights`:
                            the caller names them, :attr:`LIGHTS_LEFT_OUT`;
-                           without a report this call does) and
+                           without a report this call does; empty with
+                           *strip_lights* off) and
                            ``"timings"`` -- seconds spent in ``"fbx2gltf"``
                            (staging the input, the converter, placing its
                            GLB) and in ``"passes"`` (the edit session every
@@ -581,6 +590,7 @@ class MeshConvert(HelpMixin):
             report=report,
             hdr_codec=hdr_codec,
             lights=lights,
+            strip_lights=strip_lights,
         )
 
     @classmethod

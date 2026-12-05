@@ -13626,15 +13626,10 @@ class TestBakedLightsLeaveTheGlb(unittest.TestCase):
             self.assertNotIn("KHR_lights_punctual", node.get("extensions") or {})
         self.assertEqual([n["name"] for n in gltf["nodes"]], ["KEY", "ROOM"])
 
-    def test_a_channel_animating_a_dropped_light_goes_with_it(self):
-        """A ``KHR_animation_pointer`` channel into a light pointed at nothing
-        once the lights were stripped. It goes with them -- its sampler too,
-        and a clip it was all of, which glTF cannot carry empty -- and the
-        rest of the clip keeps playing."""
-        from conftest import gltf_validator
-
-        from pythontk import GltfValidator
-
+    def _animated(self):
+        """A lightmapped GLB whose light ``KEY`` a pointer channel animates:
+        clip ``Flicker`` is that channel alone, clip ``Move`` that channel and
+        ``ROOM``'s translation."""
         light = "/extensions/KHR_lights_punctual/lights/0/intensity"
         times, intensity, moves = (0.0, 1.0), (1.0, 5.0), (0.0, 0.0, 0.0, 1.0, 0.0, 0.0)
         triangle, uvs = (0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0), (0.0, 0.0, 1.0, 0.0, 0.0, 1.0)
@@ -13676,8 +13671,18 @@ class TestBakedLightsLeaveTheGlb(unittest.TestCase):
             ],
         )
         path = _write_glb_file(os.path.join(self.tmp, "animated.glb"), gltf, floats)
-        _ride_media(path, ["ROOM_LM.exr"])
+        return _ride_media(path, ["ROOM_LM.exr"])
 
+    def test_a_channel_animating_a_dropped_light_goes_with_it(self):
+        """A ``KHR_animation_pointer`` channel into a light pointed at nothing
+        once the lights were stripped. It goes with them -- its sampler too,
+        and a clip it was all of, which glTF cannot carry empty -- and the
+        rest of the clip keeps playing."""
+        from conftest import gltf_validator
+
+        from pythontk import GltfValidator
+
+        path = self._animated()
         self.assertEqual(MeshConvert.strip_glb_baked_lights(path), ["KEY"])
 
         out = self._gltf(path)
@@ -13748,6 +13753,33 @@ class TestBakedLightsLeaveTheGlb(unittest.TestCase):
         _convert_prebuilt(self.tmp, self._prebuilt(lightmapped=False))
         named = [line for line in said if "KEY" in line]
         self.assertEqual(len(named), 1, said)
+
+    def test_a_conversion_that_keeps_lights_keeps_them_and_their_animation(self):
+        """A delivery's rule is a delivery's: a general conversion asks
+        ``strip_lights=False`` and its GLB keeps its
+        ``KHR_lights_punctual`` lights, each node's light and the channels that
+        animate them, naming nothing as left out. A delivery (the default)
+        strips and names each. Added: 2026-12-05"""
+        report = {}
+        kept = self._gltf(_convert_prebuilt(self.tmp, self._animated(), report=report, strip_lights=False))
+        self.assertEqual(report["lights_left_out"], [])
+        self.assertIn("KHR_lights_punctual", kept["extensions"])
+        self.assertIn("KHR_lights_punctual", kept["extensionsUsed"])
+        self.assertEqual(kept["nodes"][0]["extensions"]["KHR_lights_punctual"], {"light": 0})
+        self.assertEqual(sorted(a["name"] for a in kept["animations"]), ["Flicker", "Move"])
+        pointers = [
+            channel["target"]["extensions"]["KHR_animation_pointer"]["pointer"]
+            for clip in kept["animations"]
+            for channel in clip["channels"]
+            if "extensions" in channel["target"]
+        ]
+        self.assertEqual(pointers, ["/extensions/KHR_lights_punctual/lights/0/intensity"] * 2)
+
+        report = {}
+        stripped = self._gltf(_convert_prebuilt(self.tmp, self._animated(), report=report))
+        self.assertEqual(report["lights_left_out"], ["KEY"])
+        self.assertNotIn("KHR_lights_punctual", stripped.get("extensions") or {})
+        self.assertEqual([a["name"] for a in stripped["animations"]], ["Move"])
 
     def test_a_glb_with_no_light_names_none(self):
         """Nothing left out, nothing said. Added: 2026-12-05"""

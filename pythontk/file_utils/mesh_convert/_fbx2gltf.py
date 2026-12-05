@@ -297,6 +297,7 @@ class _Fbx2Gltf:
         report: Optional[Dict[str, Any]] = None,
         hdr_codec: Any = None,
         lights: Optional[Sequence[Mapping[str, Any]]] = None,
+        strip_lights: bool = True,
     ) -> str:
         src_abs = os.path.abspath(src)
         if not os.path.isfile(src_abs):
@@ -697,14 +698,16 @@ class _Fbx2Gltf:
                         store.cleanup(force=True)
                     if coverage is not None:
                         report["lightmaps"] = self._mc.lightmap_report(coverage, bound)
-                # Unconditional: a delivery GLB states no light, and one over
-                # a bake would land on top of its own lightmap. Named once:
-                # in the report a caller says it from, else here.
-                try:
-                    left_out = self._mc.strip_glb_baked_lights(edit)
-                except Exception as exc:  # noqa: BLE001
-                    logger.warning("GLB light strip skipped: %s", exc)
-                    left_out = []
+                # A delivery GLB states no light, and one over a bake would
+                # land on top of its own lightmap; a general conversion
+                # (strip_lights off) keeps them. Named once: in the report a
+                # caller says it from, else here.
+                left_out = []
+                if strip_lights:
+                    try:
+                        left_out = self._mc.strip_glb_baked_lights(edit)
+                    except Exception as exc:  # noqa: BLE001
+                        logger.warning("GLB light strip skipped: %s", exc)
                 if report is not None:
                     report["lights_left_out"] = list(left_out)
                 elif left_out:
