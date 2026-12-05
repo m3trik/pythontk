@@ -291,7 +291,7 @@ class TestTheVersion1Upgrade(unittest.TestCase):
         rig = _rig("rig_h4")
         _out, notice, lights = self.upgrade("rig_h4")
         key = lights["L_KEYBR"]
-        source = next(l for l in rig["lights"] if l["name"] == "L_KEYBR")
+        source = next(light for light in rig["lights"] if light["name"] == "L_KEYBR")
         self.assertEqual(key["type"], "SphereLight")
         self.assertClose(key["shaping:cone:angle"], 27.5)  # the half angle
         self.assertNotIn("shaping:cone:softness", key)
