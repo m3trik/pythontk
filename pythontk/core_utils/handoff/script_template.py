@@ -47,16 +47,10 @@ SAVE_AS = "save_as"
 # read afterwards: naming the mechanism (``save_as``) in a panel tells the artist to go
 # looking for a deliverable that does not exist.
 #
-# The mode says where the result lands, NOT how the target writes it -- two artifact
-# shapes ride it, and the deliverer registered for the mode decides which:
-#
-# * **The payload, edited in place** (RizomUV's ``ZomLoad``/``ZomSave``) -- one path in
-#   and out, so success is judged by that file having CHANGED rather than by a new one
-#   appearing (:data:`pythontk.core_utils.handoff.script_run.REWRITTEN`); see
-#   :class:`~pythontk.core_utils.handoff.app_handoff.ScriptRoundTripDeliverer`.
-# * **A new artifact** (mayatk's Blender lightmap bake returns a manifest of maps + UV
-#   layouts) -- mechanically a ``save_as`` run, judged by the file being CREATED; see
-#   :class:`~pythontk.core_utils.handoff.app_handoff.ScriptRunDeliverer`.
+# The target writes a new artifact the bridge reads back (mayatk's Blender lightmap
+# bake returns a manifest of maps + UV layouts) -- mechanically a ``save_as`` run,
+# judged by the file it creates; see
+# :class:`~pythontk.core_utils.handoff.app_handoff.ScriptRunDeliverer`.
 ROUND_TRIP = "round_trip"
 
 # Legacy on-disk spellings, folded to the canon when a template is PARSED. The mode

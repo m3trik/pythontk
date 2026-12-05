@@ -38,31 +38,12 @@ _REPORT_LINE = re.compile(r"^#?\s*Error:\s*(.+)$")
 _SUMMARY_CHARS = 300
 
 
-# How the run is judged. ``CREATED``: the artifact must not survive from a prior run
-# (it is cleared first) and must exist non-empty after. ``REWRITTEN``: the artifact IS
-# the input — the app loads it, edits it, and saves over it — so clearing it would
-# destroy the very thing the app was asked to read; success is a *change* to its
-# (mtime, size) instead. An app that exits 0 without ever reaching its save call
-# leaves both untouched, which is the failure this distinction exists to catch.
-CREATED = "created"
-REWRITTEN = "rewritten"
-
-
 class _ScriptRunnerInternal(object):
     """Internal helpers for ScriptRunner."""
 
     @staticmethod
     def _tail(text: str) -> str:
         return text[-_TAIL_CHARS:] if len(text) > _TAIL_CHARS else text
-
-    @staticmethod
-    def _stamp(path: str) -> tuple:
-        """``(mtime, size)`` for *path*, or ``(0, 0)`` when it doesn't exist."""
-        try:
-            st = os.stat(path)
-        except OSError:
-            return (0, 0)
-        return (st.st_mtime, st.st_size)
 
 
 class ScriptRunner(_ScriptRunnerInternal):
@@ -121,7 +102,6 @@ class ScriptRunner(_ScriptRunnerInternal):
         script_prefix: str = "script_run",
         cwd: Optional[str] = None,
         env: Optional[dict] = None,
-        expect: str = CREATED,
         on_output: Optional[Callable[[Optional[str]], Optional[bool]]] = None,
     ) -> ScriptRunResult:
         """Run *script_text* in *app_exe*, wait, and return the verified *artifact*.
@@ -129,16 +109,8 @@ class ScriptRunner(_ScriptRunnerInternal):
         Parameters:
             app_exe: Executable to run (name or path; resolved by ``AppLauncher``).
             script_text: The (already rendered) script body to execute.
-            artifact: Path the script is expected to produce (:data:`CREATED`) or to
-                edit in place (:data:`REWRITTEN`).
-            expect: :data:`CREATED` (default) — the artifact is this run's output, so a
-                stale one is cleared first and success is "exists, non-empty".
-                :data:`REWRITTEN` — the artifact is also the *input*, so it is left
-                alone and success is "still exists, non-empty, and its (mtime, size)
-                moved". Round-trip hand-offs (export → app edits the file → re-import)
-                need the second: clearing would delete the app's input, and an app that
-                exits cleanly without saving would otherwise read as success and the
-                caller would silently re-ingest its own unmodified export.
+            artifact: Path the script is expected to produce. A stale one is cleared
+                first, and success is "exists, non-empty".
             launch_args: Maps the written script's path to the app's argv (e.g.
                 ``["--background", "--python", script_path]`` for Blender). Default: the
                 app is a Python interpreter (``mayapy``) and runs the script as
@@ -162,40 +134,28 @@ class ScriptRunner(_ScriptRunnerInternal):
                 each line as it arrives and with ``None`` on quiet ticks; return
                 ``False`` to stop the run. :meth:`ProgressRelay.reader` builds one that
                 turns a template's ``::progress::`` markers into a progress bar. A
-                stopped run removes its script and, under :data:`CREATED`, any partial
-                artifact -- the caller asked for it to end, so nothing is kept for
-                debugging.
+                stopped run removes its script and any partial artifact -- the
+                caller asked for it to end, so nothing is kept for debugging.
 
         Returns:
             ScriptRunResult: on success (the temp script is removed).
 
         Raises:
-            RuntimeError: when the artifact is missing, empty, or (under
-                :data:`REWRITTEN`) unchanged — the message embeds the exit code and
-                output tail, and the exception carries ``script_path`` (the script is
-                kept for debugging), ``output``, ``returncode`` and ``summary`` (the
-                child's own error line, :meth:`failure_summary`; ``None`` when it
-                printed none).
+            RuntimeError: when the artifact is missing or empty -- the message embeds
+                the exit code and output tail, and the exception carries
+                ``script_path`` (the script is kept for debugging), ``output``,
+                ``returncode`` and ``summary`` (the child's own error line,
+                :meth:`failure_summary`; ``None`` when it printed none).
             FileNotFoundError / subprocess.TimeoutExpired: from the launch itself.
             pythontk.OperationCancelled: when *on_output* returned ``False`` (or an
                 ambient :class:`pythontk.CancelScope` was canceled).
         """
         from pythontk.file_utils.temp_artifacts import TempArtifacts
 
-        if expect not in (CREATED, REWRITTEN):
-            raise ValueError(
-                f"expect must be {CREATED!r} or {REWRITTEN!r}, got {expect!r}"
-            )
-
-        if expect == CREATED:
-            # A leftover artifact from a prior run would fake success — the existence
-            # check below must judge THIS run's output only.
-            if os.path.exists(artifact):
-                os.remove(artifact)
-            before = (0, 0)
-        else:
-            # The artifact is the app's INPUT. Snapshot it instead of clearing it.
-            before = _ScriptRunnerInternal._stamp(artifact)
+        # A leftover artifact from a prior run would fake success -- the existence
+        # check below must judge THIS run's output only.
+        if os.path.exists(artifact):
+            os.remove(artifact)
 
         tmp = TempArtifacts(script_prefix, policy="scoped")
         script_path = tmp.path(extension=script_suffix)
@@ -227,31 +187,18 @@ class ScriptRunner(_ScriptRunnerInternal):
             raise
         except OperationCancelled:
             tmp.cleanup()
-            if expect == CREATED:
-                try:
-                    os.remove(artifact)
-                except OSError:
-                    pass
+            try:
+                os.remove(artifact)
+            except OSError:
+                pass
             raise
         duration = time.time() - start
         output = (proc.stdout or "") + (proc.stderr or "")
 
-        failure = None
         if not (os.path.isfile(artifact) and os.path.getsize(artifact) > 0):
-            failure = (
-                f"did not produce the expected artifact {artifact}"
-                if expect == CREATED
-                else f"left no usable file at {artifact}"
-            )
-        elif expect == REWRITTEN and _ScriptRunnerInternal._stamp(artifact) == before:
-            # Exited cleanly and never saved. Treating this as success would hand the
-            # caller back its own untouched export as though the app had edited it.
-            failure = f"exited without writing {artifact} (unchanged on disk)"
-
-        if failure:
             error = RuntimeError(
-                f"{os.path.basename(str(app_exe))} {failure} "
-                f"(exit code {proc.returncode}, {duration:.1f}s). "
+                f"{os.path.basename(str(app_exe))} did not produce the expected "
+                f"artifact {artifact} (exit code {proc.returncode}, {duration:.1f}s). "
                 f"Script kept at {script_path}. Output tail:\n{_ScriptRunnerInternal._tail(output)}"
             )
             error.script_path = (
@@ -400,4 +347,4 @@ class ProgressRelay:
         return self.progress(value, self.total, text) is not False
 
 
-__all__ = ["ScriptRunner", "ScriptRunResult", "ProgressRelay", "CREATED", "REWRITTEN"]
+__all__ = ["ScriptRunner", "ScriptRunResult", "ProgressRelay"]

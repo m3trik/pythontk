@@ -882,8 +882,8 @@ class HandoffBridge(LoggingMixin):
         """Bring the delivered result back into the host. Default: pass it through.
 
         The return leg of a round trip, and the ONLY step that touches host state
-        *after* the target app has run. Overriders re-import the edited
-        :attr:`Payload.primary`, transfer what came back onto *objects* (the same list
+        *after* the target app has run. Overriders read what the target wrote (the
+        result's ``output``), transfer what came back onto *objects* (the same list
         ``_produce`` exported, so pairing needs no extra bookkeeping), clean up their
         scaffolding, and return an enriched result dict -- or ``None`` to report a
         handled, already-logged failure.
@@ -1150,9 +1150,7 @@ class ScriptRunDeliverer(ScriptLaunchDeliverer):
 
     # Seam for tests: stub the headless run without patching pythontk internals.
     @staticmethod
-    def run(
-        app_exe, script_text, *, artifact, launch_args, timeout, env=None, expect=None
-    ):
+    def run(app_exe, script_text, *, artifact, launch_args, timeout, env=None):
         from pythontk.core_utils.handoff import script_run
 
         return script_run.ScriptRunner.run_script_to_artifact(
@@ -1163,7 +1161,6 @@ class ScriptRunDeliverer(ScriptLaunchDeliverer):
             timeout=timeout,
             env=env,
             script_prefix="handoff_run",
-            expect=script_run.CREATED if expect is None else expect,
         )
 
     def _timeout(self, request: HandoffRequest) -> Optional[float]:
@@ -1247,91 +1244,6 @@ class ScriptRunDeliverer(ScriptLaunchDeliverer):
         }
 
 
-class ScriptRoundTripDeliverer(ScriptRunDeliverer):
-    """Run a **fresh** app headlessly on the payload and let it edit that file in place.
-
-    The delivery half of a round trip. Same blocking run as
-    :class:`ScriptRunDeliverer`, but the artifact *is* :attr:`Payload.primary` -- the
-    target loads the exported file, edits it, and saves back over it (RizomUV's
-    ``ZomLoad``/``ZomSave`` is the canonical shape). Two consequences the save-as route
-    does not have:
-
-    * **No staging, no promotion.** The input and the output are one path, so there is
-      nothing to promote and a hidden sibling would just be a copy nobody reads. The
-      file is a temp payload the bridge owns, so a partial write costs nothing -- unlike
-      a save-over of the user's own scene, which is exactly what staging protects.
-    * **Judged by CHANGE, not creation.** Clearing the path first would delete the app's
-      own input. An app that exits 0 without reaching its save call leaves the file
-      untouched, and calling that a success would hand the caller back its own
-      unmodified export to re-ingest as though it had been processed -- a silent no-op
-      that looks like a working round trip. So the runner is asked for
-      :data:`~pythontk.core_utils.handoff.script_run.REWRITTEN`.
-
-    The result dict is what :meth:`HandoffBridge._ingest` receives; ``artifact`` is the
-    edited file to re-import.
-    """
-
-    def _context(
-        self, bridge: HandoffBridge, payload: Payload, request: HandoffRequest
-    ) -> Dict[str, str]:
-        # Skip ScriptRunDeliverer's staging-sibling OUT_FILE: here the target reads and
-        # writes the one payload path, which the base already exposes as
-        # __PAYLOAD_PATH__ / __FBX_PATH__.
-        context = ScriptLaunchDeliverer._context(self, bridge, payload, request)
-        context["OUT_FILE"] = context["ARTIFACT_FILE"] = (
-            script_template.ScriptTemplate.child_path(payload.primary)
-        )
-        return context
-
-    def deliver(
-        self, bridge: HandoffBridge, payload: Payload, request: HandoffRequest
-    ) -> Optional[Dict[str, Any]]:
-        from pythontk.core_utils.handoff.script_run import REWRITTEN
-
-        artifact = payload.primary
-        if not artifact:
-            bridge.logger.error(
-                f"Mode '{request.mode}' needs a payload for the target to edit in place."
-            )
-            return None
-
-        script = self.render(bridge, payload, request)
-        if script is None:
-            return None
-
-        bridge.logger.info(
-            f"Running {self.spec.app.name} headlessly ({request.template}) on {artifact}"
-        )
-        try:
-            result = self.run(
-                self._exe(bridge),
-                script,
-                artifact=artifact,
-                launch_args=self.spec.launch_args,
-                timeout=self._timeout(request),
-                env=self._env(bridge),
-                expect=REWRITTEN,
-            )
-        except Exception as error:  # noqa: BLE001 - reported, never raised at the caller
-            # The payload is deliberately KEPT on failure: the rendered script and the
-            # file it choked on are the only evidence of what went wrong, and the temp
-            # namespace's age-gated sweep reclaims them either way.
-            bridge.logger.error(
-                f"{self.spec.app.name} did not process {artifact}: {error}"
-            )
-            return None
-
-        bridge.logger.info(f"{self.spec.app.name} finished in {result.duration:.1f}s.")
-        return {
-            "artifact": artifact,
-            "template": request.template,
-            "mode": request.mode,
-            "payload": payload.primary,
-            "duration": result.duration,
-            "returncode": result.returncode,
-        }
-
-
 class ScriptLaunchBridge(HandoffBridge):
     """A :class:`HandoffBridge` whose delivery is :class:`ScriptLaunchDeliverer`.
 
@@ -1344,18 +1256,12 @@ class ScriptLaunchBridge(HandoffBridge):
     spec: Optional[ScriptLaunchSpec] = None
     # Optional second spec for the BLOCKING route (headless argv, and a different
     # executable where the target has one). Set it and the bridge gains
-    # :meth:`save_as`; leave it None and the bridge stays send-only.
+    # :meth:`save_as`; leave it None and the bridge stays send-only. A round trip
+    # rides it too: its target writes a NEW file (mayatk's lightmap bake returns a
+    # manifest), mechanically a ``save_as`` run, so the spec declares
+    # ``modes=(SAVE_AS, ROUND_TRIP)`` and the bridge overrides :meth:`_ingest` --
+    # the mode says where the result lands, the spec says how it is written.
     run_spec: Optional[ScriptLaunchSpec] = None
-    # Optional third spec for the ROUND-TRIP route: the target edits the exported
-    # payload IN PLACE and the bridge re-ingests it. Set it (plus an :meth:`_ingest`
-    # override) and the bridge gains :meth:`round_trip`.
-    #
-    # Not the only way to get that method: a round trip whose target writes a NEW
-    # intermediate instead (mayatk's lightmap bake returns a manifest) is mechanically
-    # a ``save_as`` run, so it declares ``modes=(SAVE_AS, ROUND_TRIP)`` on `run_spec`
-    # and leaves this None. `round_trip` gates on the deliverer registry, not on this
-    # attribute -- the mode says where the result lands, the spec says how it is written.
-    round_trip_spec: Optional[ScriptLaunchSpec] = None
     # Template + accepted extensions for :meth:`save_as` (the first is the default
     # appended when the caller's path has none).
     save_template: str = "_save_scene"
@@ -1373,28 +1279,22 @@ class ScriptLaunchBridge(HandoffBridge):
         # Per-mode registry (instance-owned: a class-level dict would leak one
         # bridge's strategies into every other).
         self.deliverers = {mode: self.deliverer for mode in self.spec.modes}
-        for attr, strategy in (
-            ("run_spec", ScriptRunDeliverer),
-            ("round_trip_spec", ScriptRoundTripDeliverer),
-        ):
-            spec = getattr(self, attr)
-            if spec is None:
-                continue
-            # A secondary spec that forgets `modes=` inherits ScriptLaunchSpec's
-            # default `(SEND_TO,)` and would REPLACE the interactive send deliverer
-            # here -- send() would then run the target headlessly and report a
-            # missing artifact, with nothing pointing at the one-word omission that
-            # caused it. Registering a mode twice is always a declaration bug, so
-            # refuse at construction rather than mis-dispatch at send time.
-            clash = sorted(set(spec.modes) & set(self.deliverers))
+        if self.run_spec is not None:
+            # A run_spec that forgets `modes=` inherits ScriptLaunchSpec's default
+            # `(SEND_TO,)` and would REPLACE the interactive send deliverer here --
+            # send() would then run the target headlessly and report a missing
+            # artifact, with nothing pointing at the one-word omission that caused
+            # it. Registering a mode twice is always a declaration bug, so refuse at
+            # construction rather than mis-dispatch at send time.
+            clash = sorted(set(self.run_spec.modes) & set(self.deliverers))
             if clash:
                 raise ValueError(
-                    f"{type(self).__name__}.{attr} claims mode(s) {clash}, already "
+                    f"{type(self).__name__}.run_spec claims mode(s) {clash}, already "
                     f"served by another spec. Set `modes=` on it (e.g. "
                     f"`modes=({SAVE_AS!r},)`)."
                 )
-            deliverer = strategy(spec)
-            self.deliverers.update({mode: deliverer for mode in spec.modes})
+            run = ScriptRunDeliverer(self.run_spec)
+            self.deliverers.update({mode: run for mode in self.run_spec.modes})
 
     def render_context(self, params: Dict[str, Any]) -> Dict[str, str]:
         """Format *params* into a ``__KEY__`` substitution context.
@@ -1462,7 +1362,7 @@ class ScriptLaunchBridge(HandoffBridge):
         template: str = "import",
         params: Optional[Dict[str, Any]] = None,
         timeout: Optional[float] = None,
-        out: Optional[str] = None,
+        out: str,
         **extras: Any,
     ) -> Optional[Dict[str, Any]]:
         """Export *objects*, let the target app work on them, and re-ingest the result.
@@ -1475,37 +1375,29 @@ class ScriptLaunchBridge(HandoffBridge):
         a parallel pipeline with its own discovery, preflight and logging.
 
         What the caller gets back is CHANGED HOST STATE, never a file to go looking for
-        -- which is the whole reason this is not spelled ``save_as``. Two artifact
-        shapes ride the one mode, chosen by which deliverer is registered for
-        :data:`ROUND_TRIP`:
-
-        * :class:`ScriptRoundTripDeliverer` -- the target edits the exported payload in
-          place. Leave *out* unset; the payload path is the artifact.
-        * :class:`ScriptRunDeliverer` -- the target writes a NEW intermediate (a
-          manifest, a map set) that :meth:`_ingest` reads. Pass *out*, exactly as
-          ``save_as`` does; the difference is purely what happens to the file after.
+        -- which is the whole reason this is not spelled ``save_as``. The target writes
+        a NEW intermediate (a manifest, a map set) that :meth:`_ingest` reads, through
+        the :class:`ScriptRunDeliverer` registered for :data:`ROUND_TRIP`: *out* names it,
+        as ``save_as``'s does, and is required; the difference is purely what happens to the file
+        after.
 
         Requires a deliverer registered for the mode (a ``modes=`` entry on
-        :attr:`round_trip_spec` or :attr:`run_spec`) and an :meth:`_ingest` override --
-        without the latter the result is delivered and then simply reported, which is a
-        silent no-op rather than a round trip.
+        :attr:`run_spec`) and an :meth:`_ingest` override -- without the latter the
+        result is delivered and then simply reported, which is a silent no-op rather
+        than a round trip.
 
         Returns whatever :meth:`_ingest` returns, or ``None`` on a handled,
         already-logged failure.
         """
         if ROUND_TRIP not in (self.deliverers or {}):
-            # Gated on the DELIVERER, not on `round_trip_spec`: a bridge whose round
-            # trip returns a new artifact registers the mode on `run_spec` (same
-            # blocking machinery as save_as), and has no round_trip_spec at all.
             self.logger.error(
                 f"{type(self).__name__} has no deliverer for '{ROUND_TRIP}'; "
-                "round_trip is unavailable. Declare it on `round_trip_spec` (the "
-                "target edits the payload in place) or on `run_spec` (the target "
-                "writes a new artifact), via that spec's `modes=`."
+                "round_trip is unavailable. Declare it on `run_spec`, via its "
+                "`modes=`."
             )
             return None
         if type(self)._ingest is HandoffBridge._ingest:
-            # The target WILL run and edit the payload; the default identity ingest
+            # The target WILL run and write its result; the default identity ingest
             # then throws that away and reports success. Warn rather than refuse --
             # the work is already worth reporting by the time this could be detected
             # on the far side, and the run itself is not wrong, only pointless.
@@ -1519,9 +1411,8 @@ class ScriptLaunchBridge(HandoffBridge):
             params=self.merge_params(params),
             extras={
                 "timeout": timeout,
-                # Normalized the same way ``save_as`` normalizes its destination, so the
-                # artifact-writing shape reaches the deliverer with an identical
-                # contract. ``None`` for the in-place shape, which reads the payload.
+                # Normalized the same way ``save_as`` normalizes its destination, so
+                # the deliverer gets an identical contract.
                 "output": self.resolve_save_path(out) if out else None,
                 **extras,
             },
@@ -1593,6 +1484,5 @@ __all__ = [
     "ScriptLaunchSpec",
     "ScriptLaunchDeliverer",
     "ScriptRunDeliverer",
-    "ScriptRoundTripDeliverer",
     "ScriptLaunchBridge",
 ]

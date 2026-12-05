@@ -1439,7 +1439,7 @@ class _StubRoundTripBridge(_StubScriptBridge):
 
     def __init__(self, template_dir, launched, **kw):
         # Before super().__init__ — that is where the mode->deliverer registry is built.
-        self.round_trip_spec = ScriptLaunchSpec(
+        self.run_spec = ScriptLaunchSpec(
             app=AppSpec(name="StubApp"),
             template_dir=Path(template_dir),
             launch_args=lambda script: ["-cfi", script],
@@ -1450,7 +1450,7 @@ class _StubRoundTripBridge(_StubScriptBridge):
         self.ingested = []
 
     def _ingest(self, result, objects, payload, request):
-        # What a real bridge does here: re-import result["artifact"], transfer onto
+        # What a real bridge does here: read result["output"], transfer onto
         # `objects`, clean up. The stub just records that it was handed both.
         self.ingested.append((dict(result), list(objects), payload.primary))
         return {**result, "transferred": len(objects)}
@@ -1460,8 +1460,7 @@ class HandoffRoundTripTest(unittest.TestCase):
     """The inbound axis: deliver blocking, then bring the result back.
 
     The whole point of ROUND_TRIP being a *mode* is that it reuses the one produce
-    step; these pin that, and that the in-place contract differs from save_as in the
-    two ways that matter (no staging, judged by change).
+    step; these pin that, and the ingest that sets it apart from save_as.
     """
 
     def setUp(self):
@@ -1477,6 +1476,7 @@ class HandoffRoundTripTest(unittest.TestCase):
             "SCALE = __SCALE__\n",
             encoding="utf-8",
         )
+        self.out = str(self.tmp / "unwrap.result")
         self.launched, self.runs = [], []
         self._orig_run = app_handoff.ScriptRunDeliverer.run
 
@@ -1488,18 +1488,16 @@ class HandoffRoundTripTest(unittest.TestCase):
             launch_args,
             timeout,
             env=None,
-            expect=None,
         ):
             self.runs.append(
                 {
                     "artifact": artifact,
                     "timeout": timeout,
-                    "expect": expect,
                     "args": list(launch_args("S.py")),
                     "script": script_text,
                 }
             )
-            # The target app edits the payload in place.
+            # The target app writes its result.
             Path(artifact).write_text("unwrapped", encoding="utf-8")
             return ScriptRunResult(
                 artifact=artifact,
@@ -1520,7 +1518,7 @@ class HandoffRoundTripTest(unittest.TestCase):
 
     def test_round_trip_runs_headless_then_ingests(self):
         br = self._bridge()
-        result = br.round_trip(objects=["a", "b"], template="unwrap")
+        result = br.round_trip(objects=["a", "b"], template="unwrap", out=self.out)
 
         self.assertIsNotNone(result)
         self.assertEqual(result["mode"], ROUND_TRIP)
@@ -1530,51 +1528,14 @@ class HandoffRoundTripTest(unittest.TestCase):
         self.assertEqual(self.runs[0]["args"], ["-cfi", "S.py"])
         self.assertEqual(self.runs[0]["timeout"], 11)
 
-    def test_the_artifact_is_the_payload_itself(self):
-        """In place: the app reads and writes ONE path — no staging sibling."""
-        br = self._bridge()
-        result = br.round_trip(objects=["a"], template="unwrap")
-        self.assertEqual(self.runs[0]["artifact"], result["payload"])
-        self.assertEqual(result["artifact"], result["payload"])
-
-    def test_the_runner_is_asked_to_judge_by_change_not_creation(self):
-        """Clearing the path first would delete the app's own input."""
-        from pythontk.core_utils.handoff.script_run import REWRITTEN
-
-        br = self._bridge()
-        br.round_trip(objects=["a"], template="unwrap")
-        self.assertEqual(self.runs[0]["expect"], REWRITTEN)
-
     def test_ingest_receives_the_same_objects_produce_exported(self):
         """Pairing the result back onto the originals needs no extra bookkeeping."""
         br = self._bridge()
-        br.round_trip(objects=["a", "b", "c"], template="unwrap")
+        br.round_trip(objects=["a", "b", "c"], template="unwrap", out=self.out)
         _result, objects, primary = br.ingested[0]
         self.assertEqual(objects, ["a", "b", "c"])
         self.assertEqual(tuple(br.exported[0][0]), ("a", "b", "c"))
         self.assertEqual(br.exported[0][1], primary)
-
-    def test_out_file_points_at_the_payload(self):
-        br = self._bridge()
-        br.round_trip(objects=["a"], template="unwrap")
-        script = self.runs[0]["script"]
-        payload = self.runs[0]["artifact"].replace("\\", "/")
-        self.assertIn(f'OUT = r"{payload}"', script)
-
-    def test_the_artifact_file_is_the_payload_too(self):
-        """``__ARTIFACT_FILE__`` names the file the user gets: on a round trip,
-        the payload, as ``__OUT_FILE__`` is. Added: 2026-12-03"""
-        (self.tmp / "unwrap.py").write_text(
-            "BRIDGE_MODES = ('round_trip',)\n"
-            'FBX = r"__FBX_PATH__"\n'
-            'ARTIFACT = r"__ARTIFACT_FILE__"\n',
-            encoding="utf-8",
-        )
-        br = self._bridge()
-        br.round_trip(objects=["a"], template="unwrap")
-        script = self.runs[0]["script"]
-        payload = self.runs[0]["artifact"].replace("\\", "/")
-        self.assertIn(f'ARTIFACT = r"{payload}"', script)
 
     def test_a_failed_run_is_handled_and_never_ingests(self):
         br = self._bridge()
@@ -1583,18 +1544,18 @@ class HandoffRoundTripTest(unittest.TestCase):
             raise RuntimeError("target app died")
 
         app_handoff.ScriptRunDeliverer.run = staticmethod(_boom)
-        self.assertIsNone(br.round_trip(objects=["a"], template="unwrap"))
+        self.assertIsNone(br.round_trip(objects=["a"], template="unwrap", out=self.out))
         self.assertEqual(br.ingested, [])
 
     def test_round_trip_rejects_a_template_that_does_not_declare_the_mode(self):
         br = self._bridge()
-        self.assertIsNone(br.round_trip(objects=["a"], template="import"))
+        self.assertIsNone(br.round_trip(objects=["a"], template="import", out=self.out))
         self.assertEqual(self.runs, [])
         self.assertEqual(br.exported, [])  # aborted in preflight, before exporting
 
     def test_a_bridge_without_the_spec_reports_instead_of_raising(self):
-        br = _StubScriptBridge(self.tmp, self.launched)  # no round_trip_spec
-        self.assertIsNone(br.round_trip(template="unwrap"))
+        br = _StubScriptBridge(self.tmp, self.launched)  # no run_spec
+        self.assertIsNone(br.round_trip(template="unwrap", out=self.out))
         self.assertEqual(self.runs, [])
 
     def test_a_bridge_that_forgets_ingest_is_warned_not_silently_pointless(self):
@@ -1610,14 +1571,14 @@ class HandoffRoundTripTest(unittest.TestCase):
         _NoIngest._ingest = HandoffBridge._ingest  # undo the stub's override
         br = _NoIngest(self.tmp, self.launched)
         with self.assertLogs(br.logger, level="WARNING") as caught:
-            result = br.round_trip(objects=["a"], template="unwrap")
+            result = br.round_trip(objects=["a"], template="unwrap", out=self.out)
         self.assertIsNotNone(result)  # the run still happened and is reported
         self.assertIn("_ingest", "\n".join(caught.output))
 
     def test_an_overriding_bridge_is_not_warned(self):
         br = self._bridge()  # _StubRoundTripBridge DOES override _ingest
         with self.assertNoLogs(br.logger, level="WARNING"):
-            br.round_trip(objects=["a"], template="unwrap")
+            br.round_trip(objects=["a"], template="unwrap", out=self.out)
 
     def test_a_secondary_spec_that_forgets_modes_is_refused_at_construction(self):
         """ScriptLaunchSpec.modes defaults to (SEND_TO,) -- a secondary spec that
@@ -1627,7 +1588,7 @@ class HandoffRoundTripTest(unittest.TestCase):
 
         class _Clashing(_StubScriptBridge):
             def __init__(self, template_dir, launched, **kw):
-                self.round_trip_spec = ScriptLaunchSpec(
+                self.run_spec = ScriptLaunchSpec(
                     app=AppSpec(name="StubApp"),
                     template_dir=Path(template_dir),
                     launch_args=lambda s: [s],
@@ -1637,28 +1598,8 @@ class HandoffRoundTripTest(unittest.TestCase):
 
         with self.assertRaises(ValueError) as ctx:
             _Clashing(self.tmp, self.launched)
-        self.assertIn("round_trip_spec", str(ctx.exception))
+        self.assertIn("run_spec", str(ctx.exception))
         self.assertIn(SEND_TO, str(ctx.exception))
-
-    def test_the_two_secondary_specs_cannot_claim_the_same_mode(self):
-        """run_spec and round_trip_spec are checked against each other too."""
-
-        def _spec(modes):
-            return ScriptLaunchSpec(
-                app=AppSpec(name="StubApp"),
-                template_dir=Path(self.tmp),
-                launch_args=lambda s: [s],
-                modes=modes,
-            )
-
-        class _Both(_StubScriptBridge):
-            def __init__(inner, template_dir, launched, **kw):
-                inner.run_spec = _spec((SAVE_AS,))
-                inner.round_trip_spec = _spec((SAVE_AS,))  # collides with run_spec
-                super().__init__(template_dir, launched, **kw)
-
-        with self.assertRaises(ValueError):
-            _Both(self.tmp, self.launched)
 
     def test_default_ingest_is_the_identity_for_one_way_bridges(self):
         """A send-only bridge must pay nothing for the step existing."""
@@ -1671,13 +1612,12 @@ class HandoffRoundTripTest(unittest.TestCase):
 
 
 class RoundTripArtifactShapeTest(unittest.TestCase):
-    """The second round-trip shape: the target writes a NEW artifact to re-ingest.
+    """A round trip's target writes a NEW artifact to re-ingest, on ``run_spec``.
 
-    RizomUV's round trip rewrites the payload in place; mayatk's lightmap bake returns a
-    manifest instead. Both land the result back in the HOST, which is what the mode
-    means -- so the mode must not be welded to one artifact shape, or the bake is forced
-    to advertise itself as ``save_as`` and tell the artist to go find a file that is
-    deliberately never kept.
+    mayatk's lightmap bake returns a manifest. It lands the result back in the HOST,
+    which is what the mode means -- so one spec serves both blocking modes, or the bake
+    is forced to advertise itself as ``save_as`` and tell the artist to go find a file
+    that is deliberately never kept.
     """
 
     def setUp(self):
@@ -1700,9 +1640,8 @@ class RoundTripArtifactShapeTest(unittest.TestCase):
             launch_args,
             timeout,
             env=None,
-            expect=None,
         ):
-            self.runs.append({"artifact": artifact, "expect": expect})
+            self.runs.append({"artifact": artifact})
             Path(artifact).write_text("{}", encoding="utf-8")
             return ScriptRunResult(
                 artifact=artifact,
@@ -1750,27 +1689,66 @@ class RoundTripArtifactShapeTest(unittest.TestCase):
         self.assertIsNotNone(result)
         self.assertEqual(result["mode"], ROUND_TRIP)
         self.assertEqual(result["output"], out)
-        # Judged by CREATION (a new file), not by the payload having changed -- and
-        # written to the staging sibling first, exactly like save_as.
-        self.assertIsNone(self.runs[0]["expect"])
+        # Written to the staging sibling first, exactly like save_as.
         self.assertNotEqual(self.runs[0]["artifact"], out)
         # The return leg ran: that is the whole difference from save_as.
         self.assertEqual(result["reassembled"], 2)
         self.assertEqual(len(br.ingested), 1)
 
-    def test_round_trip_is_gated_on_the_deliverer_not_on_round_trip_spec(self):
-        """This bridge has no ``round_trip_spec`` at all and must still work."""
+    def test_a_round_trip_names_the_file_its_target_writes(self):
+        """The target writes a new file that _ingest reads, so a round trip with no
+        *out* has nothing to read back: it is refused at the call, before any
+        export or launch. Added: 2026-12-04"""
         br = self._bridge()
-        self.assertIsNone(br.round_trip_spec)
-        self.assertIn(ROUND_TRIP, br.deliverers)
-        self.assertIsNotNone(
-            br.round_trip(objects=["a"], template="bake", out=str(self.tmp / "o.json"))
-        )
+        with self.assertRaises(TypeError):
+            br.round_trip(objects=["a"], template="bake")
+        self.assertEqual(self.runs, [])
 
     def test_a_bridge_without_the_mode_refuses_and_says_where_to_declare_it(self):
         br = _StubScriptBridge(self.tmp, self.launched)  # send-only
         self.assertNotIn(ROUND_TRIP, br.deliverers)
-        self.assertIsNone(br.round_trip(objects=["a"], template="bake"))
+        self.assertIsNone(br.round_trip(objects=["a"], template="bake", out=str(self.tmp / "r.json")))
+        self.assertEqual(self.runs, [])
+
+    def test_the_in_place_deliverer_is_a_moved_name(self):
+        """``ScriptRoundTripDeliverer`` (the target editing the payload in place)
+        had no caller and was removed: its root name says where a round trip is
+        declared now. Added: 2026-12-04"""
+        import pythontk as ptk
+        from pythontk.core_utils.module_resolver import MovedNameError
+
+        with self.assertRaises(MovedNameError) as caught:
+            ptk.ScriptRoundTripDeliverer
+        self.assertTrue(
+            caught.exception.new_home.startswith("pythontk.ScriptRunDeliverer")
+        )
+        self.assertIn("ROUND_TRIP", caught.exception.new_home)
+        self.assertEqual(caught.exception.version, "0.29.0")
+        self.assertFalse(hasattr(app_handoff, "ScriptRoundTripDeliverer"))
+
+    def test_a_round_trip_spec_is_not_read(self):
+        """A round trip is declared on ``run_spec``: a bridge that still sets
+        ``round_trip_spec`` gets no deliverer from it, and ``round_trip`` says
+        where to declare one. Added: 2026-12-04"""
+        tmp, launched = self.tmp, self.launched
+
+        class _Stale(_StubScriptBridge):
+            def __init__(inner):
+                inner.round_trip_spec = ScriptLaunchSpec(
+                    app=AppSpec(name="StubApp"),
+                    template_dir=tmp,
+                    launch_args=lambda script: ["-b", script],
+                    modes=(ROUND_TRIP,),
+                )
+                super().__init__(tmp, launched)
+
+        br = _Stale()
+        self.assertNotIn(ROUND_TRIP, br.deliverers)
+        with self.assertLogs(br.logger, level="ERROR") as caught:
+            self.assertIsNone(br.round_trip(objects=["a"], template="bake", out=str(self.tmp / "r.json")))
+        said = "\n".join(record.getMessage() for record in caught.records)
+        self.assertIn("run_spec", said)
+        self.assertNotIn("round_trip_spec", said)
         self.assertEqual(self.runs, [])
 
     def test_the_combo_listing_covers_every_registered_mode(self):

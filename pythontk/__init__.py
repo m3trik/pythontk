@@ -586,7 +586,6 @@ DEFAULT_INCLUDE = {
         "ScriptLaunchBridge",
         "ScriptLaunchDeliverer",
         "ScriptRunDeliverer",
-        "ScriptRoundTripDeliverer",
         "ScriptLaunchSpec",
         "AppSpec",
         "Deliverer",
@@ -980,6 +979,25 @@ MOVED_NAMES = {
     "DEFAULT_COLOR": (
         "pythontk.file_utils.mesh_convert.glb.fades.PointerChannel.color_stops (each stop's fallback)",
         "0.28.0",
+    ),
+    # Removed with no caller left (2026-12-04): the round trip whose target
+    # edits the payload in place, judged by the file having changed. A round
+    # trip is declared on run_spec; its target writes a new file _ingest reads.
+    "ScriptRoundTripDeliverer": (
+        "pythontk.ScriptRunDeliverer (a run_spec declaring ROUND_TRIP)",
+        "0.29.0",
+    ),
+    "ScriptLaunchBridge.round_trip_spec": (
+        "pythontk.ScriptLaunchBridge.run_spec (its modes naming ROUND_TRIP)",
+        "0.29.0",
+    ),
+    "REWRITTEN": (
+        "pythontk.ScriptRunner.run_script_to_artifact (a file the run creates)",
+        "0.29.0",
+    ),
+    "CREATED": (
+        "pythontk.ScriptRunner.run_script_to_artifact (a file the run creates)",
+        "0.29.0",
     ),
 }
 
