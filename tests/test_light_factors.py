@@ -189,6 +189,25 @@ class TestTheFactorTable(unittest.TestCase):
         )
         self.assertLess(_rel(built.intensity, 1.0), 1e-12)
 
+    def test_a_kelvin_lights_color_turns_usds_blackbody_into_what_the_space_renders(self):
+        import numpy as np
+
+        from pythontk.img_utils._img_utils import ImgUtils
+
+        self.assertEqual(LightFactors.kelvin_color(4500, None), [1.0, 1.0, 1.0])
+        self.assertEqual(LightFactors.kelvin_color(4500, "scene-linear Rec.709-sRGB"), [1.0, 1.0, 1.0])
+        bb = ImgUtils.blackbody_rgb(4500)
+        rendered = ImgUtils.convert_scene_linear(np.asarray(bb, np.float64), "ACEScg")
+        color = LightFactors.kelvin_color(4500, "ACEScg")
+        for c, b, r in zip(color, bb, rendered):
+            self.assertLess(abs(c * b - r), 1e-12)
+        # At or below about 1500 K the blackbody carries no blue: that channel
+        # multiplies zero, so it is stated as 1.0, never divided by.
+        self.assertEqual(ImgUtils.blackbody_rgb(1000)[2], 0.0)
+        self.assertEqual(LightFactors.kelvin_color(1000, "ACEScg")[2], 1.0)
+        with self.assertRaises(KeyError):
+            LightFactors.kelvin_color(4500, "no such space")
+
     def test_a_cylinder_is_stated_by_no_host_light_yet(self):
         """UsdLux's CylinderLight joins the table when a consumer builds it and
         the proof measures it; until then no host light states one, and a

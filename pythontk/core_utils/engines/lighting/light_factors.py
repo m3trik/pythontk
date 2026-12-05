@@ -233,6 +233,30 @@ class LightFactors(_LightFactorsInternal):
 
         return 1.0 / max(ImgUtils.blackbody_rgb(kelvin))
 
+    @staticmethod
+    def kelvin_color(kelvin: float, space: Optional[str]) -> List[float]:
+        """The statement's color for a light whose renderer replaces its color
+        with its color temperature, drawing the temperature's Rec.709
+        blackbody as *space*'s primaries (measured: MtoA in ACEScg): what turns
+        USD's blackbody into that. White in a Rec.709 space or none; a channel
+        the blackbody does not carry (blue, at or below about 1500 K)
+        multiplies zero, so it is stated as 1.0.
+
+        Raises:
+            KeyError: A space pythontk does not convert.
+        """
+        if space is None:
+            return [1.0, 1.0, 1.0]
+        import numpy as np
+
+        from pythontk.img_utils._img_utils import ImgUtils
+
+        blackbody = np.asarray(ImgUtils.blackbody_rgb(float(kelvin)), np.float64)
+        rendered = ImgUtils.convert_scene_linear(blackbody, space)
+        if rendered is blackbody:  # drawn in the blackbody's own space
+            return [1.0, 1.0, 1.0]
+        return [float(r) / float(b) if b else 1.0 for r, b in zip(rendered, blackbody)]
+
     @classmethod
     def to_statement(
         cls,

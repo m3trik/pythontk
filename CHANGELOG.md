@@ -1,6 +1,9 @@
 # pythontk — Changelog
 
 ## 2026
+- **2026-12-05 -- Added: a kelvin light's statement color, written once (`core_utils/engines/lighting/light_factors.py` `LightFactors.kelvin_color`; `_light_rig_upgrade.py`).** The color that turns USD's blackbody into what a renderer that replaces the color with its temperature draws (MtoA writes the Rec.709 blackbody as its rendering space's primaries) was computed twice, by the version 1 rig upgrade and by mayatk's light read; only the upgrade stated a channel the blackbody does not carry (blue, at or below about 1500 K) as 1.0, so a 1000 K rig upgraded and then mayatk divided by zero building it. Both now call `LightFactors.kelvin_color(kelvin, space)`, beside `kelvin_factor`.
+  - Tests: `tests/test_light_factors.py` `test_a_kelvin_lights_color_turns_usds_blackbody_into_what_the_space_renders` failed first (no `kelvin_color`); the lighting modules 87 passed.
+
 - **2026-12-05 -- Fixed: a round names the lights its bake left out (`core_utils/engines/lighting/look_match/loop.py` `LookLoop.iterate`).** A layer the statement could hold only in part bakes without the light it cannot (mayatk's `LightLayerBaker` names it in the layer's `notices`); the round dropped the worker's result, so the light's absence showed only in the worker's log. The report (and `report.json`) now carries `notices`, per layer, as the worker wrote them; `rebake` already returned them with each layer's result.
   - Tests: `tests/test_look_loop.py` `test_a_light_the_bake_left_out_is_named_in_the_report` failed first (no `notices`); the module 11 passed.
 

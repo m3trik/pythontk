@@ -395,15 +395,10 @@ class _LightRigUpgrade(object):
     ) -> List[float]:
         """*color*, read in the host's rendering space, as linear Rec.709.
 
-        Where the renderer replaces the color with its temperature, it writes
-        the temperature's Rec.709 blackbody as its rendering space's primaries
-        (measured: MtoA in ACEScg): the statement's color is what turns USD's
-        blackbody into that, white in a Rec.709 space. A channel the blackbody
-        does not carry (blue, at or below about 1500 K) multiplies zero, so it
-        is stated as 1.0.
+        Where the renderer replaces the color with its temperature, the
+        statement's color is the one that turns USD's blackbody into what the
+        renderer draws (:meth:`LightFactors.kelvin_color`).
         """
-        import numpy as np
-
         from pythontk.img_utils._img_utils import ImgUtils
 
         color = [float(c) for c in color]
@@ -414,11 +409,7 @@ class _LightRigUpgrade(object):
                     f"{name}: its color is not carried: {LightFactors.label(self.host)}'s "
                     "renderer replaces it with its color temperature."
                 )
-            blackbody = np.asarray(ImgUtils.blackbody_rgb(float(temperature)), np.float64)
-            rendered = ImgUtils.convert_scene_linear(blackbody, self.spec["rendering_space"])
-            if rendered is blackbody:  # drawn in the blackbody's own space
-                return [1.0, 1.0, 1.0]
-            return [float(r) / float(b) if b else 1.0 for r, b in zip(rendered, blackbody)]
+            return LightFactors.kelvin_color(float(temperature), self.spec["rendering_space"])
         if white:
             return color
 
