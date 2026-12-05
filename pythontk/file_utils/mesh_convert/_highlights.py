@@ -413,13 +413,13 @@ class _Highlights:
 
     #: The name the probe a delivery ships rides under once the bake's lights
     #: are drawn into it: the probe's stem.
-    HIGHLIGHT_PROBE_NAME: str = "{stem}_Lights.hdr"
+    HIGHLIGHT_PROBE_NAME: str = "{stem}_Lights.exr"
     #: The name the probe as captured rides under beside it (the record's
     #: ``probe.environment``): the probe's stem.
-    HIGHLIGHT_ENVIRONMENT_NAME: str = "{stem}_Environment.hdr"
+    HIGHLIGHT_ENVIRONMENT_NAME: str = "{stem}_Environment.exr"
     #: The name a complete highlight copy rides under: the probe's stem and
     #: the copy's place in the record, from 1.
-    HIGHLIGHT_COPY_NAME: str = "{stem}_Highlight{index}.hdr"
+    HIGHLIGHT_COPY_NAME: str = "{stem}_Highlight{index}.exr"
 
     def embed_fbx_highlight_probes(
         self,
@@ -530,8 +530,8 @@ class _Highlights:
         (:meth:`drawn_lights`' form), of which the strongest at the center of
         what the bake lit are drawn (:meth:`_nearest`); *glb* the geometry it
         shades (a path or an open :class:`GlbEdit`); *search_dirs* where the
-        bake's probe image is. Each file is Radiance bytes in the probe's
-        layout and units:
+        bake's probe image is. Each file is OpenEXR bytes
+        (``ImgUtils.encode_hdr_exr_pixels``) in the probe's layout and units:
 
         - the probe the record names from now on (:attr:`HIGHLIGHT_PROBE_NAME`):
           the environment plus each light as the capture point sees it, at
@@ -591,7 +591,7 @@ class _Highlights:
             gltf, [set(layer["materials"]) for layer in layers], keys
         )
         stem = os.path.splitext(os.path.basename(str(probe["map"])))[0]
-        encode = ImgUtils.encode_hdr_radiance_pixels
+        encode = ImgUtils.encode_hdr_exr_pixels
         files: List[Tuple[str, bytes]] = []
         copies: List[Dict[str, Any]] = []
         for layer, objects in zip(layers, receivers):
@@ -630,7 +630,7 @@ class _Highlights:
     ) -> Optional[np.ndarray]:
         """The bake's probe image *name* from the first of *search_dirs*
         holding it, as linear RGB floats, rows top-down (non-finite and
-        negative texels 0, as Radiance holds them); ``None``, warned, when it
+        negative texels 0: they are no radiance); ``None``, warned, when it
         is nowhere or unreadable."""
         from pythontk.img_utils._img_utils import ImgUtils
 

@@ -64,6 +64,9 @@ def _require_cv2():
     return cv2
 
 
+#: The four bytes every OpenEXR file starts with (its magic number, 20000630).
+EXR_MAGIC = bytes((0x76, 0x2F, 0x31, 0x01))
+
 
 def flat_material(record, material):
     """A record's (or a GLB's) glTF *material* flat: its factors, its maps by
@@ -5336,9 +5339,11 @@ class TestGlbLightmapMedia(unittest.TestCase):
         self.assertEqual(media.views({}, "floor_LM.exr"), [])
         for mime in media.hdr_web:
             self.assertEqual(media.extras(mime, 2), {"mimeType": mime, "scale": 2.0})
-        self.assertEqual(media.extras(media.radiance), {"mimeType": media.radiance})
-        with self.assertRaises(ValueError):
-            media.extras(media.radiance, 1.0)
+        self.assertEqual(media.hdr_probe, (media.exr, media.radiance))
+        for mime in media.hdr_probe:  # a probe's own range: no scale
+            self.assertEqual(media.extras(mime), {"mimeType": mime})
+            with self.assertRaises(ValueError):
+                media.extras(mime, 1.0)
         for bad in (0, -1.0, float("nan"), float("inf")):
             with self.subTest(scale=bad), self.assertRaises(ValueError):
                 media.extras("image/png", bad)
@@ -5346,11 +5351,13 @@ class TestGlbLightmapMedia(unittest.TestCase):
     def test_a_reader_holds_the_files_to_the_transport(self):
         """``media_findings`` -- the media gate ``verify_glb`` runs: a clean
         build passes; a map's view stating another type or no scale, a probe
-        not Radiance, a probe a lit file does not carry and a name two views
+        not OpenEXR, a probe a lit file does not carry and a name two views
         hold are problems; a map an object here reads that rides nothing is a
-        note (that object renders unlit). Added: 2026-11-07"""
-        self._hdr("room_Probe.hdr", 0.75, shape=(16, 32))
-        probe = {"map": "room_Probe.hdr", "position": [0.0, 1.5, 0.0], "box": None}
+        note (that object renders unlit). A probe stating Radiance is a file
+        written before the probe rode as OpenEXR (2026-12-05), which a reader
+        still decodes: no problem. Added: 2026-11-07"""
+        self._hdr("room_Probe.exr", 0.75, shape=(16, 32))
+        probe = {"map": "room_Probe.exr", "position": [0.0, 1.5, 0.0], "box": None}
         path, _bound = self._built(self._record(probe=probe))
         where = f"extras.{SceneRecords.LIGHTMAPS.key}"
 
@@ -5379,10 +5386,16 @@ class TestGlbLightmapMedia(unittest.TestCase):
             view(gltf, "atlas_LM.exr")["extras"].pop("scale")
 
         def scaled_probe(gltf):
-            view(gltf, "room_Probe.hdr")["extras"]["scale"] = 1.0
+            view(gltf, "room_Probe.exr")["extras"]["scale"] = 1.0
+
+        def web_probe(gltf):
+            view(gltf, "room_Probe.exr")["extras"] = {"mimeType": "image/png"}
+
+        def released_probe(gltf):
+            view(gltf, "room_Probe.exr")["extras"] = self.MEDIA.extras(self.MEDIA.radiance)
 
         def drop_probe(gltf):
-            view(gltf, "room_Probe.hdr").pop("name")
+            view(gltf, "room_Probe.exr").pop("name")
 
         def tie(gltf):
             gltf["bufferViews"].append(dict(view(gltf, "floor_LM.exr"), name="FLOOR_lm.EXR"))
@@ -5393,13 +5406,15 @@ class TestGlbLightmapMedia(unittest.TestCase):
         for change, wanted in (
             (retype, "the view of floor_LM.exr states 'image/jpeg'"),
             (unscale, "the view of atlas_LM.exr states no positive extras.scale"),
-            (scaled_probe, "the view of room_Probe.hdr is not Radiance"),
-            (drop_probe, "names room_Probe.hdr, which rides no bufferView"),
+            (scaled_probe, "the view of room_Probe.exr is not OpenEXR"),
+            (web_probe, "the view of room_Probe.exr is not OpenEXR"),
+            (drop_probe, "names room_Probe.exr, which rides no bufferView"),
             (tie, "2 bufferViews hold floor_LM.exr"),
         ):
             with self.subTest(change=change.__name__):
                 problems, _notes = findings(change)
                 self.assertTrue(any(wanted in p for p in problems), problems)
+        self.assertEqual(findings(released_probe), ([], []))
         problems, notes = findings(drop_map)
         self.assertEqual(problems, [])
         self.assertEqual(len(notes), 1)
@@ -5458,16 +5473,19 @@ class TestGlbLightmapMedia(unittest.TestCase):
         self.assertFalse([v for v in gltf.get("bufferViews") or [] if v.get("name")])
         self.assertEqual(MeshConvert.lit_nodes(gltf), {})
 
-    def test_the_probe_rides_as_radiance_under_its_name_as_the_record_places_it(self):
-        """No light to draw: the bake's own probe, Radiance bytes under its
-        file name; its point and box stay as the record states them, in
-        meters."""
-        self._hdr("room_Probe.hdr", 0.75, shape=(16, 32))
-        probe = {"map": "room_Probe.hdr", "position": [0.0, 1.5, 0.0], "box": None}
-        path, _bound = self._built(self._record(probe=probe))
-        view, data = self._view_bytes(path, "room_Probe.hdr")
-        self.assertEqual(view["extras"], self.MEDIA.extras(self.MEDIA.radiance))
-        self.assertTrue(data.startswith(b"#?"))
+    def test_the_probe_rides_as_openexr_under_its_name_as_the_record_places_it(self):
+        """No light to draw: the bake's own probe, OpenEXR bytes under its
+        file name (a person's ``.hdr`` too: the name is the record's, the
+        bytes what the view states); its point and box stay as the record
+        states them, in meters."""
+        for name in ("room_Probe.exr", "room_Probe.hdr"):
+            with self.subTest(probe=name):
+                self._hdr(name, 0.75, shape=(16, 32))
+                probe = {"map": name, "position": [0.0, 1.5, 0.0], "box": None}
+                path, _bound = self._built(self._record(probe=probe))
+                view, data = self._view_bytes(path, name)
+                self.assertEqual(view["extras"], self.MEDIA.extras(self.MEDIA.exr))
+                self.assertTrue(data.startswith(EXR_MAGIC))
         carried = MeshConvert._read_glb(path).gltf["extras"][SceneRecords.LIGHTMAPS.key]
         self.assertEqual(carried["probe"], probe)
         self.assertNotIn("unit_scale", carried)
@@ -5476,15 +5494,15 @@ class TestGlbLightmapMedia(unittest.TestCase):
         """The probe lights what the bake lit: a file none of whose objects
         the record lights ships the record and no probe, as it shipped no
         block before."""
-        self._hdr("room_Probe.hdr", 0.75, shape=(16, 32))
-        probe = {"map": "room_Probe.hdr", "position": [0.0, 1.5, 0.0], "box": None}
+        self._hdr("room_Probe.exr", 0.75, shape=(16, 32))
+        probe = {"map": "room_Probe.exr", "position": [0.0, 1.5, 0.0], "box": None}
         record = self._record(
             objects=[{"name": "ghost", "map": "floor_LM.exr"}], probe=probe
         )
         path, bound = self._built(record)
         gltf = MeshConvert._read_glb(path).gltf
         self.assertEqual(bound, [])
-        self.assertIsNone(self.MEDIA.view(gltf, "room_Probe.hdr"))
+        self.assertIsNone(self.MEDIA.view(gltf, "room_Probe.exr"))
         self.assertEqual(gltf["extras"][SceneRecords.LIGHTMAPS.key], record)
 
     def test_baked_lights_leave_a_file_the_record_lights(self):
@@ -5991,13 +6009,15 @@ class TestGlbLightmaps(unittest.TestCase):
         view, data = self._view(glb, name)
         self.assertIsNotNone(view, f"no bufferView named {name}")
         self.assertEqual(
-            view["extras"], SceneRecords.GLB_MEDIA.extras(SceneRecords.GLB_MEDIA.radiance)
+            view["extras"], SceneRecords.GLB_MEDIA.extras(SceneRecords.GLB_MEDIA.exr)
         )
-        return cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_UNCHANGED)
+        self.assertTrue(data.startswith(EXR_MAGIC), "an OpenEXR file")
+        with ImgUtils.cv2_temp():
+            return cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_UNCHANGED)
 
-    def test_a_manifest_probe_ships_as_radiance_hdr_as_the_record_places_it(self):
+    def test_a_manifest_probe_ships_as_openexr_as_the_record_places_it(self):
         """The bake's probe rides the GLB whole: its light at 35, not clipped at
-        1 as an 8-bit map would hold it, as Radiance bytes under its file name
+        1 as an 8-bit map would hold it, as OpenEXR bytes under its file name
         -- and the record states its point and box as the bake did, in
         meters (version 4: no unit beside them)."""
         manifest = self._probe_manifest(os.path.basename(self._probe_exr()))
@@ -6008,9 +6028,9 @@ class TestGlbLightmaps(unittest.TestCase):
         self.assertNotIn("unit_scale", record)
         pixels = self._probe_pixels(glb, "room_Probe.exr")
         self.assertEqual(pixels.shape, (16, 32, 3), "alpha is dropped")
-        # RGBE: 8-bit mantissas over a shared exponent -- within 1%.
-        self.assertAlmostEqual(float(pixels[0, 0, 0]), 35.0, delta=0.35)
-        self.assertAlmostEqual(float(pixels[-1, -1, 1]), 0.5, delta=0.005)
+        # Half floats: both values are ones a 10-bit mantissa holds exactly.
+        self.assertEqual(float(pixels[0, 0, 0]), 35.0)
+        self.assertEqual(float(pixels[-1, -1, 1]), 0.5)
 
     def test_the_bakes_lights_never_ship_as_lights(self):
         """The export's lights reach the GLB only as highlights drawn into
@@ -6067,7 +6087,7 @@ class TestGlbLightmaps(unittest.TestCase):
             MeshConvert._compact_bin(edit)
             edit.dirty = True
         pixels = self._probe_pixels(glb, "room_Probe.exr")
-        self.assertAlmostEqual(float(pixels[0, 0, 2]), 35.0, delta=0.35)
+        self.assertEqual(float(pixels[0, 0, 2]), 35.0)
 
     def test_a_probe_it_cannot_find_is_warned_and_the_lightmaps_still_ship(self):
         manifest = self._probe_manifest("gone_Probe.exr")
@@ -6092,7 +6112,7 @@ class TestGlbLightmaps(unittest.TestCase):
         return self._glb(gltf, name="native.glb"), manifest
 
     def test_a_scene_without_a_probe_embeds_none(self):
-        """A bake that captured no probe: its maps ride, and no Radiance view."""
+        """A bake that captured no probe: its maps ride, and no probe's view."""
         glb = self._glb(
             self._scene(self._manifest([{"name": "room", "map": os.path.basename(self._exr())}]))
         )
@@ -6115,9 +6135,9 @@ class TestGlbLightmaps(unittest.TestCase):
             self.encoded.append(("web", os.path.basename(path)))
             return self.png, 2.5
 
-        def encode_hdr_radiance(self, path):
-            self.encoded.append(("radiance", os.path.basename(path)))
-            return b"#?RADIANCE\nhost-encoded"
+        def encode_hdr_exr(self, path):
+            self.encoded.append(("exr", os.path.basename(path)))
+            return EXR_MAGIC + b"host-encoded"
 
     @staticmethod
     def _png_bytes():
@@ -6129,7 +6149,7 @@ class TestGlbLightmaps(unittest.TestCase):
         Image.new("RGB", (4, 4), (128, 128, 128)).save(buf, format="PNG")
         return buf.getvalue()
 
-    def test_a_host_without_cv2_hands_its_own_radiance_encoder(self):
+    def test_a_host_without_cv2_hands_its_own_openexr_encoder(self):
         """Blender ships no cv2: the GLB its own exporter wrote -- the record
         lifted into the root extras by ``finish_glb`` -- takes its files through
         Blender's own encoders, and the bytes ride as given. Added: 2026-10-17"""
@@ -6139,9 +6159,26 @@ class TestGlbLightmaps(unittest.TestCase):
         self.assertEqual([r["object"] for r in records], ["room"])
         self.assertEqual(
             sorted(codec.encoded),
-            [("radiance", "room_Probe.exr"), ("web", "room_Lightmap.exr")],
+            [("exr", "room_Probe.exr"), ("web", "room_Lightmap.exr")],
         )
-        self.assertEqual(self._view(glb, "room_Probe.exr")[1], b"#?RADIANCE\nhost-encoded")
+        self.assertEqual(self._view(glb, "room_Probe.exr")[1], EXR_MAGIC + b"host-encoded")
+
+    def test_a_host_codec_from_before_openexr_ships_the_maps_and_says_why_no_probe(self):
+        """A host library released before the probe rode as OpenEXR
+        (2026-12-05) hands a codec with no ``encode_hdr_exr``: the maps ride,
+        the probe is left out, and the warning names the cure -- never an
+        ``AttributeError`` out of the build."""
+        glb, _manifest = self._native_glb()
+        codec = unittest.mock.Mock(spec=["encode_hdr_for_web", "encode_hdr_radiance"])
+        codec.encode_hdr_for_web.return_value = (self._png_bytes(), 2.5)
+        with self.assertLogs(
+            "pythontk.file_utils.mesh_convert._lightmaps", "WARNING"
+        ) as logs:
+            records = MeshConvert.apply_glb_lightmaps(glb, hdr_codec=codec)
+        self.assertEqual([r["object"] for r in records], ["room"])
+        self.assertTrue(any("has no encode_hdr_exr" in line for line in logs.output), logs.output)
+        self.assertIsNone(self._view(glb, "room_Probe.exr")[0])
+        codec.encode_hdr_radiance.assert_not_called()
 
     def test_a_host_codec_binds_the_lightmaps_and_the_probe_with_no_cv2(self):
         """REGRESSION (2026-10-17): a GLB built inside Blender -- whose Python has
@@ -6157,12 +6194,12 @@ class TestGlbLightmaps(unittest.TestCase):
         self.assertEqual(len(records), 1, "the map bound without cv2")
         self.assertEqual(
             sorted(codec.encoded),
-            [("radiance", "room_Probe.exr"), ("web", os.path.basename(exr))],
+            [("exr", "room_Probe.exr"), ("web", os.path.basename(exr))],
         )
         view, data = self._view(glb, os.path.basename(exr))
         self.assertEqual(view["extras"], SceneRecords.GLB_MEDIA.extras("image/png", 2.5))
         self.assertEqual(data, codec.png)
-        self.assertEqual(self._view(glb, "room_Probe.exr")[1], b"#?RADIANCE\nhost-encoded")
+        self.assertEqual(self._view(glb, "room_Probe.exr")[1], EXR_MAGIC + b"host-encoded")
 
     def test_without_cv2_or_a_host_codec_the_maps_are_warned_not_encoded(self):
         """The default codec is cv2's: absent, every map says so -- the warning
@@ -12767,11 +12804,14 @@ class TestGlbHighlightProbes(unittest.TestCase):
         return (self._room(quads, **room) if quads else self._scene(**room)), record
 
     @staticmethod
-    def _radiance(raw):
-        """Radiance bytes decoded as RGB floats, rows top-down -- what three.js' RGBELoader reads."""
+    def _decoded(raw):
+        """A shipped file's OpenEXR bytes decoded as RGB floats, rows top-down
+        -- what the viewer reads (``kernel/probe.js`` ``decodeProbe``)."""
         import cv2
 
-        image = cv2.imdecode(np.frombuffer(raw, np.uint8), cv2.IMREAD_UNCHANGED | cv2.IMREAD_ANYDEPTH)
+        assert raw.startswith(EXR_MAGIC), "OpenEXR bytes"
+        with ImgUtils.cv2_temp():
+            image = cv2.imdecode(np.frombuffer(raw, np.uint8), cv2.IMREAD_UNCHANGED | cv2.IMREAD_ANYDEPTH)
         return np.asarray(image, np.float32)[:, :, 2::-1]
 
     def _shipped(self, fbx):
@@ -12794,12 +12834,11 @@ class TestGlbHighlightProbes(unittest.TestCase):
         h, w = layer.shape[:2]
         return probe.reshape(h, f, w, f, 3).mean((1, 3)) + layer
 
-    #: The most a texel of a complete copy may differ from the viewer's sum of
-    #: the probe and its layer, as a share of its brightest channel: one step
-    #: of an RGBE channel's 8-bit mantissa, at most 2^-7 of the texel's peak
-    #: (measured 2026-11-07 against the copies the GLB build drew before
-    #: they were complete: 0.52% at worst).
-    RGBE_TOLERANCE = 2.0**-7
+    #: The most one OpenEXR encode moves a texel, as a share of its brightest
+    #: channel: one step of a half float's 10-bit mantissa (rounding is
+    #: within half of it). Radiance's RGBE, which the probes rode as before
+    #: 2026-12-05, was held to 2^-7.
+    HALF_STEP = 2.0**-10
 
     def test_an_fbx_deliverable_ships_its_probe_lit_and_its_copies_complete(self):
         """Lightmaps v3 (2026-11-07): the delivered probe is the environment
@@ -12811,16 +12850,17 @@ class TestGlbHighlightProbes(unittest.TestCase):
         engine binds a renderer, not a material), the rest as it was. Version
         4 (2026-12-05): the lights are the export's, handed in memory, and
         the record names the environment alone beside the lit probe -- the
-        probe as captured, Radiance, which a relight builds on."""
+        probe as captured, which a relight builds on. Each file is OpenEXR
+        (2026-12-05), the format of the delivery's other HDR files."""
         glb, record = self._delivery()
         fbx = self._deliverable(record)
         names = MeshConvert.embed_fbx_highlight_probes(fbx, glb, lights=self.lights)
         shipped, files = self._shipped(fbx)
         probe = shipped["probe"]
         highlights = probe["highlights"]
-        self.assertEqual(probe["map"], "room_Probe_Lights.hdr")
-        self.assertEqual(probe["environment"], "room_Probe_Environment.hdr")
-        self.assertEqual([h["map"] for h in highlights], [f"room_Probe_Highlight{i}.hdr" for i in (1, 2, 3)])
+        self.assertEqual(probe["map"], "room_Probe_Lights.exr")
+        self.assertEqual(probe["environment"], "room_Probe_Environment.exr")
+        self.assertEqual([h["map"] for h in highlights], [f"room_Probe_Highlight{i}.exr" for i in (1, 2, 3)])
         self.assertEqual(
             names, [probe["map"], probe["environment"]] + [h["map"] for h in highlights], "every file it shipped"
         )
@@ -12837,18 +12877,18 @@ class TestGlbHighlightProbes(unittest.TestCase):
         )
         for name in names:
             with self.subTest(file=name):
-                self.assertEqual(self._radiance(files[name]).shape[2], 3, "Radiance bytes")
-        environment = self._radiance(files[probe["environment"]])
-        np.testing.assert_allclose(environment, np.full((32, 64, 3), 0.2), rtol=2.0**-7)
+                self.assertEqual(self._decoded(files[name]).shape[2], 3, "RGB, no alpha")
+        environment = self._decoded(files[probe["environment"]])
+        np.testing.assert_allclose(environment, np.full((32, 64, 3), 0.2), rtol=self.HALF_STEP)
         self.assertNotIn("room_Probe.exr", files, "the probe as captured rides as the environment")
         self.assertEqual(SceneRecords.problems(SceneRecords.LIGHTMAPS, shipped), [])
 
     def test_each_copy_is_the_probe_and_its_layer_as_the_viewer_composed_them(self):
         """A copy is what the WebXR viewer composed from the probe and a
         layer before the copies were complete (``addProbe``: the probe
-        box-filtered to the layer's size, plus the layer), within RGBE
-        precision -- on a textured probe twice an unbaked copy's width, so
-        the box filter is a real one."""
+        box-filtered to the layer's size, plus the layer), within the
+        encoding's precision -- on a textured probe twice an unbaked copy's
+        width, so the box filter is a real one."""
         pixels = self._textured_probe()
         glb, record = self._delivery(pixels=pixels)
         fbx = self._deliverable(record)
@@ -12867,18 +12907,19 @@ class TestGlbHighlightProbes(unittest.TestCase):
             "STOOL": "stoolMat",
         }
         layer_of = {",".join(layer["materials"]): layer["image"] for layer in layers}
-        # The viewer decoded both from Radiance bytes.
-        probe = self._radiance(ImgUtils.encode_hdr_radiance_pixels(pixels))
+        # The viewer decoded both from encoded bytes: three encodes between
+        # the copy and the sum (the probe's, the layer's, the copy's).
+        probe = self._decoded(ImgUtils.encode_hdr_exr_pixels(pixels))
         widths = set()
         for entry in shipped["probe"]["highlights"]:
             key = ",".join(o["name"] for o in entry["objects"])
             with self.subTest(copy=entry["map"], objects=key):
-                layer = self._radiance(ImgUtils.encode_hdr_radiance_pixels(layer_of[by_receivers[key]]))
+                layer = self._decoded(ImgUtils.encode_hdr_exr_pixels(layer_of[by_receivers[key]]))
                 want = self._viewer_copy(probe, layer)
-                copy = self._radiance(files[entry["map"]])
+                copy = self._decoded(files[entry["map"]])
                 self.assertEqual(copy.shape, want.shape)
                 err = np.abs(copy - want) / np.maximum(want.max(-1, keepdims=True), 1e-6)
-                self.assertLessEqual(float(err.max()), self.RGBE_TOLERANCE)
+                self.assertLessEqual(float(err.max()), 2 * self.HALF_STEP)
                 self.assertGreater(float(layer.max()), 1.0, "the copy holds a light")
                 widths.add(copy.shape[1])
         self.assertEqual(widths, {64, 128}, "the interior at the probe's size, an unbaked group's at half")
@@ -12897,8 +12938,8 @@ class TestGlbHighlightProbes(unittest.TestCase):
         fbx = self._deliverable(record)
         MeshConvert.embed_fbx_highlight_probes(fbx, glb, lights=self.lights)
         shipped, files = self._shipped(fbx)
-        lit = self._radiance(files[shipped["probe"]["map"]])
-        environment = self._radiance(files[shipped["probe"]["environment"]])
+        lit = self._decoded(files[shipped["probe"]["map"]])
+        environment = self._decoded(files[shipped["probe"]["environment"]])
         lights = MeshConvert.drawn_lights(self.lights)
         C = np.asarray(self.PROBE["position"], float)
         lo, hi = (np.asarray(self.BOX[k], float) for k in ("min", "max"))
@@ -12906,9 +12947,9 @@ class TestGlbHighlightProbes(unittest.TestCase):
         want = pixels + drawn
         self.assertEqual(lit.shape, pixels.shape, "the probe's own size")
         err = np.abs(lit - want) / np.maximum(want.max(-1, keepdims=True), 1e-6)
-        self.assertLessEqual(float(err.max()), 2 * 2.0**-7)
+        self.assertLessEqual(float(err.max()), self.HALF_STEP)
         err = np.abs(environment - pixels) / np.maximum(pixels.max(-1, keepdims=True), 1e-6)
-        self.assertLessEqual(float(err.max()), 2.0**-7, "the environment is the probe as captured")
+        self.assertLessEqual(float(err.max()), self.HALF_STEP, "the environment is the probe as captured")
         self.assertGreater(float(drawn.max()), float(pixels.max()), "the light outshines the window")
         self._assert_peak_toward(drawn, np.asarray(self.HANGING["position"]) - C)
         untouched = drawn.max(-1) == 0.0
@@ -13224,7 +13265,7 @@ class TestGlbHighlightProbes(unittest.TestCase):
         """Through ``apply_glb_lightmaps`` -- the GLB's half of the
         deliverable-time pass: the record it carries names the probe with the
         bake's lights drawn in and the complete copies, each riding the file
-        as Radiance bytes under its name (``SceneRecords.GLB_MEDIA``) --
+        as OpenEXR bytes under its name (``SceneRecords.GLB_MEDIA``) --
         exactly the files and the record the FBX deliverable's pass draws
         from the same geometry -- and no light rides the GLB as a light.
         Each copy names the nodes that read it, the table's and not the
@@ -13255,14 +13296,15 @@ class TestGlbHighlightProbes(unittest.TestCase):
                 index = media.view(edit.gltf, name)
                 self.assertIsNotNone(index, name)
                 view = edit.gltf["bufferViews"][index]
-                self.assertEqual(view["extras"], media.extras(media.radiance))
+                self.assertEqual(view["extras"], media.extras(media.exr))
                 start = int(view.get("byteOffset", 0))
                 self.assertEqual(
                     bytes(edit.bin_data[start : start + int(view["byteLength"])]), data
                 )
             # The bake's own probe went with the drawing: the record names it no more.
             self.assertIsNone(media.view(edit.gltf, "room_Probe.exr"))
-        lit = cv2.imdecode(np.frombuffer(drawn["files"][0][1], np.uint8), cv2.IMREAD_UNCHANGED)
+        with ImgUtils.cv2_temp():
+            lit = cv2.imdecode(np.frombuffer(drawn["files"][0][1], np.uint8), cv2.IMREAD_UNCHANGED)
         self.assertEqual(lit.shape, (32, 64, 3), "the probe's own size")
         self.assertGreater(float(lit.max()), 0.2, "the light drawn in")
 
@@ -13312,7 +13354,9 @@ class TestGlbHighlightProbes(unittest.TestCase):
                 decode = lambda raw: cv2.imdecode(  # noqa: E731
                     np.frombuffer(raw, np.uint8), cv2.IMREAD_UNCHANGED | cv2.IMREAD_ANYDEPTH
                 )
-                np.testing.assert_allclose(decode(held), decode(data), rtol=2**-7, err_msg=name)
+                # Half floats encoded again are the same half floats.
+                with ImgUtils.cv2_temp():
+                    np.testing.assert_array_equal(decode(held), decode(data), err_msg=name)
             self.assertEqual(MeshConvert._lightmaps.media_findings(edit.gltf), ([], []))
         # The store the FBX's files went to is scoped: nothing is left beside it.
         for name, _data in drawn["files"]:
@@ -13348,7 +13392,7 @@ class TestFinishFbxDeliverable(unittest.TestCase):
         with (
             patch.object(FbxMedia, "split_pivot_instances", side_effect=step("instances", {"models": []})),
             patch.object(FbxMedia, "drop_host_lighting_media", side_effect=step("host_lighting", error=ValueError("boom"))),
-            patch.object(MeshConvert, "embed_fbx_highlight_probes", side_effect=step("highlights", ["a.hdr"])),
+            patch.object(MeshConvert, "embed_fbx_highlight_probes", side_effect=step("highlights", ["a.exr"])),
             patch.object(FbxMedia, "embed_dependencies", side_effect=step("dependencies", {"embedded": []})),
             self.assertLogs("pythontk", level="WARNING") as logs,
         ):
@@ -13359,7 +13403,7 @@ class TestFinishFbxDeliverable(unittest.TestCase):
         # The export's lights, in memory, reach the highlight pass (2026-12-05).
         self.assertIs(given["highlights"]["lights"], lights)
         self.assertIsNone(report["host_lighting"])
-        self.assertEqual(report["highlights"], ["a.hdr"])
+        self.assertEqual(report["highlights"], ["a.exr"])
         self.assertTrue(any("host_lighting pass failed" in line for line in logs.output))
 
     def test_a_hosts_inputs_answer_where_the_scene_keeps_its_files(self):
@@ -13434,7 +13478,7 @@ class TestFinishFbxDeliverable(unittest.TestCase):
             os.path.join(os.path.dirname(self.fbx), "lit.fbx"),
             {"lightmaps": lightmaps, HandoffRecord.KEY: handoff},
         )
-        copies = [{"map": "Room_Probe_Highlight1.hdr", "objects": [{"name": "Crate", "hierarchy": ["Crate"]}]}]
+        copies = [{"map": "Room_Probe_Highlight1.exr", "objects": [{"name": "Crate", "hierarchy": ["Crate"]}]}]
         lit = dict(lightmaps, probe=dict(lightmaps["probe"], highlights=copies))
         FbxMedia.set_record(fbx, "lightmaps", lit)
 

@@ -1168,7 +1168,7 @@ class MeshConvert(HelpMixin):
         file (``SceneRecords.GLB_MEDIA``) -- each map an entry of this file
         reads, in the web encoding (:meth:`ImgUtils.encode_hdr_for_web`: 8-bit
         sRGB PNG whose decoded texels times ``extras.scale`` are the map), the
-        probe and its highlight copies as Radiance. No material is bound and
+        probe and its highlight copies as OpenEXR. No material is bound and
         none is cloned: a reader resolves each entry to its node and binds the
         map on its second UV set (the WebXR viewer, on a material copy of its
         own made at load).
@@ -1206,7 +1206,7 @@ class MeshConvert(HelpMixin):
             hdr_codec: What encodes the float images: an object with
                 :class:`ImgUtils`' two HDR encoders --
                 ``encode_hdr_for_web(path, percentile) -> (png_bytes, scale)``
-                for each lightmap and ``encode_hdr_radiance(path) -> bytes``
+                for each lightmap and ``encode_hdr_exr(path) -> bytes``
                 for the probe. ``None`` is :class:`ImgUtils`, whose only
                 float-image codec is cv2; a host whose Python has none
                 (Blender's) hands its own image writer
@@ -1366,7 +1366,7 @@ class MeshConvert(HelpMixin):
         a COMPLETE copy, the probe with the lights drawn where box projection
         shows them true for that group, used in the probe's place at its own
         size, under :attr:`HIGHLIGHT_COPY_NAME` (:meth:`highlight_probe_layers`;
-        the module). Each goes inside the FBX as its Radiance bytes, under its
+        the module). Each goes inside the FBX as its OpenEXR bytes, under its
         file name, and the record names them: ``probe.map``,
         ``probe.environment`` and ``probe.highlights: [{"map", "objects":
         [{"name", "hierarchy"}]}]``. An engine binds a renderer, not a

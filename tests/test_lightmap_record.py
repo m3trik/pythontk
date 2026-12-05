@@ -160,7 +160,7 @@ class TestPayload(unittest.TestCase):
         record = LightmapRecord.payload(
             OBJECTS,
             probe={
-                "map": "room_Probe.hdr",
+                "map": "room_Probe.exr",
                 "position": [0, 150, 0],
                 "box": [[-200, 0, -300], [200, 280, 300]],
                 "unit_scale": 0.01,
@@ -223,17 +223,17 @@ class TestPayload(unittest.TestCase):
         )
 
         drawn = {
-            "map": "room_Probe_Lights.hdr",
-            "environment": "room_Probe.hdr",
+            "map": "room_Probe_Lights.exr",
+            "environment": "room_Probe.exr",
             "position": [0, 1, 0],
             "box": None,
             "highlights": [
-                {"map": "room_Probe_Highlight1.hdr", "objects": [OBJECTS[0]]}
+                {"map": "room_Probe_Highlight1.exr", "objects": [OBJECTS[0]]}
             ],
         }
         record = LightmapRecord.payload(OBJECTS, probe=drawn)
-        self.assertEqual(record["probe"]["environment"], "room_Probe.hdr")
-        self.assertEqual(record["probe"]["map"], "room_Probe_Lights.hdr")
+        self.assertEqual(record["probe"]["environment"], "room_Probe.exr")
+        self.assertEqual(record["probe"]["map"], "room_Probe_Lights.exr")
         self.assertEqual(SceneRecords.problems(SceneRecords.LIGHTMAPS, record), [])
         (field,) = [f for f in LightmapProbe.describe() if f.name == "environment"]
         self.assertFalse(field.required)

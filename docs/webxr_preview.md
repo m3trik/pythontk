@@ -1052,8 +1052,10 @@ glTF 2.0 has **no lightmap slot**, and the deliverable binds none: one layout, t
    view states that divisor as `extras.scale`: decoded linear texels times it are the map. A
    WebP delivery re-encodes it as lossless WebP (`image/webp`) where that is smaller, and a KTX2
    delivery UASTC + sRGB (`image/ktx2`) at power-of-two edges, else lossless WebP -- as each does
-   an image lightmap, never resampled, never lossy. The probe and its copies ride as Radiance
-   (`image/vnd.radiance`).
+   an image lightmap, never resampled, never lossy. The probe and its copies ride as OpenEXR
+   (`image/x-exr`: RGB, half float, ZIP -- the format of the delivery's other HDR files, and the
+   one HDR image a `.usdz` package takes); a file written before states Radiance
+   (`image/vnd.radiance`), which the page still decodes.
 4. **Bind.** The viewer (`kernel/lightmaps.js`) resolves each `objects` entry to its node in the
    file's own scene by the rule every reader follows (`kernel/resolve.js`, the twin of
    `_Media.resolve_entries`: exact name, then namespace-tolerant, same-named
@@ -1178,7 +1180,7 @@ keep direct lighting dynamic, or vertex-bake the low-frequency term.
   has no diffuse, so a baked metal shows only what it reflects -- and an object the bake left out
   is lit by nothing of the room. mayatk's lightmap bake therefore also captures the room it lit as
   an HDR from one point (`LightmapBaker.bake_probe`), and the GLB carries it
-  (`extras.lightmaps.probe`: its file riding as the Radiance bufferView of its name, its capture
+  (`extras.lightmaps.probe`: its file riding as the OpenEXR bufferView of its name, its capture
   point and the room's box in meters, +Y up, as the record states every length). The page (`kernel/probe.js`) prefilters it as the environment, reads it in the
   model's own axes, box-projects reflections onto the room, and plays it as captured, at
   `environment.probeIntensity` 1; its reflections play whole. The studio is freed while the probe
@@ -1273,8 +1275,8 @@ that one commitment rather than re-baking.
 Sampling cost is one extra texture fetch on UV2 and one multiply — cheaper than the analytic lights
 it replaces.
 
-**The reflection probe is a few MB, paid once.** A desktop probe is a 1024 × 512 Radiance image,
-~1.5 MB of the GLB (a mobile one half as wide). The load decodes it (CPU) and prefilters it (GPU)
+**The reflection probe is a few MB, paid once.** A desktop probe is a 1024 × 512 OpenEXR image,
+about 1.3 MB of the GLB as measured on a real bake (a mobile one half as wide, 0.3 MB). The load decodes it (CPU) and prefilters it (GPU)
 -- Inspect's Load section times both -- into one 768 × 1024 half-float map, 6.3 MB of GPU memory,
 which takes the studio's place: the studio's own 6.3 MB is freed while the probe lights the model,
 and the prefilter's scratch target, as large again, is freed with the generator that made it.
@@ -1327,7 +1329,7 @@ it, under its key, plus the GLB's own `handoff`, each written only when the file
   "lightmaps": {"version": 4,
                 "objects": [{"name": "<node>", "map": "<stem>_Lightmap.exr",
                              "scaleOffset": [1, 1, 0, 0], "hierarchy": ["<root>", …, "<node>"]}, …],
-                "probe": {"map": "<stem>_Lights.hdr", "environment": "<stem>_Environment.hdr",
+                "probe": {"map": "<stem>_Lights.exr", "environment": "<stem>_Environment.exr",
                           "position": […], "box": {"min": […], "max": […]},
                           "highlights": […]}},
   "animation": {…}, "shadows": {…}, "articulation": {…}
@@ -1363,7 +1365,7 @@ carries the formula or the rule, in the carrier's addresses (`HandoffRecord.ligh
 **One statement of each thing.** Nothing a file states elsewhere is restated: a lightmap binds
 no material slot -- the record names each object's map, read through its second UV set, and the
 file holds the map as the bufferView of its name, its bytes stated by that view
-(`SceneRecords.GLB_MEDIA`); a probe image's size and format are its own Radiance header's. The FBX's own account of itself does not ride into the GLB: once every
+(`SceneRecords.GLB_MEDIA`); a probe image's size and format are its own OpenEXR header's. The FBX's own account of itself does not ride into the GLB: once every
 pass has read them, the carrier's channels, each baked object's `lightmapInfo` marker and the
 converter's own `fromFBX` notes leave the nodes and materials;
 the `animation` record itself rides on as `extras.animation`, verbatim (one layout, two containers), and so do

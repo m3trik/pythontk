@@ -34,7 +34,7 @@ MANIFEST = {
         for name in ("ROOM", "DESK")
     ],
     "probe": {
-        "map": "SCENE_Probe.hdr",
+        "map": "SCENE_Probe.exr",
         "position": [0.0, 1.5, 0.0],
         "box": {"min": [-3.0, 0.0, -3.0], "max": [3.0, 3.0, 3.0]},
     },
@@ -124,6 +124,54 @@ class TestPayload(unittest.TestCase):
             f.write(struct.pack("<4sII", b"glTF", 2, 20 + len(payload)))
             f.write(struct.pack("<I4s", len(payload), b"JSON") + payload)
         return path
+
+    def test_a_probe_is_read_alike_from_openexr_and_from_a_released_files_radiance(self):
+        """The template's probe is decoded by its bytes: the OpenEXR a delivery
+        carries and the Radiance of a file written before (2026-12-05) give
+        one picture, its rows in one order. Added: 2026-12-05"""
+        import struct
+
+        from pythontk import ImgUtils, SceneRecords, TempArtifacts
+
+        artifacts = TempArtifacts("look_capture_probe_formats", policy="scoped")
+        self.addCleanup(artifacts.cleanup)
+        media = SceneRecords.GLB_MEDIA
+        rgb = np.zeros((4, 8, 3), np.float32)
+        rgb[0] = (0.25, 1.0, 40.0)  # the top row: bright blue
+        rgb[3] = (8.0, 0.5, 0.125)  # the bottom row: bright red
+        files = {
+            "SCENE_Probe.exr": (ImgUtils.encode_hdr_exr_pixels(rgb), media.exr, 0.0),
+            # Radiance holds a texel within a step of its brightest channel.
+            "OLD_Probe.hdr": (ImgUtils.encode_hdr_radiance_pixels(rgb), media.radiance, 0.2),
+        }
+        views, blob = [], b""
+        for name, (raw, mime, _step) in files.items():
+            views.append(
+                {
+                    "buffer": 0,
+                    "byteOffset": len(blob),
+                    "byteLength": len(raw),
+                    media.name: name,
+                    "extras": media.extras(mime),
+                }
+            )
+            blob += raw + bytes(-len(raw) % 4)
+        gltf = {
+            "asset": {"version": "2.0"},
+            "buffers": [{"byteLength": len(blob)}],
+            "bufferViews": views,
+        }
+        payload = json.dumps(gltf).encode("utf-8")
+        payload += b" " * (-len(payload) % 4)
+        path = os.path.join(artifacts.dir_path(), "probes.glb")
+        with open(path, "wb") as f:
+            f.write(struct.pack("<4sII", b"glTF", 2, 28 + len(payload) + len(blob)))
+            f.write(struct.pack("<I4s", len(payload), b"JSON") + payload)
+            f.write(struct.pack("<I4s", len(blob), b"BIN\0") + blob)
+        capture = LookCapture(path)
+        for name, (_raw, _mime, step) in files.items():
+            with self.subTest(name=name):
+                np.testing.assert_allclose(capture._view_pixels(name), rgb, rtol=0, atol=step)
 
     def test_the_manifest_is_the_templates_current_block(self):
         """The template's ``lightmaps`` record, read as a reader reads a GLB's
@@ -373,7 +421,7 @@ class TestPayload(unittest.TestCase):
         light = {"type": "point", "position": [0.0, 2.5, 0.0], "color": [1.0, 1.0, 1.0], "intensity": 4.0}
         manifest = dict(MANIFEST)
         manifest["probe"] = dict(
-            MANIFEST["probe"], map="SCENE_Probe_Lights.hdr", environment="SCENE_Probe_Environment.hdr"
+            MANIFEST["probe"], map="SCENE_Probe_Lights.exr", environment="SCENE_Probe_Environment.exr"
         )
         lights = MeshConvert.lights_in_metres([light])
         lo, hi = (np.asarray(PLACED["box"][k], float) for k in ("min", "max"))
@@ -397,7 +445,7 @@ class TestPayload(unittest.TestCase):
             mock.patch.object(LookCapture, "_view_pixels", return_value=raw) as read,
         ):
             (copy,) = capture._highlights(payload, {}, lights)
-        read.assert_called_once_with("SCENE_Probe_Environment.hdr")
+        read.assert_called_once_with("SCENE_Probe_Environment.exr")
 
         def half(entry, shape):
             data = np.frombuffer(base64.b64decode(entry["b64"]), np.float16)
@@ -420,11 +468,11 @@ class TestPayload(unittest.TestCase):
         self.addCleanup(artifacts.cleanup)
         manifest = dict(MANIFEST)
         manifest["probe"] = dict(
-            MANIFEST["probe"], map="SCENE_Probe_Lights.hdr", environment="SCENE_Probe_Environment.hdr"
+            MANIFEST["probe"], map="SCENE_Probe_Lights.exr", environment="SCENE_Probe_Environment.exr"
         )
         path = self._template(
             artifacts,
-            {"asset": {"version": "2.0"}, "bufferViews": [_media_view("SCENE_Probe_Lights.hdr")],
+            {"asset": {"version": "2.0"}, "bufferViews": [_media_view("SCENE_Probe_Lights.exr")],
              "extras": {SceneRecords.LIGHTMAPS.key: manifest}},
         )
         capture = LookCapture(path)
@@ -436,7 +484,7 @@ class TestPayload(unittest.TestCase):
             self.assertIsNone(capture._highlights(payload, {}, [light]))
         self.assertEqual(
             [record.getMessage() for record in logs.records],
-            [SceneRecords.unfound(SceneRecords.LIGHTMAPS, "SCENE_Probe_Environment.hdr")],
+            [SceneRecords.unfound(SceneRecords.LIGHTMAPS, "SCENE_Probe_Environment.exr")],
         )
         self.assertIn("export the delivery again", logs.records[0].getMessage())
 
@@ -450,7 +498,7 @@ class TestPayload(unittest.TestCase):
 
         manifest = dict(MANIFEST)
         manifest["probe"] = dict(
-            MANIFEST["probe"], map="SCENE_Probe_Lights.hdr", environment="SCENE_Probe_Environment.hdr"
+            MANIFEST["probe"], map="SCENE_Probe_Lights.exr", environment="SCENE_Probe_Environment.exr"
         )
         raw = np.full((8, 16, 3), 0.25, np.float32)
         capture = LookCapture("template.glb")
@@ -466,7 +514,7 @@ class TestPayload(unittest.TestCase):
         ):
             capture.relight({}, lights=[light])
             capture.relight({}, lights=[light])
-        read.assert_called_once_with("SCENE_Probe_Environment.hdr")
+        read.assert_called_once_with("SCENE_Probe_Environment.exr")
 
     def test_an_environment_the_template_does_not_carry_is_said_once(self):
         """A missing environment is said with its cure on the first relight,
@@ -480,11 +528,11 @@ class TestPayload(unittest.TestCase):
         self.addCleanup(artifacts.cleanup)
         manifest = dict(MANIFEST)
         manifest["probe"] = dict(
-            MANIFEST["probe"], map="SCENE_Probe_Lights.hdr", environment="SCENE_Probe_Environment.hdr"
+            MANIFEST["probe"], map="SCENE_Probe_Lights.exr", environment="SCENE_Probe_Environment.exr"
         )
         path = self._template(
             artifacts,
-            {"asset": {"version": "2.0"}, "bufferViews": [_media_view("SCENE_Probe_Lights.hdr")],
+            {"asset": {"version": "2.0"}, "bufferViews": [_media_view("SCENE_Probe_Lights.exr")],
              "extras": {SceneRecords.LIGHTMAPS.key: manifest}},
         )
         capture = LookCapture(path)
@@ -500,7 +548,7 @@ class TestPayload(unittest.TestCase):
             capture.relight({}, lights=[light])
         self.assertEqual(
             [record.getMessage() for record in logs.records],
-            [SceneRecords.unfound(SceneRecords.LIGHTMAPS, "SCENE_Probe_Environment.hdr")],
+            [SceneRecords.unfound(SceneRecords.LIGHTMAPS, "SCENE_Probe_Environment.exr")],
         )
         self.assertEqual([c.args[1]["highlights"] for c in call.call_args_list], [None, None])
 

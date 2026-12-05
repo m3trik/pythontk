@@ -9,7 +9,7 @@ bufferView named by that file (``SceneRecords.GLB_MEDIA``). Nothing is bound
 to a material and nothing is cloned: a reader resolves each entry to its node
 in the file's own scene by the one rule (``_Media.resolve_entries``)
 and binds what it needs there. The maps ride in their web encoding, the
-probe and its copies as Radiance; the bake's lights are drawn into the probe
+probe and its copies as OpenEXR; the bake's lights are drawn into the probe
 here as the FBX deliverable's pass draws them (``_highlights.py``).
 
 One job of :class:`MeshConvert`, composed in ``_mesh_convert.py``; it reaches
@@ -83,7 +83,8 @@ class _Lightmaps:
 
         A view a named file rides must state its bytes: a map an 8-bit web
         encoding of an HDR map (``hdr_web``) with a positive ``scale``, the
-        probe, its environment and each copy Radiance with none -- a reader
+        probe, its environment and each copy OpenEXR with none (Radiance in
+        a file written before the probe rode as OpenEXR) -- a reader
         decodes by what the view states. Where the record lights anything here
         (:meth:`lit_nodes`) the probe, its environment and its copies ride
         too, or the file is not what its record
@@ -120,8 +121,8 @@ class _Lightmaps:
             return None
 
         def a_probe(extras: Dict[str, Any]) -> Optional[str]:
-            if extras.get(media.mime_type) != media.radiance or media.scale in extras:
-                return f"is not Radiance ({media.radiance}, no scale)"
+            if extras.get(media.mime_type) not in media.hdr_probe or media.scale in extras:
+                return f"is not OpenEXR ({media.exr}, no scale)"
             return None
 
         checks = {**{name: a_map for name in maps}, **{name: a_probe for name in probes}}
@@ -461,7 +462,7 @@ class _Lightmaps:
         lights: Optional[Sequence[Mapping[str, Any]]] = None,
     ) -> List[str]:
         """The record's probe, its environment and its highlight copies, each
-        riding *edit* as Radiance bytes under its file name; the names that
+        riding *edit* as OpenEXR bytes under its file name; the names that
         ride.
 
         Given the export's *lights* (``MeshConvert.drawn_lights`` takes them)
@@ -472,7 +473,7 @@ class _Lightmaps:
         so the GLB and its FBX twin carry the same probe. Otherwise (no
         light, or a probe drawn already: a GLB built from a finished FBX)
         each file the record names is found in *dirs* and rides as it is,
-        re-encoded as Radiance by *codec*. A probe with no position, found
+        re-encoded as OpenEXR by *codec*. A probe with no position, found
         nowhere or unreadable is warned and left out: the file still ships
         its lightmaps.
         """
@@ -530,12 +531,22 @@ class _Lightmaps:
                         list(dirs),
                     )
                     continue
+                encode = getattr(codec, "encode_hdr_exr", None)
+                if encode is None:
+                    # A host library released before the probe rode as OpenEXR.
+                    logger.warning(
+                        "Reflection probe %r not encoded: the host's HDR codec "
+                        "(%s) has no encode_hdr_exr; update the host's library.",
+                        name,
+                        getattr(codec, "__name__", type(codec).__name__),
+                    )
+                    continue
                 try:
-                    data = codec.encode_hdr_radiance(path)
+                    data = encode(path)
                 except (ImportError, ValueError, OSError) as error:
                     logger.warning("Reflection probe %r not encoded: %s", name, error)
                     continue
-            if self._mc._media.put(edit, name, data, media.radiance, kind="Reflection probe") is None:
+            if self._mc._media.put(edit, name, data, media.exr, kind="Reflection probe") is None:
                 continue
             shipped.append(name)
         return shipped

@@ -48,13 +48,14 @@ export const RETIRED_BLOCK_KEYS = Object.freeze(['animation_web', 'lightmap_web'
  * its bytes -- the file itself where a glTF reader reads its format, else a
  * web encoding of it: an HDR lightmap as 8-bit sRGB (`image/png`,
  * `image/webp`, `image/ktx2`) whose decoded linear texels times
- * `extras.scale` (a finite positive number) are the map, an HDR probe or
- * highlight copy as Radiance RGBE (`image/vnd.radiance`). An FBX embeds each
- * file itself, under the same name.
+ * `extras.scale` (a finite positive number) are the map. An HDR probe or
+ * highlight copy rides as OpenEXR (`image/x-exr`: RGB, half float); a file
+ * written before states Radiance RGBE (`image/vnd.radiance`), which a reader
+ * still decodes. An FBX embeds each file itself, under the same name.
  * The fields are SceneRecords.GLB_MEDIA's, camel-cased.
- * @type {Readonly<{name: string, mimeType: string, scale: string, hdrWeb: ReadonlyArray<string>, radiance: string}>}
+ * @type {Readonly<{name: string, mimeType: string, scale: string, hdrWeb: ReadonlyArray<string>, exr: string, radiance: string}>}
  */
-export const GLB_MEDIA = Object.freeze({ name: 'name', mimeType: 'mimeType', scale: 'scale', hdrWeb: Object.freeze(['image/png', 'image/webp', 'image/ktx2']), radiance: 'image/vnd.radiance' });
+export const GLB_MEDIA = Object.freeze({ name: 'name', mimeType: 'mimeType', scale: 'scale', hdrWeb: Object.freeze(['image/png', 'image/webp', 'image/ktx2']), exr: 'image/x-exr', radiance: 'image/vnd.radiance' });
 /** The UV set every lightmap the `lightmaps` record names is read
  * through (LightmapRecord.UV_SET): no entry names one. @type {number} */
 export const LIGHTMAP_UV_SET = 1;

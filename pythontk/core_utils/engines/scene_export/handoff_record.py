@@ -529,9 +529,9 @@ class HandoffRecord:
                 },
             ),
             probe=(
-                "'map' names a linear HDR image (OpenEXR, or Radiance once the "
-                "bake's lights are drawn in, 'environment' then naming the "
-                "image as captured beside it) by FILE NAME, which a delivered "
+                "'map' names a linear HDR image (OpenEXR; once the bake's "
+                "lights are drawn in, 'environment' names the image as "
+                "captured beside it) by FILE NAME, which a delivered "
                 "file embeds as media no material uses"
             ),
             probe_axes="glTF 2.0's frame (+Y up), whatever the file's own axes",
@@ -600,7 +600,7 @@ class HandoffRecord:
                 "'map' names a linear HDR image by FILE NAME ('environment', "
                 "where the bake's lights are drawn in, the image as captured "
                 "beside it), which the file carries as the bufferView named by "
-                f"that file name (Radiance RGBE, mimeType {SceneRecords.GLB_MEDIA.radiance})"
+                f"that file name (OpenEXR, mimeType {SceneRecords.GLB_MEDIA.exr})"
             ),
             probe_axes="the asset's own axes",
             probe_units="meters, the asset's",

@@ -3870,6 +3870,57 @@ class ImgUtils(
         """
         return super().encode_hdr_radiance_pixels(rgb)
 
+    #: The largest finite half float: OpenEXR's 16-bit pixel type holds no
+    #: more, and writes a value past it as infinity (the bakers'
+    #: ``LightmapBaker.HALF_FLOAT_MAX``, which clamp a lightmap to it).
+    HALF_FLOAT_MAX = 65504.0
+
+    @classmethod
+    def encode_hdr_exr(cls, path) -> bytes:
+        """Encode a linear-float HDR image (EXR/HDR) as OpenEXR bytes.
+
+        The form an environment map ships in: an image whose whole range is
+        the point, where a light is fifty times its walls and an 8-bit encode
+        (:meth:`encode_hdr_for_web`) would clip exactly what a reflection
+        shows. One flavor whatever wrote the source: RGB, half float (a value
+        past 65504 is held there), scanlines, ZIP -- the flavor every OpenEXR
+        reader takes, and the one HDR image a ``.usdz`` package takes. Values
+        stay as stored (linear; whatever color
+        space and unit the file is in); alpha is dropped, and non-finite and
+        negative values, which are no radiance, become zero.
+
+        Parameters:
+            path: An EXR/HDR file (any float image cv2 can read works).
+
+        Returns:
+            The OpenEXR file's bytes.
+
+        Raises:
+            ImportError: cv2 unavailable (it is the only float-image codec here).
+            ValueError: the file could not be read or encoded.
+        """
+        return super().encode_hdr_exr(path)
+
+    @classmethod
+    def encode_hdr_exr_pixels(cls, rgb) -> bytes:
+        """Encode linear-float RGB pixels as OpenEXR bytes.
+
+        The in-memory form of :meth:`encode_hdr_exr`, for an image a process
+        made rather than read (a reflection probe with its lights drawn in).
+
+        Parameters:
+            rgb: ``(height, width, 3)`` (or ``(height, width)``) linear floats,
+                RGB, rows top-down.
+
+        Returns:
+            The OpenEXR file's bytes.
+
+        Raises:
+            ImportError: cv2 unavailable (its OpenEXR codec writes the bytes).
+            ValueError: the pixels could not be encoded.
+        """
+        return super().encode_hdr_exr_pixels(rgb)
+
     @classmethod
     def generate_mipmaps(
         cls,

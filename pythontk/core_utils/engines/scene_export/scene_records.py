@@ -1119,8 +1119,11 @@ class GlbMedia:
     state its bytes: always their :attr:`mime_type`; where a glTF reader
     cannot read the file's own format, the bytes are a web encoding of it --
     an HDR lightmap as 8-bit sRGB (:attr:`hdr_web`) whose decoded linear
-    texels times :attr:`scale` are the map, an HDR probe or highlight copy as
-    Radiance RGBE (:attr:`radiance`). The files that ride a GLB this way are
+    texels times :attr:`scale` are the map. An HDR probe or highlight copy
+    rides as OpenEXR (:attr:`exr`), the format the delivery's own files are
+    in and the one HDR image a ``.usdz`` package takes; a file written before
+    states Radiance RGBE (:attr:`radiance`), which a reader still decodes
+    (:attr:`hdr_probe`). The files that ride a GLB this way are
     the ``lightmaps`` record's (its maps, its probe and the probe's copies)
     and the ``shadows`` record's (each plane's horizon map, silhouette and
     atlas: PNG, a format a glTF reader reads, so ``image/png`` with no
@@ -1129,7 +1132,7 @@ class GlbMedia:
     Weighed before it (CODE_STANDARD section 15): glTF's own
     ``images[].bufferView`` + ``mimeType`` embed image bytes, but an image is
     there for a texture to sample -- one no texture samples is dead to every
-    reader, glTF has no image type for Radiance, and the texture passes
+    reader, glTF has no image type for OpenEXR or Radiance, and the texture passes
     re-encode images by the slot that samples them; ``KHR_texture_basisu``
     carries KTX2 for a texture likewise. A record's file has no texture: the
     record names it, and its reader decodes it by what its view states. The
@@ -1147,8 +1150,18 @@ class GlbMedia:
     #: The web encodings of an HDR lightmap: 8-bit sRGB (a WebP delivery's
     #: lossless WebP, a KTX2 delivery's UASTC).
     hdr_web: Tuple[str, ...] = ("image/png", "image/webp", "image/ktx2")
-    #: The encoding of an HDR probe or highlight copy: Radiance RGBE.
+    #: The encoding of an HDR probe or highlight copy: OpenEXR (RGB, half
+    #: float, scanlines, ZIP: ``ImgUtils.encode_hdr_exr``).
+    exr: str = "image/x-exr"
+    #: What a probe written before :attr:`exr` states: Radiance RGBE. Read,
+    #: never written.
     radiance: str = "image/vnd.radiance"
+
+    @property
+    def hdr_probe(self) -> Tuple[str, ...]:
+        """The encodings a reader decodes an HDR probe or highlight copy
+        from: :attr:`exr`, and a file written before's :attr:`radiance`."""
+        return (self.exr, self.radiance)
 
     @staticmethod
     def file_name(name: Any) -> str:
@@ -1224,8 +1237,10 @@ class GlbMedia:
             "it: an HDR lightmap as 8-bit sRGB ("
             + ", ".join(f"`{m}`" for m in self.hdr_web)
             + f") whose decoded linear texels times `extras.{self.scale}` (a "
-            "finite positive number) are the map, an HDR probe or highlight "
-            f"copy as Radiance RGBE (`{self.radiance}`). An FBX embeds each "
+            "finite positive number) are the map. An HDR probe or highlight "
+            f"copy rides as OpenEXR (`{self.exr}`: RGB, half float); a file "
+            f"written before states Radiance RGBE (`{self.radiance}`), which "
+            "a reader still decodes. An FBX embeds each "
             "file itself, under the same name"
         )
 

@@ -3794,13 +3794,18 @@ class TestGlbMedia(unittest.TestCase):
         """``mimeType`` always; ``scale`` only for an 8-bit web encoding of
         an HDR map, whose decoded linear texels times it are the map."""
         media = SR.GLB_MEDIA
+        self.assertEqual(media.extras(media.exr), {"mimeType": "image/x-exr"})
         self.assertEqual(media.extras(media.radiance), {"mimeType": "image/vnd.radiance"})
         self.assertEqual(
             media.extras("image/png", scale=3.25), {"mimeType": "image/png", "scale": 3.25}
         )
         self.assertEqual(media.hdr_web, ("image/png", "image/webp", "image/ktx2"))
-        with self.assertRaises(ValueError):
-            media.extras("image/vnd.radiance", scale=2.0)
+        # A probe rides as OpenEXR; a file written before 2026-12-05 states
+        # Radiance, which a reader still decodes. Neither is scaled.
+        self.assertEqual(media.hdr_probe, ("image/x-exr", "image/vnd.radiance"))
+        for mime in media.hdr_probe:
+            with self.assertRaises(ValueError):
+                media.extras(mime, scale=2.0)
 
     def test_a_scale_is_a_finite_positive_number(self):
         """glTF JSON holds no NaN or infinity, and no map is scaled by zero or
@@ -3819,6 +3824,7 @@ class TestGlbMedia(unittest.TestCase):
             "the audio record's sounds ride none yet",
             "`extras.mimeType`",
             "`extras.scale`",
+            "`image/x-exr`",
             "`image/vnd.radiance`",
             "`image/png`",
             "`image/ktx2`",

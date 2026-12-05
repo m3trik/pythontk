@@ -3235,19 +3235,19 @@ class RecordTestCase(unittest.TestCase):
         and its copies -- ride in with the record naming them."""
         src = self._fbx()
         drawn = []
-        for name in ("Room_Probe_Environment.hdr", "Room_Probe_Highlight1.hdr"):
+        for name in ("Room_Probe_Environment.exr", "Room_Probe_Highlight1.exr"):
             drawn.append(os.path.join(self.dir, name))
             with open(drawn[-1], "wb") as fh:
-                fh.write(b"#?RADIANCE\nhighlight bytes")
+                fh.write(b"highlight bytes")
         payload = dict(self.OWN, probe={
             "map": "Room_Probe.exr",
-            "environment": "Room_Probe_Environment.hdr",
-            "highlights": [{"map": "Room_Probe_Highlight1.hdr", "objects": [{"name": "Crate"}]}],
+            "environment": "Room_Probe_Environment.exr",
+            "highlights": [{"map": "Room_Probe_Highlight1.exr", "objects": [{"name": "Crate"}]}],
         })
         report = FbxMedia.set_record(src, "lightmaps", payload, files=drawn)
         self.assertTrue(report["replaced"])
         self.assertEqual(
-            report["embedded"], ["Room_Probe_Environment.hdr", "Room_Probe_Highlight1.hdr"]
+            report["embedded"], ["Room_Probe_Environment.exr", "Room_Probe_Highlight1.exr"]
         )
         self.assertEqual(FbxMedia.record(src, "lightmaps"), payload)
         loaded = FbxFile.load(src)
@@ -3262,7 +3262,7 @@ class RecordTestCase(unittest.TestCase):
             [{"planes": []}],
         )
         # The files the record now names ride in the file.
-        for name in ("Room_Probe_Environment.hdr", "Room_Probe_Highlight1.hdr"):
+        for name in ("Room_Probe_Environment.exr", "Room_Probe_Highlight1.exr"):
             self.assertIn(name, FbxMedia.dependencies(src))
             self.assertIn(name, [e["name"] for e in FbxMedia.embedded(src)])
 
