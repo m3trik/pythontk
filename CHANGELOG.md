@@ -1,6 +1,9 @@
 # pythontk — Changelog
 
 ## 2026
+- **2026-12-05 -- Fixed: the USD light pass names two entries on one path and writes neither (`core_utils/engines/lighting/light_transfer.py` `LightTransfer.distinct`; `file_utils/usd/lights.py` `UsdLightPass.author`).** Only `LightTransfer.match`, the sidecar importers' reader, noticed a path two entries name; the USD pass read the entries alone, so the second statement was written over the first, unsaid. `LightTransfer.distinct(entries)` keeps the entries whose path no other names and says each path several do; `match` and the USD pass both read through it.
+  - Tests: `tests/test_usd_lights.py` `test_two_entries_on_one_path_are_named_and_neither_written` failed first (nothing said); with `test_light_transfer`, `test_light_statement` and `test_handoff_manifest`, 100 passed.
+
 - **2026-12-05 -- Added: a kelvin light's statement color, written once (`core_utils/engines/lighting/light_factors.py` `LightFactors.kelvin_color`; `_light_rig_upgrade.py`).** The color that turns USD's blackbody into what a renderer that replaces the color with its temperature draws (MtoA writes the Rec.709 blackbody as its rendering space's primaries) was computed twice, by the version 1 rig upgrade and by mayatk's light read; only the upgrade stated a channel the blackbody does not carry (blue, at or below about 1500 K) as 1.0, so a 1000 K rig upgraded and then mayatk divided by zero building it. Both now call `LightFactors.kelvin_color(kelvin, space)`, beside `kelvin_factor`.
   - Tests: `tests/test_light_factors.py` `test_a_kelvin_lights_color_turns_usds_blackbody_into_what_the_space_renders` failed first (no `kelvin_color`); the lighting modules 87 passed.
 

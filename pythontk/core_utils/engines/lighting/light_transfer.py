@@ -190,6 +190,34 @@ class LightTransfer(object):
         return entries, notices
 
     @classmethod
+    def distinct(
+        cls, entries: Sequence[Mapping[str, Any]]
+    ) -> Tuple[List[Dict[str, Any]], List[str]]:
+        """The entries whose path no other entry names, and a notice for each
+        path several name: none of those is built or written (the node built
+        twice otherwise, the second over the first). Every reader of the
+        section uses it: :meth:`match`, and the USD light pass.
+
+        Returns:
+            tuple: ``(entries, notices)``, the entries in their order.
+        """
+        named: Dict[Tuple[str, ...], int] = {}
+        for entry in entries:
+            named[cls._key(entry)] = named.get(cls._key(entry), 0) + 1
+        notices = [
+            f"{count} light entries name {cls.spelled(path)}; "
+            f"{'neither' if count == 2 else 'none'} was built."
+            for path, count in named.items()
+            if count > 1
+        ]
+        return [dict(e) for e in entries if named[cls._key(e)] == 1], notices
+
+    @classmethod
+    def _key(cls, entry: Mapping[str, Any]) -> Tuple[str, ...]:
+        """*entry*'s path, as a key."""
+        return tuple(str(name) for name in entry[cls.PATH])
+
+    @classmethod
     def match(
         cls,
         entries: Sequence[Mapping[str, Any]],
@@ -215,26 +243,17 @@ class LightTransfer(object):
         by_path: Dict[Tuple[str, ...], List[Any]] = {}
         for node, path in arrived.items():
             by_path.setdefault(tuple(str(name) for name in path), []).append(node)
-        named: Dict[Tuple[str, ...], int] = {}
-        for entry in entries:
-            path = tuple(str(name) for name in entry[cls.PATH])
-            named[path] = named.get(path, 0) + 1
+        once, notices = cls.distinct(entries)
         pairs: List[Tuple[Any, Dict[str, Any]]] = []
-        notices: List[str] = []
         met = set()
-        said = set()
+        kept = {cls._key(entry) for entry in once}
         for entry in entries:
-            path = tuple(str(name) for name in entry[cls.PATH])
+            if cls._key(entry) not in kept:
+                met.update(by_path.get(cls._key(entry), []))  # stated, though twice: not unstated
+        for entry in once:
+            path = cls._key(entry)
             nodes = by_path.get(path, [])
-            if named[path] > 1:
-                met.update(nodes)  # stated, though twice: not unstated
-                if path not in said:
-                    said.add(path)
-                    notices.append(
-                        f"{named[path]} light entries name {cls.spelled(path)}; "
-                        f"{'neither' if named[path] == 2 else 'none'} was built."
-                    )
-            elif not nodes:
+            if not nodes:
                 notices.append(f"The light {cls.spelled(path)} did not arrive; it was not built.")
             elif len(nodes) > 1:
                 notices.append(

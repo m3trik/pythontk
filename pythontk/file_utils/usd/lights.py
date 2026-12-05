@@ -377,6 +377,8 @@ class UsdLightPass(HelpMixin, _UsdLightPassInternal):
 
         mpu = UsdGeom.GetStageMetersPerUnit(stage)
         valid, notices = LightTransfer.read(list(entries))
+        valid, twice = LightTransfer.distinct(valid)
+        notices += twice
         named = set()
         for entry in valid:
             names = [str(name) for name in entry[LightTransfer.PATH]]

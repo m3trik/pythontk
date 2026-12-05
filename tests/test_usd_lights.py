@@ -377,6 +377,25 @@ class TestUsdLightPass(unittest.TestCase):
         self.assertAlmostEqual(stage.GetPrimAtPath("/root/key").GetAttribute("inputs:intensity").Get(), 2.5)
         self.assertIn("/root/spot", said)
 
+    def test_two_entries_on_one_path_are_named_and_neither_written(self):
+        """As the sidecar's importers do (``LightTransfer.match``): written,
+        the second would win over the first, unsaid."""
+        from pxr import UsdLux
+
+        path = self._layer(1.0)
+        notices = UsdLightPass.apply(
+            path,
+            [
+                _entry(["root", "key"], type="SphereLight", intensity=4.0),
+                _entry(["root", "key"], type="SphereLight", intensity=9.0),
+                _entry(["root", "sun"], type="DistantLight", intensity=2.0),
+            ],
+        )
+        self.assertIn("2 light entries name root|key", "\n".join(notices))
+        stage = self._open(path)
+        self.assertAlmostEqual(stage.GetPrimAtPath("/root/key").GetAttribute("inputs:intensity").Get(), 2.5)
+        self.assertAlmostEqual(UsdLux.DistantLight(stage.GetPrimAtPath("/root/sun")).GetIntensityAttr().Get(), 2.0)
+
     def test_a_second_pass_writes_the_same_layer(self):
         path = self._layer(0.01)
         entries = [
