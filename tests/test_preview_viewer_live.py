@@ -2175,7 +2175,7 @@ class TestPreviewViewerLive(unittest.TestCase):
         *probe* gives the bake a reflection probe, as a host's bake records
         one: ``{"image": float (h, w, 3) RGB radiance in the probe's
         equirectangular layout, "position": [x, y, z], "box": [[min], [max]]
-        or None}``, in meters (``unit_scale`` 1); *probe_intensity* publishes
+        or None}``, in meters; *probe_intensity* publishes
         the level it plays at (``environment.probeIntensity``). *highlights*
         gives that probe highlight copies as the export ships them
         (``probe.highlights``: each a COMPLETE copy riding as the view of its
@@ -2212,7 +2212,6 @@ class TestPreviewViewerLive(unittest.TestCase):
             ],
         }
         if probe is not None:
-            manifest["unit_scale"] = 1.0
             manifest["probe"] = {
                 "map": "room_Probe.exr",
                 "position": list(probe["position"]),
@@ -3797,8 +3796,8 @@ class TestPreviewViewerLive(unittest.TestCase):
     def test_a_copy_is_read_by_the_nodes_it_names_alone(self):
         """A highlight copy names NODES: of two baked objects wearing one
         material and one map, only the one the copy lists reads it, on a
-        material of its own; the other reads the probe. And the record's
-        ``lights`` light nothing while it has a probe. Added: 2026-11-07"""
+        material of its own; the other reads the probe. And no light lights
+        the model beside its probe. Added: 2026-11-07"""
         import numpy as np
 
         grey = {
@@ -3819,9 +3818,6 @@ class TestPreviewViewerLive(unittest.TestCase):
             gltf["scenes"][0]["nodes"].append(len(gltf["nodes"]) - 1)
             record = gltf["extras"][ptk.SceneRecords.LIGHTMAPS.key]
             record["objects"].append(dict(record["objects"][0], name="twin", hierarchy=[]))
-            record["lights"] = [
-                {"type": "point", "position": [0.0, 1.0, 0.0], "color": [1.0, 1.0, 1.0], "intensity": 5.0}
-            ]
 
         def look(_server, page):
             return {

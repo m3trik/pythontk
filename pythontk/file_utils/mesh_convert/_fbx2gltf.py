@@ -296,6 +296,7 @@ class _Fbx2Gltf:
         shadow_dirs: Sequence[str] = (),
         report: Optional[Dict[str, Any]] = None,
         hdr_codec: Any = None,
+        lights: Optional[Sequence[Mapping[str, Any]]] = None,
     ) -> str:
         src_abs = os.path.abspath(src)
         if not os.path.isfile(src_abs):
@@ -680,6 +681,7 @@ class _Fbx2Gltf:
                             edit,
                             search_dirs=[*own, *lightmap_dirs],
                             hdr_codec=hdr_codec,
+                            lights=lights,
                         )
                     except Exception as exc:  # noqa: BLE001
                         logger.warning("GLB lightmaps skipped: %s", exc)

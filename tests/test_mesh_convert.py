@@ -551,9 +551,10 @@ class TestFbxToGlb(unittest.TestCase):
         """
         seen = {}
 
-        def _spy(edit, search_dirs=(), hdr_codec=None):
+        def _spy(edit, search_dirs=(), hdr_codec=None, lights=None):
             seen["search_dirs"] = list(search_dirs)
             seen["hdr_codec"] = hdr_codec
+            seen["lights"] = lights
             return []
 
         def _run(cmd, **kw):
@@ -575,14 +576,16 @@ class TestFbxToGlb(unittest.TestCase):
             patch("subprocess.run", side_effect=_run),
             patch.object(MeshConvert, "apply_glb_lightmaps", side_effect=_spy),
         ):
-            codec = object()
+            codec, lights = object(), [{"name": "KEY"}]
             MeshConvert.fbx_to_glb(
-                self.src, lightmap_dirs=["D:/maps", "D:/more"], hdr_codec=codec
+                self.src, lightmap_dirs=["D:/maps", "D:/more"], hdr_codec=codec, lights=lights
             )
         self.assertEqual(seen.get("search_dirs"), ["D:/maps", "D:/more"])
         # ...and so must the host's own float-image codec (Added: 2026-10-17):
         # a GLB built in Blender, which has no cv2, shipped unlit without it.
         self.assertIs(seen.get("hdr_codec"), codec)
+        # ...and the export's lights, the highlight pass's one input (2026-12-05).
+        self.assertIs(seen.get("lights"), lights)
 
     def test_default_dst_derived_from_src(self):
         expected_dst = os.path.join(self.tmp, "model.glb")
@@ -3156,7 +3159,7 @@ class TestGlbEditSession(unittest.TestCase):
             return {"uri": f"data:image/png;base64,{b64}", "mimeType": "image/png"}
 
         key = SceneRecords.SHADOWS.key
-        record = {"version": SceneRecords.SHADOWS.version, "unit_scale": 1.0, "planes": []}
+        record = {"version": SceneRecords.SHADOWS.version, "planes": []}
         horizon = b"a horizon map: data, never decoded" * 3
         gltf = {
             "asset": {"version": "2.0"},
@@ -3623,7 +3626,7 @@ class TestGlbHandoff(unittest.TestCase):
         # Each row states what its block calls for: the blocks themselves.
         held = {
             lightmaps.key: _lightmaps_record("m"),
-            shadows.key: {"version": shadows.version, "unit_scale": 1.0, "planes": []},
+            shadows.key: {"version": shadows.version, "planes": []},
         }
         glb = self._glb(held)
         block = self._embedded(glb, {"application": "maya", "version": "2025"})
@@ -3874,7 +3877,6 @@ class TestGlbHandoff(unittest.TestCase):
 
         shadows = {
             "version": SceneRecords.SHADOWS.version,
-            "unit_scale": 1.0,
             "planes": [],
         }
         scene = {SceneRecords.SHADOWS.key: json.dumps(shadows)}
@@ -3904,7 +3906,6 @@ class TestGlbHandoff(unittest.TestCase):
 
         shadows = {
             "version": SceneRecords.SHADOWS.version,
-            "unit_scale": 1.0,
             "planes": [],
         }
         rig = {"version": 1, "rigs": []}
@@ -4299,10 +4300,13 @@ class TestCurrentRecord(unittest.TestCase):
                             if version is None
                             else f"is version {version}"
                         )
+                        # Rule 6: a past version names the release that
+                        # writes the one read, where the record declares it.
+                        again = "export the delivery again"
                         cure = (
                             "update pythontk to read it"
                             if version is not None and version > spec.version
-                            else "export the delivery again"
+                            else f"{again} with {spec.since} or later" if spec.since else again
                         )
                         self.assertTrue(
                             logs.output[0].endswith(
@@ -4499,10 +4503,11 @@ class TestARefusalIsSaidOncePerConversion(unittest.TestCase):
 
     @staticmethod
     def _refusal(spec):
+        again = "export the delivery again"
         return (
             f"the delivery's {spec.key} record is version {spec.version - 1} and this "
-            f"reads version {spec.version} only: nothing of it is read; export the "
-            "delivery again"
+            f"reads version {spec.version} only: nothing of it is read; "
+            + (f"{again} with {spec.since} or later" if spec.since else again)
         )
 
     def _carrier(self):
@@ -5200,7 +5205,7 @@ class TestGlbLightmapMedia(unittest.TestCase):
         cv2.imwrite(path, np.full(shape + (3,), value, dtype=np.float32))
         return path
 
-    def _record(self, objects=None, probe=None, lights=None):
+    def _record(self, objects=None, probe=None):
         record = {
             "version": SceneRecords.LIGHTMAPS.version,
             "objects": [
@@ -5217,12 +5222,8 @@ class TestGlbLightmapMedia(unittest.TestCase):
                 ]
             ],
         }
-        if probe is not None or lights is not None:
-            record["unit_scale"] = 0.01
         if probe is not None:
             record["probe"] = probe
-        if lights is not None:
-            record["lights"] = lights
         return record
 
     def _room(self, record):
@@ -5349,7 +5350,7 @@ class TestGlbLightmapMedia(unittest.TestCase):
         hold are problems; a map an object here reads that rides nothing is a
         note (that object renders unlit). Added: 2026-11-07"""
         self._hdr("room_Probe.hdr", 0.75, shape=(16, 32))
-        probe = {"map": "room_Probe.hdr", "position": [0.0, 150.0, 0.0], "box": None}
+        probe = {"map": "room_Probe.hdr", "position": [0.0, 1.5, 0.0], "box": None}
         path, _bound = self._built(self._record(probe=probe))
         where = f"extras.{SceneRecords.LIGHTMAPS.key}"
 
@@ -5457,26 +5458,26 @@ class TestGlbLightmapMedia(unittest.TestCase):
         self.assertFalse([v for v in gltf.get("bufferViews") or [] if v.get("name")])
         self.assertEqual(MeshConvert.lit_nodes(gltf), {})
 
-    def test_the_probe_rides_as_radiance_under_its_name_in_the_records_units(self):
+    def test_the_probe_rides_as_radiance_under_its_name_as_the_record_places_it(self):
         """No light to draw: the bake's own probe, Radiance bytes under its
-        file name; its point and box stay in the record's units beside its
-        ``unit_scale``, as the record states them."""
+        file name; its point and box stay as the record states them, in
+        meters."""
         self._hdr("room_Probe.hdr", 0.75, shape=(16, 32))
-        probe = {"map": "room_Probe.hdr", "position": [0.0, 150.0, 0.0], "box": None}
+        probe = {"map": "room_Probe.hdr", "position": [0.0, 1.5, 0.0], "box": None}
         path, _bound = self._built(self._record(probe=probe))
         view, data = self._view_bytes(path, "room_Probe.hdr")
         self.assertEqual(view["extras"], self.MEDIA.extras(self.MEDIA.radiance))
         self.assertTrue(data.startswith(b"#?"))
         carried = MeshConvert._read_glb(path).gltf["extras"][SceneRecords.LIGHTMAPS.key]
         self.assertEqual(carried["probe"], probe)
-        self.assertEqual(carried["unit_scale"], 0.01)
+        self.assertNotIn("unit_scale", carried)
 
     def test_a_file_nothing_lights_carries_no_probe(self):
         """The probe lights what the bake lit: a file none of whose objects
         the record lights ships the record and no probe, as it shipped no
         block before."""
         self._hdr("room_Probe.hdr", 0.75, shape=(16, 32))
-        probe = {"map": "room_Probe.hdr", "position": [0.0, 150.0, 0.0], "box": None}
+        probe = {"map": "room_Probe.hdr", "position": [0.0, 1.5, 0.0], "box": None}
         record = self._record(
             objects=[{"name": "ghost", "map": "floor_LM.exr"}], probe=probe
         )
@@ -5970,15 +5971,14 @@ class TestGlbLightmaps(unittest.TestCase):
 
     def _probe_manifest(self, probe_map, **probe):
         """The bake's record with its reflection probe, every length in
-        centimeters -- the unit the record states once (``unit_scale``)."""
+        meters, as the record states every length."""
         manifest = self._manifest(
             [{"name": "room", "map": os.path.basename(self._exr())}]
         )
-        manifest["unit_scale"] = 0.01
         manifest["probe"] = {
             "map": probe_map,
-            "position": [100.0, 200.0, -300.0],
-            "box": {"min": [-400.0, 0.0, -400.0], "max": [400.0, 394.0, 400.0]},
+            "position": [1.0, 2.0, -3.0],
+            "box": {"min": [-4.0, 0.0, -4.0], "max": [4.0, 3.94, 4.0]},
             **probe,
         }
         return manifest
@@ -5995,17 +5995,17 @@ class TestGlbLightmaps(unittest.TestCase):
         )
         return cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_UNCHANGED)
 
-    def test_a_manifest_probe_ships_as_radiance_hdr_in_the_records_units(self):
+    def test_a_manifest_probe_ships_as_radiance_hdr_as_the_record_places_it(self):
         """The bake's probe rides the GLB whole: its light at 35, not clipped at
         1 as an 8-bit map would hold it, as Radiance bytes under its file name
-        -- and the record states its point and box as the bake did, in its own
-        units beside ``unit_scale`` (a reader multiplies them into metres)."""
+        -- and the record states its point and box as the bake did, in
+        meters (version 4: no unit beside them)."""
         manifest = self._probe_manifest(os.path.basename(self._probe_exr()))
         glb = self._glb(self._scene(manifest))
         self.assertEqual(len(MeshConvert.apply_glb_lightmaps(glb)), 1)
         record = self._carried(glb)
         self.assertEqual(record["probe"], manifest["probe"])
-        self.assertEqual(record["unit_scale"], 0.01)
+        self.assertNotIn("unit_scale", record)
         pixels = self._probe_pixels(glb, "room_Probe.exr")
         self.assertEqual(pixels.shape, (16, 32, 3), "alpha is dropped")
         # RGBE: 8-bit mantissas over a shared exponent -- within 1%.
@@ -6013,41 +6013,35 @@ class TestGlbLightmaps(unittest.TestCase):
         self.assertAlmostEqual(float(pixels[-1, -1, 1]), 0.5, delta=0.005)
 
     def test_the_bakes_lights_never_ship_as_lights(self):
-        """The bake's lights reach the GLB only as data -- the record's
-        ``lights``, which a reader lights none of while it has a probe -- and
-        as highlights drawn into the probe: a viewer that lit them live paid
-        for every light on every pixel, and one that does not know they are
-        baked lights the room twice. No ``KHR_lights_punctual`` rides."""
+        """The export's lights reach the GLB only as highlights drawn into
+        the probe: a viewer that lit them live paid for every light on every
+        pixel, and one that does not know they are baked lights the room
+        twice. No ``KHR_lights_punctual`` rides, and the record carries no
+        light (version 4)."""
         manifest = self._probe_manifest(os.path.basename(self._probe_exr()))
-        manifest["lights"] = [
-            {"type": "point", "position": [0.0, 300.0, 0.0],
-             "color": [1.0, 1.0, 1.0], "intensity": 40000.0},
-        ]
+        key = {"name": "KEY", "matrix": [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0.0, 3.0, 0.0, 1],
+               "light": {"type": "SphereLight", "intensity": 16.0, "normalize": True, "treatAsPoint": True}}
         glb = self._glb(self._scene(manifest))
-        self.assertEqual(len(MeshConvert.apply_glb_lightmaps(glb)), 1)
+        self.assertEqual(len(MeshConvert.apply_glb_lightmaps(glb, lights=[key])), 1)
         with MeshConvert.open_glb(glb) as edit:
             gltf = edit.gltf
         record = gltf["extras"][SceneRecords.LIGHTMAPS.key]
-        self.assertEqual(record["lights"], manifest["lights"])
+        self.assertNotIn("lights", record)
         self.assertNotIn("KHR_lights_punctual", gltf.get("extensions") or {})
         self.assertNotIn("KHR_lights_punctual", gltf.get("extensionsUsed") or [])
         # The probe the record names rides the file, under its own name.
         self.assertIsNotNone(SceneRecords.GLB_MEDIA.view(gltf, record["probe"]["map"]))
 
-    def test_a_malformed_light_refuses_the_record_before_anything_is_rebound(self):
+    def test_a_malformed_record_is_refused_before_anything_is_rebound(self):
         """REGRESSION: a light entry a host wrote wrong (a coordinate that is
-        no number, a scalar color) raised out of the pass AFTER the materials
-        were rebound, so the GLB kept its maps in the occlusion slot with no
-        ``lightmaps`` block to read them by. The record is read in its declared
-        shape now (2026-10-20): such a record is refused whole, and said,
-        before anything is touched -- the file stays as it was. The lights a
-        record does carry are read as ever (``lights_in_metres``)."""
+        no number) raised out of the pass AFTER the materials were rebound,
+        so the GLB kept its maps in the occlusion slot with no ``lightmaps``
+        block to read them by. The record is read in its declared shape now
+        (2026-10-20): a record it refuses -- a probe placed at no number --
+        is refused whole, and said, before anything is touched; the file
+        stays as it was."""
         manifest = self._probe_manifest(os.path.basename(self._probe_exr()))
-        manifest["lights"] = [
-            {"name": "NO_NUMBER", "type": "point", "position": [None, 1.0, 2.0], "intensity": 1.0},
-            {"name": "SCALAR", "type": "point", "position": [0.0, 1.0, 2.0], "color": 0.5, "intensity": 1.0},
-            {"name": "KEY", "type": "point", "position": [0.0, 1.0, 2.0], "intensity": 1.0},
-        ]
+        manifest["probe"]["position"] = [None, 1.0, 2.0]
         glb = self._glb(self._scene(manifest))
         with open(glb, "rb") as fh:
             before = fh.read()
@@ -6059,12 +6053,9 @@ class TestGlbLightmaps(unittest.TestCase):
             f"version {SceneRecords.LIGHTMAPS.version} declares (",
             said,
         )
-        self.assertIn(f"{SceneRecords.LIGHTMAPS.key}.lights[0]", said)
+        self.assertIn(f"{SceneRecords.LIGHTMAPS.key}.probe.position", said)
         with open(glb, "rb") as fh:
             self.assertEqual(fh.read(), before, "nothing rebound, nothing written")
-        self.assertEqual(
-            [light["name"] for light in MeshConvert.lights_in_metres(manifest["lights"])], ["KEY"]
-        )
 
     def test_the_probe_survives_bin_compaction(self):
         """The probe's view is held by its name, which no index references:
@@ -6096,7 +6087,6 @@ class TestGlbLightmaps(unittest.TestCase):
         has stated it: the record (a probe and a baked ``room``) lifted into
         the root extras, no file riding yet."""
         manifest = self._probe_manifest(os.path.basename(self._probe_exr()))
-        manifest["unit_scale"] = 1.0
         gltf = self._scene(manifest, nested=None)
         gltf["extras"] = {SceneRecords.LIGHTMAPS.key: manifest}
         return self._glb(gltf, name="native.glb"), manifest
@@ -6730,7 +6720,7 @@ class TestGlbLightmaps(unittest.TestCase):
         exr = self._exr()
         current = SceneRecords.LIGHTMAPS.version
         cures = {
-            current - 1: "export the delivery again",
+            current - 1: f"export the delivery again with {SceneRecords.LIGHTMAPS.since} or later",
             99: "update pythontk to read it",
         }
         for version, cure in cures.items():
@@ -12324,11 +12314,128 @@ class TestGlbHighlightProbes(unittest.TestCase):
                "right": [1.0, 0.0, 0.0], "color": [1.0, 1.0, 1.0], "intensity": 3.0, "width": 1.0, "height": 0.5}
 
     @staticmethod
-    def _as_recorded(light):
-        """A host's light as the record states it: its name is the scene's
-        bookkeeping, which no reader of the record uses (the hosts' producers
-        leave it out)."""
-        return {k: v for k, v in light.items() if k != "name"}
+    def _matrix(position, facing=(0.0, -1.0, 0.0), right=(1.0, 0.0, 0.0)):
+        """A light node's world matrix as an export hands it over: 16 floats,
+        row vectors (an axis a row, the position last), meters, +Y up -- its
+        local -Z along *facing*, its local X along *right*."""
+        z = -np.asarray(facing, float)
+        z /= np.linalg.norm(z)
+        x = np.asarray(right, float)
+        x = x - z * float(x @ z)
+        x /= np.linalg.norm(x)
+        y = np.cross(z, x)
+        return [*map(float, x), 0.0, *map(float, y), 0.0, *map(float, z), 0.0, *map(float, position), 1.0]
+
+    @classmethod
+    def _placed(cls, light):
+        """*light* -- the drawn form above -- as an export hands it to the
+        pass (``MeshConvert.drawn_lights``' input): its UsdLux statement
+        (a sphere normalized, so its radiant intensity is a quarter of its
+        intensity; a rect unnormalized, its radiance its intensity) and its
+        node's world matrix."""
+        color = list(light.get("color", [1.0, 1.0, 1.0]))
+        if light["type"] == "rect":
+            statement = {"type": "RectLight", "intensity": light["intensity"], "color": color,
+                         "width": light["width"], "height": light["height"]}
+        else:
+            statement = {"type": "SphereLight", "intensity": 4.0 * light["intensity"],
+                         "normalize": True, "treatAsPoint": True, "color": color}
+            if light["type"] == "spot":
+                statement["shaping:cone:angle"] = math.degrees(light["angle"])
+                statement["shaping:cone:softness"] = light.get("penumbra", 0.0)
+        matrix = cls._matrix(
+            light["position"], light.get("direction", (0.0, -1.0, 0.0)), light.get("right", (1.0, 0.0, 0.0))
+        )
+        return {"name": light.get("name", ""), "light": statement, "matrix": matrix}
+
+    def test_an_exports_lights_are_drawn_as_usdlux_defines_them(self):
+        """Lightmaps 4 (2026-12-05): the record carries no light; the pass
+        takes the export's lights in memory -- each its UsdLux statement and
+        its node's world matrix (row vectors, meters, +Y up) -- and draws each
+        as UsdLux defines it: a luminance of intensity x 2^exposure x color
+        (x its blackbody), over its area when normalized. A sphere's radiant
+        intensity is a quarter of that normalized, pi r^2 of the luminance
+        otherwise; a rect's or a disk's radiance is the luminance. Each emits
+        along its local -Z, a rect's width along its X, and its specular
+        multiplier scales the highlight it gives. A 4 x 4 matrix reads as its
+        16 floats do."""
+        at = [1.0, 2.0, 3.0]
+        rows = [list(r) for r in np.asarray(self._matrix(at, facing=(0.0, 0.0, -1.0))).reshape(4, 4)]
+        lights = MeshConvert.drawn_lights([
+            {"name": "BULB", "matrix": self._matrix(at),
+             "light": {"type": "SphereLight", "intensity": 8.0, "exposure": 1.0, "normalize": True, "treatAsPoint": True}},
+            {"name": "BALL", "matrix": self._matrix(at),
+             "light": {"type": "SphereLight", "intensity": 2.0, "radius": 0.1, "specular": 0.5}},
+            {"name": "SPOT", "matrix": rows,
+             "light": {"type": "SphereLight", "intensity": 4.0, "normalize": True, "radius": 0.05,
+                       "shaping:cone:angle": 30.0, "shaping:cone:softness": 0.25}},
+            {"name": "PANEL", "matrix": self._matrix(at, right=(0.0, 0.0, 1.0)),
+             "light": {"type": "RectLight", "intensity": 6.0, "normalize": True, "width": 2.0, "height": 0.5,
+                       "color": [1.0, 0.5, 0.25]}},
+            {"name": "WARM", "matrix": self._matrix(at),
+             "light": {"type": "DiskLight", "intensity": 3.0, "radius": 0.2,
+                       "enableColorTemperature": True, "colorTemperature": 3000.0}},
+        ])
+        self.assertEqual([light["name"] for light in lights], ["BULB", "BALL", "SPOT", "PANEL", "WARM"])
+        bulb, ball, spot, panel, warm = lights
+        self.assertEqual((bulb["type"], bulb["position"]), ("point", at))
+        self.assertAlmostEqual(bulb["intensity"], 8.0 * 2.0 / 4.0)
+        self.assertEqual(bulb.get("radius", 0.0), 0.0)
+        self.assertAlmostEqual(ball["intensity"], 2.0 * math.pi * 0.1**2 * 0.5)
+        self.assertAlmostEqual(ball["radius"], 0.1)
+        self.assertEqual(spot["type"], "spot")
+        np.testing.assert_allclose(spot["direction"], [0.0, 0.0, -1.0], atol=1e-12)
+        self.assertAlmostEqual(spot["angle"], math.radians(30.0))
+        self.assertAlmostEqual(spot["penumbra"], 0.25)
+        self.assertAlmostEqual(spot["intensity"], 1.0)
+        self.assertEqual(panel["type"], "rect")
+        self.assertAlmostEqual(panel["intensity"], 6.0 / (2.0 * 0.5))
+        np.testing.assert_allclose(panel["right"], [0.0, 0.0, 1.0], atol=1e-12)
+        np.testing.assert_allclose(panel["direction"], [0.0, -1.0, 0.0], atol=1e-12)
+        self.assertEqual((panel["width"], panel["height"]), (2.0, 0.5))
+        self.assertEqual(panel["color"], [1.0, 0.5, 0.25])
+        self.assertEqual((warm["type"], warm["radius"]), ("disk", 0.2))
+        self.assertAlmostEqual(warm["intensity"], 3.0)
+        np.testing.assert_allclose(warm["color"], ImgUtils.blackbody_rgb(3000.0))
+        # The pass's own form validates them as drawn.
+        self.assertEqual(MeshConvert.lights_in_metres(lights), lights)
+
+    def test_a_light_the_pass_cannot_draw_is_named_and_left_out(self):
+        """A sun or a tube has no highlight a probe copy holds here, and a
+        sphere with normalize off and no radius emits nothing (UsdLux): each
+        is left out and named, as is an entry that is no statement placed by
+        a matrix. The rest are drawn. Added: 2026-12-05"""
+        at = [0.0, 2.0, 0.0]
+        with self.assertLogs("pythontk.file_utils.mesh_convert", level="INFO") as logs:
+            lights = MeshConvert.drawn_lights([
+                {"name": "SUN", "light": {"type": "DistantLight"}, "matrix": self._matrix(at)},
+                {"name": "TUBE", "light": {"type": "CylinderLight"}, "matrix": self._matrix(at)},
+                {"name": "DARK", "light": {"type": "SphereLight", "treatAsPoint": True}, "matrix": self._matrix(at)},
+                {"name": "NOWHERE", "light": {"type": "SphereLight"}, "matrix": [1.0, 2.0]},
+                {"name": "KEY", "light": {"type": "SphereLight", "normalize": True}, "matrix": self._matrix(at)},
+            ])
+        self.assertEqual([light["name"] for light in lights], ["KEY"])
+        said = "\n".join(logs.output)
+        for name in ("SUN", "TUBE", "DARK", "NOWHERE"):
+            with self.subTest(name=name):
+                self.assertIn(name, said)
+        self.assertIsNone(MeshConvert.drawn_lights(None))
+        self.assertIsNone(MeshConvert.drawn_lights([]))
+
+    def test_the_strongest_lights_at_the_baked_geometry_are_drawn(self):
+        """At most ``HIGHLIGHT_MAX_LIGHTS`` lights are drawn: the strongest at
+        the center of what the bake lit (the exporter's choice under version
+        3, the pass's now) -- a faint light by the table outranks brighter
+        ones across the building. Added: 2026-12-05"""
+        limit = MeshConvert.HIGHLIGHT_MAX_LIGHTS
+        far = [dict(self.HANGING, name=f"FAR{i}", position=[30.0 + i, 2.0, 0.0], intensity=50.0) for i in range(limit)]
+        near = dict(self.HANGING, name="NEAR", intensity=0.5)
+        kept = MeshConvert._highlights._nearest(far + [near], np.array([0.0, 0.9, 0.0]))
+        names = [light["name"] for light in kept]
+        self.assertEqual(len(names), limit)
+        self.assertIn("NEAR", names)
+        self.assertNotIn(f"FAR{limit - 1}", names, "the farthest goes")
+        self.assertEqual(MeshConvert._highlights._nearest([near], None), [near])
 
     def _layers(self, lights, glb=None, **kw):
         return MeshConvert.highlight_probe_layers(
@@ -12546,9 +12653,9 @@ class TestGlbHighlightProbes(unittest.TestCase):
             self.assertIsNone(MeshConvert._highlight_eye(edit))
 
     def test_lights_in_metres_carries_metres_and_candela(self):
-        """The record's lights arrive in scene units with ``unit_scale``: a point
-        or spot light's intensity is candela over metres (its irradiance falls
-        over the unit squared), a rect's radiance is as it is."""
+        """Lights given in another unit carry its meters per unit as
+        ``unit_scale``: a point or spot light's radiant intensity falls over
+        the unit squared, a rect's radiance is as it is."""
         lights = MeshConvert.lights_in_metres([
             {"name": "KEY", "type": "spot", "position": [100.0, 300.0, 0.0], "direction": [0.0, -1.0, 0.0],
              "color": [1.0, 0.8, 0.6], "intensity": 40000.0, "angle": 0.5, "penumbra": 0.2, "radius": 5.0, "unit_scale": 0.01},
@@ -12564,10 +12671,9 @@ class TestGlbHighlightProbes(unittest.TestCase):
         self.assertEqual((bar["width"], bar["height"], bar["intensity"]), (2.5, 0.16, 2.5))
 
     def test_lights_in_metres_takes_a_lights_own_unit_then_the_records(self):
-        """A record states its unit once (``LightmapRecord``, version 2) while
-        a host's ``specular_lights`` carry one each: a light's own wins, then
-        the record's, then metres -- and a unit that is no length leaves the
-        light out. Added: 2026-10-20"""
+        """A caller states a unit once while a host's ``specular_lights``
+        carry one each: a light's own wins, then the caller's, then meters --
+        and a unit that is no length leaves the light out. Added: 2026-10-20"""
         bulb = {"name": "BULB", "type": "point", "position": [0.0, 200.0, 0.0], "intensity": 100.0}
         (record,) = MeshConvert.lights_in_metres([bulb], unit_scale=0.1)
         self.assertEqual(record["position"], [0.0, 20.0, 0.0])
@@ -12605,9 +12711,8 @@ class TestGlbHighlightProbes(unittest.TestCase):
                 "position": self.PROBE["position"],
                 "box": [self.BOX["min"], self.BOX["max"]],
             },
-            lights=[self._as_recorded(self.HANGING)],
-            unit_scale=1.0,
         )
+        self.lights = [self._placed(self.HANGING)]
         carrier = {"name": "data_export", "extras": {"fromFBX": {"userProperties": {
             "lightmaps": {"type": "eFbxString", "value": json.dumps(manifest)}}}}}
         glb = self._scene(extra_nodes=[carrier])
@@ -12616,7 +12721,7 @@ class TestGlbHighlightProbes(unittest.TestCase):
                 for prim in mesh["primitives"]:
                     prim["attributes"]["TEXCOORD_1"] = prim["attributes"]["POSITION"]
             edit.dirty = True
-        self.assertTrue(MeshConvert.apply_glb_lightmaps(glb, search_dirs=[self.tmp]))
+        self.assertTrue(MeshConvert.apply_glb_lightmaps(glb, search_dirs=[self.tmp], lights=self.lights))
         return glb, manifest
 
     def _deliverable(self, manifest):
@@ -12637,9 +12742,11 @@ class TestGlbHighlightProbes(unittest.TestCase):
 
     def _delivery(self, lights=None, pixels=None, baked=("FLOOR", "TABLE"), **room):
         """``(glb, record)``: the scene's geometry as an export's GLB holds it,
-        and the lightmaps record its FBX carries -- *baked* lightmapped, the
-        probe (its EXR written beside the scene: *pixels*, else a flat 0.2)
-        and *lights* (default the hanging one)."""
+        and the lightmaps record its FBX carries -- *baked* lightmapped and
+        the probe (its EXR written beside the scene: *pixels*, else a flat
+        0.2) -- with ``self.lights`` the export's lights as it hands them to
+        the pass: *lights* (default the hanging one), placed
+        (:meth:`_placed`)."""
         cv2 = _require_cv2()
 
         pixels = np.full((32, 64, 3), 0.2, np.float32) if pixels is None else pixels
@@ -12654,9 +12761,8 @@ class TestGlbHighlightProbes(unittest.TestCase):
                 "position": self.PROBE["position"],
                 "box": [self.BOX["min"], self.BOX["max"]],
             },
-            lights=[self._as_recorded(light) for light in (lights or [self.HANGING])],
-            unit_scale=1.0,
         )
+        self.lights = [self._placed(light) for light in (lights or [self.HANGING])]
         quads = room.pop("quads", None)
         return (self._room(quads, **room) if quads else self._scene(**room)), record
 
@@ -12702,31 +12808,39 @@ class TestGlbHighlightProbes(unittest.TestCase):
         COMPLETE probe for its group of receivers, the probe plus that group's
         lights, used in the probe's place. Each rides inside the FBX under its
         file name; the record names each copy with the objects it shades (an
-        engine binds a renderer, not a material), the rest as it was."""
+        engine binds a renderer, not a material), the rest as it was. Version
+        4 (2026-12-05): the lights are the export's, handed in memory, and
+        the record names the environment alone beside the lit probe -- the
+        probe as captured, Radiance, which a relight builds on."""
         glb, record = self._delivery()
         fbx = self._deliverable(record)
-        names = MeshConvert.embed_fbx_highlight_probes(fbx, glb)
+        names = MeshConvert.embed_fbx_highlight_probes(fbx, glb, lights=self.lights)
         shipped, files = self._shipped(fbx)
         probe = shipped["probe"]
         highlights = probe["highlights"]
         self.assertEqual(probe["map"], "room_Probe_Lights.hdr")
+        self.assertEqual(probe["environment"], "room_Probe_Environment.hdr")
         self.assertEqual([h["map"] for h in highlights], [f"room_Probe_Highlight{i}.hdr" for i in (1, 2, 3)])
-        self.assertEqual(names, [probe["map"]] + [h["map"] for h in highlights], "every file it shipped")
+        self.assertEqual(
+            names, [probe["map"], probe["environment"]] + [h["map"] for h in highlights], "every file it shipped"
+        )
         shaded = {tuple(o["name"] for o in h["objects"]): h for h in highlights}
         self.assertEqual(set(shaded), {("TABLE",), ("LAMP_BODY", "LAMP_GLASS"), ("STOOL",)})
         table = shaded[("TABLE",)]
         self.assertEqual(set(table), {"map", "objects"}, "the map and its objects")
         self.assertEqual(table["objects"], [{"name": "TABLE", "hierarchy": ["TABLE"]}])
         self.assertEqual(shipped["objects"], record["objects"], "the rest as it was")
-        self.assertEqual(shipped["lights"], record["lights"])
+        self.assertNotIn("lights", shipped)
         self.assertEqual(
-            {k: v for k, v in probe.items() if k not in ("map", "highlights")},
+            {k: v for k, v in probe.items() if k not in ("map", "environment", "highlights")},
             {k: v for k, v in record["probe"].items() if k != "map"},
         )
         for name in names:
             with self.subTest(file=name):
                 self.assertEqual(self._radiance(files[name]).shape[2], 3, "Radiance bytes")
-        self.assertNotIn("room_Probe.exr", files, "the probe as captured no longer ships")
+        environment = self._radiance(files[probe["environment"]])
+        np.testing.assert_allclose(environment, np.full((32, 64, 3), 0.2), rtol=2.0**-7)
+        self.assertNotIn("room_Probe.exr", files, "the probe as captured rides as the environment")
         self.assertEqual(SceneRecords.problems(SceneRecords.LIGHTMAPS, shipped), [])
 
     def test_each_copy_is_the_probe_and_its_layer_as_the_viewer_composed_them(self):
@@ -12738,11 +12852,11 @@ class TestGlbHighlightProbes(unittest.TestCase):
         pixels = self._textured_probe()
         glb, record = self._delivery(pixels=pixels)
         fbx = self._deliverable(record)
-        MeshConvert.embed_fbx_highlight_probes(fbx, glb)
+        MeshConvert.embed_fbx_highlight_probes(fbx, glb, lights=self.lights)
         shipped, files = self._shipped(fbx)
         layers = MeshConvert.highlight_probe_layers(
             glb,
-            record["lights"],
+            MeshConvert.drawn_lights(self.lights),
             probe={"position": self.PROBE["position"], "box": self.BOX},
             width=pixels.shape[1],
             baked=self.BAKED,
@@ -12774,14 +12888,18 @@ class TestGlbHighlightProbes(unittest.TestCase):
         drawn from the capture point at its own level, onto the box as the
         probe reads it -- the light along its own direction from that point.
         Receivers in no group reflect these highlights now; nothing else of
-        the environment changes."""
+        the environment changes. Version 4 (2026-12-05): the environment the
+        record names is the probe as captured, and the lit probe less its
+        drawn layer is that environment, per texel, within the encoding's
+        step."""
         pixels = self._textured_probe()
         glb, record = self._delivery(pixels=pixels)
         fbx = self._deliverable(record)
-        MeshConvert.embed_fbx_highlight_probes(fbx, glb)
+        MeshConvert.embed_fbx_highlight_probes(fbx, glb, lights=self.lights)
         shipped, files = self._shipped(fbx)
         lit = self._radiance(files[shipped["probe"]["map"]])
-        lights = MeshConvert.lights_in_metres(record["lights"], record["unit_scale"])
+        environment = self._radiance(files[shipped["probe"]["environment"]])
+        lights = MeshConvert.drawn_lights(self.lights)
         C = np.asarray(self.PROBE["position"], float)
         lo, hi = (np.asarray(self.BOX[k], float) for k in ("min", "max"))
         drawn = MeshConvert._highlight_layer(lights, [C] * len(lights), [1.0] * len(lights), C, lo, hi, pixels.shape[1])
@@ -12789,6 +12907,8 @@ class TestGlbHighlightProbes(unittest.TestCase):
         self.assertEqual(lit.shape, pixels.shape, "the probe's own size")
         err = np.abs(lit - want) / np.maximum(want.max(-1, keepdims=True), 1e-6)
         self.assertLessEqual(float(err.max()), 2 * 2.0**-7)
+        err = np.abs(environment - pixels) / np.maximum(pixels.max(-1, keepdims=True), 1e-6)
+        self.assertLessEqual(float(err.max()), 2.0**-7, "the environment is the probe as captured")
         self.assertGreater(float(drawn.max()), float(pixels.max()), "the light outshines the window")
         self._assert_peak_toward(drawn, np.asarray(self.HANGING["position"]) - C)
         untouched = drawn.max(-1) == 0.0
@@ -12807,7 +12927,7 @@ class TestGlbHighlightProbes(unittest.TestCase):
             ],
         )
         fbx = self._deliverable(record)
-        MeshConvert.embed_fbx_highlight_probes(fbx, glb)
+        MeshConvert.embed_fbx_highlight_probes(fbx, glb, lights=self.lights)
         shipped, _files = self._shipped(fbx)
         groups = [[o["name"] for o in h["objects"]] for h in shipped["probe"]["highlights"]]
         self.assertEqual(sorted(groups), [["STOOL"], ["TABLE"]])
@@ -12817,11 +12937,11 @@ class TestGlbHighlightProbes(unittest.TestCase):
         over the delivered file finds nothing to draw and writes nothing."""
         glb, record = self._delivery()
         fbx = self._deliverable(record)
-        self.assertTrue(MeshConvert.embed_fbx_highlight_probes(fbx, glb))
+        self.assertTrue(MeshConvert.embed_fbx_highlight_probes(fbx, glb, lights=self.lights))
         with open(fbx, "rb") as fh:
             before = fh.read()
         with patch.object(MeshConvert, "fbx_to_glb") as convert:
-            self.assertEqual(MeshConvert.embed_fbx_highlight_probes(fbx, glb), [])
+            self.assertEqual(MeshConvert.embed_fbx_highlight_probes(fbx, glb, lights=self.lights), [])
         convert.assert_not_called()
         with open(fbx, "rb") as fh:
             self.assertEqual(fh.read(), before)
@@ -12836,7 +12956,7 @@ class TestGlbHighlightProbes(unittest.TestCase):
             before = fh.read()
         host = logging.getLogger("test_mesh_convert.highlight_probe_missing")
         with self.assertLogs(host, level="WARNING") as logs:
-            self.assertEqual(MeshConvert.embed_fbx_highlight_probes(fbx, glb, logger=host), [])
+            self.assertEqual(MeshConvert.embed_fbx_highlight_probes(fbx, glb, lights=self.lights, logger=host), [])
         self.assertTrue(any("room_Probe.exr" in line for line in logs.output), logs.output)
         with open(fbx, "rb") as fh:
             self.assertEqual(fh.read(), before)
@@ -12855,8 +12975,8 @@ class TestGlbHighlightProbes(unittest.TestCase):
             return dst
 
         with patch.object(MeshConvert, "fbx_to_glb", side_effect=convert):
-            names = MeshConvert.embed_fbx_highlight_probes(fbx, search_dirs=[self.tmp])
-        self.assertEqual(len(names), 4, "the lit probe and three copies")
+            names = MeshConvert.embed_fbx_highlight_probes(fbx, lights=self.lights, search_dirs=[self.tmp])
+        self.assertEqual(len(names), 5, "the lit probe, the environment and three copies")
         self.assertEqual(seen["src"], fbx, "a file without takes is read as written")
         self.assertIsNone(seen["data_export"])
         # Geometry alone: the build runs no lightmap pass, so it encodes no
@@ -12882,7 +13002,7 @@ class TestGlbHighlightProbes(unittest.TestCase):
             patch.object(MeshConvert, "fbx_to_glb") as convert,
             self.assertLogs(host, level="WARNING") as logs,
         ):
-            self.assertEqual(MeshConvert.embed_fbx_highlight_probes(fbx, glb, logger=host), [])
+            self.assertEqual(MeshConvert.embed_fbx_highlight_probes(fbx, glb, lights=self.lights, logger=host), [])
         convert.assert_not_called()
         self.assertEqual(
             [r.getMessage() for r in logs.records],
@@ -12895,12 +13015,17 @@ class TestGlbHighlightProbes(unittest.TestCase):
         with open(fbx, "rb") as fh:
             self.assertEqual(fh.read(), before)
 
-    def test_a_record_without_lights_ships_no_copies(self):
+    def test_an_export_without_lights_ships_no_copies(self):
+        """Without the export's lights there is nothing to draw: the record
+        is not read and the file stays as written. Added: 2026-12-05"""
         glb, record = self._delivery()
-        fbx = self._deliverable({k: v for k, v in record.items() if k != "lights"})
+        fbx = self._deliverable(record)
         with open(fbx, "rb") as fh:
             before = fh.read()
-        self.assertEqual(MeshConvert.embed_fbx_highlight_probes(fbx, glb), [])
+        with patch.object(FbxMedia, "record") as read:
+            for lights in (None, [], [{"name": "SUN", "light": {"type": "DistantLight"}, "matrix": self._matrix([0.0, 2.0, 0.0])}]):
+                self.assertEqual(MeshConvert.embed_fbx_highlight_probes(fbx, glb, lights=lights), [])
+        read.assert_not_called()
         with open(fbx, "rb") as fh:
             self.assertEqual(fh.read(), before)
 
@@ -12933,8 +13058,8 @@ class TestGlbHighlightProbes(unittest.TestCase):
             return dst
 
         with patch.object(MeshConvert, "fbx_to_glb", side_effect=convert):
-            names = MeshConvert.embed_fbx_highlight_probes(fbx, search_dirs=[self.tmp])
-        self.assertEqual(len(names), 4)
+            names = MeshConvert.embed_fbx_highlight_probes(fbx, lights=self.lights, search_dirs=[self.tmp])
+        self.assertEqual(len(names), 5)
         self.assertNotEqual(os.path.abspath(seen["src"]), os.path.abspath(fbx))
         self.assertEqual(os.path.basename(seen["src"]), os.path.basename(fbx))
         self.assertEqual(seen["takes"], [])
@@ -12955,8 +13080,8 @@ class TestGlbHighlightProbes(unittest.TestCase):
             patch.object(MeshConvert, "fbx_to_glb") as convert,
             patch.object(FbxMedia, "drop_takes") as drop,
         ):
-            names = MeshConvert.embed_fbx_highlight_probes(fbx, glb)
-        self.assertEqual(len(names), 4)
+            names = MeshConvert.embed_fbx_highlight_probes(fbx, glb, lights=self.lights)
+        self.assertEqual(len(names), 5)
         convert.assert_not_called()
         drop.assert_not_called()
 
@@ -12974,7 +13099,9 @@ class TestGlbHighlightProbes(unittest.TestCase):
             patch.object(MeshConvert, "fbx_to_glb") as convert,
             self.assertLogs(host, level="WARNING") as logs,
         ):
-            names = MeshConvert.embed_fbx_highlight_probes(fbx, search_dirs=[self.tmp], logger=host)
+            names = MeshConvert.embed_fbx_highlight_probes(
+                fbx, lights=self.lights, search_dirs=[self.tmp], logger=host
+            )
         self.assertEqual(names, [])
         convert.assert_not_called()
         self.assertTrue(any("highlight copies not shipped" in line for line in logs.output), logs.output)
@@ -13042,9 +13169,13 @@ class TestGlbHighlightProbes(unittest.TestCase):
                     with patch.object(MeshConvert, "fbx_to_glb", side_effect=spy):
                         if build == "as_written":
                             with patch.object(MeshConvert, "_fbx_static_scene", side_effect=lambda f, _store: f):
-                                names = MeshConvert.embed_fbx_highlight_probes(fbx, search_dirs=[self.tmp])
+                                names = MeshConvert.embed_fbx_highlight_probes(
+                                    fbx, lights=self.lights, search_dirs=[self.tmp]
+                                )
                         else:
-                            names = MeshConvert.embed_fbx_highlight_probes(fbx, search_dirs=[self.tmp])
+                            names = MeshConvert.embed_fbx_highlight_probes(
+                                fbx, lights=self.lights, search_dirs=[self.tmp]
+                            )
                     self.assertEqual([len(t) for t in takes], [1] if build == "as_written" else [0])
                     record = FbxMedia.record(fbx, "lightmaps")["probe"]
                     out = os.path.join(self.tmp, build, f"{label}_maps")
@@ -13055,7 +13186,7 @@ class TestGlbHighlightProbes(unittest.TestCase):
                         with open(extracted[name], "rb") as fh:
                             maps[name] = fh.read()
                     shipped[build] = (names, record, maps)
-                self.assertEqual(len(shipped["as_written"][0]), 4)
+                self.assertEqual(len(shipped["as_written"][0]), 5)
                 self.assertEqual(shipped["without_takes"], shipped["as_written"])
 
     def test_a_node_goes_under_the_copy_holding_most_of_its_triangles(self):
@@ -13102,7 +13233,9 @@ class TestGlbHighlightProbes(unittest.TestCase):
 
         glb, manifest = self._lit_scene()
         media = SceneRecords.GLB_MEDIA
-        drawn = MeshConvert._highlights._deliverable_probes(glb, manifest, [self.tmp])
+        drawn = MeshConvert._highlights._deliverable_probes(
+            glb, manifest, MeshConvert.drawn_lights(self.lights), [self.tmp]
+        )
         with MeshConvert.open_glb(glb) as edit:
             record = edit.gltf["extras"][SceneRecords.LIGHTMAPS.key]
             self.assertEqual(record, drawn["record"])
@@ -13110,7 +13243,10 @@ class TestGlbHighlightProbes(unittest.TestCase):
             self.assertEqual(
                 probe["map"], MeshConvert.HIGHLIGHT_PROBE_NAME.format(stem="room_Probe")
             )
-            self.assertEqual(record["lights"], manifest["lights"])
+            self.assertNotIn("lights", record)
+            self.assertEqual(
+                probe["environment"], MeshConvert.HIGHLIGHT_ENVIRONMENT_NAME.format(stem="room_Probe")
+            )
             readers = {o["name"]: c["map"] for c in probe["highlights"] for o in c["objects"]}
             self.assertIn("TABLE", readers)
             self.assertNotIn("FLOOR", readers)
@@ -13140,8 +13276,10 @@ class TestGlbHighlightProbes(unittest.TestCase):
 
         cv2 = _require_cv2()
         glb, manifest = self._lit_scene()
-        drawn = MeshConvert._highlights._deliverable_probes(glb, manifest, [self.tmp])
-        self.assertGreaterEqual(len(drawn["files"]), 2, "the fixture draws a probe and a copy")
+        drawn = MeshConvert._highlights._deliverable_probes(
+            glb, manifest, MeshConvert.drawn_lights(self.lights), [self.tmp]
+        )
+        self.assertGreaterEqual(len(drawn["files"]), 3, "the fixture draws a probe, its environment and a copy")
         for name, _data in drawn["files"]:
             self.assertFalse(os.path.exists(os.path.join(self.tmp, name)), name)
         fbx = build_carrier_fbx(
@@ -13196,11 +13334,12 @@ class TestFinishFbxDeliverable(unittest.TestCase):
             fh.write("not an fbx")
 
     def test_the_passes_run_in_order_and_a_failure_costs_only_its_own(self):
-        ran = []
+        ran, given = [], {}
 
         def step(name, result=None, error=None):
-            def run(*_args, **_kwargs):
+            def run(*_args, **kwargs):
                 ran.append(name)
+                given[name] = kwargs
                 if error:
                     raise error
                 return result
@@ -13213,9 +13352,12 @@ class TestFinishFbxDeliverable(unittest.TestCase):
             patch.object(FbxMedia, "embed_dependencies", side_effect=step("dependencies", {"embedded": []})),
             self.assertLogs("pythontk", level="WARNING") as logs,
         ):
-            report = MeshConvert.finish_fbx_deliverable(self.fbx, search_dirs=["D:/maps"])
+            lights = [{"name": "KEY"}]
+            report = MeshConvert.finish_fbx_deliverable(self.fbx, search_dirs=["D:/maps"], lights=lights)
         # The copies first: a build then reads the file a GLB export reads.
         self.assertEqual(ran, ["highlights", "instances", "host_lighting", "dependencies"])
+        # The export's lights, in memory, reach the highlight pass (2026-12-05).
+        self.assertIs(given["highlights"]["lights"], lights)
         self.assertIsNone(report["host_lighting"])
         self.assertEqual(report["highlights"], ["a.hdr"])
         self.assertTrue(any("host_lighting pass failed" in line for line in logs.output))
@@ -13275,7 +13417,6 @@ class TestFinishFbxDeliverable(unittest.TestCase):
 
         lightmaps = {
             "version": SceneRecords.LIGHTMAPS.version,
-            "unit_scale": 0.01,
             "objects": [
                 {
                     "name": "Crate",
@@ -13326,6 +13467,8 @@ class TestFinishFbxDeliverable(unittest.TestCase):
         module logger, which no host's run log shows, and the deliverable
         shipped without its highlights in silence. Added: 2026-10-19"""
         host = logging.getLogger("test_mesh_convert.finish_host")
+        key = {"name": "KEY", "matrix": [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 2, 0, 1],
+               "light": {"type": "SphereLight", "normalize": True}}
         with (
             patch.object(FbxMedia, "record", side_effect=OSError("locked")),
             patch.object(FbxMedia, "split_pivot_instances", return_value={}),
@@ -13333,7 +13476,7 @@ class TestFinishFbxDeliverable(unittest.TestCase):
             patch.object(FbxMedia, "embed_dependencies", return_value={}),
             self.assertLogs(host, level="WARNING") as logs,
         ):
-            MeshConvert.finish_fbx_deliverable(self.fbx, logger=host)
+            MeshConvert.finish_fbx_deliverable(self.fbx, logger=host, lights=[key])
         self.assertTrue(
             any("highlight copies" in line for line in logs.output), logs.output
         )

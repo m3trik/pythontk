@@ -535,6 +535,10 @@ class RecordSpec:
             schema it is written as, else ``"not carried"`` and why (a USD
             export carries no record of ours as such). Rendered as the
             reference's USD column (``x-usd``).
+        since: The release whose writer writes this version, ``"<package>
+            <version>"``: a reader refuses a past version of the record
+            naming it (``"export the delivery again with pythontk 0.29.0 or
+            later"``, :meth:`SceneRecords.accepted`); ``""`` names none.
     """
 
     key: str
@@ -564,6 +568,7 @@ class RecordSpec:
     in_frame: bool = False
     outside_frame: str = ""
     usd: str = ""
+    since: str = ""
 
     def narrowed(self, payload: Any, nodes: Iterable[str]) -> Any:
         """*payload* with only the entries (:attr:`nodes`) describing a node
@@ -772,15 +777,15 @@ class RecordSpec:
 # the code's and implements the text cold.
 _SHADOW_PLANE = (
     "A plane, its source and its contact are the nodes named 'name', "
-    "'source' and 'contact'. Each plane is a ground quad, centred on its "
+    "'source' and 'contact'. Each plane is a ground quad, centered on its "
     "node's origin, showing the shadow its source casts from the prop "
-    "standing on its contact; every length in the record times 'unit_scale' "
-    "is metres, and up is +Y. It draws in its material's colour at alpha = "
+    "standing on its contact; every length in the record is meters, and up "
+    "is +Y. It draws in its material's color at alpha = "
     "shadow * fade (both below), its shadow marched from its horizon map. "
     "Its source places the shadow alone and lights nothing."
 )
 _SHADOW_MODEL = (
-    "All in metres, with .xz a point's horizontal (x, z) part, C the "
+    "All in meters, with .xz a point's horizontal (x, z) part, C the "
     "contact's position and L the source's -- a directional source's is "
     "C - s*1e6*max(height, 2*radius), s the unit direction it shines, its "
     "node's local -Y: d = C.xz - L.xz, dist = |d|, u = d/dist ((0, 1) when "
@@ -810,7 +815,7 @@ _SHADOW_PLACEMENT = Clause(
     "in X/Y (a Z-up exporter's) -- runs along u and its normal (+Y, or +Z) "
     "up, which puts its own +X along up x u (X/Z) or u x up (X/Y); then scale "
     "it from its own size (its mesh's extent along each axis) and move it, "
-    "0.01 of the record's unit above the ground, to span canvas[0]*far..far "
+    "0.0001 m above the ground, to span canvas[0]*far..far "
     "along u and canvas[2]*width..canvas[3]*width along its own +X, both from "
     "the anchor -- the across span follows the quad's +X, as its silhouette's "
     "u axis does, so it mirrors with the quad.",
@@ -822,7 +827,7 @@ _SHADOW_HORIZON = (
     "names, at "
     "'horizon.rect' ([scale_u, scale_v, offset_u, offset_v] of the image from "
     "its bottom-left). The map is data, its texels read whole (never filtered or "
-    "colour-decoded; what is interpolated below is decoded values): S = "
+    "color-decoded; what is interpolated below is decoded values): S = "
     "'size' texels tall and S*(K + 2) wide, K = 'spans', S x S tiles side by "
     "side whose texel (i, j) -- column i, row j counted from the map's top "
     "row -- is the footprint pixel whose low corner is (a0 + i*pa, b0 + j*pb), "
@@ -860,7 +865,7 @@ _SHADOW_HORIZON = (
     "sets clear = min(clear, e/tm), e its least gap*c^2 when solid, otherwise "
     "hypot(max(D - aspect/2, 0)*p*c, c^2*the gap from [h0, h1] to [bottom, "
     "top], 0 where they overlap). I, D, bottom and top are read bilinearly "
-    "at the line's point at tm, texel centres at +0.5, each corner clamped "
+    "at the line's point at tm, texel centers at +0.5, each corner clamped "
     "to the tile. Stop once hit and min(rise, side) >= rho. shadow = (hit ? "
     "1 : 0) when rho = 0, else disc(hit ? -min(rise, side)/rho : clear/rho), "
     "disc(x) = (acos(x) - x*sqrt(1 - x^2))/pi over x clamped to [-1, 1]: the "
@@ -875,7 +880,7 @@ _SHADOW_SILHOUETTE = Clause(
     "may ignore (it then draws the horizon). With 'silhouette.draw' a reader "
     "holding it draws the plane's shadow as the alpha of the image "
     "'silhouette.texture' names ('silhouette.atlas.texture' once packed) "
-    "through the quad's own UVs, which then address its tile, its colour the "
+    "through the quad's own UVs, which then address its tile, its color the "
     "material's times that map's; without it, the silhouette is the "
     "fallback of a reader that cannot march the horizon.",
     ("planes", "silhouette"),
@@ -884,8 +889,8 @@ _SHADOW_CLAUSES = (_SHADOW_PLACEMENT, _SHADOW_SILHOUETTE)
 
 #: A deliverable a USD export does not carry (:attr:`RecordSpec.usd`).
 _NO_USD = "not carried: USD has no schema for it and nothing reads it there"
-#: What lightmaps and shadows state outside the frame until their next version.
-_RECORD_UNIT = "lengths in the record's unit, times unit_scale for meters"
+#: The release whose writers write lightmaps 4 and shadows 4 (rule 6's cure).
+_FRAME_RELEASE = "pythontk 0.29.0"
 
 
 @dataclass(frozen=True)
@@ -1295,12 +1300,12 @@ class SceneRecords:
             "a glTF 2.0 document -- the record's 'version' aside -- read as "
             "glTF reads one: metallic-roughness, each factor linear and "
             "multiplied by its map, every map on UV set 0 through its "
-            "KHR_texture_transform, colour and emission maps sRGB, the others "
+            "KHR_texture_transform, color and emission maps sRGB, the others "
             "linear, metal from B and roughness from G of the one packed "
-            "image (occlusion from R), opacity the base colour's alpha (MASK "
+            "image (occlusion from R), opacity the base color's alpha (MASK "
             "cuts at 'alphaCutoff', BLEND blends), emission the factor times "
             "KHR_materials_emissive_strength, KHR_materials_unlit the base "
-            "colour alone. Each image is the file the delivery carries under "
+            "color alone. Each image is the file the delivery carries under "
             "its 'uri'. An entry's 'name' is the material's in the file, "
             "namespace included; where an import drops the namespace, the "
             "name after the last ':' joins. A GLB's materials are the record's "
@@ -1408,30 +1413,30 @@ class SceneRecords:
             "animation of its name."
         ),
     )
-    #: The payload's model is ``LightmapRecord``: one ``unit_scale`` for every
-    #: length, the probe's box as ``{min, max}``, no direction on a point light.
-    #: Version 3 (2026-11-07): one layout, two containers -- a GLB carries the
-    #: record as it stands (the index-bound v2 block, its carrier slot, its
-    #: materials by name and its probe by bufferView, retired), each file it
-    #: names riding as media (:attr:`SceneRecords.GLB_MEDIA`); no entry names
-    #: a UV set, the contract reading every map through the second (a producer
-    #: whose set sits elsewhere publishes none: ``LightmapRecord.
-    #: check_uv_sets``); the probe's map holds the bake's lights as its
+    #: The payload's model is ``LightmapRecord``: the probe's box as ``{min,
+    #: max}``. Version 3 (2026-11-07): one layout, two containers -- a GLB
+    #: carries the record as it stands, each file it names riding as media
+    #: (:attr:`SceneRecords.GLB_MEDIA`); no entry names a UV set, the contract
+    #: reading every map through the second (``LightmapRecord.
+    #: check_uv_sets``); a drawn probe's map holds the bake's lights as its
     #: capture point sees them, and its highlights are complete copies of it.
-    #: Version 2 is refused: re-export.
+    #: Version 4 (2026-12-05): in the frame (meters, +Y up, no
+    #: ``unit_scale``); no light list -- the highlight pass takes the export's
+    #: lights in memory -- and a drawn probe names its environment-only
+    #: image beside the lit one. Version 3 is refused: export again.
     LIGHTMAPS = RecordSpec(
         "lightmaps",
         Scope.DELIVERABLE,
-        3,
+        4,
         owner="Lightmap Baker",
         renamed_from=("lightmap_metadata",),
         description=(
             "per-object baked-lightmap records: map file name, scaleOffset, and "
             "the object's scene hierarchy (which tells apart objects that share "
-            "a name); the bake's reflection probe, when it captured one -- its "
-            "HDR's file name, capture point and projection box -- with copies "
-            "of it for groups of receivers; and the lights the maps were baked "
-            "from -- every length times unit_scale is metres"
+            "a name); and the bake's reflection probe, when it captured one -- "
+            "its HDR's file name, capture point and projection box -- with the "
+            "bake's lights drawn in, the image without them, and copies of it "
+            "for groups of receivers"
         ),
         consumers=("unity", "glb"),
         shape=(
@@ -1441,8 +1446,9 @@ class SceneRecords:
         glb_verbatim=True,
         export_scoped=True,
         nodes=("objects", "name"),
-        outside_frame=_RECORD_UNIT,
+        in_frame=True,
         usd=_NO_USD,
+        since=_FRAME_RELEASE,
         assembly=(
             "Each 'objects' entry lights one object with a baked lightmap: "
             "the image 'map' names, wired to no material, read through the "
@@ -1455,32 +1461,22 @@ class SceneRecords:
             "last -- telling apart objects that share a name; a tie nothing "
             "settles is left unlit rather than guessed. The map is the "
             "object's whole diffuse light, its occlusion included ('materials' "
-            "says what that leaves of its material's occlusion map). Every "
-            "length in the record times 'unit_scale' is metres."
+            "says what that leaves of its material's occlusion map)."
         ),
         clauses=(
             Clause(
-                "'probe' is the reflection probe the bake captured: the "
-                "scene's environment (rendering.environment). Its 'map' holds "
-                "the bake's lights as well, drawn in as the capture point sees "
-                "them.",
+                "'probe' is the reflection probe the bake captured, its image "
+                "'map': the scene's environment (rendering.environment), "
+                "box-projected from 'position' onto 'box' (read as distant "
+                "where 'box' is null).",
                 ("probe",),
             ),
             Clause(
-                "'lights' are the lights the maps were baked from, for a "
-                "delivery with no probe: while the record has one, a reader "
-                "lights none of them -- the probe's map holds their highlights, "
-                "which would count twice. Otherwise their HIGHLIGHTS alone: the "
-                "diffuse light of each is already in the maps, so a reader that "
-                "lights them must light their specular only, or the scene is "
-                "lit twice. Each is 'type' point, spot or rect at 'position', a "
-                "spot or rect facing 'direction' (a rect's width along "
-                "'right'), its 'color' linear Rec.709, 'intensity' its radiant "
-                "intensity for a point or spot (the irradiance it gives one "
-                "unit away) and its radiance for a rect, a spot's half 'angle' "
-                "(radians) and soft 'penumbra' share, a rect's 'width' and "
-                "'height', a source's 'radius'.",
-                ("lights",),
+                "'probe.environment' names the probe's image before the "
+                "bake's lights were drawn in: 'map' then holds them as well, "
+                "drawn in as the capture point sees them, and a reader that "
+                "relights the scene builds on the environment alone.",
+                ("probe", "environment"),
             ),
             Clause(
                 "'probe.highlights' are COMPLETE copies of the probe, one per "
@@ -1502,26 +1498,29 @@ class SceneRecords:
     #: reader evaluates each frame (``ShadowProjection.fade``) where v2's
     #: readers played baked opacity keys; the projected silhouette is an
     #: extension, the plane's draw choice in it (a rig's type is its own).
-    #: Version 2 is refused: re-export.
+    #: Version 4 (2026-12-05): in the frame (meters, +Y up, no
+    #: ``unit_scale``), the ground lift and the source ramp lengths in meters
+    #: (``ShadowRecord.GROUND_LIFT``, ``SOURCE_RAMP``) where they were counts
+    #: of a unit. Version 3 is refused: export again.
     SHADOWS = RecordSpec(
         "shadows",
         Scope.DELIVERABLE,
-        3,
+        4,
         owner="Shadow Rig",
         renamed_from=("shadow_metadata",),
         description=(
             "shadow planes: per plane its node name, the source and contact it "
             "follows, its horizon map, the projection model's constants and "
-            "its fade's terms, and its projected silhouette (an extension) -- "
-            "every length times unit_scale is metres"
+            "its fade's terms, and its projected silhouette (an extension)"
         ),
         consumers=("unity", "glb"),
         shape=("pythontk.geo_utils.shadow_record", "ShadowRecord"),
         glb_verbatim=True,
         export_scoped=True,
         nodes=("planes", "name"),
-        outside_frame=_RECORD_UNIT,
+        in_frame=True,
         usd=_NO_USD,
+        since=_FRAME_RELEASE,
         assembly=" ".join(
             (_SHADOW_PLANE, _SHADOW_MODEL, _SHADOW_FADE, _SHADOW_HORIZON)
         ),
@@ -1576,7 +1575,7 @@ class SceneRecords:
             "rest translate and rotation, the anchor frame its channels turn "
             "and slide in, rotate order, channels with limits and grab "
             "weights) and the parts a hand grabs, each with the joint it "
-            "rides -- in metres"
+            "rides -- in meters"
         ),
         consumers=("unity", "glb"),
         shape=("pythontk.geo_utils.articulation.record", "ArticulationRecord"),
@@ -1611,7 +1610,7 @@ class SceneRecords:
             "name after the last ':' where an import drops the namespace; a "
             "name two nodes answer binds neither). Every value is in its "
             "parent joint's frame as the file holds that node: lengths (the "
-            "rest and anchor translations, a slide and its limits) in metres "
+            "rest and anchor translations, a slide and its limits) in meters "
             "as glTF frames the file -- an FBX's own value x 0.01 whatever its "
             "UnitScaleFactor, a GLB node's local exactly -- and rotations as "
             "quaternions (x, y, z, w); a scale a node above carries (a "
@@ -1644,7 +1643,7 @@ class SceneRecords:
         ),
         description=(
             "which nodes carry an animated render effect -- 'visibility', "
-            "'opacity', 'highlight' with its colour stops 'highlight_color' and "
+            "'opacity', 'highlight' with its color stops 'highlight_color' and "
             "'highlight_color_dim' -- and which materials an animated "
             "'emission'; each curve rides the file's animated-value transport, "
             "per clip"
@@ -2463,7 +2462,9 @@ class SceneRecords:
         (:meth:`RecordSpec.is_current`): a record of another version is
         refused -- a whole number above it (``4``, or ``4.0``: JSON Schema's
         rule, every reader's) needs *reader* updated, any other (older,
-        none, no whole number) the delivery exported again -- as is text that
+        none, no whole number) the delivery exported again, with the release
+        that writes the version read where the record declares it
+        (:attr:`RecordSpec.since`, rule 6 of the scene data design) -- as is text that
         is not JSON, and, with *shape*, a record its declared shape refuses
         (:meth:`problems`, its first three lines named). A record it reads
         holds each whole number its shape declares an integer as one
@@ -2516,7 +2517,8 @@ class SceneRecords:
                 else f"is version {json.dumps(found, default=str)}"
             )
             newer = whole is not None and whole > spec.version
-            cure = f"update {reader} to read it" if newer else again
+            past = f"{again} with {spec.since} or later" if spec.since else again
+            cure = f"update {reader} to read it" if newer else past
             return None, (
                 f"{said} {stated} and this reads version {spec.version} only: "
                 f"nothing of it is read; {cure}"
@@ -2532,6 +2534,18 @@ class SceneRecords:
         if declared is not None:
             declared.whole_numbers(payload)
         return payload, None
+
+    @classmethod
+    def unfound(cls, item: Union[RecordSpec, str], name: Any) -> str:
+        """The sentence a reader says refusing what a delivered *item* record
+        names by the file *name* the delivery does not carry, with its cure:
+        the one sentence for a named file that is missing, as
+        :meth:`accepted` is for a record it cannot read."""
+        spec = cls.resolve(item)
+        return (
+            f"the delivery's {spec.key} record names {name}, which the delivery "
+            "does not carry: export the delivery again"
+        )
 
     @classmethod
     def portable(cls) -> List[RecordSpec]:

@@ -13,10 +13,11 @@ so this one definition validates a payload (``LightmapRecord.validate(
 payload)``), publishes its JSON Schema, and is what
 ``m3trik/scripts/sync_scene_records.py`` generates the other languages' types
 from: each baked object's lightmap (read through the second UV set, which no
-entry names: :attr:`LightmapRecord.UV_SET`), the reflection probe the bake
-captured -- the bake's lights drawn into it, and complete copies of it for
-groups of receivers -- and the lights it was baked from, every length at one
-``unit_scale``. One layout, two containers: an FBX carries it on its
+entry names: :attr:`LightmapRecord.UV_SET`) and the reflection probe the bake
+captured -- once the highlight pass has drawn the bake's lights into it, the
+image without them beside it and complete copies of it for groups of
+receivers -- every length in meters, +Y up (the frame,
+``SceneRecords.FRAME``). One layout, two containers: an FBX carries it on its
 ``data_export`` carrier, a GLB as it stands in its root ``extras``
 (``RecordSpec.glb_verbatim``), the files it names riding each as media
 (``SceneRecords.GLB_MEDIA``).
@@ -53,11 +54,11 @@ class LightmapBox(SchemaSpec):
     TYPED = True
 
     min: _Vec3 = _field(
-        help="The least corner (x, y, z), in the space and unit of the probe holding the box.",
+        help="The least corner (x, y, z), world, in meters.",
         required=True,
     )
     max: _Vec3 = _field(
-        help="The greatest corner (x, y, z), in the same space and unit.",
+        help="The greatest corner (x, y, z), world, in meters.",
         required=True,
     )
 
@@ -117,18 +118,25 @@ class LightmapProbe(SchemaSpec):
         ),
         required=True,
     )
-    position: _Vec3 = _field(
+    environment: str = _field(
         help=(
-            "Where it was captured, in the file's world axes (right-handed, +Y "
-            "up); times unit_scale, metres."
+            "The probe's image as captured, before any light was drawn in: "
+            "its file name, no folder, in the map's layout, which the "
+            "deliverable carries under that name. Absent while none is drawn."
         ),
+        # An extension: a reader that reflects the probe as it ships reads
+        # its map alone; one that relights the scene builds on this.
+        readers=("glb",),
+    )
+    position: _Vec3 = _field(
+        help="Where it was captured, world, in meters.",
         required=True,
     )
     box: Optional[LightmapBox] = _field(
         help=(
-            "{min, max}: the box its reflections are projected onto, in the same "
-            "space, a face open to the outside pushed far away; null for an open "
-            "scene, whose probe is read as distant."
+            "{min, max}: the box its reflections are projected onto, world, a "
+            "face open to the outside pushed far away; null for an open scene, "
+            "whose probe is read as distant."
         ),
         required=True,
     )
@@ -186,84 +194,26 @@ class LightmapEntry(SchemaSpec):
 
 
 @dataclass
-class LightmapBakedLight(SchemaSpec):
-    """A light the maps were baked from (the record's assembly says how a
-    reader lights it)."""
-
-    TYPED = True
-    #: The kinds of light a record carries (mayatk ``LightUtils.SPECULAR_KINDS``).
-    TYPES = ("point", "spot", "rect")
-
-    type: str = _field(
-        help="What kind it is: 'point', 'spot' or 'rect' (a rectangular area light).",
-        required=True,
-        choices=TYPES,
-    )
-    position: _Vec3 = _field(
-        help=(
-            "Where it is, in the file's world axes (right-handed, +Y up); times "
-            "unit_scale, metres."
-        ),
-        required=True,
-    )
-    direction: _Vec3 = _field(
-        help="The unit vector a spot or rect faces, world; absent on a point light."
-    )
-    right: _Vec3 = _field(
-        help="A rect's width axis, a unit vector, world; a rect's alone."
-    )
-    color: _Vec3 = _field(help="Its colour, linear Rec.709 RGB.", required=True)
-    intensity: float = _field(
-        help=(
-            "A point's or spot's radiant intensity, the irradiance it gives one "
-            "unit away (times unit_scale squared: one metre away); a rect's "
-            "radiance, which no unit changes."
-        ),
-        required=True,
-    )
-    angle: float = _field(
-        help="A spot's half angle to the outer edge of its cone, in radians, at most pi/2."
-    )
-    penumbra: float = _field(
-        help="The share of a spot's angle its edge fades over, 0 to 1."
-    )
-    radius: float = _field(
-        help="A point's or spot's source radius, in the record's unit; 0 for a true point."
-    )
-    width: float = _field(help="A rect's width along 'right', in the record's unit.")
-    height: float = _field(help="A rect's height, in the record's unit.")
-
-
-@dataclass
 class LightmapRecord(SchemaSpec):
-    """The ``lightmaps`` record: each baked object's lightmap, the reflection
-    probe the bake captured and the lights it was baked from.
+    """The ``lightmaps`` record: each baked object's lightmap and the
+    reflection probe the bake captured.
 
     Its builder too (:meth:`payload`, what both hosts' producers publish
-    through), each thing stated once: one ``unit_scale`` -- meters per unit
-    of every length the record holds, the probe's and each light's alike;
-    the probe's ``box`` as ``{min, max}``, the shape the GLB carries it in;
-    and no ``direction`` on a point light, which has none.
+    through), each thing stated once: every length in meters, +Y up (the
+    frame); the probe's ``box`` as ``{min, max}``, the shape the GLB carries
+    it in.
     """
 
     TYPED = True
-    #: The light types without a direction -- the one field dropped is the
-    #: one known to mean nothing, so a type added later keeps its own.
-    UNAIMED = frozenset({"point"})
 
     version: int = _field(
         help=(
             "The record's schema version (SceneRecords.LIGHTMAPS.version); a "
-            "reader reads the version it knows and refuses any other."
+            "reader reads the version it knows and refuses any other -- a "
+            "version 3 record (lengths in a unit of its own, a light list) is "
+            "exported again."
         ),
         required=True,
-    )
-    unit_scale: float = _field(
-        help=(
-            "Metres per unit of every length in the record -- the probe's "
-            "position and box, each baked light's position, size and radius; "
-            "present exactly when the record holds a length."
-        ),
     )
     objects: List[LightmapEntry] = _field(
         help=(
@@ -280,13 +230,6 @@ class LightmapRecord(SchemaSpec):
             "absent when it captured none."
         ),
         nested=LightmapProbe,
-    )
-    lights: List[LightmapBakedLight] = _field(
-        help="The lights the maps were baked from; absent when none ships.",
-        nested=[LightmapBakedLight],
-        # An extension: a reader with no light that adds its specular alone
-        # reads none of them.
-        readers=("glb",),
     )
 
     #: The UV set every map is read through, 0-based: the second, where an
@@ -406,8 +349,7 @@ class LightmapRecord(SchemaSpec):
         cls,
         objects: Iterable[Mapping[str, Any]],
         probe: Optional[Mapping[str, Any]] = None,
-        lights: Optional[Iterable[Mapping[str, Any]]] = None,
-        unit_scale: Optional[float] = None,
+        unit_scale: Optional[float] = 1.0,
     ) -> Optional[Dict[str, Any]]:
         """The record's payload, version stamped; ``None`` when nothing is baked.
 
@@ -416,37 +358,31 @@ class LightmapRecord(SchemaSpec):
                 ``map``, ``scaleOffset``), its map read through the second UV
                 set (:meth:`check_uv_sets` refuses one that is not).
             probe: The bake's reflection probe (``map``, ``position``, ``box``
-                as ``{min, max}`` or the host record's ``[min, max]``,
-                ``highlights``), in the unit *unit_scale* measures.
-            lights: The lights the maps were baked from (the host's specular
-                lights), in that unit.
-            unit_scale: Meters per unit of every length in *probe* and
-                *lights*; required with either.
+                as ``{min, max}`` or the host record's ``[min, max]``; and,
+                once drawn, ``environment`` and ``highlights``), world, +Y up,
+                in the unit *unit_scale* measures -- the record states it in
+                meters. A Z-up host turns its points upright first.
+            unit_scale: Meters per unit of the lengths in *probe*: 1.0 when
+                they are meters.
 
         Raises:
-            ValueError: A probe or lights without a positive *unit_scale*.
+            ValueError: A probe whose *unit_scale* is not a positive number.
         """
         entries = [dict(entry) for entry in objects or ()]
         if not entries:
             return None
-        lights = [cls._light(light) for light in lights or ()]
-        body: Dict[str, Any] = {}
-        if probe or lights:
+        body: Dict[str, Any] = {"objects": entries}
+        if probe:
             try:
                 unit = float(unit_scale)
             except (TypeError, ValueError):
                 unit = 0.0
-            if unit <= 0.0:
+            if not unit > 0.0:
                 raise ValueError(
-                    "A lightmap record's probe and lights need the unit they are "
-                    f"in: unit_scale {unit_scale!r} is not metres per unit."
+                    "A lightmap record's probe needs the unit its lengths are "
+                    f"in: unit_scale {unit_scale!r} is not meters per unit."
                 )
-            body["unit_scale"] = unit
-        body["objects"] = entries
-        if probe:
-            body["probe"] = cls._probe(probe)
-        if lights:
-            body["lights"] = lights
+            body["probe"] = cls._probe(probe, unit)
         return SceneRecords.LIGHTMAPS.make(body).payload
 
     @classmethod
@@ -464,37 +400,30 @@ class LightmapRecord(SchemaSpec):
         return {"min": corners[0], "max": corners[1]}
 
     @classmethod
-    def _probe(cls, probe: Mapping[str, Any]) -> Dict[str, Any]:
-        """*probe* in the current shape: its box ``{min, max}``, no unit of
-        its own (the record states it)."""
+    def _probe(cls, probe: Mapping[str, Any], unit: float = 1.0) -> Dict[str, Any]:
+        """*probe* in the current shape: its box ``{min, max}``, its lengths
+        times *unit* (meters), no unit of its own."""
         out = {k: v for k, v in probe.items() if k != "unit_scale"}
         if "box" in out:
-            out["box"] = cls.box(out["box"])
+            box = cls.box(out["box"])
+            out["box"] = (
+                {k: cls._point([c * unit for c in box[k]]) for k in ("min", "max")}
+                if box
+                else None
+            )
         if "position" in out:
-            out["position"] = cls._point(out["position"]) or out["position"]
-        return out
-
-    @classmethod
-    def _light(cls, light: Mapping[str, Any]) -> Dict[str, Any]:
-        """*light* in the current shape: no unit of its own, no direction
-        where its type has none (:attr:`UNAIMED`), every vector free of
-        negative zeros."""
-        out = {k: v for k, v in light.items() if k != "unit_scale"}
-        if out.get("type") in cls.UNAIMED:
-            out.pop("direction", None)
-            out.pop("right", None)
-        for key in ("position", "direction", "right"):
-            if key in out:
-                out[key] = cls._point(out[key]) or out[key]
+            point = cls._point(out["position"])
+            out["position"] = cls._point([c * unit for c in point]) if point else out["position"]
         return out
 
     @staticmethod
     def _point(value: Any) -> Optional[List[float]]:
-        """*value* as three floats, ``-0.0`` read as ``0.0``; ``None`` when it
-        is not three numbers."""
+        """*value* as three floats, ``-0.0`` read as ``0.0``, each rounded
+        to the nanometer (``150 * 0.01`` is written 1.5); ``None`` when it is
+        not three numbers."""
         if not (isinstance(value, (list, tuple)) and len(value) == 3):
             return None
         try:
-            return [float(c) + 0.0 for c in value]
+            return [round(float(c), 9) + 0.0 for c in value]
         except (TypeError, ValueError):
             return None

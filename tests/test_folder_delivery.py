@@ -226,13 +226,12 @@ class SelfContainedDeliveryTest(unittest.TestCase):
 
     RECORDS = {
         "lightmaps": {
-            "version": 2,
-            "unit_scale": 0.01,
+            "version": 4,
             "objects": [{"name": "Crate", "map": "Crate_Lightmap.exr", "scaleOffset": [1.0, 1.0, 0.0, 0.0], "hierarchy": ["Crate"]}],
             "probe": {"map": "Room_Probe.exr", "position": [0, 0, 0], "box": None},
         },
         "shadows": {
-            "version": 3,
+            "version": 4,
             "planes": [
                 {
                     "name": "Crate_shadow",

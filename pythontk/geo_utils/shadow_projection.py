@@ -333,9 +333,9 @@ class ShadowProjection:
           is the model's (:attr:`ShadowModel.length`): a shadow lightens as
           it elongates past its footprint.
         - ``source = clamp((L_up - C_up) / max(1e-4, source_ramp), 0, 1)``: none once
-          the source drops under the contact, all of it *source_ramp* over it -- the ramp the plane's producer previews
-          (one unit of its rig), which the record states as the plane's
-          ``source_ramp``. ``L`` is a directional source's far point
+          the source drops under the contact, all of it *source_ramp* over it -- the
+          plane's ``source_ramp`` (``ShadowRecord.SOURCE_RAMP``, one centimeter, as
+          every rig writes it). ``L`` is a directional source's far point
           (:meth:`far_point`), as in the model.
         - ``rise = clamp(1 - max(0, C_up - ground) / max(0.001, fade_height),
           0, 1)``: a target rising off the ground fades out by *fade_height*.
@@ -352,10 +352,9 @@ class ShadowProjection:
             fade_height: The rise above the ground at which the shadow is
                 gone, in meters (twice *height*, the rigs' default, when None).
             source_ramp: The source's height over the contact at which the
-                shadow is all in, in meters (the plane's ``source_ramp``
-                times the record's ``unit_scale``); positive, as the record
-                requires -- a file that does not is floored at 1e-4, as every
-                port floors it.
+                shadow is all in, in meters (the plane's ``source_ramp``);
+                positive, as the record requires -- a file that does not is
+                floored at 1e-4, as every port floors it.
 
         Returns:
             The fade, ``0 <= fade <= intensity``.

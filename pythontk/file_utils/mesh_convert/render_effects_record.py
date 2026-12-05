@@ -92,11 +92,11 @@ class RenderEffectsTrack(SchemaSpec):
         validate=lambda value: _names_in(_transport().node_channels)(value),
     )
     highlight_color: _Colour = _field(
-        help="The highlight's colour at 1.0, linear RGB; absent for the default (white).",
+        help="The highlight's color at 1.0, linear RGB; absent for the default (white).",
         example=[0.1, 0.4, 1.0],
     )
     highlight_color_dim: _Colour = _field(
-        help="The highlight's colour at 0.0, linear RGB; absent for the default (black).",
+        help="The highlight's color at 0.0, linear RGB; absent for the default (black).",
         example=[0.0, 0.0, 0.0],
     )
 
@@ -115,7 +115,7 @@ class RenderEffectsState(SchemaSpec):
     )
     tint: _Colour = _field(
         help=(
-            "The colour the material's emission colour (or map) is multiplied "
+            "The color the material's emission color (or map) is multiplied "
             "by in this state, linear RGB; white keeps the material's own."
         ),
         required=True,
@@ -148,7 +148,7 @@ class RenderEffectsMaterial(SchemaSpec):
         help=(
             "The material's animated channels: 'emission', its emission's "
             "weight 0..1; 'tint_r', 'tint_g', 'tint_b', the tint its emission "
-            "colour is multiplied by (the three together, linear RGB)."
+            "color is multiplied by (the three together, linear RGB)."
         ),
         required=True,
         example=["emission"],
@@ -164,14 +164,14 @@ class RenderEffectsMaterial(SchemaSpec):
     )
     emission_color: _Colour = _field(
         help=(
-            "The emission's colour at weight 1, linear RGB; absent: the "
-            "material's own emissive colour."
+            "The emission's color at weight 1, linear RGB; absent: the "
+            "material's own emissive color."
         ),
         example=[1.0, 0.5, 0.0],
     )
     emission_strength: float = _field(
         help=(
-            "The emission's strength at weight 1 (a multiplier of the colour, "
+            "The emission's strength at weight 1 (a multiplier of the color, "
             "above 1 for a glow brighter than white); absent: the material's own."
         ),
         example=4.0,
@@ -179,7 +179,7 @@ class RenderEffectsMaterial(SchemaSpec):
     tint: _Colour = _field(
         help=(
             "The tint the delivered material shows, linear RGB: its emission is "
-            "colour x strength x tint x weight, so a runtime reads its resting "
+            "color x strength x tint x weight, so a runtime reads its resting "
             "weight off the material over that; absent: white (no tint)."
         ),
         example=[0.0, 1.0, 0.0],

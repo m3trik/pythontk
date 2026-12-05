@@ -489,7 +489,7 @@ class TestContracts(SceneRecordsCase):
 
     def test_a_glb_carries_the_articulation_record_itself_and_a_v1_is_refused(self):
         """Articulation v2 (2026-11-08): one layout, two containers -- a GLB
-        carries the record as it stands, in glTF's frame (metres), its
+        carries the record as it stands, in glTF's frame (meters), its
         joints and grabbed parts bound by name; the index-bound block
         retired. A v1 record or block is no current record: a reader refuses
         it, and its version's help names the fix, a re-export."""
@@ -501,7 +501,7 @@ class TestContracts(SceneRecordsCase):
         self.assertEqual(spec.version, 2)
         self.assertEqual(SR.shape(spec).__name__, "ArticulationRecord")
         self.assertIn("anchor", spec.assembly)
-        self.assertIn("metres", spec.assembly)
+        self.assertIn("meters", spec.assembly)
         self.assertNotIn("unit the ratio", spec.assembly)
         v1_record = {"version": 1, "rigs": [{"name": "a", "joints": [], "grab": []}]}
         v1_block = {"version": 1, "rigs": [{"name": "a", "joints": [{"node": 0}]}]}
@@ -523,7 +523,7 @@ class TestContracts(SceneRecordsCase):
         The files it names ride the media transport (``GLB_MEDIA``)."""
         spec = SR.LIGHTMAPS
         self.assertTrue(spec.glb_verbatim)
-        self.assertEqual(spec.version, 3)
+        self.assertEqual(spec.version, 4)
         self.assertEqual(SR.shape(spec).__name__, "LightmapRecord")
         self.assertNotIn("uvIndex", spec.description)
 
@@ -536,7 +536,7 @@ class TestContracts(SceneRecordsCase):
         version's help names the fix, a re-export."""
         spec = SR.SHADOWS
         self.assertTrue(spec.glb_verbatim)
-        self.assertEqual(spec.version, 3)
+        self.assertEqual(spec.version, 4)
         self.assertEqual(SR.shape(spec).__name__, "ShadowRecord")
         self.assertIn("shadows record names", SR.GLB_MEDIA.text)
         v2_record = {"version": 2, "unit_scale": 0.01, "planes": [{"type": "projected"}]}
@@ -545,11 +545,11 @@ class TestContracts(SceneRecordsCase):
             with self.subTest(old=sorted(old["planes"][0])):
                 self.assertFalse(spec.is_current(old))
                 (problem,) = SR.problems(spec, old)
-                self.assertIn("v2 is not the v3", problem)
+                self.assertIn("v2 is not the v4", problem)
                 self.assertIsNone(SR.glb_block({"extras": {spec.key: old}}, spec))
         (version,) = [f for f in SR.shape(spec).describe() if f.name == "version"]
-        self.assertIn("version 2 record", version.help)
-        self.assertIn("re-exported", version.help)
+        self.assertIn("version 3 record", version.help)
+        self.assertIn("exported again", version.help)
 
     def test_glb_block_reads_the_current_block_alone(self):
         """``glb_block``: a record a GLB carries, in a document's root
@@ -627,7 +627,7 @@ class TestContracts(SceneRecordsCase):
         left as it was. Added: 2026-12-04"""
         gltf: Dict[str, Any] = {"extras": {}}
         with self.assertRaises(ValueError) as caught:
-            SR.put_glb_block(gltf, SR.SHADOWS, {"unit_scale": math.inf, "planes": []})
+            SR.put_glb_block(gltf, SR.SHADOWS, {"planes": [{"ground": math.inf}]})
         self.assertIn("shadows", str(caught.exception))
         self.assertIn("not finite", str(caught.exception))
         self.assertEqual(gltf, {"extras": {}})
@@ -757,6 +757,33 @@ class TestContracts(SceneRecordsCase):
             (None, f"{said} is version {v - 1} {only}{again}"),
         )
 
+    def test_a_past_version_names_the_release_that_writes_the_read_one(self):
+        """Rule 6 (scene data design): a record that declares the release
+        whose writer writes its version (``RecordSpec.since``) refuses a past
+        version -- older, none, no whole number -- with "export the delivery
+        again with <package> <version> or later"; a newer one still names
+        the reader to update, and a record failing its current version's
+        shape is exported again, as before. Added: 2026-12-05"""
+        spec = RecordSpec(
+            "probe_test", Scope.DELIVERABLE, 4, owner="Test", description="x",
+            since="pythontk 0.29.0",
+        )
+        said = "the delivery's probe_test record"
+        only = "and this reads version 4 only: nothing of it is read; "
+        again = "export the delivery again with pythontk 0.29.0 or later"
+        self.assertEqual(
+            SR.accepted(spec, {"version": 3})[1], f"{said} is version 3 {only}{again}"
+        )
+        self.assertEqual(SR.accepted(spec, {})[1], f"{said} states no version {only}{again}")
+        self.assertEqual(
+            SR.accepted(spec, {"version": 5})[1],
+            f"{said} is version 5 {only}update pythontk to read it",
+        )
+        for declared in (SR.LIGHTMAPS, SR.SHADOWS):
+            with self.subTest(record=declared.key):
+                self.assertEqual(declared.since, "pythontk 0.29.0")
+        self.assertEqual(SR.VISIBILITY.since, "", "a record that declares none says none")
+
     def test_a_whole_number_written_as_a_float_is_that_number(self):
         """JSON Schema's own rule: a number whose fractional part is zero is
         an integer, and a reader in another language reads one so. A
@@ -839,12 +866,11 @@ class TestCodec(SceneRecordsCase):
         with self.assertLogs(
             "pythontk.core_utils.engines.scene_export", level="WARNING"
         ) as logs:
-            rec = SR.LIGHTMAPS.make({"unit_scale": 1.0, "objects": objects, "x": 1})
+            rec = SR.LIGHTMAPS.make({"objects": objects, "x": 1})
         self.assertEqual(
             rec.payload,
             {
                 "version": SR.LIGHTMAPS.version,
-                "unit_scale": 1.0,
                 "objects": [entry, dict(entry, name="b")],
             },
         )
@@ -908,7 +934,7 @@ class TestCodec(SceneRecordsCase):
         itself. Added: 2026-12-04"""
         for value in (math.nan, math.inf, -math.inf):
             with self.subTest(value=value):
-                rec = SR.SHADOWS.make({"unit_scale": value, "planes": []})
+                rec = SR.SHADOWS.make({"planes": [{"ground": value}]})
                 with self.assertRaises(ValueError) as caught:
                     rec.text
                 self.assertTrue(str(caught.exception).startswith("shadows: "))
@@ -1353,27 +1379,30 @@ class TestHandoff(SceneRecordsCase):
         is named, and so is the rule -- for a record that holds them. Added:
         2026-10-19. Version 3 (2026-11-07): each copy is COMPLETE, used in the
         probe's place at its own size, and the probe's own map holds the
-        lights as its capture point sees them, so a record with a probe has
-        none of its 'lights' lit, copies or not -- said once, by the 'lights'
-        clause, which every record holding lights carries (2026-11-07)."""
-        text = SR.LIGHTMAPS.assembly_for({"probe": {"highlights": [{"map": "h"}]}})
+        lights as its capture point sees them. Version 4 (2026-12-05): the
+        record carries no light list, and a drawn probe names the image
+        before the lights were drawn in ('probe.environment'), said only to
+        a record that holds one."""
+        drawn = {
+            "probe": {
+                "map": "p_Lights.hdr",
+                "environment": "p.hdr",
+                "highlights": [{"map": "h"}],
+            }
+        }
+        text = SR.LIGHTMAPS.assembly_for(drawn)
         probe_alone = SR.LIGHTMAPS.assembly_for({"probe": {"map": "p.hdr"}})
         self.assertNotIn("'probe.highlights'", probe_alone)
-        for key in ("probe.highlights", "map", "objects"):
+        self.assertNotIn("'probe.environment'", probe_alone)
+        for key in ("probe.highlights", "probe.environment", "map", "objects"):
             with self.subTest(key=key):
                 self.assertIn(f"'{key}'", text)
         self.assertIn("COMPLETE", text)
         self.assertIn("in the probe's place", text)
         self.assertNotIn("box-filtered", text, "nothing is added to the probe")
-        for record in (text, probe_alone):
-            self.assertIn("as the capture point sees them", record)
-        lit = SR.LIGHTMAPS.assembly_for(
-            {"probe": {"map": "p.hdr"}, "lights": [{"type": "point"}]}
-        )
-        self.assertIn("while the record has one, a reader lights none of them", lit)
-        self.assertEqual(lit.count("lights none of"), 1, "said once")
-        lights_alone = SR.LIGHTMAPS.assembly_for({"lights": [{"type": "point"}]})
-        self.assertIn("a delivery with no probe", lights_alone)
+        self.assertIn("as the capture point sees them", text)
+        self.assertNotIn("as the capture point sees them", probe_alone)
+        self.assertNotIn("'lights'", SR.LIGHTMAPS.assembly_for({"lights": [{}]}))
 
 
 
@@ -3117,7 +3146,7 @@ class _TextShadows:
 
     @staticmethod
     def _terms(plane, C, L):
-        """The model's terms as the text spells them, Y-up, in metres."""
+        """The model's terms as the text spells them, Y-up, in meters."""
         ms, height = plane["max_stretch"], plane["height"]
         ground = plane["ground"]
         d = (C[0] - L[0], C[2] - L[2])
@@ -3133,7 +3162,7 @@ class _TextShadows:
 
     @classmethod
     def fade(cls, plane, C, L):
-        """The fade, from the text: *plane*'s lengths and *C*, *L* in metres."""
+        """The fade, from the text: *plane*'s lengths and *C*, *L* in meters."""
         k_base, k_top, reach = cls._terms(plane, C, L)
         radius, ground = plane["radius"], plane["ground"]
         stretch = max(1, (reach + radius * (k_base + k_top)) / max(1e-4, 2 * radius))
@@ -3564,15 +3593,17 @@ class TestPublishedContract(SceneRecordsCase):
         the field that said otherwise leaves then (rule 3): its declaration
         names what departs (``outside_frame``), so the reference renders it.
         Articulation v2's channels and limits are degrees, so it is not in the
-        frame its lengths are. Added: 2026-12-05"""
+        frame its lengths are; lightmaps 4 and shadows 4 moved in, their
+        ``unit_scale`` gone. Added: 2026-12-05"""
         articulation = SR.ARTICULATION
         self.assertFalse(articulation.in_frame)
         self.assertIn("degrees", articulation.outside_frame)
         self.assertIn("limits", articulation.outside_frame)
         for spec in (SR.LIGHTMAPS, SR.SHADOWS):
             with self.subTest(record=spec.key):
-                self.assertFalse(spec.in_frame)
-                self.assertIn("unit_scale", spec.outside_frame)
+                self.assertTrue(spec.in_frame)
+                self.assertEqual(spec.outside_frame, "")
+                self.assertNotIn("unit_scale", json.dumps(SR.shape(spec).json_schema()))
         props = SR.json_schema()["properties"]
         for spec in SR.deliverable():
             with self.subTest(record=spec.key):

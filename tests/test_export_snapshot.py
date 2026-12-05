@@ -62,7 +62,7 @@ def _lightmaps(*names):
 
 
 def _shadows(*names):
-    return {"unit_scale": 0.01, "planes": [{"name": n, "texture": f"{n}.png"} for n in names]}
+    return {"planes": [{"name": n, "texture": f"{n}.png"} for n in names]}
 
 
 def _rig(name, *joints):
@@ -454,7 +454,7 @@ class TestEachWriteIsIsolated(_Case):
         return (
             SR.LODS.make({"groups": [{"name": "crate", "levels": ["crate_LOD0"]}]}),
             Record(SR.LIGHTMAPS, {"version": SR.LIGHTMAPS.version, (1, 2): "x"}),
-            SR.SHADOWS.make({"unit_scale": 0.01, "planes": [{"name": "crate_shadow"}]}),
+            SR.SHADOWS.make({"planes": [{"name": "crate_shadow"}]}),
         )
 
     def _assert_only_it_failed(self, snap, records):
@@ -490,7 +490,8 @@ class TestEachWriteIsIsolated(_Case):
     def test_a_number_that_is_not_finite_fails_its_record_alone(self):
         """A deliverable record refuses one (``RecordSpec.encode``)."""
         lods, _, shadows = self._records()
-        lightmaps = SR.LIGHTMAPS.make({"unit_scale": float("nan"), "objects": []})
+        entry = {"name": "crate", "map": "crate.exr", "scaleOffset": [1.0, 1.0, float("nan"), 0.0]}
+        lightmaps = SR.LIGHTMAPS.make({"objects": [entry]})
         records = (lods, lightmaps, shadows)
         snap = ExportSnapshot.assemble(
             {SR.LODS: lambda ctx: list(records)}, ExportContext()
@@ -508,7 +509,7 @@ class TestEachWriteIsIsolated(_Case):
         narrowed copy, as one whose producer fails does, and the commit fails
         it alone."""
         payload = _shadows("KEEP_shadow")
-        payload["unit_scale"] = float("nan")
+        payload["planes"][0]["intensity"] = float("nan")
         shots = SR.SHOTS.make({"fps": 24.0, "shots": [{"clip": "a", "start": 1, "end": 9}]})
         producers = {
             SR.SHADOWS: lambda ctx: SR.SHADOWS.make(dict(payload)),
@@ -572,7 +573,7 @@ class TestAStoredCopyThatStatesNan(_Case):
         write of it fails, leaves it -- and none where it stored none."""
         planes = [{"name": "KEEP_shadow"}, {"name": "OTHER_shadow", "intensity": float("nan")}]
         producers = {
-            SR.SHADOWS: lambda ctx: SR.SHADOWS.make({"unit_scale": 0.01, "planes": [dict(p) for p in planes]})
+            SR.SHADOWS: lambda ctx: SR.SHADOWS.make({"planes": [dict(p) for p in planes]})
         }
         ctx = ExportContext(scope=("|KEEP",), nodes=self.NODES)
         for text in (self._stored("OTHER_shadow"), None):

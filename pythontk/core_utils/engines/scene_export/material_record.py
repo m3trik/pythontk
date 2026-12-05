@@ -164,7 +164,7 @@ class MaterialPbr(SchemaSpec):
         help="Linear RGBA, each 0-1; A is the opacity.", required=True
     )
     baseColorTexture: MaterialTextureInfo = _field(
-        help="The colour map (sRGB); its alpha is the opacity."
+        help="The color map (sRGB); its alpha is the opacity."
     )
     metallicFactor: float = _field(help="0 dielectric to 1 metal.", required=True)
     roughnessFactor: float = _field(help="0 mirror to 1 matte.", required=True)
@@ -205,7 +205,7 @@ class MaterialExtensions(SchemaSpec):
 
     KHR_materials_unlit: MaterialUnlit = _field(
         help=(
-            "Shows its base colour and opacity alone: no light, reflection or "
+            "Shows its base color and opacity alone: no light, reflection or "
             "emission (metallic 0 and roughness 1 for a reader that lights it "
             "anyway)."
         )
@@ -1727,9 +1727,9 @@ class MaterialFamilies:
         opacity_map = maps.get("opacity")
         if opacity_map and opacity_map != color:
             notes.append(
-                f"its opacity map {cls.file_name(opacity_map)} is not its colour "
+                f"its opacity map {cls.file_name(opacity_map)} is not its color "
                 f"map ({cls.file_name(color) if color else None}); glTF takes "
-                "opacity from the colour map's alpha alone."
+                "opacity from the color map's alpha alone."
             )
         if cls.as_float(props.get("transmission"), 0.0) > 0.0:
             notes.append(cls.TRANSMISSION_NOTE)
@@ -1819,8 +1819,8 @@ class MaterialFamilies:
             elif opacity_map != color:
                 found["_notes"].append(
                     f"its opacity map {cls.file_name(opacity_map)} is not its "
-                    f"colour map ({cls.file_name(color) if color else None}); "
-                    "glTF takes opacity from the colour map's alpha alone."
+                    f"color map ({cls.file_name(color) if color else None}); "
+                    "glTF takes opacity from the color map's alpha alone."
                 )
         found["baseColorFactor"] = found["baseColorFactor"] + [alpha]
         return found
@@ -1848,8 +1848,8 @@ class MaterialFamilies:
             if clear != color:
                 notes.append(
                     f"its transparency map {cls.file_name(clear)} is not its "
-                    f"colour map ({cls.file_name(color) if color else None}); "
-                    "glTF takes opacity from the colour map's alpha alone."
+                    f"color map ({cls.file_name(color) if color else None}); "
+                    "glTF takes opacity from the color map's alpha alone."
                 )
             alpha = 1.0
         else:

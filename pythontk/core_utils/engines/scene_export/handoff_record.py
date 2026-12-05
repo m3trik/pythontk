@@ -155,7 +155,7 @@ class HandoffBlock(SchemaSpec):
     rendering: Dict[str, Dict[str, Any]] = _field(
         help=(
             "The lighting recipe by section -- {section: {setting: value}}, "
-            "each value a number, a vector of numbers (colours linear RGB) or "
+            "each value a number, a vector of numbers (colors linear RGB) or "
             "an identifier -- the settings this file's content uses (one "
             "without lightmaps states none of the lightmapped materials'); "
             "the assembly's lighting rows say what each means."
@@ -360,7 +360,7 @@ class HandoffRecord:
                 "blurred by 'prefilterBlur' (radians) and prefiltered as "
                 "'prefilter' says (PMREM: three.js r169's GGX-prefiltered cube-UV "
                 "mip chain, a level per roughness). Every unbaked surface takes "
-                "it whole, diffuse and specular. No sky, ambient colour or other "
+                "it whole, diffuse and specular. No sky, ambient color or other "
                 "environment is part of the approved scene."
             ),
             "clauses": (
@@ -509,9 +509,11 @@ class HandoffRecord:
                 "object's Content), the name "
                 "the join token to that embedded copy, matched without regard "
                 "to case, or, where the file holds no copy, to one provided "
-                "with it. A record's lengths times its "
-                "'unit_scale' are metres, in the file's axes; angles are in "
-                "degrees unless a field says radians, "
+                "with it. A record in glTF 2.0's frame (meters, +Y up, "
+                "right-handed: its schema's x-in-frame) states every length "
+                "so, whatever the file's own units and axes; any other's "
+                "lengths times its 'unit_scale' are meters, in the file's "
+                "axes; angles are in degrees unless a field says radians, "
                 "frames at the record's 'fps'."
             ),
             own=(
@@ -528,15 +530,15 @@ class HandoffRecord:
             ),
             probe=(
                 "'map' names a linear HDR image (OpenEXR, or Radiance once the "
-                "bake's lights are drawn in) by FILE NAME, which a delivered "
+                "bake's lights are drawn in, 'environment' then naming the "
+                "image as captured beside it) by FILE NAME, which a delivered "
                 "file embeds as media no material uses"
             ),
-            probe_axes="the scene's own Y-up axes",
+            probe_axes="glTF 2.0's frame (+Y up), whatever the file's own axes",
             probe_units=(
-                "the units the file's geometry is written in, 'unit_scale' "
-                "metres per unit: each converts into a receiving engine exactly "
-                "as a vertex of the file does (the box's corners re-sorted per "
-                "axis after)"
+                "meters, in that frame: each converts into a receiving engine "
+                "as a point of glTF's frame does (the box's corners re-sorted "
+                "per axis after)"
             ),
             intensity="1, the map applied as stored",
         ),
@@ -591,19 +593,17 @@ class HandoffRecord:
                     ),
                 },
             ),
-            # The record rides as it stands (lightmaps v3), its files as the
+            # The record rides as it stands (lightmaps v4), its files as the
             # bufferViews named by them (``SceneRecords.GLB_MEDIA``), so the
             # probe's highlight copies are its own row's, as on an FBX.
             probe=(
-                "'map' names a linear HDR image by FILE NAME, which the file "
-                "carries as the bufferView named by that file name (Radiance "
-                f"RGBE, mimeType {SceneRecords.GLB_MEDIA.radiance})"
+                "'map' names a linear HDR image by FILE NAME ('environment', "
+                "where the bake's lights are drawn in, the image as captured "
+                "beside it), which the file carries as the bufferView named by "
+                f"that file name (Radiance RGBE, mimeType {SceneRecords.GLB_MEDIA.radiance})"
             ),
             probe_axes="the asset's own axes",
-            probe_units=(
-                "the record's units, 'unit_scale' metres per unit -- times it, "
-                "the asset's metres"
-            ),
+            probe_units="meters, the asset's",
             intensity=(
                 "1, the map applied as stored (an 8-bit web encoding's decoded "
                 "linear texels times its bufferView's extras.scale)"

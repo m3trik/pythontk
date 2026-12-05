@@ -3,7 +3,7 @@
 // policy that turns on how much of the model is baked.
 
 import * as THREE from 'three';
-import { mediaOf } from './extras.js';
+import { mediaOf, unfound } from './extras.js';
 import { plural } from './format.js';
 import { materialsOf } from './model.js';
 import { probeEnvironment, syncProbeCopies } from './probe.js';
@@ -321,18 +321,24 @@ async function bindFile(gltf, issues, bake) {
 
   // Node index -> what lights it: the first entry resolved to it whose map
   // rides the file. An entry whose node is elsewhere (a selection export of a
-  // scene-wide record) or whose map did not ship lights nothing here.
+  // scene-wide record) lights nothing here; one whose map did not ship lights
+  // nothing and is said, with its cure (pythontk SceneRecords.unfound).
   const lit = new Map();
+  const unshipped = new Set();
   entries.forEach((entry, i) => {
     const { nodes, status } = resolved[i];
     if (!nodes || status === 'ambiguous' || status === 'absent') return;
     const media = mediaOf(json, entry.map);
-    if (!media) return;
+    if (!media) {
+      if (typeof entry.map === 'string' && entry.map && !held.has(entry.map.toLowerCase())) unshipped.add(entry.map);
+      return;
+    }
     const rect = Array.isArray(entry.scaleOffset) && entry.scaleOffset.length === 4
       ? entry.scaleOffset.map(Number)
       : [1, 1, 0, 0];
     for (const node of nodes) if (!lit.has(node)) lit.set(node, { map: entry.map, media, rect });
   });
+  for (const name of unshipped) issues.push(unfound(LIGHTMAPS, name));
   // Node index -> the highlight copy it reads in the probe's place (one at
   // most), for each copy the file carries.
   const copyOf = new Map();

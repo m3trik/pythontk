@@ -1551,6 +1551,7 @@ class FbxMedia(_FbxMediaInternal):
         SceneRecords.LIGHTMAPS.key: (
             ("objects", "*", "map"),
             ("probe", "map"),
+            ("probe", "environment"),
             ("probe", "highlights", "*", "map"),
         ),
         SceneRecords.SHADOWS.key: (

@@ -1,9 +1,10 @@
 # !/usr/bin/python
 # coding=utf-8
 """``ShadowRecord`` (``geo_utils/shadow_record.py``): the ``shadows`` record's
-payload, v3, held to what every producer writes rather than to itself --
-both DCC rigs' ``plane_record`` (their dicts copied below as the source spells
-them, each scene read replaced by the value it returns) and
+payload, v4, held to what every producer writes rather than to itself --
+both DCC rigs' ``plane_record`` (their dicts copied below as the version 4
+writer spells them, each scene read replaced by the value it returns: every
+length in meters, the source ramp ``ShadowRecord.SOURCE_RAMP``) and
 ``ShadowHorizon.record`` (called for real).
 
 Pure Python, no DCC. A GLB carries the record as it stands (one layout, two
@@ -152,13 +153,13 @@ def _maya_plane_record(
     source="|lights|shadow_source",
     contact="|Lamp_grp|Lamp|Lamp_contact_loc",
     directional=False,
-    factor=1.0,
-    unit=1.0,
+    factor=0.01,
+    unit=0.01,
 ):
     """``mayatk ShadowRig.plane_record`` (``rig_utils/shadow_rig/_shadow_rig.py``)
-    as the source spells it: *plane*, *source* and *contact* DAG paths (``""``
-    for none), *factor* the stamps' unit to the working one, *unit* Maya's
-    internal unit to it."""
+    as the version 4 writer spells it: *plane*, *source* and *contact* DAG
+    paths (``""`` for none), *factor* meters per unit of the stamps (a
+    centimeter rig's 0.01), *unit* meters per Maya internal unit."""
 
     def attr(_plane, name, default=None):  # ShadowRig._plane_attr
         return stamps.get(name, default)
@@ -193,8 +194,8 @@ def _maya_plane_record(
         "fade_height": round(
             float(attr(plane, "fadeHeight", 2.0 * height)) * factor, 6
         ),
-        # The preview ramps in over one unit of the rig.
-        "source_ramp": round(factor, 6),
+        # A length in meters, whatever the rig's unit.
+        "source_ramp": ptk.ShadowRecord.SOURCE_RAMP,
         "canvas": [
             round(float(attr(plane, a, d)), 6)
             for a, d in zip(_CANVAS, ptk.ShadowConformance.CANVAS)
@@ -217,10 +218,12 @@ def _blender_plane_record(
     source="shadow_source",
     contact="Lamp_contact_loc",
     directional=False,
+    unit=0.01,
 ):
     """``blendertk ShadowRig.plane_record`` (``rig_utils/shadow_rig/_shadow_rig.py``)
-    as the source spells it: *plane*, *source* and *contact* object names
-    (``None`` for no object)."""
+    as the version 4 writer spells it: *plane*, *source* and *contact* object
+    names (``None`` for no object), *unit* meters per Blender unit (the
+    stamps below are a centimeter rig's)."""
 
     def prop(_plane, name, default=None):  # ShadowRig._plane_prop
         value = stamps.get(name)
@@ -233,13 +236,13 @@ def _blender_plane_record(
         "intensity": round(float(prop(plane, "shadowIntensity", 1.0)), 4),
         "source": source if source is not None else "",
         "source_type": "directional" if directional else "point",
-        "source_size": 0.0 if directional else round(size, 6),
+        "source_size": 0.0 if directional else round(size * unit, 6),
         "source_angle": round(size, 6) if directional else 0.0,
         "follow_source": bool(prop(plane, "followSource", True)),
         "contact": contact if contact is not None else "",
-        "ground": round(float(prop(plane, "groundHeight", 0.0)), 6),
-        "radius": round(float(prop(plane, "footprintRadius", 0.0)), 6),
-        "height": round(height, 6),
+        "ground": round(float(prop(plane, "groundHeight", 0.0)) * unit, 6),
+        "radius": round(float(prop(plane, "footprintRadius", 0.0)) * unit, 6),
+        "height": round(height * unit, 6),
         "max_stretch": round(
             float(prop(plane, "maxStretch", ptk.ShadowProjection.DEFAULT_MAX_STRETCH)),
             6,
@@ -250,15 +253,15 @@ def _blender_plane_record(
             ),
             6,
         ),
-        "fade_height": round(float(prop(plane, "fadeHeight", 2.0 * height)), 6),
-        # The preview ramps in over one Blender unit, the record's.
-        "source_ramp": 1.0,
+        "fade_height": round(float(prop(plane, "fadeHeight", 2.0 * height)) * unit, 6),
+        # A length in meters, whatever the scene's unit.
+        "source_ramp": ptk.ShadowRecord.SOURCE_RAMP,
         "canvas": [
             round(float(prop(plane, p, d)), 6)
             for p, d in zip(_CANVAS, ptk.ShadowConformance.CANVAS)
         ],
     }
-    horizon = _horizon_params(stamps, _BLENDER_FRAME)
+    horizon = _horizon_params(stamps, _BLENDER_FRAME, unit)
     if horizon:
         record["horizon"] = horizon
     silhouette = _silhouette(stamps, tex, lambda n, d=None: prop(plane, n, d))
@@ -267,12 +270,11 @@ def _blender_plane_record(
     return record
 
 
-def _payload(planes, unit_scale=0.01):
+def _payload(planes):
     """The record ``ShadowRig.export_record`` makes of *planes* (the
-    declaration stamps the version)."""
-    return ptk.SceneRecords.SHADOWS.make(
-        {"unit_scale": unit_scale, "planes": list(planes)}
-    ).payload
+    declaration stamps the version; every length is meters, so it states no
+    unit)."""
+    return ptk.SceneRecords.SHADOWS.make({"planes": list(planes)}).payload
 
 
 #: Every plane a rig publishes, by what it carries: ``{label: (stamps,
@@ -325,17 +327,58 @@ class TestRecordShape(unittest.TestCase):
     def test_every_blender_plane_record_is_the_declared_shape(self):
         for label, (stamps, overrides) in _VARIANTS.items():
             with self.subTest(variant=label):
-                self.assertDeclared(_payload([_blender(stamps, overrides)], 1.0))
+                self.assertDeclared(_payload([_blender(stamps, overrides)]))
 
-    def test_a_centimetre_rig_written_in_metres_is_the_declared_shape(self):
-        """mayatk converts each length stamp from its rig's unit to the
-        working one -- the fade height among them."""
-        plane = _maya_plane_record(_stamps("horizon", atlas=True), factor=0.01, unit=0.01)
-        self.assertAlmostEqual(plane["radius"], 0.424264)
-        self.assertAlmostEqual(plane["fade_height"], 2.4)
-        self.assertEqual(plane["falloff_power"], 1.4, "a ratio: never converted")
-        self.assertEqual(plane["source_ramp"], 0.01, "one centimetre: the rig's ramp")
-        self.assertDeclared(_payload([plane], unit_scale=1.0))
+    def test_a_centimeter_rig_is_written_in_meters(self):
+        """Version 4 (2026-12-05) is in the frame: each length stamp goes
+        from its rig's unit to meters -- the fade height among them -- and
+        the ramp is a length in meters, one centimeter for every rig (the
+        decision of 2026-12-05: it was one unit of the rig in Maya and of the
+        record in Blender, so one scene saved in two units shadowed apart)."""
+        for plane in (
+            _maya_plane_record(_stamps("horizon", atlas=True)),
+            _blender_plane_record(_stamps("horizon", atlas=True)),
+        ):
+            with self.subTest(name=plane["name"]):
+                self.assertAlmostEqual(plane["radius"], 0.424264)
+                self.assertAlmostEqual(plane["fade_height"], 2.4)
+                self.assertEqual(plane["falloff_power"], 1.4, "a ratio: never converted")
+                self.assertEqual(plane["source_ramp"], 0.01, "one centimeter, in meters")
+                self.assertDeclared(_payload([plane]))
+
+    def test_the_record_is_version_4_in_the_frame(self):
+        """No ``unit_scale``: every length is meters, +Y up. A version 3
+        record is refused with rule 6's sentence, naming the release whose
+        writer writes version 4. Added: 2026-12-05"""
+        spec = ptk.SceneRecords.SHADOWS
+        self.assertEqual(spec.version, 4)
+        self.assertTrue(spec.in_frame)
+        self.assertEqual(spec.outside_frame, "")
+        self.assertNotIn("unit_scale", ShadowRecord.json_schema()["properties"])
+        self.assertNotIn("unit_scale", spec.assembly_for())
+        self.assertNotIn("record's unit", spec.assembly_for())
+        self.assertEqual(spec.since, "pythontk 0.29.0")
+        v3 = {"version": 3, "unit_scale": 0.01, "planes": [_maya(*_VARIANTS["projected"])]}
+        record, refusal = ptk.SceneRecords.accepted(spec, v3)
+        self.assertIsNone(record)
+        self.assertTrue(
+            refusal.endswith("export the delivery again with pythontk 0.29.0 or later"),
+            refusal,
+        )
+
+    def test_the_ground_lift_and_the_ramp_are_lengths_in_meters(self):
+        """A plane's quad sits 0.0001 m (0.1 mm) over its ground and its
+        source ramps in over 0.01 m, whatever unit the scene was saved in --
+        stated once, here, and quoted by the record's text (the decision of
+        2026-12-05; a count of a unit put one scene's planes 9.9 mm apart).
+        Added: 2026-12-05"""
+        self.assertEqual(ShadowRecord.GROUND_LIFT, 0.0001)
+        self.assertEqual(ShadowRecord.SOURCE_RAMP, 0.01)
+        text = ptk.SceneRecords.SHADOWS.assembly_for({"planes": [{"follow_source": True}]})
+        self.assertIn(f"{ShadowRecord.GROUND_LIFT} m above the ground", text)
+        (ramp,) = [f for f in shadow_record.ShadowPlane.describe() if f.name == "source_ramp"]
+        self.assertIn("meters", ramp.help)
+        self.assertNotIn("unit", ramp.help)
 
     def test_every_rig_type_carries_its_horizon_and_states_its_draw(self):
         """v3 (2026-11-07): a horizon map on every plane, whatever the rig's
@@ -361,32 +404,33 @@ class TestRecordShape(unittest.TestCase):
 
     def test_the_published_fade_terms_are_the_models(self):
         """What a plane states is what ``ShadowProjection.fade`` reads: its
-        lengths, its ``source_ramp`` among them, times ``unit_scale`` are
-        meters (``ShadowRecord.fade``); a plane whose contact or source does
-        not resolve draws at its intensity. Changed: 2026-11-07 (the ramp
-        was the record's unit, which a cm rig exported in meters is not)."""
+        lengths, its ``source_ramp`` among them, are meters; the contact and
+        source points a host reads in its own unit are times *unit* (meters
+        per unit, ``ShadowRecord.fade``); a plane whose contact or source does
+        not resolve draws at its intensity. Changed: 2026-12-05 (version 4:
+        the plane's lengths are meters, no record unit)."""
         unit = 0.01
-        C, L = (0.0, 0.0, 0.0), (120.0, 0.6, 40.0)  # the source 0.6 units up
+        C, L = (0.0, 0.0, 0.0), (120.0, 0.6, 40.0)  # the source 0.6 cm up
         for plane in (_maya_plane_record(_stamps()), _blender_plane_record(_stamps())):
-            with self.subTest(ramp=plane["source_ramp"]):
+            with self.subTest(name=plane["name"]):
                 fade = ptk.ShadowProjection.fade(
                     [v * unit for v in C],
                     [v * unit for v in L],
-                    plane["ground"] * unit,
-                    plane["radius"] * unit,
-                    plane["height"] * unit,
+                    plane["ground"],
+                    plane["radius"],
+                    plane["height"],
                     max_stretch=plane["max_stretch"],
                     intensity=plane["intensity"],
                     falloff_power=plane["falloff_power"],
-                    fade_height=plane["fade_height"] * unit,
-                    source_ramp=plane["source_ramp"] * unit,
+                    fade_height=plane["fade_height"],
+                    source_ramp=plane["source_ramp"],
                 )
                 self.assertTrue(0.0 < fade <= plane["intensity"])
                 self.assertEqual(ptk.ShadowRecord.fade(plane, unit, C, L), fade)
                 self.assertEqual(ptk.ShadowRecord.fade(plane, unit), plane["intensity"])
         # The ramp scales the source's term alone: twice the ramp, half the fade.
         one, two = _blender_plane_record(_stamps()), _blender_plane_record(_stamps())
-        two["source_ramp"] = 2.0
+        two["source_ramp"] = 2.0 * one["source_ramp"]
         self.assertAlmostEqual(
             ptk.ShadowRecord.fade(two, unit, C, L) / ptk.ShadowRecord.fade(one, unit, C, L),
             0.5,
@@ -532,7 +576,7 @@ class TestPublishedForms(unittest.TestCase):
             set(schema["$defs"]),
             {"ShadowPlane", "ShadowPlaneHorizon", "ShadowPlaneSilhouette", "ShadowPlaneAtlas"},
         )
-        self.assertEqual(schema["required"], ["version", "unit_scale", "planes"])
+        self.assertEqual(schema["required"], ["version", "planes"])
         plane = schema["$defs"]["ShadowPlane"]
         self.assertIn("horizon", plane["required"])
         self.assertNotIn("silhouette", plane["required"])
@@ -575,7 +619,7 @@ class TestPublishedForms(unittest.TestCase):
         self.assertEqual((plane.source, plane.contact), ("", ""))
         self.assertEqual(plane.falloff_power, ptk.ShadowProjection.DEFAULT_FALLOFF_POWER)
         self.assertEqual(plane.fade_height, 2.0 * plane.height)
-        self.assertEqual(plane.source_ramp, 1.0)
+        self.assertEqual(plane.source_ramp, ShadowRecord.SOURCE_RAMP)
         # A mutable default is the plane's own, never shared.
         self.assertEqual(plane.canvas, list(ptk.ShadowConformance.CANVAS))
         self.assertIsNot(plane.canvas, shadow_record.ShadowPlane().canvas)

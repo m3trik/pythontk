@@ -76,10 +76,10 @@ export function placement(model, fractions) {
 
 // ShadowProjection.fade for up = Y, term for term, off the model `shadowModel`
 // made of the same contact and light (a sun's far point): the shadow lightens
-// as it stretches past its footprint, ramps in over *sourceRamp* metres (the
-// plane's `source_ramp` times the record's unit_scale: the ramp its producer
-// previews) as the source rises over the contact, and fades out as the
-// target rises *fadeHeight* off the ground; every length in metres. The
+// as it stretches past its footprint, ramps in over *sourceRamp* meters (the
+// plane's `source_ramp`: the ramp its producer previews) as the source rises
+// over the contact, and fades out as the target rises *fadeHeight* off the
+// ground; every length in meters. The
 // record holds the ramp over 0; the 1e-4 floor guards a file that does not.
 // 0 to 1: a plane draws at its shadow times this.
 export function shadowFade(model, contact, light, ground, radius, intensity, falloffPower, fadeHeight, sourceRamp) {

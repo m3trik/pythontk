@@ -51,7 +51,7 @@
 
 import * as THREE from 'three';
 import { RGBELoader } from 'three/addons/loaders/RGBELoader.js';
-import { mediaOf } from './extras.js';
+import { mediaOf, unfound } from './extras.js';
 import { materialsOf } from './model.js';
 import { LIGHTMAPS } from './records.js';
 import { onBeforeDraw, policy, prefilter, readExtras, renderer } from './scene.js';
@@ -160,9 +160,8 @@ export function probeCopies() {
 
 // What the loaded probe is, or null: `{on, width, height, bytes, bufferView,
 // position, box, copies, decodeMs, prefilterMs}` -- `position` and `box`
-// (`{min, max}`, null when it is read as distant) in metres (the record's
-// lengths times its `unit_scale`), `copies` how many highlight copies it
-// carries.
+// (`{min, max}`, null when it is read as distant) in meters, as the record
+// states them, `copies` how many highlight copies it carries.
 export function probeState() {
   return facts ? { on, ...facts } : null;
 }
@@ -305,22 +304,31 @@ export async function loadProbe(gltf, issues = []) {
   const record = readExtras(gltf, LIGHTMAPS);
   const entry = record?.probe;
   const json = gltf.parser?.json;
-  const media = entry ? mediaOf(json, entry.map) : null;
-  if (!media) return null;
-  // The record's lengths times its unit are metres, the GLB's own space.
-  const unit = Number(record.unit_scale);
-  const metres = (point) => (Array.isArray(point) && point.length === 3 ? point.map((c) => Number(c) * unit) : null);
-  const position = metres(entry.position);
-  const box = entry.box ? { min: metres(entry.box.min), max: metres(entry.box.max) } : null;
-  const placed = (point) => Boolean(point) && point.every((c) => isFinite(c));
-  if (!(unit > 0) || !placed(position) || (box && !(placed(box.min) && placed(box.max)))) {
-    issues.push({ level: 'warning', text: 'reflection probe not loaded: the file places it in no unit' });
+  if (!entry?.map) return null;
+  // A map the record names and the file does not carry is a delivery to
+  // export again, said once (extras.js unfound).
+  const media = mediaOf(json, entry.map);
+  if (!media) {
+    issues.push(unfound(LIGHTMAPS, entry.map));
+    return null;
+  }
+  // The record's lengths are meters in the frame, the GLB's own space.
+  const point = (p) => (Array.isArray(p) && p.length === 3 ? p.map(Number) : null);
+  const position = point(entry.position);
+  const box = entry.box ? { min: point(entry.box.min), max: point(entry.box.max) } : null;
+  const placed = (p) => Boolean(p) && p.every((c) => isFinite(c));
+  if (!placed(position) || (box && !(placed(box.min) && placed(box.max)))) {
+    issues.push({ level: 'warning', text: 'reflection probe not loaded: the file places it nowhere' });
     return null;
   }
   const listed = Array.isArray(entry.highlights) ? entry.highlights : [];
-  const layers = listed
-    .map((copy, index) => ({ index, media: mediaOf(json, copy?.map) }))
-    .filter((copy) => copy.media);
+  /** @type {{index: number, media: any}[]} */
+  const layers = [];
+  listed.forEach((copy, index) => {
+    const found = mediaOf(json, copy?.map);
+    if (found) layers.push({ index, media: found });
+    else if (copy?.map) issues.push(unfound(LIGHTMAPS, copy.map));
+  });
   // A probe with highlight copies is decoded at full float, as its copies are.
   const type = layers.length ? THREE.FloatType : THREE.HalfFloatType;
   const decoding = performance.now();

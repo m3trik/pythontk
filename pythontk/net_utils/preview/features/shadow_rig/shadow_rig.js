@@ -62,7 +62,7 @@
   unaffected. The horizon shader works in WORLD space, so its ground -- a
   model-space height like the placement's -- goes through the model's world
   matrix too: the page stands a model on its lowest point, which need not be
-  the ground. The record's lengths are DCC units times `unit_scale`. A packed
+  the ground. The record's lengths are meters, as the frame states them. A packed
   plane's UVs address its tile of the atlas (the DCC remaps them into it, so a
   fallback viewer needs no transform): they are brought back to the unit
   square and their bounds become the plane's rect, applied per plane and per
@@ -92,8 +92,8 @@
 
   The fade is the record's own: every frame, from the placement, whether or
   not the plane follows its source, ShadowProjection.fade over the plane's
-  terms -- its source ramp the plane's `source_ramp` in metres (times
-  unit_scale: the ramp its producer previews), and its `intensity` the
+  terms -- its source ramp the plane's `source_ramp` in meters (the ramp its
+  producer previews), and its `intensity` the
   ceiling, so it lands once. A plane whose source or contact does not
   resolve (a selection export that left one behind) draws at `intensity`,
   unplaced, and says so once in the console. The DCC bakes no fade, so
@@ -109,9 +109,9 @@ import { SHADOWS } from '../../kernel/records.js';
 import { indexNodes, resolveEntries, resolveIndexed } from '../../kernel/resolve.js';
 import { DEFAULT_FALLOFF_POWER, farPoint, placement, shadowFade, shadowModel } from './model.js';
 
-//: Lift above the ground in DCC units (the Maya rig's GROUND_OFFSET), so the
-//: plane never z-fights the floor; times unit_scale at run time.
-const GROUND_OFFSET = 0.01;
+//: Lift above the ground in meters (ShadowRecord.GROUND_LIFT), so the plane
+//: never z-fights the floor.
+const GROUND_OFFSET = 0.0001;
 //: The axis a directional source node shines along, in its own frame, as the
 //: FBX hop delivers it: FBX lights point down local -Y, and the DCC exporters
 //: bake that pre-rotation into the light node's own rotation (a Maya light
@@ -730,13 +730,13 @@ const objectOr = (value) => (value && typeof value === 'object' ? value : null);
 // ImgUtils.flip_rect_v.
 const topLeft = (rect) => [rect[0], rect[1], rect[2], 1 - rect[1] - rect[3]];
 
-// The plane's horizon map, validated and in metres, with the view its file
+// The plane's horizon map, validated and in meters, with the view its file
 // rides; null when it is none this shim can march (the file does not hold the
 // map, or its size, spans, footprint or height scale are out of range). Its
 // min/max pyramid stands log2(size) levels over level 0: the size is a power
 // of two.
 /** @param {import('../../kernel/records.js').ShadowPlane} record */
-function horizonSpec(json, record, unit) {
+function horizonSpec(json, record) {
   const h = objectOr(record.horizon);
   if (!h) return null;
   const media = mediaOf(json, h.texture);
@@ -744,9 +744,9 @@ function horizonSpec(json, record, unit) {
   const spans = Number(h.spans);
   const levels = Math.round(Math.log2(size));
   const bounds = Array.isArray(h.bounds) && h.bounds.length === 4
-    ? h.bounds.map((v) => Number(v) * unit)
+    ? h.bounds.map(Number)
     : null;
-  const heightScale = Number(h.height_scale) * unit;
+  const heightScale = Number(h.height_scale);
   const ok = media && size >= 8 && spans >= 1 && bounds
     && heightScale > 0 && bounds[1] > bounds[0] && bounds[3] > bounds[2];
   if (!ok) return null;
@@ -1187,10 +1187,8 @@ function build(THREE, renderer, model, gltf, environment, resolve, nameOf) {
   const json = parser.json;
   const record = readRecord(parser);
   if (!record || !Array.isArray(record.planes) || !record.planes.length) return null;
-  const unit = finite(record.unit_scale, 1) > 0 ? finite(record.unit_scale, 1) : 1;
   const session = {
     model,
-    unit,
     environment,
     planes: [],
     batches: [],
@@ -1234,7 +1232,7 @@ function build(THREE, renderer, model, gltf, environment, resolve, nameOf) {
       return;
     }
     for (const index of nodes || []) {
-      const plane = makePlane(json, entry, index, resolve, nameOf, unit, names);
+      const plane = makePlane(json, entry, index, resolve, nameOf, names);
       if (plane) session.planes.push(plane);
     }
   });
@@ -1365,7 +1363,7 @@ function build(THREE, renderer, model, gltf, environment, resolve, nameOf) {
 // the fallback a reader that cannot march draws (the record's rule; a reader
 // without the extension draws the horizon).
 /** @param {import('../../kernel/records.js').ShadowPlane} entry */
-function makePlane(json, entry, index, resolve, nameOf, unit, names) {
+function makePlane(json, entry, index, resolve, nameOf, names) {
   const name = nameOf(index);
   const node = resolve(index);
   const mesh = node && (node.isMesh ? node : node.children.find((child) => child.isMesh));
@@ -1388,7 +1386,7 @@ function makePlane(json, entry, index, resolve, nameOf, unit, names) {
   const ownMedia = silhouette && !atlasMedia && !useOwnMap ? mediaOf(json, silhouette.texture) : null;
   const silhouetteMedia = atlasMedia || ownMedia;
   const drawable = !!silhouetteMedia || useOwnMap;
-  const horizon = horizonSpec(json, entry, unit);
+  const horizon = horizonSpec(json, entry);
   let mode = 1;
   if (silhouette?.draw === true && drawable) mode = 0;
   else if (!horizon) {
@@ -1426,15 +1424,15 @@ function makePlane(json, entry, index, resolve, nameOf, unit, names) {
     mapKey: mode !== 0 ? null : (silhouetteMedia ? `view:${silhouetteMedia.view}` : `own:${original.map.uuid}`),
     useOwnMap: mode === 0 && useOwnMap,
     extent: quadExtent(mesh.geometry),
-    ground: finite(entry.ground, 0) * unit,
-    radius: finite(entry.radius, 0.5) * unit,
-    height: height * unit,
+    ground: finite(entry.ground, 0),
+    radius: finite(entry.radius, 0.5),
+    height,
     maxStretch: finite(entry.max_stretch, 6),
     falloffPower: finite(entry.falloff_power, DEFAULT_FALLOFF_POWER),
-    fadeHeight: finite(entry.fade_height, 2 * height) * unit,
-    // The fade's source ramp, metres: the plane's own (its producer's preview).
-    sourceRamp: finite(entry.source_ramp, 1) * unit,
-    sourceSize: finite(entry.source_size, 0) * unit,
+    fadeHeight: finite(entry.fade_height, 2 * height),
+    // The fade's source ramp, meters: the plane's own (its producer's preview).
+    sourceRamp: finite(entry.source_ramp, 0.01),
+    sourceSize: finite(entry.source_size, 0),
     sourceAngle: finite(entry.source_angle, 0),
     // The plane's own: what a following placement spans, silhouette or none.
     canvas: Array.isArray(entry.canvas) && entry.canvas.length === 4
@@ -1555,7 +1553,7 @@ function opacityOf(THREE, session, plane) {
 // `test_each_producers_canvas_sides_land_where_its_own_rig_put_them`).
 function place(THREE, session, plane, shadow) {
   const t = scratch(THREE);
-  const { model, unit } = session;
+  const { model } = session;
   const { zUp } = plane.extent;
   let canvas = plane.canvas;
   if (zUp) {
@@ -1567,7 +1565,7 @@ function place(THREE, session, plane, shadow) {
   }
   const { centre, along, across } = placement(shadow, canvas);
   const yaw = Math.atan2(shadow.bearing[0], shadow.bearing[1]);
-  t.pos.set(centre[0], plane.ground + GROUND_OFFSET * unit, centre[1]);
+  t.pos.set(centre[0], plane.ground + GROUND_OFFSET, centre[1]);
   t.q.setFromAxisAngle(t.up, yaw);
   const scaleAcross = Math.max(1e-4, across / plane.extent.w);
   const scaleAlong = Math.max(1e-4, along / plane.extent.d);

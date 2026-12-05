@@ -18,7 +18,7 @@ the other passes through the facade it holds (``self._mc``).
 
 import logging
 import os
-from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
 # Eager: the signatures name GlbEdit / GlbTarget; SceneRecords is a light
 # declaration module every pass reads.
@@ -83,9 +83,10 @@ class _Lightmaps:
 
         A view a named file rides must state its bytes: a map an 8-bit web
         encoding of an HDR map (``hdr_web``) with a positive ``scale``, the
-        probe and each copy Radiance with none -- a reader decodes by what the
-        view states. Where the record lights anything here (:meth:`lit_nodes`)
-        the probe and its copies ride too, or the file is not what its record
+        probe, its environment and each copy Radiance with none -- a reader
+        decodes by what the view states. Where the record lights anything here
+        (:meth:`lit_nodes`) the probe, its environment and its copies ride
+        too, or the file is not what its record
         says; a map an object here reads that rides nothing is a note (the
         build warned of it: that object renders unlit).
         """
@@ -99,7 +100,7 @@ class _Lightmaps:
             if isinstance(e, dict) and e.get("map")
         }
         probe = record.get("probe") if isinstance(record.get("probe"), dict) else {}
-        probes = [media.file_name(probe.get("map"))] if probe.get("map") else []
+        probes = [media.file_name(probe.get(k)) for k in ("map", "environment") if probe.get(k)]
         probes += [
             media.file_name(h.get("map"))
             for h in probe.get("highlights") or []
@@ -255,6 +256,7 @@ class _Lightmaps:
         *,
         percentile: Optional[float] = None,
         hdr_codec: Any = None,
+        lights: Optional[Sequence[Mapping[str, Any]]] = None,
     ) -> List[Dict[str, Any]]:
         from pythontk.img_utils._img_utils import ImgUtils
 
@@ -429,7 +431,7 @@ class _Lightmaps:
                 # The probe lights what the bake lit: a file none of whose
                 # objects the record lights ships none (a reader then lights
                 # it as a file without a bake).
-                self._ride_probe(edit, record, dirs, codec)
+                self._ride_probe(edit, record, dirs, codec, lights)
             elif len(entries) > len(out_of_scope):
                 # "The scene was never baked" (a clean no-op, returned above)
                 # and "the bake exists and none of it reached the file" are the
@@ -450,21 +452,28 @@ class _Lightmaps:
         return records
 
     def _ride_probe(
-        self, edit: GlbEdit, record: Dict[str, Any], dirs: Sequence[str], codec: Any
+        self,
+        edit: GlbEdit,
+        record: Dict[str, Any],
+        dirs: Sequence[str],
+        codec: Any,
+        lights: Optional[Sequence[Mapping[str, Any]]] = None,
     ) -> List[str]:
-        """The record's probe and its highlight copies, each riding *edit* as
-        Radiance bytes under its file name; the names that ride.
+        """The record's probe, its environment and its highlight copies, each
+        riding *edit* as Radiance bytes under its file name; the names that
+        ride.
 
-        Where the record calls for its lights to be drawn
-        (``_Highlights._wants_highlights``), they are drawn into the probe
-        and its complete copies here, on this file's own geometry, as the
-        FBX deliverable's pass draws them (``_deliverable_probes``), and the
-        record is renamed to name them -- so the GLB and its FBX twin carry
-        the same probe. Otherwise (no light, or a probe drawn already: a GLB
-        built from a finished FBX) each file the record names is found in
-        *dirs* and rides as it is, re-encoded as Radiance by *codec*. A probe
-        placed in no unit, found nowhere or unreadable is warned and left
-        out: the file still ships its lightmaps.
+        Given the export's *lights* (``MeshConvert.drawn_lights`` takes them)
+        and a probe not drawn yet (``_Highlights._wants_highlights``), they
+        are drawn into the probe and its complete copies here, on this file's
+        own geometry, as the FBX deliverable's pass draws them
+        (``_deliverable_probes``), and the record is renamed to name them --
+        so the GLB and its FBX twin carry the same probe. Otherwise (no
+        light, or a probe drawn already: a GLB built from a finished FBX)
+        each file the record names is found in *dirs* and rides as it is,
+        re-encoded as Radiance by *codec*. A probe with no position, found
+        nowhere or unreadable is warned and left out: the file still ships
+        its lightmaps.
         """
         media = SceneRecords.GLB_MEDIA
         highlights = self._mc._highlights
@@ -472,19 +481,21 @@ class _Lightmaps:
         if not isinstance(probe, dict) or not probe.get("map"):
             return []
         basename = media.file_name(probe["map"])
-        if highlights._probe_in_metres(record) is None:
+        if highlights._probe_place(record) is None:
             logger.warning(
-                "Reflection probe %r has no usable position or unit_scale; "
-                "not embedded.",
+                "Reflection probe %r has no usable position; not embedded.",
                 basename,
             )
             return []
         files: List[Tuple[str, bytes]] = []
         # Drawn on the file's first pass only: a probe riding already is the
         # file's own (a second pass adds nothing).
-        if highlights._wants_highlights(record) and not media.views(edit.gltf, basename):
+        drawn_lights = self._mc.drawn_lights(lights) if lights else None
+        if highlights._wants_highlights(record, drawn_lights) and not media.views(
+            edit.gltf, basename
+        ):
             try:
-                drawn = highlights._deliverable_probes(edit, record, dirs, logger)
+                drawn = highlights._deliverable_probes(edit, record, drawn_lights, dirs, logger)
             except Exception as error:  # noqa: BLE001 -- never the bake's cost
                 logger.warning("Probe highlights not drawn: %s", error)
                 logger.debug("Probe highlights failed.", exc_info=True)
@@ -494,11 +505,8 @@ class _Lightmaps:
                 # does once its own pass ran): in place, the root extras' own.
                 record["probe"] = drawn["record"]["probe"]
                 files = list(drawn["files"])
-                if media.file_name(record["probe"]["map"]) == basename:
-                    # The capture point sees no light: the bake's own map.
-                    files = [(basename, None)] + files
         if not files:
-            names = [probe["map"]] + [
+            names = [probe[k] for k in ("map", "environment") if probe.get(k)] + [
                 h.get("map")
                 for h in probe.get("highlights") or []
                 if isinstance(h, dict) and h.get("map")

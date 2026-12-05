@@ -14,22 +14,23 @@
  * @typedef {object} GlbRecord
  * @property {string} key Its key in the root extras: its record's own.
  * @property {number} version Its schema version: the one this page reads.
+ * @property {string} since The release whose writer writes that version ("<package> <version>"), named to a file of a past one; empty where none is declared.
  */
 
 /** The `animation` record. @type {Readonly<GlbRecord>} */
-export const SHOTS = Object.freeze({ key: 'animation', version: 3 });
+export const SHOTS = Object.freeze({ key: 'animation', version: 3, since: '' });
 /** The `audio` record. @type {Readonly<GlbRecord>} */
-export const AUDIO = Object.freeze({ key: 'audio', version: 3 });
+export const AUDIO = Object.freeze({ key: 'audio', version: 3, since: '' });
 /** The `lightmaps` record. @type {Readonly<GlbRecord>} */
-export const LIGHTMAPS = Object.freeze({ key: 'lightmaps', version: 3 });
+export const LIGHTMAPS = Object.freeze({ key: 'lightmaps', version: 4, since: 'pythontk 0.29.0' });
 /** The `shadows` record. @type {Readonly<GlbRecord>} */
-export const SHADOWS = Object.freeze({ key: 'shadows', version: 3 });
+export const SHADOWS = Object.freeze({ key: 'shadows', version: 4, since: 'pythontk 0.29.0' });
 /** The `articulation` record. @type {Readonly<GlbRecord>} */
-export const ARTICULATION = Object.freeze({ key: 'articulation', version: 2 });
+export const ARTICULATION = Object.freeze({ key: 'articulation', version: 2, since: '' });
 /** The `render_effects` record. @type {Readonly<GlbRecord>} */
-export const VISIBILITY = Object.freeze({ key: 'render_effects', version: 2 });
+export const VISIBILITY = Object.freeze({ key: 'render_effects', version: 2, since: '' });
 /** The `handoff` record. @type {Readonly<GlbRecord>} */
-export const HANDOFF = Object.freeze({ key: 'handoff', version: 3 });
+export const HANDOFF = Object.freeze({ key: 'handoff', version: 3, since: '' });
 /** Every record above, for a pass over all of them. @type {ReadonlyArray<Readonly<GlbRecord>>} */
 export const BLOCKS = Object.freeze([SHOTS, AUDIO, LIGHTMAPS, SHADOWS, ARTICULATION, VISIBILITY, HANDOFF]);
 /** Root-extras keys of blocks a GLB written before these carries, which
@@ -104,14 +105,12 @@ export const LIGHTMAP_UV_SET = 1;
 /* ------------ the `LightmapRecord` block, declared in pythontk ------------ */
 
 /**
- * The `lightmaps` record: each baked object's lightmap, the reflection probe
- * the bake captured and the lights it was baked from.
+ * The `lightmaps` record: each baked object's lightmap and the reflection
+ * probe the bake captured.
  * @typedef {object} LightmapRecord
- * @property {number} version The record's schema version (SceneRecords.LIGHTMAPS.version); a reader reads the version it knows and refuses any other.
- * @property {number} [unit_scale] Metres per unit of every length in the record -- the probe's position and box, each baked light's position, size and radius; present exactly when the record holds a length.
+ * @property {number} version The record's schema version (SceneRecords.LIGHTMAPS.version); a reader reads the version it knows and refuses any other -- a version 3 record (lengths in a unit of its own, a light list) is exported again.
  * @property {LightmapEntry[]} objects Each baked object, one entry per node; never empty, as a scene with nothing baked carries no record.
  * @property {LightmapProbe} [probe] The reflection probe the bake captured, the scene's environment; absent when it captured none.
- * @property {LightmapBakedLight[]} [lights] The lights the maps were baked from; absent when none ships.
  */
 
 /**
@@ -128,16 +127,17 @@ export const LIGHTMAP_UV_SET = 1;
  * from one point -- the reflections a lightmap cannot hold.
  * @typedef {object} LightmapProbe
  * @property {string} map The probe image's file name, no folder: an equirectangular linear HDR (top row +Y) the deliverable carries under that name.
- * @property {[number, number, number]} position Where it was captured, in the file's world axes (right-handed, +Y up); times unit_scale, metres.
- * @property {LightmapBox|null} box {min, max}: the box its reflections are projected onto, in the same space, a face open to the outside pushed far away; null for an open scene, whose probe is read as distant.
+ * @property {string} [environment] The probe's image as captured, before any light was drawn in: its file name, no folder, in the map's layout, which the deliverable carries under that name. Absent while none is drawn.
+ * @property {[number, number, number]} position Where it was captured, world, in meters.
+ * @property {LightmapBox|null} box {min, max}: the box its reflections are projected onto, world, a face open to the outside pushed far away; null for an open scene, whose probe is read as distant.
  * @property {LightmapHighlight[]} [highlights] Copies of the probe, one per group of receivers; absent when the export drew none.
  */
 
 /**
  * An axis-aligned box, by its least and greatest corners.
  * @typedef {object} LightmapBox
- * @property {[number, number, number]} min The least corner (x, y, z), in the space and unit of the probe holding the box.
- * @property {[number, number, number]} max The greatest corner (x, y, z), in the same space and unit.
+ * @property {[number, number, number]} min The least corner (x, y, z), world, in meters.
+ * @property {[number, number, number]} max The greatest corner (x, y, z), world, in meters.
  */
 
 /**
@@ -155,31 +155,13 @@ export const LIGHTMAP_UV_SET = 1;
  * @property {string[]} hierarchy Its path from the scene root: each name from the root down, its own last.
  */
 
-/**
- * A light the maps were baked from (the record's assembly says how a reader
- * lights it).
- * @typedef {object} LightmapBakedLight
- * @property {'point'|'spot'|'rect'} type What kind it is: 'point', 'spot' or 'rect' (a rectangular area light).
- * @property {[number, number, number]} position Where it is, in the file's world axes (right-handed, +Y up); times unit_scale, metres.
- * @property {[number, number, number]} [direction] The unit vector a spot or rect faces, world; absent on a point light.
- * @property {[number, number, number]} [right] A rect's width axis, a unit vector, world; a rect's alone.
- * @property {[number, number, number]} color Its colour, linear Rec.709 RGB.
- * @property {number} intensity A point's or spot's radiant intensity, the irradiance it gives one unit away (times unit_scale squared: one metre away); a rect's radiance, which no unit changes.
- * @property {number} [angle] A spot's half angle to the outer edge of its cone, in radians, at most pi/2.
- * @property {number} [penumbra] The share of a spot's angle its edge fades over, 0 to 1.
- * @property {number} [radius] A point's or spot's source radius, in the record's unit; 0 for a true point.
- * @property {number} [width] A rect's width along 'right', in the record's unit.
- * @property {number} [height] A rect's height, in the record's unit.
- */
-
 /* ------------ the `ShadowRecord` block, declared in pythontk ------------ */
 
 /**
- * The `shadows` record's payload: the export's shadow planes, and the unit
- * their lengths are in.
+ * The `shadows` record's payload: the export's shadow planes, every length
+ * in meters, +Y up (the frame).
  * @typedef {object} ShadowRecord
- * @property {number} version The record's schema version (SceneRecords.SHADOWS.version); a reader reads the version it knows and refuses any other -- a version 2 record (a plane's 'type', its silhouette's image on the plane, no fade terms) is re-exported.
- * @property {number} unit_scale Metres per unit of every length in the record (0.01 for centimetres).
+ * @property {number} version The record's schema version (SceneRecords.SHADOWS.version); a reader reads the version it knows and refuses any other -- a version 3 record (lengths in a unit of its own, a ramp counted in it) is exported again.
  * @property {ShadowPlane[]} planes The export's shadow planes, one entry each.
  */
 
@@ -190,20 +172,20 @@ export const LIGHTMAP_UV_SET = 1;
  * @typedef {object} ShadowPlane
  * @property {string} name The plane mesh node's name, namespace included: the join key to the imported plane (where an import drops namespaces, the part after the last ':' joins).
  * @property {string} source The name of the node the shadow is cast from, or an empty string when it has none.
- * @property {string} contact The name of the node the shadow is anchored to, at the footprint's centre on the target's underside, or an empty string when it has none.
+ * @property {string} contact The name of the node the shadow is anchored to, at the footprint's center on the target's underside, or an empty string when it has none.
  * @property {number} intensity The shadow's overall darkness, 0 to 1: the fade's ceiling.
  * @property {'point'|'directional'} source_type point: the source shines from its position; directional: along one direction, wherever it stands (a sun).
- * @property {number} source_size A positional source's diameter, in the record's unit, which softens the shadow's edge (0 for a sharp edge, and for a directional source).
+ * @property {number} source_size A positional source's diameter, in meters, which softens the shadow's edge (0 for a sharp edge, and for a directional source).
  * @property {number} source_angle A directional source's angular diameter, in radians (0 for a sharp edge, and for a positional source).
  * @property {boolean} follow_source Whether a runtime re-places the plane from its source and contact every frame (both must resolve); false plays the imported animation.
- * @property {number} ground The ground plane's height along the up axis, in the record's unit.
- * @property {number} radius The target's footprint radius (half its footprint's diagonal), in the record's unit.
- * @property {number} height The target's height above its contact, in the record's unit.
+ * @property {number} ground The ground plane's height along the up axis, in meters.
+ * @property {number} radius The target's footprint radius (half its footprint's diagonal), in meters.
+ * @property {number} height The target's height above its contact, in meters.
  * @property {number} max_stretch The cap on the shadow's length past the target, in target heights (6 is the length a sun 9.5 degrees up casts).
  * @property {[number, number, number, number]} canvas Where the quad's edges sit around the projected shadow, [u0, u1, w0, w1]: u1 the far edge in top-disk radii past where the target's top lands, u0 the near edge as a fraction of that far edge's distance from the anchor, w0 and w1 the sides as fractions of the shadow's width -- what a follow_source placement spans, and the edges the silhouette was drawn to.
  * @property {number} falloff_power How fast the shadow lightens as it stretches past its footprint: the fade's exponent on the stretch.
- * @property {number} fade_height The target's rise above the ground at which its shadow has faded out, in the record's unit.
- * @property {number} source_ramp The source's height over the contact at which the shadow is all in, in the record's unit: the fade ramps in from none with the source at the contact's height -- the ramp the plane's producer previews (one unit of its rig: 0.01 in a metre record of a centimetre rig); over 0.
+ * @property {number} fade_height The target's rise above the ground at which its shadow has faded out, in meters.
+ * @property {number} source_ramp The source's height over the contact at which the shadow is all in, in meters: the fade ramps in from none with the source at the contact's height (0.01, one centimeter, as every rig writes it); over 0.
  * @property {ShadowPlaneHorizon} horizon The height-field map the plane's shadow is marched from.
  * @property {ShadowPlaneSilhouette} [silhouette] The plane's projected silhouette; absent when it has none. A reader without it draws the horizon.
  */
@@ -214,8 +196,8 @@ export const LIGHTMAP_UV_SET = 1;
  * @typedef {object} ShadowPlaneHorizon
  * @property {number} size Footprint pixels per side, S (a power of two); the image is S tall and S x (spans + 2) wide.
  * @property {number} spans Solid spans kept per pixel column, K.
- * @property {[number, number, number, number]} bounds The footprint the map covers, [a0, a1, b0, b1] along frame_a and frame_b from the contact node, in the record's unit.
- * @property {number} height_scale The height above the ground a 16-bit channel value of 65535 stands for, in the record's unit.
+ * @property {[number, number, number, number]} bounds The footprint the map covers, [a0, a1, b0, b1] along frame_a and frame_b from the contact node, in meters.
+ * @property {number} height_scale The height above the ground a 16-bit channel value of 65535 stands for, in meters.
  * @property {[number, number, number]} frame_a The footprint's first horizontal axis, a unit vector in the contact node's local frame as exported (FBX/glTF axes, +Y up).
  * @property {[number, number, number]} frame_b The footprint's second horizontal axis, a unit vector in the same frame.
  * @property {string} texture The map image's file name: the shared horizon atlas once packed.
@@ -260,7 +242,7 @@ export const LIGHTMAP_UV_SET = 1;
  * One joint of the record: its pose, joined to its node by name.
  * @typedef {object} ArticulationJoint
  * @property {number|null} parent An earlier joint's index, or null for a root (its parent is the rig's space): the joint chain a reader poses the part from, whatever node its part hangs under.
- * @property {[number, number, number]} t The rest translate in the parent joint's frame, in metres as glTF frames the file: an FBX's own value x 0.01 whatever its UnitScaleFactor, a GLB node's local exactly (a scale a node above carries scales it). A reader whose import converts the file's unit into the locals (an FBX importer applying its UnitScaleFactor) scales it by that conversion x 100.
+ * @property {[number, number, number]} t The rest translate in the parent joint's frame, in meters as glTF frames the file: an FBX's own value x 0.01 whatever its UnitScaleFactor, a GLB node's local exactly (a scale a node above carries scales it). A reader whose import converts the file's unit into the locals (an FBX importer applying its UnitScaleFactor) scales it by that conversion x 100.
  * @property {[number, number, number, number]} q The rest rotation in the parent joint's frame (the DCC's joint orient), a quaternion x, y, z, w.
  * @property {ArticulationAnchor} anchor The frame the channels turn and slide in, in the rest frame: the part poses as rest . anchor . pose(channels) . anchor^-1 (the identity: rest . pose(channels)).
  * @property {'xyz'|'yzx'|'zxy'|'xzy'|'yxz'|'zyx'} rotate_order The order the rotation channels compose in; the first letter applies first.
@@ -273,14 +255,14 @@ export const LIGHTMAP_UV_SET = 1;
  * in the joint's REST frame. The identity -- the rest frame itself -- is a
  * joint whose part nests on its pivot.
  * @typedef {object} ArticulationAnchor
- * @property {[number, number, number]} t The point the joint turns about, in its rest frame (metres, as 't' is).
+ * @property {[number, number, number]} t The point the joint turns about, in its rest frame (meters, as 't' is).
  * @property {[number, number, number, number]} q The orientation of the axes its channels turn about and slide along, in its rest frame: a quaternion x, y, z, w.
  */
 
 /**
  * One channel a joint turns or slides on, with its limits.
  * @typedef {object} ArticulationChannel
- * @property {'rx'|'ry'|'rz'|'tx'|'ty'|'tz'} channel rx/ry/rz turn about the anchor's axes through its point (degrees); tx/ty/tz slide along them (metres, as 't' is).
+ * @property {'rx'|'ry'|'rz'|'tx'|'ty'|'tz'} channel rx/ry/rz turn about the anchor's axes through its point (degrees); tx/ty/tz slide along them (meters, as 't' is).
  * @property {number|null} min The lower limit, or null for none.
  * @property {number|null} max The upper limit, or null for none.
  * @property {number} weight How readily a grab moves this channel against the others (1 = evenly).
@@ -310,8 +292,8 @@ export const LIGHTMAP_UV_SET = 1;
  * @typedef {object} RenderEffectsTrack
  * @property {string} node The node's name as its host names it: the join key to its curves (by the leaf after the last ':'). The node a curve plays on is its proxy's parent wherever the file carries the proxy; only a track with no proxy joins a node by this name, the exact name first, then the one node of its leaf, a tie never guessed.
  * @property {string[]} channels The channels the node carries, each a curve on the transport: 'visibility' (stepped: shown at 1, hidden at 0), 'opacity' (the subtree's materials' alpha, 0..1) and 'highlight' (an added glow, 0..1).
- * @property {[number, number, number]} [highlight_color] The highlight's colour at 1.0, linear RGB; absent for the default (white).
- * @property {[number, number, number]} [highlight_color_dim] The highlight's colour at 0.0, linear RGB; absent for the default (black).
+ * @property {[number, number, number]} [highlight_color] The highlight's color at 1.0, linear RGB; absent for the default (white).
+ * @property {[number, number, number]} [highlight_color_dim] The highlight's color at 0.0, linear RGB; absent for the default (black).
  */
 
 /**
@@ -319,11 +301,11 @@ export const LIGHTMAP_UV_SET = 1;
  * rides the transport (a weight 0..1; a tint channel 0 or more).
  * @typedef {object} RenderEffectsMaterial
  * @property {string} material The material's name, as the delivered material is named (the 'materials' record's entry); where an import drops the namespace, the name after the last ':' joins.
- * @property {string[]} channels The material's animated channels: 'emission', its emission's weight 0..1; 'tint_r', 'tint_g', 'tint_b', the tint its emission colour is multiplied by (the three together, linear RGB).
+ * @property {string[]} channels The material's animated channels: 'emission', its emission's weight 0..1; 'tint_r', 'tint_g', 'tint_b', the tint its emission color is multiplied by (the three together, linear RGB).
  * @property {RenderEffectsState[]} [states] The emission's named states (a tint and a weight each), for a runtime that switches them by name; absent when it has none.
- * @property {[number, number, number]} [emission_color] The emission's colour at weight 1, linear RGB; absent: the material's own emissive colour.
- * @property {number} [emission_strength] The emission's strength at weight 1 (a multiplier of the colour, above 1 for a glow brighter than white); absent: the material's own.
- * @property {[number, number, number]} [tint] The tint the delivered material shows, linear RGB: its emission is colour x strength x tint x weight, so a runtime reads its resting weight off the material over that; absent: white (no tint).
+ * @property {[number, number, number]} [emission_color] The emission's color at weight 1, linear RGB; absent: the material's own emissive color.
+ * @property {number} [emission_strength] The emission's strength at weight 1 (a multiplier of the color, above 1 for a glow brighter than white); absent: the material's own.
+ * @property {[number, number, number]} [tint] The tint the delivered material shows, linear RGB: its emission is color x strength x tint x weight, so a runtime reads its resting weight off the material over that; absent: white (no tint).
  */
 
 /**
@@ -331,7 +313,7 @@ export const LIGHTMAP_UV_SET = 1;
  * runtime sets when it switches to it.
  * @typedef {object} RenderEffectsState
  * @property {string} name The state's name, as a runtime switches to it.
- * @property {[number, number, number]} tint The colour the material's emission colour (or map) is multiplied by in this state, linear RGB; white keeps the material's own.
+ * @property {[number, number, number]} tint The color the material's emission color (or map) is multiplied by in this state, linear RGB; white keeps the material's own.
  * @property {number} weight The emission's weight in this state, 0..1 (0: off).
  */
 
@@ -345,7 +327,7 @@ export const LIGHTMAP_UV_SET = 1;
  * @property {number} version The block's schema version (HandoffRecord.VERSION).
  * @property {string} instructions How to read the file and its blocks, for a reader holding nothing else.
  * @property {HandoffPart[]} assembly The approved scene, part by part, then the lighting.
- * @property {Object<string, object>} rendering The lighting recipe by section -- {section: {setting: value}}, each value a number, a vector of numbers (colours linear RGB) or an identifier -- the settings this file's content uses (one without lightmaps states none of the lightmapped materials'); the assembly's lighting rows say what each means.
+ * @property {Object<string, object>} rendering The lighting recipe by section -- {section: {setting: value}}, each value a number, a vector of numbers (colors linear RGB) or an identifier -- the settings this file's content uses (one without lightmaps states none of the lightmapped materials'); the assembly's lighting rows say what each means.
  * @property {HandoffExtras} [extras] What a reader may ignore; absent when there is nothing to say.
  */
 

@@ -140,12 +140,12 @@ def _record(
     return record
 
 
-def _payload(planes, unit_scale: float = 1.0, version=None) -> dict:
-    """The record around *planes*, at the current version unless *version*."""
+def _payload(planes, version=None) -> dict:
+    """The record around *planes*, at the current version unless *version*
+    (version 4: every length in meters)."""
     current = ptk.SceneRecords.SHADOWS.version
     return {
         "version": current if version is None else version,
-        "unit_scale": unit_scale,
         "planes": planes,
     }
 
@@ -584,7 +584,7 @@ class TestApplyGlbShadows(unittest.TestCase):
             textures=textures if textures is not None else [{"source": 0, "sampler": 0}],
         )
 
-    def _v3(self):
+    def _two_planes(self):
         return _payload(
             [
                 _record(
@@ -597,7 +597,6 @@ class TestApplyGlbShadows(unittest.TestCase):
                 ),
                 _record("Box_horizon_plane", draw=False, horizon=self.HORIZON),
             ],
-            unit_scale=0.01,
         )
 
     def _read(self, path):
@@ -617,7 +616,7 @@ class TestApplyGlbShadows(unittest.TestCase):
         horizon map is data) and its extras stating them: PNG, no scale. No
         glTF image, texture or sampler is made, and nothing is bound by index.
         Added: 2026-11-07"""
-        payload = self._v3()
+        payload = self._two_planes()
         path = self._glb(payload)
         before = self._read(path)
         carried = MeshConvert.apply_glb_shadows(path, search_dirs=[self.maps])
@@ -650,7 +649,7 @@ class TestApplyGlbShadows(unittest.TestCase):
         self.assertNotIn("texture_index", json.dumps(gltf["extras"]))
 
     def test_rerunning_adds_nothing(self):
-        path = self._glb(self._v3())
+        path = self._glb(self._two_planes())
         first = MeshConvert.apply_glb_shadows(path, search_dirs=[self.maps])
         before = self._read(path)
         # The record in the root extras is the one read: the carrier gone, as
@@ -669,7 +668,9 @@ class TestApplyGlbShadows(unittest.TestCase):
         through a branch for its shape. Added: 2026-10-20"""
         current = ptk.SceneRecords.SHADOWS.version
         cures = {
-            current - 1: "export the delivery again",
+            current - 1: (
+                f"export the delivery again with {ptk.SceneRecords.SHADOWS.since} or later"
+            ),
             current + 1: "update pythontk to read it",
         }
         for version, cure in cures.items():
@@ -698,7 +699,7 @@ class TestApplyGlbShadows(unittest.TestCase):
         """A plane whose horizon map is nowhere still ships in the record (its
         silhouette is its fallback): the map is warned ONCE, naming every
         plane that reads it, and the rest ride. Added: 2026-11-07"""
-        path = self._glb(self._v3())
+        path = self._glb(self._two_planes())
         with self.assertLogs(MESH_CONVERT_LOGGER, level="WARNING") as log:
             carried = MeshConvert.apply_glb_shadows(path, search_dirs=[])
         horizon = [line for line in log.output if "Box_horizon.png" in line]
@@ -719,7 +720,7 @@ class TestApplyGlbShadows(unittest.TestCase):
         renamed away here) carries the record whole and the files of the
         planes it holds alone -- a plane elsewhere would ship dead bytes.
         Added: 2026-11-07"""
-        payload = self._v3()
+        payload = self._two_planes()
         payload["planes"][1]["horizon"] = dict(
             self.HORIZON, texture="Elsewhere_horizon.png"
         )
@@ -767,7 +768,7 @@ class TestApplyGlbShadows(unittest.TestCase):
         the record names. Added: 2026-11-07"""
         atlas = _silhouette_png(12)
         path = self._glb(
-            self._v3(),
+            self._two_planes(),
             images=[{"name": "shadow_atlas_projected", "uri": _data_uri(atlas)}],
         )
         MeshConvert.apply_glb_shadows(path, search_dirs=[])
@@ -781,7 +782,7 @@ class TestApplyGlbShadows(unittest.TestCase):
         ``shadow atlas.png`` beside the GLB is named ``shadow%20atlas.png``,
         and the image under that uri is the map the record names."""
         atlas = _silhouette_png(12)
-        path = self._glb(self._v3(), images=[{"uri": "shadow%20atlas.png"}])
+        path = self._glb(self._two_planes(), images=[{"uri": "shadow%20atlas.png"}])
         with open(os.path.join(os.path.dirname(path), "shadow atlas.png"), "wb") as fh:
             fh.write(atlas)
         edit = MeshConvert.GlbEdit.read(path)
@@ -795,7 +796,7 @@ class TestApplyGlbShadows(unittest.TestCase):
         atlas = _silhouette_png(12)
         self.assertNotEqual(atlas, self.atlas_png, "the copies must differ")
         path = self._glb(
-            self._v3(),
+            self._two_planes(),
             images=[{"name": "shadow_atlas_projected", "uri": _data_uri(atlas)}],
         )
         MeshConvert.apply_glb_shadows(path, search_dirs=[self.maps])
@@ -813,7 +814,7 @@ class TestApplyGlbShadows(unittest.TestCase):
         carrier's is: a plane missing a field the record requires (a file an
         earlier v3 build wrote) is refused and said -- its fix a re-export --
         never carried on or given media. Added: 2026-11-08"""
-        payload = self._v3()
+        payload = self._two_planes()
         del payload["planes"][0]["source_ramp"]
         path = self._glb(None, nodes=[{"name": "Box_shadow", "mesh": 0}])
         with MeshConvert.open_glb(path) as edit:
@@ -843,7 +844,7 @@ class TestApplyGlbShadows(unittest.TestCase):
                 {"name": "Box_shadow", "mesh": 0},
                 {"name": "Box_horizon_plane", "mesh": 1},
                 {"name": "other", "mesh": 2},
-                _data_export_node(self._v3()),
+                _data_export_node(self._two_planes()),
             ],
             materials=[
                 _plane_material("shadow", texture=0),
@@ -886,7 +887,7 @@ class TestApplyGlbShadows(unittest.TestCase):
         the handoff of a file carrying it names it -- its ``assembly`` row,
         addressed at the record under the part the FBX's record gives it too,
         stating what this file's planes use."""
-        path = self._glb(self._v3())
+        path = self._glb(self._two_planes())
         self.assertIsNotNone(
             MeshConvert.apply_glb_shadows(path, search_dirs=[self.maps])
         )
@@ -908,7 +909,7 @@ class TestApplyGlbShadows(unittest.TestCase):
         view stating another media type (or a scale) is unreadable -- both
         fail the file; a map a plane here reads that rides nothing is a
         note. Added: 2026-11-07"""
-        path = self._glb(self._v3())
+        path = self._glb(self._two_planes())
         MeshConvert.apply_glb_shadows(path, search_dirs=[self.maps])
         with MeshConvert.open_glb(path) as edit:
             MeshConvert.embed_glb_handoff(
@@ -946,7 +947,7 @@ class TestApplyGlbShadows(unittest.TestCase):
             os.path.join(self.maps, "Box_horizon.png"),
             os.path.join(project, "sourceimages", "Box_horizon.png"),
         )
-        fixture = self._glb(self._v3())
+        fixture = self._glb(self._two_planes())
         src = os.path.join(project, "scene.fbx")
         with open(src, "wb") as fh:
             fh.write(b"Kaydara FBX Binary  \x00")
@@ -962,7 +963,7 @@ class TestApplyGlbShadows(unittest.TestCase):
         ):
             out = MeshConvert.fbx_to_glb(src, timeout=60, lightmaps=False)
         gltf = self._read(out)
-        self.assertEqual(gltf["extras"][ptk.SceneRecords.SHADOWS.key], self._v3())
+        self.assertEqual(gltf["extras"][ptk.SceneRecords.SHADOWS.key], self._two_planes())
         self.assertIn("Box_horizon.png", _media_views(gltf))
 
     def test_a_conversion_says_a_refused_record_once(self):
@@ -989,7 +990,8 @@ class TestApplyGlbShadows(unittest.TestCase):
             out = MeshConvert.fbx_to_glb(src, timeout=60, lightmaps=False)
         refusal = (
             f"the delivery's {spec.key} record is version {older} and this reads "
-            f"version {spec.version} only: nothing of it is read; export the delivery again"
+            f"version {spec.version} only: nothing of it is read; export the delivery again "
+            f"with {spec.since} or later"
         )
         said = [r.getMessage() for r in logs.records]
         self.assertEqual(said.count(refusal), 1, said)
@@ -1002,7 +1004,7 @@ class TestApplyGlbShadows(unittest.TestCase):
         Added: 2026-11-07"""
         from test_fbx_media import build_carrier_fbx
 
-        payload = self._v3()
+        payload = self._two_planes()
         project = self.temp.dir_path()
         src = build_carrier_fbx(
             os.path.join(project, "delivered.fbx"),
@@ -1375,13 +1377,11 @@ class TestShadowRigLive(unittest.TestCase):
         intensity=1.0,
         falloff_power=1.2,
         fade_height=2.4,
-        unit_scale=1.0,
         source_ramp=1.0,
     ):
         """``ShadowProjection.fade`` of a plane whose source and contact
         stand at *source* and *contact* (meters): the reference the page's
-        fade is held to. The lengths are meters; *unit_scale* is the
-        record's and *source_ramp* the plane's (record units)."""
+        fade is held to. Every length is meters, *source_ramp* the plane's."""
         return ptk.ShadowProjection.fade(
             contact or self.CONTACT,
             None if direction is not None else (source or self.SOURCE),
@@ -1393,18 +1393,16 @@ class TestShadowRigLive(unittest.TestCase):
             intensity=intensity,
             falloff_power=falloff_power,
             fade_height=fade_height,
-            # The plane's source_ramp, in meters.
-            source_ramp=source_ramp * unit_scale,
+            source_ramp=source_ramp,
         )
 
-    def _following_glb(self, unit_scale=1.0, source_node=None, source_ramp=1.0):
-        scale = 1.0 / unit_scale
+    def _following_glb(self, source_node=None, source_ramp=1.0):
         record = _record(
             "Box_shadow",
             ground=0.0,
-            radius=0.6 * scale,
-            height=1.2 * scale,
-            fade_height=2.4 * scale,
+            radius=0.6,
+            height=1.2,
+            fade_height=2.4,
             source_size=0.0,
             source_ramp=source_ramp,
         )
@@ -1416,7 +1414,7 @@ class TestShadowRigLive(unittest.TestCase):
                 {"name": "Box_shadow", "mesh": 0, "translation": [3.0, 0.0, 3.0]},
                 source_node or {"name": "shadow_source", "translation": self.SOURCE},
                 {"name": "Box_contact_loc", "translation": self.CONTACT},
-                _data_export_node(_payload([record], unit_scale=unit_scale)),
+                _data_export_node(_payload([record])),
             ],
             materials=[_plane_material("Box_shadow_MAT")],
         )
@@ -1507,7 +1505,6 @@ class TestShadowRigLive(unittest.TestCase):
         height=1.2,
         ground=0.0,
         canvas=(-1, 1, -0.5, 0.5),
-        unit_scale=1.0,
     ):
         model = ptk.ShadowProjection.model(
             contact or self.CONTACT,
@@ -1519,9 +1516,9 @@ class TestShadowRigLive(unittest.TestCase):
             max_stretch=6.0,
         )
         centre, along, across = model.placement(canvas)
-        # *ground* is meters here; the lift is 0.01 DCC units (GROUND_OFFSET).
+        # Meters, the lift the record's (ShadowRecord.GROUND_LIFT).
         return {
-            "position": [centre[0], ground + 0.01 * unit_scale, centre[1]],
+            "position": [centre[0], ground + ptk.ShadowRecord.GROUND_LIFT, centre[1]],
             "yaw": math.atan2(model.bearing[0], model.bearing[1]),
             "scale": [across, 1.0, along],
         }
@@ -1624,18 +1621,16 @@ class TestShadowRigLive(unittest.TestCase):
         self._assert_placed(plane, self._expected())
         self.assertEqual([c for c in found["console"] if "shadow_rig" in c], [])
 
-    def test_a_moved_source_re_places_the_plane_at_runtime_in_dcc_units(self):
-        """R2, and the unit scale: the record is in centimeters, the file in
-        meters, and the placement must come out the same as the meter fixture."""
+    def test_a_moved_source_re_places_the_plane_at_runtime(self):
+        """R2: a source moved at runtime re-places its plane where the model
+        puts it, every length the record's meters."""
         moved = [-1.0, 1.5, 1.2]
         found = self._load(
-            self._following_glb(unit_scale=0.01),
+            self._following_glb(),
             action=f"session.planes[0].source.position.set({moved[0]}, {moved[1]}, {moved[2]});",
         )
-        self._assert_placed(found["before"][0], self._expected(unit_scale=0.01))
-        self._assert_placed(
-            found["after"][0], self._expected(source=moved, unit_scale=0.01)
-        )
+        self._assert_placed(found["before"][0], self._expected())
+        self._assert_placed(found["after"][0], self._expected(source=moved))
 
     def test_a_directional_source_projects_along_its_nodes_local_minus_y(self):
         """Pinned on an asymmetric rotation (yaw 35 deg, pitch -55 deg): the
@@ -1790,32 +1785,26 @@ class TestShadowRigLive(unittest.TestCase):
         self.assertIn("draws at its intensity", said[0])
 
     def test_the_fade_ramps_over_the_planes_source_ramp(self):
-        """The source-height term ramps in over the plane's ``source_ramp``
-        (record units, times ``unit_scale``): the ramp its producer previews
-        -- one centimeter of a Maya cm rig, whether its record is in cm
-        (1 x 0.01) or exported in meters (0.01 x 1), one meter of Blender's --
-        so the same source half a centimeter over the contact fades a cm
-        rig's plane to half and a meter rig's to almost nothing.
-        Added: 2026-11-07. REGRESSION (2026-11-08): the page ramped over one
-        unit of the record, which a cm rig exported in meters read as a meter.
+        """The source-height term ramps in over the plane's ``source_ramp``,
+        meters (version 4): the ramp its producer previews -- one centimeter
+        (``ShadowRecord.SOURCE_RAMP``) whatever unit the rig was made in -- so
+        the same source half a centimeter over the contact fades a plane
+        ramping over a centimeter to half and one over a meter to almost
+        nothing. Added: 2026-11-07. REGRESSION (2026-11-08): the page ramped
+        over one unit of the record, which a cm rig exported in meters read as
+        a meter.
         """
         low = [self.SOURCE[0], self.CONTACT[1] + 0.005, self.SOURCE[2]]
-        for unit_scale, source_ramp in ((0.01, 1.0), (1.0, 0.01), (1.0, 1.0)):
-            with self.subTest(unit_scale=unit_scale, source_ramp=source_ramp):
+        for source_ramp in (ptk.ShadowRecord.SOURCE_RAMP, 1.0):
+            with self.subTest(source_ramp=source_ramp):
                 found = self._load(
                     self._following_glb(
-                        unit_scale=unit_scale,
                         source_node={"name": "shadow_source", "translation": low},
                         source_ramp=source_ramp,
                     )
                 )
                 (plane,) = found["before"]
-                want = self._fade(
-                    source=low,
-                    fade_height=2.4,
-                    unit_scale=unit_scale,
-                    source_ramp=source_ramp,
-                )
+                want = self._fade(source=low, fade_height=2.4, source_ramp=source_ramp)
                 self.assertAlmostEqual(plane["uOpacity"], want, places=6)
         self.assertGreater(
             self._fade(source=low, source_ramp=0.01),
@@ -2565,7 +2554,7 @@ class TestShadowRigLive(unittest.TestCase):
         blendertk's drivers put them -- derived in BLENDER's frame, apart from
         the page: ``ShadowProjection.model`` with up = Z, the quad's local +X
         across the bearing (``w = (u[1], -u[0])``) and +Y along it, lifted
-        GROUND_OFFSET; then the exporter's turn, ``(x, y, z) -> (x, z, -y)``.
+        ``ShadowRecord.GROUND_LIFT``; then the exporter's turn, ``(x, y, z) -> (x, z, -y)``.
         """
         model = ptk.ShadowProjection.model(
             (contact[0], -contact[2], contact[1]),
@@ -2583,7 +2572,7 @@ class TestShadowRigLive(unittest.TestCase):
         for vx, vy in ((0.5, 0.5), (-0.5, 0.5), (-0.5, -0.5), (0.5, -0.5)):
             x = cx + vx * across * wx + vy * along * ux
             y = cy + vx * across * wy + vy * along * uy
-            corners.append([x, ground + 0.01, -y])
+            corners.append([x, ground + ptk.ShadowRecord.GROUND_LIFT, -y])
         return corners
 
     def test_each_producers_canvas_sides_land_where_its_own_rig_put_them(self):
@@ -2591,14 +2580,16 @@ class TestShadowRigLive(unittest.TestCase):
         each producer's quad on the corners its own rig gave it, measured --
         mayatk's expression (Maya 2025, cm, Y-up: the quad in its local X/Z)
         and blendertk's drivers (Blender 5.1, m, Z-up: the quad in its local
-        X/Y, the file in its exporter's axes). The two rigs write the canvas's
+        X/Y, the file in its exporter's axes), each lifted the record's
+        ``ShadowRecord.GROUND_LIFT``. The two rigs write the canvas's
         sides along the quad's local +X, each in its own DCC's ground axes, so
         the same record lands mirrored across the bearing between them (here
         0.34 m apart): the page reads a Y-up quad's sides as written and a
         Z-up quad's swapped, told off the quad itself (``quadExtent``) -- as
         unitytk's importer does in Unity's mirrored frame. Added: 2026-11-08"""
         canvas = [-0.3, 1.1, -0.55, 0.35]
-        # Maya: the rig's world corners (cm), its source and contact (cm).
+        # Maya: the rig's world corners (cm), its source and contact (cm); its
+        # lift (0.01 cm) is the record's (0.0001 m).
         maya_cm = [
             [-298.927425, 0.01, -15.608639],
             [-251.212054, 0.01, 139.466321],
@@ -2606,27 +2597,27 @@ class TestShadowRigLive(unittest.TestCase):
             [125.486387, 0.01, 23.559113],
         ]
         maya = [[v * 0.01 for v in c] for c in maya_cm]
-        # Blender: the rig's world corners, source and contact, Blender's axes.
+        # Blender: the rig's world corners, source and contact, Blender's axes,
+        # lifted the record's 0.0001 m (its rig lifted 0.01 m before version 4).
         to_file = lambda p: [p[0], p[2], -p[1]]  # noqa: E731  the exporter's turn
         blender = [
             to_file(c)
             for c in (
-                [1.3608983, -0.5802022, 0.01],
-                [0.8837445, 0.9705476, 0.01],
-                [-2.8832405, -0.1885246, 0.01],
-                [-2.4060867, -1.7392744, 0.01],
+                [1.3608983, -0.5802022, 0.0001],
+                [0.8837445, 0.9705476, 0.0001],
+                [-2.8832405, -0.1885246, 0.0001],
+                [-2.4060867, -1.7392744, 0.0001],
             )
         ]
         upright = _quat((1, 0, 0), -90.0)
         cases = {
             "maya": (
                 maya,
-                0.01,
                 _record(
                     "Box_shadow",
-                    radius=36.055513,
-                    height=120.0,
-                    fade_height=240.0,
+                    radius=0.36055513,
+                    height=1.2,
+                    fade_height=2.4,
                     canvas=canvas,
                 ),
                 [
@@ -2638,7 +2629,6 @@ class TestShadowRigLive(unittest.TestCase):
             ),
             "blender": (
                 blender,
-                1.0,
                 _record(
                     "Box_shadow",
                     contact="Box_contact",
@@ -2663,11 +2653,11 @@ class TestShadowRigLive(unittest.TestCase):
             return max(min(max(abs(p[i] - q[i]) for i in range(3)) for q in b) for p in a)
 
         self.assertGreater(gap(maya, blender), 0.3, "the producers' sides must differ")
-        for producer, (want, unit_scale, record, nodes, z_up) in cases.items():
+        for producer, (want, record, nodes, z_up) in cases.items():
             with self.subTest(producer=producer):
                 glb = self._glb(
                     None,
-                    nodes=nodes + [_data_export_node(_payload([record], unit_scale=unit_scale))],
+                    nodes=nodes + [_data_export_node(_payload([record]))],
                     materials=[_plane_material("m")],
                     z_up=z_up,
                 )

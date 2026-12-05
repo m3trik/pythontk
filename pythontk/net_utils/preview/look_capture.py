@@ -34,6 +34,7 @@ import base64
 import importlib.util
 import io
 import json
+import logging
 import os
 import re
 import sys
@@ -54,6 +55,8 @@ from pythontk.core_utils.engines.lighting.light_layers import (
 from pythontk.core_utils.engines.lighting.light_predictor import LightPredictor
 from pythontk.core_utils.engines.scene_export.scene_records import SceneRecords
 from pythontk.file_utils.mesh_convert.glb.reader import GlbReader
+
+logger = logging.getLogger(__name__)
 
 
 class LookCapture:
@@ -239,7 +242,7 @@ class LookCapture:
             bakes: ``{file name: (height, width, 3) linear}`` -- atlases matched
                 to the template's maps by name stem, the probe by ``_Probe``.
             manifest: The template's ``lightmaps`` record (its probe, placed
-                in the record's units beside its ``unit_scale``).
+                in meters).
             probe: ``{"position", "box"}`` in meters overriding the record's
                 placement of the probe (a panorama taken elsewhere;
                 ``"box": None`` reads it as distant).
@@ -277,10 +280,10 @@ class LookCapture:
     @staticmethod
     def _placement(manifest: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
         """The record's probe as the viewer places it: ``{"position", "box"}``
-        in meters (each length times the record's ``unit_scale``), or ``None``."""
+        in meters, as the record states every length, or ``None``."""
         from pythontk.file_utils.mesh_convert._mesh_convert import MeshConvert
 
-        return MeshConvert._probe_in_metres(manifest)
+        return MeshConvert._probe_place(manifest)
 
     @staticmethod
     def decode(shot: str) -> "np.ndarray":
@@ -339,10 +342,10 @@ class LookCapture:
         receivers (the probe box-filtered to the copy's size plus its layer,
         for the nodes it names), ``MeshConvert.highlight_probe_layers``' layers
         drawn as ``embed_fbx_highlight_probes`` draws them. The template's own
-        probe ships its own lights drawn in already, so its environment is
-        that probe less its capture point's layer (:meth:`_raw_file_probe`):
-        each copy, like the probe sent, is built on the environment alone, as
-        the delivery builds them on the bake's raw probe."""
+        probe ships its own lights drawn in already, so the copies and the
+        probe sent are built on the environment its record names beside it
+        (:meth:`_environment`), as the delivery builds them on the bake's
+        probe as captured."""
         from pythontk.file_utils.mesh_convert._highlights import _Highlights
         from pythontk.file_utils.mesh_convert._mesh_convert import MeshConvert
 
@@ -352,7 +355,9 @@ class LookCapture:
             file_probe = self._file_probe()
             if file_probe is None:
                 return None
-            pixels = self._raw_file_probe()
+            pixels = self._environment()
+            if pixels is None:
+                return None
             # The template's own payload stays as it ships; this one is the
             # environment, the lights drawn in below.
             payload["probe"] = dict(file_probe, b64=self._half_b64(pixels))
@@ -389,56 +394,52 @@ class LookCapture:
             )
         return copies or None
 
-    def _raw_file_probe(self) -> "np.ndarray":
-        """The template's probe as the environment alone: what it ships (its
-        lights drawn in as the capture point sees them, where its record
-        names the lit probe, ``MeshConvert.HIGHLIGHT_PROBE_NAME``) less that
-        layer, drawn as the delivery drew it, clamped at 0 -- the base every
-        copy is built on (:meth:`_highlights`). :meth:`_file_probe` first."""
-        from pythontk.file_utils.mesh_convert._mesh_convert import MeshConvert
+    def _environment(self) -> Optional["np.ndarray"]:
+        """The template's probe as the environment alone -- the base every
+        copy is built on (:meth:`_highlights`): the file its record names
+        beside the lit probe (``probe.environment``) where the delivery drew
+        its lights in, else the probe itself. ``None`` where the record names
+        an environment the file does not carry, said with its cure
+        (``SceneRecords.unfound``). :meth:`_file_probe` first."""
+        name = (self.manifest.get("probe") or {}).get("environment")
+        return self._view_pixels(name) if name else self._probe_pixels
 
-        pixels = self._probe_pixels
-        manifest = self.manifest
-        lit = MeshConvert.HIGHLIGHT_PROBE_NAME.format(stem="")
-        name = SceneRecords.GLB_MEDIA.file_name((manifest.get("probe") or {}).get("map"))
-        lights = MeshConvert.lights_in_metres(manifest.get("lights"), manifest.get("unit_scale"))
-        place = self._placement(manifest)
-        if pixels is None or not name.endswith(lit) or not lights or place is None:
-            return pixels
-        C = np.asarray(place["position"], float)
-        box = place.get("box")
-        lo = np.asarray(box["min"], float) if box else None
-        hi = np.asarray(box["max"], float) if box else None
-        n = len(lights)
-        seen = MeshConvert._highlight_layer(lights, [C] * n, [1.0] * n, C, lo, hi, pixels.shape[1])
-        if seen.shape != pixels.shape:
-            return pixels
-        return np.maximum(pixels - seen, 0.0).astype(np.float32)
+    def _view_pixels(self, name: Any) -> Optional["np.ndarray"]:
+        """The image the template carries as the file *name* its ``lightmaps``
+        record names (the bufferView of that name, ``SceneRecords.GLB_MEDIA``),
+        linear RGB floats; ``None`` where it carries none, said with its cure,
+        or it decodes to nothing."""
+        from pythontk.file_utils.mesh_convert.glb.edit import GlbEdit
+
+        edit = GlbEdit.read(self.template)
+        view = SceneRecords.GLB_MEDIA.view(edit.gltf, name)
+        if view is None:
+            logger.warning(SceneRecords.unfound(SceneRecords.LIGHTMAPS, name))
+            return None
+        import cv2
+
+        spec = (edit.gltf.get("bufferViews") or [])[view]
+        start = int(spec.get("byteOffset", 0))
+        raw = bytes(edit.bin_data[start : start + int(spec["byteLength"])])
+        image = cv2.imdecode(
+            np.frombuffer(raw, np.uint8), cv2.IMREAD_UNCHANGED | cv2.IMREAD_ANYDEPTH
+        )
+        if image is None:
+            return None
+        return np.ascontiguousarray(image[..., 2::-1], np.float32)
 
     def _file_probe(self) -> Optional[Dict[str, Any]]:
         """The template's own reflection probe as a payload's (decoded once),
-        or ``None``: the file its record names, from the bufferView of that
-        name (``SceneRecords.GLB_MEDIA``), placed in meters."""
+        or ``None``: the file its record names (:meth:`_view_pixels`),
+        placed in meters."""
         if self._probe_payload is None:
             entry = self.manifest.get("probe") or {}
             place = self._placement(self.manifest)
-            from pythontk.file_utils.mesh_convert.glb.edit import GlbEdit
-
-            edit = GlbEdit.read(self.template)
-            view = SceneRecords.GLB_MEDIA.view(edit.gltf, entry.get("map"))
-            if view is None or place is None:
+            if not entry.get("map") or place is None:
                 return None
-            import cv2
-
-            spec = (edit.gltf.get("bufferViews") or [])[view]
-            start = int(spec.get("byteOffset", 0))
-            raw = bytes(edit.bin_data[start : start + int(spec["byteLength"])])
-            image = cv2.imdecode(
-                np.frombuffer(raw, np.uint8), cv2.IMREAD_UNCHANGED | cv2.IMREAD_ANYDEPTH
-            )
-            if image is None:
+            rgb = self._view_pixels(entry["map"])
+            if rgb is None:
                 return None
-            rgb = np.ascontiguousarray(image[..., 2::-1], np.float32)
             self._probe_pixels = rgb
             self._probe_payload = {
                 "width": rgb.shape[1],
@@ -602,7 +603,7 @@ class LookCapture:
     ) -> "np.ndarray":
         """A new (or re-baked) layer from a bake folder: its maps and probe swapped
         in, its lights drawn in as highlights (``layer.json``'s ``lights``, the
-        lightmap record's form), shot linear, stored with its bake and what
+        form the highlight pass draws), shot linear, stored with its bake and what
         ``layer.json`` says of it (name, kind, spec, gain, settings, lights, the
         ``scene`` save it was baked from, and an emission layer's ``target``:
         what ``LookMatch.to_rig`` scales)."""

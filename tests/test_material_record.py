@@ -123,7 +123,7 @@ class TestPbr(unittest.TestCase):
         self.assertEqual(entry["alphaMode"], "BLEND")
         self.assertEqual(len(notes), 1, notes)
         self.assertIn("a_Opacity.png", notes[0])
-        self.assertIn("colour map's alpha", notes[0])
+        self.assertIn("color map's alpha", notes[0])
         notes = []
         same = {"baseColor": "a_BaseColor.png", "opacity": "a_BaseColor.png"}
         MaterialFamilies.entry("pbr", "a", {}, same, notes=notes)
