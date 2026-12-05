@@ -67,9 +67,9 @@ class TestReading(_SidecarCase):
     """Reading is tolerant: a damaged sidecar never costs a landed payload."""
 
     def test_reads_the_sections(self):
-        self.write_sidecar({"version": 1, "materials": [{"name": "M"}]})
+        self.write_sidecar({"version": HandoffManifest.VERSION, "materials": [{"name": "M"}]})
         m = HandoffManifest.read(self.payload)
-        self.assertEqual(m.version, 1)
+        self.assertEqual(m.version, HandoffManifest.VERSION)
         self.assertEqual(m.get(HandoffManifest.MATERIALS), [{"name": "M"}])
 
     def test_accepts_the_sidecar_path_as_well_as_the_payload(self):
@@ -126,8 +126,15 @@ class TestVersions(_SidecarCase):
     """A reader says which versions it reads, and refuses any other by number."""
 
     def test_the_version_every_producer_writes(self):
-        self.assertEqual(HandoffManifest.VERSION, 4)
+        self.assertEqual(HandoffManifest.VERSION, 5)
         self.assertLessEqual(HandoffManifest.OLDEST, HandoffManifest.VERSION)
+
+    def test_a_version_4_sidecar_is_refused(self):
+        """Its lights are Blender's watts: built as statements they would be wrong."""
+        self.write_sidecar({"version": 4, "lights": [{"name": "key", "energy": 1000.0}]})
+        m = HandoffManifest.read(self.payload)
+        self.assertIn("4", m.refused or "")
+        self.assertFalse(m.carries("lights"))
 
     def test_a_version_this_reader_reads_is_not_refused(self):
         for version in range(HandoffManifest.OLDEST, HandoffManifest.VERSION + 1):
@@ -214,10 +221,10 @@ class TestBuildAndWrite(_SidecarCase):
 
     def test_write_round_trips_through_read(self):
         HandoffManifest.build(
-            version=2, format=HandoffManifest.FORMAT_PATHS, instances=[["a", "b"]]
+            version=HandoffManifest.VERSION, format=HandoffManifest.FORMAT_PATHS, instances=[["a", "b"]]
         ).write(self.payload)
         m = HandoffManifest.read(self.payload)
-        self.assertEqual(m.version, 2)
+        self.assertEqual(m.version, HandoffManifest.VERSION)
         self.assertEqual(m.format, "paths")
         self.assertEqual(m[HandoffManifest.INSTANCES], [["a", "b"]])
 

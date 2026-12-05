@@ -120,12 +120,14 @@ class HandoffManifest(_HandoffManifestInternal):
     #: (``MaterialReading.entry``), where it listed files and a channel for some.
     #: 4: a reading states its shader's values (``props``), so a conversion
     #: cached before it did is no answer for one asked now.
-    VERSION = 4
-    #: The oldest version this reader still reads: 1 and 2 hold the entry shape
-    #: before the reading, read under ``MaterialReading.from_entry``'s notice,
-    #: and this is 3 once its release removes it.  A document of any other
-    #: number is refused (:attr:`refused`).
-    OLDEST = 1
+    #: 5: a :attr:`LIGHTS` entry is a light statement by its node's path
+    #: (:class:`~pythontk.LightTransfer`), where it held Blender's watts.
+    VERSION = 5
+    #: The oldest version this reader still reads.  A hand-off is written and
+    #: read in one transfer, so both sides run one release: a version 4 light
+    #: section would build in the wrong units, and is refused with the rest.
+    #: A document of any other number is refused (:attr:`refused`).
+    OLDEST = 5
     #: Key naming which side wrote the instance groups, and therefore how their
     #: members are spelled -- :attr:`FORMAT_NAMES` or :attr:`FORMAT_PATHS`.  The
     #: instance replay's real discriminator, and the only thing that ever was: a
@@ -179,7 +181,9 @@ class HandoffManifest(_HandoffManifestInternal):
     #: carries the key, but Blender's importer makes every key LINEAR, so a
     #: hold arrived as a ramp to the next key.
     STEPPED_KEYS = "stepped_keys"
-    #: The source's lights as data, rebuilt natively on the far side.
+    #: The source's lights, each a light statement keyed by its node's path,
+    #: built by the receiving host's adapter: :class:`~pythontk.LightTransfer`
+    #: owns the entry.
     LIGHTS = "lights"
     #: The source's world / environment record (HDRI, sky dome).
     WORLD = "world"

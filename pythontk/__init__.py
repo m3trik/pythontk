@@ -362,6 +362,8 @@ DEFAULT_INCLUDE = {
         "LightStatement",
         "LightFactors",
     ],
+    # The hand-off sidecar's lights section: each light's statement by its node's path.
+    "core_utils.engines.lighting.light_transfer": ["LightTransfer", "LightMatch"],
     # The light rig engine both hosts bind (``mtk.LightRig``, ``btk.LightRig``).
     "core_utils.engines.lighting.light_rig": [
         "LightRig",
