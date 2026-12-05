@@ -65,6 +65,37 @@ class TestRead(unittest.TestCase):
         self.assertEqual(LightTransfer.read(HandoffManifest()), ([], []))
         self.assertEqual(LightTransfer.read(None), ([], []))
 
+    def test_a_bad_aim_right_or_up_axis_is_named_and_not_built(self):
+        """Each of ``aim`` and ``right`` is three finite numbers and ``axis_up``
+        is "Y" or "Z": an entry with another is named, not built, and the rest
+        read. Added: 2026-12-05"""
+        good = LightTransfer.entry(["good"], SUN, aim=(0, -1, 0), right=(1, 0, 0), axis_up="Z")
+        section = [
+            dict(LightTransfer.entry(["short"], SUN), aim=[0, -1]),
+            dict(LightTransfer.entry(["word"], SUN), right=["x", 0, 0]),
+            dict(LightTransfer.entry(["nan"], SUN), aim=[0, float("nan"), 0]),
+            dict(LightTransfer.entry(["flag"], SUN), aim=[True, 0, 0]),
+            dict(LightTransfer.entry(["text"], SUN), aim="down"),
+            dict(LightTransfer.entry(["sideways"], SUN), axis_up="X"),
+            good,
+        ]
+        entries, notices = LightTransfer.read(section)
+        self.assertEqual([e["path"] for e in entries], [["good"]])
+        self.assertEqual(len(notices), 6, notices)
+        for name, key in (("short", "aim"), ("word", "right"), ("nan", "aim"), ("flag", "aim"), ("text", "aim"), ("sideways", "axis_up")):
+            with self.subTest(entry=name):
+                said = next((n for n in notices if name in n), "")
+                self.assertIn(key, said, notices)
+                self.assertIn("not built", said)
+
+    def test_a_writer_refuses_what_the_reader_would(self):
+        """Added: 2026-12-05"""
+        for kwargs in ({"aim": (0, -1)}, {"right": (0, float("inf"), 0)}, {"axis_up": "x"}):
+            with self.subTest(**{k: repr(v) for k, v in kwargs.items()}):
+                with self.assertRaises(ValueError) as caught:
+                    LightTransfer.entry(["rig", "key"], SUN, **kwargs)
+                self.assertIn("rig|key", str(caught.exception))
+
 
 class TestMatch(unittest.TestCase):
     def test_each_statement_meets_its_node_by_path(self):
@@ -89,6 +120,22 @@ class TestMatch(unittest.TestCase):
         self.assertEqual(len(matched.notices), 2, "a node not known to be a light is not named")
         self.assertTrue(any("gone" in n for n in matched.notices))
         self.assertTrue(any("extra" in n for n in matched.notices))
+
+    def test_two_entries_on_one_path_are_named_and_neither_is_built(self):
+        """Two statements for one node would build it twice, the second over
+        the first: both are left unbuilt, named once, and the node is not
+        reported as a light without a statement. Added: 2026-12-05"""
+        entries = [
+            LightTransfer.entry(["rig", "key"], POINT),
+            LightTransfer.entry(["rig", "key"], SUN),
+            LightTransfer.entry(["rig", "fill"], POINT),
+        ]
+        arrived = {"keyNode": ("rig", "key"), "fillNode": ("rig", "fill")}
+        matched = LightTransfer.match(entries, arrived, lights=["keyNode", "fillNode"])
+        self.assertEqual([node for node, _entry in matched.pairs], ["fillNode"])
+        self.assertEqual(len(matched.notices), 1, matched.notices)
+        self.assertIn("rig|key", matched.notices[0])
+        self.assertIn("2", matched.notices[0])
 
     def test_two_nodes_on_one_path_are_named_and_neither_is_built(self):
         entries = [LightTransfer.entry(["key"], POINT)]

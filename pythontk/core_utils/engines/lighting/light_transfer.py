@@ -17,8 +17,8 @@ One entry per light the sending host's read adapter states:
   carries it).
 - ``aim``, ``right``, ``axis_up``: only on a route whose carrier loses the
   node's rotation (the FBX route: the exporter reconciles a light's axis,
-  measured): the light's -Z and local X in the sender's world axes, and
-  which of them is up.
+  measured): the light's -Z and local X in the sender's world axes, each
+  three finite numbers, and which of them is up, ``"Y"`` or ``"Z"``.
 - ``samples``: only for an input the host animates, ``{key: [[time, value],
   ...]}`` in the statement's units; a writer converts each sample as it
   converts the key's value.
@@ -28,6 +28,7 @@ the entry is declared once. Placement is the carrier node's; a light's world
 setting (a sky dome) is the ``world`` section's.
 """
 
+import math
 from typing import Any, Dict, Hashable, Iterable, List, Mapping, NamedTuple, Optional, Sequence, Tuple
 
 from pythontk.core_utils.engines.lighting.light_statement import LightStatement
@@ -41,7 +42,8 @@ class LightMatch(NamedTuple):
     #: ``(node, entry)`` in the section's order.
     pairs: List[Tuple[Any, Dict[str, Any]]]
     #: What met nothing, by name: a statement whose node did not arrive, a
-    #: light node no statement names, and a path two nodes arrived on.
+    #: light node no statement names, a path two nodes arrived on, and a
+    #: path two entries name.
     notices: List[str]
 
 
@@ -55,11 +57,39 @@ class LightTransfer(object):
     RIGHT = "right"
     AXIS_UP = "axis_up"
     SAMPLES = "samples"
+    #: The up axes an entry's ``axis_up`` names.
+    AXES_UP = ("Y", "Z")
 
     @staticmethod
     def spelled(path: Iterable[str]) -> str:
         """*path* as one name for a notice: its names joined by ``|``."""
         return "|".join(str(name) for name in path)
+
+    @classmethod
+    def _placement_problems(cls, entry: Mapping[str, Any]) -> List[str]:
+        """What is wrong with *entry*'s placement aids, each as a phrase: an
+        ``aim`` or ``right`` that is not three finite numbers, an ``axis_up``
+        that is not one of :attr:`AXES_UP`. Empty where each is absent or right."""
+        problems = []
+        for key in (cls.AIM, cls.RIGHT):
+            if key not in entry:
+                continue
+            value = entry[key]
+            if not (
+                isinstance(value, (list, tuple))
+                and len(value) == 3
+                and all(
+                    isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+                    for v in value
+                )
+            ):
+                problems.append(f"its {key} {value!r} is not three finite numbers")
+        if cls.AXIS_UP in entry and entry[cls.AXIS_UP] not in cls.AXES_UP:
+            problems.append(
+                f"its {cls.AXIS_UP} {entry[cls.AXIS_UP]!r} is not "
+                + " or ".join(repr(a) for a in cls.AXES_UP)
+            )
+        return problems
 
     @classmethod
     def entry(
@@ -83,7 +113,9 @@ class LightTransfer(object):
             samples: An animated input's ``[time, value]`` pairs by key, in the statement's units.
 
         Raises:
-            ValueError: The path is empty, or the statement does not validate (named by its path).
+            ValueError: The path is empty, the statement does not validate, or
+                a placement aid is not what the reader reads
+                (:meth:`_placement_problems`), each named by its path.
         """
         names = [str(name) for name in path]
         if not names:
@@ -96,12 +128,17 @@ class LightTransfer(object):
         out: Dict[str, Any] = {cls.PATH: names, cls.LIGHT: dict(light)}
         if hidden:
             out[cls.HIDDEN] = True
-        if aim is not None:
-            out[cls.AIM] = [float(v) for v in aim]
-        if right is not None:
-            out[cls.RIGHT] = [float(v) for v in right]
+        for key, value in ((cls.AIM, aim), (cls.RIGHT, right)):
+            if value is not None:
+                try:  # a host's vector type, or numbers of any width
+                    out[key] = [float(v) for v in value]
+                except (TypeError, ValueError):
+                    out[key] = value  # named below
         if axis_up is not None:
-            out[cls.AXIS_UP] = str(axis_up)
+            out[cls.AXIS_UP] = axis_up
+        problems = cls._placement_problems(out)
+        if problems:
+            raise ValueError(f"The light {cls.spelled(names)}: " + "; ".join(problems) + ".")
         if samples:
             out[cls.SAMPLES] = {
                 str(key): [
@@ -115,7 +152,8 @@ class LightTransfer(object):
     @classmethod
     def read(cls, source: Any) -> Tuple[List[Dict[str, Any]], List[str]]:
         """The entries of *source* (a manifest, or the section itself) that hold a
-        path and a valid statement, and a notice naming each one that does not.
+        path, a valid statement and placement aids the reader reads
+        (:meth:`_placement_problems`), and a notice naming each one that does not.
 
         Returns:
             tuple: ``(entries, notices)``.
@@ -142,6 +180,12 @@ class LightTransfer(object):
                     + "); it was not built."
                 )
                 continue
+            problems = cls._placement_problems(raw)
+            if problems:
+                notices.append(
+                    f"The light {cls.spelled(path)}: " + "; ".join(problems) + "; it was not built."
+                )
+                continue
             entries.append(dict(raw))
         return entries, notices
 
@@ -164,19 +208,33 @@ class LightTransfer(object):
 
         Returns:
             LightMatch: the pairs, and a notice for each statement without its
-            node, each light node without a statement, and each path two nodes
-            arrived on (neither of which is built).
+            node, each light node without a statement, each path two nodes
+            arrived on and each path two entries name (none of which is built,
+            the node built twice otherwise, the second over the first).
         """
         by_path: Dict[Tuple[str, ...], List[Any]] = {}
         for node, path in arrived.items():
             by_path.setdefault(tuple(str(name) for name in path), []).append(node)
+        named: Dict[Tuple[str, ...], int] = {}
+        for entry in entries:
+            path = tuple(str(name) for name in entry[cls.PATH])
+            named[path] = named.get(path, 0) + 1
         pairs: List[Tuple[Any, Dict[str, Any]]] = []
         notices: List[str] = []
         met = set()
+        said = set()
         for entry in entries:
             path = tuple(str(name) for name in entry[cls.PATH])
             nodes = by_path.get(path, [])
-            if not nodes:
+            if named[path] > 1:
+                met.update(nodes)  # stated, though twice: not unstated
+                if path not in said:
+                    said.add(path)
+                    notices.append(
+                        f"{named[path]} light entries name {cls.spelled(path)}; "
+                        f"{'neither' if named[path] == 2 else 'none'} was built."
+                    )
+            elif not nodes:
                 notices.append(f"The light {cls.spelled(path)} did not arrive; it was not built.")
             elif len(nodes) > 1:
                 notices.append(
