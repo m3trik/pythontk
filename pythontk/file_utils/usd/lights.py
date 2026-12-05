@@ -248,7 +248,18 @@ class _UsdLightPassInternal:
 
 class UsdLightPass(HelpMixin, _UsdLightPassInternal):
     """Each light a USD layer holds made the light its statement states
-    (module docstring): :meth:`apply` on a file, :meth:`author` on a stage."""
+    (module docstring): :meth:`apply` on a file, :meth:`author` on a stage.
+
+    Weighed and not adopted (CODE_STANDARD section 15):
+
+    * Each host exporter's own extension point (an export chaser, an export
+      hook run as the exporter writes): one per host, so two writers of one
+      statement to keep alike; one pass over the written file is one writer
+      for every host, on the USD library the host's own export runs on.
+    * Switching the exporter's light writer off and writing each light whole
+      here: the export then drops the light's transform too (measured), so
+      the exporter keeps writing the node and the pass writes its light.
+    """
 
     #: USD's name for linear Rec.709 (``GfColorSpaceNames->LinearRec709``
     #: from USD 25.05), the color space a light's color is stated in.
