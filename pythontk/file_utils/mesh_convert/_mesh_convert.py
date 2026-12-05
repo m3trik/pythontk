@@ -541,7 +541,11 @@ class MeshConvert(HelpMixin):
                            ``"lightmaps"`` (:meth:`lightmap_report`
                            -- what the manifest wanted of THIS file against
                            what bound) and ``"data_export"`` (the channel keys
-                           the overlay replaced; set when one was given), and
+                           the overlay replaced; set when one was given),
+                           ``"lights_left_out"`` (the nodes whose light the
+                           GLB does not carry, :meth:`strip_glb_baked_lights`:
+                           the caller names them, :attr:`LIGHTS_LEFT_OUT`;
+                           without a report this call does) and
                            ``"timings"`` -- seconds spent in ``"fbx2gltf"``
                            (staging the input, the converter, placing its
                            GLB) and in ``"passes"`` (the edit session every
@@ -1108,19 +1112,24 @@ class MeshConvert(HelpMixin):
         """
         return cls._lightmaps.lit_nodes(gltf)
 
+    #: How a GLB build names the lights it left out, once per file
+    #: (``{names}``): :meth:`fbx_to_glb` in its report, else its log.
+    LIGHTS_LEFT_OUT = _Lightmaps.LIGHTS_LEFT_OUT
+
     @classmethod
     def strip_glb_baked_lights(cls, glb: GlbTarget) -> List[str]:
-        """Drop every ``KHR_lights_punctual`` light from a lightmapped GLB.
+        """Drop every ``KHR_lights_punctual`` light from a GLB, the channels
+        animating them with them; the nodes stay.
 
-        A lightmap already holds every light in the scene -- the bake renders
-        all of them -- so a light that also ships is counted twice, and the
-        second time without a shadow: twelve bake spots reached a
-        moody room's GLB through a saved FBX preset with lights on, and the
-        floor under the table read 3x its baked value in WebXR (2026-10-16).
-        Keyed on the file's ``lightmaps`` record: a GLB it lights nothing in
-        (:meth:`lit_nodes` -- no record, one of another version, or none of its
-        objects here with its map) keeps its lights, which are then its only
-        lighting.
+        A delivery GLB states no light (the scene data design's decision):
+        the extension would state each light a second time, in the
+        exporter's units, with no area light, exposure or color temperature,
+        and nothing reads it -- the viewer lights by the lightmaps, Unity
+        reads the FBX's native lights. A lightmapped file's light also lands
+        on its own bake, without a shadow: twelve bake spots reached a moody
+        room's GLB through a saved FBX preset with lights on, and the floor
+        under the table read 3x its baked value in WebXR (2026-10-16). Said
+        by the caller, once per file (:attr:`LIGHTS_LEFT_OUT`).
 
         Returns:
             The names of the nodes that carried a light, in file order.

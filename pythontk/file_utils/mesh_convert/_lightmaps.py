@@ -195,11 +195,15 @@ class _Lightmaps:
             "out_of_scope": len(coverage.get("absent", [])),
         }
 
+    #: How a GLB build names the lights it left out, once per file.
+    LIGHTS_LEFT_OUT = (
+        "GLB: carries no light; left out {names} (a delivery GLB states none: "
+        "the lightmaps carry their light, the FBX its native lights)."
+    )
+
     def strip_glb_baked_lights(self, glb: GlbTarget) -> List[str]:
         with self._mc.open_glb(glb) as edit:
             gltf = edit.gltf
-            if not self.lit_nodes(gltf):
-                return []
             key = "KHR_lights_punctual"
             carried = []
             for index, node in enumerate(gltf.get("nodes") or []):
@@ -240,13 +244,10 @@ class _Lightmaps:
                 if GlbEdit.drop_orphaned_accessors(edit, released):
                     GlbEdit.compact_bin(edit)
                 self._mc.prune_glb_animations(edit)
-            logger.info(
-                "Baked lights: %d light node(s) dropped from the lightmapped GLB "
-                "-- their light is already in the lightmaps (%s)%s.",
-                len(carried),
-                ", ".join(carried[:8]) + (" ..." if len(carried) > 8 else ""),
-                f", with the {animated} channel(s) animating them" if animated else "",
-            )
+                logger.debug(
+                    "GLB: the %d channel(s) animating its lights went with them.",
+                    animated,
+                )
             return carried
 
     def apply_glb_lightmaps(

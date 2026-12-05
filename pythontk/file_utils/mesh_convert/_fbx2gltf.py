@@ -697,13 +697,20 @@ class _Fbx2Gltf:
                         store.cleanup(force=True)
                     if coverage is not None:
                         report["lightmaps"] = self._mc.lightmap_report(coverage, bound)
-                # Unconditional and self-feeding: whichever pass or publisher left
-                # the lightmaps record, a shipped light would land on top of its
-                # own bake.
+                # Unconditional: a delivery GLB states no light, and one over
+                # a bake would land on top of its own lightmap. Named once:
+                # in the report a caller says it from, else here.
                 try:
-                    self._mc.strip_glb_baked_lights(edit)
+                    left_out = self._mc.strip_glb_baked_lights(edit)
                 except Exception as exc:  # noqa: BLE001
-                    logger.warning("GLB baked-light strip skipped: %s", exc)
+                    logger.warning("GLB light strip skipped: %s", exc)
+                    left_out = []
+                if report is not None:
+                    report["lights_left_out"] = list(left_out)
+                elif left_out:
+                    logger.info(
+                        self._mc.LIGHTS_LEFT_OUT.format(names=", ".join(left_out))
+                    )
                 # After the lightmaps, whose media writer it shares: the
                 # record as it stands and every file it names, by name, so
                 # no later pass can renumber what it carries. Unconditional

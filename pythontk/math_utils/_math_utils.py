@@ -46,6 +46,13 @@ class MathUtils(
         "yd": 91.44,
         "mi": 160934.4,
     }
+    #: Radians in one of each angle unit (1 unit -> N radians).
+    ANGLE_UNIT_RADIANS = {
+        "rad": 1.0,
+        "deg": math.pi / 180.0,
+        "min": math.pi / 10800.0,
+        "sec": math.pi / 648000.0,
+    }
 
     @staticmethod
     def eval_expression(expression: str) -> str:
@@ -172,6 +179,26 @@ class MathUtils(
         """
         factor = cls.LENGTH_UNIT_FACTORS.get(str(unit).lower())
         return default if factor is None else factor / 100.0
+
+    @classmethod
+    def radians_per_unit(
+        cls, unit: str, default: Optional[float] = None
+    ) -> Optional[float]:
+        """Radians in one *unit* (an :attr:`ANGLE_UNIT_RADIANS` key, any case):
+        the one angle table each host's units read.
+
+        Parameters:
+            unit (str): rad, deg, min or sec.
+            default (float, optional): What an unknown unit answers.
+
+        Returns:
+            float | None: Radians per *unit*, or *default*.
+
+        Example:
+            MathUtils.radians_per_unit("deg")  -> 0.017453...
+        """
+        factor = cls.ANGLE_UNIT_RADIANS.get(str(unit).lower())
+        return default if factor is None else factor
 
     @staticmethod
     def calculate_uv_padding(

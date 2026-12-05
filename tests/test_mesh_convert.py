@@ -13588,7 +13588,7 @@ class TestBakedLightsLeaveTheGlb(unittest.TestCase):
         self.tmp = artifacts.dir_path()
         self.addCleanup(artifacts.cleanup)
 
-    def _prebuilt(self, lightmapped, version=None):
+    def _prebuilt(self, lightmapped, version=None, name="prebuilt"):
         gltf = {
             "asset": {"version": "2.0"},
             "scenes": [{"nodes": [0, 1]}],
@@ -13608,7 +13608,7 @@ class TestBakedLightsLeaveTheGlb(unittest.TestCase):
         if lightmapped:
             record = _lightmaps_record("ROOM", version=version)
             gltf["extras"] = {SceneRecords.LIGHTMAPS.key: record}
-        path = _write_glb_file(os.path.join(self.tmp, "prebuilt.glb"), gltf)
+        path = _write_glb_file(os.path.join(self.tmp, f"{name}.glb"), gltf)
         return _ride_media(path, ["ROOM_LM.exr"]) if lightmapped else path
 
     @staticmethod
@@ -13689,36 +13689,77 @@ class TestBakedLightsLeaveTheGlb(unittest.TestCase):
         report = GltfValidator.validate(path, gltf_validator())
         self.assertEqual(report["issues"]["numErrors"], 0, GltfValidator.messages(report, 0))
 
-    def test_an_unbaked_glb_keeps_its_lights(self):
+    def test_an_unbaked_glb_ships_no_light_either(self):
+        """A delivery GLB states no light, baked or not: KHR_lights_punctual
+        would state each light a second time, in the exporter's units, with no
+        area light, exposure or temperature, and nothing reads it (the viewer
+        lights by the lightmaps, Unity reads the FBX). The node stays.
+        Changed: 2026-12-05 (an unbaked GLB kept its lights)"""
         gltf = self._converted(lightmapped=False)
-        self.assertEqual(len(gltf["extensions"]["KHR_lights_punctual"]["lights"]), 1)
-        self.assertIn("KHR_lights_punctual", gltf["nodes"][0]["extensions"])
+        self.assertNotIn("KHR_lights_punctual", gltf.get("extensions") or {})
+        self.assertNotIn("KHR_lights_punctual", gltf.get("extensionsUsed") or [])
+        for node in gltf["nodes"]:
+            self.assertNotIn("KHR_lights_punctual", node.get("extensions") or {})
+        self.assertEqual([n["name"] for n in gltf["nodes"]], ["KEY", "ROOM"])
 
-    def test_a_record_lighting_nothing_here_strips_no_light(self):
-        """Keyed on what the record lights IN THIS FILE: a record whose map
-        rides nothing here (a node of the file it names, but its bake not
-        shipped) leaves the file its lights -- then its only lighting.
-        Added: 2026-11-07"""
-        path = self._prebuilt(lightmapped=True)
-        with MeshConvert.open_glb(path) as edit:
+    def test_whatever_its_record_states_a_glb_ships_no_light(self):
+        """No record, a record whose maps ride nothing here, one of another
+        version: each GLB loses its lights alike. Changed: 2026-12-05 (each
+        kept them)"""
+        bare = self._prebuilt(lightmapped=False, name="bare")
+        unshipped = self._prebuilt(lightmapped=True, name="unshipped")
+        with MeshConvert.open_glb(unshipped) as edit:
             for view in edit.gltf["bufferViews"]:
                 view.pop(SceneRecords.GLB_MEDIA.name, None)
             edit.dirty = True
-        self.assertEqual(MeshConvert.strip_glb_baked_lights(path), [])
-
-    def test_a_block_of_another_version_strips_no_light(self):
-        """The lightmaps are read off the record in its current schema alone
-        (``SceneRecords.glb_block``): a file whose record is another version --
-        an older one too -- keeps its lights until it is re-exported, rather
-        than losing them to a guess. Added: 2026-10-20"""
         current = SceneRecords.LIGHTMAPS.version
+        cases = {"no record": bare, "maps not shipped": unshipped}
         for version in (current - 1, current + 1):
-            with self.subTest(version=version):
-                path = self._prebuilt(lightmapped=True, version=version)
-                self.assertEqual(MeshConvert.strip_glb_baked_lights(path), [])
-                self.assertIn(
+            cases[f"version {version}"] = self._prebuilt(
+                lightmapped=True, version=version, name=f"v{version}"
+            )
+        for label, path in cases.items():
+            with self.subTest(label):
+                self.assertEqual(MeshConvert.strip_glb_baked_lights(path), ["KEY"])
+                self.assertNotIn(
                     "KHR_lights_punctual", self._gltf(path).get("extensions") or {}
                 )
+
+    def test_the_conversion_names_each_light_it_leaves_out_once(self):
+        """Once per file: in the conversion's report when the caller asks for
+        one (``GlbPipeline`` says it in the caller's log), else in this
+        module's log. Added: 2026-12-05"""
+        logger = logging.getLogger("pythontk.file_utils.mesh_convert")
+        said = []
+
+        class Heard(logging.Handler):
+            def emit(self, record):
+                said.append(record.getMessage())
+
+        heard, level = Heard(level=logging.INFO), logger.level
+        logger.addHandler(heard)
+        logger.setLevel(logging.INFO)
+        self.addCleanup(logger.removeHandler, heard)
+        self.addCleanup(logger.setLevel, level)
+        report = {}
+        _convert_prebuilt(self.tmp, self._prebuilt(lightmapped=False), report=report)
+        self.assertEqual(report["lights_left_out"], ["KEY"])
+        self.assertFalse([line for line in said if "KEY" in line], "the caller says it")
+        _convert_prebuilt(self.tmp, self._prebuilt(lightmapped=False))
+        named = [line for line in said if "KEY" in line]
+        self.assertEqual(len(named), 1, said)
+
+    def test_a_glb_with_no_light_names_none(self):
+        """Nothing left out, nothing said. Added: 2026-12-05"""
+        path = self._prebuilt(lightmapped=False)
+        with MeshConvert.open_glb(path) as edit:
+            del edit.gltf["nodes"][0]["extensions"]
+            del edit.gltf["extensions"]
+            del edit.gltf["extensionsUsed"]
+            edit.dirty = True
+        report = {}
+        _convert_prebuilt(self.tmp, path, report=report)
+        self.assertEqual(report["lights_left_out"], [])
 
 
 class TestMaterialsRecord(unittest.TestCase):
