@@ -20,7 +20,8 @@ metallic wired other than as glTF reads them packed into one image). Static,
 and meshes only: time samples (a value is read at its default, else at its
 first sample), subdivision (a subdivision surface is its control cage),
 skeletons, point instancers, other shapes (implicit ones, curves, points),
-cameras and lights are not carried, and said. The scratch a conversion writes
+cameras, lights and records (``userProperties:`` values) are not carried, and
+said once per file, each light and record by its path. The scratch a conversion writes
 (the expanded LOD layers, the packed maps) is removed once the GLB is written.
 
 Weighed (2026-12-02): ``usd2gltf`` (MIT; skips instance proxies, reads no
@@ -472,9 +473,8 @@ class _UsdToGlb:
                 or prim.IsA(UsdSkel.Root)
                 or prim.IsA(UsdSkel.Skeleton)
                 or prim.IsA(UsdGeom.Camera)
-                or prim.HasAPI(UsdLux.LightAPI)
                 or (prim.IsA(UsdGeom.Gprim) and not prim.IsA(UsdGeom.Mesh))  # a shape, curves, points
-            ):
+            ):  # a light is named by its path below
                 skipped.add(prim.GetTypeName())
             node: Dict[str, Any] = {"name": prim.GetDisplayName() or prim.GetName()}
             local = np.eye(4)
@@ -507,6 +507,18 @@ class _UsdToGlb:
             visit(top, None)
         if skipped:
             logger.warning(f"usd_to_glb: {usd_path} holds {', '.join(sorted(skipped))}: not carried (a node stands where each was).")
+        # Lights and records (a ``userProperties:`` value: a host's custom
+        # attribute, a data_export carrier's record) are named by path, every
+        # prim read -- one under a scope that draws nothing has no node.
+        lights, records = [], []
+        for prim in stage.Traverse(predicate):
+            if prim.HasAPI(UsdLux.LightAPI):
+                lights.append(f"{prim.GetPath()} ({prim.GetTypeName()})")
+            records.extend(str(a.GetPath()) for a in prim.GetAuthoredAttributes() if a.GetName().startswith("userProperties:"))
+        if lights:
+            logger.warning(f"usd_to_glb: {usd_path} holds lights, not carried: {', '.join(lights)}.")
+        if records:
+            logger.warning(f"usd_to_glb: {usd_path} holds records (userProperties), not carried: {', '.join(records)}.")
         if cages:
             logger.warning(f"usd_to_glb: {usd_path} holds {', '.join(sorted(cages))} subdivision surfaces: each written as its control cage, not subdivided.")
         if sampled:

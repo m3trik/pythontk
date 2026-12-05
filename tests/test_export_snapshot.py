@@ -602,7 +602,10 @@ class TestWriterUnits(_Case):
         self.assertEqual(unit("blender", "fbx", 0.01, {"apply_unit_scale": False}), 1.0)
         self.assertAlmostEqual(unit("blender", "fbx", 0.01, {"global_scale": 2.0}), 0.02)
         self.assertEqual(unit("blender", "gltf", 0.01), 1.0)
-        self.assertEqual(unit("blender", "usd", 0.01, {"convert_scene_units": "CENTIMETERS"}), 1.0)
+        # blendertk's USD export states the scene's unit (2026-12-04: one BU
+        # was one meter whatever the scene said), unless told not to.
+        self.assertEqual(unit("blender", "usd", 0.01, {"convert_scene_units": "CENTIMETERS"}), 0.01)
+        self.assertEqual(unit("blender", "usd", 0.01, {"apply_unit_scale": False}), 1.0)
         with self.assertRaises(KeyError):
             unit("maya", "obj", 0.01)
 

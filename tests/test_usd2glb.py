@@ -661,6 +661,31 @@ class TestWhatTheStageStates(unittest.TestCase):
         self.assertEqual(len(lines), 1, said.output)
         self.assertIn("control cage", lines[0])
 
+    def test_each_light_and_record_left_out_is_named_once(self):
+        """The GLB carries no light and no record (a ``userProperties:``
+        value): each is named by its path, once per conversion -- a light
+        under a scope that draws nothing included (2026-12-04: a light was
+        said only by its kind, one under such a scope and every record not
+        at all)."""
+        from pxr import Sdf, UsdGeom, UsdLux
+
+        stage, path = self._stage("lights_records")
+        self._mesh(stage, "/root/box")
+        UsdLux.SphereLight.Define(stage, "/root/key")
+        UsdGeom.Scope.Define(stage, "/lights")
+        UsdLux.DistantLight.Define(stage, "/lights/sun")
+        carrier = UsdGeom.Xform.Define(stage, "/data_export").GetPrim()
+        carrier.CreateAttribute("userProperties:shots", Sdf.ValueTypeNames.String).Set("{}")
+        stage.GetPrimAtPath("/root/box").CreateAttribute("userProperties:part_id", Sdf.ValueTypeNames.Int).Set(7)
+        stage.GetRootLayer().Save()
+        with self.assertLogs("pythontk.file_utils.mesh_convert._usd2glb", "WARNING") as said:
+            self._convert(path, "lights_records")
+        text = "\n".join(said.output)
+        for name in ("/root/key", "/lights/sun", "/data_export.userProperties:shots", "/root/box.userProperties:part_id"):
+            self.assertEqual(text.count(name), 1, f"{name}: {said.output}")
+        self.assertIn("SphereLight", text)
+        self.assertIn("DistantLight", text)
+
     def test_the_expanded_copy_of_a_layered_stage_is_removed(self):
         """Each conversion of a stage with LOD sets left the whole expanded copy
         of its layers in the temp folder."""
