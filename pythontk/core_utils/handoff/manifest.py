@@ -156,6 +156,11 @@ class HandoffManifest(_HandoffManifestInternal):
     #: imports as a Maya locator and every USD Xform as a shapeless transform, so
     #: the author's intent has to travel beside the carrier.
     EMPTIES = "empties"
+    #: An :attr:`EMPTIES` entry's field naming the Maya node type the Empty
+    #: stands for (``locator`` / ``group``), and the custom property the Blender
+    #: side keeps it in on the Empty: stamped from :attr:`TRANSFORMS` on
+    #: arrival, sent back from there.  Not a section.
+    NODE_TYPE_KEY = "maya_node_type"
     #: ``{node: type}`` -- Maya group / locator identity for the Empties going the
     #: other way.
     TRANSFORMS = "transforms"

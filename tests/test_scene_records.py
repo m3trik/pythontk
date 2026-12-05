@@ -3538,6 +3538,23 @@ class TestPublishedContract(SceneRecordsCase):
 
         self.assertEqual(MeshConvert.CURVE_PROXY_MARKER, SR.TRANSPORT.marker)
 
+    def test_the_viewer_reads_pointer_channels_by_the_declared_transport(self):
+        """The viewer's ``kernel/animation.js`` cannot import the declaration,
+        so the extension it reads each pointer channel through is held to
+        ``TRANSPORT.glb`` here. Added: 2026-12-04"""
+        import re
+
+        import pythontk
+
+        js = pathlib.Path(pythontk.__file__).parent.joinpath(
+            "net_utils", "preview", "kernel", "animation.js"
+        )
+        read = re.findall(
+            r"\.extensions\?\.(\w+)\?\.pointer", js.read_text(encoding="utf-8")
+        )
+        self.assertTrue(read, "animation.js reads no pointer channel any more")
+        self.assertEqual(set(read), {SR.TRANSPORT.glb})
+
 
 class TestGlbMedia(unittest.TestCase):
     """``SceneRecords.GLB_MEDIA``: how each file a record a GLB carries

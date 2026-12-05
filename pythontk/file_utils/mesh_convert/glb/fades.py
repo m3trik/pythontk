@@ -58,9 +58,10 @@ __all__ = ["GlbFades", "PointerChannel", "CHANNELS"]
 
 logger = logging.getLogger(__name__)
 
-#: The extension this pass writes. Declared in ``extensionsUsed`` only: a
-#: viewer without it must still open the file and simply not animate.
-EXTENSION = "KHR_animation_pointer"
+#: The extension this pass writes (the transport's GLB carrier). Declared in
+#: ``extensionsUsed`` only: a viewer without it must still open the file and
+#: simply not animate.
+EXTENSION = SceneRecords.TRANSPORT.glb
 #: Where a material's emission above 1 lives (glTF caps ``emissiveFactor`` at 1).
 STRENGTH = "KHR_materials_emissive_strength"
 #: The alpha channel's target, kept under its historical name. The alpha is the

@@ -28,7 +28,8 @@ from typing import Dict, List, Optional, Sequence, Tuple, Union
 
 from pythontk.core_utils.engines.scene_export.export_profile import ExportProfile
 from pythontk.core_utils.engines.scene_export.handoff_record import HandoffRecord
-from pythontk.core_utils.engines.scene_export.scene_records import SceneRecords
+from pythontk.core_utils.engines.scene_export.scene_records import SceneRecords, Scope
+from pythontk.core_utils.engines.scene_export.scene_store import SceneStoreBase
 from pythontk.file_utils._file_utils import FileUtils
 from pythontk.file_utils.mesh_convert._mesh_convert import MeshConvert
 from pythontk.file_utils.mesh_convert.fbx_file import FbxFile
@@ -131,7 +132,7 @@ class _ExportVerifierInternal:
             ``(clip names, problem)``; ``([], None)`` when the scene declares
             no shots (a file of one whole-timeline take).
         """
-        export = (sidecar or {}).get("data_export") or {}
+        export = (sidecar or {}).get(SceneStoreBase.name(Scope.DELIVERABLE)) or {}
         record = export.get(SceneRecords.SHOTS.key) if isinstance(export, dict) else None
         if not record:
             return [], None
@@ -153,7 +154,7 @@ class _ExportVerifierInternal:
         """The scene's frame rate, as the exporter recorded it: the
         ``animation`` record's (the ``audio`` and ``render_effects`` records
         state no frame and no rate)."""
-        export = (sidecar or {}).get("data_export") or {}
+        export = (sidecar or {}).get(SceneStoreBase.name(Scope.DELIVERABLE)) or {}
         for channel in (SceneRecords.SHOTS.key,):
             rate = (export.get(channel) or {}).get("fps")
             try:
@@ -989,7 +990,7 @@ class ExportVerifier(_ExportVerifierInternal):
         if not rate:
             return [Finding(SKIP, name, "no FBX that states a time mode")]
         stated = []
-        export = (self.sidecar or {}).get("data_export") or {}
+        export = (self.sidecar or {}).get(SceneStoreBase.name(Scope.DELIVERABLE)) or {}
         held = export.get(SceneRecords.SHOTS.key) if isinstance(export, dict) else None
         if isinstance(held, dict) and SceneRecords.SHOTS.is_current(held):
             stated.append(("the sidecar's record", held.get("fps")))

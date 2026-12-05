@@ -34,6 +34,7 @@ from pythontk.core_utils.engines.scene_export.scene_records import (
     SceneRecords,
     Scope,
 )
+from pythontk.core_utils.handoff.manifest import HandoffManifest
 
 logger = logging.getLogger(__name__)
 
@@ -149,8 +150,8 @@ class RecordTransfer:
     """
 
     #: The hand-off sidecar section a portable record rides when it names no
-    #: section of its own (``HandoffManifest.RECORDS``).
-    RECORDS_SECTION = "records"
+    #: section of its own.
+    RECORDS_SECTION = HandoffManifest.RECORDS
 
     def __init__(
         self,

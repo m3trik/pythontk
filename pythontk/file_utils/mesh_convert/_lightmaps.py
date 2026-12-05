@@ -35,7 +35,8 @@ class _Lightmaps:
     """
 
     #: Per-object bake marker, riding the same FBX user-property channel as the
-    #: record (each host's ``LightmapBaker.LIGHTMAP_INFO_ATTR``).
+    #: record: its one declaration (``MeshConvert.LIGHTMAP_INFO_KEY``), which
+    #: each host's ``LightmapRecords`` keeps under its own name.
     LIGHTMAP_INFO_KEY = "lightmapInfo"
 
     def __init__(self, mc: type) -> None:

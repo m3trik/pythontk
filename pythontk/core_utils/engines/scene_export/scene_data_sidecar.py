@@ -650,7 +650,7 @@ class SceneDataSidecarBase:
         if last_diff:
             payload["hierarchy"]["last_diff"] = last_diff
         if data:
-            payload["data_export"] = data
+            payload[ptk.SceneStoreBase.name(ptk.Scope.DELIVERABLE)] = data
 
         # tmp-then-replace is not just atomicity: a hidden file rejects
         # open('w') outright on Windows, so the manifest can never be written
@@ -743,7 +743,7 @@ class SceneDataSidecarBase:
         data = cls._load_record(export_path, base_stem=base_stem)
         if data is None:
             return None
-        section = data.get("data_export")
+        section = data.get(ptk.SceneStoreBase.name(ptk.Scope.DELIVERABLE))
         return section if isinstance(section, dict) else None
 
     # ------------------------------------------------------------------

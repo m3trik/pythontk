@@ -85,6 +85,7 @@ from typing import (
     Union,
 )
 
+from pythontk.core_utils.handoff.manifest import HandoffManifest
 from pythontk.iter_utils._iter_utils import IterUtils
 
 logger = logging.getLogger(__name__)
@@ -1694,7 +1695,7 @@ class SceneRecords:
         envelope=False,
         merge=Merge.CODEC,
         portable=True,
-        section="shots",
+        section=HandoffManifest.SHOTS,
     )
     KEY_STASH = RecordSpec(
         "key_stash",

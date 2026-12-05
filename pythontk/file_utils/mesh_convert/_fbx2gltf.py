@@ -782,10 +782,11 @@ class _Fbx2Gltf:
                     if faded:
                         logger.info(
                             "Render effects: %d node(s) and %d material(s) "
-                            "animated by %d KHR_animation_pointer channel(s).",
+                            "animated by %d %s channel(s).",
                             faded["nodes"],
                             faded["materials"],
                             faded["channels"],
+                            SceneRecords.TRANSPORT.glb,
                         )
                 # After every pass that writes a take's channels, before the
                 # prune: a take clip whose channels end before its take does,
@@ -1283,7 +1284,7 @@ class _Fbx2Gltf:
         """``the <path> channel of node '<name>'`` for a channel *target* (a
         KHR_animation_pointer one by its pointer), as a report names it."""
         pointer = (
-            (target.get("extensions") or {}).get("KHR_animation_pointer") or {}
+            (target.get("extensions") or {}).get(SceneRecords.TRANSPORT.glb) or {}
         ).get("pointer")
         node = target.get("node")
         if pointer and node is None:
