@@ -16,7 +16,8 @@ The graph::
 A node's ``kind`` is one of :attr:`MaterialWalk.KINDS`: an ``image`` (its
 ``file``; ``tiles`` for a tiled one, the file then holding the tile token), a
 ``separate`` (a channel split), an ``invert``, a ``normal_map``, a ``bump``, a
-``mix`` (two inputs into one, by a ``factor``), a ``pass`` (a node that hands on what it is
+``mix`` (two inputs into one, by a ``factor``), a ``multiply`` (two inputs,
+one times the other), a ``pass`` (a node that hands on what it is
 given: a reroute, or a correction no reading states), a ``group`` (a host's
 sub-network whose one image, ``file``, reaches its output; a dump that can
 open a group lists its nodes instead) and the ``shader``, whose inputs are the
@@ -34,7 +35,12 @@ alpha) and a scale and bias (an ``invert`` is -1 and 1; two cancel). A
 normal's alone: another input fed through a bump has no map); the normal it
 perturbs is still the normal's, read as a map of its own. A ``mix`` one
 image feeds is that image's map; one two feed, or one whose factor a node
-drives (a mask), is no map. What it
+drives (a mask), is no map. A ``multiply`` reads as a mix does, but into the
+base color: there a shader with no occlusion input is given one, so of its
+two images the one its host reads as data (an image's ``data``) is the
+``ambientOcclusion`` map and the other the base color's; where the occlusion
+is over no image, what the multiply's other input holds (its ``values``) is
+the base color's value. Two images of one sort are no map. What it
 cannot state as one image on one channel (two images mixed, a kind it does
 not know, an input nothing feeds, a channel read from more than one image) it
 lists in the reading's ``unread``, by channel, and states no map for.
@@ -55,9 +61,9 @@ says which input of a shader holds which value, so one row reads a shader's
 values (:meth:`MaterialWalk.graph`) and sets them (:meth:`MaterialWalk.inputs`).
 
 Weighed (CODE_STANDARD section 15): a MaterialX document as the walk's input.
-The walk needs its nine kinds, which a host's dump maps its own nodes onto
+The walk needs its ten kinds, which a host's dump maps its own nodes onto
 with a small table; MaterialX would be a new dependency of pythontk (numpy and
-Pillow are its only ones) for the same nine nodes. What the walk returns is
+Pillow are its only ones) for the same ten nodes. What the walk returns is
 in the open terms (:class:`~pythontk.MaterialReading`).
 """
 
@@ -70,7 +76,7 @@ class MaterialWalk:
     """Reads a material's graph, as data, into a ``MaterialReading``."""
 
     #: The abstract node kinds a graph is drawn in.
-    KINDS = ("image", "separate", "invert", "normal_map", "bump", "mix", "pass", "group", "shader")
+    KINDS = ("image", "separate", "invert", "normal_map", "bump", "mix", "multiply", "pass", "group", "shader")
 
     #: The outputs a node of each kind has; a shader has none. An image's
     #: ``r``, ``g`` and ``b`` are for a host whose image node gives each
@@ -82,6 +88,7 @@ class MaterialWalk:
         "normal_map": ("out",),
         "bump": ("out",),
         "mix": ("out",),
+        "multiply": ("out",),
         "pass": ("out",),
         "group": ("out",),
         "shader": (),
@@ -89,7 +96,8 @@ class MaterialWalk:
 
     #: The inputs a node of each kind takes; a shader's are logical channels.
     #: A bump's ``in`` is its height; its ``normal`` is a normal it perturbs.
-    #: A mix's ``factor`` is how much of ``b`` it takes.
+    #: A mix's ``factor`` is how much of ``b`` it takes; a multiply's, how
+    #: much of the product.
     INPUTS: Dict[str, Tuple[str, ...]] = {
         "image": (),
         "separate": ("in",),
@@ -97,9 +105,15 @@ class MaterialWalk:
         "normal_map": ("in",),
         "bump": ("in", "normal"),
         "mix": ("a", "b", "factor"),
+        "multiply": ("a", "b", "factor"),
         "pass": ("in",),
         "group": (),
     }
+
+    #: The channel a data image multiplied into it is no map of, by the
+    #: channel that image is then: the occlusion a shader with no input for
+    #: one is given through its base color.
+    MULTIPLIED: Dict[str, str] = {"baseColor": "ambientOcclusion"}
 
     #: What a host's table (:meth:`graph`) calls the nodes of a group's own
     #: tree where it meets the graph around it: they are joins, never nodes
@@ -129,10 +143,11 @@ class MaterialWalk:
         Returns:
             A ``MaterialReading``'s mapping: ``name``, ``family``, ``maps``,
             ``props`` (the shader's own values, less each on a channel a map
-            drives, under those given) when there are any, and ``unread``
-            when something was.
+            drives, and a value a node before the shader holds for it, under
+            those given) when there are any, and ``unread`` when something
+            was.
         """
-        found, unread = cls._maps(graph)
+        found, unread, flat = cls._maps(graph)
         reading: Dict[str, Any] = {"name": name, "family": family, "maps": [stated for stated, _ in found]}
         channels = MaterialFamilies.VALUE_CHANNELS.get(family) or {}
         driven = {stated["channel"] for stated, _ in found}
@@ -141,6 +156,9 @@ class MaterialWalk:
             if node.get("kind") == "shader":
                 held.update(node.get("props") or {})
         held = {value: number for value, number in held.items() if channels.get(value) not in driven}
+        for value, channel in channels.items():
+            if channel in flat and channel not in driven and flat[channel][0] is not None:
+                held[value] = flat[channel][0]
         held.update(props or {})
         if held:
             reading["props"] = held
@@ -157,9 +175,47 @@ class MaterialWalk:
         return {stated["channel"]: node_id for stated, node_id in cls._maps(graph)[0]}
 
     @classmethod
-    def _maps(cls, graph: Mapping[str, Any]) -> Tuple[List[Tuple[Dict[str, Any], Any]], List[str]]:
-        """``(maps, unread)`` of *graph*: each map with the id of its image
-        node, and a sentence for each channel no map is stated for."""
+    def holders(
+        cls,
+        graph: Mapping[str, Any],
+        row: Optional[Mapping[str, Any]],
+        props: Optional[Mapping[str, Any]],
+        family: str = "pbr",
+    ) -> Dict[Tuple[Any, str], Any]:
+        """What the nodes before the shader hold of a reading's *props*:
+        ``{(a node's id, its input): the number}``, in the host's unit.
+
+        A value is held there where the shader's own input for it is fed and
+        no map drives its channel: a base color under an occlusion multiplied
+        into it is the multiply's other input (:attr:`MULTIPLIED`). The
+        shader's inputs take what :meth:`inputs` lists and leave out what a
+        node feeds, so a host sets these beside them, and what :meth:`read`
+        states there is what was set.
+
+        Parameters:
+            graph: A host's dump of the material (:meth:`graph`).
+            row: The shader's row of the host's table, by which the number
+                is fitted to the host (:meth:`inputs`).
+            props: A reading's values in *family*'s vocabulary.
+        """
+        flat = cls._maps(graph)[2]
+        channels = MaterialFamilies.VALUE_CHANNELS.get(family) or {}
+        fitted = cls.inputs(row, props)
+        found: Dict[Tuple[Any, str], Any] = {}
+        for name, answer in ((row or {}).get("values") or {}).items():
+            channel = channels.get(cls._value_row(answer)[0])
+            if name in fitted and channel in flat:
+                found.setdefault(flat[channel][1:], fitted[name])
+        return found
+
+    @classmethod
+    def _maps(
+        cls, graph: Mapping[str, Any]
+    ) -> Tuple[List[Tuple[Dict[str, Any], Any]], List[str], Dict[str, Tuple[Any, Any, str]]]:
+        """``(maps, unread, flat)`` of *graph*: each map with the id of its
+        image node, a sentence for each channel no map is stated for, and, by
+        channel, what a node before the shader holds in a map's place: ``(the
+        number, where the graph states one; that node's id; its input)``."""
         nodes = {n.get("id"): n for n in graph.get("nodes") or ()}
         feeds: Dict[Tuple[Any, str], Tuple[Any, str]] = {}
         shader_links: List[Tuple[Any, str, str]] = []
@@ -175,15 +231,19 @@ class MaterialWalk:
         for node in nodes.values():
             if node.get("kind") == "shader":
                 plain.update(node.get("plain") or {})
-        # A bump over a normal is two maps: its trace queues the one under it.
+        # A bump over a normal is two maps, and so is an occlusion multiplied
+        # into a base color: a trace queues the other one.
         traces = list(shader_links)
+        flat: Dict[str, Tuple[Any, Any, str]] = {}
         for src, output, channel in traces:
-            under: List[Tuple[Any, str]] = []
-            found = cls._trace(nodes, feeds, src, output, channel, plain.get(channel), under)
-            traces.extend(queued for queued in ((s, o, "normal") for s, o in under) if queued not in traces)
+            queued: List[Tuple[Any, str, str]] = []
+            found = cls._trace(nodes, feeds, src, output, channel, plain.get(channel), queued, flat)
+            traces.extend(more for more in queued if more not in traces)
+            if found is None:
+                continue  # a value in a map's place: nothing to say
             if isinstance(found, str):
                 # Past a bump with a normal under it, what failed is the bump's height map.
-                unread.append(f"{'bump' if under else channel}: {found}")
+                unread.append(f"{'bump' if any(c == 'normal' for _, _, c in queued) else channel}: {found}")
             elif found[0] not in [stated for stated, _ in maps]:
                 maps.append(found)
         # A channel is driven by one map: where it is read from more than one
@@ -192,16 +252,26 @@ class MaterialWalk:
         for twice in sorted({c for c in channels if channels.count(c) > 1}):
             maps = [found for found in maps if found[0]["channel"] != twice]
             unread.append(f"{twice}: it is read from more than one image, or from one in more than one way")
-        return maps, unread
+        return maps, unread, {channel: held for channel, held in flat.items() if channel not in channels}
 
     @classmethod
-    def _trace(cls, nodes, feeds, node_id, output: str, channel: str, plain: Optional[str] = None, under=None):
+    def _trace(
+        cls, nodes, feeds, node_id, output: str, channel: str, plain: Optional[str] = None, queued=None, flat=None
+    ):
         """The map that drives *channel* through ``node_id``'s *output*: a
-        ``MaterialMap``'s mapping with the id of its image node, or a sentence
-        saying why there is none. *plain* is the component the host reads a
-        plain map of the channel by (a shader's ``plain``). A bump passed on
-        the way to its height map lists in *under* what feeds the normal it
-        perturbs, ``(node, its output)``: the normal's own map, to trace next."""
+        ``MaterialMap``'s mapping with the id of its image node; a sentence
+        saying why there is none; or None where a value stands in a map's
+        place and nothing is to be said. *plain* is the component the host
+        reads a plain map of the channel by (a shader's ``plain``).
+
+        What the way there shows of another channel is listed in *queued*,
+        ``(node, its output, the channel)``, a map to trace next: what feeds
+        the normal a bump perturbs, and the data image multiplied into the
+        base color (:attr:`MULTIPLIED`). Where that image is over no other,
+        *flat* takes, under the channel, what stands there instead: ``(the
+        number the multiply's other input holds, where the graph states one;
+        the multiply's id; that input)``. With no *queued*, a multiply is a
+        mix."""
         component: Optional[str] = None
         scale, bias = 1.0, 0.0
         whole = False  # past a normal map: the image is the map, whatever feeds it
@@ -250,8 +320,8 @@ class MaterialWalk:
                 elif channel != "normal":
                     return "a height map drives it through a bump, and only the normal has a bump channel"
                 else:
-                    if under is not None and (node_id, "normal") in feeds:
-                        under.append(feeds[(node_id, "normal")])
+                    if queued is not None and (node_id, "normal") in feeds:
+                        queued.append((*feeds[(node_id, "normal")], "normal"))
                     channel, slot = "bump", "in"
             elif kind == "pass":
                 slot = "in"
@@ -261,6 +331,32 @@ class MaterialWalk:
                     return "two images mixed into one channel" if fed else "nothing feeds it"
                 if (node_id, "factor") in feeds:
                     return "a node drives how much of its image is mixed in, so the image alone is not its map"
+                slot = fed[0]
+            elif kind == "multiply":
+                fed = [s for s in ("a", "b") if (node_id, s) in feeds]
+                if not fed:
+                    return "nothing feeds it"
+                if (node_id, "factor") in feeds:
+                    return "a node drives how much of its image is mixed in, so the image alone is not its map"
+                # The product as it is, into a channel a data image occludes:
+                # that image is no map of the channel, but the occlusion's.
+                data: List[str] = []
+                as_it_is = component is None and not whole and (scale, bias) == (1.0, 0.0)
+                if queued is not None and as_it_is and channel in cls.MULTIPLIED:
+                    for side in fed:
+                        ended = cls._trace(nodes, feeds, *feeds[(node_id, side)], channel)
+                        if isinstance(ended, tuple) and (nodes.get(ended[1]) or {}).get("data"):
+                            data.append(side)
+                if len(data) == 1:
+                    queued.append((*feeds[(node_id, data[0])], cls.MULTIPLIED[channel]))
+                    fed.remove(data[0])
+                    if not fed:  # over no image: what the other input holds is the channel's value
+                        other = "b" if data[0] == "a" else "a"
+                        if flat is not None:
+                            flat[channel] = ((node.get("values") or {}).get(other), node_id, other)
+                        return None
+                elif len(fed) != 1:
+                    return "two images mixed into one channel"
                 slot = fed[0]
             else:
                 return f"it passes through a node this reading has no kind for ({kind})"
@@ -300,13 +396,27 @@ class MaterialWalk:
                 may follow what the node holds: ``{"by": the name of one of
                 its settings or values, "when": {what it holds, as text: the
                 answer}, "else": the answer}``; no answer is no kind, or no
-                such end. A shader's ``values`` are ``{the host's name for an
+                such end. What a node holds as a whole number answers as that
+                number (``1.0`` and ``True`` are ``"1"``). An image's row may
+                say when its host reads it as data, not as color (``data``,
+                an answer that follows the color space the document states
+                with the image: ``{"by": "colorspace", "when": {"Raw":
+                True}}``). A shader's input
+                may hold more than one channel: its answer is then a list of
+                them, each read off what feeds the input. One of them may
+                name the ``output`` it reads (``{"name": "opacity", "output":
+                "a"}``): that output of the image on the input, whichever
+                the link names, for a shader that binds an image whole and
+                samples what it wants of it. A shader's ``values`` are ``{the host's name for an
                 input: the value of the family it holds}`` (``base_color``),
                 or ``{"name": the value, "scale": what the host's number is
                 multiplied by to state it}`` where the host keeps another
                 unit: its ``props`` are those inputs' numbers, where the
                 document states one and nothing feeds the input (a color is
-                its three components).
+                its three components). A multiply's ``values`` are ``{the
+                host's name for an input: this form's}``, read the same way:
+                what its inputs hold, which is the base color's value under
+                an occlusion (:attr:`MULTIPLIED`).
             shader: The id of the node the material renders through, where a
                 graph holds more than one of a shader's type; the others are
                 then listed by their type. Absent: each is a shader.
@@ -324,8 +434,9 @@ class MaterialWalk:
         image's red), else by the plug it is a component of: on a shader's
         input it is that input; on another node it is a lane of the node, read
         on its own (one node inverting two maps, a component each), or, where
-        the node is fed whole, that component of what it gives. *document* is
-        left as it was.
+        the node is fed whole, that component of what it gives. A plug one
+        output feeds each of the three components of is fed whole by it too.
+        *document* is left as it was.
         """
         nodes: List[Dict[str, Any]] = []
         raw: List[Tuple[Any, ...]] = []
@@ -334,17 +445,18 @@ class MaterialWalk:
         held: Dict[str, Mapping[str, Any]] = {}  # a node's own entry in the document
         owner: Dict[str, Optional[str]] = {}  # a tree's input or output node -> its group
         cls._open(document, table, "", None, shader, nodes, raw, kinds, entries, held, owner)
-        # A shader's values: what its inputs hold, where nothing feeds them
-        # (whole, or by a component).
+        # A shader's values, and a multiply's: what its inputs hold, where
+        # nothing feeds them (whole, or by a component).
         fed: Dict[str, set] = {}
         for _, _, _, dst, slot, in_part in raw:
             fed.setdefault(dst, set()).update((slot, in_part[0]) if in_part else (slot,))
         for stated in nodes:
             rows = (entries.get(stated["id"]) or {}).get("values")
-            if stated.get("kind") == "shader" and rows:
+            names = {"shader": "props", "multiply": "values"}.get(stated.get("kind"))
+            if names and rows:
                 props = cls._props(held[stated["id"]], rows, fed.get(stated["id"], ()))
                 if props:
-                    stated["props"] = props
+                    stated[names] = props
 
         opened = "(group)"
         feeds = {(dst, slot): (src, output, part) for src, output, part, dst, slot, _ in raw}
@@ -382,6 +494,23 @@ class MaterialWalk:
                 return own.get("name"), bool(own.get("invert")), component
             return own, False, component
 
+        def held_by(node_id: str, slot: str, part: Any) -> List[Tuple[Optional[str], bool, None, Optional[str]]]:
+            """Each channel a shader's input holds, by its row (one answer, or a
+            list of them): ``(the channel, inverted, no lane, the output of
+            the image on it that it reads)``. A child plug is its parent's."""
+            row = (entries.get(node_id) or {}).get("inputs") or {}
+            stated = row.get(slot)
+            if stated is None and part:
+                stated = row.get(part[0])
+            found = []
+            for answer in stated if isinstance(stated, (list, tuple)) else (stated,):
+                answer = cls._answer(held.get(node_id) or {}, answer)
+                if isinstance(answer, Mapping):
+                    found.append((answer.get("name"), bool(answer.get("invert")), None, answer.get("output")))
+                elif answer is not None:
+                    found.append((answer, False, None, None))
+            return [take for take in found if take[0] is not None]
+
         steps = ("image", "shader", None)  # kinds with no lanes: a component of theirs is named outright
         ends: List[Tuple[Tuple[str, str, Optional[int]], bool, Tuple[str, str, Optional[int]], bool]] = []
         unread: List[str] = []
@@ -392,16 +521,16 @@ class MaterialWalk:
             if found is None:
                 continue
             src, output, out_part = found
-            given, into_inverse, lane = named(dst, "inputs", slot, in_part)
             if kinds.get(dst) == "shader":
-                if given is None:
+                takes = held_by(dst, slot, in_part)
+                if not takes:
                     # One its row lists with no channel is set aside: fed by the host for itself.
                     if slot not in ((entries.get(dst) or {}).get("inputs") or {}):
                         unread.append(f"{slot}: no channel of a reading takes this input of the shader")
                     continue
-                lane = None
-            elif kinds.get(dst) in steps:
-                lane = None
+            else:
+                given, into_inverse, lane = named(dst, "inputs", slot, in_part)
+                takes = [(given, into_inverse, None if kinds.get(dst) in steps else lane, None)]
             out, from_inverse, component = named(src, "outputs", output, out_part)
             if out is None:
                 if (entries.get(src) or {}).get("outputs"):
@@ -415,7 +544,25 @@ class MaterialWalk:
                     out = output
             if kinds.get(src) == "image":
                 component = None  # an image's components are outputs of their own
-            ends.append(((src, out, component), from_inverse, (dst, slot if given is None else given, lane), into_inverse))
+            for given, into_inverse, lane, reads in takes:
+                into = (dst, slot if given is None else given, lane)
+                if reads is None:
+                    ends.append(((src, out, component), from_inverse, into, into_inverse))
+                elif kinds.get(src) == "image":
+                    ends.append(((src, reads, None), False, into, into_inverse))
+                else:
+                    unread.append(f"{given}: the shader reads it off the image on its {slot}, and no image is bound there")
+
+        # A plug one output feeds each component of is fed whole by it, beside its lanes.
+        by_end: Dict[Tuple[Any, ...], set] = {}
+        for source, from_inverse, (dst, slot, lane), into_inverse in ends:
+            if lane is not None:
+                by_end.setdefault((source, from_inverse, dst, slot, into_inverse), set()).add(lane)
+        ends.extend(
+            (source, from_inverse, (dst, slot, None), into_inverse)
+            for (source, from_inverse, dst, slot, into_inverse), fed_lanes in by_end.items()
+            if fed_lanes == {0, 1, 2}
+        )
 
         lanes = {(dst, lane) for _, _, (dst, _, lane), _ in ends if lane is not None}
         listed = {node["id"]: node for node in nodes}
@@ -486,6 +633,8 @@ class MaterialWalk:
                     listed["file"] = image["file"]
                 if image.get("tiles"):
                     listed["tiles"] = list(image["tiles"])
+            if kind == "image" and cls._answer(node, entry.get("data")):
+                listed["data"] = True
             if kind == "shader" and entry.get("plain"):
                 listed["plain"] = dict(entry["plain"])
             nodes.append(listed)
@@ -593,6 +742,9 @@ class MaterialWalk:
         found = set()
 
         def within(answer: Any) -> None:
+            if isinstance(answer, (list, tuple)):
+                for held in answer:
+                    within(held)
             if not isinstance(answer, Mapping):
                 return
             if "by" in answer:
@@ -611,11 +763,20 @@ class MaterialWalk:
     @staticmethod
     def _answer(node: Mapping[str, Any], answer: Any) -> Any:
         """What a table's *answer* is for *node*: itself, or the one that
-        follows what the node holds (``{"by", "when", "else"}``)."""
+        follows what the node holds (``{"by", "when", "else"}``): a setting,
+        a value, or what is stated with its image."""
         if not isinstance(answer, Mapping) or "by" not in answer:
             return answer
         name = answer.get("by")
-        value = (node.get("settings") or {}).get(name, (node.get("values") or {}).get(name))
+        value = None
+        for part in ("settings", "values", "image"):
+            held = node.get(part)
+            if isinstance(held, Mapping) and held.get(name) is not None:
+                value = held[name]
+                break
         if value is None:
             return answer.get("else")
-        return (answer.get("when") or {}).get(str(value), answer.get("else"))
+        when = answer.get("when") or {}
+        if str(value) not in when and isinstance(value, (int, float)) and float(value).is_integer():
+            value = int(value)  # a switch a host keeps as a float, or a bool
+        return when.get(str(value), answer.get("else"))
