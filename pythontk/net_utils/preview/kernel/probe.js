@@ -306,10 +306,13 @@ export async function loadProbe(gltf, issues = []) {
   const json = gltf.parser?.json;
   if (!entry?.map) return null;
   // A map the record names and the file does not carry is a delivery to
-  // export again, said once (extras.js unfound).
-  const media = mediaOf(json, entry.map);
+  // export again, said once (extras.js unfound); one several views hold is
+  // there, held by none, and said as such by the lightmaps' bind
+  // (lightmaps.js bindFile), never as missing.
+  const tie = {};
+  const media = mediaOf(json, entry.map, tie);
   if (!media) {
-    issues.push(unfound(LIGHTMAPS, entry.map));
+    if (!tie.tie) issues.push(unfound(LIGHTMAPS, entry.map));
     return null;
   }
   // The record's lengths are meters in the frame, the GLB's own space.
@@ -325,9 +328,10 @@ export async function loadProbe(gltf, issues = []) {
   /** @type {{index: number, media: any}[]} */
   const layers = [];
   listed.forEach((copy, index) => {
-    const found = mediaOf(json, copy?.map);
+    const held = {};
+    const found = mediaOf(json, copy?.map, held);
     if (found) layers.push({ index, media: found });
-    else if (copy?.map) issues.push(unfound(LIGHTMAPS, copy.map));
+    else if (copy?.map && !held.tie) issues.push(unfound(LIGHTMAPS, copy.map));
   });
   // A probe with highlight copies is decoded at full float, as its copies are.
   const type = layers.length ? THREE.FloatType : THREE.HalfFloatType;

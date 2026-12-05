@@ -4320,6 +4320,32 @@ class TestPreviewViewerLive(unittest.TestCase):
         self.assertIn("reflection probe not loaded", found["issueLine"] or "")
         self.assertAlmostEqual(found["environment"]["intensity"], 1.0, places=4)
 
+    def test_a_probe_two_views_hold_is_said_once_as_held(self):
+        """A probe map two bufferViews hold is held by neither (``GlbMedia``):
+        the lightmaps' bind says so by the record's name, and the probe's load
+        does not say it again as a file the delivery does not carry -- the file
+        is there, twice, and exporting again is not its cure. Added: 2026-12-05"""
+        glb = self._lightmapped_glb(
+            pbr={"metallicFactor": 1.0, "roughnessFactor": 0.3},
+            probe={"image": self._probe_image([]), "position": [0, 0, 0], "box": None},
+        )
+        media = ptk.SceneRecords.GLB_MEDIA
+        with ptk.MeshConvert.open_glb(glb) as edit:
+            name = edit.gltf["extras"][ptk.SceneRecords.LIGHTMAPS.key]["probe"]["map"]
+            view = edit.gltf["bufferViews"][media.view(edit.gltf, name)]
+            edit.gltf["bufferViews"].append(dict(view, name=name.upper()))
+            edit.dirty = True
+        found = self._load(glb)
+        self.assertEqual(found["console_errors"], [])
+        self.assertFalse(found["specs"]["lightmaps"]["probe"])
+        issues = {i["text"]: i.get("names") for i in found["specs"]["issues"]}
+        self.assertEqual(
+            issues.get("1 file the record names is held by several bufferViews: none is read"),
+            [name],
+            issues,
+        )
+        self.assertFalse([text for text in issues if "does not carry" in text], issues)
+
     # -------------------------------------------- the Environment window
     #: The page's read of what lights the model, after the last change.
     ENVIRONMENT_LOOK_JS = """() => {

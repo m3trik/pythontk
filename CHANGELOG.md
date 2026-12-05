@@ -1,6 +1,9 @@
 # pythontk — Changelog
 
 ## 2026
+- **2026-12-05 -- Fixed: a probe map two views hold is said once, as held (`net_utils/preview/kernel/probe.js` `loadProbe`); docs follow lightmaps 4 (`docs/webxr_preview.md`; `geo_utils/shadow_horizon.py`).** The viewer's probe load said a probe or highlight copy that several bufferViews hold was missing, with the cure to export again, beside the lightmaps' bind saying it is held by several views; it passes the tie through and says nothing more, as `bindFile` does. The WebXR guide described lightmaps 3: the probe placed in the record's unit times `unit_scale`, the highlights drawn from the record's `lights`, a version 3 sample; it states meters, the export's lights handed to the highlight pass in memory, `probe.environment`, and a version 4 sample. `HeightFieldMap.alpha`'s docstring names `ShadowRecord.GROUND_LIFT`, not the rigs' retired `GROUND_OFFSET`.
+  - Tests: `tests/test_preview_viewer_live.py` `test_a_probe_two_views_hold_is_said_once_as_held` failed first (the unfound error on the console); its probe tests 12 passed.
+
 - **2026-12-05 -- Fixed: a capture reads its environment once (`net_utils/preview/look_capture.py` `LookCapture._environment`).** Every relight with lights decoded the environment its record names beside the lit probe again, and a file that does not carry it said so on every relight. It is decoded on the first relight and kept on the capture, as the probe is, a missing one said once.
   - Tests: `tests/test_look_capture.py` `test_the_environment_is_read_once_per_capture` (two reads) and `test_an_environment_the_template_does_not_carry_is_said_once` (two warnings) failed first; the module 44 run, 40 passed, 4 skipped.
 
