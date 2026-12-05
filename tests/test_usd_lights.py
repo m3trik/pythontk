@@ -13,7 +13,6 @@ transform, a light written as a plain transform -- and runs the pass on it.
 import json
 import math
 import os
-import shutil
 import unittest
 
 import pythontk as ptk
