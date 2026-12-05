@@ -2176,6 +2176,8 @@ class PreviewDelivererTestCase(unittest.TestCase):
         self.bridge.lightmap_search_dirs = lambda: ["D:/maps"]
         codec = object()
         self.bridge.hdr_codec = lambda: codec
+        lights = [{"name": "key", "light": {"type": "SphereLight"}, "matrix": [0.0] * 16}]
+        self.bridge.highlight_lights = lambda: lights
         self.bridge.deliverer = PreviewDeliverer(
             server=self.server,
             open_browser=False,
@@ -2199,6 +2201,9 @@ class PreviewDelivererTestCase(unittest.TestCase):
         # The bridge's own float-image codec reaches the build (a Blender push
         # shipped unlit without one: no cv2 there). Added: 2026-10-17
         self.assertIs(seen["hdr_codec"], codec)
+        # The host's lights the probe draws as highlights (lightmaps v4
+        # states none), in memory. Added: 2026-12-05
+        self.assertEqual(seen["lights"], lights)
         self.assertEqual(
             seen["texture_params"],
             # Optimize Textures untouched is OFF: every map keeps its size.

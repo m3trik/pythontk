@@ -60,6 +60,19 @@ class PreviewBridge(HandoffBridge):
         """
         return ()
 
+    def highlight_lights(self) -> Optional[List[Dict[str, Any]]]:
+        """The lights the GLB build draws into the probe as highlights
+        (``GlbPipeline.build``'s *lights*: ``[{"name", "light", "matrix"}]``,
+        meters, +Y up), or ``None`` for none.
+
+        A host hook like :meth:`lightmap_search_dirs`: the lightmaps record
+        names no light (version 4), so the scene's lights reach the pass from
+        the host that reads them (mayatk's answers
+        ``LightmapRecords.highlight_lights()``). ``None`` here: pythontk
+        cannot read a scene.
+        """
+        return None
+
     def hdr_codec(self) -> Any:
         """What the GLB build encodes the float images with: the lightmaps and
         the reflection probe (:meth:`MeshConvert.apply_glb_lightmaps`'s

@@ -1450,6 +1450,13 @@
   },
   {
     "kind": "function",
+    "module": "pythontk.math_utils._math_utils",
+    "name": "radians_per_unit",
+    "qualname": "MathUtils.radians_per_unit",
+    "tier": "bare"
+  },
+  {
+    "kind": "function",
     "module": "pythontk.core_utils._core_utils",
     "name": "randomize",
     "qualname": "CoreUtils.randomize",

@@ -1,6 +1,9 @@
 # pythontk — Changelog
 
 ## 2026
+- **2026-12-05 -- Fixed: a preview's GLB draws the probe's highlights again (`net_utils/preview/bridge.py` `PreviewBridge.highlight_lights`; `deliverer.py` `PreviewDeliverer`).** Lightmaps version 4 names no light, so the preview's build was handed none. A host hook, like `lightmap_search_dirs`, answers the lights (mayatk's: `LightmapRecords.highlight_lights`), read once per push and handed to `GlbPipeline.build(lights=)` for every part; `None` draws none.
+  - Tests: `tests/test_preview_server.py` `test_the_glb_is_built_by_the_pipeline_the_exporters_run` (the build was handed no `lights` first): 264 passed, 1 skipped; `test_bridge`, `test_surface_snapshot` (`radians_per_unit` recorded): 394 run, 0 failed after the snapshot update.
+
 - **2026-12-05 -- Changed: a delivery GLB carries no light, baked or not, and the build names each it leaves out once (`file_utils/mesh_convert/_lightmaps.py` `strip_glb_baked_lights`; `_mesh_convert.py` `MeshConvert.LIGHTS_LEFT_OUT`; `_fbx2gltf.py` `fbx_to_glb`'s report `lights_left_out`; `glb/pipeline.py` `GlbPipeline.build(lights=)`; `math_utils/_math_utils.py` `MathUtils.ANGLE_UNIT_RADIANS`, `radians_per_unit`).** An unbaked GLB kept its `KHR_lights_punctual`; every GLB now loses them, each light's node kept (a shadow cast from a light follows it). `fbx_to_glb` names them in its report, or on its logger without one; `GlbPipeline.build` says them once on the caller's logger and hands the export's lights to the highlight pass. The angle table both hosts' `Units` read is declared once here.
   - Tests: `tests/test_mesh_convert.py` `TestBakedLightsLeaveTheGlb`, `tests/test_glb_pipeline.py` (two), `tests/test_math.py` (one), each red first: the three modules 750 run, 749 passed, 1 skipped; the 28 modules the change reaches pass.
 
