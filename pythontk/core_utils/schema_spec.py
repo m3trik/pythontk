@@ -4,8 +4,9 @@
 
 A :class:`SchemaSpec` subclass is a normal ``@dataclass`` whose fields carry a
 little extra metadata — help text, an example value, whether the key is
-required, an optional nested sub-schema, allowed ``choices``, and an optional
-``validate`` callable — supplied through :func:`spec_field`.  From that single
+required, an optional nested sub-schema, allowed ``choices``, an optional
+``validate`` callable, and the JSON ``key`` where an open standard's own name
+is no Python name (``shadow:enable``) — supplied through :func:`spec_field`.  From that single
 definition the base derives, with no extra per-schema code:
 
 * :meth:`validate` — structural validation returning *errors* and *warnings*
@@ -237,12 +238,18 @@ class _SchemaSpecInternal(object):
         return " ".join(lines)
 
     @staticmethod
+    def _key_of(f: "dataclasses.Field") -> str:
+        """The JSON key field *f* is read and written by: its declared
+        ``key``, else its name."""
+        return (f.metadata.get(_META) or {}).get("key") or f.name
+
+    @staticmethod
     def _hints(spec: type) -> Dict[str, Any]:
-        """``{field: annotation}`` for *spec*'s fields, string annotations (a
-        module under ``from __future__ import annotations``) resolved. One that
-        cannot be resolved -- a name local to a function -- reads as ``Any``.
-        Resolved once per class (a spec does not change once defined): a
-        payload of thousands of entries asks for the same few."""
+        """``{JSON key: annotation}`` for *spec*'s fields, string annotations
+        (a module under ``from __future__ import annotations``) resolved. One
+        that cannot be resolved -- a name local to a function -- reads as
+        ``Any``. Resolved once per class (a spec does not change once
+        defined): a payload of thousands of entries asks for the same few."""
         cached = _HINTS.get(spec)
         if cached is not None:
             return cached
@@ -255,7 +262,7 @@ class _SchemaSpecInternal(object):
         resolved: Dict[str, Any] = {}
         for f in fields(spec):
             tp = hints.get(f.name, f.type)
-            resolved[f.name] = Any if isinstance(tp, str) else tp
+            resolved[_SchemaSpecInternal._key_of(f)] = Any if isinstance(tp, str) else tp
         if final:
             _HINTS[spec] = resolved
         return resolved
@@ -670,12 +677,30 @@ class SchemaSpec(_SchemaSpecInternal):
     # -- introspection ----------------------------------------------------
     @classmethod
     def _specs(cls) -> Dict[str, dict]:
-        """``{field_name: schema-metadata}`` for every spec field, in order."""
-        out: Dict[str, dict] = {}
+        """``{JSON key: schema-metadata}`` for every spec field, in order (a
+        field's declared ``key``, else its name)."""
+        return {key: m for key, (_name, m) in cls._keyed().items()}
+
+    @classmethod
+    def _keyed(cls) -> Dict[str, Tuple[str, dict]]:
+        """``{JSON key: (field name, schema-metadata)}`` for every spec field,
+        in order.
+
+        Raises:
+            SchemaError: Two fields are read by one key.
+        """
+        out: Dict[str, Tuple[str, dict]] = {}
         for f in fields(cls):
             m = f.metadata.get(_META)
-            if m is not None:
-                out[f.name] = m
+            if m is None:
+                continue
+            key = cls._key_of(f)
+            if key in out:
+                raise SchemaError(
+                    f"{cls.__name__}: fields {out[key][0]!r} and {f.name!r} "
+                    f"are both read by the key {key!r}"
+                )
+            out[key] = (f.name, m)
         return out
 
     # -- (de)serialization ------------------------------------------------
@@ -687,10 +712,10 @@ class SchemaSpec(_SchemaSpecInternal):
         Subclasses with irregular coercion (e.g. list→tuple) override this.
         """
         kwargs: Dict[str, Any] = {}
-        for name, m in cls._specs().items():
-            if name not in data:
+        for key, (name, m) in cls._keyed().items():
+            if key not in data:
                 continue
-            value = data[name]
+            value = data[key]
             schema, is_list = cls._nested_of(m)
             # Deep-copy plain values so the instance never aliases the source
             # dict (a later mutation of one must not silently rewrite the other).
@@ -742,21 +767,21 @@ class SchemaSpec(_SchemaSpecInternal):
     def to_dict(self) -> Dict[str, Any]:
         """Serialize to a JSON/YAML-safe ``dict``; unset optionals are omitted."""
         out: Dict[str, Any] = {}
-        for name in type(self)._specs():
+        for key, (name, _m) in type(self)._keyed().items():
             value = getattr(self, name)
             if value is None:
                 continue
             # Deep-copy so a caller mutating the serialized output can't reach
             # back into the live instance (nested schemas serialize + copy below).
             if isinstance(value, SchemaSpec):
-                out[name] = value.to_dict()
+                out[key] = value.to_dict()
             elif isinstance(value, list):
-                out[name] = [
+                out[key] = [
                     v.to_dict() if isinstance(v, SchemaSpec) else copy.deepcopy(v)
                     for v in value
                 ]
             else:
-                out[name] = copy.deepcopy(value)
+                out[key] = copy.deepcopy(value)
         return out
 
     # -- validation -------------------------------------------------------
@@ -830,7 +855,7 @@ class SchemaSpec(_SchemaSpecInternal):
         dropped), so it is always a safe copy-me template.
         """
         out: Dict[str, Any] = {}
-        for name, m in cls._specs().items():
+        for key, (name, m) in cls._keyed().items():
             choices = m["choices"]
             if m["example"] is not MISSING:
                 # Deep-copy: the example lives in shared class metadata, so a
@@ -855,7 +880,7 @@ class SchemaSpec(_SchemaSpecInternal):
                 if not m["required"]:
                     continue
                 value = ""
-            out[name] = value
+            out[key] = value
         return out
 
     @classmethod
@@ -872,7 +897,7 @@ class SchemaSpec(_SchemaSpecInternal):
             schema, is_list = _SchemaSpecInternal._nested_of(m)
             docs.append(
                 FieldDoc(
-                    name=f.name,
+                    name=_SchemaSpecInternal._key_of(f),
                     help=m["help"],
                     required=m["required"],
                     example=example,
@@ -1013,6 +1038,7 @@ class SchemaSpec(_SchemaSpecInternal):
         default: Any = MISSING,
         default_factory: Any = MISSING,
         readers: Sequence[str] = (),
+        key: Optional[str] = None,
     ):
         """A :func:`dataclasses.field` carrying schema metadata.
 
@@ -1039,6 +1065,11 @@ class SchemaSpec(_SchemaSpecInternal):
                 data beyond what every reader needs, which the others ignore
                 and their generated types leave out (:meth:`json_schema`).
                 Empty: every reader.
+            key: The JSON key the field is read and written by, where an
+                open standard's own name is no Python name
+                (``"shadow:enable"``); every derived form (validation, the
+                JSON Schema, the reference, :meth:`from_dict` /
+                :meth:`to_dict`) speaks it. ``None``: the field's name.
 
         Raises:
             SchemaError: An extension declared required: what only some
@@ -1058,6 +1089,7 @@ class SchemaSpec(_SchemaSpecInternal):
                 "choices": choices,
                 "validate": validate,
                 "readers": readers,
+                "key": key,
             }
         }
         if default is not MISSING:

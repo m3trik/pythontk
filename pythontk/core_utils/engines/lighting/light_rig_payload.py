@@ -21,11 +21,20 @@ lights another, in any host. A host converts at its own boundary (mayatk's
 Typed :class:`~pythontk.SchemaSpec` declarations: ``LightRigPayload.validate(rig)``
 reports what does not fit. The library rigs are saved in is declared here too
 (:meth:`LightRigPayload.library`): one per user, every host and tool's.
+
+**Version 2** states each light once, in UsdLux's terms
+(:class:`LightRigStatement`: a ``ptk.LightStatement`` with its name and where
+it stands, in meters, +Y up, emitting along its local -Z), and records the host
+whose read wrote it and the light factor table's version (``source.host``,
+``source.table``). :meth:`LightRigPayload.upgrade` reads a version 1 rig as
+version 2, one pure function at the library's door. ``VERSION`` moves to 2
+with the host builds that read it.
 """
 
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, Union
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple, Union
 
+from pythontk.core_utils.engines.lighting.light_statement import LightStatement
 from pythontk.core_utils.schema_spec import SchemaSpec
 
 if TYPE_CHECKING:
@@ -111,6 +120,28 @@ class LightRigLight(SchemaSpec):
     up: Any = _field(help="A note (builds nothing).")
     note: Any = _field(help="A note (builds nothing).")
     notes: Any = _field(help="A note (builds nothing).")
+
+
+@dataclass
+class LightRigStatement(LightStatement):
+    """One light of a version 2 rig: its statement (``ptk.LightStatement``),
+    its name, and where it stands -- meters, +Y up, emitting along its local -Z,
+    in USD's common transform terms."""
+
+    TYPED = True
+
+    name: str = _field(help="The light's name in the rig's group.", required=True)
+    translate: Tuple[float, float, float] = _field(
+        help="World position, meters, +Y up (USD's xformOp:translate)."
+    )
+    rotate_xyz: Tuple[float, float, float] = _field(
+        help="World rotation, degrees, X then Y then Z (USD's xformOp:rotateXYZ).",
+        key="rotateXYZ",
+    )
+    visible: bool = _field(help="False: built hidden.")
+    user_attrs: Dict[str, Any] = _field(
+        help="Extra attributes the light carries: {attribute: {type, value}}."
+    )
 
 
 @dataclass
@@ -201,3 +232,36 @@ class LightRigPayload(SchemaSpec):
             *(store.user_dir.parent / p / cls.LIBRARY for p in cls._LEGACY_FOLDERS)
         )
         return store
+
+    @classmethod
+    def upgrade(
+        cls, payload: Dict[str, Any], name: Optional[str] = None
+    ) -> Tuple[Dict[str, Any], str]:
+        """A version 1 rig read as version 2: ``(payload, notice)``.
+
+        Each light becomes a :class:`LightRigStatement`: its intensity through
+        the light factor table (``ptk.LightFactors``) as the host that saved it
+        renders it, its color from that host's rendering space to linear
+        Rec.709, its lengths in meters and a spot's cone as its half angle; what
+        the statement does not hold rides in its ``attrs`` under the host's
+        name. The rig's other keys are carried, and ``source`` records the host
+        and the table's version. Pure: *payload* is not changed.
+
+        Parameters:
+            payload: A version 1 rig.
+            name: What the notice and a refusal call it (its library name);
+                default its group.
+
+        Returns:
+            The version 2 payload, and the notice: one paragraph saying what the
+            upgrade assumed and which lights went through a pending entry.
+
+        Raises:
+            ValueError: The rig cannot be read as version 2, in one sentence
+                naming it and the cure (a light to rebuild, a ``"host"`` to add).
+        """
+        from pythontk.core_utils.engines.lighting._light_rig_upgrade import (
+            _LightRigUpgrade,
+        )
+
+        return _LightRigUpgrade(payload, name).run()

@@ -732,5 +732,71 @@ class ExtensionFieldTest(unittest.TestCase):
         self.assertEqual(Bare.json_schema()["properties"]["mark"]["x-readers"], ["glb"])
 
 
+@dataclass
+class Keyed(SchemaSpec):
+    """A shape whose JSON keys are no Python names (an open standard's own)."""
+
+    TYPED = True
+    kind: str = SchemaSpec.spec_field(help="Its kind.", required=True)
+    shadow_enable: Optional[bool] = SchemaSpec.spec_field(
+        help="Casts shadows.", key="shadow:enable"
+    )
+    cone_angle: Optional[float] = SchemaSpec.spec_field(
+        help="The half angle.", key="shaping:cone:angle", example=30.0
+    )
+    sample_count: Optional[int] = SchemaSpec.spec_field(
+        help="Samples.", key="sample:count"
+    )
+
+
+class DeclaredKeyTest(unittest.TestCase):
+    """A field declares the JSON key it is read and written by (``key``) where
+    that key is no Python name: every derived form speaks the key alone.
+    Added: 2026-12-04"""
+
+    def test_the_json_schema_names_the_declared_key(self):
+        properties = Keyed.json_schema()["properties"]
+        self.assertIn("shadow:enable", properties)
+        self.assertNotIn("shadow_enable", properties)
+        self.assertEqual(properties["shaping:cone:angle"]["anyOf"][0], {"type": "number"})
+
+    def test_validate_reads_the_declared_key(self):
+        res = Keyed.validate({"kind": "a", "shadow:enable": "yes"})
+        self.assertIn("shadow:enable: expected boolean, got string", res.errors)
+        res = Keyed.validate({"kind": "a", "shadow_enable": True})
+        self.assertTrue(res.ok)
+        self.assertIn("unknown key 'shadow_enable' (ignored)", res.warnings)
+
+    def test_a_round_trip_goes_through_the_declared_key(self):
+        data = {"kind": "a", "shadow:enable": False, "shaping:cone:angle": 30.0}
+        obj = Keyed.from_dict(data)
+        self.assertIs(obj.shadow_enable, False)
+        self.assertEqual(obj.cone_angle, 30.0)
+        self.assertEqual(obj.to_dict(), data)
+
+    def test_the_skeleton_and_the_reference_use_the_declared_key(self):
+        self.assertEqual(Keyed.skeleton()["shaping:cone:angle"], 30.0)
+        self.assertTrue(Keyed.validate(Keyed.skeleton()).ok)
+        self.assertIn("shadow:enable", [d.name for d in Keyed.describe()])
+        self.assertIn("| `shadow:enable` |", Keyed.to_markdown())
+
+    def test_prune_and_whole_numbers_read_the_declared_key(self):
+        pruned = Keyed.prune({"kind": "a", "sample:count": 2, "sample_count": 3})
+        self.assertEqual(pruned, {"kind": "a", "sample:count": 2})
+        whole = Keyed.whole_numbers({"kind": "a", "sample:count": 3.0})
+        self.assertIsInstance(whole["sample:count"], int)
+
+    def test_two_fields_on_one_key_are_refused(self):
+        @dataclass
+        class Clash(SchemaSpec):
+            """Two fields, one key."""
+
+            a: Optional[int] = SchemaSpec.spec_field(key="b")
+            b: Optional[int] = SchemaSpec.spec_field()
+
+        with self.assertRaises(SchemaError):
+            Clash.validate({})
+
+
 if __name__ == "__main__":
     unittest.main()

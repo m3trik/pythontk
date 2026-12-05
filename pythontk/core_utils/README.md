@@ -123,7 +123,7 @@ What a rigger meant, carried between hosts instead of a node-type-to-node-type c
 
 ### `engines/lighting/` — light layers and look match
 
-`LightLayers` / `LightMix` (one linear viewer frame per light, and a weighted, tinted mix of them), `LightPredictor` (a mix's frame through the viewer's display transform), `LightRigPayload` (the rig a mix becomes, which a host's rig tool builds), and `look_match/`: `LookMatch` and its parts, holding a mix to a reference image region by region (`python -m pythontk.core_utils.engines.lighting.look_match --help`). The guide: [Look match](../../docs/look_match.md).
+`LightLayers` / `LightMix` (one linear viewer frame per light, and a weighted, tinted mix of them), `LightPredictor` (a mix's frame through the viewer's display transform), `LightRigPayload` (the rig a mix becomes, which a host's rig tool builds; `upgrade` reads a version 1 rig as version 2), `LightStatement` / `LightFactors` (one light in UsdLux's terms, and the measured factor from each host's light to it and back), and `look_match/`: `LookMatch` and its parts, holding a mix to a reference image region by region (`python -m pythontk.core_utils.engines.lighting.look_match --help`). The guide: [Look match](../../docs/look_match.md).
 
 ### `engines/textures/` — PBR texture engine
 

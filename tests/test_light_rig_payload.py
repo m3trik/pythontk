@@ -2,7 +2,9 @@
 # coding=utf-8
 """Tests for pythontk.core_utils.engines.lighting.light_rig_payload: the rig payload, declared once."""
 
+import copy
 import json
+import math
 import os
 import shutil
 import time
@@ -10,16 +12,23 @@ import unittest
 import uuid
 from pathlib import Path
 
+import numpy as np
+
 from pythontk.core_utils.engines.lighting.light_layers import (
     LightLayerInfo,
     LightLayerScene,
 )
+from pythontk.core_utils.engines.lighting.light_rig import LightRig
 from pythontk.core_utils.engines.lighting.light_rig_payload import (
     LightRigFixture,
     LightRigLight,
     LightRigPayload,
+    LightRigStatement,
 )
+from pythontk.core_utils.engines.lighting.light_statement import LightFactors
 from pythontk.core_utils.user_config import CONFIG_ROOT_ENV_VAR
+from pythontk.img_utils._img_utils import ImgUtils
+from pythontk.math_utils.quaternion import Quaternion
 
 TEMP = os.path.join(os.path.dirname(__file__), "temp_tests")
 
@@ -190,11 +199,215 @@ class TestLightLayerInfo(unittest.TestCase):
         self.assertEqual(LightLayerInfo.FILE, "layer.json")
 
 
+RIGS = Path(__file__).parent / "fixtures" / "light_rigs"
+
+
+def _rig(name: str) -> dict:
+    """A version 1 rig fixture: a library rig's copy (``rig_h4``, ``rig_p6``,
+    private names replaced) or one of ``v1_rigs.json``'s."""
+    path = RIGS / f"{name}_v1.json"
+    if path.exists():
+        return json.loads(path.read_text(encoding="utf-8"))
+    return json.loads((RIGS / "v1_rigs.json").read_text(encoding="utf-8"))[name]
+
+
+def _rec709(color, space):
+    return [float(c) for c in ImgUtils.convert_scene_linear(np.asarray(color, float), space)]
+
+
+class TestTheVersion1Upgrade(unittest.TestCase):
+    """A version 1 rig read as version 2: each light a statement in UsdLux's
+    terms plus its transform in meters, read as the host that saved it built it.
+    Added: 2026-12-04"""
+
+    def setUp(self):
+        self.first = LightFactors.host_of("pointLight")
+        self.second = LightFactors.host_of("POINT")
+
+    def upgrade(self, name):
+        payload = _rig(name)
+        before = copy.deepcopy(payload)
+        out, notice = LightRigPayload.upgrade(payload, name)
+        self.assertEqual(payload, before)  # a pure function
+        for light in out["lights"]:
+            res = LightRigStatement.validate(light)
+            self.assertEqual((res.errors, res.warnings), ([], []), light["name"])
+        return out, notice, {light["name"]: light for light in out["lights"]}
+
+    def assertClose(self, a, b, tol=1e-9):
+        a, b = (list(a), list(b)) if isinstance(a, (list, tuple)) else ([a], [b])
+        self.assertEqual(len(a), len(b))
+        for x, y in zip(a, b):
+            self.assertLessEqual(abs(x - y), tol * max(1.0, abs(y)), (a, b))
+
+    def assertSameRotation(self, a, order_a, b, order_b="xyz"):
+        ma = Quaternion.to_matrix(Quaternion.from_euler(order_a, a))
+        mb = Quaternion.to_matrix(Quaternion.from_euler(order_b, b))
+        self.assertClose([v for row in ma for v in row], [v for row in mb for v in row], 1e-9)
+
+    def assertEmits(self, rotate_xyz, direction):
+        """A light at *rotate_xyz* emits along *direction* (its local -Z)."""
+        m = Quaternion.to_matrix(Quaternion.from_euler("xyz", rotate_xyz))
+        self.assertClose([-row[2] for row in m], direction)
+
+    def test_a_library_rig_reads_as_the_host_its_source_names(self):
+        rig = _rig("rig_h4")
+        out, notice, lights = self.upgrade("rig_h4")
+        self.assertEqual(out["version"], 2)
+        self.assertEqual(LightRigPayload.VERSION, 1)  # moves with the host builds
+        self.assertEqual(out["source"]["host"], self.first)
+        self.assertEqual(out["source"]["table"], LightFactors.VERSION)
+        self.assertEqual(out["source"]["tool"], "look-match")
+        self.assertEqual(out["source"]["mix"], rig["source"]["mix"])
+        for key in ("group", "existing", "materials", "bake_gain"):
+            self.assertEqual(out[key], rig[key])
+        self.assertNotIn("host", out)
+        self.assertEqual(len(out["lights"]), len(rig["lights"]))
+        self.assertIn("look-match", notice)
+        self.assertIn("ACEScg", notice)
+
+    def test_a_point_light_is_a_normalized_sphere_in_meters(self):
+        _out, _notice, lights = self.upgrade("rig_h4")
+        corner = lights["L_CORNER_L"]
+        self.assertEqual(corner["type"], "SphereLight")
+        self.assertIs(corner["normalize"], True)
+        self.assertClose(corner["intensity"], 0.28723751903638933 * 4e-4)
+        self.assertEqual(corner["exposure"], 11)
+        self.assertClose(corner["radius"], 0.04)
+        self.assertClose(corner["translate"], [-3.68, 0.25, -0.82])
+        self.assertClose(corner["color"], _rec709([1.0, 0.61832, 0.26531], "ACEScg"))
+
+    def test_an_area_light_keeps_its_normalize_and_its_plate(self):
+        _out, _notice, lights = self.upgrade("rig_h4")
+        bar = lights["L_EDGEBAR"]
+        self.assertEqual(bar["type"], "RectLight")
+        self.assertIs(bar["normalize"], False)
+        self.assertClose(bar["intensity"], 5.542581109265798)
+        self.assertClose([bar["width"], bar["height"]], [2.30, 0.03])  # 2 cm x scale
+        self.assertClose(bar["rotateXYZ"], [-90, 0, 0])
+        self.assertEqual(bar["attrs"], {self.first: {"aiSpread": 0.6}})
+
+    def test_a_spot_is_a_shaped_sphere_its_soft_edge_pending(self):
+        rig = _rig("rig_h4")
+        _out, notice, lights = self.upgrade("rig_h4")
+        key = lights["L_KEYBR"]
+        source = next(l for l in rig["lights"] if l["name"] == "L_KEYBR")
+        self.assertEqual(key["type"], "SphereLight")
+        self.assertClose(key["shaping:cone:angle"], 27.5)  # the half angle
+        self.assertNotIn("shaping:cone:softness", key)
+        self.assertEqual(key["attrs"][self.first]["penumbraAngle"], 25)
+        self.assertClose(key["radius"], 0.15)
+        self.assertClose(key["rotateXYZ"], LightRig.aim_rotation(source["pos"], source["aim"]))
+        self.assertClose(lights["PL"]["specular"], 0.25)
+        self.assertIn("cone edge", notice)
+        self.assertIn("L_KEYBR", notice)
+
+    def test_the_other_library_rig_reads_too(self):
+        rig = _rig("rig_p6")
+        out, _notice, lights = self.upgrade("rig_p6")
+        self.assertEqual(out["source"]["host"], self.first)  # "look-match prototype"
+        self.assertEqual(out["viewer"], rig["viewer"])
+        self.assertEqual(len(lights), 27)
+
+    def test_a_rig_spelled_as_the_first_host_captures(self):
+        out, notice, lights = self.upgrade("first_host")
+        self.assertEqual(out["source"]["host"], self.first)
+        key = lights["KEY"]
+        level = LightFactors.kelvin_factor(self.first, 4500)
+        self.assertClose(key["intensity"], 2.0 * 4e-4 * level)
+        self.assertEqual(key["exposure"], 3.0)
+        self.assertIs(key["enableColorTemperature"], True)
+        self.assertEqual(key["colorTemperature"], 4500.0)
+        self.assertClose(key["color"], [1.0, 1.0, 1.0])
+        self.assertClose(key["radius"], 0.05)
+        self.assertClose(key["translate"], [1.0, 2.0, 0.0])
+        self.assertSameRotation([30, 45, 60], "zxy", key["rotateXYZ"])
+        self.assertEqual(key["attrs"], {self.first: {"decayRate": 2, "aiSamples": 3}})
+        fill = lights["FILL"]
+        self.assertEqual((fill["type"], fill["normalize"]), ("RectLight", False))
+        self.assertClose([fill["width"], fill["height"]], [1.0, 0.5])
+        self.assertClose(fill["color"], _rec709([0.5, 0.25, 1.0], "ACEScg"))
+        sun = lights["SUN"]
+        self.assertEqual((sun["type"], sun["intensity"], sun["angle"]), ("DistantLight", 3.0, 0.5))
+        beam = lights["BEAM"]
+        self.assertClose(beam["shaping:cone:angle"], 30.0)
+        self.assertIs(beam["shadow:enable"], False)
+        self.assertEmits(beam["rotateXYZ"], [0.0, -1.0, 0.0])  # at its aim, straight down
+        self.assertIn("kelvin", notice)
+
+    def test_a_rig_spelled_as_the_second_host_captures(self):
+        out, notice, lights = self.upgrade("second_host")
+        self.assertEqual(out["source"]["host"], self.second)
+        key = lights["KEY"]
+        self.assertClose(key["intensity"], 100.0 / math.pi)
+        self.assertClose(key["radius"], 0.1)
+        self.assertEqual(key["exposure"], 1.0)
+        beam = lights["BEAM"]
+        self.assertClose(beam["shaping:cone:angle"], 30.0)
+        self.assertEqual(beam["attrs"], {self.second: {"spot_blend": 0.15}})  # its default: soft
+        panel = lights["PANEL"]
+        self.assertEqual((panel["type"], panel["normalize"]), ("RectLight", True))
+        self.assertClose([panel["width"], panel["height"]], [2.0, 0.5])
+        self.assertClose(panel["color"], [1.0, 0.5, 0.25])  # its rendering space is Rec.709
+        self.assertEqual((panel["enableColorTemperature"], panel["colorTemperature"]), (True, 3000.0))
+        self.assertClose(panel["intensity"], 20.0 / math.pi)  # its renderer follows USD's blackbody
+        disc = lights["DISC"]
+        self.assertEqual((disc["type"], disc["normalize"]), ("DiskLight", False))
+        self.assertClose([disc["radius"], disc["intensity"]], [0.2, 5.0 / math.pi])
+        sun = lights["SUN"]
+        self.assertClose([sun["intensity"], sun["angle"]], [3.0, 0.526])
+        for said in ("cone edge", "BEAM", "kelvin", "one meter"):
+            self.assertIn(said, notice)
+
+    def test_a_neutral_rig_reads_as_the_host_it_names(self):
+        out, _notice, lights = self.upgrade("named_neutral")
+        self.assertEqual(out["source"]["host"], self.second)
+        self.assertClose(lights["KEY"]["intensity"], 100.0 / math.pi)
+
+    def test_a_neutral_kelvin_is_built_only_where_no_color_is_given(self):
+        _out, notice, lights = self.upgrade("look_match_kelvin")
+        warm = lights["WARM"]
+        self.assertEqual((warm["enableColorTemperature"], warm["colorTemperature"]), (True, 2700))
+        self.assertClose(warm["intensity"], 4e-4 * LightFactors.kelvin_factor(self.first, 2700))
+        red = lights["RED"]
+        self.assertNotIn("enableColorTemperature", red)
+        self.assertEqual(red["colorTemperature"], 3000)
+        self.assertClose(red["intensity"], 4e-4)
+        self.assertIn("RED", notice)
+
+    def assertRefused(self, name, *said):
+        with self.assertRaises(ValueError) as caught:
+            LightRigPayload.upgrade(_rig(name), name)
+        message = str(caught.exception)
+        self.assertIn(repr(name), message)
+        for text in said:
+            self.assertIn(text, message)
+        return message
+
+    def test_a_neutral_rig_naming_no_host_is_refused_with_its_cure(self):
+        message = self.assertRefused("unnamed_neutral", '"version"')
+        for host in LightFactors.hosts():
+            self.assertIn(f'"host": "{host}"', message)
+
+    def test_a_light_the_statement_does_not_hold_is_refused_with_its_cure(self):
+        self.assertRefused("photometric", "IES", "photometric", "rebuild")
+        self.assertRefused("ellipse", "OVAL", "ELLIPSE", "rebuild")
+        self.assertRefused("gobo", "PATTERN", "gobo", "rebuild")
+
+    def test_a_light_through_a_pending_factor_is_refused_by_name(self):
+        self.assertRefused("point_normalize_off", "BULB", "point normalize off", "pending")
+
+    def test_a_rig_that_names_no_one_host_is_refused(self):
+        self.assertRefused("mixed", "pointLight", "POINT")
+        self.assertRefused("unknown_host", "'other'")
+        self.assertRefused("version_two", "version 2")
+
+
 class TestTheContractsPublish(unittest.TestCase):
     def test_each_contract_is_a_json_schema_other_languages_read(self):
         """A typed contract publishes its shape (``json_schema``); one whose
         annotation and ``nested=`` disagreed raised instead."""
-        for spec in (LightRigPayload, LightLayerInfo):
+        for spec in (LightRigPayload, LightLayerInfo, LightRigStatement):
             with self.subTest(spec=spec.__name__):
                 doc = spec.json_schema()
                 json.dumps(doc)

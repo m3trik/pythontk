@@ -134,6 +134,13 @@
   },
   {
     "kind": "function",
+    "module": "pythontk.img_utils._img_utils",
+    "name": "blackbody_rgb",
+    "qualname": "ImgUtils.blackbody_rgb",
+    "tier": "bare"
+  },
+  {
+    "kind": "function",
     "module": "pythontk.math_utils._math_utils",
     "name": "bspline_basis",
     "qualname": "MathUtils.bspline_basis",
@@ -2997,6 +3004,13 @@
   },
   {
     "kind": "class",
+    "module": "pythontk.core_utils.engines.lighting.light_statement",
+    "name": "LightFactors",
+    "qualname": "LightFactors",
+    "tier": "root"
+  },
+  {
+    "kind": "class",
     "module": "pythontk.core_utils.engines.lighting.light_layers",
     "name": "LightLayerInfo",
     "qualname": "LightLayerInfo",
@@ -3070,6 +3084,20 @@
     "module": "pythontk.core_utils.engines.lighting.light_rig_payload",
     "name": "LightRigPayload",
     "qualname": "LightRigPayload",
+    "tier": "root"
+  },
+  {
+    "kind": "class",
+    "module": "pythontk.core_utils.engines.lighting.light_rig_payload",
+    "name": "LightRigStatement",
+    "qualname": "LightRigStatement",
+    "tier": "root"
+  },
+  {
+    "kind": "class",
+    "module": "pythontk.core_utils.engines.lighting.light_statement",
+    "name": "LightStatement",
+    "qualname": "LightStatement",
     "tier": "root"
   },
   {

@@ -1,0 +1,103 @@
+{
+  "version": 1,
+  "about": [
+    "The light factor table (ptk.LightFactors): the whole conversion from each host's light to the light statement (ptk.LightStatement) and back, per light type and per normalize, declared once for every host's read and build adapter and the light rig's upgrade.",
+    "Each entry is derived from UsdLux's definition and the host renderer's own model, and measured: statement intensity = host intensity x scale x pi^pi_power x s^unit_power, where s is the meters one of the renderer's length units is (the host's meters_per_unit where its renderer has a fixed unit, else the scene's). A host light with no normalize of its own has one entry, the statement's normalize. Exposure carries as exposure.",
+    "An entry the proof has not measured yet names its pending note: a conversion through it says so by name, and one with no factor yet is refused. A correction is a new version, which a light rig records (source.table) so its upgrade can read it."
+  ],
+  "pending": {
+    "cone edge": "A spot's soft edge (a penumbra, a dropoff, a blend) against shaping:cone:angle and shaping:cone:softness is measured only hard (no penumbra, no blend): the host's own values ride in attrs and no softness is stated.",
+    "point normalize off": "A point or spot light with normalize off is measured only at radius 0 (four times a normalized one): its factor waits for the proof.",
+    "kelvin": "A color temperature's level is measured at 4500 K in a scene-linear Rec.709 rendering space only: 2700 K, 9000 K and a wide-gamut rendering space wait for the proof.",
+    "scene scale": "A scene whose length unit is not one meter is derived (the renderer renders in scene units), not yet measured."
+  },
+  "hosts": {
+    "maya": {
+      "label": "Maya",
+      "meters_per_unit": 0.01,
+      "renderer": "Arnold, which renders in centimeters whatever the scene's working unit (a meter scene measured alike).",
+      "kelvin": {
+        "level": "brightest_channel",
+        "pending": "kelvin"
+      },
+      "lights": {
+        "pointLight": {
+          "states": ["SphereLight"],
+          "factors": [{"normalize": true, "scale": 4, "unit_power": 2}]
+        },
+        "spotLight": {
+          "states": ["SphereLight"],
+          "factors": [{"normalize": true, "scale": 4, "unit_power": 2}]
+        },
+        "areaLight": {
+          "states": ["RectLight"],
+          "factors": [
+            {"normalize": true, "scale": 1, "unit_power": 2},
+            {"normalize": false, "scale": 1}
+          ]
+        },
+        "aiAreaLight": {
+          "states": ["RectLight", "DiskLight", "CylinderLight"],
+          "factors": [
+            {"normalize": true, "scale": 1, "unit_power": 2},
+            {"normalize": false, "scale": 1}
+          ]
+        },
+        "directionalLight": {
+          "states": ["DistantLight"],
+          "factors": [{"normalize": true, "scale": 1}]
+        }
+      },
+      "refused": {
+        "aiPhotometricLight": "a photometric light, whose IES profile the light statement does not hold yet"
+      }
+    },
+    "blender": {
+      "label": "Blender",
+      "meters_per_unit": null,
+      "renderer": "Cycles, which renders in Blender units, s meters each (the scene's unit scale).",
+      "kelvin": {
+        "level": "usd",
+        "pending": "kelvin"
+      },
+      "lights": {
+        "POINT": {
+          "states": ["SphereLight"],
+          "factors": [
+            {"normalize": true, "scale": 1, "pi_power": -1, "unit_power": 2},
+            {"normalize": false, "pending": "point normalize off"}
+          ]
+        },
+        "SPOT": {
+          "states": ["SphereLight"],
+          "factors": [
+            {"normalize": true, "scale": 1, "pi_power": -1, "unit_power": 2},
+            {"normalize": false, "pending": "point normalize off"}
+          ]
+        },
+        "AREA": {
+          "states": ["RectLight", "DiskLight"],
+          "factors": [
+            {"normalize": true, "scale": 1, "pi_power": -1, "unit_power": 2},
+            {"normalize": false, "scale": 1, "pi_power": -1}
+          ]
+        },
+        "SUN": {
+          "states": ["DistantLight"],
+          "factors": [{"normalize": true, "scale": 1}]
+        }
+      },
+      "refused": {}
+    }
+  },
+  "measured": {
+    "about": "The proof (2026-12-04, Arnold 7.3 through MtoA 5.4.5 and Cycles in Blender 5.1): a white card lit at 1 m by each light alone; the receiving host's value per unit of the sending host's for equal light, read to 0.01 percent. The entries chained through the statement reproduce each.",
+    "cases": [
+      {"case": "point", "from": ["maya", "pointLight"], "to": ["blender", "POINT"], "normalize": true, "measured": 1.2567e-3},
+      {"case": "spot", "from": ["maya", "spotLight"], "to": ["blender", "SPOT"], "normalize": true, "measured": 1.2567e-3},
+      {"case": "area, normalized", "from": ["maya", "areaLight"], "to": ["blender", "AREA"], "normalize": true, "measured": 3.1413e-4},
+      {"case": "area", "from": ["maya", "areaLight"], "to": ["blender", "AREA"], "normalize": false, "measured": 3.1414},
+      {"case": "distant", "from": ["maya", "directionalLight"], "to": ["blender", "SUN"], "normalize": true, "measured": 1.0}
+    ]
+  }
+}

@@ -3373,6 +3373,27 @@ class ImgUtils(
         """
         return super().kelvin_tint(kelvin)
 
+    @staticmethod
+    def blackbody_rgb(kelvin: float) -> Tuple[float, float, float]:
+        """USD's reference blackbody at *kelvin*: linear Rec.709 with unit luminance.
+
+        What a light statement's ``colorTemperature`` means
+        (``ptk.LightStatement``): UsdLux's own ``BlackbodyTemperatureAsRgb``,
+        a Catmull-Rom spline through John Walker's table (1000 K to 10000 K
+        in 500 K steps, Rec.709 primaries), normalized to the luminance of
+        white. Pure stdlib, no USD library: a vendored copy of
+        ``pxr/usd/usdLux/blackbody.cpp`` (OpenUSD), held to USD's own
+        function by a test wherever ``pxr`` imports.
+
+        Parameters:
+            kelvin: Color temperature; outside 1000 K to 10000 K it is the
+                table's end, as in USD.
+
+        Returns:
+            ``(r, g, b)`` linear Rec.709 floats whose :meth:`luminance` is 1.
+        """
+        return _ImgColorSpaceInternal.blackbody_rgb(kelvin)
+
     @classmethod
     def luminance(cls, linear) -> "np.ndarray":
         """Relative luminance of linear Rec.709 light (ITU-R BT.709 weights).

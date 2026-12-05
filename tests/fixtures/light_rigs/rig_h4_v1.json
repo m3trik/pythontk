@@ -1,0 +1,468 @@
+{
+  "version": 1,
+  "group": "MOODY_LIGHTS",
+  "lights": [
+    {
+      "name": "L_CORNER_L",
+      "type": "point",
+      "pos": [
+        -368,
+        25,
+        -82
+      ],
+      "radius": 4,
+      "intensity": 0.28723751903638933,
+      "exposure": 11,
+      "color": [
+        1.0,
+        0.61832,
+        0.26531
+      ]
+    },
+    {
+      "name": "L_CORNER_R",
+      "type": "point",
+      "pos": [
+        366,
+        25,
+        -82
+      ],
+      "radius": 4,
+      "intensity": 0.28723751903638933,
+      "exposure": 11,
+      "color": [
+        1.0,
+        0.61832,
+        0.26531
+      ]
+    },
+    {
+      "name": "L_EDGEBAR",
+      "type": "area",
+      "pos": [
+        -8,
+        106,
+        165
+      ],
+      "rot": [
+        -90,
+        0,
+        0
+      ],
+      "scale": [
+        115,
+        1.5,
+        1
+      ],
+      "intensity": 5.542581109265798,
+      "exposure": 0,
+      "normalize": false,
+      "spread": 0.6,
+      "color": [
+        1.0,
+        0.58457,
+        0.21849
+      ]
+    },
+    {
+      "name": "L_KEYBR",
+      "type": "spot",
+      "pos": [
+        150,
+        300,
+        60
+      ],
+      "aim": [
+        20,
+        87,
+        230
+      ],
+      "cone": 55,
+      "penumbra": 25,
+      "radius": 15,
+      "intensity": 1.7543697326472967,
+      "exposure": 16.5,
+      "color": [
+        0.61902,
+        0.68269,
+        1.0
+      ]
+    },
+    {
+      "name": "PL",
+      "type": "spot",
+      "pos": [
+        -180,
+        150,
+        150
+      ],
+      "aim": [
+        -150,
+        0,
+        300
+      ],
+      "cone": 50,
+      "penumbra": 25,
+      "radius": 6,
+      "intensity": 1.6117462712466466,
+      "exposure": 14.5,
+      "color": [
+        1.0,
+        0.51088,
+        0.1328
+      ],
+      "specular": 0.25
+    },
+    {
+      "name": "PR",
+      "type": "spot",
+      "pos": [
+        170,
+        150,
+        150
+      ],
+      "aim": [
+        140,
+        0,
+        300
+      ],
+      "cone": 50,
+      "penumbra": 25,
+      "radius": 6,
+      "intensity": 1.6117462712466466,
+      "exposure": 14.5,
+      "color": [
+        1.0,
+        0.51088,
+        0.1328
+      ],
+      "specular": 0.25
+    },
+    {
+      "name": "L_MAGPOINT",
+      "type": "point",
+      "pos": [
+        8.5,
+        122,
+        186
+      ],
+      "radius": 4,
+      "intensity": 2.8503860251779867,
+      "exposure": 11,
+      "color": [
+        1.0,
+        0.56694,
+        0.19576
+      ]
+    },
+    {
+      "name": "L_RIMLEFT",
+      "type": "area",
+      "pos": [
+        -147,
+        220,
+        95
+      ],
+      "rot": [
+        -45.67936475546526,
+        180,
+        0
+      ],
+      "scale": [
+        135,
+        10,
+        1
+      ],
+      "intensity": 15.772294212733891,
+      "exposure": 0,
+      "normalize": false,
+      "spread": 0.6,
+      "color": [
+        1.0,
+        0.9969,
+        0.96575
+      ]
+    },
+    {
+      "name": "L_ROOMFILL",
+      "type": "area",
+      "pos": [
+        -1,
+        385,
+        250
+      ],
+      "rot": [
+        -90,
+        0,
+        0
+      ],
+      "scale": [
+        600,
+        600,
+        1
+      ],
+      "intensity": 0.1885437687561256,
+      "exposure": 0,
+      "normalize": false,
+      "spread": 1.0,
+      "color": [
+        1.0,
+        0.91786,
+        0.80155
+      ]
+    },
+    {
+      "name": "L_SPLASH",
+      "type": "spot",
+      "pos": [
+        -8,
+        210,
+        330
+      ],
+      "aim": [
+        -8,
+        94,
+        167
+      ],
+      "cone": 22,
+      "penumbra": 12,
+      "radius": 6,
+      "intensity": 5.384871889075977,
+      "exposure": 15,
+      "color": [
+        1.0,
+        0.69474,
+        0.38447
+      ]
+    },
+    {
+      "name": "L_SPLASHBAR",
+      "type": "area",
+      "pos": [
+        -8,
+        125,
+        262
+      ],
+      "rot": [
+        -18.799885158652657,
+        0,
+        0
+      ],
+      "scale": [
+        125,
+        8,
+        1
+      ],
+      "intensity": 10.38001217404824,
+      "exposure": 0,
+      "normalize": false,
+      "spread": 0.5,
+      "color": [
+        0.90982,
+        0.90382,
+        1.0
+      ]
+    },
+    {
+      "name": "L_SPLASHTOP",
+      "type": "spot",
+      "pos": [
+        -8,
+        200,
+        150
+      ],
+      "aim": [
+        -8,
+        99,
+        150
+      ],
+      "cone": 34,
+      "penumbra": 22,
+      "radius": 6,
+      "intensity": 4.712490546690763,
+      "exposure": 15,
+      "color": [
+        1.0,
+        0.61832,
+        0.26531
+      ]
+    },
+    {
+      "name": "L_TABLEKEY",
+      "type": "area",
+      "pos": [
+        -8,
+        230,
+        225
+      ],
+      "rot": [
+        -90,
+        0,
+        0
+      ],
+      "scale": [
+        110,
+        45,
+        1
+      ],
+      "intensity": 1.2234662219299473,
+      "exposure": 0,
+      "normalize": false,
+      "spread": 0.15,
+      "color": [
+        0.61902,
+        0.68269,
+        1.0
+      ]
+    },
+    {
+      "name": "L_UNDERBACK",
+      "type": "area",
+      "pos": [
+        -8,
+        40,
+        120
+      ],
+      "rot": [
+        -20,
+        180,
+        0
+      ],
+      "scale": [
+        220,
+        25,
+        1
+      ],
+      "intensity": 1.2848354183283817,
+      "exposure": 0,
+      "normalize": false,
+      "spread": 0.6,
+      "color": [
+        1.0,
+        0.81985,
+        0.60842
+      ]
+    },
+    {
+      "name": "L_WALLFILL",
+      "type": "area",
+      "pos": [
+        -1,
+        160,
+        40
+      ],
+      "rot": [
+        -20,
+        0,
+        0
+      ],
+      "scale": [
+        600,
+        60,
+        1
+      ],
+      "intensity": 0.2959339718323379,
+      "exposure": 0,
+      "normalize": false,
+      "spread": 0.5,
+      "color": [
+        1.0,
+        0.95937,
+        0.88695
+      ]
+    }
+  ],
+  "materials": {
+    "MAT_ROOM_ENV": {
+      "use_emissive_map": 1
+    },
+    "MAT_ROOM_ENV_ai": {
+      "emission": 0.0
+    }
+  },
+  "bake_gain": 3.141592653589793,
+  "existing": {
+    "LIGHT_A_areaLight": {
+      "intensity": 0.0
+    },
+    "LIGHT_B_areaLight": {
+      "intensity": 0.0
+    },
+    "LIGHT_C_areaLight": {
+      "intensity": 0.0
+    },
+    "LIGHT_D_areaLight": {
+      "intensity": 0.0
+    }
+  },
+  "source": {
+    "tool": "look-match",
+    "mix": {
+      "version": 1,
+      "exposure": 1.0,
+      "notes": "h4: h3 with the left shelf's rim strip clear of the knob (rimleft 0.5)",
+      "layers": {
+        "magpoint": {
+          "weight": 0.6,
+          "kelvin": 2700.0
+        },
+        "splash": {
+          "weight": 1.3,
+          "kelvin": 3500.0
+        },
+        "wallfill": {
+          "weight": 0.091,
+          "kelvin": 6000.0
+        },
+        "roomfill": {
+          "weight": 0.056,
+          "kelvin": 5500.0
+        },
+        "corners": {
+          "weight": 0.064,
+          "kelvin": 3000.0
+        },
+        "underback": {
+          "weight": 0.35,
+          "kelvin": 4500.0
+        },
+        "tablekey": {
+          "weight": 0.0888,
+          "kelvin": 12000.0
+        },
+        "keyBR": {
+          "weight": 0.382,
+          "kelvin": 12000.0
+        },
+        "splashbar": {
+          "weight": 3.01,
+          "kelvin": 7000.0
+        },
+        "legpoolL": {
+          "weight": 0.318,
+          "kelvin": 2400.0,
+          "specular": 0.25
+        },
+        "legpoolR": {
+          "weight": 0.318,
+          "kelvin": 2400.0,
+          "specular": 0.25
+        },
+        "splashtop": {
+          "weight": 1.05,
+          "kelvin": 3000.0
+        },
+        "edgebar": {
+          "weight": 1.19,
+          "kelvin": 2800.0
+        },
+        "rimleft": {
+          "weight": 0.5,
+          "kelvin": 6500.0
+        }
+      }
+    },
+    "viewer_only": [],
+    "unbuilt": []
+  }
+}

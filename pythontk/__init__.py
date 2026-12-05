@@ -354,6 +354,13 @@ DEFAULT_INCLUDE = {
         "LightRigPayload",
         "LightRigLight",
         "LightRigFixture",
+        "LightRigStatement",
+    ],
+    # One light in UsdLux's terms, and the factor table between each host's
+    # light and it (both hosts' light adapters and the rig's upgrade read it).
+    "core_utils.engines.lighting.light_statement": [
+        "LightStatement",
+        "LightFactors",
     ],
     # The light rig engine both hosts bind (``mtk.LightRig``, ``btk.LightRig``).
     "core_utils.engines.lighting.light_rig": [
