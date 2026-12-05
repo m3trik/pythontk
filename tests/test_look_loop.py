@@ -320,6 +320,31 @@ class TestLookLoop(unittest.TestCase):
         self.assertEqual(self.asked, ["capture", "reload"])
         self.assertIn("rim", loop.match.layers)  # the session reopened on the new store
 
+    def test_a_light_the_bake_left_out_is_named_in_the_report(self):
+        """A layer baked without one of its lights (one the light statement
+        cannot hold) still bakes; the worker's notice reaches the round's report."""
+        loop = LookLoop(self.session, client=self)
+        said = "L_PATTERN left out: a gobo has no light statement term"
+
+        def bake(rig, names, folder, timeout=None):
+            self.baked = {n: LookLoop.payload(rig["roles"][n]) for n in names}
+            return {"layers": {"rim": {"files": [], "notices": [said]}}}
+
+        loop.bake = bake
+        report = loop.iterate(
+            self.rig(
+                key=dict(KEY, weight=1.0),
+                fill=dict(FILL, weight=0.5),
+                rim=dict(KEY, weight=0.2),
+            ),
+            os.path.join(self.dir, "round"),
+            fit=False,
+            exact=False,
+        )
+        self.assertEqual(report["notices"], {"rim": [said]})
+        with open(os.path.join(self.dir, "round", "report.json"), encoding="utf-8") as f:
+            self.assertEqual(json.load(f)["notices"], {"rim": [said]})
+
     def test_a_bake_with_no_worker_says_where_to_name_one(self):
         with open(self.session, encoding="utf-8") as f:
             data = json.load(f)

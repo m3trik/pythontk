@@ -1,6 +1,9 @@
 # pythontk — Changelog
 
 ## 2026
+- **2026-12-05 -- Fixed: a round names the lights its bake left out (`core_utils/engines/lighting/look_match/loop.py` `LookLoop.iterate`).** A layer the statement could hold only in part bakes without the light it cannot (mayatk's `LightLayerBaker` names it in the layer's `notices`); the round dropped the worker's result, so the light's absence showed only in the worker's log. The report (and `report.json`) now carries `notices`, per layer, as the worker wrote them; `rebake` already returned them with each layer's result.
+  - Tests: `tests/test_look_loop.py` `test_a_light_the_bake_left_out_is_named_in_the_report` failed first (no `notices`); the module 11 passed.
+
 - **2026-12-05 -- Docs: the USD light pass says what it was weighed against (`file_utils/usd/lights.py` `UsdLightPass`).** Its docstring names the prior art the design weighed and did not adopt: each host exporter's own extension point (an export chaser, an export hook), which is a writer per host where one pass over the file is one writer for every host; and switching the exporter's light writer off, which drops the light's transform too (measured).
   - Tests: none reach a docstring; `test_usd_lights` and `test_surface_snapshot` 20 passed; `check_layers.py --check pythontk` passes.
 

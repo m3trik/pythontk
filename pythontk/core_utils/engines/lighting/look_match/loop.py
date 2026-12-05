@@ -185,7 +185,8 @@ class LookLoop:
         return self._bake_job(job, timeout)
 
     def _bake_job(self, job: Mapping[str, Any], timeout: Optional[float]) -> Dict[str, Any]:
-        """Run one bake job in the worker; its result (a refused layer raises)."""
+        """Run one bake job in the worker; its result (a refused layer raises; a
+        layer baked without a light carries the worker's ``notices``)."""
         if self.queue is None:
             raise RuntimeError(
                 "No bake worker: name its queue (--queue, or the session's loop.queue)."
@@ -271,7 +272,8 @@ class LookLoop:
         round is judged by, by eye), ``report.json``.
 
         Returns:
-            The report: per stage seconds, what was baked, the fit's cost, the
+            The report: per stage seconds, what was baked (and ``notices``, per
+            layer, naming each light its bake left out), the fit's cost, the
             worst regions of the exact frame.
         """
         os.makedirs(out, exist_ok=True)
@@ -283,7 +285,10 @@ class LookLoop:
         report["baked"] = stale
         if stale:
             folder = os.path.join(os.path.abspath(out), "bakes")
-            self.bake(rig, stale, folder, timeout)
+            layers = self.bake(rig, stale, folder, timeout).get("layers") or {}
+            notices = {n: r["notices"] for n, r in layers.items() if r.get("notices")}
+            if notices:  # lights a layer baked without, each named by the worker
+                report["notices"] = notices
             report["seconds"]["bake"] = round(time.time() - clock, 1)
             clock = time.time()
             self.capture(folder)
