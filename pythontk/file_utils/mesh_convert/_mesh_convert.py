@@ -2769,8 +2769,9 @@ class MeshConvert(HelpMixin):
         one unmoved mesh as that mesh's node, and each ``LOD`` variant set a
         ``MSFT_lod`` group. The materials are the ones its meshes wear, as
         ``UsdMaterials`` reads them, their maps embedded. Static, and meshes
-        only: time samples, skeletons, point instancers and other shapes are
-        not carried, and said.
+        only: time samples, skeletons, point instancers, other shapes, lights,
+        cameras and ``userProperties`` attributes are not carried, and said once
+        per file (each light and attribute by its path).
         Needs ``pxr`` (``pythontk[usd]``, or a host's own).
 
         Parameters:
