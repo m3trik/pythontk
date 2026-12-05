@@ -344,7 +344,8 @@ class _LightRigInternal(object):
     @staticmethod
     def _same_relative(a: Any, b: Any, tolerance: float) -> bool:
         """:meth:`same`, a float relative at every size: a statement's
-        intensity is nits, where a Maya light of intensity 1 is 4e-4."""
+        intensity is nits, where the first host's point light of intensity 1
+        is 4e-4 (the factor table)."""
         if isinstance(a, bool) or isinstance(b, bool):
             return bool(a) == bool(b)
         if isinstance(a, (int, float)) and isinstance(b, (int, float)):

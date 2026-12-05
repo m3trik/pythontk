@@ -447,7 +447,7 @@ class TestTheVersion1Upgrade(unittest.TestCase):
         self.assertClose(beam["shaping:cone:angle"], 30.0)
         self.assertIs(beam["shadow:enable"], False)
         self.assertEmits(beam["rotateXYZ"], [0.0, -1.0, 0.0])  # at its aim, straight down
-        # Maya's kelvin is measured (2700, 4500, 9000 K; Rec.709 and ACEScg).
+        # The first host's kelvin is measured (2700, 4500, 9000 K; Rec.709 and ACEScg).
         self.assertNotIn("(kelvin)", notice)
 
     def test_a_rig_spelled_as_the_second_host_captures(self):
@@ -460,7 +460,7 @@ class TestTheVersion1Upgrade(unittest.TestCase):
         beam = lights["BEAM"]
         self.assertClose(beam["shaping:cone:angle"], 30.0)
         self.assertEqual(beam["attrs"], {self.second: {"spot_blend": 0.15}})  # its default: soft
-        # A fresh light's radius in the Blender that saved version 1 (5.1): a point.
+        # A fresh light's radius in the second host's version that saved version 1: a point.
         self.assertEqual((beam["radius"], beam["treatAsPoint"]), (0.0, True))
         panel = lights["PANEL"]
         self.assertEqual((panel["type"], panel["normalize"]), ("RectLight", True))

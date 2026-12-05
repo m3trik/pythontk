@@ -310,8 +310,8 @@ class TestCompare(_RigCase):
         self.assertEqual(self.rig.compare(target), ["Key: intensity 1 -> 3"])
 
     def test_a_small_intensity_is_compared_relatively(self):
-        """A statement's intensity is nits: a Maya light of intensity 1 is
-        4e-4, so a change of a fifth is a change however small the number."""
+        """A statement's intensity is nits: the first host's point light of
+        intensity 1 is 4e-4, so a change of a fifth is a change however small the number."""
         self.light("Key", intensity=4e-4)
         target = {"version": 2, "lights": [_sphere("Key", intensity=4.8e-4)]}
         self.assertEqual(len(self.rig.compare(target)), 1)

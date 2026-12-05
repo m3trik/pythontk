@@ -183,7 +183,7 @@ class TestLookMatch(unittest.TestCase):
         lights = {light["name"]: light for light in rig["lights"]}
         self.assertEqual(set(lights), {"L_KEY", "L_FILL"})
         tint = np.asarray(ImgUtils.kelvin_tint(3200), np.float64)
-        # A Maya spot of intensity 2 is 2 * 4e-4 nits (the factor table).
+        # The first host's spot of intensity 2 is 2 * 4e-4 nits (the factor table).
         expected = 2.0 * 4e-4 * math.pi * 0.5 * tint.max()
         self.assertEqual(lights["L_KEY"]["type"], "SphereLight")
         self.assertAlmostEqual(
@@ -192,7 +192,7 @@ class TestLookMatch(unittest.TestCase):
         np.testing.assert_allclose(lights["L_KEY"]["color"], tint / tint.max(), atol=1e-4)
         self.assertNotIn("enableColorTemperature", lights["L_KEY"])
         self.assertEqual(lights["L_KEY"]["translate"], [0.0, 2.0, 1.0])  # meters
-        # A normalized Maya area light of intensity 1 is 1e-4 nits; white stays white.
+        # The first host's normalized area light of intensity 1 is 1e-4 nits; white stays white.
         self.assertAlmostEqual(lights["L_FILL"]["intensity"], 1e-4 * math.pi * 2.0)
         self.assertEqual(lights["L_FILL"]["color"], [1.0, 1.0, 1.0])
         self.assertEqual(rig["materials"], {"MAT_PANELS": {"emissive_intensity": 0.25}})
