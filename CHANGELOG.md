@@ -1,6 +1,9 @@
 # pythontk — Changelog
 
 ## 2026
+- **2026-12-05 -- Fixed: a refused hand-off names the side that must change (`core_utils/handoff/manifest.py` `HandoffManifest.refused`, `OLDEST_RELEASE`).** A sidecar older than `OLDEST` told the reader to update its own toolkit, which was already the newer one. A version above `VERSION` says it was sent by a newer toolkit and to update the toolkit on this side; one below `OLDEST` says it was sent by an older toolkit and to "export the hand-off again with pythontk 0.29.0 or later" (`OLDEST_RELEASE`, the release that writes version 5); a version that is no whole number gets that cure alone, as `SceneRecords.accepted` words a delivery's.
+  - Tests: `tests/test_handoff_manifest.py` `test_an_older_sidecar_names_the_sender_and_the_release_that_writes_this`, `test_a_newer_sidecar_says_update_this_reader`, `test_a_version_that_is_no_number_names_no_age` failed first (57 run, 2 failed, 1 error), then 57 passed.
+
 - **2026-12-05 -- Fixed: the release keeps what its notices still hold (`__init__.py` `MOVED_NAMES` `LightmapBakedLight`; `core_utils/engines/scene_export/material_reading.py` `MaterialReading.from_entry`).** `LightmapBakedLight` left with `lightmaps` 4 without a moved-names row: its row names `LightStatement` (a delivery's record carries no light; the highlight pass takes the export's lights in memory). `from_entry` had dropped its branch for the entry manifests 1 and 2 wrote, and that branch's `Deprecation`, inside the notice's window (not before 2027-01-03): both are back, `remove_in` 0.30.0, the window unchanged.
   - Tests: `tests/test_material_reading.py` `TestTheOlderEntry` (7) and `test_the_older_shape_is_placed_as_it_was` failed first (55 run, 7 failed), then 55 passed; `check_api_surface.py pythontk --semver` (it exited 1, one removal unaccounted and one held) and `--check` pass.
 

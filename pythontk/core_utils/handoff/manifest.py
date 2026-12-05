@@ -128,6 +128,9 @@ class HandoffManifest(_HandoffManifestInternal):
     #: section would build in the wrong units, and is refused with the rest.
     #: A document of any other number is refused (:attr:`refused`).
     OLDEST = 5
+    #: The release whose writer writes :attr:`OLDEST`: an older hand-off's
+    #: cure, on the sending side (:attr:`refused`).
+    OLDEST_RELEASE = "pythontk 0.29.0"
     #: Key naming which side wrote the instance groups, and therefore how their
     #: members are spelled -- :attr:`FORMAT_NAMES` or :attr:`FORMAT_PATHS`.  The
     #: instance replay's real discriminator, and the only thing that ever was: a
@@ -343,22 +346,31 @@ class HandoffManifest(_HandoffManifestInternal):
 
     @property
     def refused(self) -> Optional[str]:
-        """Why this reader does not read the document, naming both numbers, or
-        ``None``: its :attr:`version` is not one from :attr:`OLDEST` to
-        :attr:`VERSION` (a hand-off written by a newer toolkit than the one
-        reading it).  :meth:`read` then returns the number alone, marked
-        :attr:`unreadable`.  A document that states no version is read: a
-        sidecar written by hand says none.
+        """Why this reader does not read the document, naming both numbers and
+        the side that must change, or ``None``: its :attr:`version` is not
+        one from :attr:`OLDEST` to :attr:`VERSION`.  A whole number above
+        :attr:`VERSION` was sent by a newer toolkit, so this side updates; any
+        other (below :attr:`OLDEST`, sent by an older toolkit, or no whole
+        number) is sent again by :attr:`OLDEST_RELEASE` or later, as a
+        delivery's reader refuses a record (``SceneRecords.accepted``).
+        :meth:`read` then returns the number alone, marked :attr:`unreadable`.
+        A document that states no version is read: a sidecar written by hand
+        says none.
         """
         version = self.version
         if version is None:
             return None
-        if type(version) is int and self.OLDEST <= version <= self.VERSION:
+        whole = type(version) is int
+        if whole and self.OLDEST <= version <= self.VERSION:
             return None
-        return (
+        stated = (
             f"The hand-off's manifest is version {version!r}, and this reader reads "
-            f"versions {self.OLDEST} to {self.VERSION}: update the toolkit on this side."
+            f"versions {self.OLDEST} to {self.VERSION}"
         )
+        if whole and version > self.VERSION:
+            return f"{stated}: it was sent by a newer toolkit; update the toolkit on this side."
+        older = "it was sent by an older toolkit; " if whole else ""
+        return f"{stated}: {older}export the hand-off again with {self.OLDEST_RELEASE} or later."
 
     @property
     def format(self) -> Any:
