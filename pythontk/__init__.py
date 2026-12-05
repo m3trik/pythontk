@@ -1038,6 +1038,12 @@ MOVED_NAMES = {
         "0.29.0",
     ),
     "LightRig.NOTES": ("pythontk.LightRigLight.NOTES (version 1's notes)", "0.29.0"),
+    # lightmaps is version 4 (2026-12-05): a delivery's record carries no
+    # light; the highlight pass takes the export's lights in memory.
+    "LightmapBakedLight": (
+        "pythontk.LightStatement (an export's light, handed to the highlight pass in memory)",
+        "0.29.0",
+    ),
 }
 
 bootstrap_package(globals(), include=DEFAULT_INCLUDE, moved=MOVED_NAMES)

@@ -241,11 +241,51 @@ class MaterialReading(SchemaSpec):
 
     @classmethod
     def from_entry(cls, entry: Mapping[str, Any]) -> Dict[str, Any]:
-        """*entry*, a copy: a manifest's material entry is this shape alone
-        (:meth:`entry`). The shape hand-offs wrote before the reading
-        (manifest versions 1 and 2) never reaches here: the manifest reader
-        refuses those documents whole (``HandoffManifest.OLDEST``)."""
-        return dict(entry)
+        """*entry* in this shape: a copy of itself, or, of the shape hand-offs
+        wrote before the reading (``{name, shader_type, fbx_material,
+        objects, files, slots}``, read under a notice until its release),
+        what a receiver made of it.
+
+        That shape's ``slots`` said which file fed a channel and never how,
+        and a receiver used one only for a file whose name said no map type,
+        on a channel no named file already held: so those alone are stated
+        maps (read whole), and every other file is left to its name.
+        """
+        if "maps" in entry:
+            return dict(entry)
+        from pythontk.core_utils.deprecation import Deprecation
+
+        # Manifests 1 and 2 wrote it. HandoffManifest.OLDEST (5) refuses those
+        # documents whole, so only a caller reading an entry of its own still
+        # reaches here; the window opened 2026-12-04 and 0.29.0 shipped inside it.
+        Deprecation.warn(
+            "A hand-off manifest's material entry of the shape before the reading (manifest version 1 or 2)",
+            "the entry an export writes now (export the scene again)",
+            remove_in="0.30.0",
+            since="2026-12-04",
+            kind="value",
+        )
+        from pythontk.core_utils.engines.textures.map_factory._map_factory import MapFactory
+        from pythontk.core_utils.engines.textures.map_registry import MapRegistry
+
+        files = [str(file) for file in entry.get("files") or () if file]
+        slots = {channel: str(file) for channel, file in (entry.get("slots") or {}).items() if file}
+        types = MapFactory.resolve_map_types(list(dict.fromkeys(files + list(slots.values()))))
+        named = {map_type for map_type in types.values() if map_type}
+        maps = [
+            {"channel": channel, "file": file}
+            for channel, file in slots.items()
+            if types.get(file) is None
+            and MapRegistry.resolve_type_from_channel(channel) not in (None, *named)
+        ]
+        shader_type = entry.get("shader_type")
+        return cls.entry(
+            {"name": entry.get("name") or "", "family": cls.family_of(shader_type) or "pbr", "maps": maps},
+            files=files,
+            objects=entry.get("objects"),
+            carrier_material=entry.get("fbx_material") or None,
+            shader_type=shader_type,
+        )
 
     @classmethod
     def placement(
@@ -253,8 +293,8 @@ class MaterialReading(SchemaSpec):
         entry: Mapping[str, Any],
         built: Optional[Callable[[Mapping[str, Any]], bool]] = None,
     ) -> Dict[str, Any]:
-        """How a receiver's engine takes *entry* (:meth:`entry`'s shape):
-        ``{"named", "stated", "left"}``.
+        """How a receiver's engine takes *entry* (of either shape,
+        :meth:`from_entry`): ``{"named", "stated", "left"}``.
 
         - ``named``: the files it classifies by name, as it does a folder of
           textures, with whatever it prepares of them. A stated map's file is
