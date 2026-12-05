@@ -1,6 +1,9 @@
 # pythontk — Changelog
 
 ## 2026
+- **2026-12-05 -- Changed: the light factor table is its own module, beside its data (`core_utils/engines/lighting/light_factors.py` `LightFactors`, `LightConversion`; `light_statement.py`).** `LightFactors` and its conversion lived in `light_statement.py`; they live beside `light_factors.json` now, and `ptk.LightFactors` resolves there (new this release, so no moved-names row). Its docstring's example ran without a `normalize` for a light with a factor per normalize, and raised; it names one and runs as a doctest.
+  - Tests: `tests/test_light_factors.py` (the factor table's tests, moved from `test_light_statement.py`; `TestItsHome` failed first: no module), `tests/test_surface_snapshot.py` (the snapshot names the new module): the lighting modules 113 passed.
+
 - **2026-12-05 -- Fixed: a refused hand-off names the side that must change (`core_utils/handoff/manifest.py` `HandoffManifest.refused`, `OLDEST_RELEASE`).** A sidecar older than `OLDEST` told the reader to update its own toolkit, which was already the newer one. A version above `VERSION` says it was sent by a newer toolkit and to update the toolkit on this side; one below `OLDEST` says it was sent by an older toolkit and to "export the hand-off again with pythontk 0.29.0 or later" (`OLDEST_RELEASE`, the release that writes version 5); a version that is no whole number gets that cure alone, as `SceneRecords.accepted` words a delivery's.
   - Tests: `tests/test_handoff_manifest.py` `test_an_older_sidecar_names_the_sender_and_the_release_that_writes_this`, `test_a_newer_sidecar_says_update_this_reader`, `test_a_version_that_is_no_number_names_no_age` failed first (57 run, 2 failed, 1 error), then 57 passed.
 

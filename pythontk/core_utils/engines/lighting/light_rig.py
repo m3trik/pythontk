@@ -79,10 +79,8 @@ from pythontk.core_utils.engines.lighting.light_rig_payload import (
     LightRigPayload,
     LightRigStatement,
 )
-from pythontk.core_utils.engines.lighting.light_statement import (
-    LightFactors,
-    LightStatement,
-)
+from pythontk.core_utils.engines.lighting.light_factors import LightFactors
+from pythontk.core_utils.engines.lighting.light_statement import LightStatement
 from pythontk.core_utils.engines.scene_export.scene_records import SceneRecords
 
 if TYPE_CHECKING:

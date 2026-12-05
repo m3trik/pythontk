@@ -24,7 +24,7 @@ from pythontk.core_utils.engines.lighting.light_rig_payload import (
     LightRigLight,
     LightRigStatement,
 )
-from pythontk.core_utils.engines.lighting.light_statement import LightFactors
+from pythontk.core_utils.engines.lighting.light_factors import LightFactors
 from pythontk.math_utils.quaternion import Quaternion
 
 #: Meters per centimeter: version 1's lengths.

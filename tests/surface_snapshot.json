@@ -3011,7 +3011,7 @@
   },
   {
     "kind": "class",
-    "module": "pythontk.core_utils.engines.lighting.light_statement",
+    "module": "pythontk.core_utils.engines.lighting.light_factors",
     "name": "LightFactors",
     "qualname": "LightFactors",
     "tier": "root"

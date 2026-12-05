@@ -25,7 +25,7 @@ from pythontk.core_utils.engines.lighting.light_rig_payload import (
     LightRigPayload,
     LightRigStatement,
 )
-from pythontk.core_utils.engines.lighting.light_statement import LightFactors
+from pythontk.core_utils.engines.lighting.light_factors import LightFactors
 from pythontk.core_utils.user_config import CONFIG_ROOT_ENV_VAR
 from pythontk.img_utils._img_utils import ImgUtils
 from pythontk.math_utils.quaternion import Quaternion

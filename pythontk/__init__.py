@@ -358,12 +358,11 @@ DEFAULT_INCLUDE = {
         "LightRigFixture",
         "LightRigStatement",
     ],
-    # One light in UsdLux's terms, and the factor table between each host's
-    # light and it (both hosts' light adapters and the rig's upgrade read it).
-    "core_utils.engines.lighting.light_statement": [
-        "LightStatement",
-        "LightFactors",
-    ],
+    # One light in UsdLux's terms.
+    "core_utils.engines.lighting.light_statement": ["LightStatement"],
+    # The factor table between each host's light and the statement (both
+    # hosts' light adapters and the rig's upgrade read it).
+    "core_utils.engines.lighting.light_factors": ["LightFactors"],
     # The hand-off sidecar's lights section: each light's statement by its node's path.
     "core_utils.engines.lighting.light_transfer": ["LightTransfer", "LightMatch"],
     # The light rig engine both hosts bind (``mtk.LightRig``, ``btk.LightRig``).

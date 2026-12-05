@@ -23,7 +23,7 @@ from pythontk.core_utils.engines.lighting.light_rig_payload import (
     LightRigLight,
     LightRigPayload,
 )
-from pythontk.core_utils.engines.lighting.light_statement import LightFactors
+from pythontk.core_utils.engines.lighting.light_factors import LightFactors
 from pythontk.core_utils.presets.store import PresetStore
 
 RIGS = Path(__file__).parent / "fixtures" / "light_rigs"
