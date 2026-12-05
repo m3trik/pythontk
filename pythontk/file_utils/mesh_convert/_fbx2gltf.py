@@ -196,7 +196,10 @@ class _Fbx2Gltf:
         from pythontk.core_utils.app_installer import AppInstaller
 
         managed = AppInstaller.get_path(
-            self._mc.TOOL_NAME, executable=platform_exe, add_to_path=True
+            self._mc.TOOL_NAME,
+            executable=platform_exe,
+            add_to_path=True,
+            version=FBX2GLTF_VERSION,
         )
         if managed:
             return managed

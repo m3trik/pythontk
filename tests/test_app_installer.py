@@ -635,6 +635,129 @@ class TestAppInstaller(unittest.TestCase):
         self.assertEqual(entry["version"], "2")
 
     # ------------------------------------------------------------------
+    # A managed tool answers to its pin
+    # ------------------------------------------------------------------
+
+    def _cataloged(self, name: str, version, content: bytes = b"old") -> str:
+        """A tool installed as :meth:`AppInstaller.ensure` leaves one: its
+        executable in ``<name>_<version>`` under ``self.tmp``, cataloged."""
+        folder = os.path.join(self.tmp, f"{name}_{version}" if version else name)
+        os.makedirs(folder)
+        exe = os.path.join(folder, f"{name}{_EXE}")
+        with open(exe, "wb") as fh:
+            fh.write(content)
+        AppInstaller._catalog_write(self.tmp, name, exe, version)
+        return exe
+
+    def test_get_path_takes_a_cataloged_tool_only_at_the_version_asked(self):
+        """Asked for a version, a cataloged tool of another, or of none, is
+        not it; asked for none, any is. Found 2026-11-23: a bumped pin never
+        reinstalled for an existing user, since every resolver asks here
+        first and the catalog was read by name alone."""
+        exe = self._cataloged("pinned", "1.0")
+        loose = self._cataloged("loose", None)
+        with patch("shutil.which", return_value=None):
+            with patch.object(AppInstaller, "_resolve_location", return_value=self.tmp):
+                self.assertEqual(AppInstaller.get_path("pinned"), exe)
+                self.assertEqual(AppInstaller.get_path("pinned", version="1.0"), exe)
+                self.assertIsNone(AppInstaller.get_path("pinned", version="2.0"))
+                self.assertIsNone(AppInstaller.get_path("loose", version="2.0"))
+                with patch.dict(os.environ, {"PATH": ""}):
+                    AppInstaller.get_path("pinned", version="2.0", add_to_path=True)
+                    self.assertEqual(os.environ["PATH"], "", "another version never joins PATH")
+
+    def test_get_path_takes_a_tool_on_path_whatever_the_version_asked(self):
+        """A tool on ``PATH`` is the person's own install: its version is not
+        the installer's to know, so it answers any pin."""
+        with patch("shutil.which", return_value="/usr/bin/pinned"):
+            self.assertEqual(AppInstaller.get_path("pinned", version="2.0"), "/usr/bin/pinned")
+
+    def test_ensure_installs_the_pin_over_a_cataloged_tool_of_another_version(self):
+        """A pin that moved is installed without ``update``: the catalog then
+        names the new version, and the old version's folder is gone (a
+        ``PATH`` an earlier run left pointing at it finds nothing)."""
+        old = self._cataloged("pinned", "1.0")
+        zip_path = self._make_zip(f"bin/pinned{_EXE}", b"new")
+        with patch("pythontk.net_utils.remote_file.urlopen", return_value=self._mock_urlopen(zip_path)):
+            with patch.object(AppInstaller, "_resolve_location", return_value=self.tmp):
+                with patch("shutil.which", return_value=None):
+                    result = AppInstaller.ensure(
+                        "pinned", platforms=self._make_platforms(), version="2.0", add_to_path=False
+                    )
+                    again = AppInstaller.ensure(
+                        "pinned", platforms=self._make_platforms(), version="2.0", add_to_path=False
+                    )
+        self.assertNotEqual(result, old)
+        with open(result, "rb") as fh:
+            self.assertEqual(fh.read(), b"new")
+        self.assertEqual(again, result, "the pin, once installed, is found")
+        self.assertEqual(AppInstaller._catalog_read(self.tmp, "pinned")["version"], "2.0")
+        self.assertFalse(os.path.exists(os.path.dirname(old)), "the version it replaced is removed")
+
+    def test_ensure_keeps_a_replaced_tool_that_is_not_in_a_folder_of_its_own(self):
+        """Only a folder this installer made for the tool is removed: a
+        cataloged path elsewhere (written by hand, or by another layout) is
+        left where it is."""
+        elsewhere = os.path.join(self.tmp, "elsewhere", f"pinned{_EXE}")
+        os.makedirs(os.path.dirname(elsewhere))
+        with open(elsewhere, "wb") as fh:
+            fh.write(b"old")
+        AppInstaller._catalog_write(self.tmp, "pinned", elsewhere, "1.0")
+        zip_path = self._make_zip(f"bin/pinned{_EXE}", b"new")
+        with patch("pythontk.net_utils.remote_file.urlopen", return_value=self._mock_urlopen(zip_path)):
+            with patch.object(AppInstaller, "_resolve_location", return_value=self.tmp):
+                with patch("shutil.which", return_value=None):
+                    AppInstaller.ensure(
+                        "pinned", platforms=self._make_platforms(), version="2.0", add_to_path=False
+                    )
+        self.assertTrue(os.path.isfile(elsewhere))
+
+    def test_every_resolver_that_pins_a_version_asks_for_it(self):
+        """Each ``resolve_*`` asks the catalog for the version it would
+        install, so a tool cataloged at an older pin reads as not installed
+        there and the install follows."""
+        from pythontk.audio_utils import narrator
+        from pythontk.core_utils.app_launcher import AppLauncher
+        from pythontk.file_utils.mesh_convert._mesh_convert import MeshConvert
+        from pythontk.file_utils.mesh_convert import _fbx2gltf
+        from pythontk.file_utils.mesh_convert.gltf_validator import GltfValidator
+        from pythontk.file_utils.uv_unwrap import UvUnwrap
+        from pythontk.img_utils import ktx2_encoder
+
+        asked = {}
+
+        def get_path(name, *args, **kwargs):
+            asked[name] = kwargs.get("version")
+            return None
+
+        engine = UvUnwrap._spec("bff")
+        with (
+            patch("shutil.which", return_value=None),
+            patch("os.path.isfile", return_value=False),
+            patch.dict(os.environ),
+            patch.object(AppLauncher, "resolve_app_path", return_value=None),
+            patch.object(AppInstaller, "get_path", staticmethod(get_path)),
+            patch.object(AppInstaller, "consent", staticmethod(lambda *a, **k: False)),
+        ):
+            os.environ.pop(engine.env_var, None)
+            GltfValidator.resolve(auto_install=False)
+            MeshConvert.resolve_binary(required=False, auto_install=False)
+            UvUnwrap.resolve_engine("bff", required=False)
+            ktx2_encoder.Ktx2Encoder.resolve_toktx(required=False)
+            with self.assertRaises(FileNotFoundError):
+                narrator.SherpaKokoro._ensure("engine", {}, "engine", "9.9", {}, True, "The engine")
+        self.assertEqual(
+            asked,
+            {
+                GltfValidator.TOOL_NAME: GltfValidator.VERSION,
+                MeshConvert.TOOL_NAME: _fbx2gltf.FBX2GLTF_VERSION,
+                engine.install["tool_name"]: engine.install["version"],
+                ktx2_encoder.Ktx2Encoder.TOOL_NAME: ktx2_encoder.KTX_SOFTWARE_VERSION,
+                "engine": "9.9",
+            },
+        )
+
+    # ------------------------------------------------------------------
     # URL handling
     # ------------------------------------------------------------------
 
@@ -816,11 +939,11 @@ class TestAppInstaller(unittest.TestCase):
         with patch("pythontk.core_utils.app_installer.sys") as fake_sys:
             fake_sys.stdin.isatty.return_value = False
             self.assertIsNone(AppInstaller.consent(True, "Install?"))
-            fake_sys.stdin.isatty.return_value = True
-            fake_sys.stdin.readline.return_value = "y\n"
-            self.assertTrue(AppInstaller.consent(True, "Install?"))
-            fake_sys.stdin.readline.return_value = "\n"
-            self.assertFalse(AppInstaller.consent(True, "Install?"))
+            with patch.object(AppInstaller, "_console_can_answer", staticmethod(lambda: True)):
+                fake_sys.stdin.readline.return_value = "y\n"
+                self.assertTrue(AppInstaller.consent(True, "Install?"))
+                fake_sys.stdin.readline.return_value = "\n"
+                self.assertFalse(AppInstaller.consent(True, "Install?"))
 
     def test_consent_console_proxy_without_isatty_is_nobody_to_ask(self):
         """A DCC's GUI console proxy (Maya's ``StandardInput``) has no
@@ -839,6 +962,18 @@ class TestAppInstaller(unittest.TestCase):
                 with patch("pythontk.core_utils.app_installer.sys") as fake_sys:
                     fake_sys.stdin = stdin
                     self.assertIsNone(AppInstaller.consent(True, "Install?"))
+
+    def test_consent_with_stdin_on_the_null_device_is_nobody_to_ask(self):
+        """A run with its input on the null device (``< NUL``, an agent's
+        ``ops apply``) has nobody at the console. Windows calls NUL a
+        character device, so ``isatty`` says yes there: the question went
+        into the run's JSON on stdout and the empty read was taken for "no"
+        (found 2026-11-23)."""
+        with open(os.devnull, "r") as null:
+            with patch("pythontk.core_utils.app_installer.sys") as fake_sys:
+                fake_sys.stdin = null
+                self.assertIsNone(AppInstaller.consent(True, "Install?"))
+                fake_sys.stdout.write.assert_not_called()
 
     # ------------------------------------------------------------------
     # resolve_ffmpeg catalog fallback

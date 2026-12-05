@@ -84,7 +84,7 @@ class GltfValidator:
         on_path = shutil.which(exe) or shutil.which(cls.TOOL_NAME)
         if on_path:
             return on_path
-        managed = AppInstaller.get_path(cls.TOOL_NAME, executable=exe)
+        managed = AppInstaller.get_path(cls.TOOL_NAME, executable=exe, version=cls.VERSION)
         if managed or not auto_install:
             return managed
         answer = AppInstaller.consent(

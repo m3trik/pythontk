@@ -543,7 +543,7 @@ class SherpaKokoroTest(unittest.TestCase):
         self.installed, self.asked, self.ensured, self.runs = {}, [], [], []
         self.out = os.path.join(self.root, "out")
 
-    def _get_path(self, name, location="user", executable=None, add_to_path=False):
+    def _get_path(self, name, location="user", executable=None, add_to_path=False, version=None):
         return self.installed.get(name)
 
     def _consent(self, prompt, question):

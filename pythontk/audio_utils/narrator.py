@@ -212,7 +212,7 @@ class SherpaKokoro:
         from pythontk.core_utils.app_installer import AppInstaller
 
         with cls._INSTALLING:
-            found = AppInstaller.get_path(name, executable=executable)
+            found = AppInstaller.get_path(name, executable=executable, version=version)
             if found:
                 return found
             answer = AppInstaller.consent(

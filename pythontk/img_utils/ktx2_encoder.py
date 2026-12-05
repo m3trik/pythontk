@@ -317,7 +317,10 @@ class Ktx2Encoder:
         from pythontk.core_utils.app_installer import AppInstaller
 
         managed = AppInstaller.get_path(
-            cls.TOOL_NAME, executable="toktx", add_to_path=True
+            cls.TOOL_NAME,
+            executable="toktx",
+            add_to_path=True,
+            version=KTX_SOFTWARE_VERSION,
         )
         if managed:
             return managed

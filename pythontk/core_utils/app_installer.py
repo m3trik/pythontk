@@ -110,8 +110,11 @@ class AppInstaller:
             executable: Binary name to search for after extraction.
                         Defaults to *name*.  On Windows ``.exe`` is
                         appended automatically during search.
-            version:    Version string for the tool.  Used to track
-                        updates in the install catalog.
+            version:    The version these *platforms* download: the pin.
+                        A tool the catalog holds at another version, or at
+                        none, is not it (:meth:`get_path`), so a pin that
+                        moved installs without *update*, and the folder of
+                        the version it replaces is removed.
             sha256:     Optional per-platform SHA-256 hex digest::
 
                             {"windows": "abc123...", "linux": "def456..."}
@@ -123,8 +126,8 @@ class AppInstaller:
                         * ``"local"`` — ``./bin/`` relative to cwd.
                         * ``"cache"`` — the per-user cache
                           (``UserConfig.cache_dir("tools")``).
-            update:     If *True*, re-download even when already installed
-                        (e.g. when *version* is newer).
+            update:     If *True*, re-download even when this version is
+                        already installed (a repair).
             add_to_path:
                         If *True* (default), append the executable's
                         parent directory to the current process
@@ -152,13 +155,18 @@ class AppInstaller:
         # no PATH, and "ensure put it on PATH" must not depend on whether this
         # call is the one that downloaded it.
         existing = cls.get_path(
-            name, location=location, executable=exe_name, add_to_path=add_to_path
+            name,
+            location=location,
+            executable=exe_name,
+            add_to_path=add_to_path,
+            version=version,
         )
         if existing and not update:
             return existing
 
         install_dir = cls._resolve_location(location)
         tool_dir = os.path.join(install_dir, f"{name}_{version}" if version else name)
+        replaced = cls._catalog_read(install_dir, name)
 
         url = plat_info["url"]
         archive_type = plat_info.get("type", cls._guess_archive_type(url))
@@ -219,6 +227,7 @@ class AppInstaller:
 
         # Record in the catalog
         cls._catalog_write(install_dir, name, exe_path, version)
+        cls._remove_replaced(install_dir, name, replaced, tool_dir)
 
         if add_to_path:
             cls._add_to_process_path(exe_path)
@@ -233,6 +242,7 @@ class AppInstaller:
         location: str = "user",
         executable: Optional[str] = None,
         add_to_path: bool = False,
+        version: Optional[str] = None,
     ) -> Optional[str]:
         """Find a tool without installing.  Checks system PATH then the
         managed install catalog.
@@ -248,6 +258,12 @@ class AppInstaller:
                         tool is found via the managed catalog.  This
                         makes subsequent ``subprocess`` calls work
                         without full paths.  Defaults to *False*.
+            version:    The version wanted (a caller's pin). A managed tool
+                        answers to it: one the catalog holds at another
+                        version, or at none, is not found. A tool on
+                        ``PATH`` is the person's own install, whose version
+                        is not the installer's to know: it answers any.
+                        ``None``: whichever is installed.
 
         Returns:
             Absolute path, or *None* if not found.
@@ -267,7 +283,7 @@ class AppInstaller:
         # 2. Managed catalog
         install_dir = cls._resolve_location(location)
         entry = cls._catalog_read(install_dir, name)
-        if entry:
+        if entry and (version is None or entry.get("version") == version):
             path = entry.get("path")
             if path and os.path.isfile(path):
                 if add_to_path:
@@ -317,13 +333,25 @@ class AppInstaller:
         into. Anything else -- no stdin (``pythonw``), a closed stream (raises
         on ``isatty``), or a DCC's console proxy that has no ``isatty`` at all
         (Maya's GUI ``StandardInput``) -- is "nobody to ask", never an error
-        and never a read that would block a host application forever."""
+        and never a read that would block a host application forever. Nor is
+        the null device: Windows calls ``NUL`` a character device, so
+        ``isatty`` says yes of a run started with ``< NUL``; there the handle
+        is asked whether it is a console (``GetConsoleMode``)."""
         stdin = sys.stdin
         probe = getattr(stdin, "isatty", None) if stdin is not None else None
         if probe is None:
             return False
         try:
-            return bool(probe())
+            if not probe():
+                return False
+            if os.name != "nt":
+                return True
+            import ctypes
+            import msvcrt
+
+            handle = ctypes.c_void_p(msvcrt.get_osfhandle(stdin.fileno()))
+            mode = ctypes.c_uint32()
+            return bool(ctypes.windll.kernel32.GetConsoleMode(handle, ctypes.byref(mode)))
         except (ValueError, OSError):  # closed stream / unusable descriptor
             return False
 
@@ -771,3 +799,21 @@ class AppInstaller:
         # Atomic: the catalog is read by other processes (and by a later run
         # of this installer), so a half-written one must never be visible.
         FileUtils.write_json(cat_path, catalog, indent=2)
+
+    @staticmethod
+    def _remove_replaced(
+        install_dir: str, name: str, replaced: Optional[dict], tool_dir: str
+    ) -> None:
+        """Remove the folder of the version an install just replaced: the one
+        :meth:`ensure` made for it, ``<name>`` or ``<name>_<version>`` directly
+        under *install_dir*. A cataloged path anywhere else is left alone,
+        and so is a folder that will not go (a program still running from
+        it)."""
+        path = (replaced or {}).get("path")
+        if not path:
+            return
+        root, held, new = (os.path.normcase(os.path.abspath(p)) for p in (install_dir, path, tool_dir))
+        parts = held[len(root) :].strip(os.sep).split(os.sep) if held.startswith(root + os.sep) else []
+        made = [os.path.normcase(n) for n in (name, f"{name}_{replaced.get('version')}")]
+        if len(parts) > 1 and parts[0] in made and os.path.join(root, parts[0]) != new:
+            shutil.rmtree(os.path.join(root, parts[0]), ignore_errors=True)

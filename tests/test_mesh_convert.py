@@ -248,14 +248,19 @@ class TestResolveBinary(unittest.TestCase):
                 return_value=None,
             ),
             patch("sys.stdin") as stdin,
+            # A faked stdin is no console the OS knows: the answer to "is
+            # anybody there" is the seam, or the decline is never reached.
+            patch(
+                "pythontk.core_utils.app_installer.AppInstaller._console_can_answer",
+                return_value=True,
+            ),
             # consent() writes the question to stdout; without this the suite
             # prints a live-looking "Download ... [y/N]" prompt mid-run, which
             # reads as the tests asking for input when they are not.
             patch("sys.stdout", new_callable=io.StringIO),
         ):
-            stdin.isatty.return_value = True
             stdin.readline.return_value = "n\n"
-            with self.assertRaises(FileNotFoundError):
+            with self.assertRaisesRegex(FileNotFoundError, "declined"):
                 MeshConvert.resolve_binary(
                     auto_install=True, prompt=True, required=True
                 )
@@ -273,12 +278,15 @@ class TestResolveBinary(unittest.TestCase):
                 return_value=installed,
             ) as ensure,
             patch("sys.stdin") as stdin,
+            patch(
+                "pythontk.core_utils.app_installer.AppInstaller._console_can_answer",
+                return_value=True,
+            ),
             # consent() writes the question to stdout; without this the suite
             # prints a live-looking "Download ... [y/N]" prompt mid-run, which
             # reads as the tests asking for input when they are not.
             patch("sys.stdout", new_callable=io.StringIO),
         ):
-            stdin.isatty.return_value = True
             stdin.readline.return_value = "y\n"
             result = MeshConvert.resolve_binary(auto_install=True, prompt=True)
             self.assertEqual(result, installed)

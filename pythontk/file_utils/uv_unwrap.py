@@ -313,6 +313,7 @@ class UvUnwrap(HelpMixin, _UvUnwrapInternal):
                 spec.install["tool_name"],
                 executable=spec.install["executable"],
                 add_to_path=True,
+                version=spec.install["version"],
             )
             if managed:
                 return managed
