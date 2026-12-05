@@ -1,6 +1,9 @@
 # pythontk — Changelog
 
 ## 2026
+- **2026-12-05 -- Fixed: no host light states a CylinderLight yet (`core_utils/engines/lighting/light_factors.json`; `light_statement.py` `LightStatement.TYPES`' comment).** Maya's `aiAreaLight` listed `CylinderLight` among what it states, through the rect's factor, unmeasured; the design has a cylinder join when a consumer builds it, and both hosts' adapters report one as not stated. It leaves `states`, so `to_statement(..., statement_type="CylinderLight")` is refused, naming the light and what it states; the table's `about` says when a cylinder joins.
+  - Tests: `tests/test_light_factors.py` `test_a_cylinder_is_stated_by_no_host_light_yet` failed first; the lighting modules 123 passed.
+
 - **2026-12-05 -- Fixed: the sidecar's lights build each node once, from an entry whose placement reads (`core_utils/engines/lighting/light_transfer.py` `LightTransfer.match`, `read`, `entry`, `AXES_UP`).** Two entries naming one path built the node twice, the second over the first, unsaid: they are named in one notice and neither is built (the node is not then reported as a light without a statement). `read` took any `aim`, `right` and `axis_up`: each of `aim` and `right` is three finite numbers and `axis_up` is "Y" or "Z" (`AXES_UP`), and an entry with another is named and not built, the rest read; `entry` refuses what the reader would, naming the light.
   - Tests: `tests/test_light_transfer.py` `test_two_entries_on_one_path_are_named_and_neither_is_built`, `test_a_bad_aim_right_or_up_axis_is_named_and_not_built`, `test_a_writer_refuses_what_the_reader_would` failed first (14 run, 5 failed), then 14 passed; with `test_handoff_manifest` and `test_usd_lights`, 88 passed.
 

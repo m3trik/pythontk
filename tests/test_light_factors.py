@@ -189,6 +189,21 @@ class TestTheFactorTable(unittest.TestCase):
         )
         self.assertLess(_rel(built.intensity, 1.0), 1e-12)
 
+    def test_a_cylinder_is_stated_by_no_host_light_yet(self):
+        """UsdLux's CylinderLight joins the table when a consumer builds it and
+        the proof measures it; until then no host light states one, and a
+        conversion asked for one is refused by name. Added: 2026-12-05"""
+        for host in LightFactors.hosts():
+            for light_type, entry in LightFactors.lights(host).items():
+                with self.subTest(host=host, light=light_type):
+                    self.assertNotIn("CylinderLight", entry["states"])
+        with self.assertRaises(ValueError) as caught:
+            LightFactors.to_statement(
+                self.sender, "aiAreaLight", 1.0, normalize=True, statement_type="CylinderLight"
+            )
+        self.assertIn("CylinderLight", str(caught.exception))
+        self.assertIn("aiAreaLight", str(caught.exception))
+
     def test_every_pending_name_has_its_note(self):
         for name in ("cone edge", "point normalize off"):
             self.assertTrue(LightFactors.pending_note(name))

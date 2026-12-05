@@ -3,7 +3,7 @@
   "about": [
     "The light factor table (ptk.LightFactors): the whole conversion from each host's light to the light statement (ptk.LightStatement) and back, per light type and per normalize, declared once for every host's read and build adapter and the light rig's upgrade.",
     "Each entry is derived from UsdLux's definition and the host renderer's own model, and measured: statement intensity = host intensity x scale x pi^pi_power x s^unit_power, where s is the meters one of the renderer's length units is (the host's meters_per_unit where its renderer has a fixed unit, else the scene's). A host light with no normalize of its own has one entry, the statement's normalize. Exposure carries as exposure. An entry whose radius 0 draws otherwise names its pending note (radius_0): a conversion that does not say its radius is refused with it.",
-    "An entry the proof has not measured yet names its pending note: a conversion through it says so by name, and one with no factor yet is refused. A correction is a new version, which a light rig records (source.table) so its upgrade can read it."
+    "An entry the proof has not measured yet names its pending note: a conversion through it says so by name, and one with no factor yet is refused. A UsdLux type no light here states yet (CylinderLight) joins its light's states when a consumer builds it and the proof measures it. A correction is a new version, which a light rig records (source.table) so its upgrade can read it."
   ],
   "pending": {
     "cone edge": "A spot's soft edge is not stated (the host's values ride in attrs): on a 30 degree cone, Arnold's USD reader draws softness s inside the edge over 2 s times the cone angle, which a Maya penumbraAngle of -2 s times the angle matches within 0.007, while Blender's spot_blend (a smoothstep over the cosine) misses it by 0.15 at s 0.3 and cannot pass it.",
@@ -40,7 +40,7 @@
           ]
         },
         "aiAreaLight": {
-          "states": ["RectLight", "DiskLight", "CylinderLight"],
+          "states": ["RectLight", "DiskLight"],
           "factors": [
             {"normalize": true, "scale": 1, "unit_power": 2},
             {"normalize": false, "scale": 1}

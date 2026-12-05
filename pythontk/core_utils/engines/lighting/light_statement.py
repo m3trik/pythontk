@@ -40,9 +40,11 @@ class LightStatement(SchemaSpec):
     meters; a key left out is UsdLux's fallback for the type."""
 
     TYPED = True
-    #: The UsdLux types the hosts build: a point and a spot are a SphereLight
+    #: The UsdLux types a statement holds: a point and a spot are a SphereLight
     #: (a spot shaped by its cone, so it keeps its radius), the area shapes a
-    #: RectLight, DiskLight or CylinderLight, a sun a DistantLight.
+    #: RectLight or DiskLight, a sun a DistantLight. A CylinderLight is held in
+    #: UsdLux's terms, but no host light states or builds one until a consumer
+    #: does (the factor table's ``states``).
     TYPES = ("SphereLight", "RectLight", "DiskLight", "CylinderLight", "DistantLight")
     #: Each type's own keys (its sizes, a DistantLight's angle): a key of
     #: another type's is an error.
