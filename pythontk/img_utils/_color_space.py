@@ -58,6 +58,63 @@ class _ImgColorSpaceInternal:
             linear = [c / peak for c in linear]
         return tuple(linear)
 
+    #: USD's blackbody table (``pxr/usd/usdLux/blackbody.cpp``, OpenUSD; its
+    #: values from John Walker's spectrum renderer, specrend.c):
+    #: 1000 K to 10000 K in 500 K steps in Rec.709 primaries, the end knots
+    #: repeated as USD repeats them. Vendored: edit only from that source.
+    _BLACKBODY_KNOTS = (
+        (1.000000, 0.027490, 0.000000),  # 1000 K (approximation)
+        (1.000000, 0.027490, 0.000000),  # 1000 K (approximation)
+        (1.000000, 0.149664, 0.000000),  # 1500 K (approximation)
+        (1.000000, 0.256644, 0.008095),  # 2000 K
+        (1.000000, 0.372033, 0.067450),  # 2500 K
+        (1.000000, 0.476725, 0.153601),  # 3000 K
+        (1.000000, 0.570376, 0.259196),  # 3500 K
+        (1.000000, 0.653480, 0.377155),  # 4000 K
+        (1.000000, 0.726878, 0.501606),  # 4500 K
+        (1.000000, 0.791543, 0.628050),  # 5000 K
+        (1.000000, 0.848462, 0.753228),  # 5500 K
+        (1.000000, 0.898581, 0.874905),  # 6000 K
+        (1.000000, 0.942771, 0.991642),  # 6500 K
+        (0.906947, 0.890456, 1.000000),  # 7000 K
+        (0.828247, 0.841838, 1.000000),  # 7500 K
+        (0.765791, 0.801896, 1.000000),  # 8000 K
+        (0.715255, 0.768579, 1.000000),  # 8500 K
+        (0.673683, 0.740423, 1.000000),  # 9000 K
+        (0.638992, 0.716359, 1.000000),  # 9500 K
+        (0.609681, 0.695588, 1.000000),  # 10000 K
+        (0.609681, 0.695588, 1.000000),  # 10000 K
+        (0.609681, 0.695588, 1.000000),  # 10000 K
+    )
+    #: The Catmull-Rom basis USD evaluates the table with.
+    _CATMULL_ROM = (
+        (-0.5, 1.5, -1.5, 0.5),
+        (1.0, -2.5, 2.0, -0.5),
+        (-0.5, 0.0, 0.5, 0.0),
+        (0.0, 1.0, 0.0, 0.0),
+    )
+
+    @classmethod
+    def blackbody_rgb(cls, kelvin: float) -> Tuple[float, float, float]:
+        """Body of :meth:`ImgUtils.blackbody_rgb` (``UsdLuxBlackbodyTemperatureAsRgb``)."""
+        from pythontk.core_utils.color import Color
+
+        knots = cls._BLACKBODY_KNOTS
+        segments = len(knots) - 4  # the last four knots: a segment starting at 1.0
+        x = max(0.0, min(1.0, (float(kelvin) - 1000.0) / 9000.0)) * segments
+        seg = int(math.floor(x))
+        u = x - seg
+        k = knots[seg : seg + 4]
+        rgb = []
+        for channel in range(3):
+            a, b, c, d = (
+                sum(row[i] * k[i][channel] for i in range(4)) for row in cls._CATMULL_ROM
+            )
+            rgb.append(((a * u + b) * u + c) * u + d)
+        luma = sum(w * v for w, v in zip(Color.REC709_LUMINANCE, rgb))
+        # Clamped at zero, as USD clamps: the spline dips below it (blue near 1300 K).
+        return tuple(max(v / luma, 0.0) for v in rgb)
+
     @classmethod
     def kelvin_tint(cls, kelvin) -> Tuple[float, float, float]:
         """Body of :meth:`ImgUtils.kelvin_tint`."""
@@ -243,7 +300,7 @@ class _ImgColorSpaceInternal:
         key = str(space).strip().lower()
         key = cls._SCENE_LINEAR_ALIASES.get(key, key)
         if key not in cls._SCENE_LINEAR_TO_AP0:
-            raise KeyError(f"not a known scene-linear colour space: {space!r}")
+            raise KeyError(f"not a known scene-linear color space: {space!r}")
         return np.array(cls._SCENE_LINEAR_TO_AP0[key], dtype=np.float64)
 
     @classmethod

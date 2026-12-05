@@ -120,12 +120,17 @@ class HandoffManifest(_HandoffManifestInternal):
     #: (``MaterialReading.entry``), where it listed files and a channel for some.
     #: 4: a reading states its shader's values (``props``), so a conversion
     #: cached before it did is no answer for one asked now.
-    VERSION = 4
-    #: The oldest version this reader still reads: 1 and 2 hold the entry shape
-    #: before the reading, read under ``MaterialReading.from_entry``'s notice,
-    #: and this is 3 once its release removes it.  A document of any other
-    #: number is refused (:attr:`refused`).
-    OLDEST = 1
+    #: 5: a :attr:`LIGHTS` entry is a light statement by its node's path
+    #: (:class:`~pythontk.LightTransfer`), where it held Blender's watts.
+    VERSION = 5
+    #: The oldest version this reader still reads.  A hand-off is written and
+    #: read in one transfer, so both sides run one release: a version 4 light
+    #: section would build in the wrong units, and is refused with the rest.
+    #: A document of any other number is refused (:attr:`refused`).
+    OLDEST = 5
+    #: The release whose writer writes :attr:`OLDEST`: an older hand-off's
+    #: cure, on the sending side (:attr:`refused`).
+    OLDEST_RELEASE = "pythontk 0.29.0"
     #: Key naming which side wrote the instance groups, and therefore how their
     #: members are spelled -- :attr:`FORMAT_NAMES` or :attr:`FORMAT_PATHS`.  The
     #: instance replay's real discriminator, and the only thing that ever was: a
@@ -156,6 +161,11 @@ class HandoffManifest(_HandoffManifestInternal):
     #: imports as a Maya locator and every USD Xform as a shapeless transform, so
     #: the author's intent has to travel beside the carrier.
     EMPTIES = "empties"
+    #: An :attr:`EMPTIES` entry's field naming the Maya node type the Empty
+    #: stands for (``locator`` / ``group``), and the custom property the Blender
+    #: side keeps it in on the Empty: stamped from :attr:`TRANSFORMS` on
+    #: arrival, sent back from there.  Not a section.
+    NODE_TYPE_KEY = "maya_node_type"
     #: ``{node: type}`` -- Maya group / locator identity for the Empties going the
     #: other way.
     TRANSFORMS = "transforms"
@@ -174,7 +184,9 @@ class HandoffManifest(_HandoffManifestInternal):
     #: carries the key, but Blender's importer makes every key LINEAR, so a
     #: hold arrived as a ramp to the next key.
     STEPPED_KEYS = "stepped_keys"
-    #: The source's lights as data, rebuilt natively on the far side.
+    #: The source's lights, each a light statement keyed by its node's path,
+    #: built by the receiving host's adapter: :class:`~pythontk.LightTransfer`
+    #: owns the entry.
     LIGHTS = "lights"
     #: The source's world / environment record (HDRI, sky dome).
     WORLD = "world"
@@ -334,22 +346,31 @@ class HandoffManifest(_HandoffManifestInternal):
 
     @property
     def refused(self) -> Optional[str]:
-        """Why this reader does not read the document, naming both numbers, or
-        ``None``: its :attr:`version` is not one from :attr:`OLDEST` to
-        :attr:`VERSION` (a hand-off written by a newer toolkit than the one
-        reading it).  :meth:`read` then returns the number alone, marked
-        :attr:`unreadable`.  A document that states no version is read: a
-        sidecar written by hand says none.
+        """Why this reader does not read the document, naming both numbers and
+        the side that must change, or ``None``: its :attr:`version` is not
+        one from :attr:`OLDEST` to :attr:`VERSION`.  A whole number above
+        :attr:`VERSION` was sent by a newer toolkit, so this side updates; any
+        other (below :attr:`OLDEST`, sent by an older toolkit, or no whole
+        number) is sent again by :attr:`OLDEST_RELEASE` or later, as a
+        delivery's reader refuses a record (``SceneRecords.accepted``).
+        :meth:`read` then returns the number alone, marked :attr:`unreadable`.
+        A document that states no version is read: a sidecar written by hand
+        says none.
         """
         version = self.version
         if version is None:
             return None
-        if type(version) is int and self.OLDEST <= version <= self.VERSION:
+        whole = type(version) is int
+        if whole and self.OLDEST <= version <= self.VERSION:
             return None
-        return (
+        stated = (
             f"The hand-off's manifest is version {version!r}, and this reader reads "
-            f"versions {self.OLDEST} to {self.VERSION}: update the toolkit on this side."
+            f"versions {self.OLDEST} to {self.VERSION}"
         )
+        if whole and version > self.VERSION:
+            return f"{stated}: it was sent by a newer toolkit; update the toolkit on this side."
+        older = "it was sent by an older toolkit; " if whole else ""
+        return f"{stated}: {older}export the hand-off again with {self.OLDEST_RELEASE} or later."
 
     @property
     def format(self) -> Any:

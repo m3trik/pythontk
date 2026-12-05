@@ -255,6 +255,181 @@ class TestWiderPaths(unittest.TestCase):
         self.assertEqual(MaterialWalk.read(graph, name="m")["unread"], ["Tangent: no channel"])
 
 
+class TestAnOcclusionMultipliedIntoBaseColor(unittest.TestCase):
+    """A shader with no occlusion input is given one by multiplying it into
+    the base color. Of the two images the one its host reads as data is the
+    occlusion, never by which input it is on; the base color read nothing
+    there, so a delivery stated no base color map (2026-12-02)."""
+
+    COLOR = ("tex", "image", {"file": "c.png"})
+    AO = ("ao", "image", {"file": "ao.png", "data": True})
+    OUT = ("occ", "out", "surface", "baseColor")
+
+    def _read(self, nodes, links, **shader):
+        nodes = [{"id": i, "kind": kind, **more} for i, kind, more in nodes]
+        nodes.append({"id": "surface", "kind": "shader", **shader})
+        return MaterialWalk.read({"nodes": nodes, "links": links}, name="m")
+
+    def test_the_color_image_is_the_base_color_and_the_data_image_the_occlusion(self):
+        for color, data in (("a", "b"), ("b", "a")):
+            with self.subTest(color=color):
+                reading = self._read(
+                    [self.COLOR, self.AO, ("occ", "multiply", {})],
+                    [("tex", "rgb", "occ", color), ("ao", "rgb", "occ", data), self.OUT],
+                )
+                self.assertEqual(
+                    reading["maps"],
+                    [{"channel": "baseColor", "file": "c.png"}, {"channel": "ambientOcclusion", "file": "ao.png"}],
+                )
+                self.assertNotIn("unread", reading)
+                self.assertEqual(MaterialReading.check(reading), [])
+
+    def test_each_names_its_own_image_node(self):
+        graph = {
+            "nodes": [
+                {"id": "tex", "kind": "image", "file": "c.png"},
+                {"id": "ao", "kind": "image", "file": "ao.png", "data": True},
+                {"id": "occ", "kind": "multiply"},
+                {"id": "surface", "kind": "shader"},
+            ],
+            "links": [("tex", "rgb", "occ", "a"), ("ao", "rgb", "occ", "b"), self.OUT],
+        }
+        self.assertEqual(MaterialWalk.images(graph), {"baseColor": "tex", "ambientOcclusion": "ao"})
+
+    def test_two_images_of_one_sort_are_no_map(self):
+        for more in ({}, {"data": True}):
+            with self.subTest(data=bool(more)):
+                reading = self._read(
+                    [("one", "image", {"file": "1.png", **more}), ("two", "image", {"file": "2.png", **more}), ("occ", "multiply", {})],
+                    [("one", "rgb", "occ", "a"), ("two", "rgb", "occ", "b"), self.OUT],
+                )
+                self.assertEqual(reading["maps"], [])
+                self.assertEqual(len(reading["unread"]), 1)
+                self.assertIn("baseColor", reading["unread"][0])
+
+    def test_a_packed_images_component_is_the_occlusion(self):
+        reading = self._read(
+            [self.COLOR, ("orm", "image", {"file": "orm.png", "data": True}), ("split", "separate", {}), ("occ", "multiply", {})],
+            [
+                ("tex", "rgb", "occ", "a"),
+                ("orm", "rgb", "split", "in"),
+                ("split", "r", "occ", "b"),
+                self.OUT,
+                ("split", "g", "surface", "roughness"),
+            ],
+        )
+        self.assertEqual(
+            reading["maps"],
+            [
+                {"channel": "baseColor", "file": "c.png"},
+                {"channel": "roughness", "file": "orm.png", "output": "g"},
+                {"channel": "ambientOcclusion", "file": "orm.png", "output": "r"},
+            ],
+        )
+        self.assertNotIn("unread", reading)
+
+    def test_an_occlusion_over_a_flat_color_states_the_color_as_the_base_colors_value(self):
+        """The multiply's other input holds the color the surface shows: it is
+        the base color's value, and the occlusion is no base color map."""
+        reading = self._read(
+            [self.AO, ("occ", "multiply", {"values": {"a": [0.2, 0.4, 0.6]}})],
+            [("ao", "rgb", "occ", "b"), self.OUT],
+            props={"base_color": [1.0, 1.0, 1.0], "metallic": 0.5},
+        )
+        self.assertEqual(reading["maps"], [{"channel": "ambientOcclusion", "file": "ao.png"}])
+        self.assertEqual(reading["props"], {"base_color": [0.2, 0.4, 0.6], "metallic": 0.5})
+        self.assertNotIn("unread", reading)
+
+    def test_an_occlusion_over_a_color_no_listing_states_says_no_color(self):
+        reading = self._read([self.AO, ("occ", "multiply", {})], [("ao", "rgb", "occ", "a"), self.OUT])
+        self.assertEqual(reading["maps"], [{"channel": "ambientOcclusion", "file": "ao.png"}])
+        self.assertNotIn("props", reading)
+        self.assertNotIn("unread", reading)
+
+    #: A shader's row: where it holds its base color, and its weight.
+    ROW = {"values": {"Base": "base_color", "Weight": "base_weight", "Metal": "metallic"}}
+
+    def test_a_host_sets_the_base_color_where_its_graph_holds_it(self):
+        """On the multiply, the shader's own input being fed; each other
+        value stays the shader's."""
+        graph = {
+            "nodes": [
+                {"id": "ao", "kind": "image", "file": "ao.png", "data": True},
+                {"id": "occ", "kind": "multiply"},
+                {"id": "surface", "kind": "shader"},
+            ],
+            "links": [("ao", "rgb", "occ", "b"), self.OUT],
+        }
+        props = {"base_color": [0.2, 0.4, 0.6], "base_weight": 0.5, "metallic": 0.3}
+        self.assertEqual(MaterialWalk.holders(graph, self.ROW, props), {("occ", "a"): [0.2, 0.4, 0.6]})
+        self.assertEqual(MaterialWalk.holders(graph, self.ROW, {"metallic": 0.3}), {})
+        graph["links"].append(("ao", "rgb", "occ", "a"))  # both fed: no input of it holds a value
+        self.assertEqual(MaterialWalk.holders(graph, self.ROW, props), {})
+
+    def test_the_number_held_there_is_the_one_the_shaders_input_would_take(self):
+        """A shader with no base weight shows the product: so does the multiply."""
+        graph = {
+            "nodes": [
+                {"id": "ao", "kind": "image", "file": "ao.png", "data": True},
+                {"id": "occ", "kind": "multiply"},
+                {"id": "surface", "kind": "shader"},
+            ],
+            "links": [("ao", "rgb", "occ", "a"), self.OUT],
+        }
+        held = MaterialWalk.holders(graph, {"values": {"Base": "base_color"}}, {"base_color": [0.2, 0.4, 0.6], "base_weight": 0.5})
+        self.assertEqual(list(held), [("occ", "b")])
+        for number, wanted in zip(held[("occ", "b")], (0.1, 0.2, 0.3)):
+            self.assertAlmostEqual(number, wanted)
+
+    def test_one_color_image_multiplied_by_a_constant_is_the_base_color(self):
+        reading = self._read([self.COLOR, ("occ", "multiply", {})], [("tex", "rgb", "occ", "b"), self.OUT])
+        self.assertEqual(reading["maps"], [{"channel": "baseColor", "file": "c.png"}])
+        self.assertEqual(MaterialWalk.holders({"nodes": [], "links": []}, self.ROW, {"base_color": [1, 1, 1]}), {})
+
+    def test_the_color_side_that_cannot_be_read_is_said_and_the_occlusion_still_stated(self):
+        reading = self._read(
+            [("odd", "Voronoi", {}), self.AO, ("occ", "multiply", {})],
+            [("odd", "out", "occ", "a"), ("ao", "rgb", "occ", "b"), self.OUT],
+        )
+        self.assertEqual(reading["maps"], [{"channel": "ambientOcclusion", "file": "ao.png"}])
+        self.assertEqual(len(reading["unread"]), 1)
+        self.assertIn("baseColor", reading["unread"][0])
+        self.assertIn("Voronoi", reading["unread"][0])
+
+    def test_a_multiply_into_another_channel_is_a_mix(self):
+        """Only the base color is occluded this way: two images multiplied
+        into roughness are no one image's map."""
+        reading = self._read(
+            [self.COLOR, self.AO, ("occ", "multiply", {})],
+            [("tex", "rgb", "occ", "a"), ("ao", "rgb", "occ", "b"), ("occ", "out", "surface", "roughness")],
+        )
+        self.assertEqual(reading["maps"], [])
+        self.assertIn("roughness", reading["unread"][0])
+
+    def test_a_multiply_whose_amount_a_node_drives_is_no_map(self):
+        reading = self._read(
+            [self.COLOR, self.AO, ("mask", "image", {"file": "m.png"}), ("occ", "multiply", {})],
+            [("tex", "rgb", "occ", "a"), ("ao", "rgb", "occ", "b"), ("mask", "rgb", "occ", "factor"), self.OUT],
+        )
+        self.assertEqual(reading["maps"], [])
+        self.assertIn("baseColor", reading["unread"][0])
+
+    def test_a_product_that_is_changed_on_its_way_is_a_mix(self):
+        """What reaches the shader inverted is the inverse of the product,
+        which is neither image's map."""
+        reading = self._read(
+            [self.COLOR, self.AO, ("occ", "multiply", {}), ("inv", "invert", {})],
+            [("tex", "rgb", "occ", "a"), ("ao", "rgb", "occ", "b"), ("occ", "out", "inv", "in"), ("inv", "out", "surface", "baseColor")],
+        )
+        self.assertEqual(reading["maps"], [])
+        self.assertIn("baseColor", reading["unread"][0])
+
+    def test_the_form_names_the_kind(self):
+        self.assertIn("multiply", MaterialWalk.KINDS)
+        self.assertEqual(MaterialWalk.INPUTS["multiply"], ("a", "b", "factor"))
+        self.assertEqual(MaterialWalk.OUTPUTS["multiply"], ("out",))
+
+
 #: A host's table, in a host's own words: its node types, and its names for
 #: their outputs and inputs.
 TABLE = {
@@ -346,6 +521,192 @@ def _plugs(nodes, links):
                 link[key], link[key + "_of"] = parent + part, [parent, int(part)]
         made.append(link)
     return {"version": 1, "app": "host", "nodes": nodes, "links": made}
+
+
+#: A third host's shader binds an image whole to each sampler and reads what
+#: it wants of it: by a switch (a number, 0 or 1), its opacity is the alpha of
+#: the image on its color sampler, and its mask sampler is then passed by.
+SAMPLERS = {
+    "Tex": {"kind": "image", "outputs": {"color": "rgb", "alpha": "a"}},
+    "Through": {"kind": "pass", "outputs": {"color": "out"}, "inputs": {"color": "in"}},
+    "Game": {
+        "kind": "shader",
+        "inputs": {
+            "color_map": ["baseColor", {"by": "alpha_cutout", "when": {"1": {"name": "opacity", "output": "a"}}}],
+            "mask_map": {"by": "alpha_cutout", "when": {"1": None}, "else": "opacity"},
+        },
+        "plain": {"opacity": "r"},
+    },
+}
+
+
+class TestAnInputThatHoldsMoreThanOneChannel(unittest.TestCase):
+    """A shader that reads two channels off the image on one input (its row
+    lists both), the second by an output of the image no link names
+    (``output``) and only where a switch says so: a game shader whose
+    opacity is its color map's alpha while a selector is 1, where a cutout
+    built that way read back opaque (2026-12-03)."""
+
+    TEX = {"id": "T", "type": "Tex", "image": {"file": "t.png"}}
+    MASK = {"id": "M", "type": "Tex", "image": {"file": "mask.png"}}
+    COLOR = {"channel": "baseColor", "file": "t.png"}
+
+    def _read(self, switch, links, *more):
+        game = {"id": "S", "type": "Game", "values": {"alpha_cutout": switch}}
+        return MaterialWalk.read(MaterialWalk.graph(_plugs([self.TEX, *more, game], links), SAMPLERS, shader="S"))
+
+    def test_the_switch_off_the_image_is_the_color_alone(self):
+        self.assertEqual(self._read(0.0, [("T", "color", "S", "color_map")]), {"name": "", "family": "pbr", "maps": [self.COLOR]})
+
+    def test_the_switch_on_its_alpha_is_the_opacity_too(self):
+        """The switch is a number in the host (1.0) and ``1`` in the table."""
+        for switch in (1.0, 1, True):
+            with self.subTest(switch=switch):
+                reading = self._read(switch, [("T", "color", "S", "color_map")])
+                self.assertEqual(reading["maps"], [self.COLOR, {"channel": "opacity", "file": "t.png", "output": "a"}])
+                self.assertNotIn("unread", reading)
+
+    def test_a_shader_with_no_such_switch_reads_the_color_alone(self):
+        document = _plugs([self.TEX, {"id": "S", "type": "Game"}], [("T", "color", "S", "color_map")])
+        self.assertEqual(MaterialWalk.read(MaterialWalk.graph(document, SAMPLERS))["maps"], [self.COLOR])
+
+    def test_the_input_the_switch_passes_by_is_not_read_and_not_said(self):
+        links = [("T", "color", "S", "color_map"), ("M", "color", "S", "mask_map")]
+        on = self._read(1.0, links, self.MASK)
+        self.assertEqual(on["maps"], [self.COLOR, {"channel": "opacity", "file": "t.png", "output": "a"}])
+        self.assertNotIn("unread", on)
+        off = self._read(0.0, links, self.MASK)
+        self.assertEqual(off["maps"], [self.COLOR, {"channel": "opacity", "file": "mask.png"}])
+
+    def test_an_output_of_what_is_no_image_is_said(self):
+        """The shader samples the image bound to its input; a node between is
+        nothing it could read an alpha of."""
+        through = {"id": "P", "type": "Through"}
+        reading = self._read(1.0, [("T", "color", "P", "color"), ("P", "color", "S", "color_map")], through)
+        self.assertEqual(reading["maps"], [self.COLOR])
+        self.assertEqual(len(reading["unread"]), 1)
+        self.assertIn("opacity", reading["unread"][0])
+
+    def test_each_map_names_the_one_image_node(self):
+        graph = MaterialWalk.graph(
+            _plugs([self.TEX, {"id": "S", "type": "Game", "values": {"alpha_cutout": 1.0}}], [("T", "color", "S", "color_map")]),
+            SAMPLERS,
+        )
+        self.assertEqual(MaterialWalk.images(graph), {"baseColor": "T", "opacity": "T"})
+
+    def test_a_table_asks_for_a_switch_inside_a_list(self):
+        self.assertEqual(MaterialWalk.asks(SAMPLERS), ("alpha_cutout",))
+
+
+#: A fourth host's table: its image node says how its image is read (a row's
+#: ``data`` follows the color space the listing states with the image), a
+#: node of it multiplies or divides by a setting, and its plugs have a child
+#: per component.
+OCCLUDED = {
+    "Tex": {
+        "kind": "image",
+        "outputs": {"color": "rgb", "colorR": "r", "colorG": "g", "colorB": "b"},
+        "data": {"by": "colorspace", "when": {"Raw": True}},
+    },
+    "Times": {
+        "kind": {"by": "operation", "when": {"1": "multiply"}},
+        "outputs": {"output": "out"},
+        "inputs": {"first": "a", "second": "b"},
+        "values": {"first": "a", "second": "b"},
+    },
+    "Negate": {"kind": "invert", "outputs": {"output": "out"}, "inputs": {"input": "in"}},
+    "Lit": {
+        "kind": "shader",
+        "inputs": {"base": "baseColor", "rough": "roughness"},
+        "plain": {"roughness": "r"},
+        "values": {"base": "base_color"},
+    },
+}
+
+
+class TestAnOcclusionFromADocument(unittest.TestCase):
+    """What a host's listing and table state for the walk to tell an
+    occlusion multiplied into the base color."""
+
+    COLOR = {"id": "C", "type": "Tex", "image": {"file": "c.png", "colorspace": "sRGB"}}
+    ORM = {"id": "O", "type": "Tex", "image": {"file": "orm.png", "colorspace": "Raw"}}
+    LIT = {"id": "S", "type": "Lit", "values": {"base": [0.0, 0.0, 0.0]}}
+
+    def _times(self, **values):
+        return {"id": "M", "type": "Times", "values": {"operation": 1, **values}}
+
+    def _graph(self, nodes, links):
+        return MaterialWalk.graph(_plugs(nodes, links), OCCLUDED, shader="S")
+
+    def test_an_image_its_host_reads_as_data_says_so(self):
+        graph = self._graph([self.COLOR, self.ORM, self.LIT], [("C", "color", "S", "base")])
+        by_id = {node["id"]: node for node in graph["nodes"]}
+        self.assertIs(by_id["O"].get("data"), True)
+        self.assertNotIn("data", by_id["C"])
+
+    def test_the_color_space_is_the_images_and_no_value_to_ask_for(self):
+        self.assertEqual(MaterialWalk.asks(OCCLUDED), ("base", "first", "operation", "second"))
+
+    def test_both_images_are_read(self):
+        links = [("C", "color", "M", "first"), ("O", "color", "M", "second"), ("M", "output", "S", "base")]
+        reading = MaterialWalk.read(self._graph([self.COLOR, self.ORM, self._times(), self.LIT], links))
+        self.assertEqual(
+            reading["maps"],
+            [{"channel": "baseColor", "file": "c.png"}, {"channel": "ambientOcclusion", "file": "orm.png"}],
+        )
+        self.assertNotIn("unread", reading)
+        self.assertNotIn("props", reading)
+
+    def test_a_plug_one_output_feeds_each_component_of_is_fed_whole(self):
+        """A host with a child plug per component wires a packed image's red
+        into all three of the multiply's: that is one input, fed whole, so the
+        occlusion is seen (it was three lanes, and the whole node unfed)."""
+        links = [
+            ("C", "color", "M", "first"),
+            ("O", "colorR", "M", "second.0"),
+            ("O", "colorR", "M", "second.1"),
+            ("O", "colorR", "M", "second.2"),
+            ("M", "output", "S", "base"),
+            ("O", "colorG", "S", "rough"),
+        ]
+        reading = MaterialWalk.read(self._graph([self.COLOR, self.ORM, self._times(), self.LIT], links))
+        self.assertEqual(
+            reading["maps"],
+            [
+                {"channel": "baseColor", "file": "c.png"},
+                {"channel": "roughness", "file": "orm.png", "output": "g"},
+                {"channel": "ambientOcclusion", "file": "orm.png", "output": "r"},
+            ],
+        )
+        self.assertNotIn("unread", reading)
+
+    def test_a_component_of_a_node_fed_so_is_still_its_own_lane(self):
+        """One output into each component of an invert, and one component of
+        the invert read: that lane's image, as before."""
+        links = [
+            ("O", "colorR", "N", "input.0"),
+            ("O", "colorR", "N", "input.1"),
+            ("O", "colorR", "N", "input.2"),
+            ("N", "output.0", "S", "rough"),
+        ]
+        reading = MaterialWalk.read(self._graph([self.ORM, {"id": "N", "type": "Negate"}, self.LIT], links))
+        self.assertEqual(reading["maps"], [{"channel": "roughness", "file": "orm.png", "scale": -1.0, "bias": 1.0}])
+        self.assertNotIn("unread", reading)
+
+    def test_the_flat_color_under_an_occlusion_is_read_off_the_multiply(self):
+        links = [("O", "color", "M", "second"), ("M", "output", "S", "base")]
+        graph = self._graph([self.ORM, self._times(first=[[0.2, 0.4, 0.6]], second=[[1.0, 1.0, 1.0]]), self.LIT], links)
+        reading = MaterialWalk.read(graph)
+        self.assertEqual(reading["maps"], [{"channel": "ambientOcclusion", "file": "orm.png"}])
+        self.assertEqual(reading["props"], {"base_color": [0.2, 0.4, 0.6]})
+        self.assertEqual(MaterialWalk.holders(graph, OCCLUDED["Lit"], {"base_color": [0.5, 0.5, 0.5]}), {("M", "a"): [0.5, 0.5, 0.5]})
+
+    def test_a_node_that_does_not_multiply_is_no_kind(self):
+        divide = {"id": "M", "type": "Times", "values": {"operation": 2}}
+        links = [("C", "color", "M", "first"), ("O", "color", "M", "second"), ("M", "output", "S", "base")]
+        reading = MaterialWalk.read(self._graph([self.COLOR, self.ORM, divide, self.LIT], links))
+        self.assertEqual(reading["maps"], [])
+        self.assertIn("baseColor", reading["unread"][0])
 
 
 class TestWhatATableAsks(unittest.TestCase):

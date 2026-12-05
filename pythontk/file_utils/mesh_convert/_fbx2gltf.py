@@ -196,7 +196,10 @@ class _Fbx2Gltf:
         from pythontk.core_utils.app_installer import AppInstaller
 
         managed = AppInstaller.get_path(
-            self._mc.TOOL_NAME, executable=platform_exe, add_to_path=True
+            self._mc.TOOL_NAME,
+            executable=platform_exe,
+            add_to_path=True,
+            version=FBX2GLTF_VERSION,
         )
         if managed:
             return managed
@@ -293,6 +296,8 @@ class _Fbx2Gltf:
         shadow_dirs: Sequence[str] = (),
         report: Optional[Dict[str, Any]] = None,
         hdr_codec: Any = None,
+        lights: Optional[Sequence[Mapping[str, Any]]] = None,
+        strip_lights: bool = True,
     ) -> str:
         src_abs = os.path.abspath(src)
         if not os.path.isfile(src_abs):
@@ -480,9 +485,11 @@ class _Fbx2Gltf:
         # One post-conversion edit session for everything that touches the
         # JSON chunk: the alpha repair and (when given) the scene sidecar.
         # The alpha repair keeps its own guard so its failure never costs the
-        # sidecar, and neither ever costs the successful conversion.
+        # sidecar, and neither ever costs the successful conversion. Several
+        # passes read one record (the prune, the manifest and the carry read
+        # the shots), so each refusal is said once in the session.
         try:
-            with self._mc.open_glb(dst_abs) as edit:
+            with self._mc.open_glb(dst_abs) as edit, self._mc._sidecar.said_once():
                 # FIRST, on the converter's own output: FBX2glTF merges
                 # identical vertices across meshes and hands a later skinned
                 # mesh an earlier one's weights, which only the FBX it read
@@ -675,6 +682,7 @@ class _Fbx2Gltf:
                             edit,
                             search_dirs=[*own, *lightmap_dirs],
                             hdr_codec=hdr_codec,
+                            lights=lights,
                         )
                     except Exception as exc:  # noqa: BLE001
                         logger.warning("GLB lightmaps skipped: %s", exc)
@@ -690,13 +698,22 @@ class _Fbx2Gltf:
                         store.cleanup(force=True)
                     if coverage is not None:
                         report["lightmaps"] = self._mc.lightmap_report(coverage, bound)
-                # Unconditional and self-feeding: whichever pass or publisher left
-                # the lightmaps record, a shipped light would land on top of its
-                # own bake.
-                try:
-                    self._mc.strip_glb_baked_lights(edit)
-                except Exception as exc:  # noqa: BLE001
-                    logger.warning("GLB baked-light strip skipped: %s", exc)
+                # A delivery GLB states no light, and one over a bake would
+                # land on top of its own lightmap; a general conversion
+                # (strip_lights off) keeps them. Named once: in the report a
+                # caller says it from, else here.
+                left_out = []
+                if strip_lights:
+                    try:
+                        left_out = self._mc.strip_glb_baked_lights(edit)
+                    except Exception as exc:  # noqa: BLE001
+                        logger.warning("GLB light strip skipped: %s", exc)
+                if report is not None:
+                    report["lights_left_out"] = list(left_out)
+                elif left_out:
+                    logger.info(
+                        self._mc.LIGHTS_LEFT_OUT.format(names=", ".join(left_out))
+                    )
                 # After the lightmaps, whose media writer it shares: the
                 # record as it stands and every file it names, by name, so
                 # no later pass can renumber what it carries. Unconditional
@@ -779,10 +796,11 @@ class _Fbx2Gltf:
                     if faded:
                         logger.info(
                             "Render effects: %d node(s) and %d material(s) "
-                            "animated by %d KHR_animation_pointer channel(s).",
+                            "animated by %d %s channel(s).",
                             faded["nodes"],
                             faded["materials"],
                             faded["channels"],
+                            SceneRecords.TRANSPORT.glb,
                         )
                 # After every pass that writes a take's channels, before the
                 # prune: a take clip whose channels end before its take does,
@@ -1280,7 +1298,7 @@ class _Fbx2Gltf:
         """``the <path> channel of node '<name>'`` for a channel *target* (a
         KHR_animation_pointer one by its pointer), as a report names it."""
         pointer = (
-            (target.get("extensions") or {}).get("KHR_animation_pointer") or {}
+            (target.get("extensions") or {}).get(SceneRecords.TRANSPORT.glb) or {}
         ).get("pointer")
         node = target.get("node")
         if pointer and node is None:

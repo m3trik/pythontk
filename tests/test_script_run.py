@@ -26,7 +26,6 @@ from conftest import find_mayapy
 from pythontk.core_utils.app_launcher import AppLauncher
 from pythontk.core_utils.cancel_scope import CancelScope, OperationCancelled
 from pythontk.core_utils.handoff.script_run import (
-    REWRITTEN,
     ProgressRelay,
     ScriptRunner,
     ScriptRunResult,
@@ -101,6 +100,15 @@ class TestSuccess(ScriptRunBase):
 
         self.run_script(script, launch_args=mapper)
         self.assertTrue(seen["path"].endswith(".py"))
+
+    def test_a_stale_artifact_is_cleared_before_the_run(self):
+        with open(self.artifact, "wb") as fh:
+            fh.write(b"stale")
+        script = (
+            f"import os; assert not os.path.exists({self.artifact!r}), 'stale kept'\n"
+            f"open({self.artifact!r}, 'wb').write(b'fresh')\n"
+        )
+        self.assertIsNotNone(self.run_script(script))
 
 
 class TestWorkingDirectory(ScriptRunBase):
@@ -181,69 +189,6 @@ class TestFailure(ScriptRunBase):
         kept = getattr(ctx.exception, "script_path", None)
         self.assertIsNotNone(kept, "TimeoutExpired must carry the kept script path")
         self.assertTrue(os.path.exists(kept))
-
-
-class TestRewrittenExpectation(ScriptRunBase):
-    """``expect=REWRITTEN``: the artifact is also the app's INPUT.
-
-    Round-trip hand-offs export a payload, hand it to the app to edit in place, and
-    re-import it. Clearing the path first (the CREATED contract) would delete the
-    input; and an app that exits cleanly without saving must not read as success, or
-    the caller silently re-ingests its own untouched export.
-    """
-
-    def test_the_input_is_not_cleared_before_the_run(self):
-        with open(self.artifact, "wb") as fh:
-            fh.write(b"exported")
-        script = (
-            f"data = open({self.artifact!r}, 'rb').read()\n"
-            "assert data == b'exported', 'the runner destroyed the input'\n"
-            f"open({self.artifact!r}, 'wb').write(b'edited-by-the-app')\n"
-        )
-        result = self.run_script(script, expect=REWRITTEN)
-        self.assertEqual(result.returncode, 0)
-        with open(self.artifact, "rb") as fh:
-            self.assertEqual(fh.read(), b"edited-by-the-app")
-
-    def test_an_untouched_artifact_is_a_failure(self):
-        with open(self.artifact, "wb") as fh:
-            fh.write(b"exported")
-        # Exits 0, never saves — the silent no-op this contract exists to catch.
-        with self.assertRaises(RuntimeError) as ctx:
-            self.run_script("print('did nothing')\n", expect=REWRITTEN)
-        self.assertIn("unchanged on disk", str(ctx.exception))
-        os.remove(getattr(ctx.exception, "script_path"))
-        # The user's file is left exactly as it was.
-        with open(self.artifact, "rb") as fh:
-            self.assertEqual(fh.read(), b"exported")
-
-    def test_a_size_change_alone_counts_as_written(self):
-        """Same-second writes can share an mtime, so size is the second signal."""
-        with open(self.artifact, "wb") as fh:
-            fh.write(b"x")
-        script = f"open({self.artifact!r}, 'wb').write(b'xxxxxxxxxxxx')\n"
-        self.assertIsNotNone(self.run_script(script, expect=REWRITTEN))
-
-    def test_an_emptied_artifact_is_still_a_failure(self):
-        with open(self.artifact, "wb") as fh:
-            fh.write(b"exported")
-        script = f"open({self.artifact!r}, 'wb').close()\n"
-        with self.assertRaises(RuntimeError) as ctx:
-            self.run_script(script, expect=REWRITTEN)
-        os.remove(getattr(ctx.exception, "script_path"))
-
-    def test_created_remains_the_default(self):
-        with open(self.artifact, "wb") as fh:
-            fh.write(b"stale")
-        script = (
-            f"import os; assert not os.path.exists({self.artifact!r}), 'stale kept'\n"
-            f"open({self.artifact!r}, 'wb').write(b'fresh')\n"
-        )
-        self.assertIsNotNone(self.run_script(script))
-
-    def test_an_unknown_expectation_is_rejected(self):
-        with self.assertRaises(ValueError):
-            self.run_script("pass\n", expect="whatever")
 
 
 class TestStreaming(ScriptRunBase):
@@ -558,6 +503,38 @@ class TestRootExport(unittest.TestCase):
         self.assertTrue(hasattr(ptk, "ScriptRunResult"))
         self.assertIs(ptk.ProgressRelay, ProgressRelay)
 
+    def test_the_in_place_judge_is_a_moved_name(self):
+        """``REWRITTEN`` served only the removed in-place round trip: the row
+        names the runner, which judges a run by the file it creates.
+        Added: 2026-12-04"""
+        import pythontk
+        from pythontk.core_utils.handoff import script_run
+
+        self.assertFalse(hasattr(script_run, "REWRITTEN"))
+        self.assertEqual(
+            pythontk.MOVED_NAMES["REWRITTEN"],
+            (
+                "pythontk.ScriptRunner.run_script_to_artifact (a file the run creates)",
+                "0.29.0",
+            ),
+        )
+
+
+    def test_the_created_judge_is_a_moved_name(self):
+        """``CREATED`` named the one judge the runner has left (a run is judged
+        by the file it creates), so nothing reads it: the row names the runner.
+        Added: 2026-12-04"""
+        import pythontk
+        from pythontk.core_utils.handoff import script_run
+
+        self.assertFalse(hasattr(script_run, "CREATED"))
+        self.assertEqual(
+            pythontk.MOVED_NAMES["CREATED"],
+            (
+                "pythontk.ScriptRunner.run_script_to_artifact (a file the run creates)",
+                "0.29.0",
+            ),
+        )
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

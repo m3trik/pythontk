@@ -16,18 +16,9 @@ from PIL import Image
 
 from pythontk.core_utils.engines.lighting.look_match._look_match import LookMatch
 from pythontk.core_utils.engines.lighting.light_layers import LightLayers, LightMix
-from pythontk import ImgUtils
+from pythontk import ImgUtils, LightFactors, LightRigPayload
 from pythontk.core_utils.engines.lighting.light_predictor import LightPredictor
 from pythontk.core_utils.engines.lighting.look_match.target import LookRegion, LookTarget
-
-M709_TO_AP1 = np.array(
-    [
-        [0.61319, 0.33951, 0.04737],
-        [0.07021, 0.91634, 0.01345],
-        [0.02062, 0.10957, 0.86961],
-    ]
-)
-
 
 class TestLookMatch(unittest.TestCase):
     def setUp(self):
@@ -156,19 +147,30 @@ class TestLookMatch(unittest.TestCase):
         self.assertAlmostEqual(sum(shares.values()), 1.0, places=5)
         self.assertIn("key", shares)
 
-    def test_a_rig_outside_the_payload_contract_is_refused(self):
-        """The writer holds itself to LightRigPayload: a role's light spelled
-        outside it never reaches a host as a half-built rig."""
+    def test_a_layer_light_no_version_2_light_holds_is_left_out_and_said(self):
+        """A version 1 spec's light the statement does not hold (a type outside
+        version 1's list) is left out by the upgrade, as a library rig's is:
+        its layer builds nothing and is listed ``unbuilt``, and the upgrade's
+        notice rides the rig's ``source.notices``, naming it -- never a light
+        dropped unsaid. Changed: 2026-12-05 (the rig was refused; the notice
+        was discarded)."""
         match = LookMatch.open(self.session)
         frame = match.layers.load("key")
         match.layers.add(
             "laser", frame, spec={"lights": [{"name": "L_X", "type": "laser"}]}
         )
-        with self.assertRaises(ValueError) as ctx:
-            match.to_rig(LightMix({"laser": {"weight": 1.0}}))
-        self.assertIn("laser", str(ctx.exception))
+        rig = match.to_rig(LightMix({"laser": {"weight": 1.0}, "fill": {"weight": 1.0}}))
+        self.assertEqual([light["name"] for light in rig["lights"]], ["L_FILL"])
+        self.assertEqual(rig["source"]["unbuilt"], ["laser"])
+        said = " ".join(rig["source"]["notices"])
+        for text in ("layer laser", "L_X", "laser", "left out"):
+            self.assertIn(text, said)
+        self.assertEqual(LightRigPayload.validate(rig).errors, [])
 
     def test_a_rig_carries_each_light_at_its_weight_gain_and_colour(self):
+        """Version 2: each layer's light is its statement (a version 1 spec
+        upgraded as the host that baked it), white at its weight and gain, then
+        tinted in linear Rec.709 -- the statement's own color space."""
         match = LookMatch.open(self.session)
         rig = match.to_rig(
             LightMix(
@@ -181,23 +183,47 @@ class TestLookMatch(unittest.TestCase):
             ),
             gain=math.pi,
         )
+        checked = LightRigPayload.validate(rig)
+        self.assertEqual((checked.errors, checked.warnings), ([], []))
+        self.assertEqual(rig["version"], 2)
+        self.assertEqual(rig["source"]["host"], LightFactors.host_of("spotLight"))
+        self.assertEqual(rig["source"]["table"], LightFactors.VERSION)
         lights = {light["name"]: light for light in rig["lights"]}
         self.assertEqual(set(lights), {"L_KEY", "L_FILL"})
-        ap1 = M709_TO_AP1 @ np.asarray(ImgUtils.kelvin_tint(3200), np.float32)
-        expected = (
-            2.0 * math.pi * 0.5 * ap1.max()
-        )  # the matrix here is a 5-digit constant
+        tint = np.asarray(ImgUtils.kelvin_tint(3200), np.float64)
+        # The first host's spot of intensity 2 is 2 * 4e-4 nits (the factor table).
+        expected = 2.0 * 4e-4 * math.pi * 0.5 * tint.max()
+        self.assertEqual(lights["L_KEY"]["type"], "SphereLight")
         self.assertAlmostEqual(
-            lights["L_KEY"]["intensity"], expected, delta=1e-3 * expected
+            lights["L_KEY"]["intensity"], expected, delta=1e-6 * expected
         )
-        np.testing.assert_allclose(lights["L_KEY"]["color"], ap1 / ap1.max(), atol=1e-3)
-        self.assertAlmostEqual(
-            lights["L_FILL"]["intensity"], math.pi * 2.0, places=4
-        )  # white: AP1 white is white
+        np.testing.assert_allclose(lights["L_KEY"]["color"], tint / tint.max(), atol=1e-4)
+        self.assertNotIn("enableColorTemperature", lights["L_KEY"])
+        self.assertEqual(lights["L_KEY"]["translate"], [0.0, 2.0, 1.0])  # meters
+        # The first host's normalized area light of intensity 1 is 1e-4 nits; white stays white.
+        self.assertAlmostEqual(lights["L_FILL"]["intensity"], 1e-4 * math.pi * 2.0)
+        self.assertEqual(lights["L_FILL"]["color"], [1.0, 1.0, 1.0])
         self.assertEqual(rig["materials"], {"MAT_PANELS": {"emissive_intensity": 0.25}})
         self.assertEqual(rig["existing"], {"OFFICE_LIGHT": {"intensity": 0.0}})
         self.assertEqual(rig["source"]["viewer_only"], ["panel"])
         self.assertAlmostEqual(rig["bake_gain"], math.pi)
+
+    def test_a_version_2_layer_spec_is_used_as_stated(self):
+        match = LookMatch.open(self.session)
+        frame = match.layers.load("key")
+        light = {
+            "name": "L_SUN",
+            "type": "DistantLight",
+            "intensity": 3.0,
+            "translate": [0.0, 0.0, 0.0],
+            "rotateXYZ": [-45.0, 0.0, 0.0],
+        }
+        match.layers.add("sun", frame, spec={"version": 2, "lights": [light]})
+        rig = match.to_rig(LightMix({"sun": {"weight": 0.5}}), gain=2.0)
+        (built,) = rig["lights"]
+        self.assertEqual(built["intensity"], 3.0)
+        self.assertEqual(built["rotateXYZ"], [-45.0, 0.0, 0.0])
+        self.assertNotIn("host", rig["source"])  # no version 1 read: none assumed
 
     def test_a_rigs_gain_defaults_to_one(self):
         """``to_rig``'s ``gain`` defaults to 1 (was pi): the viewer and every
@@ -206,14 +232,14 @@ class TestLookMatch(unittest.TestCase):
         rig = LookMatch.open(self.session).to_rig(LightMix({"fill": {"weight": 2.0}}))
         self.assertEqual(rig["bake_gain"], 1.0)
         (light,) = rig["lights"]
-        self.assertAlmostEqual(light["intensity"], 2.0, places=4)  # white
+        self.assertAlmostEqual(light["intensity"], 2.0 * 1e-4)  # white
 
     def test_a_rig_light_carries_its_layers_specular_scale(self):
         rig = LookMatch.open(self.session).to_rig(
             LightMix({"key": {"weight": 1.0, "specular": 0.5}, "fill": {"weight": 1.0}})
         )
         lights = {light["name"]: light for light in rig["lights"]}
-        self.assertEqual(lights["L_KEY"]["specular"], 0.5)  # LightRig: aiSpecular
+        self.assertEqual(lights["L_KEY"]["specular"], 0.5)  # the statement's
         self.assertNotIn("specular", lights["L_FILL"])  # the light's own level
 
     def test_a_rig_carries_the_material_state_its_layers_were_baked_under(self):
@@ -364,7 +390,7 @@ class TestLookMatch(unittest.TestCase):
         sheet = os.path.join(self.dir, "s.png")
         self.assertEqual(self.run_cli("rig", self.session, "--out", rig)[0], 0)
         with open(rig, encoding="utf-8") as f:
-            self.assertEqual(json.load(f)["version"], 1)
+            self.assertEqual(json.load(f)["version"], 2)
         self.assertEqual(self.run_cli("sheet", self.session, "--out", sheet)[0], 0)
         self.assertTrue(os.path.isfile(sheet))
 

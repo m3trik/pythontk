@@ -412,6 +412,39 @@ class TypedValidateTest(unittest.TestCase):
         doc = {"count": 1, "legs": [{"side": "right", "length": 3, "tip": [1, 2, 3]}]}
         self.assertTrue(Body.validate(doc).ok)
 
+    def test_a_whole_number_is_an_integer(self):
+        """JSON Schema's own rule: a number whose fractional part is zero is
+        an integer (``2.0``), as a reader in another language reads it;
+        ``2.0`` was refused here while that reader read it. One with a fraction, an infinity or a NaN is not, and a
+        boolean never is. Added: 2026-12-04"""
+        self.assertEqual(Body.validate(dict(self.VALID, count=2.0)).errors, [])
+        for count in (2.5, float("inf"), float("nan")):
+            with self.subTest(count=count):
+                self.assertEqual(
+                    Body.validate(dict(self.VALID, count=count)).errors,
+                    ["count: expected integer, got number"],
+                )
+
+    def test_whole_numbers_reads_a_declared_integer_as_one(self):
+        """``whole_numbers``: each whole number a field declares an integer
+        held as one, in place -- what a reader indexing by it reads -- and
+        everything else as it is: a float field's, a fraction, a key the
+        spec does not declare, a value that is no mapping. Added: 2026-12-04"""
+        leg = {"side": "left", "length": 3.0, "tip": [0.0, 1, 2], "tags": {"a": 1.0, "b": 1.5}}
+        doc = {"count": 2.0, "legs": [leg], "lead": dict(leg, tags={"c": 4.0}), "extra": 4.0}
+        self.assertIs(Body.whole_numbers(doc), doc)
+        self.assertEqual(
+            [type(v) for v in (doc["count"], leg["tags"]["a"], doc["lead"]["tags"]["c"])],
+            [int, int, int],
+        )
+        self.assertEqual(leg["tags"]["b"], 1.5)
+        self.assertEqual(
+            [type(v) for v in (leg["length"], leg["tip"][0], doc["extra"])],
+            [float, float, float],
+        )
+        self.assertEqual(Body.whole_numbers([1.0]), [1.0])
+        self.assertEqual(Body.whole_numbers({"count": True}), {"count": True})
+
     def test_errors_are_located_through_nesting(self):
         doc = {
             "count": 1,
@@ -697,6 +730,131 @@ class ExtensionFieldTest(unittest.TestCase):
             mark: Optional[str] = SchemaSpec.spec_field(help="A mark.", readers="glb")
 
         self.assertEqual(Bare.json_schema()["properties"]["mark"]["x-readers"], ["glb"])
+
+
+@dataclass
+class Keyed(SchemaSpec):
+    """A shape whose JSON keys are no Python names (an open standard's own)."""
+
+    TYPED = True
+    kind: str = SchemaSpec.spec_field(help="Its kind.", required=True)
+    shadow_enable: Optional[bool] = SchemaSpec.spec_field(
+        help="Casts shadows.", key="shadow:enable"
+    )
+    cone_angle: Optional[float] = SchemaSpec.spec_field(
+        help="The half angle.", key="shaping:cone:angle", example=30.0
+    )
+    sample_count: Optional[int] = SchemaSpec.spec_field(
+        help="Samples.", key="sample:count"
+    )
+
+
+class DeclaredKeyTest(unittest.TestCase):
+    """A field declares the JSON key it is read and written by (``key``) where
+    that key is no Python name: every derived form speaks the key alone.
+    Added: 2026-12-04"""
+
+    def test_the_json_schema_names_the_declared_key(self):
+        properties = Keyed.json_schema()["properties"]
+        self.assertIn("shadow:enable", properties)
+        self.assertNotIn("shadow_enable", properties)
+        self.assertEqual(properties["shaping:cone:angle"]["anyOf"][0], {"type": "number"})
+
+    def test_validate_reads_the_declared_key(self):
+        res = Keyed.validate({"kind": "a", "shadow:enable": "yes"})
+        self.assertIn("shadow:enable: expected boolean, got string", res.errors)
+        res = Keyed.validate({"kind": "a", "shadow_enable": True})
+        self.assertTrue(res.ok)
+        self.assertIn("unknown key 'shadow_enable' (ignored)", res.warnings)
+
+    def test_a_round_trip_goes_through_the_declared_key(self):
+        data = {"kind": "a", "shadow:enable": False, "shaping:cone:angle": 30.0}
+        obj = Keyed.from_dict(data)
+        self.assertIs(obj.shadow_enable, False)
+        self.assertEqual(obj.cone_angle, 30.0)
+        self.assertEqual(obj.to_dict(), data)
+
+    def test_the_skeleton_and_the_reference_use_the_declared_key(self):
+        self.assertEqual(Keyed.skeleton()["shaping:cone:angle"], 30.0)
+        self.assertTrue(Keyed.validate(Keyed.skeleton()).ok)
+        self.assertIn("shadow:enable", [d.name for d in Keyed.describe()])
+        self.assertIn("| `shadow:enable` |", Keyed.to_markdown())
+
+    def test_prune_and_whole_numbers_read_the_declared_key(self):
+        pruned = Keyed.prune({"kind": "a", "sample:count": 2, "sample_count": 3})
+        self.assertEqual(pruned, {"kind": "a", "sample:count": 2})
+        whole = Keyed.whole_numbers({"kind": "a", "sample:count": 3.0})
+        self.assertIsInstance(whole["sample:count"], int)
+
+    def test_two_fields_on_one_key_are_refused(self):
+        @dataclass
+        class Clash(SchemaSpec):
+            """Two fields, one key."""
+
+            a: Optional[int] = SchemaSpec.spec_field(key="b")
+            b: Optional[int] = SchemaSpec.spec_field()
+
+        with self.assertRaises(SchemaError):
+            Clash.validate({})
+
+
+@dataclass
+class Ranged(SchemaSpec):
+    """A shape whose numbers fall in a range (an open standard's own)."""
+
+    TYPED = True
+    level: Optional[float] = SchemaSpec.spec_field(
+        help="A level.", bounds={"minimum": 0, "exclusiveMaximum": 1}
+    )
+    angle: Optional[float] = SchemaSpec.spec_field(
+        help="An angle.", key="cone:angle", bounds={"exclusiveMinimum": 0, "maximum": 180}
+    )
+
+
+class BoundsTest(unittest.TestCase):
+    """A number's range is declared once, in JSON Schema's own keywords
+    (``bounds``): ``validate`` holds a value to it and the JSON Schema carries
+    it, so a reader in another language holds the same range. Added: 2026-12-05"""
+
+    def test_a_value_inside_its_range_or_at_an_inclusive_end_fits(self):
+        for data in ({"level": 0}, {"level": 0.999}, {"cone:angle": 180}, {"cone:angle": 1e-9}, {}):
+            with self.subTest(data=data):
+                self.assertEqual(Ranged.validate(data).errors, [])
+
+    def test_a_value_outside_its_range_is_an_error_naming_the_end(self):
+        for data, said in (
+            ({"level": -0.5}, "minimum 0"),
+            ({"level": 1.0}, "below 1"),
+            ({"cone:angle": 0.0}, "above 0"),
+            ({"cone:angle": 180.5}, "maximum 180"),
+        ):
+            with self.subTest(data=data):
+                errors = Ranged.validate(data).errors
+                self.assertEqual(len(errors), 1, errors)
+                self.assertIn(said, errors[0])
+                self.assertTrue(errors[0].startswith(next(iter(data))), errors)
+
+    def test_a_number_that_is_not_finite_is_in_no_range(self):
+        for value in (float("nan"), float("inf"), -float("inf")):
+            with self.subTest(value=value):
+                errors = Ranged.validate({"level": value}).errors
+                self.assertEqual(len(errors), 1, errors)
+                self.assertIn("finite", errors[0])
+
+    def test_a_value_that_is_no_number_is_the_type_checks_alone(self):
+        errors = Ranged.validate({"level": "high"}).errors
+        self.assertEqual(errors, ["level: expected number, got string"])
+        self.assertEqual(Ranged.validate({"level": None}).errors, [])
+
+    def test_the_json_schema_carries_the_range(self):
+        properties = Ranged.json_schema()["properties"]
+        self.assertEqual((properties["level"]["minimum"], properties["level"]["exclusiveMaximum"]), (0, 1))
+        self.assertEqual((properties["cone:angle"]["exclusiveMinimum"], properties["cone:angle"]["maximum"]), (0, 180))
+        json.dumps(Ranged.json_schema())
+
+    def test_a_keyword_that_is_no_range_is_refused_where_it_is_declared(self):
+        with self.assertRaises(SchemaError):
+            SchemaSpec.spec_field(help="x", bounds={"min": 0})
 
 
 if __name__ == "__main__":

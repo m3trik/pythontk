@@ -47,21 +47,40 @@ export function readBlock(extras, block) {
   return value && typeof value === 'object' && value.version === block.version ? value : null;
 }
 
+// The load issue for a file *block*'s record names and the delivery does not
+// carry: pythontk SceneRecords.unfound's sentence, its cure included.
+export function unfound(block, name) {
+  return {
+    level: 'error',
+    text: `the delivery's ${block.key} record names ${name}, which the delivery does not carry: export the delivery again`,
+  };
+}
+
 // The load issues for *blocks* the root *extras* carries in another schema,
 // and for each *retired* block key it still carries (a file published before
 // its record was renamed): readBlock passes over each, and an asset that
 // renders as though it carried nothing says why, once per block, rather than
-// leaving it to be misread as a bad bake.
+// leaving it to be misread as a bad bake. A past version's cure names the
+// release that writes the one read, where the record declares it (`since`,
+// pythontk SceneRecords.accepted's sentence); a newer one asks for this page
+// updated.
 export function staleBlocks(extras, blocks, retired = RETIRED_BLOCK_KEYS) {
   const stale = blocks
     .filter((block) => {
       const value = extras?.[block.key];
       return value && typeof value === 'object' && value.version !== block.version;
     })
-    .map((block) => ({
-      level: 'error',
-      text: `'${block.key}' v${extras[block.key].version} is not the v${block.version} this page reads -- re-export the file`,
-    }));
+    .map((block) => {
+      const found = extras[block.key].version;
+      const newer = Number.isInteger(found) && found > block.version;
+      const cure = newer
+        ? 'update this page to read it'
+        : `export the delivery again${block.since ? ` with ${block.since} or later` : ''}`;
+      return {
+        level: 'error',
+        text: `'${block.key}' v${found} is not the v${block.version} this page reads -- ${cure}`,
+      };
+    });
   const gone = retired
     .filter((key) => extras?.[key] != null)
     .map((key) => ({ level: 'error', text: `'${key}' is a retired block -- re-export the file` }));

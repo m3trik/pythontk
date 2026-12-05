@@ -492,9 +492,7 @@ class _Textures:
                 f"image/{container.lower()}", extras[media.scale]
             )
             view.pop("extras", None)
-            views = edit.gltf["bufferViews"]
-            blob = edit.bin_data
-            done += 1
+            done += 1  # `blob` still holds every map: an append moves no byte of it
         if done:
             GlbEdit.compact_bin(edit)
             edit.dirty = True

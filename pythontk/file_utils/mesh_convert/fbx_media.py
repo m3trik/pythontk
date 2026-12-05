@@ -1551,6 +1551,7 @@ class FbxMedia(_FbxMediaInternal):
         SceneRecords.LIGHTMAPS.key: (
             ("objects", "*", "map"),
             ("probe", "map"),
+            ("probe", "environment"),
             ("probe", "highlights", "*", "map"),
         ),
         SceneRecords.SHADOWS.key: (
@@ -1730,15 +1731,9 @@ class FbxMedia(_FbxMediaInternal):
             payload = cls.reader_records(cls._carrier_channels(roots, (key,))).get(key)
         if not isinstance(payload, Mapping):
             return []
-        if not SceneRecords.AUDIO.is_current(payload):
-            logger.warning(
-                "%s: its %r record is version %r, and this reader reads version "
-                "%d: its sounds are not shipped -- re-export the file.",
-                os.path.basename(path),
-                key,
-                payload.get("version"),
-                SceneRecords.AUDIO.version,
-            )
+        payload, refusal = SceneRecords.accepted(SceneRecords.AUDIO, payload, shape=False)
+        if refusal:
+            logger.warning("%s: %s", os.path.basename(path), refusal)
             return []
         names: List[str] = []
         cues = payload.get("cues")
@@ -2160,12 +2155,10 @@ class FbxMedia(_FbxMediaInternal):
         ):
             version, roots, footer_id, magic = cls._load(buf)
             record = cls.reader_records(cls._carrier_channels(roots, (key,))).get(key)
-            if record is not None and SceneRecords.problems(SceneRecords.MATERIALS, record):
+            record, refusal = SceneRecords.accepted(SceneRecords.MATERIALS, record)
+            if refusal:
                 # Another version (the flat version 1): a reader refuses it.
-                logger.warning(
-                    "FBX materials not stated: the file's materials record is "
-                    "not one this reader reads -- re-export the file."
-                )
+                logger.warning("FBX materials not stated: %s", refusal)
                 return {"materials": stated}
             entries: Dict[str, Mapping[str, Any]] = {}
             for entry in (record or {}).get("materials") or ():

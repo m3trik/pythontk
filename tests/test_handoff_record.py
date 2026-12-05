@@ -554,19 +554,20 @@ class TestLighting(unittest.TestCase):
         """An FBX reader sent after a GLB address found no probe and dropped
         the environment (2026-10-14): each carrier names its own. From
         lightmaps v3 (2026-11-07) a GLB carries the record itself: its probe's
-        file rides as the bufferView named by its file name, in the record's
-        own units, and every lightmap is applied as stored in both."""
+        file rides as the bufferView named by its file name, and every
+        lightmap is applied as stored in both. From lightmaps v4 (2026-12-05)
+        both state the probe in meters, no unit beside it."""
         fbx = {r["part"]: r["spec"] for r in HandoffRecord.lighting("fbx")}
         glb = {r["part"]: r["spec"] for r in HandoffRecord.lighting("glb")}
         self.assertIn("data_export.lightmaps.probe", fbx["environment"])
-        self.assertIn("unit_scale", fbx["environment"])
         self.assertNotIn("extras.", " ".join(fbx.values()))
         self.assertNotIn("bufferView", " ".join(fbx.values()))
         self.assertIn("extras.lightmaps.probe", glb["environment"])
         self.assertIn("the bufferView named by that file name", glb["environment"])
-        self.assertIn("unit_scale", glb["environment"])
         self.assertNotIn("'bufferView'", glb["environment"], "no index binds it")
         for carrier in (fbx, glb):
+            self.assertIn("both in meters", carrier["environment"])
+            self.assertNotIn("unit_scale", carrier["environment"])
             self.assertIn("1, the map applied as stored", carrier["lightmapped_materials"])
             self.assertNotIn("'highlights'", carrier["environment"])
             self.assertNotIn("ambient-occlusion map", carrier["lightmapped_materials"])

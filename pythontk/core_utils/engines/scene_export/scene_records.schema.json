@@ -1,14 +1,16 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "SceneRecords",
-  "description": "What a deliverable's data_export node holds: each record's JSON under its key. A record whose x-in-frame is true states its values in metres, right-handed with +Y up and +Z forward, rotations as a unit quaternion (x, y, z, w) and times in seconds (glTF 2.0's frame); any other states its units in its assembly. An animated value rides, in an FBX, on a curve proxy per take: a transform named `<target>__<channel>`, the target by its leaf name (no path, no namespace: a reader joins a record's node or material to its curve by that leaf), carrying the `curveProxy` user property, whose `scale.x` holds the curve -- a child of the node for a node channel (visibility, opacity, highlight), of the export's carrier node for a material channel (emission, tint_r, tint_g, tint_b). A node channel plays on its proxy's parent wherever the file carries the proxy; only a track with no proxy joins a node by name, the exact name first, then the one node of its leaf, a tie never guessed; visibility steps. In a GLB it rides on the property itself, per clip, through `KHR_animation_pointer` channels, presence as a stepped scale of the node. A record animating anything else states its own carrier in its assembly. The files the lightmaps record names -- its maps, its probe and the probe's highlight copies -- and the shadows record names -- each plane's horizon map, silhouette and atlas -- ride a GLB that carries the record, each as the bufferView whose glTF `name` is the file's name (the audio record's sounds ride none yet). A reader joins the record's name to that view by file name, both lower-cased (str.lower, toLowerCase); two views that join one name hold neither. The bufferView's `extras.mimeType` states its bytes -- the file itself where a glTF reader reads its format, else a web encoding of it: an HDR lightmap as 8-bit sRGB (`image/png`, `image/webp`, `image/ktx2`) whose decoded linear texels times `extras.scale` (a finite positive number) are the map, an HDR probe or highlight copy as Radiance RGBE (`image/vnd.radiance`). An FBX embeds each file itself, under the same name. A field naming its readers (x-readers) is an optional extension the others ignore.",
+  "description": "What a deliverable's data_export node holds: each record's JSON under its key. A record whose x-in-frame is true states its values in meters, right-handed with +Y up and +Z forward, angles in radians, rotations as a unit quaternion (x, y, z, w), times in seconds and colors in linear Rec.709 (glTF 2.0's frame); any other states its units in its assembly. An animated value rides, in an FBX, on a curve proxy per take: a transform named `<target>__<channel>`, the target by its leaf name (no path, no namespace: a reader joins a record's node or material to its curve by that leaf), carrying the `curveProxy` user property, whose `scale.x` holds the curve -- a child of the node for a node channel (visibility, opacity, highlight), of the export's carrier node for a material channel (emission, tint_r, tint_g, tint_b). A node channel plays on its proxy's parent wherever the file carries the proxy; only a track with no proxy joins a node by name, the exact name first, then the one node of its leaf, a tie never guessed; visibility steps. In a GLB it rides on the property itself, per clip, through `KHR_animation_pointer` channels, presence as a stepped scale of the node. A record animating anything else states its own carrier in its assembly. The files the lightmaps record names -- its maps, its probe and the probe's highlight copies -- and the shadows record names -- each plane's horizon map, silhouette and atlas -- ride a GLB that carries the record, each as the bufferView whose glTF `name` is the file's name (the audio record's sounds ride none yet). A reader joins the record's name to that view by file name, both lower-cased (str.lower, toLowerCase); two views that join one name hold neither. The bufferView's `extras.mimeType` states its bytes -- the file itself where a glTF reader reads its format, else a web encoding of it: an HDR lightmap as 8-bit sRGB (`image/png`, `image/webp`, `image/ktx2`) whose decoded linear texels times `extras.scale` (a finite positive number) are the map, an HDR probe or highlight copy as Radiance RGBE (`image/vnd.radiance`). An FBX embeds each file itself, under the same name. A field naming its readers (x-readers) is an optional extension the others ignore.",
   "x-frame": {
-    "length": "metre",
+    "length": "meter",
     "up": "+Y",
     "forward": "+Z",
     "handedness": "right",
+    "angle": "radian",
     "rotation": "unit quaternion (x, y, z, w)",
-    "time": "second"
+    "time": "second",
+    "color": "linear Rec.709"
   },
   "x-transport": {
     "marker": "curveProxy",
@@ -51,7 +53,8 @@
         "unity",
         "glb"
       ],
-      "x-in-frame": false
+      "x-in-frame": false,
+      "x-usd": "UsdPreviewSurface networks, written from the record (`UsdMaterials`)"
     },
     "animation": {
       "description": "shot definitions -- per shot its clip name, the name of the file's take for it, and what a clip cannot hold: its description and its metadata -- and the scene's frame rate (a scene that animates and declares no shot states the rate alone); the clip name is the join key to the imported animation clip",
@@ -62,7 +65,8 @@
         "glb",
         "verifier"
       ],
-      "x-in-frame": false
+      "x-in-frame": false,
+      "x-usd": "not carried: USD has no schema for shots and nothing reads them there; the animation is the stage's own time samples"
     },
     "audio": {
       "description": "the scene's sounds cut into cues per clip: each the sound (the delivered audio file's name), when it starts and stops in seconds from the clip's start, and where in the sound it starts; the cues are the source's, and what a Unity user adds in the model importer's Events tab is Unity's",
@@ -72,27 +76,30 @@
         "unity",
         "glb"
       ],
-      "x-in-frame": false
+      "x-in-frame": false,
+      "x-usd": "not carried; UsdMedia's SpatialAudio is the door when a consumer reads it"
     },
     "lightmaps": {
-      "description": "per-object baked-lightmap records: map file name, scaleOffset, and the object's scene hierarchy (which tells apart objects that share a name); the bake's reflection probe, when it captured one -- its HDR's file name, capture point and projection box -- with copies of it for groups of receivers; and the lights the maps were baked from -- every length times unit_scale is metres",
+      "description": "per-object baked-lightmap records: map file name, scaleOffset, and the object's scene hierarchy (which tells apart objects that share a name); and the bake's reflection probe, when it captured one -- its HDR's file name, capture point and projection box -- with the bake's lights drawn in, the image without them, and copies of it for groups of receivers",
       "$ref": "#/$defs/LightmapRecord",
-      "x-version": 3,
+      "x-version": 4,
       "x-readers": [
         "unity",
         "glb"
       ],
-      "x-in-frame": false
+      "x-in-frame": true,
+      "x-usd": "not carried: USD has no schema for it and nothing reads it there"
     },
     "shadows": {
-      "description": "shadow planes: per plane its node name, the source and contact it follows, its horizon map, the projection model's constants and its fade's terms, and its projected silhouette (an extension) -- every length times unit_scale is metres",
+      "description": "shadow planes: per plane its node name, the source and contact it follows, its horizon map, the projection model's constants and its fade's terms, and its projected silhouette (an extension)",
       "$ref": "#/$defs/ShadowRecord",
-      "x-version": 3,
+      "x-version": 4,
       "x-readers": [
         "unity",
         "glb"
       ],
-      "x-in-frame": false
+      "x-in-frame": true,
+      "x-usd": "not carried: USD has no schema for it and nothing reads it there"
     },
     "lods": {
       "description": "LOD groups: per group its node name, its level nodes (LOD0, the most detailed, first) and each level's switch height, a fraction of the screen's height, the last the cull",
@@ -101,20 +108,23 @@
       "x-readers": [
         "unity"
       ],
-      "x-in-frame": false
+      "x-in-frame": false,
+      "x-usd": "not carried: its levels ride the variant set `LOD`"
     },
     "articulation": {
-      "description": "articulated rigs: per rig its joints (node name, parent joint, rest translate and rotation, the anchor frame its channels turn and slide in, rotate order, channels with limits and grab weights) and the parts a hand grabs, each with the joint it rides -- in metres",
+      "description": "articulated rigs: per rig its joints (node name, parent joint, rest translate and rotation, the anchor frame its channels turn and slide in, rotate order, channels with limits and grab weights) and the parts a hand grabs, each with the joint it rides -- in meters",
       "$ref": "#/$defs/ArticulationRecord",
       "x-version": 2,
       "x-readers": [
         "unity",
         "glb"
       ],
-      "x-in-frame": true
+      "x-in-frame": false,
+      "x-outside-frame": "its channels' rotations and their limits, in degrees",
+      "x-usd": "not carried; UsdPhysics joints (in its degrees, converted at the writer) are the door when a consumer reads it"
     },
     "render_effects": {
-      "description": "which nodes carry an animated render effect -- 'visibility', 'opacity', 'highlight' with its colour stops 'highlight_color' and 'highlight_color_dim' -- and which materials an animated 'emission'; each curve rides the file's animated-value transport, per clip",
+      "description": "which nodes carry an animated render effect -- 'visibility', 'opacity', 'highlight' with its color stops 'highlight_color' and 'highlight_color_dim' -- and which materials an animated 'emission'; each curve rides the file's animated-value transport, per clip",
       "$ref": "#/$defs/RenderEffectsRecord",
       "x-version": 2,
       "x-readers": [
@@ -122,7 +132,8 @@
         "glb",
         "verifier"
       ],
-      "x-in-frame": false
+      "x-in-frame": false,
+      "x-usd": "not carried: USD has no schema for it and nothing reads it there"
     },
     "handoff": {
       "description": "the standalone-reader contract: the approved scene part by part and the lighting it was approved under",
@@ -132,7 +143,8 @@
         "glb",
         "unity"
       ],
-      "x-in-frame": false
+      "x-in-frame": false,
+      "x-usd": "not carried: USD has no schema for it and nothing reads it there"
     }
   },
   "$defs": {
@@ -246,7 +258,7 @@
         },
         "baseColorTexture": {
           "$ref": "#/$defs/MaterialTextureInfo",
-          "description": "The colour map (sRGB); its alpha is the opacity."
+          "description": "The color map (sRGB); its alpha is the opacity."
         },
         "metallicFactor": {
           "type": "number",
@@ -372,7 +384,7 @@
       "properties": {
         "KHR_materials_unlit": {
           "$ref": "#/$defs/MaterialUnlit",
-          "description": "Shows its base colour and opacity alone: no light, reflection or emission (metallic 0 and roughness 1 for a reader that lights it anyway)."
+          "description": "Shows its base color and opacity alone: no light, reflection or emission (metallic 0 and roughness 1 for a reader that lights it anyway)."
         },
         "KHR_materials_emissive_strength": {
           "$ref": "#/$defs/MaterialEmissiveStrength",
@@ -689,6 +701,13 @@
           "type": "string",
           "description": "The probe image's file name, no folder: an equirectangular linear HDR (top row +Y) the deliverable carries under that name."
         },
+        "environment": {
+          "type": "string",
+          "description": "The probe's image as captured, before any light was drawn in: its file name, no folder, in the map's layout, which the deliverable carries under that name. Absent while none is drawn.",
+          "x-readers": [
+            "glb"
+          ]
+        },
         "position": {
           "type": "array",
           "prefixItems": [
@@ -704,7 +723,7 @@
           ],
           "minItems": 3,
           "maxItems": 3,
-          "description": "Where it was captured, in the file's world axes (right-handed, +Y up); times unit_scale, metres."
+          "description": "Where it was captured, world, in meters."
         },
         "box": {
           "anyOf": [
@@ -715,7 +734,7 @@
               "type": "null"
             }
           ],
-          "description": "{min, max}: the box its reflections are projected onto, in the same space, a face open to the outside pushed far away; null for an open scene, whose probe is read as distant."
+          "description": "{min, max}: the box its reflections are projected onto, world, a face open to the outside pushed far away; null for an open scene, whose probe is read as distant."
         },
         "highlights": {
           "type": "array",
@@ -753,7 +772,7 @@
           ],
           "minItems": 3,
           "maxItems": 3,
-          "description": "The least corner (x, y, z), in the space and unit of the probe holding the box."
+          "description": "The least corner (x, y, z), world, in meters."
         },
         "max": {
           "type": "array",
@@ -770,7 +789,7 @@
           ],
           "minItems": 3,
           "maxItems": 3,
-          "description": "The greatest corner (x, y, z), in the same space and unit."
+          "description": "The greatest corner (x, y, z), world, in meters."
         }
       },
       "required": [
@@ -820,130 +839,13 @@
         "hierarchy"
       ]
     },
-    "LightmapBakedLight": {
-      "type": "object",
-      "description": "A light the maps were baked from (the record's assembly says how a reader lights it).",
-      "properties": {
-        "type": {
-          "type": "string",
-          "enum": [
-            "point",
-            "spot",
-            "rect"
-          ],
-          "description": "What kind it is: 'point', 'spot' or 'rect' (a rectangular area light)."
-        },
-        "position": {
-          "type": "array",
-          "prefixItems": [
-            {
-              "type": "number"
-            },
-            {
-              "type": "number"
-            },
-            {
-              "type": "number"
-            }
-          ],
-          "minItems": 3,
-          "maxItems": 3,
-          "description": "Where it is, in the file's world axes (right-handed, +Y up); times unit_scale, metres."
-        },
-        "direction": {
-          "type": "array",
-          "prefixItems": [
-            {
-              "type": "number"
-            },
-            {
-              "type": "number"
-            },
-            {
-              "type": "number"
-            }
-          ],
-          "minItems": 3,
-          "maxItems": 3,
-          "description": "The unit vector a spot or rect faces, world; absent on a point light."
-        },
-        "right": {
-          "type": "array",
-          "prefixItems": [
-            {
-              "type": "number"
-            },
-            {
-              "type": "number"
-            },
-            {
-              "type": "number"
-            }
-          ],
-          "minItems": 3,
-          "maxItems": 3,
-          "description": "A rect's width axis, a unit vector, world; a rect's alone."
-        },
-        "color": {
-          "type": "array",
-          "prefixItems": [
-            {
-              "type": "number"
-            },
-            {
-              "type": "number"
-            },
-            {
-              "type": "number"
-            }
-          ],
-          "minItems": 3,
-          "maxItems": 3,
-          "description": "Its colour, linear Rec.709 RGB."
-        },
-        "intensity": {
-          "type": "number",
-          "description": "A point's or spot's radiant intensity, the irradiance it gives one unit away (times unit_scale squared: one metre away); a rect's radiance, which no unit changes."
-        },
-        "angle": {
-          "type": "number",
-          "description": "A spot's half angle to the outer edge of its cone, in radians, at most pi/2."
-        },
-        "penumbra": {
-          "type": "number",
-          "description": "The share of a spot's angle its edge fades over, 0 to 1."
-        },
-        "radius": {
-          "type": "number",
-          "description": "A point's or spot's source radius, in the record's unit; 0 for a true point."
-        },
-        "width": {
-          "type": "number",
-          "description": "A rect's width along 'right', in the record's unit."
-        },
-        "height": {
-          "type": "number",
-          "description": "A rect's height, in the record's unit."
-        }
-      },
-      "required": [
-        "type",
-        "position",
-        "color",
-        "intensity"
-      ]
-    },
     "LightmapRecord": {
       "type": "object",
-      "description": "The ``lightmaps`` record: each baked object's lightmap, the reflection probe the bake captured and the lights it was baked from.",
+      "description": "The ``lightmaps`` record: each baked object's lightmap and the reflection probe the bake captured.",
       "properties": {
         "version": {
           "type": "integer",
-          "description": "The record's schema version (SceneRecords.LIGHTMAPS.version); a reader reads the version it knows and refuses any other."
-        },
-        "unit_scale": {
-          "type": "number",
-          "description": "Metres per unit of every length in the record -- the probe's position and box, each baked light's position, size and radius; present exactly when the record holds a length."
+          "description": "The record's schema version (SceneRecords.LIGHTMAPS.version); a reader reads the version it knows and refuses any other -- a version 3 record (lengths in a unit of its own, a light list) is exported again."
         },
         "objects": {
           "type": "array",
@@ -955,16 +857,6 @@
         "probe": {
           "$ref": "#/$defs/LightmapProbe",
           "description": "The reflection probe the bake captured, the scene's environment; absent when it captured none."
-        },
-        "lights": {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/LightmapBakedLight"
-          },
-          "description": "The lights the maps were baked from; absent when none ships.",
-          "x-readers": [
-            "glb"
-          ]
         }
       },
       "required": [
@@ -986,7 +878,7 @@
         },
         "contact": {
           "type": "string",
-          "description": "The name of the node the shadow is anchored to, at the footprint's centre on the target's underside, or an empty string when it has none."
+          "description": "The name of the node the shadow is anchored to, at the footprint's center on the target's underside, or an empty string when it has none."
         },
         "intensity": {
           "type": "number",
@@ -1002,7 +894,7 @@
         },
         "source_size": {
           "type": "number",
-          "description": "A positional source's diameter, in the record's unit, which softens the shadow's edge (0 for a sharp edge, and for a directional source)."
+          "description": "A positional source's diameter, in meters, which softens the shadow's edge (0 for a sharp edge, and for a directional source)."
         },
         "source_angle": {
           "type": "number",
@@ -1014,15 +906,15 @@
         },
         "ground": {
           "type": "number",
-          "description": "The ground plane's height along the up axis, in the record's unit."
+          "description": "The ground plane's height along the up axis, in meters."
         },
         "radius": {
           "type": "number",
-          "description": "The target's footprint radius (half its footprint's diagonal), in the record's unit."
+          "description": "The target's footprint radius (half its footprint's diagonal), in meters."
         },
         "height": {
           "type": "number",
-          "description": "The target's height above its contact, in the record's unit."
+          "description": "The target's height above its contact, in meters."
         },
         "max_stretch": {
           "type": "number",
@@ -1054,11 +946,11 @@
         },
         "fade_height": {
           "type": "number",
-          "description": "The target's rise above the ground at which its shadow has faded out, in the record's unit."
+          "description": "The target's rise above the ground at which its shadow has faded out, in meters."
         },
         "source_ramp": {
           "type": "number",
-          "description": "The source's height over the contact at which the shadow is all in, in the record's unit: the fade ramps in from none with the source at the contact's height -- the ramp the plane's producer previews (one unit of its rig: 0.01 in a metre record of a centimetre rig); over 0."
+          "description": "The source's height over the contact at which the shadow is all in, in meters: the fade ramps in from none with the source at the contact's height (0.01, one centimeter, as every rig writes it); over 0."
         },
         "horizon": {
           "$ref": "#/$defs/ShadowPlaneHorizon",
@@ -1122,11 +1014,11 @@
           ],
           "minItems": 4,
           "maxItems": 4,
-          "description": "The footprint the map covers, [a0, a1, b0, b1] along frame_a and frame_b from the contact node, in the record's unit."
+          "description": "The footprint the map covers, [a0, a1, b0, b1] along frame_a and frame_b from the contact node, in meters."
         },
         "height_scale": {
           "type": "number",
-          "description": "The height above the ground a 16-bit channel value of 65535 stands for, in the record's unit."
+          "description": "The height above the ground a 16-bit channel value of 65535 stands for, in meters."
         },
         "frame_a": {
           "type": "array",
@@ -1256,15 +1148,11 @@
     },
     "ShadowRecord": {
       "type": "object",
-      "description": "The ``shadows`` record's payload: the export's shadow planes, and the unit their lengths are in.",
+      "description": "The ``shadows`` record's payload: the export's shadow planes, every length in meters, +Y up (the frame).",
       "properties": {
         "version": {
           "type": "integer",
-          "description": "The record's schema version (SceneRecords.SHADOWS.version); a reader reads the version it knows and refuses any other -- a version 2 record (a plane's 'type', its silhouette's image on the plane, no fade terms) is re-exported."
-        },
-        "unit_scale": {
-          "type": "number",
-          "description": "Metres per unit of every length in the record (0.01 for centimetres)."
+          "description": "The record's schema version (SceneRecords.SHADOWS.version); a reader reads the version it knows and refuses any other -- a version 3 record (lengths in a unit of its own, a ramp counted in it) is exported again."
         },
         "planes": {
           "type": "array",
@@ -1276,7 +1164,6 @@
       },
       "required": [
         "version",
-        "unit_scale",
         "planes"
       ]
     },
@@ -1389,7 +1276,7 @@
           ],
           "minItems": 3,
           "maxItems": 3,
-          "description": "The rest translate in the parent joint's frame, in metres as glTF frames the file: an FBX's own value x 0.01 whatever its UnitScaleFactor, a GLB node's local exactly (a scale a node above carries scales it). A reader whose import converts the file's unit into the locals (an FBX importer applying its UnitScaleFactor) scales it by that conversion x 100."
+          "description": "The rest translate in the parent joint's frame, in meters as glTF frames the file: an FBX's own value x 0.01 whatever its UnitScaleFactor, a GLB node's local exactly (a scale a node above carries scales it). A reader whose import converts the file's unit into the locals (an FBX importer applying its UnitScaleFactor) scales it by that conversion x 100."
         },
         "q": {
           "type": "array",
@@ -1468,7 +1355,7 @@
           ],
           "minItems": 3,
           "maxItems": 3,
-          "description": "The point the joint turns about, in its rest frame (metres, as 't' is)."
+          "description": "The point the joint turns about, in its rest frame (meters, as 't' is)."
         },
         "q": {
           "type": "array",
@@ -1510,7 +1397,7 @@
             "ty",
             "tz"
           ],
-          "description": "rx/ry/rz turn about the anchor's axes through its point (degrees); tx/ty/tz slide along them (metres, as 't' is)."
+          "description": "rx/ry/rz turn about the anchor's axes through its point (degrees); tx/ty/tz slide along them (meters, as 't' is)."
         },
         "min": {
           "anyOf": [
@@ -1615,7 +1502,7 @@
           ],
           "minItems": 3,
           "maxItems": 3,
-          "description": "The highlight's colour at 1.0, linear RGB; absent for the default (white)."
+          "description": "The highlight's color at 1.0, linear RGB; absent for the default (white)."
         },
         "highlight_color_dim": {
           "type": "array",
@@ -1632,7 +1519,7 @@
           ],
           "minItems": 3,
           "maxItems": 3,
-          "description": "The highlight's colour at 0.0, linear RGB; absent for the default (black)."
+          "description": "The highlight's color at 0.0, linear RGB; absent for the default (black)."
         }
       },
       "required": [
@@ -1653,7 +1540,7 @@
           "items": {
             "type": "string"
           },
-          "description": "The material's animated channels: 'emission', its emission's weight 0..1; 'tint_r', 'tint_g', 'tint_b', the tint its emission colour is multiplied by (the three together, linear RGB)."
+          "description": "The material's animated channels: 'emission', its emission's weight 0..1; 'tint_r', 'tint_g', 'tint_b', the tint its emission color is multiplied by (the three together, linear RGB)."
         },
         "states": {
           "type": "array",
@@ -1677,11 +1564,11 @@
           ],
           "minItems": 3,
           "maxItems": 3,
-          "description": "The emission's colour at weight 1, linear RGB; absent: the material's own emissive colour."
+          "description": "The emission's color at weight 1, linear RGB; absent: the material's own emissive color."
         },
         "emission_strength": {
           "type": "number",
-          "description": "The emission's strength at weight 1 (a multiplier of the colour, above 1 for a glow brighter than white); absent: the material's own."
+          "description": "The emission's strength at weight 1 (a multiplier of the color, above 1 for a glow brighter than white); absent: the material's own."
         },
         "tint": {
           "type": "array",
@@ -1698,7 +1585,7 @@
           ],
           "minItems": 3,
           "maxItems": 3,
-          "description": "The tint the delivered material shows, linear RGB: its emission is colour x strength x tint x weight, so a runtime reads its resting weight off the material over that; absent: white (no tint)."
+          "description": "The tint the delivered material shows, linear RGB: its emission is color x strength x tint x weight, so a runtime reads its resting weight off the material over that; absent: white (no tint)."
         }
       },
       "required": [
@@ -1729,7 +1616,7 @@
           ],
           "minItems": 3,
           "maxItems": 3,
-          "description": "The colour the material's emission colour (or map) is multiplied by in this state, linear RGB; white keeps the material's own."
+          "description": "The color the material's emission color (or map) is multiplied by in this state, linear RGB; white keeps the material's own."
         },
         "weight": {
           "type": "number",
@@ -1851,7 +1738,7 @@
           "additionalProperties": {
             "type": "object"
           },
-          "description": "The lighting recipe by section -- {section: {setting: value}}, each value a number, a vector of numbers (colours linear RGB) or an identifier -- the settings this file's content uses (one without lightmaps states none of the lightmapped materials'); the assembly's lighting rows say what each means."
+          "description": "The lighting recipe by section -- {section: {setting: value}}, each value a number, a vector of numbers (colors linear RGB) or an identifier -- the settings this file's content uses (one without lightmaps states none of the lightmapped materials'); the assembly's lighting rows say what each means."
         },
         "extras": {
           "$ref": "#/$defs/HandoffExtras",
@@ -1889,25 +1776,25 @@
           ]
         },
         "lightmaps": {
-          "description": "per-object baked-lightmap records: map file name, scaleOffset, and the object's scene hierarchy (which tells apart objects that share a name); the bake's reflection probe, when it captured one -- its HDR's file name, capture point and projection box -- with copies of it for groups of receivers; and the lights the maps were baked from -- every length times unit_scale is metres",
+          "description": "per-object baked-lightmap records: map file name, scaleOffset, and the object's scene hierarchy (which tells apart objects that share a name); and the bake's reflection probe, when it captured one -- its HDR's file name, capture point and projection box -- with the bake's lights drawn in, the image without them, and copies of it for groups of receivers",
           "$ref": "#/$defs/LightmapRecord",
-          "x-version": 3,
+          "x-version": 4,
           "x-readers": [
             "unity",
             "glb"
           ]
         },
         "shadows": {
-          "description": "shadow planes: per plane its node name, the source and contact it follows, its horizon map, the projection model's constants and its fade's terms, and its projected silhouette (an extension) -- every length times unit_scale is metres",
+          "description": "shadow planes: per plane its node name, the source and contact it follows, its horizon map, the projection model's constants and its fade's terms, and its projected silhouette (an extension)",
           "$ref": "#/$defs/ShadowRecord",
-          "x-version": 3,
+          "x-version": 4,
           "x-readers": [
             "unity",
             "glb"
           ]
         },
         "articulation": {
-          "description": "articulated rigs: per rig its joints (node name, parent joint, rest translate and rotation, the anchor frame its channels turn and slide in, rotate order, channels with limits and grab weights) and the parts a hand grabs, each with the joint it rides -- in metres",
+          "description": "articulated rigs: per rig its joints (node name, parent joint, rest translate and rotation, the anchor frame its channels turn and slide in, rotate order, channels with limits and grab weights) and the parts a hand grabs, each with the joint it rides -- in meters",
           "$ref": "#/$defs/ArticulationRecord",
           "x-version": 2,
           "x-readers": [
@@ -1916,7 +1803,7 @@
           ]
         },
         "render_effects": {
-          "description": "which nodes carry an animated render effect -- 'visibility', 'opacity', 'highlight' with its colour stops 'highlight_color' and 'highlight_color_dim' -- and which materials an animated 'emission'; each curve rides the file's animated-value transport, per clip",
+          "description": "which nodes carry an animated render effect -- 'visibility', 'opacity', 'highlight' with its color stops 'highlight_color' and 'highlight_color_dim' -- and which materials an animated 'emission'; each curve rides the file's animated-value transport, per clip",
           "$ref": "#/$defs/RenderEffectsRecord",
           "x-version": 2,
           "x-readers": [

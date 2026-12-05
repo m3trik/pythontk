@@ -7,38 +7,44 @@ nodes it does not own (the office lights turned off, a material's emission),
 and how each light fixture of the scene lights the room (``fixtures``,
 :class:`~pythontk.LightRigFixture`). Rigs are plain JSON payloads
 (:class:`~pythontk.LightRigPayload`) in the rig library every host and tool
-shares, so a rig saved in one scene lights another.
+shares, so a rig saved in one scene lights another, in any host.
 
-Everything the hosts do alike is written once on :class:`LightRig`: the
-payload's canonical form (:meth:`LightRig.normalize`), the comparison
-(:meth:`LightRig.diff`, :meth:`LightRig.compare`), the fingerprint "edited"
-reads, the scene record (``ptk.SceneRecords.LIGHT_RIGS``), the swap and its
-snapshot, and the library verbs. Every place that reaches into a scene is a
-call on :attr:`LightRig.HOST` (a :class:`LightRigHost`). A host library binds
-its adapter and its tables on a class of its own, keeping this one's name
-(configuration), and overrides nothing.
+Everything the hosts do alike is written once on :class:`LightRig`: the door
+every payload comes in by (:meth:`LightRig.normalize`, :meth:`LightRig.load`),
+the comparison (:meth:`LightRig.diff`, :meth:`LightRig.compare`), the
+fingerprint "edited" reads, the scene record (``ptk.SceneRecords.LIGHT_RIGS``),
+the swap and its snapshot, and the library verbs. Every place that reaches into
+a scene is a call on :attr:`LightRig.HOST` (a :class:`LightRigHost`). A host
+library binds its adapter and its tables on a class of its own, keeping this
+one's name (configuration), and overrides nothing.
 
-Canonical form, version 1::
+Canonical form, version 2::
 
-    {"version": 1,
+    {"version": 2,
      "group": "MOODY_LIGHTS",                    # the scene group its lights live under
-     "lights": [{"name": ..., "type": <host type>,
-                 "pos": [x, y, z], "rot": [x, y, z],        # world space: cm, degrees
-                 "scale": [...], "rotate_order": n, "visible": False,   # when not the default
-                 "attrs": {attr: value},          # what differs from a fresh light, host names
-                 "textures": {attr: {"file": ..., "colorSpace": ..., "plug": "outColor"}},
-                 "user_attrs": {attr: {"type": ..., "value": ...}},
-                 "filters": [{"type": ..., "attrs": {...}, "textures": {...}}]}],
-     "existing": {node: {attr: value}},          # overrides on scene lights it does not own
+     "lights": [{"name": ..., "type": "SphereLight",   # a ptk.LightRigStatement: the light
+                 "intensity": ..., "color": [...], ...,  # stated in UsdLux's terms,
+                 "translate": [x, y, z],          # where it stands: meters, +Y up,
+                 "rotateXYZ": [x, y, z],          # degrees; it emits along its local -Z
+                 "visible": False,                # when hidden
+                 "attrs": {host: {attr: value}},  # what only a host states
+                 "user_attrs": {attr: {"type": ..., "value": ...}}}],
+     "existing": {node: {attr: value}},          # overrides on scene nodes it does not own
      "materials": {node: {attr: value}},         # overrides on materials
-     ...}                                        # anything else (viewer, source) is carried
+     "source": {"host": ..., "version": ..., "table": ...},   # whose read wrote its lights
+     ...}                                        # anything else (viewer, a look match's) is carried
 
-A light may also be spelled the host-neutral way (``ptk.LightRigLight``):
-``type`` ``spot`` / ``point`` ..., ``cone``, ``radius``, ``aim``, ``kelvin``,
-``gobo`` ...; :meth:`LightRig.normalize` maps each name through the binding's
-tables (:attr:`LightRig.TYPES`, :attr:`LightRig.FRIENDLY`). Lengths are
-centimeters, angles degrees and the world is Y-up (right-handed), whatever the
-host's scene works in: each host converts at its own boundary.
+A light is the host's read adapter's statement (``LightStatements.read`` in
+each host library) and its transform; a build places the node and hands it to
+the build adapter, so a rig saved in one host is the same light in another.
+The overrides keep version 1's terms: a host's attribute by its name, or a
+version 1 setting's (``ptk.LightRigLight.SETTINGS``, through the binding's
+:attr:`LightRig.HOST_SETTINGS`), a length in centimeters and an angle in
+degrees.
+
+A version 1 rig (and a payload naming no version, as version 1's writers left
+it) is read as version 2 at the door by ``ptk.LightRigPayload.upgrade``, its
+notice said once; it becomes version 2 when it is saved.
 
 Applying a rig never deletes a light it does not own. Its overrides win where
 the host can hand them back (:meth:`LightRigHost.set_overrides`): swap back and
@@ -47,7 +53,6 @@ undo restore what they replaced.
 
 import contextlib
 import copy
-import dataclasses
 import hashlib
 import json
 import math
@@ -61,6 +66,7 @@ from typing import (
     List,
     Optional,
     Protocol,
+    Set,
     Tuple,
     Union,
     runtime_checkable,
@@ -71,7 +77,10 @@ from pythontk.core_utils.engines.lighting.light_rig_payload import (
     LightRigFixture,
     LightRigLight,
     LightRigPayload,
+    LightRigStatement,
 )
+from pythontk.core_utils.engines.lighting.light_factors import LightFactors
+from pythontk.core_utils.engines.lighting.light_statement import LightStatement
 from pythontk.core_utils.engines.scene_export.scene_records import SceneRecords
 
 if TYPE_CHECKING:
@@ -83,16 +92,20 @@ if TYPE_CHECKING:
 class LightRigHost(Protocol):
     """What the light rig engine asks of the host it runs in.
 
-    Lengths and angles cross this seam in the payload's units (centimeters,
-    degrees, Y-up): a host converts on its side. A node is named as the host
-    names it; a *plug* is ``"<node>.<attr>"``.
+    A light crosses this seam as a ``ptk.LightRigStatement``: its statement in
+    UsdLux's terms, and its transform in meters, +Y up, emitting along its
+    local -Z; the host converts on its side, through its light statement
+    adapter. An override crosses in version 1's terms (centimeters, degrees,
+    under :meth:`payload_units`). A node is named as the host names it; a
+    *plug* is ``"<node>.<attr>"``.
     """
 
     #: The host library, for the messages that tell a user to update it.
     package: str
 
     def payload_units(self) -> ContextManager:
-        """A block whose scene reads and writes are in the payload's units."""
+        """A block whose override reads and writes are in the overrides' units
+        (centimeters, degrees)."""
 
     def scene_units(self) -> Any:
         """The scene's own units, read now; handed back to :meth:`set_overrides`."""
@@ -106,14 +119,18 @@ class LightRigHost(Protocol):
     def exists(self, node: str) -> bool:
         """Whether the scene holds *node*."""
 
-    def defaults(self, kind: str) -> Tuple[Dict[str, Any], Dict[str, str]]:
-        """``({attr: value of a fresh node}, {child attr: compound parent})`` for light type *kind*."""
+    def source(self) -> Dict[str, Any]:
+        """Who reads this host's lights: ``{"host": its name in the light
+        factor table, "version": its renderer's version}`` (``{}`` for none)."""
 
-    def prepare(self, kinds: set, group: str) -> None:
-        """Ready the scene for building *kinds* into *group* (outside the undo step)."""
+    def prepare(self, kinds: Set[str], group: str) -> None:
+        """Ready the scene for building statement types *kinds* into *group*
+        (outside the undo step)."""
 
-    def capture_lights(self, group: str) -> List[Dict[str, Any]]:
-        """The lights under *group*, each a canonical light entry."""
+    def capture_lights(self, group: str) -> Tuple[List[Dict[str, Any]], List[str]]:
+        """``(lights, notices)``: each light under *group* a
+        ``ptk.LightRigStatement``, and a notice naming each light not stated
+        whole (one the statement cannot hold is left out)."""
 
     def remove_group(self, group: str) -> List[str]:
         """Delete *group*, its lights and what only they used; returns what went."""
@@ -128,11 +145,8 @@ class LightRigHost(Protocol):
         ``(the group as built, its lights' names)``."""
 
     def build_light(self, light: Dict[str, Any]) -> Tuple[Optional[str], List[str]]:
-        """Build canonical light *light*: ``(the light, or None when the host
-        cannot build it, lines left alone with the reason)``."""
-
-    def gobo_filter(self, path: str, rotate: Optional[float]) -> Dict[str, Any]:
-        """The canonical filter entry a neutral ``gobo`` becomes."""
+        """Build ``ptk.LightRigStatement`` *light* where it stands: ``(the
+        light, or None when the host cannot build it, what the build said)``."""
 
     def plug(self, node: str, attr: str) -> Optional[Tuple[str, str]]:
         """``(named, landed)`` for an override of ``node.attr``: the plug it
@@ -172,7 +186,7 @@ class _MemoryStore(object):
 class PureLightRigHost(object):
     """The :class:`LightRigHost` with no host behind it: a scene in memory.
 
-    Groups hold light entries in the canonical form, other nodes hold plain
+    Groups hold version 2 lights as they are given, other nodes hold plain
     attribute values (``nodes``), and the record rides a store in memory. What
     a rig runs on in plain Python, and the base a fake host overrides a part of.
     """
@@ -180,7 +194,7 @@ class PureLightRigHost(object):
     package = "pythontk"
 
     def __init__(self):
-        #: ``{group: {light name: canonical light entry}}``.
+        #: ``{group: {light name: version 2 light}}``.
         self.groups: Dict[str, Dict[str, Dict[str, Any]]] = {}
         #: ``{node: {attr: value}}``: what overrides land on.
         self.nodes: Dict[str, Dict[str, Any]] = {}
@@ -205,14 +219,14 @@ class PureLightRigHost(object):
             node in lights for lights in self.groups.values()
         )
 
-    def defaults(self, kind: str) -> Tuple[Dict[str, Any], Dict[str, str]]:
-        return {}, {}
+    def source(self) -> Dict[str, Any]:
+        return {}
 
-    def prepare(self, kinds: set, group: str) -> None:
+    def prepare(self, kinds: Set[str], group: str) -> None:
         pass
 
-    def capture_lights(self, group: str) -> List[Dict[str, Any]]:
-        return [copy.deepcopy(light) for light in self.groups.get(group, {}).values()]
+    def capture_lights(self, group: str) -> Tuple[List[Dict[str, Any]], List[str]]:
+        return [copy.deepcopy(light) for light in self.groups.get(group, {}).values()], []
 
     def remove_group(self, group: str) -> List[str]:
         if self.groups.pop(group, None) is None:
@@ -235,12 +249,6 @@ class PureLightRigHost(object):
     def build_light(self, light: Dict[str, Any]) -> Tuple[Optional[str], List[str]]:
         self.groups.setdefault(None, {})[light["name"]] = copy.deepcopy(light)
         return light["name"], []
-
-    def gobo_filter(self, path: str, rotate: Optional[float]) -> Dict[str, Any]:
-        out = {"type": "gobo", "textures": {"image": {"file": path}}}
-        if rotate is not None:
-            out["attrs"] = {"rotate": rotate}
-        return out
 
     def plug(self, node: str, attr: str) -> Optional[Tuple[str, str]]:
         plug = f"{node}.{attr}"
@@ -274,9 +282,14 @@ class PureLightRigHost(object):
 class _LightRigInternal(object):
     """The host-free values behind :class:`LightRig`."""
 
-    #: Rotate orders by index (the payload's numbering): the axes in
-    #: the order they apply.
+    #: Rotate orders by index (version 1's numbering): the axes in the order
+    #: they apply. A version 2 light's rotation is ``rotateXYZ`` (index 0).
     ROTATE_ORDERS = ("xyz", "yzx", "zxy", "xzy", "yxz", "zyx")
+    #: A version 2 light's keys that are not its statement's: its name and
+    #: where it stands, compared on their own.
+    _PLACEMENT = ("name", "translate", "rotateXYZ", "visible", "attrs", "user_attrs")
+    #: Upgrade notices said this session: each is said once.
+    _said: ClassVar[Set[str]] = set()
 
     @classmethod
     def _rotation_matrix(cls, rot, order: int = 0) -> List[List[float]]:
@@ -327,6 +340,21 @@ class _LightRigInternal(object):
         return a == b
 
     @staticmethod
+    def _same_relative(a: Any, b: Any, tolerance: float) -> bool:
+        """:meth:`same`, a float relative at every size: a statement's
+        intensity is nits, where the first host's point light of intensity 1
+        is 4e-4 (the factor table)."""
+        if isinstance(a, bool) or isinstance(b, bool):
+            return bool(a) == bool(b)
+        if isinstance(a, (int, float)) and isinstance(b, (int, float)):
+            return abs(a - b) <= tolerance * max(abs(a), abs(b)) + 1e-12
+        if isinstance(a, (list, tuple)) and isinstance(b, (list, tuple)):
+            return len(a) == len(b) and all(
+                _LightRigInternal._same_relative(x, y, tolerance) for x, y in zip(a, b)
+            )
+        return _LightRigInternal.same(a, b, tolerance)
+
+    @staticmethod
     def _fmt(value: Any) -> str:
         if isinstance(value, float):
             return f"{value:.4g}"
@@ -336,15 +364,21 @@ class _LightRigInternal(object):
 
     @classmethod
     def _diff_dict(
-        cls, prefix: str, a: Dict[str, Any], b: Dict[str, Any], tolerance: float
+        cls,
+        prefix: str,
+        a: Dict[str, Any],
+        b: Dict[str, Any],
+        tolerance: float,
+        same=None,
     ) -> List[str]:
+        same = same or cls.same
         out = []
         for key in sorted(set(a) | set(b)):
             if key not in b:
                 out.append(f"{prefix}{key} {cls._fmt(a[key])} -> (unset)")
             elif key not in a:
                 out.append(f"{prefix}{key} (unset) -> {cls._fmt(b[key])}")
-            elif not cls.same(a[key], b[key], tolerance):
+            elif not same(a[key], b[key], tolerance):
                 out.append(f"{prefix}{key} {cls._fmt(a[key])} -> {cls._fmt(b[key])}")
         return out
 
@@ -372,19 +406,47 @@ class _LightRigInternal(object):
         contract gained that the binding does not map yet."""
         return dict(zip(names, map(table.__getitem__, names)))
 
+    @classmethod
+    def _statement(cls, light: Dict[str, Any]) -> Dict[str, Any]:
+        """*light*'s statement with every key its type reads (UsdLux's fallback
+        for one it leaves out): what two lights compare and hash by."""
+        return LightStatement.resolved(
+            {k: v for k, v in light.items() if k not in cls._PLACEMENT}
+        )
+
+    @staticmethod
+    def _light(light: Dict[str, Any]) -> Dict[str, Any]:
+        """A version 2 light, checked, with its transform filled in.
+
+        Raises:
+            ValueError: It is not a ``ptk.LightRigStatement`` (a key it does not
+                declare, or a type's key on another type), naming the light.
+        """
+        name = light.get("name") if isinstance(light, dict) else None
+        checked = LightRigStatement.validate(light)
+        unknown = [w for w in checked.warnings if w.startswith("unknown key")]
+        if checked.errors or unknown:
+            raise ValueError(
+                f"Light {name!r} is no version 2 light: "
+                + "; ".join(checked.errors + unknown)
+            )
+        out = copy.deepcopy(light)
+        for key in ("translate", "rotateXYZ"):
+            out[key] = [float(v) for v in light.get(key) or (0.0, 0.0, 0.0)]
+        return out
+
 
 class LightRig(_LightRigInternal, LoggingMixin):
     """Save, manage, swap and restore named light rigs (see the module docstring).
 
     A host library binds it on a class of its own: :attr:`HOST` (its
-    :class:`LightRigHost`) and its tables -- :attr:`HOST_TYPES` and
-    :attr:`HOST_SETTINGS` (the neutral light types and settings,
-    ``ptk.LightRigLight``, onto its own), :attr:`HOST_FIXTURE_MODES` and
-    :attr:`DIFFUSE_VISIBILITY` (``ptk.LightRigFixture`` onto its attributes)
-    and :attr:`KELVIN_ATTRS`. The neutral tables (:attr:`TYPES`,
-    :attr:`FRIENDLY`, :attr:`FIXTURE_MODES`) are built from them when the
-    binding is defined, and a name the contract declares that a table does not
-    map fails it.
+    :class:`LightRigHost`) and its tables -- :attr:`HOST_SETTINGS` (the
+    version 1 settings an override may name, ``ptk.LightRigLight.SETTINGS``,
+    onto its own attributes), :attr:`HOST_FIXTURE_MODES` and
+    :attr:`DIFFUSE_VISIBILITY` (``ptk.LightRigFixture`` onto its
+    attributes). The neutral tables (:attr:`FRIENDLY`, :attr:`FIXTURE_MODES`)
+    are built from them when the binding is defined, and a name the contract
+    declares that a table does not map fails it.
 
     Parameters:
         group: The scene group a rig's lights live under when neither the call
@@ -405,9 +467,8 @@ class LightRig(_LightRigInternal, LoggingMixin):
     #: The host adapter every scene call goes through; a host library's
     #: binding sets its own.
     HOST: ClassVar[LightRigHost] = PureLightRigHost()
-    #: Neutral light type -> the host's light type (every ``LightRigLight.TYPES``).
-    HOST_TYPES: ClassVar[Dict[str, str]] = {t: t for t in LightRigLight.TYPES}
-    #: Neutral setting -> the host's attribute (every ``LightRigLight.SETTINGS``).
+    #: Version 1 setting -> the host's attribute (every ``LightRigLight.SETTINGS``):
+    #: the names an override may use.
     HOST_SETTINGS: ClassVar[Dict[str, str]] = {s: s for s in LightRigLight.SETTINGS}
     #: Fixture mode -> ``(its meshes seen by diffuse rays, its lamps on)``.
     HOST_FIXTURE_MODES: ClassVar[Dict[str, Tuple[bool, bool]]] = {
@@ -417,25 +478,11 @@ class LightRig(_LightRigInternal, LoggingMixin):
     }
     #: What lets a mesh's emission light the room: its visibility to diffuse rays.
     DIFFUSE_VISIBILITY: ClassVar[Tuple[str, ...]] = ("diffuse_visibility",)
-    #: ``(the switch, the temperature)`` a neutral ``kelvin`` sets.
-    KELVIN_ATTRS: ClassVar[Tuple[str, str]] = ("use_kelvin", "kelvin")
 
-    #: Neutral light types -> the host's (built from :attr:`HOST_TYPES`).
-    TYPES: ClassVar[Dict[str, str]] = {}
-    #: Neutral settings -> the host's attributes (built from :attr:`HOST_SETTINGS`).
+    #: Version 1 settings -> the host's attributes (built from :attr:`HOST_SETTINGS`).
     FRIENDLY: ClassVar[Dict[str, str]] = {}
     #: Fixture modes -> ``(meshes seen by diffuse rays, lamps on)``.
     FIXTURE_MODES: ClassVar[Dict[str, Tuple[bool, bool]]] = {}
-    #: Keys a light may carry that build nothing (look-match notes).
-    NOTES = LightRigLight.NOTES
-    #: The contract's structural keys: everything a light declares but its settings and notes.
-    _LIGHT_KEYS = tuple(
-        f.name
-        for f in dataclasses.fields(LightRigLight)
-        if f.name not in LightRigLight.SETTINGS + LightRigLight.NOTES
-    )
-    #: Payload keys the engine reads; every other top-level key is carried untouched.
-    _OWN_KEYS = ("version", "group", "lights", "existing", "materials", "applied")
 
     def __init_subclass__(cls, **kwargs):
         super().__init_subclass__(**kwargs)
@@ -444,7 +491,6 @@ class LightRig(_LightRigInternal, LoggingMixin):
     @classmethod
     def _bind_tables(cls) -> None:
         """The neutral tables, from the binding's own (a KeyError names a gap)."""
-        cls.TYPES = cls._mapped(cls.HOST_TYPES, LightRigLight.TYPES)
         cls.FRIENDLY = cls._mapped(cls.HOST_SETTINGS, LightRigLight.SETTINGS)
         cls.FIXTURE_MODES = cls._mapped(cls.HOST_FIXTURE_MODES, LightRigFixture.MODES)
 
@@ -478,32 +524,88 @@ class LightRig(_LightRigInternal, LoggingMixin):
         return [pitch, yaw, 0.0]
 
     @classmethod
-    def normalize(cls, payload: Dict[str, Any]) -> Dict[str, Any]:
-        """*payload* in the canonical form (module docstring); neutral spellings translated.
+    def _say(cls, notice: Optional[str]) -> None:
+        """Say an upgrade's *notice*, once a session."""
+        if notice and notice not in _LightRigInternal._said:
+            _LightRigInternal._said.add(notice)
+            cls.logger.warning(notice)
+
+    @classmethod
+    def _upgraded(
+        cls, payload: Dict[str, Any], name: Optional[str] = None
+    ) -> Tuple[Dict[str, Any], Optional[str]]:
+        """The library's door: ``(payload as version 2, the upgrade's notice or None)``.
+
+        A version 1 payload, or one naming no version (version 2 always writes
+        its own), is upgraded by ``LightRigPayload.upgrade``; each light is
+        checked (:meth:`_light`). The overrides are left as written.
 
         Raises:
-            ValueError: the payload is newer than this version reads, or a light
-                carries a key nothing builds from.
+            ValueError: The payload's version is no version (text, a fraction,
+                below 1) or newer than this version reads, it cannot be
+                upgraded (each naming the rig and the cure), or a light is no
+                version 2 light.
         """
-        version = payload.get("version", cls.PAYLOAD_VERSION)
+        version = payload.get("version", 1)
+        if isinstance(version, float) and version.is_integer():
+            version = int(version)  # a whole number, as JSON Schema reads it
+        if type(version) is not int or version < 1:
+            label = name or payload.get("group") or "(unnamed)"
+            raise ValueError(
+                f'Light rig {label!r}: its "version" is {version!r}, which is no '
+                f"version: make it the number of the version it was saved as "
+                f"(1 to {cls.PAYLOAD_VERSION}) and load it again."
+            )
         if version > cls.PAYLOAD_VERSION:
             raise ValueError(
                 f"Light rig payload version {version} is newer than this "
                 f"{cls.HOST.package} reads ({cls.PAYLOAD_VERSION}); update "
                 f"{cls.HOST.package}."
             )
+        notice = None
+        if version < cls.PAYLOAD_VERSION:
+            payload, notice = LightRigPayload.upgrade(dict(payload, version=version), name)
         out = copy.deepcopy(payload)
         out["version"] = cls.PAYLOAD_VERSION
-        out["lights"] = [
-            cls._normalize_light(light) for light in payload.get("lights") or []
-        ]
-        existing = cls.fixture_overrides(payload.get("fixtures"))
-        for node, attrs in (payload.get("existing") or {}).items():  # named outright: wins
+        out["lights"] = [cls._light(light) for light in payload.get("lights") or []]
+        return out, notice
+
+    @classmethod
+    def _canonical(
+        cls, payload: Dict[str, Any], name: Optional[str] = None
+    ) -> Tuple[Dict[str, Any], Optional[str]]:
+        """``(payload in the canonical form, the upgrade's notice or None)``:
+        :meth:`_upgraded`, its overrides spelled the host's way and its
+        fixtures' modes set as overrides."""
+        out, notice = cls._upgraded(payload, name)
+        existing = cls.fixture_overrides(out.get("fixtures"))
+        for node, attrs in (out.get("existing") or {}).items():  # named outright: wins
             existing.setdefault(node, {}).update(
                 {cls.FRIENDLY.get(k, k): v for k, v in attrs.items()}
             )
         out["existing"] = existing
-        out["materials"] = copy.deepcopy(payload.get("materials") or {})
+        out["materials"] = copy.deepcopy(out.get("materials") or {})
+        return out, notice
+
+    @classmethod
+    def normalize(
+        cls, payload: Dict[str, Any], name: Optional[str] = None
+    ) -> Dict[str, Any]:
+        """*payload* in the canonical form (module docstring), version 2: a
+        version 1 rig upgraded at the door, its notice said once.
+
+        Parameters:
+            payload: A rig payload, of any version this reads.
+            name: What an upgrade's notice or refusal calls it (its library
+                name); default its group.
+
+        Raises:
+            ValueError: the payload is newer than this version reads, a version
+                1 rig cannot be read (naming its cure), or a light is no
+                version 2 light.
+        """
+        out, notice = cls._canonical(payload, name)
+        cls._say(notice)
         return out
 
     @classmethod
@@ -537,51 +639,16 @@ class LightRig(_LightRigInternal, LoggingMixin):
         return out
 
     @classmethod
-    def _normalize_light(cls, light: Dict[str, Any]) -> Dict[str, Any]:
-        unknown = set(light) - set(cls._LIGHT_KEYS) - set(cls.FRIENDLY) - set(cls.NOTES)
-        if unknown:
-            raise ValueError(
-                f"Light {light.get('name')!r}: unknown key(s) {sorted(unknown)}."
-            )
-        attrs = copy.deepcopy(light.get("attrs") or {})
-        for key, attr in cls.FRIENDLY.items():
-            if key in light:
-                attrs[attr] = copy.deepcopy(light[key])
-        if "kelvin" in light and cls.FRIENDLY["color"] not in attrs:
-            switch, temperature = cls.KELVIN_ATTRS
-            attrs.update({switch: 1, temperature: light["kelvin"]})
-        out = {
-            "name": light["name"],
-            "type": cls.TYPES.get(light["type"], light["type"]),
-            "pos": list(light.get("pos") or (0, 0, 0)),
-        }
-        if light.get("rot") is not None:
-            out["rot"] = list(light["rot"])
-        elif light.get("aim") is not None:
-            out["rot"] = cls.aim_rotation(out["pos"], light["aim"])
-        for key in ("scale", "rotate_order", "visible", "textures", "user_attrs"):
-            if light.get(key) not in (None, {}, [], 0) or (
-                key == "visible" and light.get(key) is False
-            ):
-                out[key] = copy.deepcopy(light[key])
-        if attrs:
-            out["attrs"] = attrs
-        filters = copy.deepcopy(light.get("filters") or [])
-        if light.get("gobo"):
-            filters.append(cls.HOST.gobo_filter(light["gobo"], light.get("gobo_rotate")))
-        if filters:
-            out["filters"] = filters
-        return out
-
-    @classmethod
     def diff(
         cls, a: Dict[str, Any], b: Dict[str, Any], tolerance: float = 1e-4
     ) -> List[str]:
         """What changes from rig *a* to rig *b*, one line each (empty when they match).
 
-        Floats match within *tolerance* (relative above 1); an attribute set on
-        one side only reads as ``(unset)`` -- compare two captures, or a capture
-        with a saved capture, for a default-blind comparison.
+        A light's statement is compared key by key, a key left out as UsdLux's
+        fallback for its type, each value relative to its size (a statement's
+        intensity is nits); its translate within *tolerance* meters, its
+        rotation as an orientation. An override set on one side only reads as
+        ``(unset)``.
         """
         a, b = cls.normalize(a), cls.normalize(b)
         la = {light["name"]: light for light in a["lights"]}
@@ -592,49 +659,37 @@ class LightRig(_LightRigInternal, LoggingMixin):
             x, y = la[name], lb[name]
             if x["type"] != y["type"]:
                 out.append(f"{name}: type {x['type']} -> {y['type']}")
-            if not cls._same_rotation(
-                x.get("rot") or [0, 0, 0],
-                x.get("rotate_order", 0),
-                y.get("rot") or [0, 0, 0],
-                y.get("rotate_order", 0),
-                tolerance,
-            ):
+            sx, sy = cls._statement(x), cls._statement(y)
+            sx.pop("type")
+            sy.pop("type")
+            out += cls._diff_dict(f"{name}: ", sx, sy, tolerance, cls._same_relative)
+            if not cls.same(x["translate"], y["translate"], tolerance):
                 out.append(
-                    f"{name}: rot {cls._fmt(x.get('rot') or [0, 0, 0])} -> {cls._fmt(y.get('rot') or [0, 0, 0])}"
+                    f"{name}: translate {cls._fmt(x['translate'])} -> {cls._fmt(y['translate'])}"
                 )
-            for key, default in (
-                ("pos", [0, 0, 0]),
-                ("scale", [1, 1, 1]),
-                ("rotate_order", 0),
-                ("visible", True),
-            ):
-                if not cls.same(x.get(key, default), y.get(key, default), tolerance):
-                    out.append(
-                        f"{name}: {key} {cls._fmt(x.get(key, default))} -> {cls._fmt(y.get(key, default))}"
-                    )
-            for key in ("attrs", "textures", "user_attrs"):
-                prefix = (
-                    f"{name}: "
-                    if key == "attrs"
-                    else f"{name}: {key[:-1].replace('_', ' ')} "
+            if not cls._same_rotation(x["rotateXYZ"], 0, y["rotateXYZ"], 0, tolerance):
+                out.append(
+                    f"{name}: rotateXYZ {cls._fmt(x['rotateXYZ'])} -> {cls._fmt(y['rotateXYZ'])}"
                 )
+            if x.get("visible", True) != y.get("visible", True):
+                out.append(
+                    f"{name}: visible {x.get('visible', True)} -> {y.get('visible', True)}"
+                )
+            ax, ay = x.get("attrs") or {}, y.get("attrs") or {}
+            for host in sorted(set(ax) | set(ay)):
                 out += cls._diff_dict(
-                    prefix, x.get(key) or {}, y.get(key) or {}, tolerance
+                    f"{name}: {host} ",
+                    ax.get(host) or {},
+                    ay.get(host) or {},
+                    tolerance,
+                    cls._same_relative,
                 )
-            fx, fy = x.get("filters") or [], y.get("filters") or []
-            if [f["type"] for f in fx] != [f["type"] for f in fy]:
-                out.append(
-                    f"{name}: filters {[f['type'] for f in fx]} -> {[f['type'] for f in fy]}"
-                )
-                continue
-            for i, (f, g) in enumerate(zip(fx, fy)):
-                for key in ("attrs", "textures"):
-                    out += cls._diff_dict(
-                        f"{name}: {f['type']}[{i}] ",
-                        f.get(key) or {},
-                        g.get(key) or {},
-                        tolerance,
-                    )
+            out += cls._diff_dict(
+                f"{name}: user attr ",
+                x.get("user_attrs") or {},
+                y.get("user_attrs") or {},
+                tolerance,
+            )
         for section in ("existing", "materials"):
             out += cls._diff_dict(
                 f"{section} ",
@@ -647,9 +702,15 @@ class LightRig(_LightRigInternal, LoggingMixin):
     @classmethod
     def fingerprint(cls, payload: Dict[str, Any]) -> str:
         """A short hash of a rig's lights, blind to float noise (what "edited" compares)."""
-        lights = cls._rounded(cls.normalize(payload)["lights"])
+        lights = [
+            dict(
+                cls._statement(light),
+                **{k: light[k] for k in cls._PLACEMENT if k in light},
+            )
+            for light in cls.normalize(payload)["lights"]
+        ]
         return hashlib.sha1(
-            json.dumps(lights, sort_keys=True).encode("utf-8")
+            json.dumps(cls._rounded(lights), sort_keys=True).encode("utf-8")
         ).hexdigest()[:12]
 
     @classmethod
@@ -696,17 +757,25 @@ class LightRig(_LightRigInternal, LoggingMixin):
         return landed, yielded
 
     # ------------------------------------------------------------- the scene
-    def capture(self, group: Optional[str] = None) -> Dict[str, Any]:
-        """The lights under *group* as a payload (their overrides are not included:
-        see :meth:`save`), in centimeters and degrees whatever the scene's units."""
-        group = group or self.group
-        with self.HOST.payload_units():
-            lights = self.HOST.capture_lights(group)
-        return {
+    def _capture(self, group: str) -> Tuple[Dict[str, Any], List[str]]:
+        """``(the lights under *group* as a payload, the host's notices)``."""
+        lights, notices = self.HOST.capture_lights(group)
+        source = dict(self.HOST.source() or {})
+        source["table"] = LightFactors.VERSION
+        payload = {
             "version": self.PAYLOAD_VERSION,
             "group": group,
             "lights": sorted(lights, key=lambda light: light["name"]),
+            "source": source,
         }
+        return payload, list(notices)
+
+    def capture(self, group: Optional[str] = None) -> Dict[str, Any]:
+        """The lights under *group* as a version 2 payload (their overrides are
+        not included: see :meth:`save`): each the host's statement of it and
+        its transform, and ``source`` naming who read them. A light the
+        statement cannot hold is left out (:meth:`save` says which)."""
+        return self._capture(group or self.group)[0]
 
     # ------------------------------------------------------------- scene state
     @classmethod
@@ -741,9 +810,8 @@ class LightRig(_LightRigInternal, LoggingMixin):
     ) -> List[str]:
         """What applying *rig* would change in the scene, one line each (empty: nothing).
 
-        Unlike :meth:`diff`, an attribute one side leaves at its default is
-        compared as that default, and only the plugs *rig* overrides count.
-        The scene is read in the payload's centimeters and degrees.
+        Unlike :meth:`diff`, only the plugs *rig* overrides count, and only
+        this host's own settings (``attrs``): another host's build nothing here.
         """
         with self.HOST.payload_units():
             target = self.normalize(self.load(rig) if isinstance(rig, str) else rig)
@@ -753,32 +821,14 @@ class LightRig(_LightRigInternal, LoggingMixin):
             for section in ("existing", "materials"):
                 target[section] = landed.get(section) or {}
                 scene[section] = self.HOST.current_values(target[section])
-            return self.diff(
-                self._with_defaults(scene, target), self._with_defaults(target, scene)
-            )
-
-    @classmethod
-    def _with_defaults(
-        cls, payload: Dict[str, Any], other: Dict[str, Any]
-    ) -> Dict[str, Any]:
-        """*payload* with every attribute *other* sets on a same-named light filled in at its default."""
-        out = cls.normalize(payload)
-        twins = {light["name"]: light for light in cls.normalize(other)["lights"]}
-        for light in out["lights"]:
-            twin = twins.get(light["name"])
-            if not twin or twin["type"] != light["type"]:
-                continue
-            defaults, parents = cls.HOST.defaults(light["type"])
-            attrs = light.setdefault("attrs", {})
-            for attr in twin.get("attrs") or {}:
-                if attr in attrs:
-                    continue
-                children = [c for c, p in parents.items() if p == attr]
-                if children:
-                    attrs[attr] = [defaults[c] for c in children]
-                elif attr in defaults:
-                    attrs[attr] = defaults[attr]
-        return out
+            here = (self.HOST.source() or {}).get("host")
+            if here:
+                for light in target["lights"]:
+                    own = (light.get("attrs") or {}).get(here)
+                    light.pop("attrs", None)
+                    if own:
+                        light["attrs"] = {here: own}
+            return self.diff(scene, target)
 
     def scene_rigs(self) -> List[Tuple[str, Optional[str]]]:
         """``(group, rig name)`` for every rig group in the scene."""
@@ -812,42 +862,41 @@ class LightRig(_LightRigInternal, LoggingMixin):
     ) -> Dict[str, Any]:
         """Swap the scene's rig for *rig* (a library name or a payload).
 
-        The lights under the group are replaced; the overrides are set on the
-        nodes they name. With *snapshot*, the outgoing rig -- its lights and the
-        current values of every plug either rig overrides -- is kept first, so
-        :meth:`swap_back` returns to it. One undo reverts the swap. The rig is
-        read in centimeters and degrees whatever the scene's units; the scene
-        keeps its own.
+        The lights under the group are replaced, each built where it stands
+        by the host's build adapter; the overrides are set on the nodes they
+        name. With *snapshot*, the outgoing rig -- its lights and the current
+        values of every plug either rig overrides -- is kept first, so
+        :meth:`swap_back` returns to it. One undo reverts the swap. A version 1
+        rig is upgraded at the door (:meth:`normalize`).
 
         Returns:
             dict: ``name``, ``group``, ``lights`` (built), ``skipped``
-            (overrides, attributes and lights left alone, with the reason) and
+            (overrides and lights left alone, with the reason),
             ``disconnected`` (driven plugs the rig took over; swap back and
-            undo reconnect them).
+            undo reconnect them) and ``notices`` (a version 1 rig's upgrade
+            notice, then what each light's build said).
         """
         # A driver the rig hands back is reconnected in these (set_overrides).
         scene_units = self.HOST.scene_units()
         with self.HOST.payload_units():
             if isinstance(rig, str):
                 name = name or rig
-                rig = self.load(rig)
-            canon = self.normalize(rig)
+                rig = self.store.load(rig)
+            canon, notice = self._canonical(rig, name)
+            self._say(notice)
             canon.pop("applied", None)
             group = group or canon.get("group") or self.group
-            kinds = {light["type"] for light in canon["lights"]}
-            kinds |= {
-                f["type"]
-                for light in canon["lights"]
-                for f in light.get("filters") or []
-            }
-            self.HOST.prepare(kinds, group)  # outside the swap's undo step
+            self.HOST.prepare({light["type"] for light in canon["lights"]}, group)
             previous = None
-            if snapshot:
+            if snapshot:  # outside the swap's undo step, as prepare is
                 held, _ = self.applied(group)
                 previous = self._snapshot(group, also=canon)
                 if held:
                     previous["applied"] = held
-            return self._build(canon, group, name, previous, scene_units)
+            report = self._build(canon, group, name, previous, scene_units)
+        if notice:
+            report["notices"].insert(0, notice)
+        return report
 
     def swap_back(self, group: Optional[str] = None) -> Dict[str, Any]:
         """Return to the rig the last :meth:`apply` replaced in *group* (again to toggle back).
@@ -887,6 +936,7 @@ class LightRig(_LightRigInternal, LoggingMixin):
             "lights": [],
             "skipped": [],
             "disconnected": [],
+            "notices": [],
         }
         with host.undo_step("Light Rig: Apply"):
             kept = self._entry(group).get("previous")  # a build without a snapshot keeps it
@@ -901,10 +951,12 @@ class LightRig(_LightRigInternal, LoggingMixin):
                     report["disconnected"] += disconnected
             made = []
             for light in canon["lights"]:
-                built, skipped = host.build_light(light)
+                built, said = host.build_light(light)
                 if built:
                     made.append(built)
-                report["skipped"] += skipped
+                    report["notices"] += said
+                else:
+                    report["skipped"] += said
             report["group"], report["lights"] = host.group_lights(made, group, parent)
             entry = {
                 "rig": name or "",
@@ -921,11 +973,18 @@ class LightRig(_LightRigInternal, LoggingMixin):
         return report
 
     def _snapshot(
-        self, group: str, also: Optional[Dict[str, Any]] = None
+        self,
+        group: str,
+        also: Optional[Dict[str, Any]] = None,
+        notices: Optional[List[str]] = None,
     ) -> Dict[str, Any]:
         """The rig in *group* as a payload: its lights, the current values of the
-        plugs it (and *also*) overrides, and the sections it was applied with."""
-        payload = self.capture(group)
+        plugs it (and *also*) overrides, and the sections it was applied with
+        (its ``source`` under this host's read of its lights). The capture's
+        notices go to *notices*."""
+        payload, said = self._capture(group)
+        if notices is not None:
+            notices += said
         extras = self._entry(group).get("extras") or {}
         for section in ("existing", "materials"):
             plugs = {**{n: dict(a) for n, a in (extras.get(section) or {}).items()}}
@@ -935,7 +994,9 @@ class LightRig(_LightRigInternal, LoggingMixin):
             if values:
                 payload[section] = values
         for key, value in extras.items():
-            if key not in ("existing", "materials"):
+            if key == "source":  # carried, with who read these lights over it
+                payload["source"] = dict(dict(value or {}), **payload["source"])
+            elif key not in ("existing", "materials"):
                 payload[key] = value
         return payload
 
@@ -945,8 +1006,13 @@ class LightRig(_LightRigInternal, LoggingMixin):
         return sorted(self.store.list())
 
     def load(self, name: str) -> Dict[str, Any]:
-        """A saved rig's payload. Raises ``KeyError`` when there is none."""
-        return self.store.load(name)
+        """A saved rig's payload, version 2: a version 1 rig upgraded at the
+        door (its notice said once; the file stays version 1 until saved).
+        Raises ``KeyError`` when there is none, ``ValueError`` when it cannot
+        be read (naming the cure)."""
+        payload, notice = self._upgraded(self.store.load(name), name)
+        self._say(notice)
+        return payload
 
     def save(
         self,
@@ -955,20 +1021,25 @@ class LightRig(_LightRigInternal, LoggingMixin):
         group: Optional[str] = None,
         force: bool = False,
     ) -> str:
-        """Save the rig in *group* as *name*; returns the file written.
+        """Save the rig in *group* as *name*, version 2; returns the file written.
 
-        The payload holds the group's lights, the current values of the plugs
-        the rig it came from overrides, and that rig's carried sections, in
-        centimeters and degrees whatever the scene's units; the library entry
-        records *description* and the rig it came from (``parent``).
+        The payload holds the group's lights (the host's statement of each and
+        its transform), the current values of the plugs the rig it came from
+        overrides, and that rig's carried sections; ``source`` names who read
+        the lights and the light factor table's version. A light the statement
+        cannot hold is left out and said (a warning). The library entry records
+        *description* and the rig it came from (``parent``).
 
         Raises:
             PermissionError: *name* is locked (``PresetReadOnlyError``).
         """
         group = group or self.group
+        notices: List[str] = []
         with self.HOST.payload_units():
-            payload = self._snapshot(group)
+            payload = self._snapshot(group, notices=notices)
             parent, _ = self.applied(group)
+        for notice in notices:
+            self.logger.warning(f"Saving {name}: {notice}")
         path = self.store.save(name, payload, force=force)
         fields = {"lights": len(payload["lights"]), "group": group}
         if description is not None:

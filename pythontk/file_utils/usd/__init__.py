@@ -16,4 +16,7 @@ declares none of its own and importing it loads nothing:
              asset (interface, payload, look, geometry), over ``layers``
     materials -- ``UsdMaterials``: glTF materials (the ``materials`` record) as
                  ``UsdPreviewSurface`` networks, and read back
+    lights -- ``UsdLightPass``: each light of an exported layer made the light
+              its statement states (``LightStatement``), in the stage's units;
+              ``light_readers.json`` is the evidence for its convention
 """

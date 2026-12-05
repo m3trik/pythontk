@@ -5,7 +5,7 @@ import os as _os
 from pythontk.core_utils.module_resolver import bootstrap_package
 
 __package__ = "pythontk"
-__version__ = "0.28.0"
+__version__ = "0.29.0"
 
 """Expose toolkit utilities with explicit resolver include maps for clarity."""
 
@@ -92,6 +92,8 @@ DEFAULT_INCLUDE = {
     "file_utils.usd.asset": ["UsdAsset"],
     # glTF materials (the materials record) as UsdPreviewSurface networks, and back.
     "file_utils.usd.materials": ["UsdMaterials"],
+    # Each light of an exported layer made the light its statement states.
+    "file_utils.usd.lights": ["UsdLightPass"],
     "file_utils.temp_artifacts": ["TempArtifacts", "CachedArtifact", "ScratchTwins"],
     # Batch-rename executor (dry-run + one-record report) shared by the file
     # tenant here and the mayatk / blendertk scene-naming engines.
@@ -354,7 +356,15 @@ DEFAULT_INCLUDE = {
         "LightRigPayload",
         "LightRigLight",
         "LightRigFixture",
+        "LightRigStatement",
     ],
+    # One light in UsdLux's terms.
+    "core_utils.engines.lighting.light_statement": ["LightStatement"],
+    # The factor table between each host's light and the statement (both
+    # hosts' light adapters and the rig's upgrade read it).
+    "core_utils.engines.lighting.light_factors": ["LightFactors"],
+    # The hand-off sidecar's lights section: each light's statement by its node's path.
+    "core_utils.engines.lighting.light_transfer": ["LightTransfer", "LightMatch"],
     # The light rig engine both hosts bind (``mtk.LightRig``, ``btk.LightRig``).
     "core_utils.engines.lighting.light_rig": [
         "LightRig",
@@ -586,7 +596,6 @@ DEFAULT_INCLUDE = {
         "ScriptLaunchBridge",
         "ScriptLaunchDeliverer",
         "ScriptRunDeliverer",
-        "ScriptRoundTripDeliverer",
         "ScriptLaunchSpec",
         "AppSpec",
         "Deliverer",
@@ -980,6 +989,59 @@ MOVED_NAMES = {
     "DEFAULT_COLOR": (
         "pythontk.file_utils.mesh_convert.glb.fades.PointerChannel.color_stops (each stop's fallback)",
         "0.28.0",
+    ),
+    # Removed with no caller left (2026-12-04): the round trip whose target
+    # edits the payload in place, judged by the file having changed. A round
+    # trip is declared on run_spec; its target writes a new file _ingest reads.
+    "ScriptRoundTripDeliverer": (
+        "pythontk.ScriptRunDeliverer (a run_spec declaring ROUND_TRIP)",
+        "0.29.0",
+    ),
+    "ScriptLaunchBridge.round_trip_spec": (
+        "pythontk.ScriptLaunchBridge.run_spec (its modes naming ROUND_TRIP)",
+        "0.29.0",
+    ),
+    "REWRITTEN": (
+        "pythontk.ScriptRunner.run_script_to_artifact (a file the run creates)",
+        "0.29.0",
+    ),
+    "CREATED": (
+        "pythontk.ScriptRunner.run_script_to_artifact (a file the run creates)",
+        "0.29.0",
+    ),
+    # The light rig is version 2 (2026-12-05): a light is its statement in
+    # UsdLux's terms, built and read by each host's light statement adapter.
+    "LightRigHost.defaults": (
+        "pythontk.LightStatement.fallback (a key left out is UsdLux's fallback)",
+        "0.29.0",
+    ),
+    "PureLightRigHost.defaults": (
+        "pythontk.LightStatement.fallback (a key left out is UsdLux's fallback)",
+        "0.29.0",
+    ),
+    "LightRigHost.gobo_filter": (
+        "pythontk.LightRigPayload.upgrade (a version 2 light holds no gobo; the upgrade names one)",
+        "0.29.0",
+    ),
+    "PureLightRigHost.gobo_filter": (
+        "pythontk.LightRigPayload.upgrade (a version 2 light holds no gobo; the upgrade names one)",
+        "0.29.0",
+    ),
+    "LightRig.TYPES": ("pythontk.LightStatement.TYPES (a version 2 light's type)", "0.29.0"),
+    "LightRig.HOST_TYPES": (
+        "pythontk.LightStatement.TYPES (a version 2 light's type)",
+        "0.29.0",
+    ),
+    "LightRig.KELVIN_ATTRS": (
+        "pythontk.LightStatement (enableColorTemperature, colorTemperature)",
+        "0.29.0",
+    ),
+    "LightRig.NOTES": ("pythontk.LightRigLight.NOTES (version 1's notes)", "0.29.0"),
+    # lightmaps is version 4 (2026-12-05): a delivery's record carries no
+    # light; the highlight pass takes the export's lights in memory.
+    "LightmapBakedLight": (
+        "pythontk.LightStatement (an export's light, handed to the highlight pass in memory)",
+        "0.29.0",
     ),
 }
 

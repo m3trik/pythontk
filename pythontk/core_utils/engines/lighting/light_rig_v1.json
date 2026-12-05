@@ -1,0 +1,165 @@
+{
+  "about": [
+    "How a version 1 light rig (ptk.LightRigPayload) spells each host's light: read by its upgrade to version 2 alone (LightRigPayload.upgrade). Version 1 is history, so this file does not change.",
+    "Lengths are centimeters and angles degrees, as version 1 states them. A host's capture writes only what differs from a fresh light, so a value it leaves out is the host's default here, a fresh light's in the host that saved version 1 (measured: Maya 2025, Blender 5.1) (inputs: {statement key: [host attribute, default]}). A neutral setting maps to the host's attribute as the host's LightRig binding maps it (neutral_settings), and a neutral setting wins over the same attribute in attrs, as version 1 built it.",
+    "What version 2 states of a host's own (unsaid: {host light type: {attribute: the value its read leaves unsaid}}, in version 2's units; radians: those version 1 states in degrees) rides attrs[host], each only off that value, with the node type (node_type) where the statement builds another (builds); a version 1 attribute version 2 does not hold is named in the notice, not carried. The tables are the hosts' light statement adapters', which each host's tests hold.",
+    "An area light's size is a shape's (areas): [factor, attribute] gives factor x the attribute's value (1 for none) x the light's scale on the axis; a version 1 rig whose host or neutral spelling names no host is read as its source tool's (source_tools)."
+  ],
+  "refused_types": {
+    "photometric": "a photometric light, whose IES profile the light statement does not hold yet"
+  },
+  "hosts": {
+    "maya": {
+      "rendering_space": "ACEScg",
+      "source_tools": ["look-match"],
+      "neutral_types": {
+        "spot": "spotLight",
+        "point": "pointLight",
+        "area": "areaLight",
+        "aiArea": "aiAreaLight",
+        "directional": "directionalLight",
+        "photometric": "aiPhotometricLight"
+      },
+      "neutral_settings": {
+        "intensity": "intensity",
+        "exposure": "aiExposure",
+        "cone": "coneAngle",
+        "penumbra": "penumbraAngle",
+        "dropoff": "dropoff",
+        "radius": "aiRadius",
+        "spread": "aiSpread",
+        "normalize": "aiNormalize",
+        "samples": "aiSamples",
+        "decay": "decayRate",
+        "specular": "aiSpecular",
+        "diffuse": "aiDiffuse",
+        "volume": "aiVolume",
+        "roundness": "aiRoundness",
+        "camera": "aiCamera",
+        "color": "color"
+      },
+      "kelvin": {
+        "switch": "aiUseColorTemperature",
+        "temperature": "aiColorTemperature",
+        "default": 6500.0,
+        "replaces_color": true
+      },
+      "inputs": {
+        "intensity": ["intensity", 1.0],
+        "exposure": ["aiExposure", 0.0],
+        "color": ["color", [1.0, 1.0, 1.0]],
+        "normalize": ["aiNormalize", true],
+        "diffuse": ["aiDiffuse", 1.0],
+        "specular": ["aiSpecular", 1.0],
+        "shadow:enable": ["aiCastShadows", true],
+        "radius": ["aiRadius", 0.0],
+        "angle": ["aiAngle", 0.0],
+        "shaping:cone:angle": ["coneAngle", 40.0]
+      },
+      "spots": ["spotLight"],
+      "edge": {"penumbraAngle": 0.0, "dropoff": 0.0},
+      "hard_edge": {"penumbraAngle": 0.0, "dropoff": 0.0},
+      "areas": {
+        "areaLight": {
+          "attr": null,
+          "default": "quad",
+          "shapes": {"quad": {"type": "RectLight", "width": [2.0, null], "height": [2.0, null]}}
+        },
+        "aiAreaLight": {
+          "attr": "aiTranslator",
+          "default": "quad",
+          "shapes": {
+            "quad": {"type": "RectLight", "width": [2.0, null], "height": [2.0, null]},
+            "disk": {"type": "DiskLight", "radius": [1.0, null]}
+          },
+          "refused": {
+            "cylinder": "whose size and axis a version 1 rig does not state in the statement's terms"
+          }
+        }
+      },
+      "sizes": {},
+      "unsaid": {
+        "spotLight": {"decayRate": 0, "penumbraAngle": 0.0, "dropoff": 0.0, "aiSamples": 1, "aiVolumeSamples": 2, "aiVolume": 1.0, "aiIndirect": 1.0, "aiMaxBounces": 999, "aiShadowDensity": 1.0, "aiSss": 1.0, "aiRoundness": 1.0, "aiAov": "default"},
+        "pointLight": {"decayRate": 0, "aiSamples": 1, "aiVolumeSamples": 2, "aiVolume": 1.0, "aiIndirect": 1.0, "aiMaxBounces": 999, "aiShadowDensity": 1.0, "aiCamera": 0.0, "aiTransmission": 0.0, "aiSss": 1.0, "aiAov": "default"},
+        "areaLight": {"decayRate": 0, "aiSamples": 1, "aiVolumeSamples": 2, "aiVolume": 1.0, "aiIndirect": 1.0, "aiMaxBounces": 999, "aiShadowDensity": 1.0, "aiCamera": 0.0, "aiTransmission": 0.0, "aiSss": 1.0, "aiSpread": 1.0, "aiRoundness": 0.0, "aiSoftEdge": 0.0, "aiResolution": 512, "aiAov": "default"},
+        "aiAreaLight": {"decayRate": 2, "dropoff": 2.0, "aiSamples": 1, "aiVolumeSamples": 2, "aiVolume": 1.0, "aiIndirect": 1.0, "aiMaxBounces": 999, "aiShadowDensity": 1.0, "aiShadowColor": [0.0, 0.0, 0.0], "aiCamera": 0.0, "aiTransmission": 0.0, "aiSss": 1.0, "aiSpread": 1.0, "aiRoundness": 0.0, "aiSoftEdge": 0.0, "aiResolution": 512, "aiAov": "default"},
+        "directionalLight": {"decayRate": 0, "aiSamples": 1, "aiVolumeSamples": 2, "aiVolume": 1.0, "aiIndirect": 1.0, "aiMaxBounces": 999, "aiShadowDensity": 1.0, "aiSss": 1.0, "aiAov": "default"}
+      },
+      "node_type": "nodeType",
+      "builds": {"RectLight": "areaLight", "DiskLight": "aiAreaLight", "DistantLight": "directionalLight"}
+    },
+    "blender": {
+      "rendering_space": "Linear Rec.709",
+      "source_tools": [],
+      "neutral_types": {
+        "spot": "SPOT",
+        "point": "POINT",
+        "area": "AREA",
+        "aiArea": "AREA",
+        "directional": "SUN",
+        "photometric": "POINT"
+      },
+      "neutral_settings": {
+        "intensity": "energy",
+        "exposure": "exposure",
+        "cone": "spot_size",
+        "penumbra": "penumbra",
+        "dropoff": "dropoff",
+        "radius": "shadow_soft_size",
+        "spread": "spread_fraction",
+        "normalize": "normalize",
+        "samples": "samples",
+        "decay": "decay",
+        "specular": "specular_factor",
+        "diffuse": "diffuse_factor",
+        "volume": "volume_factor",
+        "roundness": "roundness",
+        "camera": "visible_camera",
+        "color": "color"
+      },
+      "kelvin": {
+        "switch": "use_temperature",
+        "temperature": "temperature",
+        "default": 6500.0,
+        "replaces_color": false
+      },
+      "inputs": {
+        "intensity": ["energy", 10.0],
+        "exposure": ["exposure", 0.0],
+        "color": ["color", [1.0, 1.0, 1.0]],
+        "normalize": ["normalize", true],
+        "diffuse": ["diffuse_factor", 1.0],
+        "specular": ["specular_factor", 1.0],
+        "shadow:enable": ["use_shadow", true],
+        "radius": ["shadow_soft_size", 0.0],
+        "angle": ["angle", 0.526],
+        "shaping:cone:angle": ["spot_size", 45.0]
+      },
+      "spots": ["SPOT"],
+      "edge": {"spot_blend": 0.15},
+      "hard_edge": {"spot_blend": 0.0},
+      "areas": {
+        "AREA": {
+          "attr": "shape",
+          "default": "SQUARE",
+          "shapes": {
+            "SQUARE": {"type": "RectLight", "width": [1.0, "size"], "height": [1.0, "size"]},
+            "RECTANGLE": {"type": "RectLight", "width": [1.0, "size"], "height": [1.0, "size_y"]},
+            "DISK": {"type": "DiskLight", "radius": [0.5, "size"]}
+          },
+          "refused": {
+            "ELLIPSE": "an ellipse, which UsdLux has no shape for"
+          }
+        }
+      },
+      "sizes": {"size": 25.0, "size_y": 25.0},
+      "unsaid": {
+        "POINT": {"use_soft_falloff": true},
+        "SPOT": {"spot_blend": 0.0, "use_square": false, "use_soft_falloff": true},
+        "AREA": {"spread": 3.141592653589793},
+        "SUN": {}
+      },
+      "radians": ["spread"]
+    }
+  }
+}

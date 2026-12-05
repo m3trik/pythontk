@@ -105,6 +105,34 @@ class TestManifestIO(SidecarCase):
         self.assertEqual(os.listdir(self.dir), [])
         self.assertIsNone(SD.read_manifest(self.export))
 
+    def test_a_record_of_another_shape_reads_as_one_that_does_not_parse(self):
+        """A manifest that is no object, or whose paths are no list of names,
+        is unreadable like one that does not parse -- no baseline, else the
+        ``.prev`` backup: every reader indexed it as a manifest and raised.
+        Added: 2026-12-04"""
+        manifest = SD.manifest_path_for(self.export)
+        os.makedirs(os.path.dirname(manifest), exist_ok=True)
+        texts = (
+            "{not json",
+            "[]",
+            "0",
+            '"x"',
+            '{"format": 3, "hierarchy": {"paths": null}}',
+            '{"format": 3, "hierarchy": {"paths": [[1]]}}',
+            '{"paths": [1]}',
+        )
+        for text in texts:
+            with self.subTest(text=text):
+                with open(manifest, "w", encoding="utf-8") as fh:
+                    fh.write(text)
+                self.assertIsNone(SD.read_manifest(self.export))
+                self.assertIsNone(SD.read_data(self.export))
+                self.assertEqual(SD.compare(self.export, {"A"}), (True, [], []))
+                with open(manifest + ".prev", "w", encoding="utf-8") as fh:
+                    json.dump({"format": 3, "hierarchy": {"paths": ["B"]}}, fh)
+                self.assertEqual(SD.read_manifest(self.export), {"B"})
+                os.remove(manifest + ".prev")
+
     def test_a_write_sweeps_the_v2_companions(self):
         # Where a v2 writer left them: beside the deliverable.
         prev = os.path.join(self.dir, ".asset_v003.scene_data.json.prev")

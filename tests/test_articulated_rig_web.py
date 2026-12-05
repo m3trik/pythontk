@@ -454,8 +454,12 @@ class TestApplyGlbArticulation(unittest.TestCase):
         with self.assertLogs(MESH_CONVERT_LOGGER, level="WARNING") as logs:
             self.assertIsNone(MeshConvert.apply_glb_articulation(path))
         said = "\n".join(logs.output)
-        self.assertIn("v1 is not the v2", said)
-        self.assertIn("re-export", said)
+        self.assertIn(
+            f"the delivery's {ptk.SceneRecords.ARTICULATION.key} record is version 1 and "
+            f"this reads version {ptk.SceneRecords.ARTICULATION.version} only: nothing of "
+            "it is read; export the delivery again",
+            said,
+        )
         self.assertNotIn(ptk.SceneRecords.ARTICULATION.key, _extras(path))
 
     def test_a_joint_that_states_no_parent_is_refused_and_said(self):
@@ -470,7 +474,10 @@ class TestApplyGlbArticulation(unittest.TestCase):
         with self.assertLogs(MESH_CONVERT_LOGGER, level="WARNING") as logs:
             self.assertIsNone(MeshConvert.apply_glb_articulation(path))
         said = "\n".join(logs.output)
-        self.assertIn(f"{ptk.SceneRecords.ARTICULATION.key} record not applied", said)
+        self.assertIn(
+            f"the delivery's {ptk.SceneRecords.ARTICULATION.key} record fails the shape",
+            said,
+        )
         self.assertIn("missing required key 'parent'", said)
 
     def test_rerunning_is_idempotent_and_the_carried_record_stands(self):
@@ -599,6 +606,21 @@ class TestApplyGlbArticulation(unittest.TestCase):
         self.assertFalse(
             [p for p in report["problems"] if p.startswith(where)], report["problems"]
         )
+
+    def test_verify_glb_notes_only_the_record_a_viewer_reads(self):
+        """The notes are what a viewer of the GLB cannot pose of the record
+        it reads: the root extras' copy alone. A record riding only a
+        converted carrier (a build that did not carry it) was read for them
+        as a build's pass reads it, and noted as if a viewer read it.
+        Added: 2026-12-04"""
+        path = self._glb(_arm_nodes(_rig_record(), payload=_payload(_rig_record("gone"))))
+        with MeshConvert.open_glb(path) as edit:
+            MeshConvert.embed_glb_handoff(
+                edit, ptk.HandoffRecord.block("glb", [], {"application": "maya"})
+            )
+        report = MeshConvert.verify_glb(path)
+        where = f"extras.{ptk.SceneRecords.ARTICULATION.key}: "
+        self.assertEqual([n for n in report["notes"] if n.startswith(where)], [])
 
     def test_the_handoff_names_the_record(self):
         """A standalone reader is told the record is there, in the artifact:

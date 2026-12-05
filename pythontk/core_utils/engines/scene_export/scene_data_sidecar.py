@@ -650,7 +650,7 @@ class SceneDataSidecarBase:
         if last_diff:
             payload["hierarchy"]["last_diff"] = last_diff
         if data:
-            payload["data_export"] = data
+            payload[ptk.SceneStoreBase.name(ptk.Scope.DELIVERABLE)] = data
 
         # tmp-then-replace is not just atomicity: a hidden file rejects
         # open('w') outright on Windows, so the manifest can never be written
@@ -682,7 +682,10 @@ class SceneDataSidecarBase:
         v3 no longer writes ``.prev`` files, but one left behind by a v2
         writer is still the last-known-good baseline — comparing against it
         beats silently passing until the next write sweeps it.  Returns
-        None when neither file is readable (no baseline yet).
+        None when neither file is readable (no baseline yet).  A document of
+        another shape -- not an object, or hierarchy paths that are not a
+        list of names -- is as unreadable as one that does not parse: every
+        reader indexes the result as a manifest.
         """
         for path in (manifest_path, manifest_path + ".prev"):
             # ptk.FileUtils.read_json owns the tolerant catch set for the
@@ -690,7 +693,10 @@ class SceneDataSidecarBase:
             # (ValueError, which JSONDecodeError subclasses). The local
             # try/except was a seventh independent re-derivation of it.
             record = ptk.FileUtils.read_json(path)
-            if record is not None:
+            if not isinstance(record, dict):
+                continue
+            paths = cls._hierarchy_section(record).get("paths", [])
+            if isinstance(paths, list) and all(isinstance(p, str) for p in paths):
                 return record
         return None
 
@@ -737,7 +743,7 @@ class SceneDataSidecarBase:
         data = cls._load_record(export_path, base_stem=base_stem)
         if data is None:
             return None
-        section = data.get("data_export")
+        section = data.get(ptk.SceneStoreBase.name(ptk.Scope.DELIVERABLE))
         return section if isinstance(section, dict) else None
 
     # ------------------------------------------------------------------

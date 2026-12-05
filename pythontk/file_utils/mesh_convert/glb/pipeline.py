@@ -53,7 +53,7 @@ import os
 import shutil
 import time
 from contextlib import contextmanager
-from typing import Any, Callable, Dict, Iterator, Optional, Sequence
+from typing import Any, Callable, Dict, Iterator, Mapping, Optional, Sequence
 
 from pythontk.core_utils.logging_mixin import LoggingMixin
 from pythontk.file_utils.temp_artifacts import TempArtifacts
@@ -106,6 +106,7 @@ class GlbPipeline(LoggingMixin):
         progress: Optional[Callable[[str], Any]] = None,
         logger: Any = None,
         hdr_codec: Any = None,
+        lights: Optional[Sequence[Mapping[str, Any]]] = None,
     ) -> Dict[str, Any]:
         """Build the GLB for *src* and report what each stage did.
 
@@ -157,11 +158,16 @@ class GlbPipeline(LoggingMixin):
                 has no cv2 -- Blender's -- hands its own image writer, or every
                 map is warned "not encoded" and the GLB ships unlit. ``None`` is
                 :class:`ImgUtils` (cv2).
+            lights: The export's lights, in memory, forwarded to
+                :meth:`MeshConvert.fbx_to_glb` (:meth:`MeshConvert.drawn_lights`
+                takes them): drawn into the probe the FBX's record names.
+                ``None`` draws none.
 
         Returns:
             ``{"glb", "src", "scratch", "downsized", "materials",
             "sidecar", "lightmaps", "lightmap_manifest", "animation",
-            "textures", "data_export", "dependencies", "timings"}`` -- the
+            "textures", "data_export", "dependencies", "lights_left_out",
+            "timings"}`` -- the
             GLB written, the FBX the
             converter actually read, the
             scratch files minted, the downsize report (or ``None``), what each material
@@ -176,7 +182,8 @@ class GlbPipeline(LoggingMixin):
             (``None`` without a tolerance), the texture-pass summary, the
             in-band channel keys a *data_export* overlay replaced (``[]`` when
             none landed), the files the FBX embeds for its records that the
-            appliers read from it (``[]`` when none), and the seconds each
+            appliers read from it (``[]`` when none), the nodes whose light
+            the GLB does not carry (named once, in *logger*), and the seconds each
             stage took, in the order they
             ran and never overlapping: ``"downsize"``,
             ``"fbx2gltf"`` and ``"passes"`` (the conversion's two halves --
@@ -213,6 +220,9 @@ class GlbPipeline(LoggingMixin):
             # out for the appliers (``FbxMedia.extract_dependencies``): a
             # delivered FBX ships nothing beside it.
             "dependencies": [],
+            # The lights the GLB does not carry (a delivery GLB states none),
+            # named once here, where the caller reads its log.
+            "lights_left_out": [],
             # Seconds per stage, as they ran. Recorded rather than left to a
             # profiler: the push's cost table in docs/webxr_preview.md was
             # measured by wrapping these methods by hand, and a question that
@@ -311,6 +321,7 @@ class GlbPipeline(LoggingMixin):
                 shadow_dirs=shadow_dirs,
                 report=conversion,
                 hdr_codec=hdr_codec,
+                lights=lights,
             )
             convert = time.perf_counter() - converting
             # The converter's own split, when it reports one: the subprocess
@@ -337,6 +348,13 @@ class GlbPipeline(LoggingMixin):
             report["lightmaps"] = conversion.get("lightmaps")
             report["lightmap_manifest"] = conversion.get("lightmap_manifest")
             report["data_export"] = list(conversion.get("data_export") or [])
+            report["lights_left_out"] = list(conversion.get("lights_left_out") or [])
+            if report["lights_left_out"]:
+                getattr(log, "notice", log.info)(
+                    MeshConvert.LIGHTS_LEFT_OUT.format(
+                        names=", ".join(report["lights_left_out"])
+                    )
+                )
 
             if key_tolerance:
                 _say("GLB: reducing animation keys…")

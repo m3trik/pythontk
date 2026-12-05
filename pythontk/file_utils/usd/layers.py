@@ -19,6 +19,7 @@ with ``usd-core``); authoring inside a host (a headless CAD intake would then
 need one installed).
 """
 
+import hashlib
 import os
 import re
 from typing import Any, Dict, List, Optional, Tuple
@@ -31,9 +32,27 @@ USD_CORE_PYPI_URL = "https://pypi.org/project/usd-core/"
 
 
 class _UsdLayersInternal:
-    """The spec-level work :meth:`UsdLayers.expand_lod_variants` does per layer."""
+    """The spec-level work :meth:`UsdLayers.expand_lod_variants` does per layer,
+    and the package's one prim-name rule (:meth:`_prim_name`)."""
 
     _LEVEL = re.compile(r"^LOD(\d+)$")
+
+    @staticmethod
+    def _prim_name(text: str) -> str:
+        """*text* as a USD prim name, a function of *text* alone: itself when it
+        is a valid identifier, else its sanitized form and eight hex digits of
+        its SHA-1 -- so no two names meet (``Tf.MakeValidIdentifier`` alone turns
+        ``91274A118`` and ``81274A118`` into one name), and a name never
+        depends on what else is written or in what order. The asset's prims
+        and the materials a writer defines are spelled by it; *text* itself is
+        each one's ``displayName``."""
+        from pxr import Tf
+
+        text = str(text or "")
+        if text and Tf.IsValidIdentifier(text):
+            return text
+        digest = hashlib.sha1(text.encode("utf-8")).hexdigest()[:8]
+        return f"{Tf.MakeValidIdentifier(text or '_')}_{digest}"
 
     @staticmethod
     def _key(path: str) -> str:
@@ -278,7 +297,10 @@ class UsdLayers(HelpMixin, _UsdLayersInternal):
         overwrites another. Read off the layers' own specs. Every layer the stage
         depends on is copied once any of them states a set, so a large stack
         costs its size in IO; a layer inside a package (``.usdz``) is copied out
-        as a crate file.
+        as a crate file. A layer this session already holds (the root, or one
+        it depends on) is read again from disk first (its file may have been
+        rewritten since), unless it holds unsaved edits, which are never
+        discarded.
 
         Parameters:
             usd_path: The stage's root layer.
@@ -294,14 +316,23 @@ class UsdLayers(HelpMixin, _UsdLayersInternal):
         from pxr import Sdf
         from pxr import UsdUtils as PxrUsdUtils
 
+        held = {layer.identifier for layer in Sdf.Layer.GetLoadedLayers()}  # before this call opens any
         root = Sdf.Layer.FindOrOpen(str(usd_path))
         if root is None:
             return None
-        layers = [root] + [
-            layer
-            for layer in PxrUsdUtils.ComputeAllDependencies(str(usd_path))[0]
-            if layer.realPath and cls._key(layer.realPath) != cls._key(root.realPath)
-        ]
+        while True:
+            layers = [root] + [
+                layer
+                for layer in PxrUsdUtils.ComputeAllDependencies(str(usd_path))[0]
+                if layer.realPath and cls._key(layer.realPath) != cls._key(root.realPath)
+            ]
+            # A person's unsaved edits are read as held, never discarded.
+            stale = [layer for layer in layers if layer.identifier in held and not layer.dirty]
+            if not stale:
+                break
+            for layer in stale:
+                layer.Reload(True)  # forced: an unforced reload trusts the file's time stamp
+                held.discard(layer.identifier)  # read once; what it names now is walked again
         if not any(cls._lod_sets(layer) for layer in layers):
             return None
         dst = os.path.abspath(dst or TempArtifacts("usd_lods").path(extension=".usda"))  # the copies name each other by it

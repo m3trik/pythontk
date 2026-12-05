@@ -345,9 +345,9 @@ class HeightFieldMap(NamedTuple):
         A point's height is not merely ignored, it is **replaced by**
         :attr:`ground` before the ray is formed, and a shader must do the
         same: the spans are heights above the ground plane and the ray
-        starts on it. A fragment sits above that datum (the DCC rigs lift
-        the plane by their own ``GROUND_OFFSET``), so a ray formed from the
-        fragment would climb from the wrong height.
+        starts on it. A fragment sits above that datum (every reader lifts
+        the plane by :attr:`ShadowRecord.GROUND_LIFT`), so a ray formed from
+        the fragment would climb from the wrong height.
 
         Parameters:
             points: ``(N, 3)`` points in the map's frame.

@@ -36,10 +36,12 @@ Qt-free and DCC-free.
 
 from __future__ import annotations
 
+import itertools
 import ntpath
 import os
 import re
 import shutil
+import unicodedata
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from pythontk.core_utils.handoff.app_handoff import (
@@ -48,8 +50,6 @@ from pythontk.core_utils.handoff.app_handoff import (
     HandoffRequest,
     Payload,
 )
-
-_INVALID_NAME_CHARS = re.compile(r"[^A-Za-z0-9 ._-]+")
 
 
 class FolderDeliverer(Deliverer):
@@ -135,8 +135,8 @@ class FolderDeliverer(Deliverer):
         dest = os.path.join(dest_dir, f"{name}{ext}")
         rel = os.path.relpath(dest, folder)
         if ctx is None or ctx.should_write(dest, f"copy the file in as {rel}"):
-            os.makedirs(dest_dir, exist_ok=True)
             try:
+                os.makedirs(dest_dir, exist_ok=True)
                 self.copy_self_contained(bridge, payload.primary, dest)
             except OSError as e:
                 bridge.logger.error(f"Failed to copy the file in: {e}")
@@ -168,8 +168,17 @@ class FolderDeliverer(Deliverer):
 
     @staticmethod
     def sanitize_name(name: Any) -> str:
-        """*name* reduced to a safe file stem (``"Export"`` when nothing survives)."""
-        cleaned = _INVALID_NAME_CHARS.sub("_", str(name or "")).strip(" ._-")
+        """*name* reduced to a safe file stem (``"Export"`` when nothing survives).
+
+        Letters, the combining marks that ride them and digits of any script
+        stay, as do space, ``.``, ``_`` and ``-``; each run of anything else
+        becomes ``_``, so an ASCII name comes out as it always did.
+        """
+        runs = itertools.groupby(
+            str(name or ""),
+            lambda ch: ch in " ._-" or unicodedata.category(ch)[0] in "LMN",
+        )
+        cleaned = "".join("".join(run) if kept else "_" for kept, run in runs).strip(" ._-")
         return re.sub(r"\s+", " ", cleaned) or "Export"
 
     def copy_self_contained(self, bridge: Any, source: str, dest: str) -> None:

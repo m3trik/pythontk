@@ -998,6 +998,40 @@ class TestUsdMaterials(unittest.TestCase):
         self.assertFalse(stage.GetPrimAtPath("/scene/mtl/unused"))  # no material the layer holds: none defined
         self.assertEqual(record["images"][0]["uri"], "albedo.png")  # the run's record is left as it was
 
+    def test_a_map_whose_name_holds_a_percent_sign_is_named_as_the_file_is(self):
+        """The record names a file as it is; the document handed to the USD
+        writer is glTF, whose ``uri`` a reader percent-decodes: the name is
+        encoded there, so the layer names the file that was copied."""
+        from pxr import Usd, UsdGeom, UsdShade
+
+        name = "bark%20side.png"  # the file's own name, percent sign and all
+        literal = os.path.join(self.out, "src", name)
+        with open(literal, "wb") as fh:
+            fh.write(self.PNG)
+        path = os.path.join(self.out, "deliver", "scene.usda")
+        stage = Usd.Stage.CreateNew(path)
+        UsdGeom.Xform.Define(stage, "/scene")
+        UsdShade.Material.Define(stage, "/scene/mtl/painted")
+        stage.GetRootLayer().Save()
+        record = {
+            "version": 2,
+            "asset": {"version": "2.0"},
+            "images": [{"uri": name}],
+            "textures": [{"source": 0}],
+            "materials": [{"name": "painted", "pbrMetallicRoughness": {"baseColorTexture": {"index": 0}}}],
+        }
+        exporter = _Exporter()
+        exporter.task_manager._scene_snapshot = _Snapshot({"materials": record})
+
+        written = exporter._state_usd_materials(path, ("st",), lambda: ([{"sources": {name: literal}}], [], ""))
+
+        self.assertEqual(written, {"painted": "/scene/mtl/painted"})
+        self.assertTrue(os.path.isfile(os.path.join(self.out, "deliver", "textures", name)))
+        stage = Usd.Stage.Open(path)  # held: a prim outlives no stage
+        material = UsdShade.Material(stage.GetPrimAtPath("/scene/mtl/painted"))
+        source = material.ComputeSurfaceSource()[0].GetInput("diffuseColor").GetConnectedSource()[0]
+        self.assertEqual(UsdShade.Shader(source).GetInput("file").Get().path, "./textures/" + name)
+
     def test_a_write_that_left_no_layer_or_fails_is_no_failed_export(self):
         exporter = _Exporter()
         exporter.task_manager._scene_snapshot = _Snapshot(

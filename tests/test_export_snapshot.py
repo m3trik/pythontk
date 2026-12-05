@@ -13,6 +13,7 @@ Runs against an in-memory store; the hosts fill ``nodes`` and are pinned by
 their own suites (mayatk / blendertk ``test_fbx_utils``).
 """
 
+import json
 import unittest
 from typing import Any, Dict
 
@@ -22,6 +23,7 @@ from pythontk.core_utils.engines.scene_export.export_snapshot import (
     ExportSnapshot,
 )
 from pythontk.core_utils.engines.scene_export.scene_records import (
+    Record,
     SceneRecords as SR,
     Scope,
 )
@@ -60,7 +62,7 @@ def _lightmaps(*names):
 
 
 def _shadows(*names):
-    return {"unit_scale": 0.01, "planes": [{"name": n, "texture": f"{n}.png"} for n in names]}
+    return {"planes": [{"name": n, "texture": f"{n}.png"} for n in names]}
 
 
 def _rig(name, *joints):
@@ -411,6 +413,25 @@ class TestAnExcludedRecordShipsNone(_Case):
                 snap.restore_scene_wide(_Store)
                 self.assertEqual(SR.AUDIO.read_text(_Store), stored, "the scene keeps it")
 
+    def test_a_copy_this_reader_cannot_decode_ships_none_and_comes_back_whole(self):
+        """Cleared by its presence, not by what this reader makes of it: a
+        newer version or damaged text decoded as none, so the exclusion
+        skipped it and it shipped on the carrier. The restore puts back the
+        text exactly as the scene held it. Added: 2026-12-04"""
+        texts = (json.dumps({"version": 99, "cues": []}), "{not json")
+        for mode in (ExportContext.HANDOFF, ExportContext.PIPELINE):
+            for stored in texts:
+                with self.subTest(mode=mode, stored=stored):
+                    _Store.data = {}
+                    SR.AUDIO.write_text(_Store, stored)
+                    SR.SHOTS.save(_Store, {"fps": 24.0, "shots": []})
+                    ctx = ExportContext(mode=mode, excluded=frozenset({SR.AUDIO.key}))
+                    snap = ExportSnapshot.assemble({}, ctx)
+                    snap.commit(_Store)
+                    self.assertIsNone(SR.AUDIO.read_text(_Store), "the write ships none")
+                    snap.restore_scene_wide(_Store)
+                    self.assertEqual(SR.AUDIO.read_text(_Store), stored)
+
     def test_a_scene_with_no_copy_has_nothing_to_put_back(self):
         snap = ExportSnapshot.assemble(
             {SR.AUDIO: lambda ctx: SR.AUDIO.make(self._audio())},
@@ -419,6 +440,152 @@ class TestAnExcludedRecordShipsNone(_Case):
         snap.commit(_Store)
         self.assertIsNone(SR.AUDIO.load(_Store))
         self.assertNotIn(SR.AUDIO.key, snap.scene_wide)
+
+
+class TestEachWriteIsIsolated(_Case):
+    """A record whose payload JSON cannot carry (a key that is a tuple) costs
+    only itself: the commit fails it, left as stored, and the records after
+    it and the handoff block are still written. Its text was encoded outside
+    the isolated write, so it raised out of the commit and skipped them all.
+    Added: 2026-12-04"""
+
+    @staticmethod
+    def _records():
+        return (
+            SR.LODS.make({"groups": [{"name": "crate", "levels": ["crate_LOD0"]}]}),
+            Record(SR.LIGHTMAPS, {"version": SR.LIGHTMAPS.version, (1, 2): "x"}),
+            SR.SHADOWS.make({"planes": [{"name": "crate_shadow"}]}),
+        )
+
+    def _assert_only_it_failed(self, snap, records):
+        lods, lightmaps, shadows = records
+        self.assertEqual(snap.failed, {SR.LIGHTMAPS.key})
+        self.assertNotIn(SR.LIGHTMAPS.key, snap.written)
+        self.assertIsNone(SR.LIGHTMAPS.read_text(_Store), "left as stored: none")
+        self.assertEqual(SR.LODS.read_text(_Store), lods.text)
+        self.assertEqual(SR.SHADOWS.read_text(_Store), shadows.text)
+        self.assertIsNotNone(SR.HANDOFF.load(_Store), "the handoff is stamped")
+
+    def test_a_record_json_cannot_carry_fails_alone(self):
+        records = self._records()
+        snap = ExportSnapshot.assemble(
+            {SR.LODS: lambda ctx: list(records)}, ExportContext()
+        )
+        self.assertEqual(
+            list(snap.produced), [SR.LODS.key, SR.LIGHTMAPS.key, SR.SHADOWS.key]
+        )
+        with self.assertLogs("pythontk", level="WARNING"):
+            snap.commit(_Store)
+        self._assert_only_it_failed(snap, records)
+
+    def test_a_publish_and_so_the_restore_fail_it_alone_too(self):
+        """``restore_scene_wide`` commits through ``publish``."""
+        records = self._records()
+        with self.assertLogs("pythontk", level="WARNING"):
+            snap = ExportSnapshot.publish(
+                _Store, {record.spec: record for record in records}
+            )
+        self._assert_only_it_failed(snap, records)
+
+    def test_a_number_that_is_not_finite_fails_its_record_alone(self):
+        """A deliverable record refuses one (``RecordSpec.encode``)."""
+        lods, _, shadows = self._records()
+        entry = {"name": "crate", "map": "crate.exr", "scaleOffset": [1.0, 1.0, float("nan"), 0.0]}
+        lightmaps = SR.LIGHTMAPS.make({"objects": [entry]})
+        records = (lods, lightmaps, shadows)
+        snap = ExportSnapshot.assemble(
+            {SR.LODS: lambda ctx: list(records)}, ExportContext()
+        )
+        with self.assertLogs("pythontk", level="WARNING") as logs:
+            snap.commit(_Store)
+        self._assert_only_it_failed(snap, records)
+        self.assertIn("not finite", "\n".join(logs.output))
+
+
+    def test_a_scoped_record_json_cannot_carry_costs_only_itself(self):
+        """A scoped assembly compares each record with its whole-scene copy by
+        text, outside the isolated run: a payload JSON cannot carry raised out
+        of the assembly, and nothing was exported. The record keeps its
+        narrowed copy, as one whose producer fails does, and the commit fails
+        it alone."""
+        payload = _shadows("KEEP_shadow")
+        payload["planes"][0]["intensity"] = float("nan")
+        shots = SR.SHOTS.make({"fps": 24.0, "shots": [{"clip": "a", "start": 1, "end": 9}]})
+        producers = {
+            SR.SHADOWS: lambda ctx: SR.SHADOWS.make(dict(payload)),
+            SR.SHOTS: lambda ctx: shots,
+        }
+        ctx = ExportContext(scope=("|KEEP",), nodes=frozenset({"KEEP", "KEEP_shadow"}))
+        with self.assertLogs("pythontk", level="WARNING"):
+            snap = ExportSnapshot.assemble(producers, ctx)
+            snap.commit(_Store)
+        self.assertEqual(snap.failed, {SR.SHADOWS.key})
+        self.assertNotIn(SR.SHADOWS.key, snap.scene_wide)
+        self.assertEqual(SR.SHOTS.read_text(_Store), shots.text, "the others still ship")
+
+
+class TestAStoredCopyThatStatesNan(_Case):
+    """A scene saved before a delivered record refused NaN can store one that
+    states it. A write that narrows such a copy, or whose whole-scene record
+    states it, kept a decoded copy to put back and encoded it again: the
+    encode now refuses, so the restore failed and the scene was left holding
+    the narrowed copy, the other nodes' entries gone. The scene's text comes
+    back exactly, never encoded again. Added: 2026-12-04"""
+
+    NODES = frozenset({"KEEP", "KEEP_shadow"})
+
+    @staticmethod
+    def _stored(nan_on):
+        payload = dict(_shadows("KEEP_shadow", "OTHER_shadow"), version=SR.SHADOWS.version)
+        next(p for p in payload["planes"] if p["name"] == nan_on)["intensity"] = float("nan")
+        text = json.dumps(payload)
+        SR.SHADOWS.write_text(_Store, text)
+        return text
+
+    def _handoff(self):
+        return ExportContext(mode=ExportContext.HANDOFF, scope=("|KEEP",), nodes=self.NODES)
+
+    def test_a_hand_off_puts_back_a_stored_copy_that_states_nan(self):
+        """NaN on an entry the write does not ship: the narrowed copy ships."""
+        text = self._stored("OTHER_shadow")
+        snap = ExportSnapshot.assemble({}, self._handoff())
+        snap.commit(_Store)
+        self.assertEqual([p["name"] for p in SR.SHADOWS.load(_Store)["planes"]], ["KEEP_shadow"])
+        snap.restore_scene_wide(_Store)
+        self.assertEqual(SR.SHADOWS.read_text(_Store), text)
+
+    def test_a_narrowed_copy_that_states_nan_ships_none_and_comes_back(self):
+        """NaN on an entry the write ships: a delivered record refuses it, so
+        none of the record ships (said) -- never the whole stored copy, with
+        the entries of nodes that do not ship."""
+        text = self._stored("KEEP_shadow")
+        snap = ExportSnapshot.assemble({}, self._handoff())
+        with self.assertLogs("pythontk", level="WARNING") as logs:
+            snap.commit(_Store)
+        self.assertIsNone(SR.SHADOWS.read_text(_Store))
+        self.assertIn("not finite", "\n".join(logs.output))
+        snap.restore_scene_wide(_Store)
+        self.assertEqual(SR.SHADOWS.read_text(_Store), text)
+
+    def test_a_scoped_export_puts_back_the_stored_copy_when_the_whole_scenes_states_nan(self):
+        """The producer's record for the whole scene cannot be written back,
+        so the scene keeps what it stored -- as an unscoped export, whose
+        write of it fails, leaves it -- and none where it stored none."""
+        planes = [{"name": "KEEP_shadow"}, {"name": "OTHER_shadow", "intensity": float("nan")}]
+        producers = {
+            SR.SHADOWS: lambda ctx: SR.SHADOWS.make({"planes": [dict(p) for p in planes]})
+        }
+        ctx = ExportContext(scope=("|KEEP",), nodes=self.NODES)
+        for text in (self._stored("OTHER_shadow"), None):
+            with self.subTest(stored=bool(text)):
+                if text is None:
+                    _Store.data = {}
+                with self.assertLogs("pythontk", level="WARNING"):
+                    snap = ExportSnapshot.assemble(producers, ctx)
+                snap.commit(_Store)
+                self.assertEqual([p["name"] for p in SR.SHADOWS.load(_Store)["planes"]], ["KEEP_shadow"])
+                snap.restore_scene_wide(_Store)
+                self.assertEqual(SR.SHADOWS.read_text(_Store), text)
 
 
 class TestWriterUnits(_Case):
@@ -436,7 +603,10 @@ class TestWriterUnits(_Case):
         self.assertEqual(unit("blender", "fbx", 0.01, {"apply_unit_scale": False}), 1.0)
         self.assertAlmostEqual(unit("blender", "fbx", 0.01, {"global_scale": 2.0}), 0.02)
         self.assertEqual(unit("blender", "gltf", 0.01), 1.0)
-        self.assertEqual(unit("blender", "usd", 0.01, {"convert_scene_units": "CENTIMETERS"}), 1.0)
+        # blendertk's USD export states the scene's unit (2026-12-04: one BU
+        # was one meter whatever the scene said), unless told not to.
+        self.assertEqual(unit("blender", "usd", 0.01, {"convert_scene_units": "CENTIMETERS"}), 0.01)
+        self.assertEqual(unit("blender", "usd", 0.01, {"apply_unit_scale": False}), 1.0)
         with self.assertRaises(KeyError):
             unit("maya", "obj", 0.01)
 

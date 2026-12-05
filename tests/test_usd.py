@@ -328,6 +328,30 @@ class TestUsdMeshWriter(UsdTestCase):
         text = open(out, encoding="utf-8").read()
         self.assertIn('def Xform "_1_bad_name"', text)
 
+    def test_a_prim_name_is_one_every_usd_a_host_ships_reads(self):
+        """USD reads non-ASCII prim names from 24.03 on; 23.11, the oldest a
+        host ships, reads ASCII ones only (2026-12-04 review: "café" was
+        written as it stood)."""
+        out = UsdMeshWriter.write(self.path("cafe"), name="café_2", **QUAD)
+        text = open(out, encoding="utf-8").read()
+        self.assertIn('def Xform "caf__2"', text)
+
+    @unittest.skipUnless(HAS_PXR, "usd-core not installed")
+    def test_a_textured_mesh_passes_usds_validation(self):
+        """usdchecker's framework: a mesh bound to its material applies
+        ``MaterialBindingAPI`` (2026-12-04 review: the binding was written
+        without it, which the framework fails)."""
+        try:
+            from pxr import UsdValidation
+        except ImportError:
+            self.skipTest("this USD has no validation framework (before 25.x)")
+        with open(self.path("d.png"), "wb") as fh:
+            fh.write(PNG_BYTES)
+        out = UsdMeshWriter.write(self.path("bound"), textures={"diffuse": "d.png"}, **QUAD)
+        validators = UsdValidation.ValidationRegistry().GetOrLoadAllValidators()
+        errors = UsdValidation.ValidationContext(validators).Validate(Usd.Stage.Open(out))
+        self.assertEqual([str(e.GetMessage()) for e in errors if e.GetType() == UsdValidation.ValidationErrorType.Error], [])
+
     @unittest.skipUnless(HAS_PXR, "usd-core not installed")
     def test_pxr_opens_authored_layer(self):
         out = UsdMeshWriter.write(
@@ -378,6 +402,18 @@ class TestObjConverters(UsdTestCase):
         data = UsdMeshWriter.from_obj(obj)
         self.assertIn("diffuse", data["textures"])
         self.assertTrue(data["textures"]["diffuse"].endswith("My Scan Albedo.png"))
+
+    def test_uvs_and_normals_stay_on_their_corners_when_counts_coincide(self):
+        """OBJ states UVs and normals per corner (faceVarying) whatever their
+        count: a quad whose corners run 4 3 2 1 has as many corners as points,
+        and its UVs must not be read per point (2026-12-04 review: the length
+        tie wrote "vertex", giving corner 0 the UV of point 3)."""
+        obj = self.path("reversed.obj")
+        with open(obj, "w") as fh:
+            fh.write(OBJ_TEXT.replace("mtllib quad.mtl\n", "").replace("f 1/1/1 2/2/1 3/3/1 4/4/1", "f 4/1/1 3/2/1 2/3/1 1/4/1"))
+        text = open(UsdMeshWriter.obj_to_usd(obj), encoding="utf-8").read()
+        self.assertEqual(text.count('interpolation = "faceVarying"'), 2)
+        self.assertNotIn('interpolation = "vertex"', text)
 
     def test_negative_indices(self):
         obj = self.path("neg.obj")

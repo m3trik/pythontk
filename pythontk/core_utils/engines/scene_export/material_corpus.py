@@ -9,8 +9,9 @@ package, and they have drifted apart before: one followed a channel split
 that another did not. So what a reader must find is stated once, here, as
 data no host is named in: each case is a small graph of abstract nodes (an
 ``image``, a channel ``separate``, an ``invert``, a ``normal_map``, a
-``bump``, a ``mix``, a ``pass``, a ``group``, the ``shader``) with the maps a
-correct reading holds for it. A host supplies only a builder that makes the case in
+``bump``, a ``mix``, a ``multiply``, a ``pass``, a ``group``, the ``shader``)
+with the maps a correct reading holds for it. An image its host reads as
+data, not as color, says so (``data``). A host supplies only a builder that makes the case in
 its own nodes; every reader is then run over what the builder made and judged
 by one rule (:meth:`MaterialCorpus.verdict`).
 
@@ -181,6 +182,47 @@ class MaterialCorpus:
             [{"channel": "baseColor", "file": "T_Tinted.png"}],
         ),
         _case(
+            "occlusion_into_base_color",
+            "An occlusion image multiplied into base color, as a shader with no occlusion input is given one: "
+            "two maps, told by which image the host reads as data.",
+            [
+                ("tex", "image", {"file": "T_Occluded_BaseColor.png"}),
+                ("ao", "image", {"file": "T_Occluded_AO.png", "data": True}),
+                ("occ", "multiply", {}),
+                _SURFACE,
+            ],
+            [("tex", "rgb", "occ", "a"), ("ao", "rgb", "occ", "b"), ("occ", "out", "surface", "baseColor")],
+            [
+                {"channel": "baseColor", "file": "T_Occluded_BaseColor.png"},
+                {"channel": "ambientOcclusion", "file": "T_Occluded_AO.png"},
+            ],
+        ),
+        _case(
+            "packed_occlusion",
+            "A packed image: its red multiplied into base color, its green driving roughness, its blue metallic.",
+            [
+                ("tex", "image", {"file": "T_Lit_BaseColor.png"}),
+                ("orm", "image", {"file": "T_Lit_ORM.png", "data": True}),
+                ("split", "separate", {}),
+                ("occ", "multiply", {}),
+                _SURFACE,
+            ],
+            [
+                ("tex", "rgb", "occ", "a"),
+                ("orm", "rgb", "split", "in"),
+                ("split", "r", "occ", "b"),
+                ("occ", "out", "surface", "baseColor"),
+                ("split", "g", "surface", "roughness"),
+                ("split", "b", "surface", "metallic"),
+            ],
+            [
+                {"channel": "baseColor", "file": "T_Lit_BaseColor.png"},
+                {"channel": "roughness", "file": "T_Lit_ORM.png", "output": "g"},
+                {"channel": "metallic", "file": "T_Lit_ORM.png", "output": "b"},
+                {"channel": "ambientOcclusion", "file": "T_Lit_ORM.png", "output": "r"},
+            ],
+        ),
+        _case(
             "through_a_pass",
             "An image drives base color through a node that hands it on (a reroute, a correction).",
             [("tex", "image", {"file": "T_Passed.png"}), ("via", "pass", {}), _SURFACE],
@@ -320,8 +362,10 @@ class MaterialCorpus:
                     found.append(f"{name}: {dst} ({kinds[dst]}) has no input {slot!r}")
             for wanted in list(case.get("expect") or ()) + [{"channel": c} for c in case.get("unread") or ()]:
                 channel = wanted.get("channel")
-                # A bump reaches the shader's normal input: its channel is what the path makes it.
-                if channel not in reached and not (channel == "bump" and "normal" in reached):
+                # A bump reaches the shader's normal input, and an occlusion its base
+                # color's: the channel is what the path makes it.
+                through = {"bump": "normal", **{made: of for of, made in MaterialWalk.MULTIPLIED.items()}}
+                if channel not in reached and through.get(channel) not in reached:
                     found.append(f"{name}: expects {channel!r}, which no link reaches")
             if set(case.get("needs") or ()) - set(cls.FEATURES):
                 found.append(f"{name}: needs a feature that is none of {cls.FEATURES}")

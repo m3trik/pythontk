@@ -20,6 +20,7 @@ the other passes through the facade it holds (``self._mc``).
 import logging
 import os
 from typing import Any, Dict, List, Optional, Sequence, Tuple
+from urllib.parse import unquote
 
 # Eager: the signatures name GlbEdit / GlbTarget; SceneRecords is the light
 # declaration module every pass reads.
@@ -42,37 +43,6 @@ class _ShadowRigs:
 
     def __init__(self, mc: type) -> None:
         self._mc = mc  # the facade class: every name it exposes is read through it
-
-    def _shadow_record(self, gltf: dict, warn: bool = False) -> Optional[dict]:
-        """The ``shadows`` record *gltf* carries in its current shape: its root
-        ``extras``' (the record as the file ships it), else its carrier's
-        (before the carry; :meth:`_current_record`); ``None`` without one, and
-        -- said when *warn* -- for one the declaration refuses, either
-        container's (``SceneRecords.problems``: another version, or a field
-        the current shape requires missing): a reader refuses rather than
-        guesses, and the cure is a re-export."""
-        spec = SceneRecords.SHADOWS
-        extras = gltf.get("extras") if isinstance(gltf, dict) else None
-        carried = extras.get(spec.key) if isinstance(extras, dict) else None
-        problems = [] if carried is None else SceneRecords.problems(spec, carried)
-        if carried is not None and not problems:
-            return carried
-        # Before the carry -- or past a root copy the shape refuses -- the
-        # carrier's, refused (and said) as every pass refuses it.
-        record = self._mc.data_export_channel(gltf, spec.key)
-        if record is not None:
-            if warn:
-                return self._mc._current_record(gltf, spec)
-            return record if not SceneRecords.problems(spec, record) else None
-        if problems and warn:
-            more = f" (+{len(problems) - 3} more)" if len(problems) > 3 else ""
-            logger.warning(
-                "%s record not applied -- %s%s; re-export the file.",
-                spec.key,
-                "; ".join(problems[:3]),
-                more,
-            )
-        return None
 
     @staticmethod
     def plane_files(plane: Any) -> List[str]:
@@ -97,8 +67,8 @@ class _ShadowRigs:
         or ``None``: an FBX that embedded a plane's map for its material
         arrives with it as an image the converter named by its source file
         (matched on the image's name, with or without its extension, or its
-        ``uri``'s file name, without case) -- the FBX's own copy, which the
-        pass carries before any loose one."""
+        ``uri``'s file name, percent-decoded as glTF writes it, without case)
+        -- the FBX's own copy, which the pass carries before any loose one."""
         media = SceneRecords.GLB_MEDIA
         wanted = media.fold(name)
         stem = os.path.splitext(wanted)[0]
@@ -107,7 +77,7 @@ class _ShadowRigs:
             uri = str(image.get("uri") or "")
             candidates = {label, os.path.splitext(label)[0]}
             if uri and not uri.startswith("data:"):
-                candidates.add(media.fold(uri.split("?", 1)[0]))
+                candidates.add(media.fold(unquote(uri.split("?", 1)[0])))
             if wanted in candidates or stem in candidates:
                 return edit.image_bytes(image)
         return None
@@ -124,7 +94,7 @@ class _ShadowRigs:
             # A plane drawn from a misread record looks like a bad bake rather
             # than a version problem: another schema -- or a record the
             # current shape refuses, in either container -- is refused, said.
-            record = self._shadow_record(gltf, warn=True)
+            record = self._mc.glb_record(gltf, SceneRecords.SHADOWS)
             if not record:
                 return None
             # The record as it stands, under its key in the root extras: one

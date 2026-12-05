@@ -158,7 +158,8 @@ class _CadImportInternal:
         hex of the fingerprint) -- so an id never depends on the file's order.
         Pieces split from one product share its name by design and are
         numbered in that product's own order; whatever still meets (one shape
-        defined twice) is numbered, its copies being alike.
+        defined twice) is numbered, its copies being alike, never onto a name
+        another part holds.
 
         Compared ignoring case: the ids name files, and "Bolt" and "bolt" are
         one file on a case-insensitive filesystem.
@@ -181,13 +182,16 @@ class _CadImportInternal:
                 if tag:
                     ids[i] = cls._file_safe(f"{bases[i]}_{tag}")
         final: List[str] = []
-        taken = set()
+        taken = {candidate.casefold() for candidate in ids}  # every name met, before any copy is numbered
+        seen = set()
         for candidate in ids:
             base, n = candidate, 1
-            while candidate.casefold() in taken:
-                n += 1
-                candidate = f"{base}_{n}"
-            taken.add(candidate.casefold())
+            if candidate.casefold() in seen:
+                while candidate.casefold() in taken:
+                    n += 1
+                    candidate = f"{base}_{n}"
+                taken.add(candidate.casefold())
+            seen.add(candidate.casefold())
             final.append(candidate)
         return final
 

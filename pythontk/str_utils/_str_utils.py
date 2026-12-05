@@ -640,7 +640,12 @@ class StrUtils(
         code templates, QSS files, or any format where curly braces carry
         their own meaning.
 
-        Args:
+        One pass over *text*: each value is inserted as it is, so a
+        placeholder a value spells (a typed value, a file path) is never
+        filled by another key. Where one token begins another (an empty
+        *suffix*), the longer one wins.
+
+        Parameters:
             text: Source string containing placeholders.
             context: Mapping of placeholder names to replacement values.
                      Values are converted to ``str`` automatically.
@@ -663,9 +668,12 @@ class StrUtils(
             ... )
             'color: rgb(255,255,255);'
         """
-        for key, value in context.items():
-            text = text.replace(f"{prefix}{key}{suffix}", str(value))
-        return text
+        if not context:
+            return text
+        values = {f"{prefix}{key}{suffix}": str(value) for key, value in context.items()}
+        tokens = sorted(values, key=len, reverse=True)
+        pattern = re.compile("|".join(re.escape(token) for token in tokens))
+        return pattern.sub(lambda match: values[match.group(0)], text)
 
     @staticmethod
     @CoreUtils.listify

@@ -33,53 +33,15 @@ DAG_ENTRY = {
     "scaleOffset": [0.5, 0.5, 0.5, 0.0],
     "hierarchy": ["ROOM", "PROPS:props", "PROPS:crate"],
 }
-#: The probe that host hands the builder: in its working unit (centimeters),
-#: its box the ``[min, max]`` points the host keeps and its own ``unit_scale``
-#: beside it.
+#: The probe that host hands the builder: as its scene record keeps it, in
+#: its working unit (centimeters), its box the ``[min, max]`` points and its
+#: own ``unit_scale`` beside them -- the builder states it in meters.
 DAG_PROBE = {
     "map": "room_Probe.exr",
     "position": [0.0, 150.0, 200.0],
     "box": [[-400.0, 0.0, -400.0], [400.0, 400.0, 400.0]],
     "unit_scale": 0.01,
 }
-#: That host's lights, one of each kind, as its producer hands them to the
-#: builder, the name -- the scene's bookkeeping -- left out: every
-#: light its type, position, direction, color, intensity and unit; a spot's
-#: angle, penumbra and radius, a point's radius, a rect's right, width and
-#: height.
-DAG_LIGHTS = [
-    {
-        "type": "point",
-        "position": [0.0, 160.0, 30.0],
-        "direction": [0.0, 0.0, -1.0],
-        "color": [1.0, 0.9, 0.8],
-        "intensity": 2.0,
-        "unit_scale": 0.01,
-        "radius": 2.5,
-    },
-    {
-        "type": "spot",
-        "position": [100.0, 300.0, 0.0],
-        "direction": [0.0, -1.0, 0.0],
-        "color": [1.0, 1.0, 1.0],
-        "intensity": 40.0,
-        "unit_scale": 0.01,
-        "angle": 0.6,
-        "penumbra": 0.25,
-        "radius": 1.0,
-    },
-    {
-        "type": "rect",
-        "position": [0.0, 399.0, 0.0],
-        "direction": [0.0, -1.0, 0.0],
-        "color": [0.9, 0.95, 1.0],
-        "intensity": 3.0,
-        "unit_scale": 0.01,
-        "right": [1.0, 0.0, 0.0],
-        "width": 120.0,
-        "height": 60.0,
-    },
-]
 #: An entry as a host whose object names are unique in a file spells one:
 #: the object's name, its marker's map and rect, its hierarchy (the names
 #: root first, its own last).
@@ -89,16 +51,17 @@ OBJECT_ENTRY = {
     "scaleOffset": [1.0, 1.0, 0.0, 0.0],
     "hierarchy": ["crate"],
 }
-#: The probe that host hands the builder, as stored in its own units --
-#: an open scene, its box ``None``.
+#: The probe that host hands the builder, in meters -- an open scene, its
+#: box ``None``.
 OBJECT_PROBE = {
     "map": "room_Probe.exr",
     "position": [0.0, 1.5, 2.0],
     "box": None,
-    "unit_scale": 1.0,
 }
-#: A highlight copy as ``MeshConvert.embed_fbx_highlight_probes`` lists one on
-#: the FBX record's probe.
+#: The environment-only map and a highlight copy as
+#: ``MeshConvert.embed_fbx_highlight_probes`` names them on the FBX record's
+#: probe.
+FBX_ENVIRONMENT = "room_Probe_Environment.hdr"
 FBX_HIGHLIGHT = {
     "map": "room_Probe_Highlight1.hdr",
     "objects": [{"name": "TABLE", "hierarchy": ["ROOM", "TABLE"]}],
@@ -179,16 +142,19 @@ ROOM = (
     ("TABLE", "tableMat", ((-0.8, 0.9, 0.4), (0.8, 0.9, 0.4), (0.8, 0.9, -0.4), (-0.8, 0.9, -0.4))),
     ("LAMP", "lampMat", ((0.15, 1.05, 0.0), (0.45, 1.05, 0.0), (0.45, 1.35, 0.0), (0.15, 1.35, 0.0))),
 )
-#: A point light over the table, as a DAG host's producer hands it (its direction
-#: the builder drops).
+#: A point light over the table, as an export hands it to the highlight pass
+#: in memory (``MeshConvert.drawn_lights``): its UsdLux statement and its
+#: node's world matrix (row vectors, meters, +Y up).
 HANGING = {
-    "type": "point",
-    "position": [0.0, 1.6, 0.3],
-    "direction": [0.0, -1.0, 0.0],
-    "color": [1.0, 1.0, 1.0],
-    "intensity": 2.0,
-    "unit_scale": 1.0,
-    "radius": 0.0,
+    "name": "HANGING",
+    "light": {
+        "type": "SphereLight",
+        "intensity": 8.0,
+        "normalize": True,
+        "treatAsPoint": True,
+        "color": [1.0, 1.0, 1.0],
+    },
+    "matrix": [1.0, 0, 0, 0, 0, 1.0, 0, 0, 0, 0, 1.0, 0, 0.0, 1.6, 0.3, 1.0],
 }
 
 
@@ -278,10 +244,10 @@ def _room_glb(path, record):
 def _lit_room(folder, lights=(), box=True, probe_pixels=False):
     """The room through ``MeshConvert.apply_glb_lightmaps`` and the record it
     carried: the floor and table baked as a DAG host names them, the probe at
-    head height in the room's box (or, without *box*, an open scene's), and
-    *lights*. The files are stand-ins the host codec reads none of -- but
-    with *probe_pixels* the probe is a real EXR, which drawing the lights
-    into it reads (cv2). Returns ``(glb, record)``."""
+    head height in the room's box (or, without *box*, an open scene's), the
+    pass drawing the export's *lights*. The files are stand-ins the host codec
+    reads none of -- but with *probe_pixels* the probe is a real EXR, which
+    drawing the lights into it reads (cv2). Returns ``(glb, record)``."""
     for name in ("room_Lightmap.exr", "room_Probe.exr"):
         with open(os.path.join(folder, name), "wb") as fh:
             fh.write(b"\x00")  # the codec reads none of it
@@ -302,13 +268,12 @@ def _lit_room(folder, lights=(), box=True, probe_pixels=False):
             "map": "room_Probe.exr",
             "position": [0.0, 1.8, 2.0],
             "box": [[-4.0, 0.0, -4.0], [4.0, 4.0, 4.0]] if box else None,
-            "unit_scale": 1.0,
         },
-        lights=[dict(light) for light in lights],
-        unit_scale=1.0,
     )
     glb = _room_glb(os.path.join(folder, "room.glb"), record)
-    bound = MeshConvert.apply_glb_lightmaps(glb, search_dirs=[folder], hdr_codec=_Codec)
+    bound = MeshConvert.apply_glb_lightmaps(
+        glb, search_dirs=[folder], hdr_codec=_Codec, lights=[dict(light) for light in lights]
+    )
     if not bound:
         raise AssertionError("the room's lightmaps did not bind")
     return glb, record
@@ -330,19 +295,18 @@ class TestLightmapRecordShape(unittest.TestCase):
 
     @staticmethod
     def _full():
-        """A record with every part: objects, a boxed probe with a highlight
-        copy, and a light of each kind."""
+        """A record with every part: objects and a boxed probe with its
+        environment-only map and a highlight copy."""
         return LightmapRecord.payload(
             [DAG_ENTRY],
-            probe=dict(DAG_PROBE, highlights=[FBX_HIGHLIGHT]),
-            lights=DAG_LIGHTS,
+            probe=dict(DAG_PROBE, environment=FBX_ENVIRONMENT, highlights=[FBX_HIGHLIGHT]),
             unit_scale=0.01,
         )
 
     def test_every_branch_of_the_builder_is_the_shape(self):
-        """With and without a probe and lights: objects alone (no unit to
-        state), a probe in a room and in the open (its box ``null``), lights
-        alone, and everything with a highlight copy."""
+        """With and without a probe: objects alone, a probe in a room and in
+        the open (its box ``null``), and everything with its drawn maps --
+        none stating a unit or a light (version 4: meters, no light list)."""
         cases = {
             "objects alone": LightmapRecord.payload([DAG_ENTRY]),
             "a probe in a room": LightmapRecord.payload(
@@ -351,44 +315,44 @@ class TestLightmapRecordShape(unittest.TestCase):
             "a probe in the open": LightmapRecord.payload(
                 [DAG_ENTRY], probe=dict(DAG_PROBE, box=None), unit_scale=0.01
             ),
-            "lights alone": LightmapRecord.payload(
-                [DAG_ENTRY], lights=DAG_LIGHTS, unit_scale=0.01
-            ),
             "everything": self._full(),
         }
-        self.assertNotIn("unit_scale", cases["objects alone"])
         self.assertIsNone(cases["a probe in the open"]["probe"]["box"])
+        for label, payload in cases.items():
+            with self.subTest(label, keys="none of version 3's"):
+                self.assertNotIn("unit_scale", payload)
+                self.assertNotIn("lights", payload)
+                self.assertNotIn("unit_scale", payload.get("probe", {}))
         for label, payload in cases.items():
             with self.subTest(label):
                 self.assertEqual(_verdict(LightmapRecord, payload), ([], []))
 
     def test_a_dag_hosts_record_is_the_shape(self):
-        """A DAG host's producer as it assembles the record: its entries, its
-        probe in the working unit and its lights, through the builder."""
+        """A DAG host's producer as it assembles the record: its entries and
+        its probe in the working unit, through the builder, which states the
+        probe in meters."""
         payload = LightmapRecord.payload(
             [DAG_ENTRY, dict(DAG_ENTRY, name="TABLE", hierarchy=["ROOM", "TABLE"])],
             probe=DAG_PROBE,
-            lights=DAG_LIGHTS,
             unit_scale=0.01,
         )
         self.assertEqual(_verdict(LightmapRecord, payload), ([], []))
-        bulb, spot, panel = payload["lights"]
-        self.assertNotIn("direction", bulb, "a point light has none")
-        self.assertIn("direction", spot)
-        self.assertIn("right", panel)
+        self.assertEqual(payload["probe"]["position"], [0.0, 1.5, 2.0])
+        self.assertEqual(
+            payload["probe"]["box"], {"min": [-4.0, 0.0, -4.0], "max": [4.0, 4.0, 4.0]}
+        )
 
     def test_an_object_hosts_record_is_the_shape(self):
         """A host whose object names are unique writes every entry's
         ``hierarchy`` too (one shape for every host), so its record is the
         shape whole."""
-        payload = LightmapRecord.payload(
-            [OBJECT_ENTRY], probe=OBJECT_PROBE, unit_scale=1.0
-        )
+        payload = LightmapRecord.payload([OBJECT_ENTRY], probe=OBJECT_PROBE)
         self.assertEqual(_verdict(LightmapRecord, payload), ([], []))
 
     def test_the_fbx_highlight_pass_writes_the_shape(self):
-        """The real pass: drawn from the room's geometry and its probe, the
-        delivered probe with the lights in it and its complete copies, which
+        """The real pass: drawn from the room's geometry, its probe and the
+        export's lights, the delivered probe with the lights in it, the
+        environment-only map and the complete copies, which
         ``embed_fbx_highlight_probes`` names on the FBX record's probe -- the
         record as the deliverable then carries it."""
         _require_cv2()
@@ -408,15 +372,16 @@ class TestLightmapRecordShape(unittest.TestCase):
                 "position": [0.0, 1.8, 2.0],
                 "box": [[-4.0, 0.0, -4.0], [4.0, 4.0, 4.0]],
             },
-            lights=[HANGING],
-            unit_scale=1.0,
         )
         glb = _room_glb(os.path.join(self.tmp, "room.glb"), record)
         fbx = build_carrier_fbx(os.path.join(self.tmp, "room.fbx"), {"lightmaps": record})
-        names = MeshConvert.embed_fbx_highlight_probes(fbx, glb, search_dirs=[self.tmp])
+        names = MeshConvert.embed_fbx_highlight_probes(
+            fbx, glb, lights=[HANGING], search_dirs=[self.tmp]
+        )
         self.assertTrue(names, "the pass drew nothing")
         shipped = FbxMedia.record(fbx, SceneRecords.LIGHTMAPS.key)
-        drawn = [shipped["probe"]["map"]] + [h["map"] for h in shipped["probe"]["highlights"]]
+        probe = shipped["probe"]
+        drawn = [probe["map"], probe["environment"]] + [h["map"] for h in probe["highlights"]]
         self.assertEqual(drawn, names)
         self.assertEqual(_verdict(LightmapRecord, shipped), ([], []))
 
@@ -433,7 +398,6 @@ class TestLightmapRecordShape(unittest.TestCase):
                 "hierarchy",
                 "probe.highlights[0].objects[0].missing required key 'hierarchy'",
             ),
-            (("lights", 0), "color", "lights[0].missing required key 'color'"),
         )
         full = self._full()
         for path, key, error in cases:
@@ -445,8 +409,8 @@ class TestLightmapRecordShape(unittest.TestCase):
 
     def test_a_wrong_type_is_refused(self):
         """A value its field does not admit -- the host's ``[min, max]`` box,
-        a ``null`` where a producer leaves the key out, a light of a kind no
-        record carries."""
+        a ``null`` where a producer leaves the key out, a map named by no
+        string."""
         cases = (
             (
                 ("objects", 0),
@@ -460,7 +424,6 @@ class TestLightmapRecordShape(unittest.TestCase):
                 "ROOM|PROPS:crate",
                 "objects[0].hierarchy: expected array, got string",
             ),
-            ((), "unit_scale", None, "unit_scale: expected number, got null"),
             (
                 ("probe",),
                 "box",
@@ -468,13 +431,7 @@ class TestLightmapRecordShape(unittest.TestCase):
                 "probe.box.expected a mapping, got list",
             ),
             (("probe",), "position", None, "probe.position: expected array, got null"),
-            (
-                ("lights", 0),
-                "type",
-                "directional",
-                "lights[0].type: 'directional' is not one of ['point', 'spot', 'rect']",
-            ),
-            (("lights", 0), "intensity", True, "lights[0].intensity: expected number, got boolean"),
+            (("probe",), "environment", 1, "probe.environment: expected string, got integer"),
         )
         full = self._full()
         for path, key, value, error in cases:
@@ -495,7 +452,6 @@ class TestLightmapRecordShape(unittest.TestCase):
         self.assertEqual(
             sorted(schema["$defs"]),
             [
-                "LightmapBakedLight",
                 "LightmapBox",
                 "LightmapEntry",
                 "LightmapHighlight",
@@ -515,7 +471,7 @@ class TestLightmapRecordShape(unittest.TestCase):
 
 
 class TestTheGlbCarriesTheRecordShape(unittest.TestCase):
-    """The record a GLB carries as it stands (version 3: one layout, two
+    """The record a GLB carries as it stands (from version 3: one layout, two
     containers) is a :class:`LightmapRecord` whatever the lightmap pass did
     to it -- the FBX route's (``apply_glb_lightmaps``), its probe drawn or
     not, and a native export's (the record lifted into the root extras, its
@@ -541,7 +497,6 @@ class TestTheGlbCarriesTheRecordShape(unittest.TestCase):
         record = LightmapRecord.payload(
             [dict(OBJECT_ENTRY, name="FLOOR", hierarchy=["FLOOR"])],
             probe=dict(OBJECT_PROBE, box=[[-4.0, 0.0, -4.0], [4.0, 4.0, 4.0]]),
-            unit_scale=1.0,
         )
         glb = _room_glb(os.path.join(self.tmp, "native.glb"), {})
         with MeshConvert.open_glb(glb) as edit:
@@ -559,13 +514,14 @@ class TestTheGlbCarriesTheRecordShape(unittest.TestCase):
         self.assertEqual(_verdict(LightmapRecord, _glb_block(glb)), ([], []))
 
     def test_the_highlight_copies_are_the_shape(self):
-        """The pass over a room with a light over its table: the probe drawn
-        and its complete copies, one per group of receivers, named on the
-        record the GLB carries."""
+        """The pass over a room with the export's light over its table: the
+        probe drawn, its environment-only map and its complete copies, one
+        per group of receivers, named on the record the GLB carries."""
         _require_cv2()
         glb, _record = _lit_room(self.tmp, lights=[HANGING], probe_pixels=True)
         carried = _glb_block(glb)
         self.assertTrue(carried["probe"].get("highlights"), "the pass drew no copy")
+        self.assertEqual(carried["probe"]["environment"], "room_Probe_Environment.hdr")
         self.assertEqual(_verdict(LightmapRecord, carried), ([], []))
 
 if __name__ == "__main__":

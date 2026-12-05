@@ -511,6 +511,26 @@ class Gltf2FbxTestCase(unittest.TestCase):
         self.assertIn(("Skinned_pivot", b"Lcl Translation"), driven)
         self.assertNotIn("Skinned", {name for name, _ in driven})
 
+    def test_a_pointer_channel_is_named_among_what_was_skipped(self):
+        """A ``KHR_animation_pointer`` channel (an animated material or light
+        property) names no node, so it fell out at the node check and the
+        report said nothing. This writes no FBX curve for it, and says so."""
+        builder = scene_builder()
+        pointer = "/materials/0/pbrMetallicRoughness/baseColorFactor"
+        builder.gltf["animations"][0]["channels"].append(
+            {
+                "sampler": 0,
+                "target": {
+                    "path": "pointer",
+                    "extensions": {"KHR_animation_pointer": {"pointer": pointer}},
+                },
+            }
+        )
+        _, _, _, report = self._convert(builder)
+        self.assertEqual(
+            report["skipped"].get("animated properties (KHR_animation_pointer)"), [pointer]
+        )
+
     def test_a_childless_skinned_nodes_animation_is_still_dropped(self):
         builder = scene_builder()
         builder.gltf["animations"][0]["channels"].append(

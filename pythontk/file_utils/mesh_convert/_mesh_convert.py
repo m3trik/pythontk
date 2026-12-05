@@ -173,6 +173,7 @@ class MeshConvert(HelpMixin):
         files: Optional[Iterable[Any]] = (),
         logger: Optional[logging.Logger] = None,
         inputs: Optional[Callable[..., Tuple[List[str], str, Iterable[Any]]]] = None,
+        lights: Optional[Sequence[Mapping[str, Any]]] = None,
     ) -> Dict[str, Any]:
         """The passes a written FBX deliverable takes, so it reads as its GLB twin does.
 
@@ -180,8 +181,8 @@ class MeshConvert(HelpMixin):
         the Unity bridges), on the written file and after the GLB built from
         it, whose copies it can share:
 
-        1. :meth:`embed_fbx_highlight_probes` -- the bake's lights drawn into
-           the probe and its complete copies (the geometry *glb*'s, or a
+        1. :meth:`embed_fbx_highlight_probes` -- the export's *lights* drawn
+           into the probe and its complete copies (the geometry *glb*'s, or a
            build's of *fbx* without its takes; the probe from *search_dirs*),
            from the file as written, the one a GLB export reads;
         2. :meth:`FbxMedia.split_pivot_instances` -- an instance whose pivots
@@ -223,6 +224,8 @@ class MeshConvert(HelpMixin):
                 logger) -> (search_dirs, walk_root, files)``, each ``None``
                 asked of the scene (each host's ``FbxUtils._dependency_inputs``).
                 A failure is warned and the passes run on what was given.
+            lights: The export's lights, in memory (:meth:`drawn_lights`
+                takes them): the highlight pass draws them; ``None`` draws none.
 
         Returns:
             ``{"instances", "host_lighting", "highlights", "dependencies",
@@ -286,6 +289,7 @@ class MeshConvert(HelpMixin):
                 lambda: cls.embed_fbx_highlight_probes(
                     fbx,
                     glb,
+                    lights=lights,
                     search_dirs=search_dirs,
                     logger=log,
                 ),
@@ -450,6 +454,8 @@ class MeshConvert(HelpMixin):
         shadow_dirs: Sequence[str] = (),
         report: Optional[Dict[str, Any]] = None,
         hdr_codec: Any = None,
+        lights: Optional[Sequence[Mapping[str, Any]]] = None,
+        strip_lights: bool = True,
     ) -> str:
         """Convert an FBX file to a binary glTF 2.0 (GLB) file.
 
@@ -515,6 +521,17 @@ class MeshConvert(HelpMixin):
             hdr_codec:     What encodes the lightmaps and the reflection probe,
                            forwarded to :meth:`apply_glb_lightmaps` -- a host
                            with no cv2 (Blender) hands its own image writer.
+            lights:        The export's lights, in memory (:meth:`drawn_lights`
+                           takes them), forwarded to :meth:`apply_glb_lightmaps`:
+                           drawn into the probe and its copies where the FBX's
+                           record names a probe not drawn yet.
+            strip_lights:  Leave out every ``KHR_lights_punctual`` light, and
+                           the channels animating one, each node kept
+                           (:meth:`strip_glb_baked_lights`): a delivery GLB
+                           states no light (the default; every exporter's and
+                           :class:`GlbPipeline`'s build). ``False`` keeps the
+                           converter's lights, for a general conversion that
+                           is no delivery.
             shadow_dirs:   Directories to find the shadow rigs' maps in
                            (:meth:`apply_glb_shadows`) where the FBX does not
                            embed them -- the horizon data maps, the
@@ -532,7 +549,12 @@ class MeshConvert(HelpMixin):
                            ``"lightmaps"`` (:meth:`lightmap_report`
                            -- what the manifest wanted of THIS file against
                            what bound) and ``"data_export"`` (the channel keys
-                           the overlay replaced; set when one was given), and
+                           the overlay replaced; set when one was given),
+                           ``"lights_left_out"`` (the nodes whose light the
+                           GLB does not carry, :meth:`strip_glb_baked_lights`:
+                           the caller names them, :attr:`LIGHTS_LEFT_OUT`;
+                           without a report this call does; empty with
+                           *strip_lights* off) and
                            ``"timings"`` -- seconds spent in ``"fbx2gltf"``
                            (staging the input, the converter, placing its
                            GLB) and in ``"passes"`` (the edit session every
@@ -567,6 +589,8 @@ class MeshConvert(HelpMixin):
             shadow_dirs=shadow_dirs,
             report=report,
             hdr_codec=hdr_codec,
+            lights=lights,
+            strip_lights=strip_lights,
         )
 
     @classmethod
@@ -929,6 +953,57 @@ class MeshConvert(HelpMixin):
         return cls._sidecar.data_export_channel(gltf, key)
 
     @classmethod
+    def glb_record(
+        cls,
+        gltf: dict,
+        item: Union[RecordSpec, str],
+        *,
+        say: Union[bool, Callable[[str], Any]] = True,
+        reader: str = "pythontk",
+        shape: bool = True,
+        carrier: bool = True,
+    ) -> Optional[Dict[str, Any]]:
+        """The record *item* a parsed glTF document carries, where a reader
+        reads it, else ``None`` -- the one read of a record in a glTF document.
+
+        Its root ``extras``' copy first, under the record's key (a record a
+        GLB carries as it stands, ``RecordSpec.glb_verbatim``: the record as
+        the file ships it), else -- with *carrier* -- its carrier's (before
+        the carry, the :meth:`data_export_channel` precedence). Each copy is
+        held by ``SceneRecords.accepted``: another version, text that is not
+        JSON or (with *shape*) a shape the declaration refuses is refused,
+        and said once -- the carrier's refusal where it holds a copy, else the
+        root's. Text at the root is no record (a GLB carries the record
+        itself there), and neither is the text ``null`` on a carrier.
+
+        Parameters:
+            gltf: The parsed document.
+            item: The record's declaration, or its key.
+            say: Where a refusal is said: ``True`` warns it through the
+                ``pythontk.file_utils.mesh_convert._sidecar`` logger (once
+                in a conversion, however many passes read the record),
+                ``False`` says nothing (a read the pass that applies the
+                record has said already), a callable is handed the sentence
+                (a reader that reports it elsewhere: a list of issues).
+            reader: The package reading it, named in a newer record's cure.
+            shape: As ``SceneRecords.accepted``'s: ``False`` holds the
+                version alone, for a reader that reads the fields it finds.
+            carrier: Whether a converted carrier's copy is read where the
+                root holds none a reader reads -- a build's passes read the
+                FBX's records so, before the carry. ``False`` reads what a
+                viewer of the GLB reads, the root alone: what a verifier holds
+                a file to.
+
+        Returns:
+            The record, or ``None``. The root's copy is the document's own
+            object, so a pass that edits it edits the document; the carrier's
+            is parsed from its text.
+        """
+        return cls._sidecar.glb_record(
+            gltf, item, say=say, reader=reader, shape=shape, carrier=carrier
+        )
+
+    @classmethod
     def overlay_data_export(cls, gltf: dict, channels: Dict[str, Any]) -> List[str]:
         """Replace ``data_export`` channels in a parsed glTF, ahead of every reader.
 
@@ -1047,19 +1122,24 @@ class MeshConvert(HelpMixin):
         """
         return cls._lightmaps.lit_nodes(gltf)
 
+    #: How a GLB build names the lights it left out, once per file
+    #: (``{names}``): :meth:`fbx_to_glb` in its report, else its log.
+    LIGHTS_LEFT_OUT = _Lightmaps.LIGHTS_LEFT_OUT
+
     @classmethod
     def strip_glb_baked_lights(cls, glb: GlbTarget) -> List[str]:
-        """Drop every ``KHR_lights_punctual`` light from a lightmapped GLB.
+        """Drop every ``KHR_lights_punctual`` light from a GLB, the channels
+        animating them with them; the nodes stay.
 
-        A lightmap already holds every light in the scene -- the bake renders
-        all of them -- so a light that also ships is counted twice, and the
-        second time without a shadow: twelve bake spots reached a
-        moody room's GLB through a saved FBX preset with lights on, and the
-        floor under the table read 3x its baked value in WebXR (2026-10-16).
-        Keyed on the file's ``lightmaps`` record: a GLB it lights nothing in
-        (:meth:`lit_nodes` -- no record, one of another version, or none of its
-        objects here with its map) keeps its lights, which are then its only
-        lighting.
+        A delivery GLB states no light (the scene data design's decision):
+        the extension would state each light a second time, in the
+        exporter's units, with no area light, exposure or color temperature,
+        and nothing reads it -- the viewer lights by the lightmaps, Unity
+        reads the FBX's native lights. A lightmapped file's light also lands
+        on its own bake, without a shadow: twelve bake spots reached a moody
+        room's GLB through a saved FBX preset with lights on, and the floor
+        under the table read 3x its baked value in WebXR (2026-10-16). Said
+        by the caller, once per file (:attr:`LIGHTS_LEFT_OUT`).
 
         Returns:
             The names of the nodes that carried a light, in file order.
@@ -1074,6 +1154,7 @@ class MeshConvert(HelpMixin):
         *,
         percentile: Optional[float] = None,
         hdr_codec: Any = None,
+        lights: Optional[Sequence[Mapping[str, Any]]] = None,
     ) -> List[Dict[str, Any]]:
         """Carry a host DCC's committed bake into a GLB for the web viewer.
 
@@ -1104,18 +1185,21 @@ class MeshConvert(HelpMixin):
         out of scope, counted once.
 
         **The bake's reflection probe rides along**, when anything here is lit
-        -- in the record's units beside its ``unit_scale``, as the record
-        states it. Where the record has lights and the probe is not drawn yet,
-        the lights are drawn into it and into its complete copies on this
-        file's geometry (:meth:`embed_fbx_highlight_probes`' drawing), and the
-        record names the drawn files: the GLB and its FBX twin carry the same
-        probe. A second pass adds nothing.
+        -- placed in meters, as the record states every length. Given the
+        export's *lights* and a probe not drawn yet, the lights are drawn
+        into it and into its complete copies on this file's geometry
+        (:meth:`embed_fbx_highlight_probes`' drawing), and the record names
+        the drawn files and the probe as captured beside them: the GLB and
+        its FBX twin carry the same probe. A second pass adds nothing; a GLB
+        built from a finished FBX rides the files its record names.
 
         Parameters:
             glb: ``.glb`` path (modified in place) or an open :class:`GlbEdit`.
             search_dirs: Directories to find the record's files in, in priority
                 order -- the host's own answer to where its maps live (a DCC's
                 ``LightmapRecords.search_dirs``) -- before the GLB's directory.
+            lights: The export's lights, as :meth:`drawn_lights` takes them;
+                ``None`` draws none.
             percentile: Divide each map by this percentile of its lit values
                 instead of its capped peak (see
                 :meth:`ImgUtils.encode_hdr_pixels_for_web`).
@@ -1135,18 +1219,14 @@ class MeshConvert(HelpMixin):
             no record or nothing of it is in this file.
         """
         return cls._lightmaps.apply_glb_lightmaps(
-            glb, search_dirs, percentile=percentile, hdr_codec=hdr_codec
+            glb, search_dirs, percentile=percentile, hdr_codec=hdr_codec, lights=lights
         )
-
-    # Read beyond the facade (its tests, sibling modules): the part's own.
-    @classmethod
-    def _lightmap_manifest(cls, gltf: dict) -> Optional[Dict[str, Any]]:
-        return cls._lightmaps._lightmap_manifest(gltf)
 
     # ---------------- _highlights.py: the bake's lights in its probe and its copies
 
     HIGHLIGHT_ROUGHNESS = _Highlights.HIGHLIGHT_ROUGHNESS
     HIGHLIGHT_MAX_COPIES = _Highlights.HIGHLIGHT_MAX_COPIES
+    HIGHLIGHT_MAX_LIGHTS = _Highlights.HIGHLIGHT_MAX_LIGHTS
     HIGHLIGHT_SAMPLES_PER_M2 = _Highlights.HIGHLIGHT_SAMPLES_PER_M2
     HIGHLIGHT_MIN_SAMPLES = _Highlights.HIGHLIGHT_MIN_SAMPLES
     _HIGHLIGHT_MAX_SAMPLES = _Highlights._HIGHLIGHT_MAX_SAMPLES
@@ -1154,6 +1234,7 @@ class MeshConvert(HelpMixin):
     HIGHLIGHT_SUPERSAMPLE = _Highlights.HIGHLIGHT_SUPERSAMPLE
     HIGHLIGHT_EYE_NODE = _Highlights.HIGHLIGHT_EYE_NODE
     HIGHLIGHT_PROBE_NAME = _Highlights.HIGHLIGHT_PROBE_NAME
+    HIGHLIGHT_ENVIRONMENT_NAME = _Highlights.HIGHLIGHT_ENVIRONMENT_NAME
     HIGHLIGHT_COPY_NAME = _Highlights.HIGHLIGHT_COPY_NAME
 
     @classmethod
@@ -1165,6 +1246,8 @@ class MeshConvert(HelpMixin):
         width: Optional[int] = None,
         baked: Optional[Sequence[str]] = None,
         eye: Optional[Sequence[float]] = None,
+        *,
+        record: Optional[Mapping[str, Any]] = None,
     ) -> List[Dict[str, Any]]:
         """The probe's highlight layers: for each receiver group, the lights it is shown.
 
@@ -1183,8 +1266,9 @@ class MeshConvert(HelpMixin):
                 groups are read from (model space, meters), and -- unless given
                 -- its ``lightmaps`` record's probe (in meters) and the
                 materials its lightmapped nodes wear.
-            lights: The bake's lights in meters (:meth:`lights_in_metres`,
-                applied here too: a light it leaves out is left out).
+            lights: The lights in the drawn form, meters (:meth:`lights_in_metres`,
+                applied here too: a light it leaves out is left out;
+                :meth:`drawn_lights` makes an export's).
             probe: ``{"position", "box"}`` (meters; ``box`` ``{min, max}`` or
                 ``None`` for a probe read as distant); default the file's.
             width: The probe's width in texels (the interior's copy is drawn
@@ -1195,6 +1279,11 @@ class MeshConvert(HelpMixin):
                 material).
             eye: Where the room is seen from; default the start camera's node
                 (:attr:`HIGHLIGHT_EYE_NODE`), else the probe's position.
+            record: The file's ``lightmaps`` record as the caller has read it
+                (``{}`` for none), so a caller that reads it once -- and says
+                once why it refuses one (``LookCapture``) -- is not read
+                again; default: read here (:meth:`glb_record`, its version
+                held).
 
         Returns:
             ``[{"materials", "objects", "receivers", "image"}]`` --
@@ -1206,7 +1295,7 @@ class MeshConvert(HelpMixin):
             float32 array. Empty when there is nothing to light.
         """
         return cls._highlights.highlight_probe_layers(
-            glb, lights, probe, width, baked, eye
+            glb, lights, probe, width, baked, eye, record=record
         )
 
     @classmethod
@@ -1215,19 +1304,46 @@ class MeshConvert(HelpMixin):
         lights: Optional[Sequence[Dict[str, Any]]],
         unit_scale: Optional[float] = None,
     ) -> Optional[List[Dict[str, Any]]]:
-        """The bake's lights in meters and the viewer's units, or ``None``.
+        """Lights in the form the highlight pass draws, in meters, or ``None``.
 
-        Lights arrive in scene units: the lightmap record's (``LightmapRecord``)
-        at the record's *unit_scale* (meters per unit), a host's
-        ``specular_lights`` (mayatk ``LightUtils``) with ``unit_scale`` beside
-        each -- a light's own wins, then *unit_scale*, then meters.
-        This carries meters: a point or spot light's intensity in candela (its
-        irradiance falls over meters, so it scales by ``unit_scale`` squared),
-        a rect's radiance as it is. One without a position, a type or a
-        positive intensity is left out -- a field that is no number leaves its
-        light out, never the bake that reads them.
+        The form (:meth:`drawn_lights`' output, and a look capture's): ``{"name",
+        "type", "position", "color", "intensity"}`` -- ``type`` ``point``,
+        ``spot``, ``rect`` or ``disk``; a point or spot light's radiant
+        intensity, a rect's or disk's radiance -- with a spot's
+        ``direction``, ``angle`` (half angle, radians) and ``penumbra``, a
+        rect's ``direction``, ``right``, ``width`` and ``height``, a disk's
+        ``direction`` and ``radius``, and a sphere's ``radius``. Lights given
+        in another unit carry its meters per unit as ``unit_scale`` beside
+        each (a host's ``specular_lights``), else *unit_scale*, else meters: a
+        radiant intensity scales by it squared, a radiance not at all. One
+        without a position, a type or a positive intensity is left out -- a
+        field that is no number leaves its light out, never the pass.
+        Idempotent on its own output.
         """
         return cls._highlights.lights_in_metres(lights, unit_scale)
+
+    @classmethod
+    def drawn_lights(
+        cls, lights: Optional[Sequence[Mapping[str, Any]]]
+    ) -> Optional[List[Dict[str, Any]]]:
+        """An export's lights as the highlight pass draws them, or ``None`` for none.
+
+        The pass's one input (``lights=`` on :meth:`finish_fbx_deliverable`,
+        :meth:`embed_fbx_highlight_probes`, :meth:`apply_glb_lightmaps` and
+        :meth:`fbx_to_glb`): each light ``{"name", "light", "matrix"}`` --
+        its :class:`~pythontk.LightStatement` (UsdLux's terms, world sizes in
+        meters) and its node's world matrix in the frame (meters, +Y up), 16
+        floats or 4 rows, row vectors: an axis a row, the position last; its
+        local -Z the way it shines, a rect's width along its local X. Drawn as
+        UsdLux defines it (a SphereLight a point or, coned under 90 degrees, a
+        spot; a RectLight or DiskLight a surface); a DistantLight or
+        CylinderLight, a light that emits nothing, and an entry that is no
+        statement placed by a matrix are left out and named (INFO).
+
+        Returns:
+            :meth:`lights_in_metres`' form, in the order given.
+        """
+        return cls._highlights.drawn_lights(lights)
 
     @classmethod
     def embed_fbx_highlight_probes(
@@ -1235,21 +1351,24 @@ class MeshConvert(HelpMixin):
         fbx: str,
         glb: Optional[str] = None,
         *,
+        lights: Optional[Sequence[Mapping[str, Any]]] = None,
         search_dirs: Sequence[str] = (),
         logger: Optional[logging.Logger] = None,
     ) -> List[str]:
-        """Draw the bake's lights into an FBX deliverable's probe and its copies.
+        """Draw the export's lights into an FBX deliverable's probe and its copies.
 
-        The deliverable-time highlight pass (lightmaps v3). Its record's probe
-        becomes the probe with the bake's lights drawn in as its capture
-        point sees them -- a reader that ignores the copies still sees each
-        light's highlight -- under :attr:`HIGHLIGHT_PROBE_NAME`; and each
-        group of receivers gets a COMPLETE copy, the probe with the lights
-        drawn where box projection shows them true for that group, used in
-        the probe's place at its own size, under :attr:`HIGHLIGHT_COPY_NAME`
-        (:meth:`highlight_probe_layers`; the module). Each goes inside the
-        FBX as its Radiance bytes, under its file name, and the record names
-        them: ``probe.map``, and ``probe.highlights: [{"map", "objects":
+        The deliverable-time highlight pass (lightmaps v4). Its record's probe
+        becomes the probe with *lights* drawn in as its capture point sees
+        them -- a reader that ignores the copies still sees each light's
+        highlight -- under :attr:`HIGHLIGHT_PROBE_NAME`, the probe as captured
+        named beside it (``probe.environment``,
+        :attr:`HIGHLIGHT_ENVIRONMENT_NAME`); and each group of receivers gets
+        a COMPLETE copy, the probe with the lights drawn where box projection
+        shows them true for that group, used in the probe's place at its own
+        size, under :attr:`HIGHLIGHT_COPY_NAME` (:meth:`highlight_probe_layers`;
+        the module). Each goes inside the FBX as its Radiance bytes, under its
+        file name, and the record names them: ``probe.map``,
+        ``probe.environment`` and ``probe.highlights: [{"map", "objects":
         [{"name", "hierarchy"}]}]``. An engine binds a renderer, not a
         material, so each mesh node is listed under the one copy holding most
         of its triangles. The groups are read from *glb* -- the GLB this
@@ -1257,32 +1376,35 @@ class MeshConvert(HelpMixin):
         way (:meth:`fbx_to_glb`) from *fbx* without its takes
         (:meth:`_fbx_static_scene`) less its lightmap pass; the probe image
         from *search_dirs*, then the FBX's own folder. A GLB this export built
-        draws the same files (:meth:`apply_glb_lightmaps`).
+        with the same lights draws the same files (:meth:`apply_glb_lightmaps`).
 
         Run on a freshly written FBX: a name the file already embeds keeps its
-        bytes (:meth:`FbxMedia.embed`). A no-op on a file whose record has no
-        probe or no lights, or whose probe is drawn already. Never the
-        deliverable's cost: a failure is warned and the file stays as written.
+        bytes (:meth:`FbxMedia.embed`). A no-op without lights (the record is
+        not read), on a file whose record has no probe, or whose probe is
+        drawn already. Never the deliverable's cost: a failure is warned and
+        the file stays as written.
 
         Parameters:
             fbx: The FBX deliverable, rewritten in place.
             glb: A GLB built from *fbx*; ``None`` builds one (FBX2glTF must be
                 installed: none is downloaded for this).
+            lights: The export's lights, as :meth:`drawn_lights` takes them.
             search_dirs: Where the bake's probe image is.
             logger: Where the outcome is said; the ``_highlights`` module's
                 logger otherwise.
 
         Returns:
             The file names the pass embedded, in the record's order -- the
-            probe, then each copy; empty when none shipped.
+            lit probe, the environment, then each copy; empty when none
+            shipped.
         """
         return cls._highlights.embed_fbx_highlight_probes(
-            fbx, glb, search_dirs=search_dirs, logger=logger
+            fbx, glb, lights=lights, search_dirs=search_dirs, logger=logger
         )
 
     # Read beyond the facade (its tests, sibling modules): the part's own.
     _fbx_static_scene = staticmethod(_Highlights._fbx_static_scene)
-    _probe_in_metres = staticmethod(_Highlights._probe_in_metres)
+    _probe_place = staticmethod(_Highlights._probe_place)
 
     @classmethod
     def _highlight_receivers(
@@ -1621,8 +1743,8 @@ class MeshConvert(HelpMixin):
         another case alone is renamed to it, and a shot no animation is named
         after is warned (the take split did not reach the file, its take held
         no keyframes and was pruned, or the names disagree). A record of
-        another version is refused, warned -- re-export the file -- and
-        carries nothing.
+        another version is refused, warned with its cure
+        (``SceneRecords.accepted``), and carries nothing.
 
         Reads its inputs out of the deliverable itself (the shots record,
         ``animation``, on the ``data_export`` carrier) rather than
@@ -2716,8 +2838,9 @@ class MeshConvert(HelpMixin):
         one unmoved mesh as that mesh's node, and each ``LOD`` variant set a
         ``MSFT_lod`` group. The materials are the ones its meshes wear, as
         ``UsdMaterials`` reads them, their maps embedded. Static, and meshes
-        only: time samples, skeletons, point instancers and other shapes are
-        not carried, and said.
+        only: time samples, skeletons, point instancers, other shapes, lights,
+        cameras and ``userProperties`` attributes are not carried, and said once
+        per file (each light and attribute by its path).
         Needs ``pxr`` (``pythontk[usd]``, or a host's own).
 
         Parameters:

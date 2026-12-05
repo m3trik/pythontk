@@ -134,6 +134,13 @@
   },
   {
     "kind": "function",
+    "module": "pythontk.img_utils._img_utils",
+    "name": "blackbody_rgb",
+    "qualname": "ImgUtils.blackbody_rgb",
+    "tier": "bare"
+  },
+  {
+    "kind": "function",
     "module": "pythontk.math_utils._math_utils",
     "name": "bspline_basis",
     "qualname": "MathUtils.bspline_basis",
@@ -1439,6 +1446,13 @@
     "module": "pythontk.img_utils._img_utils",
     "name": "radial_gradient",
     "qualname": "ImgUtils.radial_gradient",
+    "tier": "bare"
+  },
+  {
+    "kind": "function",
+    "module": "pythontk.math_utils._math_utils",
+    "name": "radians_per_unit",
+    "qualname": "MathUtils.radians_per_unit",
     "tier": "bare"
   },
   {
@@ -2997,6 +3011,13 @@
   },
   {
     "kind": "class",
+    "module": "pythontk.core_utils.engines.lighting.light_factors",
+    "name": "LightFactors",
+    "qualname": "LightFactors",
+    "tier": "root"
+  },
+  {
+    "kind": "class",
     "module": "pythontk.core_utils.engines.lighting.light_layers",
     "name": "LightLayerInfo",
     "qualname": "LightLayerInfo",
@@ -3021,6 +3042,13 @@
     "module": "pythontk.core_utils.engines.lighting.light_layers",
     "name": "LightLayers",
     "qualname": "LightLayers",
+    "tier": "root"
+  },
+  {
+    "kind": "class",
+    "module": "pythontk.core_utils.engines.lighting.light_transfer",
+    "name": "LightMatch",
+    "qualname": "LightMatch",
     "tier": "root"
   },
   {
@@ -3070,6 +3098,27 @@
     "module": "pythontk.core_utils.engines.lighting.light_rig_payload",
     "name": "LightRigPayload",
     "qualname": "LightRigPayload",
+    "tier": "root"
+  },
+  {
+    "kind": "class",
+    "module": "pythontk.core_utils.engines.lighting.light_rig_payload",
+    "name": "LightRigStatement",
+    "qualname": "LightRigStatement",
+    "tier": "root"
+  },
+  {
+    "kind": "class",
+    "module": "pythontk.core_utils.engines.lighting.light_statement",
+    "name": "LightStatement",
+    "qualname": "LightStatement",
+    "tier": "root"
+  },
+  {
+    "kind": "class",
+    "module": "pythontk.core_utils.engines.lighting.light_transfer",
+    "name": "LightTransfer",
+    "qualname": "LightTransfer",
     "tier": "root"
   },
   {
@@ -4321,13 +4370,6 @@
   {
     "kind": "class",
     "module": "pythontk.core_utils.handoff.app_handoff",
-    "name": "ScriptRoundTripDeliverer",
-    "qualname": "ScriptRoundTripDeliverer",
-    "tier": "root"
-  },
-  {
-    "kind": "class",
-    "module": "pythontk.core_utils.handoff.app_handoff",
     "name": "ScriptRunDeliverer",
     "qualname": "ScriptRunDeliverer",
     "tier": "root"
@@ -4834,6 +4876,13 @@
     "module": "pythontk.file_utils.usd.layers",
     "name": "UsdLayers",
     "qualname": "UsdLayers",
+    "tier": "root"
+  },
+  {
+    "kind": "class",
+    "module": "pythontk.file_utils.usd.lights",
+    "name": "UsdLightPass",
+    "qualname": "UsdLightPass",
     "tier": "root"
   },
   {

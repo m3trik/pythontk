@@ -800,9 +800,9 @@ class PreviewServerTestCase(unittest.TestCase):
         self.assertEqual(page.count("export function readBlock("), 1)
         self.assertIn("value.version === block.version", page)
         self.assertIn("staleBlocks(part.gltf.parser?.json?.extras, BLOCKS)", page)
-        self.assertIn(
-            "is not the v${block.version} this page reads -- re-export the file", page
-        )
+        self.assertIn("is not the v${block.version} this page reads -- ${cure}", page)
+        # A past version's cure names the release that writes the one read (rule 6).
+        self.assertIn("`export the delivery again${block.since ? ` with ${block.since} or later` : ''}`", page)
         # A block key a record was renamed from is said too, from the
         # declarations' own list (records.js), never a silent unlit load.
         self.assertIn("import { GLB_MEDIA, RETIRED_BLOCK_KEYS } from './records.js';", page)
@@ -810,7 +810,9 @@ class PreviewServerTestCase(unittest.TestCase):
         # The page's table of blocks is the declarations' own (records.js).
         for spec in (*SceneRecords.glb_records(), SceneRecords.HANDOFF):
             with self.subTest(block=spec.key):
-                self.assertIn(f"{{ key: '{spec.key}', version: {spec.version} }}", page)
+                self.assertIn(
+                    f"{{ key: '{spec.key}', version: {spec.version}, since: '{spec.since}' }}", page
+                )
         # Read BEFORE the lights are set, or the first frame of a new model is
         # lit by the previous one's policy. In the load path itself: the
         # Environment menu re-applies the lighting too, after its switch. Of
@@ -1032,7 +1034,7 @@ class PreviewServerTestCase(unittest.TestCase):
         page = _served_page(self.root)
         self.assertIn("readExtras(gltf, SHOTS)", page)
         self.assertIn(
-            f"{{ key: '{SceneRecords.SHOTS.key}', version: {SceneRecords.SHOTS.version} }}",
+            f"{{ key: '{SceneRecords.SHOTS.key}', version: {SceneRecords.SHOTS.version}, since: '' }}",
             page,
         )
         animation = page[page.index("export function setupAnimation(") :]
@@ -2174,6 +2176,8 @@ class PreviewDelivererTestCase(unittest.TestCase):
         self.bridge.lightmap_search_dirs = lambda: ["D:/maps"]
         codec = object()
         self.bridge.hdr_codec = lambda: codec
+        lights = [{"name": "key", "light": {"type": "SphereLight"}, "matrix": [0.0] * 16}]
+        self.bridge.highlight_lights = lambda: lights
         self.bridge.deliverer = PreviewDeliverer(
             server=self.server,
             open_browser=False,
@@ -2197,6 +2201,9 @@ class PreviewDelivererTestCase(unittest.TestCase):
         # The bridge's own float-image codec reaches the build (a Blender push
         # shipped unlit without one: no cv2 there). Added: 2026-10-17
         self.assertIs(seen["hdr_codec"], codec)
+        # The host's lights the probe draws as highlights (lightmaps v4
+        # states none), in memory. Added: 2026-12-05
+        self.assertEqual(seen["lights"], lights)
         self.assertEqual(
             seen["texture_params"],
             # Optimize Textures untouched is OFF: every map keeps its size.

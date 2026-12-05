@@ -215,7 +215,7 @@ class LightLayerInfo(SchemaSpec):
         help="Its maps and probe, in the folder.", required=True, default_factory=list
     )
     lights: Optional[List[Dict[str, Any]]] = _field(
-        help="Its own lights, the lightmap record's form: a capture lights their highlights."
+        help="Its own lights, in the form the highlight pass draws (MeshConvert.lights_in_metres): a capture lights their highlights."
     )
     target: Optional[LightLayerTarget] = _field(
         help="An emission layer's: what a mix weight scales."
@@ -236,7 +236,7 @@ class LayerKind:
         shippable: An export carries it unless its entry says otherwise
             (False: a viewer-only preview).
         lights: Its spec's lights light the deliverable's highlights (its
-            entry's ``lights``, the lightmap record's form).
+            entry's ``lights``, the form the highlight pass draws).
         rig: How a rig built from a mix carries it: ``"lights"`` (its spec's
             lights at the mix's weight), ``"material"`` (its ``target``: a
             material's emission level) or ``None`` (nothing builds it).

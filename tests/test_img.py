@@ -3215,6 +3215,42 @@ class ConvertSceneLinearTest(unittest.TestCase):
             ImgUtils.convert_scene_linear(np.ones((1, 1, 3)), "ARRI LogC (v3-EI800)")
 
 
+class BlackbodyRgbTest(unittest.TestCase):
+    """ImgUtils.blackbody_rgb -- USD's reference blackbody, what a light
+    statement's ``colorTemperature`` means: linear Rec.709 at luminance 1.
+    Added: 2026-12-04"""
+
+    def test_4500_kelvin_is_usds_color(self):
+        np.testing.assert_allclose(
+            ImgUtils.blackbody_rgb(4500), (1.3009, 0.9456, 0.6526), atol=1e-3
+        )
+
+    def test_its_luminance_is_one(self):
+        for kelvin in (1000, 2700, 4500, 6500, 9000, 10000):
+            r, g, b = ImgUtils.blackbody_rgb(kelvin)
+            self.assertAlmostEqual(
+                0.2126 * r + 0.7152 * g + 0.0722 * b, 1.0, places=6, msg=kelvin
+            )
+
+    def test_a_temperature_outside_its_table_is_the_tables_end(self):
+        self.assertEqual(ImgUtils.blackbody_rgb(500), ImgUtils.blackbody_rgb(1000))
+        self.assertEqual(ImgUtils.blackbody_rgb(20000), ImgUtils.blackbody_rgb(10000))
+
+    def test_the_vendored_copy_matches_usd(self):
+        """The copy's drift guard: USD's own function, where pxr imports."""
+        try:
+            from pxr import UsdLux
+        except ImportError:
+            self.skipTest("pxr (usd-core) is not installed")
+        for kelvin in range(800, 12001, 25):
+            np.testing.assert_allclose(
+                ImgUtils.blackbody_rgb(kelvin),
+                tuple(UsdLux.BlackbodyTemperatureAsRgb(kelvin)),
+                atol=2e-6,  # USD evaluates in float32
+                err_msg=str(kelvin),
+            )
+
+
 class ResizeIntoCellTest(unittest.TestCase):
     """ImgUtils.resize_into_cell -- a tile resampled into the cell it is published in.
 

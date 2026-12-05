@@ -287,7 +287,7 @@ class Quaternion:
         if dot < 0.0:
             b = tuple(-x for x in b)
             dot = -dot
-        if dot > cls.PARALLEL:  # nearly parallel: lerp, then renormalize
+        if not dot <= cls.PARALLEL:  # nearly parallel, or not a number: lerp, then renormalize
 
             def at(u: float) -> Quat:
                 out = tuple(x + (y - x) * u for x, y in zip(a, b))

@@ -1179,7 +1179,7 @@ keep direct lighting dynamic, or vertex-bake the low-frequency term.
   is lit by nothing of the room. mayatk's lightmap bake therefore also captures the room it lit as
   an HDR from one point (`LightmapBaker.bake_probe`), and the GLB carries it
   (`extras.lightmaps.probe`: its file riding as the Radiance bufferView of its name, its capture
-  point and the room's box in the record's units, times its `unit_scale` meters). The page (`kernel/probe.js`) prefilters it as the environment, reads it in the
+  point and the room's box in meters, +Y up, as the record states every length). The page (`kernel/probe.js`) prefilters it as the environment, reads it in the
   model's own axes, box-projects reflections onto the room, and plays it as captured, at
   `environment.probeIntensity` 1; its reflections play whole. The studio is freed while the probe
   lights the model. The Environment menu switches it off and on -- off is the same file shipped
@@ -1223,9 +1223,13 @@ puck).
 So the delivery draws the bake's lights into its probe -- each as the capture point sees it, so
 every surface reflects them -- and into **complete copies of the probe**, one per group of
 receivers, each listing the nodes that read it (`probe.highlights`; drawn by `apply_glb_lightmaps`
-on the GLB's own geometry and by `embed_fbx_highlight_probes` on the FBX, the same files, from the
-record's `lights` -- the DCC's specular lights, at most 16, the strongest at the middle of what is
-baked). For a light and a focal point F, a copy's
+on the GLB's own geometry and by `embed_fbx_highlight_probes` on the FBX, the same files). The
+lights are the bake's, handed to the pass in memory by the export (`lights=`; the record carries
+none): each a `LightStatement` and its node's world transform in meters, drawn as UsdLux defines it
+(`MeshConvert.drawn_lights`), at most 16, the strongest at the middle of what is baked. The record
+names the probe as captured beside the lit one (`probe.environment`), so a reader that relights the
+scene builds on the environment alone and never draws the capture's lights twice. For a light and
+a focal point F, a copy's
 texel whose ray leaves the box at B shows what F sees of the light along F -> B: a reflection from
 F that reads B sees the light true -- direction, size and radiance -- and a surface near F nearly
 so. Each light gets its own F per group, and a scale that makes the light its proxy gives the
@@ -1247,9 +1251,9 @@ as every material reads the probe, so the highlights cost the frame nothing; the
 memory (the interior's at the probe's size, an object's at half: about 9.5 MB beside a desktop
 probe). Measured on the production table against the same 15 lights lit live (2026-10-19): the
 magnifier, puck, trays and button box read as the live render did, where the live lights had cost
-the frame a fifth. The lights never light the model: the record keeps them (for a delivery with
-no probe), the page lights none of them while a probe is present, and none ships as
-`KHR_lights_punctual` (`strip_glb_baked_lights`): lit as well, the scene is lit twice. The copies
+the frame a fifth. The lights never light the model: the record names none, and no delivery GLB
+ships one as `KHR_lights_punctual` (`strip_glb_baked_lights`, each light's node kept): lit as well,
+the scene is lit twice. The copies
 cast no shadow, as the live lights did not, and they are placed for one eye: from far round the
 room a highlight sits where the start view would see it. They are copies of the probe, so a bake
 with none (a Z-up scene) ships no highlights. A preview builds copies the same way
@@ -1320,11 +1324,12 @@ it, under its key, plus the GLB's own `handoff`, each written only when the file
                   "lightmappedMaterials": {…}},
     "extras": {"source": {"application": "maya", "version": "2025", "scene": "ROOM.ma"}}
   },
-  "lightmaps": {"version": 3, "unit_scale": 0.01,
+  "lightmaps": {"version": 4,
                 "objects": [{"name": "<node>", "map": "<stem>_Lightmap.exr",
                              "scaleOffset": [1, 1, 0, 0], "hierarchy": ["<root>", …, "<node>"]}, …],
-                "probe": {"map": "<stem>_Lights.hdr", "position": […],
-                          "box": {"min": […], "max": […]}, …}},
+                "probe": {"map": "<stem>_Lights.hdr", "environment": "<stem>_Environment.hdr",
+                          "position": […], "box": {"min": […], "max": […]},
+                          "highlights": […]}},
   "animation": {…}, "shadows": {…}, "articulation": {…}
 }
 ```
@@ -1365,8 +1370,8 @@ the `animation` record itself rides on as `extras.animation`, verbatim (one layo
 `audio` and `render_effects`
 (`MeshConvert.strip_fbx_records`); an `extras` left empty goes, and a carrier left empty leaves
 the scene graph; the FBX deliverable likewise drops the markers its `lightmaps` entries repeat
-(`FbxMedia.drop_redundant_properties`). The FBX's lightmap record states one `unit_scale` for
-every length it holds (`ptk.LightmapRecord`).
+(`FbxMedia.drop_redundant_properties`). The lightmap record states every length in meters, +Y up,
+the GLB's own frame (`ptk.LightmapRecord`), so no reader multiplies a unit back in.
 
 **Every producer, one result.** The FBX route's build finishes its GLB this way; a host's own
 exporter (blendertk's native glTF export) finishes the file it wrote with the same pass

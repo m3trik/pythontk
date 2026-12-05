@@ -152,6 +152,39 @@ class GlbPipelineTestCase(unittest.TestCase):
         self.assertIsNone(self.calls[-2][3]["data_export"])
         self.assertEqual(built["data_export"], [])
 
+    def test_the_exports_lights_reach_the_conversion(self):
+        """The export's lights, in memory, are the conversion's to draw into
+        the probe (``MeshConvert.drawn_lights``); ``None`` by default.
+        Added: 2026-12-05"""
+        lights = [{"name": "Lamp", "light": {"type": "SphereLight"}, "matrix": [0.0] * 16}]
+        self._build(self._stub_fbx(), lights=lights)
+        self.assertIs(self.calls[0][3]["lights"], lights)
+        self._build(self._stub_fbx())
+        self.assertIsNone(self.calls[-2][3]["lights"])
+
+    def test_each_light_the_glb_leaves_out_is_named_once_in_the_callers_log(self):
+        """A delivery GLB states no light: the conversion reports the ones it
+        took out, and the build names them once, where the caller reads its
+        log (an exporter's panel). Added: 2026-12-05"""
+
+        def convert(src, dst=None, **kwargs):
+            out = self._fake_convert(src, dst, **kwargs)
+            kwargs["report"]["lights_left_out"] = ["Lamp", "Sun"]
+            return out
+
+        logger = unittest.mock.MagicMock(spec=["info", "warning", "debug", "error"])
+        with (
+            unittest.mock.patch(CONVERT, side_effect=convert),
+            unittest.mock.patch(OPTIMIZE, side_effect=self._fake_optimize),
+        ):
+            built = GlbPipeline.build(self._stub_fbx(), logger=logger)
+        self.assertEqual(built["lights_left_out"], ["Lamp", "Sun"])
+        said = [str(c) for c in logger.method_calls if "Lamp" in str(c)]
+        self.assertEqual(len(said), 1, logger.method_calls)
+        self.assertIn("Sun", said[0])
+        built = self._build(self._stub_fbx(), logger=logger)
+        self.assertEqual(built["lights_left_out"], [])
+
     def test_an_overlay_on_a_finished_glb_is_warned_not_swallowed(self):
         """A GLB source runs no pass, so an overlay cannot be honored -- and a
         publish that silently dropped it would look like one that applied it."""

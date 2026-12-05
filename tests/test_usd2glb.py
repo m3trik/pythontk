@@ -283,9 +283,9 @@ class TestStage(unittest.TestCase):
         read = []
         original = _UsdToGlb._parts.__func__
 
-        def counted(cls, prim, uv_sets):
+        def counted(cls, prim, uv_sets, *rest):
             read.append(prim.GetName())
-            return original(cls, prim, uv_sets)
+            return original(cls, prim, uv_sets, *rest)
 
         with mock.patch.object(_UsdToGlb, "_parts", classmethod(counted)):
             ptk.MeshConvert.usd_to_glb(self.path, os.path.join(self.out, "counted.glb"))
@@ -559,6 +559,266 @@ class TestStage(unittest.TestCase):
 
         stage = Usd.Stage.Open(self.path)
         self.assertTrue(stage.GetPrimAtPath("/root/cap").GetVariantSets().HasVariantSet("LOD"))
+
+
+@unittest.skipUnless(_HAVE, "pxr is not importable (pythontk[usd])")
+class TestWhatTheStageStates(unittest.TestCase):
+    """Values the stage states that the GLB must follow or say: time samples,
+    holes, subdivision, and the scratch a conversion leaves."""
+
+    def setUp(self):
+        import tempfile
+
+        self.out = tempfile.mkdtemp(prefix="usd_glb_states_")
+        self.addCleanup(shutil.rmtree, self.out, ignore_errors=True)
+
+    def _stage(self, name):
+        from pxr import Usd, UsdGeom
+
+        path = os.path.join(self.out, f"{name}.usda")
+        stage = Usd.Stage.CreateNew(path)
+        UsdGeom.SetStageUpAxis(stage, UsdGeom.Tokens.y)
+        UsdGeom.SetStageMetersPerUnit(stage, 1.0)
+        UsdGeom.Xform.Define(stage, "/root")
+        return stage, path
+
+    @staticmethod
+    def _mesh(stage, path, points=((0, 0, 0), (1, 0, 0), (0, 1, 0)), counts=(3,), indices=(0, 1, 2), scheme="none"):
+        from pxr import UsdGeom
+
+        mesh = UsdGeom.Mesh.Define(stage, path)
+        mesh.CreatePointsAttr(list(points))
+        mesh.CreateFaceVertexCountsAttr(list(counts))
+        mesh.CreateFaceVertexIndicesAttr(list(indices))
+        mesh.CreateSubdivisionSchemeAttr(scheme)
+        return mesh
+
+    def _convert(self, path, name):
+        return ptk.MeshConvert.usd_to_glb(path, os.path.join(self.out, f"{name}.glb"))
+
+    def test_points_held_only_as_time_samples_are_read_at_the_first(self):
+        """A mesh whose points are sampled and have no default read as nothing at
+        the default time, so the mesh vanished (an empty node)."""
+        stage, path = self._stage("sampled_points")
+        mesh = self._mesh(stage, "/root/flag")
+        points = mesh.GetPointsAttr()
+        points.Clear()
+        points.Set([(0, 0, 0), (2, 0, 0), (0, 2, 0)], 10.0)
+        points.Set([(0, 0, 0), (4, 0, 0), (0, 4, 0)], 20.0)
+        stage.GetRootLayer().Save()
+        with self.assertLogs("pythontk.file_utils.mesh_convert._usd2glb", "WARNING") as said:
+            gltf, blob = _read_glb(self._convert(path, "sampled_points"))
+        (mesh_entry,) = gltf.get("meshes", [])
+        position = _accessor(gltf, blob, mesh_entry["primitives"][0]["attributes"]["POSITION"])
+        self.assertEqual(sorted(map(tuple, position.tolist())), [(0.0, 0.0, 0.0), (0.0, 2.0, 0.0), (2.0, 0.0, 0.0)])
+        self.assertIn("first sample", " ".join(said.output))
+
+    def test_a_transform_held_only_as_time_samples_is_read_at_the_first(self):
+        """A sampled translate with no default read as identity; one with a
+        default still reads its default."""
+        from pxr import Gf, UsdGeom
+
+        stage, path = self._stage("sampled_xform")
+        sampled = UsdGeom.Xform.Define(stage, "/root/sampled")
+        translate = sampled.AddTranslateOp()
+        translate.Set(Gf.Vec3d(3, 0, 0), 1.0)
+        translate.Set(Gf.Vec3d(9, 0, 0), 24.0)
+        self._mesh(stage, "/root/sampled/part")
+        both = UsdGeom.Xform.Define(stage, "/root/both")
+        translate = both.AddTranslateOp()
+        translate.Set(Gf.Vec3d(0, 5, 0))
+        translate.Set(Gf.Vec3d(0, 7, 0), 1.0)
+        self._mesh(stage, "/root/both/part")
+        stage.GetRootLayer().Save()
+        gltf, _ = _read_glb(self._convert(path, "sampled_xform"))
+        worlds = _worlds(gltf)
+        (_, world), = worlds["sampled"]
+        np.testing.assert_allclose(world[:3, 3], [3, 0, 0], atol=1e-9)
+        (_, world), = worlds["both"]
+        np.testing.assert_allclose(world[:3, 3], [0, 5, 0], atol=1e-9)
+
+    def test_faces_listed_as_holes_are_not_drawn(self):
+        stage, path = self._stage("holes")
+        mesh = self._mesh(stage, "/root/plate", points=((0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0)), counts=(3, 3), indices=(0, 1, 2, 0, 2, 3))
+        mesh.CreateHoleIndicesAttr([1])
+        stage.GetRootLayer().Save()
+        gltf, blob = _read_glb(self._convert(path, "holes"))
+        (primitive,) = gltf["meshes"][0]["primitives"]
+        self.assertEqual(len(_accessor(gltf, blob, primitive["indices"])), 3)  # one triangle
+
+    def test_a_subdivision_surface_is_said_once(self):
+        """Written as its control cage, and said once per conversion, as what
+        the GLB does not carry is said; a polygonal mesh says nothing."""
+        stage, path = self._stage("subdivided")
+        self._mesh(stage, "/root/smooth_a", scheme="catmullClark")
+        self._mesh(stage, "/root/smooth_b", scheme="catmullClark")
+        self._mesh(stage, "/root/hard")
+        stage.GetRootLayer().Save()
+        with self.assertLogs("pythontk.file_utils.mesh_convert._usd2glb", "WARNING") as said:
+            gltf, _ = _read_glb(self._convert(path, "subdivided"))
+        self.assertEqual(len(gltf["meshes"]), 3)  # each its cage
+        lines = [line for line in said.output if "catmullClark" in line]
+        self.assertEqual(len(lines), 1, said.output)
+        self.assertIn("control cage", lines[0])
+
+    def test_each_light_and_record_left_out_is_named_once(self):
+        """The GLB carries no light and no record (a ``userProperties:``
+        value): each is named by its path, once per conversion -- a light
+        under a scope that draws nothing included (2026-12-04: a light was
+        said only by its kind, one under such a scope and every record not
+        at all)."""
+        from pxr import Sdf, UsdGeom, UsdLux
+
+        stage, path = self._stage("lights_records")
+        self._mesh(stage, "/root/box")
+        UsdLux.SphereLight.Define(stage, "/root/key")
+        UsdGeom.Scope.Define(stage, "/lights")
+        UsdLux.DistantLight.Define(stage, "/lights/sun")
+        carrier = UsdGeom.Xform.Define(stage, "/data_export").GetPrim()
+        carrier.CreateAttribute("userProperties:shots", Sdf.ValueTypeNames.String).Set("{}")
+        stage.GetPrimAtPath("/root/box").CreateAttribute("userProperties:part_id", Sdf.ValueTypeNames.Int).Set(7)
+        stage.GetRootLayer().Save()
+        with self.assertLogs("pythontk.file_utils.mesh_convert._usd2glb", "WARNING") as said:
+            self._convert(path, "lights_records")
+        text = "\n".join(said.output)
+        for name in ("/root/key", "/lights/sun", "/data_export.userProperties:shots", "/root/box.userProperties:part_id"):
+            self.assertEqual(text.count(name), 1, f"{name}: {said.output}")
+        self.assertIn("SphereLight", text)
+        self.assertIn("DistantLight", text)
+
+    def test_the_expanded_copy_of_a_layered_stage_is_removed(self):
+        """Each conversion of a stage with LOD sets left the whole expanded copy
+        of its layers in the temp folder."""
+        from unittest import mock
+
+        stage, path = self._stage("lods")
+        from pxr import UsdGeom
+
+        UsdGeom.Xform.Define(stage, "/root/cap")
+        self._mesh(stage, "/root/cap/cap_LOD0", points=((0, 0, 0), (2, 0, 0), (2, 2, 0), (0, 2, 0)), counts=(3, 3), indices=(0, 1, 2, 0, 2, 3))
+        self._mesh(stage, "/root/cap/cap_LOD1")
+        stage.GetRootLayer().Save()
+        UsdLayers.author_lod_variants(path, [{"group": "cap", "levels": ["cap_LOD0", "cap_LOD1"], "variants": ["LOD0", "LOD1"]}])
+        made = []
+        original = UsdLayers.expand_lod_variants.__func__
+
+        def spied(cls, *args, **kwargs):
+            made.append(original(cls, *args, **kwargs))
+            return made[-1]
+
+        with mock.patch.object(UsdLayers, "expand_lod_variants", classmethod(spied)):
+            gltf, _ = _read_glb(self._convert(path, "lods"))
+        self.assertIn("MSFT_lod", gltf.get("extensionsUsed", []))
+        (expanded,) = made
+        self.assertTrue(expanded)
+        self.assertFalse(os.path.exists(expanded), "the expanded copy was left in temp")
+        stem = os.path.splitext(expanded)[0]
+        folder = os.path.dirname(expanded)
+        if os.path.isdir(folder):
+            self.assertEqual([n for n in os.listdir(folder) if n.startswith(os.path.basename(stem))], [])
+
+
+@unittest.skipUnless(_HAVE, "pxr is not importable (pythontk[usd])")
+class TestMetallicRoughness(unittest.TestCase):
+    """glTF reads roughness from G and metallic from B of ONE texture, each
+    times its factor; a surface wired any other way keeps its look: its maps
+    packed into one image, a constant side carried by its factor (2026-12-04
+    review: one map was bound as both, its factors read off its scale)."""
+
+    def setUp(self):
+        import tempfile
+
+        self.out = tempfile.mkdtemp(prefix="usd_glb_mr_")
+        self.addCleanup(shutil.rmtree, self.out, ignore_errors=True)
+
+    def _map(self, name, rgba):
+        path = os.path.join(self.out, name)
+        with open(path, "wb") as fh:
+            fh.write(_png(rgba))
+        return path
+
+    def _look(self, name, **wiring):
+        """The GLB of one triangle wearing a UsdPreviewSurface whose inputs are
+        *wiring*'s: each ``(map, output)`` read through a texture, or a constant."""
+        from pxr import Sdf, Usd, UsdGeom, UsdShade
+
+        path = os.path.join(self.out, f"{name}.usda")
+        stage = Usd.Stage.CreateNew(path)
+        UsdGeom.SetStageUpAxis(stage, UsdGeom.Tokens.y)
+        UsdGeom.SetStageMetersPerUnit(stage, 1.0)
+        UsdGeom.Xform.Define(stage, "/root")
+        mesh = UsdGeom.Mesh.Define(stage, "/root/card")
+        mesh.CreatePointsAttr([(0, 0, 0), (1, 0, 0), (0, 1, 0)])
+        mesh.CreateFaceVertexCountsAttr([3])
+        mesh.CreateFaceVertexIndicesAttr([0, 1, 2])
+        mesh.CreateSubdivisionSchemeAttr("none")
+        UsdGeom.PrimvarsAPI(mesh).CreatePrimvar("st", Sdf.ValueTypeNames.TexCoord2fArray, UsdGeom.Tokens.vertex).Set(
+            [(0, 0), (1, 0), (0, 1)]
+        )
+        material = UsdShade.Material.Define(stage, "/root/Looks/Look")
+        surface = UsdShade.Shader.Define(stage, "/root/Looks/Look/surface")
+        surface.CreateIdAttr("UsdPreviewSurface")
+        reader = UsdShade.Shader.Define(stage, "/root/Looks/Look/uv")
+        reader.CreateIdAttr("UsdPrimvarReader_float2")
+        reader.CreateInput("varname", Sdf.ValueTypeNames.String).Set("st")
+        st = reader.CreateOutput("result", Sdf.ValueTypeNames.Float2)
+        for input_name, wired in wiring.items():
+            if isinstance(wired, tuple):
+                file, output = wired
+                texture = UsdShade.Shader.Define(stage, f"/root/Looks/Look/{input_name}_map")
+                texture.CreateIdAttr("UsdUVTexture")
+                texture.CreateInput("file", Sdf.ValueTypeNames.Asset).Set(file)
+                texture.CreateInput("sourceColorSpace", Sdf.ValueTypeNames.Token).Set("raw")
+                texture.CreateInput("st", Sdf.ValueTypeNames.Float2).ConnectToSource(st)
+                texture.CreateOutput(output, Sdf.ValueTypeNames.Float)
+                surface.CreateInput(input_name, Sdf.ValueTypeNames.Float).ConnectToSource(texture.ConnectableAPI(), output)
+            else:
+                surface.CreateInput(input_name, Sdf.ValueTypeNames.Float).Set(wired)
+        material.CreateSurfaceOutput().ConnectToSource(surface.ConnectableAPI(), "surface")
+        UsdShade.MaterialBindingAPI.Apply(mesh.GetPrim()).Bind(material)
+        stage.GetRootLayer().Save()
+        return ptk.MeshConvert.usd_to_glb(path, os.path.join(self.out, f"{name}.glb"))
+
+    def _rendered(self, glb):
+        """``(roughness, metallic)`` a glTF viewer draws at the texel: each
+        factor times its channel of the metallicRoughnessTexture (G, B)."""
+        import io
+
+        from PIL import Image
+
+        gltf, blob = _read_glb(glb)
+        (material,) = gltf["materials"]
+        pbr = material["pbrMetallicRoughness"]
+        g = b = 1.0
+        if "metallicRoughnessTexture" in pbr:
+            image = gltf["images"][gltf["textures"][pbr["metallicRoughnessTexture"]["index"]]["source"]]
+            view = gltf["bufferViews"][image["bufferView"]]
+            start = view.get("byteOffset", 0)
+            with Image.open(io.BytesIO(blob[start : start + view["byteLength"]])) as im:
+                _, g, b = (c / 255.0 for c in im.convert("RGB").getpixel((0, 0)))
+        return pbr.get("roughnessFactor", 1.0) * g, pbr.get("metallicFactor", 1.0) * b
+
+    def test_separate_roughness_and_metallic_maps_are_packed_into_one(self):
+        rough = self._map("rough.png", (64, 0, 255, 255))  # read through r
+        metal = self._map("metal.png", (192, 0, 0, 255))  # read through r
+        glb = self._look("separate", roughness=(rough, "r"), metallic=(metal, "r"))
+        roughness, metallic = self._rendered(glb)
+        self.assertAlmostEqual(roughness, 64 / 255.0, delta=1.5 / 255.0)
+        self.assertAlmostEqual(metallic, 192 / 255.0, delta=1.5 / 255.0)
+
+    def test_a_roughness_map_over_a_constant_dielectric_stays_dielectric(self):
+        rough = self._map("rough.png", (64, 0, 255, 255))  # read through r; its b is full
+        glb = self._look("dielectric", roughness=(rough, "r"), metallic=0.0)
+        roughness, metallic = self._rendered(glb)
+        self.assertAlmostEqual(roughness, 64 / 255.0, delta=1.5 / 255.0)
+        self.assertEqual(metallic, 0.0)
+
+    def test_a_metallic_map_keeps_its_constant_roughness(self):
+        metal = self._map("metal.png", (10, 50, 180, 255))  # read through b; its g is 50
+        glb = self._look("metal_map", roughness=0.3, metallic=(metal, "b"))
+        roughness, metallic = self._rendered(glb)
+        self.assertAlmostEqual(roughness, 0.3, delta=1.5 / 255.0)
+        self.assertAlmostEqual(metallic, 180 / 255.0, delta=1.5 / 255.0)
 
 
 @unittest.skipUnless(_HAVE, "pxr is not importable (pythontk[usd])")

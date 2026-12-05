@@ -39,8 +39,8 @@ class ExportFingerprint:
     #: Decimal places numbers are rounded to; :meth:`diff`'s tolerance absorbs
     #: a value that lands on either side of a rounding edge.
     DIGITS = 4
-    #: FBX ticks per second (the unit of an FBX key time).
-    FBX_TICKS_PER_SECOND = 46186158000
+    #: FBX ticks per second (the unit of an FBX key time): the reader's.
+    FBX_TICKS_PER_SECOND = FbxFile.TICKS_PER_SECOND
 
     @classmethod
     def of(cls, path: str) -> Dict[str, Any]:

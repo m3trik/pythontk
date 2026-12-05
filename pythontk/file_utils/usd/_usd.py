@@ -421,6 +421,8 @@ class UsdMeshWriter:
         up_axis: str = "Y",
         meters_per_unit: float = 1.0,
         double_sided: bool = False,
+        uv_interpolation: Optional[str] = None,
+        normal_interpolation: Optional[str] = None,
     ) -> str:
         """Write the mesh to *path* as a ``.usda`` layer; returns the path.
 
@@ -430,8 +432,10 @@ class UsdMeshWriter:
             face_vertex_counts: Vertices per face.
             face_vertex_indices: Flattened per-face point indices.
             uvs: ``(u, v)`` pairs — per point (``vertex`` interpolation) or per
-                face-vertex (``faceVarying``), decided by length.
-            normals: ``(x, y, z)`` — per point or per face-vertex, likewise.
+                face-vertex (``faceVarying``): *uv_interpolation*, else
+                decided by length (a tie reads per point).
+            normals: ``(x, y, z)`` — per point or per face-vertex, likewise
+                (*normal_interpolation*).
             textures: ``channel -> file path`` (see :attr:`_CHANNELS`). Paths
                 are written verbatim as the asset references — pass relative
                 paths for a portable layer.
@@ -439,6 +443,10 @@ class UsdMeshWriter:
             up_axis: ``"Y"`` or ``"Z"``.
             meters_per_unit: Stage ``metersPerUnit`` metadata.
             double_sided: Author ``doubleSided`` on the mesh.
+            uv_interpolation: ``"vertex"`` or ``"faceVarying"``: what *uvs*
+                are, where their count alone cannot tell (as many corners as
+                points); data of another count is dropped (logged).
+            normal_interpolation: The same for *normals*.
         """
         if not points or not face_vertex_counts:
             raise ValueError("Mesh has no points or faces.")
@@ -477,7 +485,12 @@ class UsdMeshWriter:
         w.append('    kind = "component"')
         w.append(")")
         w.append("{")
-        w.append('    def Mesh "Geom"')
+        if textures:  # a bound prim applies the binding's schema
+            w.append('    def Mesh "Geom" (')
+            w.append('        prepend apiSchemas = ["MaterialBindingAPI"]')
+            w.append("    )")
+        else:
+            w.append('    def Mesh "Geom"')
         w.append("    {")
         w.append(f"        float3[] extent = [{cls._vec(lo)}, {cls._vec(hi)}]")
         w.append(
@@ -493,7 +506,7 @@ class UsdMeshWriter:
         )
         if normals:
             interp = cls._interpolation(
-                len(normals), len(points), len(face_vertex_indices), "normals"
+                len(normals), len(points), len(face_vertex_indices), "normals", normal_interpolation
             )
             if interp:
                 w.append(
@@ -504,7 +517,7 @@ class UsdMeshWriter:
                 w.append("        )")
         if uvs:
             interp = cls._interpolation(
-                len(uvs), len(points), len(face_vertex_indices), "uvs"
+                len(uvs), len(points), len(face_vertex_indices), "uvs", uv_interpolation
             )
             if interp:
                 w.append(
@@ -606,7 +619,9 @@ class UsdMeshWriter:
         texture maps supplies the ``textures`` dict (``map_Kd`` → diffuse,
         ``norm``/``map_Bump``/``bump`` → normal, ``map_Pr`` → roughness,
         ``map_Pm`` → metallic, ``map_Ke`` → emissive). UVs/normals are emitted
-        faceVarying; either is dropped (logged) if any face corner lacks it.
+        faceVarying, and said so (``uv_interpolation``, ``normal_interpolation``:
+        their count may equal the points'); either is dropped (logged) if any
+        face corner lacks it.
         """
         obj_path = os.path.abspath(os.path.expandvars(str(obj_path)))
         if not os.path.isfile(obj_path):
@@ -667,6 +682,8 @@ class UsdMeshWriter:
             "face_vertex_indices": indices,
             "uvs": uv_fv if uv_ok and uv_fv else None,
             "normals": n_fv if n_ok and n_fv else None,
+            "uv_interpolation": "faceVarying",
+            "normal_interpolation": "faceVarying",
             "textures": textures or None,
             "name": cls._identifier(os.path.splitext(os.path.basename(obj_path))[0]),
         }
@@ -720,23 +737,26 @@ class UsdMeshWriter:
     # ------------------------------------------------------------------ formatting
     @staticmethod
     def _identifier(name: str) -> str:
-        """A legal USD prim identifier (alnum + underscore, non-digit start)."""
-        safe = "".join(c if c.isalnum() or c == "_" else "_" for c in str(name))
+        """A legal USD prim identifier (ASCII alnum + underscore, non-digit
+        start): ASCII, as USD before 24.03 reads prim names."""
+        safe = "".join(c if (c.isascii() and c.isalnum()) or c == "_" else "_" for c in str(name))
         safe = safe or "Model"
         return ("_" + safe) if safe[0].isdigit() else safe
 
     @staticmethod
     def _interpolation(
-        n: int, num_points: int, num_face_verts: int, what: str
+        n: int, num_points: int, num_face_verts: int, what: str, wanted: Optional[str] = None
     ) -> Optional[str]:
-        if n == num_points:
-            return "vertex"
-        if n == num_face_verts:
-            return "faceVarying"
-        logger.warning(
-            f"{what}: length {n} matches neither points ({num_points}) nor "
-            f"face-vertices ({num_face_verts}); dropped."
-        )
+        """*wanted* when the count is its count, else by the count alone (a tie
+        reads per point); ``None`` (logged) for a count that is neither."""
+        counts = {"vertex": num_points, "faceVarying": num_face_verts}
+        if wanted is not None and wanted not in counts:
+            raise ValueError(f"{what}: interpolation is 'vertex' or 'faceVarying', not {wanted!r}")
+        expected = {wanted: counts[wanted]} if wanted else counts  # in order: a tie reads per point
+        for interp, count in expected.items():
+            if n == count:
+                return interp
+        logger.warning(f"{what}: length {n} is none of the counts {expected}; dropped.")
         return None
 
     @staticmethod

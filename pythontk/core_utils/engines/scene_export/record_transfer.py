@@ -34,6 +34,7 @@ from pythontk.core_utils.engines.scene_export.scene_records import (
     SceneRecords,
     Scope,
 )
+from pythontk.core_utils.handoff.manifest import HandoffManifest
 
 logger = logging.getLogger(__name__)
 
@@ -149,8 +150,8 @@ class RecordTransfer:
     """
 
     #: The hand-off sidecar section a portable record rides when it names no
-    #: section of its own (``HandoffManifest.RECORDS``).
-    RECORDS_SECTION = "records"
+    #: section of its own.
+    RECORDS_SECTION = HandoffManifest.RECORDS
 
     def __init__(
         self,
@@ -466,8 +467,12 @@ class RecordTransfer:
 
         A mapping unites by key.  A list unites by ``spec.merge_key`` (or by
         equality without one) with the other scene's new entries FIRST, so a
-        LIFO stack's newest -- the scene's own -- stays on top.  Either side
-        absent adopts the other.
+        LIFO stack's newest -- the scene's own -- stays on top; an entry
+        whose merge key is missing, null or unhashable is told apart by its
+        content (merged again, it is the one already here), and the arriving
+        entries are de-duplicated by identity.
+        The scene's own entries stay as they are.  Either side absent adopts
+        the other.
         """
         if not own:
             return other
@@ -484,20 +489,31 @@ class RecordTransfer:
             field_name = spec.merge_key
 
             def ident(entry: Any) -> Any:
+                """The entry's identity: its merge key, else -- one that is
+                missing, null or unhashable -- its content, in a tuple no
+                key's value can equal."""
                 if field_name and isinstance(entry, Mapping):
-                    return entry.get(field_name)
-                return json.dumps(entry, sort_keys=True, default=str)
+                    found = entry.get(field_name)
+                    try:
+                        hash(found)
+                    except TypeError:
+                        found = None
+                    if found is not None:
+                        return found
+                return (json.dumps(entry, sort_keys=True, default=str),)
 
             mine = {ident(e): e for e in own}
             fresh = []
+            seen = set()
             for entry in other:
-                found = mine.get(ident(entry))
-                if found is None:
+                key = ident(entry)
+                if key in seen:
+                    continue
+                seen.add(key)
+                if key not in mine:
                     fresh.append(entry)
-                elif found != entry:
-                    ctx.note(
-                        f"{spec.owner}: {ident(entry)!r} kept as this scene has it."
-                    )
+                elif mine[key] != entry:
+                    ctx.note(f"{spec.owner}: {key!r} kept as this scene has it.")
             return fresh + list(own)
         ctx.note(f"{spec.owner}: the two copies differ in shape; this scene's kept.")
         return own

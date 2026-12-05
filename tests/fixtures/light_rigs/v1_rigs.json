@@ -1,0 +1,147 @@
+{
+  "about": "Version 1 light rigs spelled each host's way, and the ways one is refused: the light rig upgrade's tests (tests/test_light_rig_payload.py). Lengths centimeters, angles degrees, as version 1 states them.",
+  "first_host": {
+    "version": 1,
+    "group": "RIG",
+    "lights": [
+      {
+        "name": "KEY",
+        "type": "pointLight",
+        "pos": [100, 200, 0],
+        "rot": [30, 45, 60],
+        "rotate_order": 2,
+        "attrs": {
+          "intensity": 2.0,
+          "aiExposure": 3.0,
+          "aiRadius": 5.0,
+          "aiUseColorTemperature": 1,
+          "aiColorTemperature": 4500.0,
+          "decayRate": 2,
+          "aiSamples": 3
+        }
+      },
+      {
+        "name": "FILL",
+        "type": "aiAreaLight",
+        "pos": [0, 300, 0],
+        "rot": [-90, 0, 0],
+        "scale": [50, 25, 1],
+        "attrs": {"intensity": 4.0, "aiNormalize": 0, "color": [0.5, 0.25, 1.0], "aiSpread": 0.5}
+      },
+      {
+        "name": "SUN",
+        "type": "directionalLight",
+        "rot": [-45, 30, 0],
+        "attrs": {"intensity": 3.0, "aiAngle": 0.5}
+      },
+      {
+        "name": "BEAM",
+        "type": "spotLight",
+        "pos": [0, 400, 0],
+        "aim": [0, 0, 0],
+        "attrs": {"coneAngle": 60.0, "penumbraAngle": 10.0, "aiCastShadows": 0}
+      }
+    ]
+  },
+  "second_host": {
+    "version": 1,
+    "group": "RIG",
+    "lights": [
+      {
+        "name": "KEY",
+        "type": "POINT",
+        "pos": [0, 100, 0],
+        "attrs": {"energy": 100.0, "shadow_soft_size": 10.0, "exposure": 1.0}
+      },
+      {
+        "name": "BEAM",
+        "type": "SPOT",
+        "pos": [0, 300, 0],
+        "rot": [-90, 0, 0],
+        "attrs": {"energy": 50.0, "spot_size": 60.0}
+      },
+      {
+        "name": "PANEL",
+        "type": "AREA",
+        "pos": [0, 250, 0],
+        "rot": [-90, 0, 0],
+        "scale": [2, 1, 1],
+        "attrs": {
+          "energy": 20.0,
+          "shape": "RECTANGLE",
+          "size": 100.0,
+          "size_y": 50.0,
+          "color": [1.0, 0.5, 0.25],
+          "use_temperature": true,
+          "temperature": 3000.0
+        }
+      },
+      {
+        "name": "DISC",
+        "type": "AREA",
+        "attrs": {"energy": 5.0, "shape": "DISK", "size": 40.0, "normalize": false}
+      },
+      {
+        "name": "SUN",
+        "type": "SUN",
+        "rot": [-60, 0, 0],
+        "attrs": {"energy": 3.0}
+      }
+    ]
+  },
+  "named_neutral": {
+    "version": 1,
+    "host": "blender",
+    "group": "RIG",
+    "lights": [{"name": "KEY", "type": "point", "attrs": {"energy": 100.0}}]
+  },
+  "look_match_kelvin": {
+    "version": 1,
+    "group": "RIG",
+    "source": {"tool": "look-match"},
+    "lights": [
+      {"name": "WARM", "type": "point", "intensity": 1.0, "kelvin": 2700},
+      {"name": "RED", "type": "point", "intensity": 1.0, "kelvin": 3000, "color": [1.0, 0.0, 0.0]}
+    ]
+  },
+  "unnamed_neutral": {
+    "version": 1,
+    "group": "RIG",
+    "lights": [{"name": "KEY", "type": "point", "intensity": 1.0}]
+  },
+  "photometric": {
+    "version": 1,
+    "source": {"tool": "look-match"},
+    "lights": [{"name": "IES", "type": "photometric", "intensity": 1.0}]
+  },
+  "mixed": {
+    "version": 1,
+    "lights": [{"name": "A", "type": "pointLight"}, {"name": "B", "type": "POINT"}]
+  },
+  "ellipse": {
+    "version": 1,
+    "lights": [{"name": "OVAL", "type": "AREA", "attrs": {"shape": "ELLIPSE"}}]
+  },
+  "point_normalize_off": {
+    "version": 1,
+    "lights": [{"name": "BULB", "type": "POINT", "attrs": {"normalize": false}}]
+  },
+  "point_normalize_off_sized": {
+    "version": 1,
+    "lights": [{"name": "BULB", "type": "POINT", "attrs": {"energy": 10.0, "normalize": false, "shadow_soft_size": 5.0}}]
+  },
+  "gobo": {
+    "version": 1,
+    "source": {"tool": "look-match"},
+    "lights": [{"name": "PATTERN", "type": "spot", "gobo": "slide.png"}]
+  },
+  "unknown_host": {
+    "version": 1,
+    "host": "other",
+    "lights": [{"name": "KEY", "type": "point"}]
+  },
+  "version_two": {
+    "version": 2,
+    "lights": []
+  }
+}

@@ -13,11 +13,16 @@ glTF's top-left origin, an instance's mesh written once and reused, and each
 ``LOD`` variant set a ``MSFT_lod`` group (every level expanded by
 ``UsdLayers.expand_lod_variants``, stated by ``GlbLods``; a reader without the
 extension draws LOD0; a level drawing no fewer triangles than the one before it
-is left out, as ``GlbLods.merge`` leaves it). The materials are the ones its
-meshes wear, as ``UsdMaterials`` reads them, their maps embedded (a package's
-read out of it). Static, and meshes only: time samples, skeletons, point
-instancers, other shapes (implicit ones, curves, points), cameras and lights
-are not carried, and said.
+is left out, as ``GlbLods.merge`` leaves it), a mesh's ``holeIndices`` faces
+left out. The materials are the ones its meshes wear, as ``UsdMaterials``
+reads them, their maps embedded (a package's read out of it; roughness and
+metallic wired other than as glTF reads them packed into one image). Static,
+and meshes only: time samples (a value is read at its default, else at its
+first sample), subdivision (a subdivision surface is its control cage),
+skeletons, point instancers, other shapes (implicit ones, curves, points),
+cameras, lights and records (``userProperties:`` values) are not carried, and
+said once per file, each light and record by its path. The scratch a conversion writes
+(the expanded LOD layers, the packed maps) is removed once the GLB is written.
 
 Weighed (2026-12-02): ``usd2gltf`` (MIT; skips instance proxies, reads no
 units or up axis, has no LODs, and maps a texture transform and a map's scale
@@ -74,7 +79,35 @@ class _UsdToGlb:
         return corners, face
 
     @staticmethod
-    def _primvar(mesh, name: str):
+    def _at(attr, read: Optional[Dict[str, Dict[str, None]]] = None):
+        """The time *attr* is read at: its default, else -- holding time
+        samples and no default, which read as nothing at the default time --
+        its first sample. One with samples is noted in *read* under how it was
+        read (``"default"``, ``"first sample"``), by path."""
+        from pxr import Usd
+
+        time = Usd.TimeCode.Default()
+        if attr.GetNumTimeSamples():
+            first = attr.GetResolveInfo(time).GetSource() != Usd.ResolveInfoSourceDefault
+            if read is not None:
+                read.setdefault("first sample" if first else "default", {})[str(attr.GetPath())] = None
+            if first:
+                time = Usd.TimeCode.EarliestTime()
+        return time
+
+    @classmethod
+    def _local(cls, prim, read: Optional[Dict[str, Dict[str, None]]] = None) -> np.ndarray:
+        """*prim*'s local transform (USD's row-vector matrix), each transform
+        op read at its own time (:meth:`_at`)."""
+        from pxr import Gf, UsdGeom
+
+        matrix = Gf.Matrix4d(1.0)
+        for op in UsdGeom.Xformable(prim).GetOrderedXformOps():
+            matrix = op.GetOpTransform(cls._at(op.GetAttr(), read)) * matrix
+        return np.array(matrix, float)
+
+    @classmethod
+    def _primvar(cls, mesh, name: str, read: Optional[Dict[str, Dict[str, None]]] = None):
         """``(values, interpolation)`` of the mesh's primvar *name*, indices
         flattened, or None."""
         from pxr import UsdGeom
@@ -82,7 +115,7 @@ class _UsdToGlb:
         primvar = UsdGeom.PrimvarsAPI(mesh).GetPrimvar(name)
         if not primvar or not primvar.HasValue():
             return None
-        values = primvar.ComputeFlattened()
+        values = primvar.ComputeFlattened(cls._at(primvar.GetAttr(), read))
         return (np.array(values, float), primvar.GetInterpolation()) if values is not None else None
 
     @staticmethod
@@ -116,7 +149,8 @@ class _UsdToGlb:
             total = 0
             for found in Usd.PrimRange(prim, predicate):
                 if found.IsA(UsdGeom.Mesh):
-                    counts = UsdGeom.Mesh(found).GetFaceVertexCountsAttr().Get() or []
+                    attr = UsdGeom.Mesh(found).GetFaceVertexCountsAttr()
+                    counts = attr.Get(cls._at(attr)) or []
                     total += sum(max(int(c) - 2, 0) for c in counts)
             return total
 
@@ -147,12 +181,12 @@ class _UsdToGlb:
         except Exception:  # noqa: BLE001 -- unreadable is said by the caller, by name
             return None
 
-    @staticmethod
-    def _folded(prim, children) -> Any:
+    @classmethod
+    def _folded(cls, prim, children, read: Optional[Dict[str, Dict[str, None]]] = None) -> Any:
         """The mesh a transform holding nothing else carries -- its one child,
         unmoved and childless -- written as the transform's own (glTF's node
         holds its mesh; USD's asset structure puts it a level below), or None."""
-        from pxr import Usd, UsdGeom
+        from pxr import UsdGeom
 
         if len(children) != 1 or not prim.IsA(UsdGeom.Xformable) or prim.IsA(UsdGeom.Mesh):
             return None
@@ -160,10 +194,9 @@ class _UsdToGlb:
         # Its material subsets are the mesh's own; anything else under it is content.
         if not child.IsA(UsdGeom.Mesh) or any(not c.IsA(UsdGeom.Subset) for c in child.GetAllChildren()):
             return None
-        if not _UsdToGlb._drawn(child):
+        if not cls._drawn(child):
             return None  # met on the walk, and left out there
-        local = UsdGeom.Xformable(child).GetLocalTransformation(Usd.TimeCode.Default())
-        return child if np.allclose(np.array(local, float), np.eye(4), atol=1e-12) else None
+        return child if np.allclose(cls._local(child, read), np.eye(4), atol=1e-12) else None
 
     @classmethod
     def _uv_sets(cls, stage, meshes) -> List[str]:
@@ -180,33 +213,43 @@ class _UsdToGlb:
         return sorted(found, key=lambda n: (n != "st", n))
 
     @classmethod
-    def _parts(cls, prim, uv_sets: Sequence[str]) -> List[Tuple[Any, Dict[str, np.ndarray], np.ndarray]]:
+    def _parts(
+        cls, prim, uv_sets: Sequence[str], read: Optional[Dict[str, Dict[str, None]]] = None
+    ) -> List[Tuple[Any, Dict[str, np.ndarray], np.ndarray]]:
         """``[(bound material prim or None, attributes, triangle indices)]``,
         one per ``materialBind`` subset (and one for the faces none takes):
-        each corner's attributes deduplicated into vertices."""
-        from pxr import Usd, UsdGeom, UsdShade
+        each corner's attributes deduplicated into vertices; a face its
+        ``holeIndices`` lists is no geometry. Each value is read at
+        :meth:`_at`'s time, noted in *read*."""
+        from pxr import UsdGeom, UsdShade
+
+        def get(attr):
+            return attr.Get(cls._at(attr, read))
 
         mesh = UsdGeom.Mesh(prim)
-        time = Usd.TimeCode.Default()
-        points = np.array(mesh.GetPointsAttr().Get(time) or [], float).reshape(-1, 3)
-        counts = np.array(mesh.GetFaceVertexCountsAttr().Get(time) or [], np.int64)
-        indices = np.array(mesh.GetFaceVertexIndicesAttr().Get(time) or [], np.int64)
+        points = np.array(get(mesh.GetPointsAttr()) or [], float).reshape(-1, 3)
+        counts = np.array(get(mesh.GetFaceVertexCountsAttr()) or [], np.int64)
+        indices = np.array(get(mesh.GetFaceVertexIndicesAttr()) or [], np.int64)
         if not len(points) or not len(counts):
             return []
-        left = mesh.GetOrientationAttr().Get(time) == UsdGeom.Tokens.leftHanded
+        left = get(mesh.GetOrientationAttr()) == UsdGeom.Tokens.leftHanded
         corners, face_of = cls._triangles(counts, left)
+        holes = np.array(get(mesh.GetHoleIndicesAttr()) or [], np.int64)
+        if len(holes):
+            drawn = ~np.isin(face_of, holes)
+            corners, face_of = corners[drawn], face_of[drawn]
         corner_face = np.repeat(np.arange(len(counts)), counts)
 
         columns: Dict[str, np.ndarray] = {"POSITION": points[indices]}
-        normals = cls._primvar(mesh, "normals")
+        normals = cls._primvar(mesh, "normals", read)
         if normals is None and mesh.GetNormalsAttr().HasValue():
-            normals = (np.array(mesh.GetNormalsAttr().Get(time), float), mesh.GetNormalsInterpolation())
+            normals = (np.array(get(mesh.GetNormalsAttr()), float), mesh.GetNormalsInterpolation())
         if normals is not None:
             rows = cls._per_corner(normals[0].reshape(-1, 3), normals[1], indices, corner_face)
             length = np.linalg.norm(rows, axis=1, keepdims=True)
             columns["NORMAL"] = np.where(length > 1e-12, rows / np.where(length > 1e-12, length, 1.0), [0.0, 0.0, 1.0])
         for n, name in enumerate(uv_sets):
-            uv = cls._primvar(mesh, name)
+            uv = cls._primvar(mesh, name, read)
             if uv is not None:
                 rows = cls._per_corner(uv[0].reshape(-1, 2), uv[1], indices, corner_face)
                 columns[f"TEXCOORD_{n}"] = np.column_stack([rows[:, 0], 1.0 - rows[:, 1]])  # USD's V is glTF's 1 - V
@@ -214,7 +257,7 @@ class _UsdToGlb:
         groups = []
         subsets = UsdGeom.Subset.GetGeomSubsets(mesh, UsdGeom.Tokens.face, "materialBind")
         for subset in subsets:
-            groups.append((subset.GetPrim(), np.array(subset.GetIndicesAttr().Get(time) or [], np.int64)))
+            groups.append((subset.GetPrim(), np.array(get(subset.GetIndicesAttr()) or [], np.int64)))
         rest = np.array(UsdGeom.Subset.GetUnassignedIndices(subsets, len(counts)) if subsets else range(len(counts)), np.int64)
         if len(rest):
             groups.append((prim, rest))
@@ -237,24 +280,60 @@ class _UsdToGlb:
         return parts
 
 
+    @staticmethod
+    def _packer(folder: str):
+        """``UsdMaterials.read_material``'s *pack*: the maps packed into one
+        image in *folder* (``MaterialFamilies.pack_metallic_roughness``), or
+        None -- said -- when one cannot be read (a map inside a package is no
+        file)."""
+        from pythontk.core_utils.engines.scene_export.material_record import MaterialFamilies
+
+        def pack(*maps: Optional[str], name: Optional[str] = None, reads=None) -> Optional[str]:
+            # Named by maps AND reads: two looks reading one map two ways are two packs.
+            name = name or MaterialFamilies.packed_name(*maps, unique=True, reads=reads)
+            try:
+                return MaterialFamilies.pack_metallic_roughness(*maps, output_dir=folder, name=name, reads=reads)
+            except OSError as error:
+                logger.warning(f"usd_to_glb: {error}")
+                return None
+
+        return pack
+
     @classmethod
     def usd_to_glb(cls, usd_path: str, dst: Optional[str] = None, lods: bool = True) -> str:
-        """:meth:`MeshConvert.usd_to_glb`'s work."""
-        from pythontk.file_utils.mesh_convert._images import _Images
-        from pythontk.file_utils.mesh_convert.glb.edit import GlbEdit
-        from pythontk.file_utils.mesh_convert.glb.lods import GlbLods
+        """:meth:`MeshConvert.usd_to_glb`'s work. Its scratch -- the stage's
+        LOD sets expanded (``UsdLayers.expand_lod_variants``), the maps packed
+        for glTF -- is a scoped store, removed once the GLB is written and the
+        stage released (kept, and said, when the conversion raises)."""
+        from pythontk.file_utils.temp_artifacts import TempArtifacts
         from pythontk.file_utils.usd.layers import UsdLayers
-        from pythontk.file_utils.usd.materials import UsdMaterials
 
         UsdLayers.resolve()
-        from pxr import Usd, UsdGeom, UsdLux, UsdShade, UsdSkel
-
         source = str(usd_path)
         if not os.path.isfile(source):
             raise FileNotFoundError(f"no USD stage at {usd_path}")
         dst = dst or os.path.splitext(source)[0] + ".glb"
-        read = (UsdLayers.expand_lod_variants(source) if lods else None) or source
+        with TempArtifacts.scoped("usd_to_glb") as scratch:
+            work = scratch.dir_path()
+            # The copies are written beside the root's, all inside the store.
+            read = (UsdLayers.expand_lod_variants(source, os.path.join(work, "stage.usda")) if lods else None) or source
+            return cls._convert(usd_path, read, dst, lods, work)
+
+    @classmethod
+    def _convert(cls, usd_path: str, read: str, dst: str, lods: bool, work: str) -> str:
+        """The GLB at *dst* of the stage at *read* (*usd_path*'s, its LOD sets
+        expanded where *lods*), its packed maps written into *work*. The stage
+        lives in this call alone, so it is released when it returns."""
+        from pythontk.file_utils.mesh_convert._images import _Images
+        from pythontk.file_utils.mesh_convert.glb.edit import GlbEdit
+        from pythontk.file_utils.mesh_convert.glb.lods import GlbLods
+        from pythontk.file_utils.usd.materials import UsdMaterials
+        from pxr import Usd, UsdGeom, UsdLux, UsdShade, UsdSkel
+
         stage = Usd.Stage.Open(read)  # a layer pxr cannot read raises its Tf.ErrorException
+        pack = cls._packer(work)
+        sampled: Dict[str, Dict[str, None]] = {}  # how each value with time samples was read (_at)
+        cages = set()  # the subdivision schemes written as their control cage
         predicate = Usd.TraverseInstanceProxies(Usd.PrimDefaultPredicate)
         meshes = [p for p in stage.Traverse(predicate) if p.IsA(UsdGeom.Mesh)]
         uv_sets = cls._uv_sets(stage, [UsdGeom.Mesh(p) for p in meshes])
@@ -287,7 +366,7 @@ class _UsdToGlb:
                 return sides[key]
             path = where(prim)
             if path not in looks:
-                index = UsdMaterials.read_material(prim, document, uv_sets, resolve=True)
+                index = UsdMaterials.read_material(prim, document, uv_sets, resolve=True, pack=pack)
                 looks[path] = (index, bool(index is not None and document["materials"][index].get("doubleSided")))
                 if index is not None:
                     unworn[path] = index
@@ -353,7 +432,10 @@ class _UsdToGlb:
             key = (where(prim), tuple(bound))
             if key in mesh_cache:
                 return mesh_cache[key]
-            parts = cls._parts(prim, uv_sets)
+            parts = cls._parts(prim, uv_sets, sampled)
+            scheme = UsdGeom.Mesh(prim).GetSubdivisionSchemeAttr().Get()  # uniform; catmullClark unauthored
+            if parts and scheme != UsdGeom.Tokens.none:
+                cages.add(str(scheme))
             double_sided = bool(UsdGeom.Mesh(prim).GetDoubleSidedAttr().Get())
             primitives = []
             for material, attributes, triangles in parts:
@@ -391,14 +473,13 @@ class _UsdToGlb:
                 or prim.IsA(UsdSkel.Root)
                 or prim.IsA(UsdSkel.Skeleton)
                 or prim.IsA(UsdGeom.Camera)
-                or prim.HasAPI(UsdLux.LightAPI)
                 or (prim.IsA(UsdGeom.Gprim) and not prim.IsA(UsdGeom.Mesh))  # a shape, curves, points
-            ):
+            ):  # a light is named by its path below
                 skipped.add(prim.GetTypeName())
             node: Dict[str, Any] = {"name": prim.GetDisplayName() or prim.GetName()}
             local = np.eye(4)
             if prim.IsA(UsdGeom.Xformable):
-                local = np.array(UsdGeom.Xformable(prim).GetLocalTransformation(Usd.TimeCode.Default()), float).T
+                local = cls._local(prim, sampled).T
             if parent is None:
                 local = conform @ local
             if not np.allclose(local, np.eye(4), atol=1e-12):
@@ -406,7 +487,7 @@ class _UsdToGlb:
             children = list(prim.GetFilteredChildren(predicate))
             if lods:
                 children = cls._falling_levels(children, predicate)
-            shape = prim if prim.IsA(UsdGeom.Mesh) else cls._folded(prim, children)
+            shape = prim if prim.IsA(UsdGeom.Mesh) else cls._folded(prim, children, sampled)
             if shape is not None:
                 mesh = mesh_of(shape)
                 if mesh is not None:
@@ -426,8 +507,27 @@ class _UsdToGlb:
             visit(top, None)
         if skipped:
             logger.warning(f"usd_to_glb: {usd_path} holds {', '.join(sorted(skipped))}: not carried (a node stands where each was).")
-        if stage.HasAuthoredTimeCodeRange():
-            logger.info(f"usd_to_glb: {usd_path} has time samples; the GLB is the default time, static.")
+        # Lights and records (a ``userProperties:`` value: a host's custom
+        # attribute, a data_export carrier's record) are named by path, every
+        # prim read -- one under a scope that draws nothing has no node.
+        lights, records = [], []
+        for prim in stage.Traverse(predicate):
+            if prim.HasAPI(UsdLux.LightAPI):
+                lights.append(f"{prim.GetPath()} ({prim.GetTypeName()})")
+            records.extend(str(a.GetPath()) for a in prim.GetAuthoredAttributes() if a.GetName().startswith("userProperties:"))
+        if lights:
+            logger.warning(f"usd_to_glb: {usd_path} holds lights, not carried: {', '.join(lights)}.")
+        if records:
+            logger.warning(f"usd_to_glb: {usd_path} holds records (userProperties), not carried: {', '.join(records)}.")
+        if cages:
+            logger.warning(f"usd_to_glb: {usd_path} holds {', '.join(sorted(cages))} subdivision surfaces: each written as its control cage, not subdivided.")
+        if sampled:
+            first = list(sampled.get("first sample", ()))
+            logger.warning(
+                f"usd_to_glb: {usd_path} has time samples; the GLB is static, each value read at its default"
+                + (f", or at its first sample where it has none: {', '.join(first[:3])}{', ...' if len(first) > 3 else ''}" if first else "")
+                + "."
+            )
 
         for key in ("materials", "textures", "samplers", "images", "extensionsUsed"):
             if document.get(key):

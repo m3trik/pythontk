@@ -489,8 +489,8 @@ class TestFade(unittest.TestCase):
 
     def test_it_is_what_both_producers_baked_in_any_rig_unit(self):
         """The producers evaluate the fade in their rig's unit; the model, in
-        meters from the record's lengths times ``unit_scale`` and the ramp
-        one rig unit (``source_ramp``), is the same number at every unit -- a
+        meters (the record's lengths, version 4) with a ramp of that one rig
+        unit (``source_ramp``), is the same number at every unit -- a
         centimeter Maya rig and a meter Blender rig alike."""
         rng = np.random.default_rng(5)
         for _ in range(200):

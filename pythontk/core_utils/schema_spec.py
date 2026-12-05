@@ -4,8 +4,9 @@
 
 A :class:`SchemaSpec` subclass is a normal ``@dataclass`` whose fields carry a
 little extra metadata — help text, an example value, whether the key is
-required, an optional nested sub-schema, allowed ``choices``, and an optional
-``validate`` callable — supplied through :func:`spec_field`.  From that single
+required, an optional nested sub-schema, allowed ``choices``, an optional
+``validate`` callable, and the JSON ``key`` where an open standard's own name
+is no Python name (``shadow:enable``) — supplied through :func:`spec_field`.  From that single
 definition the base derives, with no extra per-schema code:
 
 * :meth:`validate` — structural validation returning *errors* and *warnings*
@@ -50,6 +51,7 @@ import copy
 import dataclasses
 import enum
 import logging
+import math
 import os
 import types
 import typing
@@ -85,6 +87,14 @@ _OBJECT_ORIGINS = (dict, collections.abc.Mapping, collections.abc.MutableMapping
 # The JSON Schema keyword for each scalar annotation -- bool BEFORE int, which
 # it subclasses.
 _SCALARS = (("boolean", bool), ("integer", int), ("number", float), ("string", str))
+# JSON Schema's numeric range keywords (``spec_field(bounds=)``): each with the
+# test a number in range passes, and how an error names the end it missed.
+_BOUNDS = {
+    "minimum": (lambda v, end: v >= end, "below its minimum {end}"),
+    "maximum": (lambda v, end: v <= end, "above its maximum {end}"),
+    "exclusiveMinimum": (lambda v, end: v > end, "not above {end}"),
+    "exclusiveMaximum": (lambda v, end: v < end, "not below {end}"),
+}
 
 
 class SchemaError(ValueError):
@@ -237,12 +247,18 @@ class _SchemaSpecInternal(object):
         return " ".join(lines)
 
     @staticmethod
+    def _key_of(f: "dataclasses.Field") -> str:
+        """The JSON key field *f* is read and written by: its declared
+        ``key``, else its name."""
+        return (f.metadata.get(_META) or {}).get("key") or f.name
+
+    @staticmethod
     def _hints(spec: type) -> Dict[str, Any]:
-        """``{field: annotation}`` for *spec*'s fields, string annotations (a
-        module under ``from __future__ import annotations``) resolved. One that
-        cannot be resolved -- a name local to a function -- reads as ``Any``.
-        Resolved once per class (a spec does not change once defined): a
-        payload of thousands of entries asks for the same few."""
+        """``{JSON key: annotation}`` for *spec*'s fields, string annotations
+        (a module under ``from __future__ import annotations``) resolved. One
+        that cannot be resolved -- a name local to a function -- reads as
+        ``Any``. Resolved once per class (a spec does not change once
+        defined): a payload of thousands of entries asks for the same few."""
         cached = _HINTS.get(spec)
         if cached is not None:
             return cached
@@ -255,7 +271,7 @@ class _SchemaSpecInternal(object):
         resolved: Dict[str, Any] = {}
         for f in fields(spec):
             tp = hints.get(f.name, f.type)
-            resolved[f.name] = Any if isinstance(tp, str) else tp
+            resolved[_SchemaSpecInternal._key_of(f)] = Any if isinstance(tp, str) else tp
         if final:
             _HINTS[spec] = resolved
         return resolved
@@ -364,7 +380,8 @@ class _SchemaSpecInternal(object):
     def _object_schema(cls, spec: type, defs: Dict[str, Any]) -> Dict[str, Any]:
         """*spec* as a JSON Schema object: its fields' types from their
         annotations (a ``nested=`` schema from its metadata), ``help`` as each
-        description, ``choices`` as each enum, the required keys.
+        description, ``choices`` as each enum, ``bounds`` beside the type, the
+        required keys.
 
         Raises:
             SchemaError: A typed spec whose annotation and ``nested=`` name
@@ -388,6 +405,8 @@ class _SchemaSpecInternal(object):
                 fragment = dict(hinted)
             if m["choices"] is not None:
                 fragment["enum"] = list(m["choices"])
+            if m.get("bounds"):
+                fragment.update(m["bounds"])
             if m["help"]:
                 fragment["description"] = m["help"]
             if m.get("readers"):
@@ -442,6 +461,62 @@ class _SchemaSpecInternal(object):
             for arg in args:
                 if arg is not type(None) and cls._specs_in(arg):
                     return cls._pruned_value(arg, value, path, dropped)
+        return value
+
+    @staticmethod
+    def _bound_errors(meta: Dict[str, Any], value: Any) -> List[str]:
+        """How a number *value* misses its field's ``bounds``: none for a value
+        that is no number (the type check's) or a field with none; a number
+        that is not finite is in no range."""
+        bounds = meta.get("bounds")
+        if not bounds or isinstance(value, bool) or not isinstance(value, (int, float)):
+            return []
+        if not math.isfinite(value):
+            return [f"{value!r} is not a finite number"]
+        return [
+            f"{value!r} is {said.format(end=end)}"
+            for keyword, end in bounds.items()
+            for passes, said in (_BOUNDS[keyword],)
+            if not passes(value, end)
+        ]
+
+    @staticmethod
+    def _is_whole(value: Any) -> bool:
+        """Whether *value* is a float whose fractional part is zero -- an
+        integer by JSON Schema's own rule (``3.0``), as a reader in another
+        language reads it; never an infinity or a NaN."""
+        return isinstance(value, float) and value.is_integer()
+
+    @classmethod
+    def _whole_value(cls, tp: Any, value: Any) -> Any:
+        """*value* with each whole number (:meth:`_is_whole`) the annotation
+        *tp* declares an integer held as one -- a list's or a mapping's in
+        place, through ``Optional``, ``List``, ``Tuple``, ``Dict`` values and
+        nested specs; anything else, or a union of several types, as it is."""
+        if tp is int:
+            return int(value) if cls._is_whole(value) else value
+        if isinstance(tp, type) and issubclass(tp, SchemaSpec):
+            if isinstance(value, dict):
+                hints = cls._hints(tp)
+                for key in [k for k in value if k in hints]:
+                    value[key] = cls._whole_value(hints[key], value[key])
+            return value
+        origin, args = typing.get_origin(tp), typing.get_args(tp)
+        if origin in _UNION_ORIGINS:
+            options = [a for a in args if a is not type(None)]
+            return cls._whole_value(options[0], value) if len(options) == 1 else value
+        if isinstance(value, list) and (
+            origin is tuple or origin in _ARRAY_ORIGINS
+        ) and args:
+            fixed = origin is tuple and args[-1] is not Ellipsis
+            if fixed and len(value) != len(args):
+                return value
+            for i, item in enumerate(value):
+                value[i] = cls._whole_value(args[i] if fixed else args[0], item)
+            return value
+        if isinstance(value, dict) and origin in _OBJECT_ORIGINS and len(args) == 2:
+            for key in list(value):
+                value[key] = cls._whole_value(args[1], value[key])
         return value
 
     @staticmethod
@@ -560,7 +635,9 @@ class _SchemaSpecInternal(object):
             return
         for kind, py in _SCALARS:
             if tp is py:
-                ok = isinstance(value, (int, float) if py is float else py)
+                ok = isinstance(value, (int, float) if py is float else py) or (
+                    py is int and cls._is_whole(value)
+                )
                 if py is not bool and isinstance(value, bool):
                     ok = False
                 if not ok:
@@ -629,12 +706,30 @@ class SchemaSpec(_SchemaSpecInternal):
     # -- introspection ----------------------------------------------------
     @classmethod
     def _specs(cls) -> Dict[str, dict]:
-        """``{field_name: schema-metadata}`` for every spec field, in order."""
-        out: Dict[str, dict] = {}
+        """``{JSON key: schema-metadata}`` for every spec field, in order (a
+        field's declared ``key``, else its name)."""
+        return {key: m for key, (_name, m) in cls._keyed().items()}
+
+    @classmethod
+    def _keyed(cls) -> Dict[str, Tuple[str, dict]]:
+        """``{JSON key: (field name, schema-metadata)}`` for every spec field,
+        in order.
+
+        Raises:
+            SchemaError: Two fields are read by one key.
+        """
+        out: Dict[str, Tuple[str, dict]] = {}
         for f in fields(cls):
             m = f.metadata.get(_META)
-            if m is not None:
-                out[f.name] = m
+            if m is None:
+                continue
+            key = cls._key_of(f)
+            if key in out:
+                raise SchemaError(
+                    f"{cls.__name__}: fields {out[key][0]!r} and {f.name!r} "
+                    f"are both read by the key {key!r}"
+                )
+            out[key] = (f.name, m)
         return out
 
     # -- (de)serialization ------------------------------------------------
@@ -646,10 +741,10 @@ class SchemaSpec(_SchemaSpecInternal):
         Subclasses with irregular coercion (e.g. list→tuple) override this.
         """
         kwargs: Dict[str, Any] = {}
-        for name, m in cls._specs().items():
-            if name not in data:
+        for key, (name, m) in cls._keyed().items():
+            if key not in data:
                 continue
-            value = data[name]
+            value = data[key]
             schema, is_list = cls._nested_of(m)
             # Deep-copy plain values so the instance never aliases the source
             # dict (a later mutation of one must not silently rewrite the other).
@@ -681,24 +776,41 @@ class SchemaSpec(_SchemaSpecInternal):
         """
         return cls._pruned(cls, data, "", [] if dropped is None else dropped)
 
+    @classmethod
+    def whole_numbers(cls, data: Any) -> Any:
+        """*data* with each whole number a field declares an integer held as
+        one, in place (``3.0`` -> ``3``), and returned: JSON Schema's own rule
+        (a number whose fractional part is zero is an integer, as
+        :meth:`validate` admits it) read as a reader in another language
+        reads it (its generated types), so a Python reader that indexes or
+        counts by the value reads what it reads. Through ``Optional``,
+        ``List``, ``Tuple`` and ``Dict`` values and nested specs; a float
+        field's value, a fraction, a key this spec does not declare and a
+        value that is not a mapping are left as they are.
+
+        Parameters:
+            data: The payload, changed in place.
+        """
+        return cls._whole_value(cls, data)
+
     def to_dict(self) -> Dict[str, Any]:
         """Serialize to a JSON/YAML-safe ``dict``; unset optionals are omitted."""
         out: Dict[str, Any] = {}
-        for name in type(self)._specs():
+        for key, (name, _m) in type(self)._keyed().items():
             value = getattr(self, name)
             if value is None:
                 continue
             # Deep-copy so a caller mutating the serialized output can't reach
             # back into the live instance (nested schemas serialize + copy below).
             if isinstance(value, SchemaSpec):
-                out[name] = value.to_dict()
+                out[key] = value.to_dict()
             elif isinstance(value, list):
-                out[name] = [
+                out[key] = [
                     v.to_dict() if isinstance(v, SchemaSpec) else copy.deepcopy(v)
                     for v in value
                 ]
             else:
-                out[name] = copy.deepcopy(value)
+                out[key] = copy.deepcopy(value)
         return out
 
     # -- validation -------------------------------------------------------
@@ -707,9 +819,9 @@ class SchemaSpec(_SchemaSpecInternal):
         """Validate a raw ``dict`` against this schema.
 
         Errors: not-a-mapping, missing required key, bad ``choices`` value,
-        nested-schema errors, anything a field's ``validate`` callable
-        reports, and -- on a :attr:`TYPED` schema -- a value its annotation
-        does not admit.  Warnings: unrecognized top-level keys
+        a number outside its ``bounds`` (or not finite), nested-schema errors,
+        anything a field's ``validate`` callable reports, and -- on a
+        :attr:`TYPED` schema -- a value its annotation does not admit.  Warnings: unrecognized top-level keys
         (``_``-prefixed keys are reserved for annotations and skipped).
         """
         res = ValidationResult()
@@ -751,6 +863,9 @@ class SchemaSpec(_SchemaSpecInternal):
                     res.errors.append(f"{name}: expected a mapping for nested schema")
             elif cls.TYPED:
                 cls._type_errors(hints.get(name, Any), value, name, res)
+            res.errors.extend(
+                f"{name}: {e}" for e in _SchemaSpecInternal._bound_errors(m, value)
+            )
 
             validator = m["validate"]
             if validator is not None:
@@ -772,7 +887,7 @@ class SchemaSpec(_SchemaSpecInternal):
         dropped), so it is always a safe copy-me template.
         """
         out: Dict[str, Any] = {}
-        for name, m in cls._specs().items():
+        for key, (name, m) in cls._keyed().items():
             choices = m["choices"]
             if m["example"] is not MISSING:
                 # Deep-copy: the example lives in shared class metadata, so a
@@ -797,7 +912,7 @@ class SchemaSpec(_SchemaSpecInternal):
                 if not m["required"]:
                     continue
                 value = ""
-            out[name] = value
+            out[key] = value
         return out
 
     @classmethod
@@ -814,7 +929,7 @@ class SchemaSpec(_SchemaSpecInternal):
             schema, is_list = _SchemaSpecInternal._nested_of(m)
             docs.append(
                 FieldDoc(
-                    name=f.name,
+                    name=_SchemaSpecInternal._key_of(f),
                     help=m["help"],
                     required=m["required"],
                     example=example,
@@ -955,6 +1070,8 @@ class SchemaSpec(_SchemaSpecInternal):
         default: Any = MISSING,
         default_factory: Any = MISSING,
         readers: Sequence[str] = (),
+        key: Optional[str] = None,
+        bounds: Optional[Mapping[str, float]] = None,
     ):
         """A :func:`dataclasses.field` carrying schema metadata.
 
@@ -981,15 +1098,33 @@ class SchemaSpec(_SchemaSpecInternal):
                 data beyond what every reader needs, which the others ignore
                 and their generated types leave out (:meth:`json_schema`).
                 Empty: every reader.
+            key: The JSON key the field is read and written by, where an
+                open standard's own name is no Python name
+                (``"shadow:enable"``); every derived form (validation, the
+                JSON Schema, the reference, :meth:`from_dict` /
+                :meth:`to_dict`) speaks it. ``None``: the field's name.
+            bounds: The range a number value falls in, in JSON Schema's own
+                keywords (``minimum``, ``maximum``, ``exclusiveMinimum``,
+                ``exclusiveMaximum``): :meth:`validate` holds a number to
+                them, a number that is not finite failing every range, and
+                :meth:`json_schema` writes them beside the type. A value that
+                is no number is left to the type check.
 
         Raises:
             SchemaError: An extension declared required: what only some
-                readers use cannot be what every file must carry.
+                readers use cannot be what every file must carry; or a
+                *bounds* keyword that is none of JSON Schema's range keywords.
         """
         readers = (readers,) if isinstance(readers, str) else tuple(readers)
         if readers and required:
             raise SchemaError(
                 f"an extension for {', '.join(readers)} cannot be required"
+            )
+        unknown = sorted(set(bounds or ()) - set(_BOUNDS))
+        if unknown:
+            raise SchemaError(
+                f"bounds {', '.join(unknown)}: JSON Schema's range keywords are "
+                f"{', '.join(_BOUNDS)}"
             )
         meta = {
             _META: {
@@ -1000,6 +1135,8 @@ class SchemaSpec(_SchemaSpecInternal):
                 "choices": choices,
                 "validate": validate,
                 "readers": readers,
+                "key": key,
+                "bounds": dict(bounds) if bounds else None,
             }
         }
         if default is not MISSING:

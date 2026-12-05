@@ -1,0 +1,45 @@
+{
+  "about": "How USD readers draw a light on a stage whose metersPerUnit is not 1: the evidence behind UsdLightPass's stage-unit convention (UsdLightPass.STAGE_UNITS) and the readers that depart from it. Each case is a light 1 m above a white card, its irradiance E at the card's center read off the render (lambert, albedo 0.5: E = pi * pixel / 0.5), on a stage at metersPerUnit 0.01 and at 1 with every length written in that stage's units.",
+  "convention": {
+    "rule": "The reference reader ignores metersPerUnit: it takes a stage unit for a meter. A normalized light other than a DistantLight (intensity over an area in stage units squared) and a SphereLight drawn as a point (treatAsPoint, or radius 0: intensity over a distance in stage units squared) draw metersPerUnit squared as bright on a centimeter stage, so the pass writes their intensity times 1 / metersPerUnit squared. A light stated by its radiance (an area or sphere light not normalized) and a DistantLight draw alike at any metersPerUnit; the pass writes them as stated.",
+    "reader": "Arnold 7.3.4.1, its usd procedural (MtoA 5.4.5), rendered with kick",
+    "measured": "2026-12-05",
+    "cases": [
+      {"case": "sphere_norm_point", "light": {"type": "SphereLight", "normalize": true, "treatAsPoint": true, "radius": 0.0}, "E_meter_stage": 0.9999998, "centimeter_over_meter": 1.0e-4},
+      {"case": "sphere_raw_point", "light": {"type": "SphereLight", "normalize": false, "treatAsPoint": true, "radius": 0.0}, "E_meter_stage": 0.9999998, "centimeter_over_meter": 1.0e-4},
+      {"case": "sphere_norm_r5", "light": {"type": "SphereLight", "normalize": true, "radius": 0.05}, "E_meter_stage": 0.9993579, "centimeter_over_meter": 9.99999e-5},
+      {"case": "sphere_raw_r5", "light": {"type": "SphereLight", "normalize": false, "radius": 0.05}, "E_meter_stage": 0.007853976, "centimeter_over_meter": 0.9999999},
+      {"case": "sphere_raw_r5_tap", "light": {"type": "SphereLight", "normalize": false, "treatAsPoint": true, "radius": 0.05}, "E_meter_stage": 0.9999998, "centimeter_over_meter": 1.0e-4},
+      {"case": "sphere_norm_r5_tap", "light": {"type": "SphereLight", "normalize": true, "treatAsPoint": true, "radius": 0.05}, "E_meter_stage": 0.9999998, "centimeter_over_meter": 1.0e-4},
+      {"case": "spot_norm_point", "light": {"type": "SphereLight", "normalize": true, "treatAsPoint": true, "radius": 0.0, "shaping:cone:angle": 20.0}, "E_meter_stage": 0.9999998, "centimeter_over_meter": 1.0e-4},
+      {"case": "rect_norm_50", "light": {"type": "RectLight", "normalize": true, "width": 0.5, "height": 0.5}, "E_meter_stage": 0.9232966, "centimeter_over_meter": 9.999995e-5},
+      {"case": "rect_norm_50_scaled", "note": "written as 0.125 m under a scale of 4: the reader applies the prim's scale to the area", "light": {"type": "RectLight", "normalize": true, "width": 0.5, "height": 0.5}, "E_meter_stage": 0.9232966, "centimeter_over_meter": 9.999995e-5},
+      {"case": "rect_raw_50", "light": {"type": "RectLight", "normalize": false, "width": 0.5, "height": 0.5}, "E_meter_stage": 0.2308242, "centimeter_over_meter": 1.0},
+      {"case": "disk_norm_r25", "light": {"type": "DiskLight", "normalize": true, "radius": 0.25}, "E_meter_stage": 0.9411761, "centimeter_over_meter": 1.0e-4},
+      {"case": "disk_raw_r25", "light": {"type": "DiskLight", "normalize": false, "radius": 0.25}, "E_meter_stage": 0.1847995, "centimeter_over_meter": 1.0},
+      {"case": "distant", "light": {"type": "DistantLight", "normalize": true, "angle": 0.0}, "E_meter_stage": 1.0, "centimeter_over_meter": 1.0}
+    ]
+  },
+  "readers": [
+    {
+      "reader": "Arnold 7.3.4.1 usd procedural (MtoA 5.4.5)",
+      "stage_units": "follows the convention: it is its measure",
+      "departs_from_usdlux": [
+        "A normalized SphereLight draws a radiant intensity equal to its intensity (E = 1.0 at 1 m for intensity 1), four times UsdLux's definition: it normalizes by the projected disk (pi r^2), not the surface (4 pi r^2).",
+        "treatAsPoint draws a point of radius 0 whatever the radius and normalize, so a SphereLight with treatAsPoint draws like a normalized point.",
+        "A SphereLight of radius 0 not normalized draws like a normalized one (UsdLux's definition gives it no light).",
+        "A DiskLight draws its radius unscaled by its prim's transform: radius 1 under a scale of 25 on a centimeter stage drew E = 0.99990, a disk of 1 cm, against 0.941176 for the 0.25 m disk it is (measured 2026-12-05; a RectLight's scale applies).",
+        "A light's color is read as numbers in the rendering space, its colorSpace metadata unread: (1, 0.1, 0) stated lin_rec709_scene drew the same pixels in its default ACEScg rendering space as in Rec.709 (measured 2026-12-05), so render in Rec.709 to compare colors."
+      ],
+      "agrees_with_usdlux": "RectLight (0.5 m normalized: 0.92330 drawn, 0.92334 by the definition), DiskLight (1 / 1.0625 = 0.941176, exact), a SphereLight of radius 0.05 m not normalized (pi 0.05^2 = 0.0078540) and DistantLight (E = intensity)."
+    },
+    {
+      "reader": "Blender 5.1 USD import",
+      "stage_units": "differs: it converts the stage's lengths to meters by metersPerUnit and reads each light's intensity as written (equal energies imported at metersPerUnit 0.01 and 1, measured 2026-12-04), so a light the pass scaled on a centimeter stage imports 1 / metersPerUnit squared too bright",
+      "departs_from_usdlux": [
+        "A SphereLight imports as a point light of energy pi times intensity with normalize off: four times UsdLux's definition, as the reference reader draws it.",
+        "A DistantLight imports as a sun of strength 4 times its intensity."
+      ]
+    }
+  ]
+}

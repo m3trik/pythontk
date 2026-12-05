@@ -241,10 +241,10 @@ class MaterialReading(SchemaSpec):
 
     @classmethod
     def from_entry(cls, entry: Mapping[str, Any]) -> Dict[str, Any]:
-        """*entry* in this shape: itself, or, of the shape hand-offs wrote
-        before the reading (``{name, shader_type, fbx_material, objects,
-        files, slots}``, read under a notice until its release), what a
-        receiver made of it.
+        """*entry* in this shape: a copy of itself, or, of the shape hand-offs
+        wrote before the reading (``{name, shader_type, fbx_material,
+        objects, files, slots}``, read under a notice until its release),
+        what a receiver made of it.
 
         That shape's ``slots`` said which file fed a channel and never how,
         and a receiver used one only for a file whose name said no map type,
@@ -255,11 +255,13 @@ class MaterialReading(SchemaSpec):
             return dict(entry)
         from pythontk.core_utils.deprecation import Deprecation
 
-        # Its removal takes HandoffManifest.OLDEST to 3: versions 1 and 2 wrote it.
+        # Manifests 1 and 2 wrote it. HandoffManifest.OLDEST (5) refuses those
+        # documents whole, so only a caller reading an entry of its own still
+        # reaches here; the window opened 2026-12-04 and 0.29.0 shipped inside it.
         Deprecation.warn(
             "A hand-off manifest's material entry of the shape before the reading (manifest version 1 or 2)",
             "the entry an export writes now (export the scene again)",
-            remove_in="0.29.0",
+            remove_in="0.30.0",
             since="2026-12-04",
             kind="value",
         )

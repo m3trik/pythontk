@@ -25,13 +25,14 @@ from array import array
 from pathlib import Path
 from typing import Any, List, Sequence
 
-from pythontk.file_utils.mesh_convert.fbx_file import FBX_MAGIC
+from pythontk.file_utils.mesh_convert.fbx_file import FBX_MAGIC, FbxFile
 
 #: The record layout written: 7.4, 32-bit offsets (7.5 widened them to 64).
 FBX_VERSION = 7400
 
-#: FBX time units per second (``FbxTime``'s tick rate).
-FBX_TICKS_PER_SECOND = 46186158000
+#: FBX time units per second (``FbxTime``'s tick rate): the reader's, so the
+#: two never disagree.
+FBX_TICKS_PER_SECOND = FbxFile.TICKS_PER_SECOND
 
 #: The 13-byte null record that closes a nested list (and the top level).
 _SENTINEL = b"\x00" * 13

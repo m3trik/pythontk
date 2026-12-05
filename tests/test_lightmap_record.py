@@ -3,11 +3,11 @@
 """``LightmapRecord``: the ``lightmaps`` record's model, written in one shape.
 
 Both hosts' bakers publish the record and every reader takes it (the GLB
-build, unitytk's importer), so its shape is declared once. Version 3
-(2026-11-07) states each thing once -- one record-level ``unit_scale``, the
-probe's box as ``{min, max}``, no direction on a point light, and no UV set:
-the contract reads every map through the second -- and a reader reads that
-version alone.
+build, unitytk's importer), so its shape is declared once. Version 4
+(2026-12-05) is in the frame: every length in meters, +Y up, no
+``unit_scale``; it carries no light list (the highlight pass takes the
+export's lights in memory) and its probe names the environment-only map
+beside the lit one. A reader reads that version alone.
 """
 
 import copy
@@ -142,46 +142,102 @@ class TestPayload(unittest.TestCase):
     def test_the_record_is_stamped_with_its_declared_version(self):
         record = LightmapRecord.payload(OBJECTS)
         self.assertEqual(record["version"], SceneRecords.LIGHTMAPS.version)
-        self.assertEqual(SceneRecords.LIGHTMAPS.version, 3)
+        self.assertEqual(SceneRecords.LIGHTMAPS.version, 4)
         self.assertEqual(record["objects"], OBJECTS)
-        self.assertNotIn("unit_scale", record, "no lengths, no unit to state")
+        self.assertNotIn("unit_scale", record)
         self.assertNotIn("probe", record)
         self.assertNotIn("lights", record)
 
-    def test_one_unit_for_every_length_the_record_holds(self):
-        """The probe's lengths and each light's are in the file's unit, so the
-        record states that unit once -- never again on the probe or a light."""
+    def test_every_length_is_meters_in_the_frame(self):
+        """Version 4 (2026-12-05) is in the frame: the probe's position and
+        box are meters, +Y up, and the record states no unit. A producer
+        hands its lengths in its own unit with *unit_scale* (meters per unit)
+        and the payload states them in meters; its axes are its own to turn
+        upright. Added: 2026-12-05"""
+        spec = SceneRecords.LIGHTMAPS
+        self.assertTrue(spec.in_frame)
+        self.assertEqual(spec.outside_frame, "")
         record = LightmapRecord.payload(
             OBJECTS,
             probe={
-                "map": "room_Probe.exr",
+                "map": "room_Probe.hdr",
                 "position": [0, 150, 0],
+                "box": [[-200, 0, -300], [200, 280, 300]],
                 "unit_scale": 0.01,
             },
-            lights=[
-                {
-                    "type": "point",
-                    "position": [0, 300, 0],
-                    "unit_scale": 0.01,
-                }
-            ],
             unit_scale=0.01,
         )
-        self.assertEqual(record["unit_scale"], 0.01)
+        self.assertNotIn("unit_scale", record)
         self.assertNotIn("unit_scale", record["probe"])
-        self.assertNotIn("unit_scale", record["lights"][0])
+        self.assertEqual(record["probe"]["position"], [0.0, 1.5, 0.0])
+        self.assertEqual(
+            record["probe"]["box"],
+            {"min": [-2.0, 0.0, -3.0], "max": [2.0, 2.8, 3.0]},
+        )
+        self.assertNotIn("unit_scale", LightmapRecord.json_schema()["properties"])
+        self.assertNotIn("unit_scale", spec.assembly_for())
+        self.assertNotIn("unit_scale", spec.description)
 
-    def test_a_probe_or_lights_need_their_unit(self):
+    def test_lengths_default_to_meters(self):
+        record = LightmapRecord.payload(
+            OBJECTS, probe={"map": "p.hdr", "position": [0, 1.5, 0]}
+        )
+        self.assertEqual(record["probe"]["position"], [0.0, 1.5, 0.0])
+
+    def test_a_probe_needs_a_unit_it_can_measure(self):
         for unit in (None, 0, -1.0, "cm"):
             with self.subTest(unit=unit):
                 with self.assertRaises(ValueError):
                     LightmapRecord.payload(
                         OBJECTS, probe={"map": "p.exr"}, unit_scale=unit
                     )
-                with self.assertRaises(ValueError):
-                    LightmapRecord.payload(
-                        OBJECTS, lights=[{"type": "point"}], unit_scale=unit
-                    )
+
+    def test_the_record_carries_no_light_list(self):
+        """Version 4 drops ``lights``: the highlight pass takes the export's
+        lights in memory (``MeshConvert.drawn_lights``), so no record of ours
+        states a light outside UsdLux's terms. Added: 2026-12-05"""
+        import pythontk.core_utils.engines.scene_export.lightmap_record as module
+
+        self.assertNotIn("lights", LightmapRecord.json_schema()["properties"])
+        self.assertFalse(hasattr(module, "LightmapBakedLight"))
+        with self.assertRaises(TypeError):
+            LightmapRecord.payload(OBJECTS, lights=[{"type": "point"}])
+        with self.assertLogs(
+            "pythontk.core_utils.engines.scene_export", level="WARNING"
+        ) as logs:
+            pruned = SceneRecords.LIGHTMAPS.make(
+                {"objects": OBJECTS, "lights": [{"type": "point"}]}
+            ).payload
+        self.assertNotIn("lights", pruned)
+        self.assertIn("lights", "\n".join(logs.output))
+
+    def test_the_probe_names_its_environment_beside_the_lit_map(self):
+        """Once the highlight pass draws the bake's lights into the probe,
+        the record names both images: ``map`` the probe with them drawn in,
+        ``environment`` the probe before they were -- what a relight builds
+        on (``LookCapture``), never derived by subtracting the lights again.
+        An undrawn probe names no environment: its map is one. Added:
+        2026-12-05"""
+        from pythontk.core_utils.engines.scene_export.lightmap_record import (
+            LightmapProbe,
+        )
+
+        drawn = {
+            "map": "room_Probe_Lights.hdr",
+            "environment": "room_Probe.hdr",
+            "position": [0, 1, 0],
+            "box": None,
+            "highlights": [
+                {"map": "room_Probe_Highlight1.hdr", "objects": [OBJECTS[0]]}
+            ],
+        }
+        record = LightmapRecord.payload(OBJECTS, probe=drawn)
+        self.assertEqual(record["probe"]["environment"], "room_Probe.hdr")
+        self.assertEqual(record["probe"]["map"], "room_Probe_Lights.hdr")
+        self.assertEqual(SceneRecords.problems(SceneRecords.LIGHTMAPS, record), [])
+        (field,) = [f for f in LightmapProbe.describe() if f.name == "environment"]
+        self.assertFalse(field.required)
+        self.assertIn("before", field.help)
 
     def test_the_probe_box_is_min_and_max(self):
         """``[min, max]`` points arrive as the GLB carries them: ``{min, max}``."""
@@ -190,62 +246,28 @@ class TestPayload(unittest.TestCase):
                 record = LightmapRecord.payload(
                     OBJECTS,
                     probe={"map": "p.exr", "position": [0, 1, 0], "box": box},
-                    unit_scale=1.0,
                 )
                 self.assertEqual(
                     record["probe"]["box"],
                     {"min": [-1.0, 0.0, -1.0], "max": [1.0, 2.0, 1.0]},
                 )
 
-    def test_only_a_point_light_loses_its_direction(self):
-        """A point light radiates every way, so a direction on one states
-        nothing; every other type keeps its own -- an aimed light, and a type
-        no version knows yet (a directional sun): the one field dropped is the
-        one known to mean nothing. ``-0.0`` reads as ``0.0``."""
+    def test_a_negative_zero_reads_as_zero(self):
         record = LightmapRecord.payload(
-            OBJECTS,
-            lights=[
-                {
-                    "type": "point",
-                    "position": [-0.0, 2.0, 0.0],
-                    "direction": [0.0, -1.0, 0.0],
-                    "right": [1.0, 0.0, 0.0],
-                },
-                {
-                    "type": "spot",
-                    "position": [1.0, 2.0, 3.0],
-                    "direction": [0.0, -1.0, -0.0],
-                },
-                {
-                    "type": "directional",
-                    "direction": [0.0, -1.0, 0.0],
-                    "right": [-0.0, 0.0, 1.0],
-                },
-            ],
-            unit_scale=1.0,
+            OBJECTS, probe={"map": "p.exr", "position": [-0.0, 2.0, 0.0]}
         )
-        bulb, spot, sun = record["lights"]
-        self.assertNotIn("direction", bulb)
-        self.assertNotIn("right", bulb)
-        self.assertEqual(bulb["position"], [0.0, 2.0, 0.0])
-        self.assertEqual(str(bulb["position"][0]), "0.0")
-        self.assertEqual(spot["direction"], [0.0, -1.0, 0.0])
-        self.assertEqual(str(spot["direction"][2]), "0.0")
-        self.assertEqual(sun["direction"], [0.0, -1.0, 0.0])
-        self.assertEqual(sun["right"], [0.0, 0.0, 1.0])
-        self.assertEqual(str(sun["right"][0]), "0.0")
+        self.assertEqual(str(record["probe"]["position"][0]), "0.0")
 
     def test_the_callers_entries_are_not_changed(self):
         probe = {
             "map": "p.exr",
-            "position": [0, 1, 0],
-            "box": [[0, 0, 0], [1, 1, 1]],
-            "unit_scale": 1.0,
+            "position": [0, 100, 0],
+            "box": [[0, 0, 0], [100, 100, 100]],
+            "unit_scale": 0.01,
         }
-        lights = [{"type": "point", "position": [0, 1, 0], "direction": [0, -1, 0]}]
-        before = copy.deepcopy((OBJECTS, probe, lights))
-        LightmapRecord.payload(OBJECTS, probe=probe, lights=lights, unit_scale=1.0)
-        self.assertEqual((OBJECTS, probe, lights), before)
+        before = copy.deepcopy((OBJECTS, probe))
+        LightmapRecord.payload(OBJECTS, probe=probe, unit_scale=0.01)
+        self.assertEqual((OBJECTS, probe), before)
 
 
 class TestCurrent(unittest.TestCase):
@@ -256,9 +278,31 @@ class TestCurrent(unittest.TestCase):
 
     def test_what_a_producer_publishes_is_current(self):
         record = LightmapRecord.payload(
-            OBJECTS, probe={"map": "p.exr", "position": [0, 1, 0]}, unit_scale=1.0
+            OBJECTS, probe={"map": "p.exr", "position": [0, 1, 0]}
         )
         self.assertTrue(SceneRecords.LIGHTMAPS.is_current(record))
+
+    def test_a_version_3_record_is_refused_naming_the_release_that_writes_4(self):
+        """Rule 6 (scene data design): a delivered file is regenerated from
+        its scene, so a past version is refused with "export the delivery
+        again with <package> <version> or later", naming the release whose
+        writer writes the version the reader reads. Added: 2026-12-05"""
+        spec = SceneRecords.LIGHTMAPS
+        self.assertEqual(spec.since, "pythontk 0.29.0")
+        v3 = {
+            "version": 3,
+            "unit_scale": 0.01,
+            "objects": OBJECTS,
+            "probe": {"map": "p.hdr", "position": [0, 150, 0], "box": None},
+            "lights": [{"type": "point", "position": [0, 300, 0]}],
+        }
+        record, refusal = SceneRecords.accepted(spec, v3)
+        self.assertIsNone(record)
+        self.assertIn("is version 3 and this reads version 4 only", refusal)
+        self.assertTrue(
+            refusal.endswith("export the delivery again with pythontk 0.29.0 or later"),
+            refusal,
+        )
 
     def test_every_other_version_is_refused(self):
         current = SceneRecords.LIGHTMAPS.version
@@ -334,12 +378,11 @@ class TestTheTextSaysEachThingOnce(unittest.TestCase):
     def test_each_rule_is_stated_once(self):
         text = self._text()
         for phrase in (
-            "lights none of",
             "UV set",
             "in the probe's place",
             "one copy at most",
             "box projection shows them",
-            "specular only",
+            "before the bake's lights",
         ):
             with self.subTest(phrase=phrase):
                 self.assertEqual(text.count(phrase), 1, phrase)
@@ -347,7 +390,7 @@ class TestTheTextSaysEachThingOnce(unittest.TestCase):
 
     def test_no_generated_reader_is_told_of_a_field_it_does_not_hold(self):
         """Each reader's types leave out the extensions another reader is
-        served ('lights' and 'probe.highlights' are one reader's), so no help
+        served ('probe.highlights' and 'probe.environment' are one reader's), so no help
         a reader's types keep names a field they drop: a generated
         ``Probe.map`` doc named both. Added: 2026-11-07"""
         whole = LightmapRecord.json_schema()

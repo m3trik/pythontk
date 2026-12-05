@@ -13,19 +13,24 @@ One job of :class:`MeshConvert`, composed in ``_mesh_convert.py``; it reaches
 the other passes through the facade it holds (``self._mc``).
 """
 
+import contextlib
+import contextvars
 import copy
 import json
 import logging
 from typing import (
     Any,
+    Callable,
     Dict,
     Iterable,
+    Iterator,
     List,
     Mapping,
     Optional,
     Sequence,
     Set,
     Tuple,
+    Union,
 )
 
 # Eager: the channel keys below are the registry's and the handoff's own,
@@ -40,6 +45,13 @@ from pythontk.core_utils.engines.scene_export.scene_store import SceneStoreBase
 from pythontk.file_utils.mesh_convert.glb.edit import GlbEdit, GlbTarget
 
 logger = logging.getLogger(__name__)
+
+#: The refusals said in the conversion this context runs
+#: (:meth:`_Sidecar.said_once`), or ``None`` outside one: a context's own, so
+#: two conversions on two threads never silence each other.
+_SAID: "contextvars.ContextVar[Optional[Set[str]]]" = contextvars.ContextVar(
+    "mesh_convert_said", default=None
+)
 
 
 class _Sidecar:
@@ -555,9 +567,11 @@ class _Sidecar:
         ``extras``, under its key -- one layout, two containers -- unless a
         pass has already put it there (:meth:`apply_glb_animations` carries
         ``animation`` with its takes renamed), less the fields that describe
-        the FBX container (:attr:`GLB_CONTAINER_FIELDS`). Read in the schema
-        it declares (:meth:`_current_record`: another version is refused,
-        warned), so the GLB never states what the FBX's record did not.
+        the FBX container (:attr:`GLB_CONTAINER_FIELDS`). Read in the version
+        and shape it declares (:meth:`_current_record`: another is refused,
+        said -- once in a conversion, where a pass that applies the record
+        has said it already, :meth:`said_once`), so the GLB never states what
+        the FBX's record did not.
         Before :meth:`strip_fbx_records` takes the carrier away. A key in
         *skip* is not carried (a build told to leave its files out names none
         of them).
@@ -588,34 +602,112 @@ class _Sidecar:
         return carried
 
     def _current_record(self, gltf: dict, spec: RecordSpec) -> Optional[Dict[str, Any]]:
-        """*spec*'s record on *gltf*'s carrier in the schema it declares
-        (:meth:`RecordSpec.is_current`); ``None`` when the file carries none,
-        and -- warned -- when it carries another: a reader refuses rather than
-        guesses what another schema's fields mean, and the cure is a
-        re-export. Every pass that applies a record reads it here."""
-        payload = self._mc.data_export_channel(gltf, spec.key)
-        if payload is None:
-            return None
-        problems = SceneRecords.problems(spec, payload)
-        if not problems:
-            return payload
-        more = f" (+{len(problems) - 3} more)" if len(problems) > 3 else ""
-        logger.warning(
-            "%s record not applied -- %s%s; re-export the file.",
-            spec.key,
-            "; ".join(problems[:3]),
-            more,
+        """*spec*'s record on *gltf*'s carrier in the version and shape it
+        declares; ``None`` when the file carries none, and -- warned -- when
+        it carries one a reader refuses (``SceneRecords.accepted``, the one
+        sentence): a reader refuses rather than guesses what another schema's
+        fields mean. Every pass that applies a record off the carrier alone
+        reads it here; :meth:`glb_record` reads the root ``extras`` first."""
+        record, refusal = self._carrier_accepted(gltf, spec)
+        self._say(refusal)
+        return record
+
+    @staticmethod
+    @contextlib.contextmanager
+    def said_once() -> Iterator[None]:
+        """Within it -- one conversion -- each refusal a record read says
+        (:meth:`glb_record`, :meth:`_current_record`) is said once, however
+        many passes read that record: the ``animation`` record is read by the
+        prune, the manifest and the record carry, ``render_effects`` by the
+        gate, the fades and the carry. Outside one, every read says its own.
+        Nested, the outer scope holds."""
+        if _SAID.get() is not None:
+            yield
+            return
+        token = _SAID.set(set())
+        try:
+            yield
+        finally:
+            _SAID.reset(token)
+
+    @staticmethod
+    def _say(refusal: Optional[str], say: Union[bool, Callable[[str], Any]] = True) -> None:
+        """Say *refusal* where *say* points (:meth:`glb_record`'s *say*): a
+        callable is handed it; ``True`` warns it through this module's logger,
+        unless :meth:`said_once` has heard it already."""
+        if not refusal or not say:
+            return
+        if callable(say):
+            say(refusal)
+            return
+        said = _SAID.get()
+        if said is not None:
+            if refusal in said:
+                return
+            said.add(refusal)
+        logger.warning(refusal)
+
+    def _carrier_accepted(
+        self, gltf: dict, spec: RecordSpec, reader: str = "pythontk", shape: bool = True
+    ) -> Tuple[Optional[Any], Optional[str]]:
+        """``SceneRecords.accepted`` of *spec*'s channel on *gltf*'s carrier,
+        as the converter wrote it (:meth:`_channel`)."""
+        found = self._channel(gltf, spec.key)
+        return SceneRecords.accepted(
+            spec, found[1] if found else None, reader=reader, shape=shape
         )
+
+    def glb_record(
+        self,
+        gltf: dict,
+        item: Union[RecordSpec, str],
+        *,
+        say: Union[bool, Callable[[str], Any]] = True,
+        reader: str = "pythontk",
+        shape: bool = True,
+        carrier: bool = True,
+    ) -> Optional[Dict[str, Any]]:
+        spec = SceneRecords.resolve(item)
+        refusal = None
+        extras = gltf.get("extras") if isinstance(gltf, Mapping) else None
+        if spec.glb_verbatim and isinstance(extras, Mapping):
+            # The record itself rides the root, never its text (as glb_block
+            # reads it): text there is no block.
+            block = extras.get(spec.key)
+            if block is not None and not isinstance(block, (str, bytes)):
+                record, refusal = SceneRecords.accepted(
+                    spec, block, reader=reader, shape=shape
+                )
+                if record is not None:
+                    return record
+        # Before the carry -- or past a root copy a reader refuses -- the
+        # carrier's; where it holds one, its refusal is the one said.
+        if carrier:
+            record, said = self._carrier_accepted(gltf, spec, reader, shape)
+            if record is not None:
+                return record
+            refusal = said or refusal
+        self._say(refusal, say)
         return None
 
-    def data_export_channel(self, gltf: dict, key: str) -> Optional[Any]:
+    def _channel(self, gltf: dict, key: str) -> Optional[Tuple[dict, Any]]:
+        """``(node, value)``: the carrier holding *gltf*'s *key* channel
+        (:meth:`_data_export_carrier`) and the value as written -- its JSON
+        text, as FBX2glTF transcribes a user property -- or ``None`` where no
+        carrier holds one."""
         found = self._data_export_carrier(gltf, key)
         if found is None:
             return None
         node, props = found
         entry = props[key]
         # FBX2glTF wraps each property as {"type": ..., "value": ...}.
-        raw = entry.get("value") if isinstance(entry, dict) else entry
+        return node, (entry.get("value") if isinstance(entry, dict) else entry)
+
+    def data_export_channel(self, gltf: dict, key: str) -> Optional[Any]:
+        found = self._channel(gltf, key)
+        if found is None:
+            return None
+        node, raw = found
         if isinstance(raw, str) and not raw.strip():
             # A producer with nothing to publish CLEARS its channel to "" rather
             # than deleting the attribute, so an empty string is "absent", not

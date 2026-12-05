@@ -15,7 +15,10 @@ spans, and the terms of its fade (``falloff_power``, ``fade_height``,
 ``source_ramp``), which every reader evaluates each frame
 (``ShadowProjection.fade``). The projected silhouette is an optional
 extension (:class:`ShadowPlaneSilhouette`, read by the GLB's readers alone);
-a reader without it draws the horizon.
+a reader without it draws the horizon. Version 4: in the frame -- every
+length in meters, +Y up, no ``unit_scale`` -- the ground lift and the source
+ramp lengths in meters (:attr:`ShadowRecord.GROUND_LIFT`,
+:attr:`ShadowRecord.SOURCE_RAMP`).
 
 They are typed :class:`~pythontk.SchemaSpec` declarations, so this one
 definition validates a payload (``ShadowRecord.validate(payload)``),
@@ -23,7 +26,7 @@ publishes its JSON Schema, and is what ``m3trik/scripts/sync_scene_records.py``
 generates the WebXR runtime's JSDoc typedefs and unitytk's C# record types
 from -- a field renamed here fails their checks until they are regenerated.
 Every plane field is required unless it says otherwise: both rigs write each
-one. Change a field together with its producers (mayatk's and blendertk's
+one, in meters. Change a field together with its producers (mayatk's and blendertk's
 ``ShadowRig.plane_record``, ``ShadowHorizon.record`` for the horizon block)
 and bump the record's declared version.
 """
@@ -99,14 +102,14 @@ class ShadowHorizonLayout(SchemaSpec):
     bounds: _Vec4 = _field(
         help=(
             "The footprint the map covers, [a0, a1, b0, b1] along frame_a and "
-            "frame_b from the contact node, in the record's unit."
+            "frame_b from the contact node, in meters."
         ),
         required=True,
     )
     height_scale: float = _field(
         help=(
             "The height above the ground a 16-bit channel value of 65535 "
-            "stands for, in the record's unit."
+            "stands for, in meters."
         ),
         required=True,
     )
@@ -198,7 +201,7 @@ class ShadowPlane(SchemaSpec):
     contact: str = _field(
         help=(
             "The name of the node the shadow is anchored to, at the footprint's "
-            "centre on the target's underside, or an empty string when it has none."
+            "center on the target's underside, or an empty string when it has none."
         ),
         required=True,
         default="",
@@ -219,8 +222,8 @@ class ShadowPlane(SchemaSpec):
     )
     source_size: float = _field(
         help=(
-            "A positional source's diameter, in the record's unit, which softens "
-            "the shadow's edge (0 for a sharp edge, and for a directional source)."
+            "A positional source's diameter, in meters, which softens the "
+            "shadow's edge (0 for a sharp edge, and for a directional source)."
         ),
         required=True,
         default=0.0,
@@ -242,7 +245,7 @@ class ShadowPlane(SchemaSpec):
         default=False,
     )
     ground: float = _field(
-        help="The ground plane's height along the up axis, in the record's unit.",
+        help="The ground plane's height along the up axis, in meters.",
         required=True,
         default=0.0,
     )
@@ -250,13 +253,13 @@ class ShadowPlane(SchemaSpec):
     radius: float = _field(
         help=(
             "The target's footprint radius (half its footprint's diagonal), in "
-            "the record's unit."
+            "meters."
         ),
         required=True,
         default=0.5,
     )
     height: float = _field(
-        help="The target's height above its contact, in the record's unit.",
+        help="The target's height above its contact, in meters.",
         required=True,
         default=1.0,
     )
@@ -292,7 +295,7 @@ class ShadowPlane(SchemaSpec):
     fade_height: float = _field(
         help=(
             "The target's rise above the ground at which its shadow has faded "
-            "out, in the record's unit."
+            "out, in meters."
         ),
         required=True,
         default=2.0,
@@ -300,13 +303,12 @@ class ShadowPlane(SchemaSpec):
     source_ramp: float = _field(
         help=(
             "The source's height over the contact at which the shadow is all "
-            "in, in the record's unit: the fade ramps in from none with the "
-            "source at the contact's height -- the ramp the plane's producer "
-            "previews (one unit of its rig: 0.01 in a metre record of a "
-            "centimetre rig); over 0."
+            "in, in meters: the fade ramps in from none with the source at "
+            "the contact's height (0.01, one centimeter, as every rig writes "
+            "it); over 0."
         ),
         required=True,
-        default=1.0,
+        default=0.01,
         validate=_ShadowRecordInternal.positive,
     )
     horizon: ShadowPlaneHorizon = _field(
@@ -326,26 +328,30 @@ class ShadowPlane(SchemaSpec):
 
 @dataclass
 class ShadowRecord(SchemaSpec):
-    """The ``shadows`` record's payload: the export's shadow planes, and the
-    unit their lengths are in."""
+    """The ``shadows`` record's payload: the export's shadow planes, every
+    length in meters, +Y up (the frame)."""
 
     TYPED = True
     #: The rigs' types (:data:`RIG_TYPES`), on the root-exposed class the DCC
     #: rigs read them from (``ptk.ShadowRecord.RIG_TYPES``). A class constant,
     #: never a field: it carries no annotation.
     RIG_TYPES = RIG_TYPES
+    #: How far over its ground a plane's quad sits, in meters (0.1 mm): what
+    #: keeps it off the ground it lies on, whatever unit the scene was saved
+    #: in. Quoted by the record's placement text; every rig and reader lifts
+    #: by it.
+    GROUND_LIFT = 0.0001
+    #: The source's rise over the contact the fade ramps in over, in meters
+    #: (one centimeter): what every rig writes as a plane's ``source_ramp``.
+    SOURCE_RAMP = 0.01
 
     version: int = _field(
         help=(
             "The record's schema version (SceneRecords.SHADOWS.version); a "
             "reader reads the version it knows and refuses any other -- a "
-            "version 2 record (a plane's 'type', its silhouette's image on "
-            "the plane, no fade terms) is re-exported."
+            "version 3 record (lengths in a unit of its own, a ramp counted "
+            "in it) is exported again."
         ),
-        required=True,
-    )
-    unit_scale: float = _field(
-        help="Metres per unit of every length in the record (0.01 for centimetres).",
         required=True,
     )
     planes: List[ShadowPlane] = _field(
@@ -367,15 +373,16 @@ class ShadowRecord(SchemaSpec):
     ) -> float:
         """The fade one plane of the record draws with its contact at
         *contact* and its source at *light* (or shining along *direction*):
-        ``ShadowProjection.fade`` over the plane's terms, every length in the
-        record's unit times *unit_scale* -- what each reader evaluates every
-        frame. A plane whose contact or source does not resolve (*contact*
-        None, or neither *light* nor *direction*) draws at its intensity.
+        ``ShadowProjection.fade`` over the plane's terms, which are meters --
+        what each reader evaluates every frame. A plane whose contact or
+        source does not resolve (*contact* None, or neither *light* nor
+        *direction*) draws at its intensity.
 
         Parameters:
-            plane: One entry of the record's ``planes``.
-            unit_scale: The record's meters per unit.
-            contact, light: Points in the record's unit, *up* vertical.
+            plane: One entry of the record's ``planes`` (its lengths meters).
+            unit_scale: Meters per unit of *contact* and *light*, as a host
+                reads them in its own unit; 1.0 for points in meters.
+            contact, light: Points, *up* vertical.
             direction: The way a directional source shines (any length).
             up: The vertical axis of the points (1 Y-up, 2 Z-up).
 
@@ -390,9 +397,9 @@ class ShadowRecord(SchemaSpec):
         return ShadowProjection.fade(
             [float(v) * m for v in contact],
             None if light is None else [float(v) * m for v in light],
-            float(plane.get("ground", 0.0)) * m,
-            float(plane.get("radius", 0.5)) * m,
-            height * m,
+            float(plane.get("ground", 0.0)),
+            float(plane.get("radius", 0.5)),
+            height,
             up=up,
             direction=direction,
             max_stretch=float(
@@ -402,8 +409,8 @@ class ShadowRecord(SchemaSpec):
             falloff_power=float(
                 plane.get("falloff_power", ShadowProjection.DEFAULT_FALLOFF_POWER)
             ),
-            fade_height=float(plane.get("fade_height", 2.0 * height)) * m,
-            source_ramp=float(plane.get("source_ramp", 1.0)) * m,
+            fade_height=float(plane.get("fade_height", 2.0 * height)),
+            source_ramp=float(plane.get("source_ramp", ShadowRecord.SOURCE_RAMP)),
         )
 
     @staticmethod

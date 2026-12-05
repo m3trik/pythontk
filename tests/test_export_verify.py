@@ -13,6 +13,7 @@ Run with:
 """
 
 import json
+import math
 import os
 import shutil
 import struct
@@ -59,12 +60,17 @@ def build_glb(
     hold_frames: float = 0.0,
     hold_moves: bool = False,
     record_clips=None,
+    record_version=None,
+    record_on_carrier: bool = False,
 ) -> str:
     """Write a tiny, valid GLB: two nodes, one clip, one skin, two images.
 
     *record_fps* carries the ``animation`` record in the root ``extras``, as
     the conversion carries it: the scene's rate and one shot per name of
-    *record_clips* (default: the one clip's)."""
+    *record_clips* (default: the one clip's), in *record_version* (default:
+    the declared one) -- or, with *record_on_carrier*, as its JSON text on a
+    ``data_export`` carrier node alone, as FBX2glTF transcribes it before the
+    carry."""
     bin_parts = []
     views = []
     accessors = []
@@ -167,13 +173,19 @@ def build_glb(
         gltf["scenes"][0]["nodes"].append(len(gltf["nodes"]) - 1)
         gltf["skins"][0]["skeleton"] = len(gltf["nodes"]) - 1
     if record_fps is not None:
-        gltf["extras"] = {
-            SceneRecords.SHOTS.key: {
-                "version": SceneRecords.SHOTS.version,
-                "fps": record_fps,
-                "shots": [{"clip": name} for name in record_clips or [clip_name]],
-            }
+        record = {
+            "version": record_version or SceneRecords.SHOTS.version,
+            "fps": record_fps,
+            "shots": [{"clip": name} for name in record_clips or [clip_name]],
         }
+        if record_on_carrier:
+            props = {SceneRecords.SHOTS.key: {"type": "eFbxString", "value": json.dumps(record)}}
+            gltf["nodes"].append(
+                {"name": "data_export", "extras": {"fromFBX": {"userProperties": props}}}
+            )
+            gltf["scenes"][0]["nodes"].append(len(gltf["nodes"]) - 1)
+        else:
+            gltf["extras"] = {SceneRecords.SHOTS.key: record}
 
     json_chunk = _pad4(json.dumps(gltf).encode("utf-8"), b" ")
     bin_chunk = _pad4(b"".join(bin_parts), b"\x00")
@@ -646,6 +658,31 @@ class TestGlbReader(_FixtureCase):
         end = 88 / 30.0  # frame 88 at 30 fps: not exactly representable
         reader = GlbReader.load(build_glb(self.path("stepkey.glb"), clip_end=end))
         self.assertEqual(reader.sample("Shot_1", "arm", "scale", end), (3.0, 3.0, 3.0))
+
+    def test_sample_rotation_is_a_slerp_along_the_shorter_arc(self):
+        """glTF interpolates a LINEAR rotation spherically, the shorter way
+        round. Component by component, a 90 degree key read halfway came back
+        at 0.92 of unit length, and a key stored as its negative (the same
+        rotation) swung through the long way."""
+        half = math.sqrt(0.5)
+        want = (0.0, 0.0, math.sin(math.radians(22.5)), math.cos(math.radians(22.5)))
+        for label, end in (
+            ("90 degrees about z", (0.0, 0.0, half, half)),
+            ("the same key, negated", (0.0, 0.0, -half, -half)),
+        ):
+            with self.subTest(label):
+                reader = GlbReader.__new__(GlbReader)
+                reader.animation = lambda key: {
+                    "channels": [{"sampler": 0, "target": {"node": 0, "path": "rotation"}}],
+                    "samplers": [{"input": 0, "output": 1}],
+                }
+                reader.accessor = lambda i, end=end: (
+                    [(0.0,), (1.0,)] if i == 0 else [(0.0, 0.0, 0.0, 1.0), end]
+                )
+                got = reader.sample(0, 0, "rotation", 0.5)
+                self.assertAlmostEqual(math.sqrt(sum(c * c for c in got)), 1.0, places=6)
+                # q and -q are one rotation: compare by |dot|.
+                self.assertAlmostEqual(abs(sum(a * b for a, b in zip(got, want))), 1.0, places=6)
 
     def test_world_position_composes_parent(self):
         # arm rides root's static +1 Y; at t=0.25 its own X is 1.0.
@@ -1622,8 +1659,12 @@ class TestExportVerifier(_FixtureCase):
         )
         self.assertEqual([r.status for r in report.rows], [FAIL] * 3, report.summary())
         for row in report.rows:
-            self.assertIn("version 1", row.detail)
-            self.assertIn("re-export", row.detail)
+            self.assertIn(
+                f"the delivery's {SceneRecords.SHOTS.key} record is version 1 and this "
+                f"reads version {SceneRecords.SHOTS.version} only: nothing of it is read; "
+                "export the delivery again",
+                row.detail,
+            )
 
     # ---- the rate the record states (2026-11-05) ---------------------------
 
@@ -1683,6 +1724,68 @@ class TestExportVerifier(_FixtureCase):
         plain = build_glb(self.path("plain.glb"))
         report = ExportVerifier(glb=plain, sidecar=None).run(["check_glb_shot_clips"])
         self.assertEqual([r.status for r in report.rows], [SKIP])
+
+    def test_a_glb_record_of_another_version_fails_the_gates_that_read_it(self):
+        """The GLB's ``animation`` record of another version was passed over
+        in silence: the shot-clip gate SKIPped as if the file carried none and
+        the rate gate held nothing to the FBX. Each gate reading it FAILs with
+        the one sentence every reader says (``SceneRecords.accepted``), as the
+        sidecar's record does. Added: 2026-12-04"""
+        spec = SceneRecords.SHOTS
+        glb = build_glb(self.path("asset.glb"), record_fps=30.0, record_version=spec.version - 1)
+        refusal = (
+            f"the delivery's {spec.key} record is version {spec.version - 1} and this reads "
+            f"version {spec.version} only: nothing of it is read; export the delivery again"
+        )
+        report = ExportVerifier(glb=glb, sidecar=None).run(["check_glb_shot_clips"])
+        self.assertEqual([(r.status, r.detail) for r in report.rows], [(FAIL, refusal)])
+        report = ExportVerifier(glb=glb, fbx=self._rated_fbx(), sidecar=None).run(
+            ["check_animation_rate"]
+        )
+        self.assertEqual(
+            [(r.status, r.detail) for r in report.rows],
+            [(FAIL, f"the GLB's record: {refusal}")],
+        )
+
+    def test_a_record_only_a_carrier_holds_is_not_what_a_viewer_reads(self):
+        """The gates hold what a viewer of the GLB reads: the root extras'
+        record alone (the WebXR viewer reads nothing else). A GLB whose
+        ``animation`` record rode only a converted carrier PASSed both gates,
+        read through the carrier fallback a build's passes use, while a
+        viewer gets no record from it. Added: 2026-12-04"""
+        glb = build_glb(self.path("asset.glb"), record_fps=30.0, record_on_carrier=True)
+        report = ExportVerifier(glb=glb, sidecar=None).run(["check_glb_shot_clips"])
+        self.assertEqual(
+            [(r.status, r.detail) for r in report.rows],
+            [(SKIP, f"no extras.{SceneRecords.SHOTS.key} record")],
+        )
+        report = ExportVerifier(glb=glb, fbx=self._rated_fbx(), sidecar=None).run(
+            ["check_animation_rate"]
+        )
+        self.assertEqual(
+            [(r.status, r.detail) for r in report.rows], [(SKIP, "no record states a rate")]
+        )
+
+    def test_a_sidecar_record_a_reader_refuses_fails_the_rate_gate(self):
+        """The sidecar's ``animation`` record of another version is no rate
+        a reader reads: the gate FAILs with the one sentence every reader
+        says, named as the sidecar's, beside the GLB's record it still
+        holds to the FBX. Added: 2026-12-04"""
+        spec = SceneRecords.SHOTS
+        build_sidecar(self.path(".asset.scene_data.json"), ["Shot_1"], version=spec.version - 1)
+        glb = build_glb(self.path("asset.glb"), record_fps=30.0)
+        report = ExportVerifier(glb=glb, fbx=self._rated_fbx()).run(["check_animation_rate"])
+        self.assertEqual(
+            [(r.status, r.detail) for r in report.rows],
+            [
+                (
+                    FAIL,
+                    f"the sidecar's record: the delivery's {spec.key} record is version "
+                    f"{spec.version - 1} and this reads version {spec.version} only: "
+                    "nothing of it is read; export the delivery again",
+                )
+            ],
+        )
 
     def test_the_retired_clip_origin_gate_is_gone(self):
         """No clip is cut from a whole-timeline stack, so there is no origin
@@ -2300,9 +2403,17 @@ class TestFbxRenderEffectsGate(_FixtureCase):
 
     def test_a_version_1_record_fails_naming_its_fix(self):
         rows = self._rows({"version": 1, "fps": 30.0, "tracks": []}, ["Crate__opacity"])
-        self.assertEqual(len(rows), 1)
-        self.assertEqual(rows[0][0], FAIL)
-        self.assertIn("re-export", rows[0][1])
+        self.assertEqual(
+            rows,
+            [
+                (
+                    FAIL,
+                    f"the delivery's {SceneRecords.VISIBILITY.key} record is version 1 and "
+                    f"this reads version {SceneRecords.VISIBILITY.version} only: nothing of "
+                    "it is read; export the delivery again",
+                )
+            ],
+        )
 
     def test_a_file_with_no_effect_skips(self):
         self.assertEqual(self._rows(None), [(SKIP, "the FBX carries no render effect")])

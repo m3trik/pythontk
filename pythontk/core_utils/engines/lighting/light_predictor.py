@@ -148,9 +148,9 @@ class LightPredictor:
     def lights(self, mix: LightMix) -> List[Dict[str, Any]]:
         """The mix's lights, as the deliverable draws them into its probe's highlight copies.
 
-        Each active light layer's own lights (its ``lights``: the lightmap
-        record's form, baked white at the layer's gain), at the layer's weight
-        and tinted by its colour temperature -- as its frame is -- times the
+        Each active light layer's own lights (its ``lights``: the form the
+        highlight pass draws, baked white at the layer's gain), at the layer's
+        weight and tinted by its color temperature -- as its frame is -- times the
         layer's specular scale (:meth:`LightMix.specular`: these lights light
         only highlights, so it softens them and leaves the bake alone). What an
         exact frame lights (``LookCapture.exact``), so it shows what ships.

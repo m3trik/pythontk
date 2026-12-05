@@ -1464,6 +1464,13 @@ class _GltfToFbx(object):
         for channel in anim.get("channels") or []:
             target = channel.get("target") or {}
             node, path = target.get("node"), target.get("path")
+            if path == "pointer":  # a material's or a light's property: no curve is written for it
+                pointer = (target.get("extensions") or {}).get("KHR_animation_pointer") or {}
+                self._skip(
+                    "animated properties (KHR_animation_pointer)",
+                    str(pointer.get("pointer") or "?"),
+                )
+                continue
             if node not in self.model_ids:
                 continue
             if path not in ("translation", "rotation", "scale"):

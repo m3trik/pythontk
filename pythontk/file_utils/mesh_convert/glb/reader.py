@@ -401,11 +401,13 @@ class GlbReader(_GlbReaderInternal):
     ) -> Optional[Tuple[float, ...]]:
         """Evaluate one channel at *time* seconds, or ``None`` when absent.
 
-        LINEAR interpolates; STEP holds the previous key; CUBICSPLINE reads
-        the value row (``values[1::3]``, matching :class:`GlbClips`) and
-        interpolates it linearly — tangential easing is not reconstructed,
-        which is exact at the keys and conservative between them. Times
-        outside the sampled range clamp to the end keys.
+        LINEAR interpolates -- a ``rotation`` spherically, along the shorter
+        arc, as glTF states (:meth:`Quaternion.slerp`); STEP holds the
+        previous key; CUBICSPLINE reads the value row (``values[1::3]``,
+        matching :class:`GlbClips`) and interpolates it the LINEAR way --
+        tangential easing is not reconstructed, which is exact at the keys and
+        conservative between them. Times outside the sampled range clamp to
+        the end keys.
         """
         anim = self.animation(key)
         index = self.node_index(node) if isinstance(node, str) else node
@@ -449,6 +451,8 @@ class GlbReader(_GlbReaderInternal):
                 return tuple(values[at])
             lo = hi - 1
             u = (time - flat[lo]) / (flat[hi] - flat[lo])
+            if path == "rotation":
+                return Quaternion.slerp(values[lo], values[hi], u)
             return tuple(a + (b - a) * u for a, b in zip(values[lo], values[hi]))
         return None
 

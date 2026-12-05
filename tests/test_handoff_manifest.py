@@ -67,9 +67,9 @@ class TestReading(_SidecarCase):
     """Reading is tolerant: a damaged sidecar never costs a landed payload."""
 
     def test_reads_the_sections(self):
-        self.write_sidecar({"version": 1, "materials": [{"name": "M"}]})
+        self.write_sidecar({"version": HandoffManifest.VERSION, "materials": [{"name": "M"}]})
         m = HandoffManifest.read(self.payload)
-        self.assertEqual(m.version, 1)
+        self.assertEqual(m.version, HandoffManifest.VERSION)
         self.assertEqual(m.get(HandoffManifest.MATERIALS), [{"name": "M"}])
 
     def test_accepts_the_sidecar_path_as_well_as_the_payload(self):
@@ -126,8 +126,51 @@ class TestVersions(_SidecarCase):
     """A reader says which versions it reads, and refuses any other by number."""
 
     def test_the_version_every_producer_writes(self):
-        self.assertEqual(HandoffManifest.VERSION, 4)
+        self.assertEqual(HandoffManifest.VERSION, 5)
         self.assertLessEqual(HandoffManifest.OLDEST, HandoffManifest.VERSION)
+
+    def test_a_version_4_sidecar_is_refused(self):
+        """Its lights are a host's watts: built as statements they would be wrong."""
+        self.write_sidecar({"version": 4, "lights": [{"name": "key", "energy": 1000.0}]})
+        m = HandoffManifest.read(self.payload)
+        self.assertIn("4", m.refused or "")
+        self.assertFalse(m.carries("lights"))
+
+    def test_an_older_sidecar_names_the_sender_and_the_release_that_writes_this(self):
+        """A version below :attr:`OLDEST` was sent by an older toolkit: the cure
+        is on the sending side, a hand-off written by the release that writes
+        the oldest version this reads -- never "update this side", which is
+        already the newer one. Added: 2026-12-05"""
+        self.assertEqual(HandoffManifest.OLDEST_RELEASE, "pythontk 0.29.0")
+        for version in (HandoffManifest.OLDEST - 1, 1):
+            self.write_sidecar({"version": version, "materials": [{"name": "M"}]})
+            refused = HandoffManifest.read(self.payload).refused
+            self.assertIn(f"version {version}", refused)
+            self.assertIn(f"{HandoffManifest.OLDEST} to {HandoffManifest.VERSION}", refused)
+            self.assertIn("sent by an older toolkit", refused)
+            self.assertIn("export the hand-off again with pythontk 0.29.0 or later", refused)
+            self.assertNotIn("update", refused)
+            self.assertTrue(refused.endswith("."), refused)
+
+    def test_a_newer_sidecar_says_update_this_reader(self):
+        """A version above :attr:`VERSION` was sent by a newer toolkit: this side
+        updates. Added: 2026-12-05"""
+        self.write_sidecar({"version": HandoffManifest.VERSION + 1, "materials": [{"name": "M"}]})
+        refused = HandoffManifest.read(self.payload).refused
+        self.assertIn("sent by a newer toolkit", refused)
+        self.assertIn("update the toolkit on this side", refused)
+        self.assertNotIn("export the hand-off again", refused)
+        self.assertTrue(refused.endswith("."), refused)
+
+    def test_a_version_that_is_no_number_names_no_age(self):
+        """Not a whole number: nothing says which side is older, so the cure is a
+        fresh hand-off, as a delivery's record refuses one. Added: 2026-12-05"""
+        for version in ("5", 2.5, True):
+            self.write_sidecar({"version": version, "materials": [{"name": "M"}]})
+            refused = HandoffManifest.read(self.payload).refused
+            self.assertIn("export the hand-off again with pythontk 0.29.0 or later", refused, repr(version))
+            self.assertNotIn("older", refused)
+            self.assertNotIn("newer", refused)
 
     def test_a_version_this_reader_reads_is_not_refused(self):
         for version in range(HandoffManifest.OLDEST, HandoffManifest.VERSION + 1):
@@ -214,10 +257,10 @@ class TestBuildAndWrite(_SidecarCase):
 
     def test_write_round_trips_through_read(self):
         HandoffManifest.build(
-            version=2, format=HandoffManifest.FORMAT_PATHS, instances=[["a", "b"]]
+            version=HandoffManifest.VERSION, format=HandoffManifest.FORMAT_PATHS, instances=[["a", "b"]]
         ).write(self.payload)
         m = HandoffManifest.read(self.payload)
-        self.assertEqual(m.version, 2)
+        self.assertEqual(m.version, HandoffManifest.VERSION)
         self.assertEqual(m.format, "paths")
         self.assertEqual(m[HandoffManifest.INSTANCES], [["a", "b"]])
 

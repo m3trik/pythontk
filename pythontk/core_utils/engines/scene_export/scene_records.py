@@ -85,6 +85,7 @@ from typing import (
     Union,
 )
 
+from pythontk.core_utils.handoff.manifest import HandoffManifest
 from pythontk.iter_utils._iter_utils import IterUtils
 
 logger = logging.getLogger(__name__)
@@ -271,6 +272,41 @@ def _declared(key: str, shape: Any, body: Dict[str, Any]) -> Dict[str, Any]:
             ", ".join(fields),
         )
     return body
+
+
+def _whole(value: Any) -> Optional[int]:
+    """*value* as the whole number a version is, or ``None``: an integer,
+    or a float whose fractional part is zero (``3.0``: JSON Schema's own
+    rule, as a reader in another language reads it); never a boolean,
+    though Python counts one an integer."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float) and value.is_integer():
+        return int(value)
+    return None
+
+
+def _finite_json(where: str, payload: Any) -> str:
+    """*payload* as JSON text (``default=str``, as :meth:`RecordSpec.encode`
+    writes it), refusing a number that is not finite: JSON has no NaN or
+    Infinity, and a deliverable's readers (a C# importer, the browser's
+    ``JSON.parse``) refuse the whole record for one -- in a GLB's JSON
+    chunk, the whole file.
+
+    Raises:
+        ValueError: *payload* holds a NaN or an Infinity, said under *where*.
+            A payload json refuses for another reason raises as itself.
+    """
+    try:
+        return json.dumps(payload, default=str, allow_nan=False)
+    except ValueError:
+        json.dumps(payload, default=str)  # any other fault raises as itself
+        raise ValueError(
+            f"{where}: a number in the record is not finite (NaN or "
+            "Infinity), which JSON cannot carry."
+        ) from None
 
 
 class _Unknown:
@@ -490,6 +526,19 @@ class RecordSpec:
         in_frame: Whether this version states its values in
             :attr:`SceneRecords.FRAME`; a record moves into it with a
             version of its own, and until then its assembly states its units.
+        outside_frame: What this version states outside the frame, which
+            its next version moves into it (the field that says otherwise
+            leaving then): ``""`` for a record in the frame, or one nothing
+            of which is known to depart. Rendered in the reference's frame
+            column (``x-outside-frame``).
+        usd: What a USD export carries for a deliverable record: the USD
+            schema it is written as, else ``"not carried"`` and why (a USD
+            export carries no record of ours as such). Rendered as the
+            reference's USD column (``x-usd``).
+        since: The release whose writer writes this version, ``"<package>
+            <version>"``: a reader refuses a past version of the record
+            naming it (``"export the delivery again with pythontk 0.29.0 or
+            later"``, :meth:`SceneRecords.accepted`); ``""`` names none.
     """
 
     key: str
@@ -517,6 +566,9 @@ class RecordSpec:
     clauses: Tuple[Clause, ...] = ()
     nodes: Optional[Tuple[str, Union[str, Tuple[str, ...]]]] = None
     in_frame: bool = False
+    outside_frame: str = ""
+    usd: str = ""
+    since: str = ""
 
     def narrowed(self, payload: Any, nodes: Iterable[str]) -> Any:
         """*payload* with only the entries (:attr:`nodes`) describing a node
@@ -580,13 +632,19 @@ class RecordSpec:
                 f"{self.key!r} is transient, so it is produced for every write: "
                 "declare it Kind.DERIVED."
             )
+        if self.in_frame and self.outside_frame:
+            raise ValueError(
+                f"{self.key!r} is in the frame, so nothing of it departs: drop "
+                "outside_frame, or declare in_frame False until its next version."
+            )
 
     def is_current(self, payload: Any) -> bool:
         """Whether *payload* is this record in the schema this declaration
         describes -- the one a reader reads. An older payload is refused as a
         newer one is: a file written before the current schema is re-exported,
-        never read through a branch for its shape."""
-        return isinstance(payload, Mapping) and payload.get("version") == self.version
+        never read through a branch for its shape. Its version is a whole
+        number (:func:`_whole`): ``3.0`` is 3, a boolean none."""
+        return isinstance(payload, Mapping) and _whole(payload.get("version")) == self.version
 
     @property
     def path_keys(self) -> Optional[Tuple[str, ...]]:
@@ -637,8 +695,17 @@ class RecordSpec:
 
         ``default=str`` on purpose: a value json cannot encode (a Path in a
         manifest) is recorded as its string form rather than failing the
-        write that carries it.
+        write that carries it. A deliverable record refuses a number that is
+        not finite, which its readers would refuse the whole record for; a
+        private one, read only by this package, keeps Python's ``NaN`` /
+        ``Infinity`` tokens.
+
+        Raises:
+            ValueError: A deliverable record holding a NaN or an Infinity,
+                the record named.
         """
+        if self.scope is Scope.DELIVERABLE:
+            return _finite_json(self.key, payload)
         return json.dumps(payload, default=str)
 
     def decode(self, text: Optional[str], default: Any = None) -> Any:
@@ -710,15 +777,15 @@ class RecordSpec:
 # the code's and implements the text cold.
 _SHADOW_PLANE = (
     "A plane, its source and its contact are the nodes named 'name', "
-    "'source' and 'contact'. Each plane is a ground quad, centred on its "
+    "'source' and 'contact'. Each plane is a ground quad, centered on its "
     "node's origin, showing the shadow its source casts from the prop "
-    "standing on its contact; every length in the record times 'unit_scale' "
-    "is metres, and up is +Y. It draws in its material's colour at alpha = "
+    "standing on its contact; every length in the record is meters, and up "
+    "is +Y. It draws in its material's color at alpha = "
     "shadow * fade (both below), its shadow marched from its horizon map. "
     "Its source places the shadow alone and lights nothing."
 )
 _SHADOW_MODEL = (
-    "All in metres, with .xz a point's horizontal (x, z) part, C the "
+    "All in meters, with .xz a point's horizontal (x, z) part, C the "
     "contact's position and L the source's -- a directional source's is "
     "C - s*1e6*max(height, 2*radius), s the unit direction it shines, its "
     "node's local -Y: d = C.xz - L.xz, dist = |d|, u = d/dist ((0, 1) when "
@@ -748,7 +815,7 @@ _SHADOW_PLACEMENT = Clause(
     "in X/Y (a Z-up exporter's) -- runs along u and its normal (+Y, or +Z) "
     "up, which puts its own +X along up x u (X/Z) or u x up (X/Y); then scale "
     "it from its own size (its mesh's extent along each axis) and move it, "
-    "0.01 of the record's unit above the ground, to span canvas[0]*far..far "
+    "0.0001 m above the ground, to span canvas[0]*far..far "
     "along u and canvas[2]*width..canvas[3]*width along its own +X, both from "
     "the anchor -- the across span follows the quad's +X, as its silhouette's "
     "u axis does, so it mirrors with the quad.",
@@ -760,7 +827,7 @@ _SHADOW_HORIZON = (
     "names, at "
     "'horizon.rect' ([scale_u, scale_v, offset_u, offset_v] of the image from "
     "its bottom-left). The map is data, its texels read whole (never filtered or "
-    "colour-decoded; what is interpolated below is decoded values): S = "
+    "color-decoded; what is interpolated below is decoded values): S = "
     "'size' texels tall and S*(K + 2) wide, K = 'spans', S x S tiles side by "
     "side whose texel (i, j) -- column i, row j counted from the map's top "
     "row -- is the footprint pixel whose low corner is (a0 + i*pa, b0 + j*pb), "
@@ -798,7 +865,7 @@ _SHADOW_HORIZON = (
     "sets clear = min(clear, e/tm), e its least gap*c^2 when solid, otherwise "
     "hypot(max(D - aspect/2, 0)*p*c, c^2*the gap from [h0, h1] to [bottom, "
     "top], 0 where they overlap). I, D, bottom and top are read bilinearly "
-    "at the line's point at tm, texel centres at +0.5, each corner clamped "
+    "at the line's point at tm, texel centers at +0.5, each corner clamped "
     "to the tile. Stop once hit and min(rise, side) >= rho. shadow = (hit ? "
     "1 : 0) when rho = 0, else disc(hit ? -min(rise, side)/rho : clear/rho), "
     "disc(x) = (acos(x) - x*sqrt(1 - x^2))/pi over x clamped to [-1, 1]: the "
@@ -813,39 +880,50 @@ _SHADOW_SILHOUETTE = Clause(
     "may ignore (it then draws the horizon). With 'silhouette.draw' a reader "
     "holding it draws the plane's shadow as the alpha of the image "
     "'silhouette.texture' names ('silhouette.atlas.texture' once packed) "
-    "through the quad's own UVs, which then address its tile, its colour the "
+    "through the quad's own UVs, which then address its tile, its color the "
     "material's times that map's; without it, the silhouette is the "
     "fallback of a reader that cannot march the horizon.",
     ("planes", "silhouette"),
 )
 _SHADOW_CLAUSES = (_SHADOW_PLACEMENT, _SHADOW_SILHOUETTE)
 
+#: A deliverable a USD export does not carry (:attr:`RecordSpec.usd`).
+_NO_USD = "not carried: USD has no schema for it and nothing reads it there"
+#: The release whose writers write lightmaps 4 and shadows 4 (rule 6's cure).
+_FRAME_RELEASE = "pythontk 0.29.0"
+
 
 @dataclass(frozen=True)
 class Frame:
     """The frame every record value is stated in: glTF 2.0's, so a reader in
     any engine converts from one frame, in one place, and never learns which
-    producer wrote a file (:attr:`SceneRecords.FRAME`).
+    producer wrote a file (:attr:`SceneRecords.FRAME`). It is the one
+    statement of the units every record of ours moves into.
 
     A record moves into it with a version of its own and says so
     (:attr:`RecordSpec.in_frame`); until then its assembly states its own
-    units.
+    units, and its declaration what departs (:attr:`RecordSpec.outside_frame`).
+    A statement in an open standard's terms keeps that standard's units (a
+    light's UsdLux nits, stops, kelvin and degrees).
     """
 
-    length: str = "metre"
+    length: str = "meter"
     up: str = "+Y"
     forward: str = "+Z"
     handedness: str = "right"
+    angle: str = "radian"
     rotation: str = "unit quaternion (x, y, z, w)"
     time: str = "second"
+    color: str = "linear Rec.709"
 
     @property
     def text(self) -> str:
         """The frame in one phrase, for the generated references."""
         return (
             f"{self.length}s, {self.handedness}-handed with {self.up} up and "
-            f"{self.forward} forward, rotations as a {self.rotation} and times "
-            f"in {self.time}s (glTF 2.0's frame)"
+            f"{self.forward} forward, angles in {self.angle}s, rotations as a "
+            f"{self.rotation}, times in {self.time}s and colors in "
+            f"{self.color} (glTF 2.0's frame)"
         )
 
 
@@ -1214,6 +1292,7 @@ class SceneRecords:
             "MaterialRecord",
         ),
         export_scoped=True,
+        usd="UsdPreviewSurface networks, written from the record (`UsdMaterials`)",
         assembly=(
             "Every material's inputs are exactly as its 'materials' entry "
             "states them, whatever an importer makes of the file's own "
@@ -1221,12 +1300,12 @@ class SceneRecords:
             "a glTF 2.0 document -- the record's 'version' aside -- read as "
             "glTF reads one: metallic-roughness, each factor linear and "
             "multiplied by its map, every map on UV set 0 through its "
-            "KHR_texture_transform, colour and emission maps sRGB, the others "
+            "KHR_texture_transform, color and emission maps sRGB, the others "
             "linear, metal from B and roughness from G of the one packed "
-            "image (occlusion from R), opacity the base colour's alpha (MASK "
+            "image (occlusion from R), opacity the base color's alpha (MASK "
             "cuts at 'alphaCutoff', BLEND blends), emission the factor times "
             "KHR_materials_emissive_strength, KHR_materials_unlit the base "
-            "colour alone. Each image is the file the delivery carries under "
+            "color alone. Each image is the file the delivery carries under "
             "its 'uri'. An entry's 'name' is the material's in the file, "
             "namespace included; where an import drops the namespace, the "
             "name after the last ':' joins. A GLB's materials are the record's "
@@ -1253,6 +1332,10 @@ class SceneRecords:
         kind=Kind.DERIVED,
         consumers=("unity", "glb", "verifier"),
         shape=("pythontk.core_utils.engines.shots.animation_record", "AnimationRecord"),
+        usd=(
+            "not carried: USD has no schema for shots and nothing reads them "
+            "there; the animation is the stage's own time samples"
+        ),
         # Version 3 (2026-11-05): one take per shot, so the takes are the
         # timing and the record keeps only what a clip cannot hold -- v1's
         # 'start', 'end' and 'clip_mode' restated the takes -- and the frame
@@ -1310,6 +1393,7 @@ class SceneRecords:
         consumers=("unity", "glb"),
         shape=("pythontk.audio_utils.audio_record", "AudioRecord"),
         glb_verbatim=True,
+        usd="not carried; UsdMedia's SpatialAudio is the door when a consumer reads it",
         assembly=(
             "Each cue plays its 'sound' in its 'clip' -- the file's take of "
             "that name, or the file's one take when 'clip' is empty (a file "
@@ -1329,30 +1413,30 @@ class SceneRecords:
             "animation of its name."
         ),
     )
-    #: The payload's model is ``LightmapRecord``: one ``unit_scale`` for every
-    #: length, the probe's box as ``{min, max}``, no direction on a point light.
-    #: Version 3 (2026-11-07): one layout, two containers -- a GLB carries the
-    #: record as it stands (the index-bound v2 block, its carrier slot, its
-    #: materials by name and its probe by bufferView, retired), each file it
-    #: names riding as media (:attr:`SceneRecords.GLB_MEDIA`); no entry names
-    #: a UV set, the contract reading every map through the second (a producer
-    #: whose set sits elsewhere publishes none: ``LightmapRecord.
-    #: check_uv_sets``); the probe's map holds the bake's lights as its
+    #: The payload's model is ``LightmapRecord``: the probe's box as ``{min,
+    #: max}``. Version 3 (2026-11-07): one layout, two containers -- a GLB
+    #: carries the record as it stands, each file it names riding as media
+    #: (:attr:`SceneRecords.GLB_MEDIA`); no entry names a UV set, the contract
+    #: reading every map through the second (``LightmapRecord.
+    #: check_uv_sets``); a drawn probe's map holds the bake's lights as its
     #: capture point sees them, and its highlights are complete copies of it.
-    #: Version 2 is refused: re-export.
+    #: Version 4 (2026-12-05): in the frame (meters, +Y up, no
+    #: ``unit_scale``); no light list -- the highlight pass takes the export's
+    #: lights in memory -- and a drawn probe names its environment-only
+    #: image beside the lit one. Version 3 is refused: export again.
     LIGHTMAPS = RecordSpec(
         "lightmaps",
         Scope.DELIVERABLE,
-        3,
+        4,
         owner="Lightmap Baker",
         renamed_from=("lightmap_metadata",),
         description=(
             "per-object baked-lightmap records: map file name, scaleOffset, and "
             "the object's scene hierarchy (which tells apart objects that share "
-            "a name); the bake's reflection probe, when it captured one -- its "
-            "HDR's file name, capture point and projection box -- with copies "
-            "of it for groups of receivers; and the lights the maps were baked "
-            "from -- every length times unit_scale is metres"
+            "a name); and the bake's reflection probe, when it captured one -- "
+            "its HDR's file name, capture point and projection box -- with the "
+            "bake's lights drawn in, the image without them, and copies of it "
+            "for groups of receivers"
         ),
         consumers=("unity", "glb"),
         shape=(
@@ -1362,6 +1446,9 @@ class SceneRecords:
         glb_verbatim=True,
         export_scoped=True,
         nodes=("objects", "name"),
+        in_frame=True,
+        usd=_NO_USD,
+        since=_FRAME_RELEASE,
         assembly=(
             "Each 'objects' entry lights one object with a baked lightmap: "
             "the image 'map' names, wired to no material, read through the "
@@ -1374,32 +1461,22 @@ class SceneRecords:
             "last -- telling apart objects that share a name; a tie nothing "
             "settles is left unlit rather than guessed. The map is the "
             "object's whole diffuse light, its occlusion included ('materials' "
-            "says what that leaves of its material's occlusion map). Every "
-            "length in the record times 'unit_scale' is metres."
+            "says what that leaves of its material's occlusion map)."
         ),
         clauses=(
             Clause(
-                "'probe' is the reflection probe the bake captured: the "
-                "scene's environment (rendering.environment). Its 'map' holds "
-                "the bake's lights as well, drawn in as the capture point sees "
-                "them.",
+                "'probe' is the reflection probe the bake captured, its image "
+                "'map': the scene's environment (rendering.environment), "
+                "box-projected from 'position' onto 'box' (read as distant "
+                "where 'box' is null).",
                 ("probe",),
             ),
             Clause(
-                "'lights' are the lights the maps were baked from, for a "
-                "delivery with no probe: while the record has one, a reader "
-                "lights none of them -- the probe's map holds their highlights, "
-                "which would count twice. Otherwise their HIGHLIGHTS alone: the "
-                "diffuse light of each is already in the maps, so a reader that "
-                "lights them must light their specular only, or the scene is "
-                "lit twice. Each is 'type' point, spot or rect at 'position', a "
-                "spot or rect facing 'direction' (a rect's width along "
-                "'right'), its 'color' linear Rec.709, 'intensity' its radiant "
-                "intensity for a point or spot (the irradiance it gives one "
-                "unit away) and its radiance for a rect, a spot's half 'angle' "
-                "(radians) and soft 'penumbra' share, a rect's 'width' and "
-                "'height', a source's 'radius'.",
-                ("lights",),
+                "'probe.environment' names the probe's image before the "
+                "bake's lights were drawn in: 'map' then holds them as well, "
+                "drawn in as the capture point sees them, and a reader that "
+                "relights the scene builds on the environment alone.",
+                ("probe", "environment"),
             ),
             Clause(
                 "'probe.highlights' are COMPLETE copies of the probe, one per "
@@ -1421,24 +1498,29 @@ class SceneRecords:
     #: reader evaluates each frame (``ShadowProjection.fade``) where v2's
     #: readers played baked opacity keys; the projected silhouette is an
     #: extension, the plane's draw choice in it (a rig's type is its own).
-    #: Version 2 is refused: re-export.
+    #: Version 4 (2026-12-05): in the frame (meters, +Y up, no
+    #: ``unit_scale``), the ground lift and the source ramp lengths in meters
+    #: (``ShadowRecord.GROUND_LIFT``, ``SOURCE_RAMP``) where they were counts
+    #: of a unit. Version 3 is refused: export again.
     SHADOWS = RecordSpec(
         "shadows",
         Scope.DELIVERABLE,
-        3,
+        4,
         owner="Shadow Rig",
         renamed_from=("shadow_metadata",),
         description=(
             "shadow planes: per plane its node name, the source and contact it "
             "follows, its horizon map, the projection model's constants and "
-            "its fade's terms, and its projected silhouette (an extension) -- "
-            "every length times unit_scale is metres"
+            "its fade's terms, and its projected silhouette (an extension)"
         ),
         consumers=("unity", "glb"),
         shape=("pythontk.geo_utils.shadow_record", "ShadowRecord"),
         glb_verbatim=True,
         export_scoped=True,
         nodes=("planes", "name"),
+        in_frame=True,
+        usd=_NO_USD,
+        since=_FRAME_RELEASE,
         assembly=" ".join(
             (_SHADOW_PLANE, _SHADOW_MODEL, _SHADOW_FADE, _SHADOW_HORIZON)
         ),
@@ -1465,6 +1547,7 @@ class SceneRecords:
         shape=("pythontk.file_utils.lod_record", "LodsRecord"),
         export_scoped=True,
         nodes=("groups", "name"),
+        usd="not carried: its levels ride the variant set `LOD`",
         assembly=(
             "Each group's node gets one LOD group over its levels, in order, "
             "each level drawn down to its height on screen, the object culled "
@@ -1479,7 +1562,9 @@ class SceneRecords:
     #: lengths were the file's own and a runtime measured their unit off the
     #: rest pose); and every joint carries an anchor frame its channels turn
     #: and slide in, the identity where a DCC rig nests the joint on its
-    #: pivot. Version 1 is refused: re-export.
+    #: pivot. Version 1 is refused: re-export. Its lengths are the frame's,
+    #: its channels' rotations and limits degrees (2026-12-05: the frame
+    #: states radians), so it is in the frame at version 3.
     ARTICULATION = RecordSpec(
         "articulation",
         Scope.DELIVERABLE,
@@ -1490,12 +1575,16 @@ class SceneRecords:
             "rest translate and rotation, the anchor frame its channels turn "
             "and slide in, rotate order, channels with limits and grab "
             "weights) and the parts a hand grabs, each with the joint it "
-            "rides -- in metres"
+            "rides -- in meters"
         ),
         consumers=("unity", "glb"),
         shape=("pythontk.geo_utils.articulation.record", "ArticulationRecord"),
         glb_verbatim=True,
-        in_frame=True,
+        outside_frame="its channels' rotations and their limits, in degrees",
+        usd=(
+            "not carried; UsdPhysics joints (in its degrees, converted at the "
+            "writer) are the door when a consumer reads it"
+        ),
         # A rig ships when any of its joints does: an export of one prop of a
         # scene of rigs states that prop's rig alone.
         export_scoped=True,
@@ -1521,7 +1610,7 @@ class SceneRecords:
             "name after the last ':' where an import drops the namespace; a "
             "name two nodes answer binds neither). Every value is in its "
             "parent joint's frame as the file holds that node: lengths (the "
-            "rest and anchor translations, a slide and its limits) in metres "
+            "rest and anchor translations, a slide and its limits) in meters "
             "as glTF frames the file -- an FBX's own value x 0.01 whatever its "
             "UnitScaleFactor, a GLB node's local exactly -- and rotations as "
             "quaternions (x, y, z, w); a scale a node above carries (a "
@@ -1554,7 +1643,7 @@ class SceneRecords:
         ),
         description=(
             "which nodes carry an animated render effect -- 'visibility', "
-            "'opacity', 'highlight' with its colour stops 'highlight_color' and "
+            "'opacity', 'highlight' with its color stops 'highlight_color' and "
             "'highlight_color_dim' -- and which materials an animated "
             "'emission'; each curve rides the file's animated-value transport, "
             "per clip"
@@ -1566,6 +1655,7 @@ class SceneRecords:
         # names no node a reader could narrow it by.
         export_scoped=True,
         glb_verbatim=True,
+        usd=_NO_USD,
         assembly=(
             "Render effects over time, per 'tracks' entry on the subtree under "
             "its 'node' and per 'materials' entry on every material of that "
@@ -1617,6 +1707,7 @@ class SceneRecords:
             "pythontk.core_utils.engines.scene_export.handoff_record",
             "HandoffBlock",
         ),
+        usd=_NO_USD,
     )
     #: Keys a scene may still hold for a record retired whole, which nothing
     #: reads: cleared from a carrier (:meth:`SceneStoreBase.migrate`) and
@@ -1664,7 +1755,7 @@ class SceneRecords:
         envelope=False,
         merge=Merge.CODEC,
         portable=True,
-        section="shots",
+        section=HandoffManifest.SHOTS,
     )
     KEY_STASH = RecordSpec(
         "key_stash",
@@ -1906,6 +1997,9 @@ class SceneRecords:
     #: The group's ``(name, value)`` pairs and the ``sys.path`` they were read
     #: under (:meth:`registered_hooks`); ``None`` until first asked.
     _hook_points: ClassVar[Optional[Tuple[Tuple[str, ...], Tuple[Tuple[str, str], ...]]]] = None
+    #: Each ``(module, class, error)`` :meth:`resolve_row` warned did not
+    #: load: a row is resolved again for every export, and said once.
+    _unloaded_rows: ClassVar[Set[Tuple[str, str, str]]] = set()
 
     @classmethod
     def registered_hooks(
@@ -2088,12 +2182,17 @@ class SceneRecords:
         """The callables a producer, stager or hook row names: *owner*'s
         *methods*, imported from *module* on first use.
 
-        ``None`` when the module or the class cannot be imported -- an
-        uninstalled subsystem is fine, and only debug-logged. A method the
-        class does not have resolves to ``None`` with a WARNING: that is a
-        misspelt row, and skipping it quietly would stop a record shipping (or
-        a stager finishing) with no sign of why. A method the row leaves
-        ``None`` resolves to ``None`` quietly: a declared one-way stage.
+        ``None`` when the module or the class cannot be loaded. A module that
+        is not installed (the row's, or a package above it, missing) is fine,
+        and only debug-logged; any other failure -- a syntax error, a broken
+        import of its own, a class the module lacks -- is a WARNING naming the
+        module and the error, said once per row and error however often the
+        row is resolved (:attr:`_unloaded_rows`): an installed tool that stops
+        shipping its record says why. A method the class does not have
+        resolves to ``None`` with a WARNING: that is a misspelt row, and
+        skipping it quietly would stop a record shipping (or a stager
+        finishing) with no sign of why. A method the row leaves ``None``
+        resolves to ``None`` quietly: a declared one-way stage.
 
         Parameters:
             label: What the log calls the row (``"Producer for 'materials'"``).
@@ -2108,8 +2207,20 @@ class SceneRecords:
         log = log or logger
         try:
             found = getattr(importlib.import_module(module), owner)
-        except Exception:  # an uninstalled subsystem is fine
-            log.debug("%s unavailable; skipped.", label, exc_info=True)
+        except Exception as error:
+            missing = error.name if isinstance(error, ModuleNotFoundError) else None
+            if missing and (module == missing or module.startswith(missing + ".")):
+                # An uninstalled subsystem is fine.
+                log.debug("%s unavailable; skipped.", label, exc_info=True)
+                return None
+            failure = (module, owner, f"{type(error).__name__}: {error}")
+            if failure in SceneRecords._unloaded_rows:
+                log.debug("%s did not load; skipped.", label, exc_info=True)
+            else:
+                SceneRecords._unloaded_rows.add(failure)
+                log.warning(
+                    "%s: %s.%s did not load (%s); skipped.", label, *failure
+                )
             return None
         resolved = []
         for method in methods:
@@ -2255,20 +2366,28 @@ class SceneRecords:
         root ``extras``, under the record's key, the record's version stamped
         (a writer's own wins) and pruned to its declared shape, as
         :meth:`RecordSpec.make` does a record. The one writer of every
-        record a GLB carries, beside :meth:`glb_block`, its one reader.
-        Returns the block written.
+        record a GLB carries; a reader reads it through
+        ``MeshConvert.glb_record`` (which says why it refuses one) or, in
+        silence, :meth:`glb_block`. Returns the block written.
 
         A "block" is the GLB's word for a root-``extras`` entry, and every
         one is now its record itself (no index-bound projection is left,
         articulation v2): the name stays, as the viewer's ``readBlock`` /
         ``BLOCKS`` and :attr:`RETIRED_BLOCKS` do, for the root-extras entry
-        it writes, and what it writes is the record."""
+        it writes, and what it writes is the record.
+
+        Raises:
+            ValueError: The block holds a number that is not finite, which
+                the GLB's JSON chunk cannot carry (:meth:`RecordSpec.encode`);
+                *gltf* is left as it was.
+        """
         spec = cls.resolve(item)
         body: Dict[str, Any] = {"version": spec.version}
         body.update(block)
         shape = cls.shape(spec)
         if shape is not None:
             body = _declared(f"extras.{spec.key}", shape, body)
+        _finite_json(f"extras.{spec.key}", body)
         extras = gltf.get("extras")
         if not isinstance(extras, dict):
             extras = gltf["extras"] = {}
@@ -2284,14 +2403,15 @@ class SceneRecords:
         version); ``None`` otherwise, and for a record a GLB does not carry
         (:attr:`RecordSpec.glb_verbatim`). The block itself -- the record as
         it stands under its key (a "block" is a root-``extras`` entry,
-        :meth:`put_glb_block`) -- so a pass that edits it edits the document."""
+        :meth:`put_glb_block`) -- so a pass that edits it edits the document.
+        Silent, its version alone held: a reader that says why it refuses a
+        block takes it through :meth:`accepted`."""
         spec = cls.resolve(item)
         extras = gltf.get("extras") if isinstance(gltf, Mapping) else None
         if not spec.glb_verbatim or not isinstance(extras, Mapping):
             return None
         block = extras.get(spec.key)
-        current = isinstance(block, dict) and block.get("version") == spec.version
-        return block if current else None
+        return block if isinstance(block, dict) and spec.is_current(block) else None
 
     @classmethod
     def glb_records(cls) -> List[RecordSpec]:
@@ -2316,11 +2436,116 @@ class SceneRecords:
         if not isinstance(payload, Mapping):
             return [f"{where}: not an object"]
         found = payload.get("version")
-        if found != version:
+        if _whole(found) != version:
             return [f"{where}: v{found} is not the v{version} a reader reads"]
         if shape is None:
             return []
         return [_located(where, error) for error in shape.validate(payload).errors]
+
+    @classmethod
+    def accepted(
+        cls,
+        item: Union[RecordSpec, str],
+        payload: Any,
+        *,
+        reader: str = "pythontk",
+        shape: bool = True,
+    ) -> Tuple[Optional[Any], Optional[str]]:
+        """*payload* -- a delivered *item* record, or its JSON text -- as a
+        reader takes it: ``(record, None)`` where it reads it, ``(None,
+        sentence)`` where it refuses it, the sentence naming why and the cure,
+        and ``(None, None)`` for no record (``None``, empty text, or the text
+        ``null``). The one decision and the one sentence of every reader of a
+        delivered record, off an FBX's carrier or a GLB's extras alike.
+
+        A reader reads the version its declaration states alone
+        (:meth:`RecordSpec.is_current`): a record of another version is
+        refused -- a whole number above it (``4``, or ``4.0``: JSON Schema's
+        rule, every reader's) needs *reader* updated, any other (older,
+        none, no whole number) the delivery exported again, with the release
+        that writes the version read where the record declares it
+        (:attr:`RecordSpec.since`, rule 6 of the scene data design) -- as is text that
+        is not JSON, and, with *shape*, a record its declared shape refuses
+        (:meth:`problems`, its first three lines named). A record it reads
+        holds each whole number its shape declares an integer as one
+        (``SchemaSpec.whole_numbers``, in place), as a reader in another
+        language (its generated types) reads it.
+
+        Not :meth:`RecordSpec.decode`: that is the scene side's storage codec,
+        tolerant on purpose -- it reads an older payload a scene still holds
+        and refuses only a newer one, in a warning of its own -- where a
+        reader of a delivery reads its declared version alone and says why it
+        refuses any other.
+
+        Parameters:
+            item: The record's declaration, or its key.
+            payload: The record as read (a mapping), or its JSON text (a
+                string, or UTF-8 bytes as an FBX holds it).
+            reader: The package reading it, named in a newer record's cure.
+            shape: Whether the record is held to its declared shape too;
+                ``False`` holds its version alone, for a reader that reads
+                the fields it finds.
+
+        Returns:
+            ``(record, refusal)``: at most one of them is not ``None``.
+        """
+        spec = cls.resolve(item)
+        said = f"the delivery's {spec.key} record"
+        again = "export the delivery again"
+        if isinstance(payload, (bytes, bytearray)):
+            try:
+                payload = bytes(payload).decode("utf-8")
+            except UnicodeDecodeError:
+                return None, f"{said} is not JSON: nothing of it is read; {again}"
+        if isinstance(payload, str):
+            if not payload.strip():
+                return None, None
+            try:
+                payload = json.loads(payload)
+            except ValueError:
+                return None, f"{said} is not JSON: nothing of it is read; {again}"
+        if payload is None:  # no record, or the text ``null``
+            return None, None
+        if not spec.is_current(payload):
+            found = payload.get("version") if isinstance(payload, Mapping) else None
+            # Only a whole number above the declared one is newer: any other
+            # is named as the file writes it.
+            whole = _whole(found)
+            stated = (
+                "states no version"
+                if found is None
+                else f"is version {json.dumps(found, default=str)}"
+            )
+            newer = whole is not None and whole > spec.version
+            past = f"{again} with {spec.since} or later" if spec.since else again
+            cure = f"update {reader} to read it" if newer else past
+            return None, (
+                f"{said} {stated} and this reads version {spec.version} only: "
+                f"nothing of it is read; {cure}"
+            )
+        problems = cls.problems(spec, payload) if shape else []
+        if problems:
+            more = f"; +{len(problems) - 3} more" if len(problems) > 3 else ""
+            return None, (
+                f"{said} fails the shape version {spec.version} declares "
+                f"({'; '.join(problems[:3])}{more}): nothing of it is read; {again}"
+            )
+        declared = cls.shape(spec)
+        if declared is not None:
+            declared.whole_numbers(payload)
+        return payload, None
+
+    @classmethod
+    def unfound(cls, item: Union[RecordSpec, str], name: Any) -> str:
+        """The sentence a reader says refusing what a delivered *item* record
+        names by the file *name* the delivery does not carry, with its cure:
+        the one sentence for a named file that is missing, as
+        :meth:`accepted` is for a record it cannot read."""
+        spec = cls.resolve(item)
+        return (
+            f"the delivery's {spec.key} record names {name}, which the delivery "
+            "does not carry: export the delivery again"
+        )
 
     @classmethod
     def portable(cls) -> List[RecordSpec]:
@@ -2544,8 +2769,10 @@ class SceneRecords:
         ``$defs`` holds every shape, and ``GlbExtras`` the blocks a GLB's
         root ``extras`` holds, by the same keys. ``x-frame``,
         ``x-transport`` and ``x-media`` state :attr:`FRAME`,
-        :attr:`TRANSPORT` and :attr:`GLB_MEDIA`, and each record's
-        ``x-in-frame`` whether its version is in the frame. A
+        :attr:`TRANSPORT` and :attr:`GLB_MEDIA`, each record's
+        ``x-in-frame`` whether its version is in the frame (and
+        ``x-outside-frame`` what departs, where its declaration names it),
+        and its ``x-usd`` what a USD export carries for it. A
         reader in any language validates a delivery against it or generates
         its types from it (``m3trik/scripts/sync_scene_records.py`` publishes
         it). A shape one record holds whole and another nests is defined once.
@@ -2588,6 +2815,9 @@ class SceneRecords:
         for spec in cls.deliverable():
             records[spec.key] = entry(spec, cls.shape(spec), spec.version)
             records[spec.key]["x-in-frame"] = spec.in_frame
+            if spec.outside_frame:
+                records[spec.key]["x-outside-frame"] = spec.outside_frame
+            records[spec.key]["x-usd"] = spec.usd
         blocks = {
             spec.key: entry(spec, cls.shape(spec), spec.version)
             for spec in cls.glb_records()

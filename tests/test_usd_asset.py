@@ -661,6 +661,31 @@ class TestRecordObj(unittest.TestCase):
             worn[material.GetPrim().GetDisplayName()] = list(surface.GetInput("diffuseColor").Get())
         self.assertEqual(worn, {"Steel, brushed": [1.0, 0.0, 0.0], "1.4301": [0.0, 0.0, 1.0]})
 
+    def test_an_obj_of_a_layout_the_reader_does_not_read_is_refused(self):
+        """The record's OBJ is read as CadImport writes it: triangles whose
+        corners name a point and its own normal (``f a//a b//b c//c``).
+        Quads, UV corners or shared normals are refused by the file's name,
+        never read as other triangles (2026-12-04 review: three quads were
+        read as four triangles of the wrong corners)."""
+        for faces in (
+            ["usemtl red"] + ["f 1//1 2//2 3//3 4//4"] * 3,
+            ["usemtl red", "f 1/1/1 2/2/2 3/3/3"],
+            ["usemtl red", "f 1//1 2//1 3//1"],
+        ):
+            with self.assertRaisesRegex(ValueError, "plate.obj", msg=faces):
+                self._asset(faces, ["newmtl red", "Kd 1 0 0", "d 1"])
+
+    def test_the_look_layer_adds_its_materials_over_the_root(self):
+        """The geometry layer defines the root; the look layer only adds the
+        zones' materials over it (2026-12-04 review: defining the materials'
+        scope made the root a typeless def there)."""
+        from pxr import Sdf
+
+        self._asset(["usemtl red", "f 1//1 2//2 3//3"], ["newmtl red", "Kd 1 0 0", "d 1"])
+        look = Sdf.Layer.FindOrOpen(os.path.join(self.out, "asset", "look.usda"))
+        self.assertEqual(look.GetPrimAtPath("/plate").specifier, Sdf.SpecifierOver)
+        self.assertEqual(look.GetPrimAtPath("/plate/mtl").specifier, Sdf.SpecifierDef)
+
 
 @unittest.skipUnless(UsdLayers.available(), "needs pxr (pythontk[usd])")
 class TestRefusals(unittest.TestCase):

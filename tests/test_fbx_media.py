@@ -2195,17 +2195,16 @@ class EmbedTestCase(unittest.TestCase):
     """
 
     LIGHTMAPS = {
-        "version": 1,
+        "version": 4,
         "objects": [
             {"name": "Crate", "map": "Room_Lightmap.exr", "scaleOffset": [1.0, 1.0, 0.0, 0.0], "hierarchy": ["Crate"]},
             {"name": "Shelf", "map": "Room_Lightmap.exr", "scaleOffset": [1.0, 1.0, 0.0, 0.0], "hierarchy": ["Shelf"]},
             {"name": "Lamp", "map": "Lamp_Lightmap.exr", "scaleOffset": [1.0, 1.0, 0.0, 0.0], "hierarchy": ["Lamp"]},
         ],
-        "probe": {"map": "Room_Probe.exr", "position": [0, 1, 2], "unit_scale": 0.01},
+        "probe": {"map": "Room_Probe.exr", "position": [0, 1, 2], "box": None},
     }
     SHADOWS = {
-        "version": 3,
-        "unit_scale": 0.01,
+        "version": 4,
         "planes": [
             {
                 "name": "Box_shadow",
@@ -2915,13 +2914,21 @@ class EmbedTestCase(unittest.TestCase):
 
     def test_audio_sounds_refuses_a_record_of_another_version(self):
         """Version 2 named tracks at frames: read as cues it would name no
-        file the delivery carries. Refused, warned, its fix said. Added:
+        file the delivery carries. Refused, warned, its fix said: the one
+        sentence every reader says (``SceneRecords.accepted``). Added:
         2026-11-05"""
         v2 = {"version": 2, "fps": 24.0, "events": [{"clip": "", "frame": 0, "name": "footstep"}]}
         path = build_carrier_fbx(os.path.join(self.dir, "audio.fbx"), {"audio": v2})
         with self.assertLogs("pythontk.file_utils.mesh_convert.fbx_media", "WARNING") as logs:
             self.assertEqual(FbxMedia.audio_sounds(path), [])
-        self.assertIn("re-export", " ".join(logs.output))
+        self.assertEqual(
+            [record.getMessage() for record in logs.records],
+            [
+                "audio.fbx: the delivery's audio record is version 2 and this reads "
+                f"version {SceneRecords.AUDIO.version} only: nothing of it is read; "
+                "export the delivery again"
+            ],
+        )
 
     def test_audio_sounds_reads_the_carrier_the_readers_read(self):
         """An assembly ships a stray ``data_export1`` (and a module's
@@ -3224,15 +3231,24 @@ class RecordTestCase(unittest.TestCase):
         )
 
     def test_set_record_replaces_the_applied_copy_and_embeds_in_one_write(self):
+        """The drawn probe's files -- its environment-only map (lightmaps v4)
+        and its copies -- ride in with the record naming them."""
         src = self._fbx()
-        hdr = os.path.join(self.dir, "Room_Probe_Highlight1.hdr")
-        with open(hdr, "wb") as fh:
-            fh.write(b"#?RADIANCE\nhighlight bytes")
-        payload = dict(self.OWN, probe={"map": "Room_Probe.exr", "highlights": [
-            {"map": "Room_Probe_Highlight1.hdr", "objects": [{"name": "Crate"}]}]})
-        report = FbxMedia.set_record(src, "lightmaps", payload, files=[hdr])
+        drawn = []
+        for name in ("Room_Probe_Environment.hdr", "Room_Probe_Highlight1.hdr"):
+            drawn.append(os.path.join(self.dir, name))
+            with open(drawn[-1], "wb") as fh:
+                fh.write(b"#?RADIANCE\nhighlight bytes")
+        payload = dict(self.OWN, probe={
+            "map": "Room_Probe.exr",
+            "environment": "Room_Probe_Environment.hdr",
+            "highlights": [{"map": "Room_Probe_Highlight1.hdr", "objects": [{"name": "Crate"}]}],
+        })
+        report = FbxMedia.set_record(src, "lightmaps", payload, files=drawn)
         self.assertTrue(report["replaced"])
-        self.assertEqual(report["embedded"], ["Room_Probe_Highlight1.hdr"])
+        self.assertEqual(
+            report["embedded"], ["Room_Probe_Environment.hdr", "Room_Probe_Highlight1.hdr"]
+        )
         self.assertEqual(FbxMedia.record(src, "lightmaps"), payload)
         loaded = FbxFile.load(src)
         # The other channels and the module's copy are as they were.
@@ -3245,11 +3261,10 @@ class RecordTestCase(unittest.TestCase):
             [json.loads(v) for v in loaded.user_properties("shadows")],
             [{"planes": []}],
         )
-        # The copy the record now names rides in the file.
-        self.assertIn("Room_Probe_Highlight1.hdr", FbxMedia.dependencies(src))
-        self.assertIn(
-            "Room_Probe_Highlight1.hdr", [e["name"] for e in FbxMedia.embedded(src)]
-        )
+        # The files the record now names ride in the file.
+        for name in ("Room_Probe_Environment.hdr", "Room_Probe_Highlight1.hdr"):
+            self.assertIn(name, FbxMedia.dependencies(src))
+            self.assertIn(name, [e["name"] for e in FbxMedia.embedded(src)])
 
     def test_a_file_carrying_no_such_record_is_left_alone(self):
         src = self._fbx(own=False, module=False)
@@ -3624,7 +3639,7 @@ class StateMaterialsTestCase(unittest.TestCase):
         before = open(path, "rb").read()
         with self.assertLogs("pythontk.file_utils.mesh_convert.fbx_media", "WARNING") as logs:
             self.assertEqual(FbxMedia.state_materials(path), {"materials": []})
-        self.assertIn("re-export", logs.output[0])
+        self.assertIn("nothing of it is read; export the delivery again", logs.output[0])
         self.assertEqual(open(path, "rb").read(), before)
 
     def test_a_file_without_a_record_is_not_written(self):

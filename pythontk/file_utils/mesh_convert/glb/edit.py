@@ -19,6 +19,7 @@ import struct
 from collections.abc import Mapping
 from contextlib import contextmanager
 from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple, Union
+from urllib.parse import unquote
 
 logger = logging.getLogger(__name__)
 
@@ -79,6 +80,11 @@ class GlbEdit:
         self.rest_dirty = False
         self._rest: Optional[bytes] = None
         self._bin: Optional[memoryview] = None
+        #: The BIN's new payload as chunks not yet joined -- a replacement
+        #: (:meth:`replace_rest`) and what :meth:`append_bin_views` added past
+        #: it -- joined into :attr:`rest` once, when it is next read; joined
+        #: per call, K files put one at a time copied the geometry K times.
+        self._bin_chunks: Optional[List[Any]] = None
         #: ``(image index, channel)`` -> that channel's ``(min, max)``.
         #: Keyed by channel so the alpha probes and the ORM probe share one
         #: decode of an atlas rather than one cache each.
@@ -103,11 +109,22 @@ class GlbEdit:
 
     @property
     def rest(self) -> bytes:
-        """Every byte after the JSON chunk, read on first use and cached."""
+        """Every byte after the JSON chunk, read on first use and cached; a
+        BIN changed since (:attr:`_bin_chunks`) is joined into it here."""
         if self._rest is None:
             with open(self.path, "rb") as f:
                 f.seek(self.JSON_OFFSET + self.json_len)
                 self._rest = f.read()
+        if self._bin_chunks is not None:
+            chunks, self._bin_chunks = self._bin_chunks, None
+            # Of the tail still in place: any chunk beyond the BIN rides along
+            # untouched behind the new one, BIN first as the spec wants it.
+            tail = self._trailing_chunks()
+            size = sum(len(chunk) for chunk in chunks)
+            pad = (4 - size % 4) % 4
+            header = struct.pack("<I4s", size + pad, b"BIN\x00")
+            self._rest = b"".join([header, *chunks, b"\x00" * pad, tail])
+            self._bin = None
         return self._rest
 
     def _trailing_chunks(self) -> bytes:
@@ -116,7 +133,7 @@ class GlbEdit:
         GLB is a chunked container, and the spec tells a client that meets a
         chunk type it does not know to IGNORE it, not to discard it. Nothing
         here decodes such a chunk, so nothing here could rebuild one either;
-        :meth:`replace_rest` carries this slice over verbatim instead.
+        a rebuilt BIN (:attr:`rest`) carries this slice over verbatim instead.
         """
         rest = self.rest
         if len(rest) >= 8 and rest[4:8] == b"BIN\x00":
@@ -136,11 +153,12 @@ class GlbEdit:
         (see :meth:`_trailing_chunks`). This rebuilds the entire tail from
         one payload, so without that carry-over a repack would delete bytes
         it never read. BIN is emitted first, which is where the spec wants
-        it, so the result stays valid even for a file that had no BIN.
+        it, so the result stays valid even for a file that had no BIN. The
+        tail is built when it is next read (:attr:`rest`), once for this and
+        every append after it; *new_bin* is held as given until then, so the
+        caller does not change it afterwards.
         """
-        tail = self._trailing_chunks()
-        new_bin += b"\x00" * ((4 - (len(new_bin) % 4)) % 4)
-        self._rest = struct.pack("<I4s", len(new_bin), b"BIN\x00") + new_bin + tail
+        self._bin_chunks = [new_bin]
         self._bin = None
         self._image_digests = None
         self._channel_extrema = {}
@@ -336,9 +354,10 @@ class GlbEdit:
         """Raw bytes for a glTF image entry, or ``None`` if unavailable.
 
         Resolves all three ways an image can be stored: inline as a
-        ``data:`` URI, as a file beside the GLB, or as a slice of the BIN
-        chunk. Only the last touches :attr:`bin_data`, so a GLB whose
-        images are all external never reads the geometry.
+        ``data:`` URI, as a file beside the GLB (its ``uri`` percent-decoded,
+        as glTF writes it), or as a slice of the BIN chunk. Only the last
+        touches :attr:`bin_data`, so a GLB whose images are all external
+        never reads the geometry.
         """
         uri = img_entry.get("uri")
         if uri:
@@ -348,7 +367,7 @@ class GlbEdit:
                     return base64.b64decode(b64)
                 except Exception:  # noqa: BLE001 — malformed URI, not fatal
                     return None
-            sibling = os.path.join(os.path.dirname(self.path), uri)
+            sibling = os.path.join(os.path.dirname(self.path), unquote(uri))
             if os.path.isfile(sibling):
                 with open(sibling, "rb") as f:
                     return f.read()
@@ -584,7 +603,14 @@ class GlbEdit:
         Padding out to the original length rather than shrinking to fit is what
         keeps that safe: the chunk header, the total-length field and every
         byte beyond stay correct only if the chunk keeps its size.
+
+        Any other write is a whole new file, streamed into a ``.part`` beside
+        the GLB and promoted once complete (``FileUtils.atomic_write``): a
+        write that fails part way (a full disk) leaves the GLB as it was,
+        never truncated.
         """
+        from pythontk.file_utils._file_utils import FileUtils
+
         new_json = json.dumps(edit.gltf, separators=(",", ":")).encode("utf-8")
 
         if len(new_json) <= edit.json_len and not edit.rest_dirty:
@@ -595,18 +621,21 @@ class GlbEdit:
             return
 
         new_json += b" " * ((4 - (len(new_json) % 4)) % 4)
-        # Resolved before the truncating open, not inside it: `rest` is lazy,
-        # and reading it back out of a file we have just emptied would hand the
-        # writer nothing.
+        # Resolved before the write, not inside it: `rest` is lazy, and read
+        # here it closes the GLB again before the promotion replaces it.
         rest = edit.rest
-        with open(edit.path, "wb") as f:
-            f.write(b"glTF")
-            f.write(edit.version_bytes)
-            f.write(struct.pack("<I", 12 + 8 + len(new_json) + len(rest)))
-            f.write(struct.pack("<I", len(new_json)))
-            f.write(b"JSON")
-            f.write(new_json)
-            f.write(rest)
+
+        def stream(part: str) -> None:
+            with open(part, "wb") as f:
+                f.write(b"glTF")
+                f.write(edit.version_bytes)
+                f.write(struct.pack("<I", 12 + 8 + len(new_json) + len(rest)))
+                f.write(struct.pack("<I", len(new_json)))
+                f.write(b"JSON")
+                f.write(new_json)
+                f.write(rest)
+
+        FileUtils.atomic_write(edit.path, stream)
         edit.json_len = len(new_json)
 
     @staticmethod
@@ -634,12 +663,16 @@ class GlbEdit:
         if buffers and buffers[0].get("uri"):
             return []
 
+        # Added to the chunks the BIN is next built from (`rest`), so the
+        # appends of one session copy the geometry once, not once per call.
         # The existing BIN joins in as a memoryview rather than a `bytes` copy:
         # on a production GLB that copy is the entire geometry, and `join`
         # reads the view directly, so peak memory is one BIN, not two.
-        blob = edit.bin_data
-        chunks: List[Any] = [] if blob is None else [blob]
-        offset = 0 if blob is None else len(blob)
+        chunks = edit._bin_chunks
+        if chunks is None:
+            blob = edit.bin_data
+            chunks = [] if blob is None else [blob]
+        offset = sum(len(chunk) for chunk in chunks)
         pad = (4 - (offset % 4)) % 4
         if pad:  # the appended views must start 4-byte aligned
             chunks.append(b"\x00" * pad)
@@ -657,11 +690,12 @@ class GlbEdit:
                 chunks.append(b"\x00" * tail)
                 offset += tail
 
-        new_bin = b"".join(chunks)
         if not buffers:  # a GLB that carried no BIN at all now has one
             buffers.append({})
-        buffers[0]["byteLength"] = len(new_bin)
-        edit.replace_rest(new_bin)
+        buffers[0]["byteLength"] = offset
+        edit._bin_chunks = chunks
+        edit._bin = None  # the next read builds the BIN (`rest`)
+        edit.rest_dirty = edit.dirty = True
         return added
 
     @classmethod
@@ -806,9 +840,10 @@ class GlbEdit:
         Returns:
             Bytes of BIN payload reclaimed. 0 -- and no rewrite -- when nothing
             is orphaned, when buffer 0 is EXTERNAL (declares a ``uri``), where
-            there is no BIN here to repack, or when a surviving view reaches
-            past the end of the BIN, where repacking would turn a file that
-            arrived truncated into one that merely lies about its offsets.
+            there is no BIN here to repack, when a view sits on another buffer,
+            whose bytes are not the BIN's to move, or when a surviving view
+            reaches past the end of the BIN, where repacking would turn a file
+            that arrived truncated into one that merely lies about its offsets.
         """
         gltf = edit.gltf
         views = gltf.get("bufferViews") or []
@@ -816,6 +851,8 @@ class GlbEdit:
             return 0
         buffers = gltf.get("buffers") or []
         if buffers and buffers[0].get("uri"):
+            return 0
+        if any((view or {}).get("buffer", 0) != 0 for view in views):
             return 0
         if edit.bin_data is None:
             # Views but no BIN to read them from: the file is already

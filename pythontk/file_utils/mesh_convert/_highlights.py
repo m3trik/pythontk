@@ -39,6 +39,14 @@ rest by the rule every reader resolves the record by, so a material baked and
 unbaked nodes share puts each where its own bake calls for. The files are the
 delivery's (:meth:`_deliverable_probes`): an FBX embeds each under its name.
 
+The lights are the export's, handed in memory (``lightmaps`` version 4: the
+record carries none): each its UsdLux statement and its node's world matrix,
+in the frame (meters, +Y up), drawn as UsdLux defines it (:meth:`drawn_lights`)
+-- at most :attr:`HIGHLIGHT_MAX_LIGHTS`, the strongest at what the bake lit.
+The record names the probe as captured beside the lit one (``probe.
+environment``, :attr:`HIGHLIGHT_ENVIRONMENT_NAME`): a reader that relights the
+scene builds on it, never on the lit probe less lights it would draw again.
+
 The eye is the deliverable's start camera (:attr:`HIGHLIGHT_EYE_NODE`), else
 the probe's capture point, which the bake places where the room is seen from.
 Measured on a production soldering table (2026-10-19), against the same 15
@@ -55,6 +63,7 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 import numpy as np
 
 from pythontk.core_utils.color import Color
+from pythontk.core_utils.engines.lighting.light_statement import LightStatement
 from pythontk.core_utils.engines.scene_export.lightmap_record import LightmapRecord
 from pythontk.core_utils.engines.scene_export.scene_records import SceneRecords
 from pythontk.math_utils._math_utils import MathUtils
@@ -71,6 +80,9 @@ class _Highlights:
     HIGHLIGHT_ROUGHNESS: float = 0.5
     #: The most copies a probe ships (each one is a prefiltered map in GPU memory).
     HIGHLIGHT_MAX_COPIES: int = 12
+    #: The most lights drawn: the strongest at the center of what the bake lit
+    #: (:meth:`_nearest`) -- each costs a pass over every copy's texels.
+    HIGHLIGHT_MAX_LIGHTS: int = 16
     #: Surface samples per square meter the placement and the scales read --
     #: and at least this many per group, however small: a puck's 0.06 m^2 at
     #: the density alone was 25 points, and its scale moved with the draw.
@@ -107,6 +119,8 @@ class _Highlights:
         width: Optional[int] = None,
         baked: Optional[Sequence[str]] = None,
         eye: Optional[Sequence[float]] = None,
+        *,
+        record: Optional[Mapping[str, Any]] = None,
     ) -> List[Dict[str, Any]]:
         # The one light validator (idempotent on its own output): a light
         # written wrong is left out, never the pass.
@@ -115,9 +129,15 @@ class _Highlights:
             return []
         with self._mc.open_glb(glb) as edit:
             # The file's own record -- a GLB carries it as it stands -- when
-            # the caller gives no probe or baked materials.
-            record = SceneRecords.glb_block(edit.gltf, SceneRecords.LIGHTMAPS) or {}
-            probe = probe if probe is not None else self._probe_in_metres(record)
+            # the caller gives no probe or baked materials: the one the caller
+            # has read, else read here, one of another version refused and
+            # said.
+            if record is None:
+                record = self._mc.glb_record(
+                    edit.gltf, SceneRecords.LIGHTMAPS, shape=False
+                )
+            record = record or {}
+            probe = probe if probe is not None else self._probe_place(record)
             if not isinstance(probe, dict) or not probe.get("position"):
                 return []
             if baked is None:
@@ -214,7 +234,7 @@ class _Highlights:
                 )
                 intensity = float(light.get("intensity", 0.0))
                 if (
-                    kind not in ("point", "spot", "rect")
+                    kind not in self._DRAWN_TYPES
                     or not (isinstance(position, (list, tuple)) and len(position) == 3)
                     or unit <= 0.0
                     or intensity <= 0.0
@@ -226,8 +246,10 @@ class _Highlights:
                     "type": kind,
                     "position": [round(float(c) * unit, 6) for c in position],
                     "color": [float(c) for c in color][:3],
+                    # A radiant intensity falls over a length squared; a
+                    # surface's radiance holds none.
                     "intensity": (
-                        intensity * unit * unit if kind != "rect" else intensity
+                        intensity * unit * unit if kind in ("point", "spot") else intensity
                     ),
                 }
                 for key in ("direction", "right"):
@@ -245,6 +267,146 @@ class _Highlights:
             out.append(entry)
         return out or None
 
+    #: The kinds of light the pass draws (:meth:`lights_in_metres`' form).
+    _DRAWN_TYPES: Tuple[str, ...] = ("point", "spot", "rect", "disk")
+
+    def drawn_lights(
+        self, lights: Optional[Sequence[Mapping[str, Any]]]
+    ) -> Optional[List[Dict[str, Any]]]:
+        """The export's lights as the pass draws them, or ``None`` for none.
+
+        Each of *lights* is ``{"name", "light", "matrix"}``: its
+        :class:`LightStatement` (UsdLux's terms, its sizes world sizes in
+        meters) and its node's world matrix in the frame (meters, +Y up), 16
+        floats or 4 rows of row vectors -- an axis a row, the position last;
+        its local -Z the way it shines, a rect's width along its local X.
+        Each is drawn as UsdLux defines it: a luminance of intensity x
+        2^exposure x specular x color (x its blackbody where enabled), over
+        its world area where normalized. A SphereLight is a point light --
+        a spot where its cone is under 90 degrees -- of radiant intensity
+        luminance x pi r^2 (a quarter of the luminance before the area
+        divides it, when normalized; a sphere treated as a point has radius
+        0); a RectLight or DiskLight a surface of that radiance. A
+        DistantLight or a CylinderLight, a light that emits nothing, and an
+        entry that is no statement placed by a matrix are left out and named
+        (INFO): the rest are drawn.
+
+        Returns:
+            :meth:`lights_in_metres`' form, in the order given.
+        """
+        out: List[Dict[str, Any]] = []
+        skipped: List[str] = []
+        for index, entry in enumerate(lights or ()):
+            name = str((entry or {}).get("name") or index) if isinstance(entry, Mapping) else str(index)
+            drawn, why = self._drawn_light(entry)
+            if drawn is None:
+                skipped.append(f"{name} ({why})")
+                continue
+            drawn["name"] = name
+            out.append(drawn)
+        if skipped:
+            logger.info(
+                "Probe highlights: %d light(s) not drawn: %s.", len(skipped), "; ".join(skipped)
+            )
+        return self._mc.lights_in_metres(out)
+
+    @staticmethod
+    def _drawn_light(entry: Any) -> Tuple[Optional[Dict[str, Any]], str]:
+        """``(drawn light, "")`` for one of :meth:`drawn_lights`' entries, or
+        ``(None, why)``."""
+        from pythontk.img_utils._img_utils import ImgUtils
+
+        if not isinstance(entry, Mapping):
+            return None, "no light entry"
+        statement = entry.get("light")
+        if not (isinstance(statement, Mapping) and LightStatement.validate(dict(statement)).ok):
+            return None, "no light statement"
+        try:
+            m = np.asarray(entry.get("matrix"), float).reshape(4, 4)
+        except (TypeError, ValueError):
+            return None, "no world matrix"
+        if not np.all(np.isfinite(m)):
+            return None, "no world matrix"
+        light = LightStatement.resolved(dict(statement))
+        kind = light["type"]
+        if kind in ("DistantLight", "CylinderLight"):
+            return None, f"a {kind} is not drawn into a probe"
+        k = float(light["intensity"]) * 2.0 ** float(light["exposure"]) * float(light["specular"])
+        color = np.asarray(light["color"], float)[:3]
+        if light["enableColorTemperature"]:
+            color = color * np.asarray(ImgUtils.blackbody_rgb(float(light["colorTemperature"])), float)
+        position = [float(c) for c in m[3, :3]]
+        facing = _Highlights._unit(-m[2, :3], (0.0, -1.0, 0.0))
+        drawn: Dict[str, Any] = {"position": position, "color": [float(c) for c in color]}
+        if kind == "SphereLight":
+            r = 0.0 if light["treatAsPoint"] else max(float(light["radius"]), 0.0)
+            intensity = k / 4.0 if light["normalize"] else k * math.pi * r * r
+            cone = float(light["shaping:cone:angle"])
+            drawn.update(type="point", intensity=intensity)
+            if r > 0.0:
+                drawn["radius"] = r
+            if cone < 90.0:
+                drawn.update(
+                    type="spot",
+                    direction=[float(c) for c in facing],
+                    angle=math.radians(cone),
+                    penumbra=float(light["shaping:cone:softness"]),
+                )
+        elif kind == "RectLight":
+            w, h = float(light["width"]), float(light["height"])
+            area = w * h
+            intensity = k / area if light["normalize"] and area > 0.0 else k
+            right = _Highlights._unit(m[0, :3], (1.0, 0.0, 0.0))
+            drawn.update(
+                type="rect", intensity=intensity, width=w, height=h,
+                direction=[float(c) for c in facing], right=[float(c) for c in right],
+            )
+        else:  # DiskLight
+            r = float(light["radius"])
+            area = math.pi * r * r
+            intensity = k / area if light["normalize"] and area > 0.0 else k
+            drawn.update(type="disk", intensity=intensity, radius=r, direction=[float(c) for c in facing])
+        if not (drawn["intensity"] > 0.0 and math.isfinite(drawn["intensity"])):
+            return None, "it emits nothing"
+        return drawn, ""
+
+    def _nearest(
+        self, lights: Sequence[Dict[str, Any]], near: Optional[Sequence[float]], limit: Optional[int] = None
+    ) -> List[Dict[str, Any]]:
+        """*lights* (:meth:`lights_in_metres`' form), at most *limit*
+        (:attr:`HIGHLIGHT_MAX_LIGHTS`) of them: the strongest at *near*
+        (:meth:`_reach`), in the order given; all of them without *near*."""
+        limit = self._mc.HIGHLIGHT_MAX_LIGHTS if limit is None else int(limit)
+        lights = list(lights)
+        if near is None or len(lights) <= limit:
+            return lights
+        reach = [self._reach(light, near) for light in lights]
+        kept = sorted(sorted(range(len(lights)), key=lambda i: -reach[i])[:limit])
+        dropped = [lights[i]["name"] for i in range(len(lights)) if i not in set(kept)]
+        logger.info(
+            "Probe highlights: the %d strongest of %d lights drawn; %s left out.",
+            limit, len(lights), ", ".join(dropped),
+        )
+        return [lights[i] for i in kept]
+
+    @staticmethod
+    def _reach(light: Mapping[str, Any], point: Sequence[float]) -> float:
+        """*light*'s irradiance at *point*, roughly: what ranks it for a limit
+        -- a surface's radiance times its area, a spot nothing outside its
+        cone, each over the distance squared."""
+        d = np.asarray(point, float) - np.asarray(light["position"], float)
+        dist2 = max(float(d @ d), 1e-6)
+        power = float(light["intensity"])
+        if light["type"] == "rect":
+            power *= float(light.get("width") or 1.0) * float(light.get("height") or 1.0)
+        elif light["type"] == "disk":
+            power *= math.pi * float(light.get("radius") or 0.0) ** 2
+        elif light["type"] == "spot":
+            axis = _Highlights._unit(light.get("direction"), (0, -1, 0))
+            if float(d @ axis) / math.sqrt(dist2) < math.cos(float(light.get("angle", math.pi / 4))):
+                return 0.0
+        return power / dist2
+
     # ------------------------------------------------------------------
     # The deliverable's probe and copies
     # ------------------------------------------------------------------
@@ -252,6 +414,9 @@ class _Highlights:
     #: The name the probe a delivery ships rides under once the bake's lights
     #: are drawn into it: the probe's stem.
     HIGHLIGHT_PROBE_NAME: str = "{stem}_Lights.hdr"
+    #: The name the probe as captured rides under beside it (the record's
+    #: ``probe.environment``): the probe's stem.
+    HIGHLIGHT_ENVIRONMENT_NAME: str = "{stem}_Environment.hdr"
     #: The name a complete highlight copy rides under: the probe's stem and
     #: the copy's place in the record, from 1.
     HIGHLIGHT_COPY_NAME: str = "{stem}_Highlight{index}.hdr"
@@ -261,6 +426,7 @@ class _Highlights:
         fbx: str,
         glb: Optional[str] = None,
         *,
+        lights: Optional[Sequence[Mapping[str, Any]]] = None,
         search_dirs: Sequence[str] = (),
         logger: Optional[logging.Logger] = None,
     ) -> List[str]:
@@ -268,13 +434,21 @@ class _Highlights:
         from pythontk.file_utils.temp_artifacts import TempArtifacts
 
         log = logger or logging.getLogger(__name__)
-        key = SceneRecords.LIGHTMAPS.key
+        drawn_lights = self._mc.drawn_lights(lights)
+        if not drawn_lights:
+            return []  # nothing to draw: the record is not read
+        spec = SceneRecords.LIGHTMAPS
+        key = spec.key
         try:
             record = FbxMedia.record(fbx, key)
         except (OSError, ValueError) as error:
             log.warning("FBX highlight copies: %s not read (%s).", fbx, error)
             return []
-        if not self._wants_highlights(record):
+        record, refusal = SceneRecords.accepted(spec, record, shape=False)
+        if refusal:
+            log.warning("%s: %s", os.path.basename(fbx), refusal)
+            return []
+        if not self._wants_highlights(record, drawn_lights):
             return []
         dirs = [d for d in search_dirs if d]
         dirs.append(os.path.dirname(os.path.abspath(fbx)))
@@ -283,7 +457,7 @@ class _Highlights:
             source = glb
             if source is None:
                 source = self._fbx_geometry(fbx, store)
-            drawn = self._deliverable_probes(source, record, dirs, log)
+            drawn = self._deliverable_probes(source, record, drawn_lights, dirs, log)
             if not drawn:
                 return []
             files = []
@@ -329,38 +503,41 @@ class _Highlights:
             data_export={SceneRecords.SHOTS.key: None} if source != fbx else None,
         )
 
-    def _wants_highlights(self, record: Any) -> bool:
-        """Whether *record* -- a ``lightmaps`` record -- calls for the pass:
-        current, with a probe and a light to draw into it, and not drawn
-        already (a probe with copies, or whose map is the name the pass gives
-        a lit probe, :attr:`HIGHLIGHT_PROBE_NAME`)."""
-        if not SceneRecords.LIGHTMAPS.is_current(record):
+    def _wants_highlights(self, record: Any, lights: Optional[Sequence[Dict[str, Any]]]) -> bool:
+        """Whether *record* -- a ``lightmaps`` record -- calls for the pass
+        with *lights* (:meth:`drawn_lights`' form) to draw: current, with a
+        placed probe, and not drawn already (its probe names its
+        ``environment``)."""
+        if not lights or not SceneRecords.LIGHTMAPS.is_current(record):
             return False
         probe = record.get("probe")
-        if not (isinstance(probe, dict) and probe.get("map")):
+        if not (isinstance(probe, dict) and probe.get("map")) or probe.get("environment"):
             return False
-        lit = self._mc.HIGHLIGHT_PROBE_NAME.format(stem="")
-        if probe.get("highlights") or os.path.basename(str(probe["map"])).endswith(lit):
-            return False
-        return bool(self._mc.lights_in_metres(record.get("lights"), record.get("unit_scale")))
+        return self._probe_place(record) is not None
 
     def _deliverable_probes(
         self,
         glb,
         record: Dict[str, Any],
+        lights: Optional[Sequence[Dict[str, Any]]],
         search_dirs: Sequence[str],
         log: Optional[logging.Logger] = None,
     ) -> Optional[Dict[str, Any]]:
-        """The probe a delivery ships with the bake's lights in it, and its copies.
+        """The probe a delivery ships with the export's lights in it, and its copies.
 
         *record* is the ``lightmaps`` record the delivery carries
-        (:meth:`_wants_highlights`); *glb* the geometry it shades (a path or
-        an open :class:`GlbEdit`); *search_dirs* where the bake's probe image
-        is. Each file is Radiance bytes in the probe's layout and units:
+        (:meth:`_wants_highlights`); *lights* the export's
+        (:meth:`drawn_lights`' form), of which the strongest at the center of
+        what the bake lit are drawn (:meth:`_nearest`); *glb* the geometry it
+        shades (a path or an open :class:`GlbEdit`); *search_dirs* where the
+        bake's probe image is. Each file is Radiance bytes in the probe's
+        layout and units:
 
         - the probe the record names from now on (:attr:`HIGHLIGHT_PROBE_NAME`):
           the environment plus each light as the capture point sees it, at
           its own level, at the probe's own size;
+        - the probe as captured, the environment alone, the record's
+          ``probe.environment`` (:attr:`HIGHLIGHT_ENVIRONMENT_NAME`);
         - a complete copy per receiver group (:attr:`HIGHLIGHT_COPY_NAME`):
           the environment box-filtered to the copy's size plus that group's
           layer (:meth:`_draw_groups`) -- what the viewer once summed from
@@ -370,17 +547,16 @@ class _Highlights:
 
         Returns:
             ``{"record", "files", "lights"}`` -- the record naming the files,
-            ``[(name, bytes)]`` (the probe first, then each copy in the
-            record's order) and how many lights were drawn; ``None`` when
-            there is nothing to draw, or the probe cannot be read (warned on
-            *log*).
+            ``[(name, bytes)]`` (the lit probe, the environment, then each
+            copy in the record's order) and how many lights were drawn;
+            ``None`` when there is nothing to draw, or the probe cannot be
+            read (warned on *log*).
         """
         from pythontk.img_utils._img_utils import ImgUtils
 
         log = log or logger
         probe = record["probe"]
-        lights = self._mc.lights_in_metres(record.get("lights"), record.get("unit_scale"))
-        place = self._probe_in_metres(record)
+        place = self._probe_place(record)
         if not lights or place is None:
             return None
         pixels = self._read_probe(str(probe["map"]), search_dirs, log)
@@ -405,6 +581,9 @@ class _Highlights:
             eye = self._mc._highlight_eye(edit)
             gltf = edit.gltf
         eye = np.asarray(eye if eye is not None else C, float)
+        lit = [m["triangles"].reshape(-1, 3) for m in meshes if m["material"] in baked]
+        near = 0.5 * (np.min([t.min(0) for t in lit], 0) + np.max([t.max(0) for t in lit], 0)) if lit else C
+        lights = self._nearest(lights, near)
         groups = self._mc._highlight_groups(meshes, baked, lo, hi)
         layers = self._draw_groups(groups, lights, C, lo, hi, w, eye)
         keys = {(m["node"], m["primitive"]): m["material"] for m in meshes}
@@ -423,14 +602,16 @@ class _Highlights:
             copies.append({"map": name, "objects": objects})
         n = len(lights)
         seen = self._mc._highlight_layer(lights, [C] * n, [1.0] * n, C, lo, hi, w)
-        shipped = {k: v for k, v in probe.items() if k != "highlights"}
-        if np.any(seen > 0):
-            shipped["map"] = self._mc.HIGHLIGHT_PROBE_NAME.format(stem=stem)
-            files.insert(0, (shipped["map"], encode(pixels + seen)))
+        if not (copies or np.any(seen > 0)):
+            return None
+        # Drawn: the lit probe in the captured one's place, the environment
+        # beside it -- what a relight builds on.
+        shipped = {k: v for k, v in probe.items() if k not in ("highlights", "environment")}
+        shipped["map"] = self._mc.HIGHLIGHT_PROBE_NAME.format(stem=stem)
+        shipped["environment"] = self._mc.HIGHLIGHT_ENVIRONMENT_NAME.format(stem=stem)
+        files[:0] = [(shipped["map"], encode(pixels + seen)), (shipped["environment"], encode(pixels))]
         if copies:
             shipped["highlights"] = copies
-        if not files:
-            return None
         return {"record": dict(record, probe=shipped), "files": files, "lights": n}
 
     @staticmethod
@@ -487,24 +668,20 @@ class _Highlights:
         return np.maximum(np.nan_to_num(pixels, nan=0.0, posinf=0.0, neginf=0.0), 0.0)
 
     @staticmethod
-    def _probe_in_metres(record: Any) -> Optional[Dict[str, Any]]:
-        """``{"position", "box"}`` of *record*'s probe in meters (its lengths
-        times the record's ``unit_scale``; ``box`` ``{min, max}`` or ``None``
-        for an open scene), or ``None`` without a probe placed in a unit."""
+    def _probe_place(record: Any) -> Optional[Dict[str, Any]]:
+        """``{"position", "box"}`` of *record*'s probe, in meters as the
+        record states every length (``box`` ``{min, max}``, or ``None`` for a
+        probe read as distant), or ``None`` without a finite position."""
         probe = record.get("probe") if isinstance(record, Mapping) else None
         if not isinstance(probe, Mapping):
             return None
         try:
-            unit = float(record.get("unit_scale"))
-            position = [float(c) * unit for c in probe.get("position")]
+            position = [float(c) for c in probe.get("position")]
         except (TypeError, ValueError):
             return None
-        if unit <= 0.0 or len(position) != 3:
+        if len(position) != 3 or not all(math.isfinite(c) for c in position):
             return None
-        box = LightmapRecord.box(probe.get("box"))
-        if box:
-            box = {k: [c * unit for c in box[k]] for k in ("min", "max")}
-        return {"position": position, "box": box}
+        return {"position": position, "box": LightmapRecord.box(probe.get("box"))}
 
     def _baked_nodes(
         self, gltf: Dict[str, Any], objects: Sequence[Any]
@@ -875,7 +1052,7 @@ class _Highlights:
         return math.cos(angle), math.cos(angle * (1.0 - float(light.get("penumbra", 0.0))))
 
     def _rect_frame(self, light) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
-        """A rect's ``(facing, right, up)``: the way it shines, its width and height axes."""
+        """A rect's or a disk's ``(facing, right, up)``: the way it shines, its width and height axes."""
         facing = self._unit(light.get("direction"), (0, -1, 0))
         right = self._unit(light.get("right"), (1, 0, 0))
         up = self._unit(np.cross(facing, right), (0, 0, 1))
@@ -887,8 +1064,9 @@ class _Highlights:
 
         ``E`` ``(n, 3)`` the irradiance on a surface facing it (a point or spot
         light ``I c / max(d^2, 0.01)``, a spot through its smoothstep cone; a
-        rect integrated over its area, one-sided), ``direction`` ``(n, 3)``
-        toward it (a rect's irradiance-weighted mean), ``luma`` ``(n,)``.
+        rect or a disk integrated over its area, one-sided), ``direction``
+        ``(n, 3)`` toward it (a surface light's irradiance-weighted mean),
+        ``luma`` ``(n,)``.
         """
         color = np.asarray(light.get("color") or (1, 1, 1), float)[:3]
         intensity = float(light["intensity"])
@@ -907,6 +1085,13 @@ class _Highlights:
                 for j in range(nv)
             ]
             power = color * intensity * area
+        elif kind == "disk":
+            facing, right, up = self._rect_frame(light)
+            r = float(light.get("radius") or 0.0)
+            # The cells of a 12 x 12 grid over its square whose centers are in it.
+            cells = (np.arange(12) + 0.5) / 12 * 2.0 - 1.0
+            emitters = [X + right * a * r + up * b * r for a in cells for b in cells if a * a + b * b <= 1.0]
+            power = color * intensity * math.pi * r * r / len(emitters)
         else:
             emitters = [X]
             power = color * intensity
@@ -923,7 +1108,7 @@ class _Highlights:
                 f = f * MathUtils.smoothstep(
                     (-lh) @ facing, *self._spot_cone(light)
                 )
-            elif kind == "rect":
+            elif kind in ("rect", "disk"):
                 f = f * np.maximum((-lh) @ facing, 0.0)
             e = f[:, None] * power
             y = e @ _LUMA
@@ -1024,22 +1209,22 @@ class _Highlights:
         color = np.asarray(light.get("color") or (1, 1, 1), float)[:3]
         intensity = float(light["intensity"]) * scale
         out = np.zeros(d.shape[:-1] + (3,))
-        if light["type"] == "rect":
+        if light["type"] in ("rect", "disk"):
             facing, right, up = self._rect_frame(light)
             if float(np.dot(facing, F - X)) <= 0.0:
-                return out  # behind a one-sided rect
+                return out  # behind a one-sided surface
             denom = d @ facing
             with np.errstate(divide="ignore", invalid="ignore"):
                 s = ((X - origin) @ facing) / denom
             q = origin + d * s[..., None] - X
-            hit = (
-                (s > 0)
-                & (s < far)
-                & (denom < 0)
-                & (np.abs(q @ right) <= float(light.get("width") or 1.0) / 2)
-                & (np.abs(q @ up) <= float(light.get("height") or 1.0) / 2)
-            )
-            out[hit] = intensity * color
+            u, v = q @ right, q @ up
+            if light["type"] == "rect":
+                inside = (np.abs(u) <= float(light.get("width") or 1.0) / 2) & (
+                    np.abs(v) <= float(light.get("height") or 1.0) / 2
+                )
+            else:
+                inside = u * u + v * v <= float(light.get("radius") or 0.0) ** 2
+            out[(s > 0) & (s < far) & (denom < 0) & inside] = intensity * color
             return out
         dist = float(np.linalg.norm(X - F))
         omega = 2.0 * math.pi * (1.0 - math.sqrt(1.0 - (r / dist) ** 2))
@@ -1083,7 +1268,9 @@ class _Highlights:
                 continue
             F = np.asarray(F, float)
             r = self._mc._proxy_radius(light, F, C, lo, hi, w)
-            reach = self._rect_reach(light) if light["type"] == "rect" else r
+            reach = {"rect": self._rect_reach(light), "disk": float(light.get("radius") or 0.0)}.get(
+                light["type"], r
+            )
             hit = self._coarse_reach(light, F, C, coarse, coarse_b, reach, cw)
             if not hit.any():
                 continue

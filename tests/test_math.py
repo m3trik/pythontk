@@ -1128,6 +1128,18 @@ class MathTest(BaseTestCase):
         self.assertIsNone(MathUtils.metres_per_unit("parsec"))
         self.assertEqual(MathUtils.metres_per_unit("parsec", 1.0), 1.0)
 
+    def test_radians_per_unit_reads_the_one_angle_table(self):
+        """Radians in one angle unit, any case, *default* for one the table
+        does not know: the table both hosts' ``Units`` read. Added: 2026-12-05"""
+        import math
+
+        self.assertEqual(MathUtils.radians_per_unit("rad"), 1.0)
+        self.assertAlmostEqual(MathUtils.radians_per_unit("DEG"), math.pi / 180.0)
+        self.assertAlmostEqual(MathUtils.radians_per_unit("min"), math.pi / 10800.0)
+        self.assertAlmostEqual(MathUtils.radians_per_unit("sec"), math.pi / 648000.0)
+        self.assertIsNone(MathUtils.radians_per_unit("grad"))
+        self.assertEqual(MathUtils.radians_per_unit("grad", 1.0), 1.0)
+
     def test_calculate_uv_padding(self):
         # Pixel gutter scales with the map: 1/256 of it.
         self.assertEqual(MathUtils.calculate_uv_padding(1024), 4.0)

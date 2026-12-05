@@ -132,6 +132,56 @@ class TestLodVariants(unittest.TestCase):
     def test_a_layer_without_lod_variant_sets_expands_to_none(self):
         self.assertIsNone(UsdLayers.expand_lod_variants(self.path))
 
+    def test_a_layer_this_session_holds_is_read_from_the_file_it_became(self):
+        """A layer this process holds whose file was rewritten in place (a
+        re-export) is read as the file now is: read stale, its LOD sets were
+        missed and an import lost every level but the selected one."""
+        from pxr import Sdf, Usd
+
+        held = Sdf.Layer.FindOrOpen(self.path)  # noqa: F841 -- the session's hold on the layer
+        rewritten = os.path.join(self.out, "rewritten.usda")
+        shutil.copyfile(self.path, rewritten)
+        UsdLayers.author_lod_variants(rewritten, self.PLAN)
+        shutil.copyfile(rewritten, self.path)  # the re-export, behind pxr's back
+
+        expanded = UsdLayers.expand_lod_variants(self.path, os.path.join(self.out, "expanded.usda"))
+        self.assertIsNotNone(expanded, "the held layer was read stale: no LOD set found")
+        stage = Usd.Stage.Open(expanded)  # held: a temporary stage expires mid-read
+        car = stage.GetPrimAtPath("/car")
+        self.assertEqual(sorted(c.GetName() for c in car.GetChildren()), ["car_LOD0", "car_LOD1"])
+
+    def test_a_held_layer_the_root_references_is_read_from_its_file_too(self):
+        """The same for a layer the root only references (an asset's geometry
+        layer, where its LOD sets live): held and rewritten, its sets were
+        missed though the root itself was never stale."""
+        from pxr import Sdf, Usd
+
+        root = os.path.join(self.out, "root.usda")
+        stage = Usd.Stage.CreateNew(root)
+        stage.DefinePrim("/car").GetReferences().AddReference("./nested.usda", "/car")
+        stage.GetRootLayer().Save()
+        del stage
+        held = Sdf.Layer.FindOrOpen(self.path)  # noqa: F841 -- the session's hold on the referenced layer
+        rewritten = os.path.join(self.out, "rewritten.usda")
+        shutil.copyfile(self.path, rewritten)
+        UsdLayers.author_lod_variants(rewritten, self.PLAN)
+        shutil.copyfile(rewritten, self.path)  # the re-export, behind pxr's back
+
+        expanded = UsdLayers.expand_lod_variants(root, os.path.join(self.out, "expanded.usda"))
+        self.assertIsNotNone(expanded, "the referenced layer was read stale: no LOD set found")
+
+    def test_a_held_layers_unsaved_edits_are_never_discarded(self):
+        """The reload is for a layer as its file stands; a held layer with
+        unsaved edits (a person's, in a host) keeps them, and is read as held."""
+        from pxr import Sdf
+
+        UsdLayers.author_lod_variants(self.path, self.PLAN)
+        held = Sdf.Layer.FindOrOpen(self.path)
+        Sdf.CreatePrimInLayer(held, "/unsaved")
+        self.assertTrue(held.dirty)
+        self.assertIsNotNone(UsdLayers.expand_lod_variants(self.path, os.path.join(self.out, "expanded.usda")))
+        self.assertTrue(held.GetPrimAtPath("/unsaved"), "the held layer's unsaved edit was discarded")
+
     def test_a_set_behind_a_payload_and_a_sublayer_is_expanded_where_it_is_stated(self):
         """An asset's shape: root -> payload -> sublayer, the set in the sublayer."""
         from pxr import Sdf, Usd, UsdGeom

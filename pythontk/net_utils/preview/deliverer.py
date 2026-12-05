@@ -345,6 +345,10 @@ class PreviewDeliverer(Deliverer):
         # error here would cost the push rather than one lightmap lookup.
         hook = getattr(bridge, "lightmap_search_dirs", None)
         lightmap_dirs = hook() if callable(hook) else ()
+        # The host's lights the probe draws as highlights
+        # (:meth:`PreviewBridge.highlight_lights`), read once for every part.
+        hook = getattr(bridge, "highlight_lights", None)
+        lights = hook() if callable(hook) else None
 
         # The parts of one scene, or the primary alone. What DESCRIBES the
         # scene -- its sidecar, a preview overlay on its in-band channels --
@@ -359,6 +363,7 @@ class PreviewDeliverer(Deliverer):
                 source,
                 texture_params,
                 lightmap_dirs,
+                lights=lights,
                 sidecar=extras.get("scene_sidecar") if index == 0 else None,
                 data_export=request.get("data_export") if index == 0 else None,
                 label=label if len(parts) > 1 else None,
@@ -455,6 +460,7 @@ class PreviewDeliverer(Deliverer):
         sidecar: Optional[Dict[str, Any]],
         data_export: Optional[Dict[str, Any]],
         label: Optional[str],
+        lights: Optional[List[Dict[str, Any]]] = None,
     ) -> Optional[Dict[str, Any]]:
         """Build *source* into a scratch GLB; ``{"source", "glb", "built"}``,
         or ``None`` once the failure is logged -- named by *label* when the
@@ -481,6 +487,8 @@ class PreviewDeliverer(Deliverer):
                 # effect at the panel's current settings), never the next one.
                 data_export=data_export,
                 lightmap_dirs=lightmap_dirs,
+                # The host's lights, drawn into the probe as highlights.
+                lights=lights,
                 # The Scene Exporter's texture rows, resolved by its own method:
                 # the preview once named a container and inherited the web
                 # ceiling, so every push was cut to 2048 px whatever the export

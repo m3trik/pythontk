@@ -28,7 +28,8 @@ from typing import Dict, List, Optional, Sequence, Tuple, Union
 
 from pythontk.core_utils.engines.scene_export.export_profile import ExportProfile
 from pythontk.core_utils.engines.scene_export.handoff_record import HandoffRecord
-from pythontk.core_utils.engines.scene_export.scene_records import SceneRecords
+from pythontk.core_utils.engines.scene_export.scene_records import SceneRecords, Scope
+from pythontk.core_utils.engines.scene_export.scene_store import SceneStoreBase
 from pythontk.file_utils._file_utils import FileUtils
 from pythontk.file_utils.mesh_convert._mesh_convert import MeshConvert
 from pythontk.file_utils.mesh_convert.fbx_file import FbxFile
@@ -131,17 +132,13 @@ class _ExportVerifierInternal:
             ``(clip names, problem)``; ``([], None)`` when the scene declares
             no shots (a file of one whole-timeline take).
         """
-        export = (sidecar or {}).get("data_export") or {}
+        export = (sidecar or {}).get(SceneStoreBase.name(Scope.DELIVERABLE)) or {}
         record = export.get(SceneRecords.SHOTS.key) if isinstance(export, dict) else None
         if not record:
             return [], None
-        if not SceneRecords.SHOTS.is_current(record):
-            found = record.get("version") if isinstance(record, dict) else None
-            return [], (
-                f"the {SceneRecords.SHOTS.key!r} record is version {found!r}, and "
-                f"this reader reads version {SceneRecords.SHOTS.version}: its "
-                "shots cannot be read -- re-export the file"
-            )
+        record, refusal = SceneRecords.accepted(SceneRecords.SHOTS, record, shape=False)
+        if refusal:
+            return [], refusal
         return [
             str(s["clip"])
             for s in record.get("shots") or []
@@ -153,7 +150,7 @@ class _ExportVerifierInternal:
         """The scene's frame rate, as the exporter recorded it: the
         ``animation`` record's (the ``audio`` and ``render_effects`` records
         state no frame and no rate)."""
-        export = (sidecar or {}).get("data_export") or {}
+        export = (sidecar or {}).get(SceneStoreBase.name(Scope.DELIVERABLE)) or {}
         for channel in (SceneRecords.SHOTS.key,):
             rate = (export.get(channel) or {}).get("fps")
             try:
@@ -954,11 +951,23 @@ class ExportVerifier(_ExportVerifierInternal):
     def check_glb_shot_clips(self) -> List[Finding]:
         """Every shot the GLB's ``animation`` record names plays the glTF
         animation of its clip's name -- the join every reader of the GLB
-        makes (the record rides it as it stands). Read off the GLB alone."""
+        makes (the record rides it as it stands). Read off the GLB alone, as
+        a viewer reads it: its root extras' copy (a converted carrier's is
+        none a viewer reads); a record a reader refuses FAILs with its cure,
+        its shots unread."""
         name = "glb_shot_clips"
         if self.reader is None:
             return [Finding(SKIP, name, "no readable GLB")]
-        record = SceneRecords.glb_block(self.reader.gltf, SceneRecords.SHOTS)
+        refused: List[str] = []
+        record = MeshConvert.glb_record(
+            self.reader.gltf,
+            SceneRecords.SHOTS,
+            say=refused.append,
+            shape=False,
+            carrier=False,
+        )
+        if refused:
+            return [Finding(FAIL, name, refusal) for refusal in refused]
         if not isinstance(record, dict):
             return [Finding(SKIP, name, f"no extras.{SceneRecords.SHOTS.key} record")]
         shots = [
@@ -983,24 +992,34 @@ class ExportVerifier(_ExportVerifierInternal):
         ``GlobalSettings`` time mode): the record states it for a reader of a
         format that holds none (a GLB's), and a reader of the FBX uses the
         file's -- so the two must be one rate. Each record read -- the
-        sidecar's, the GLB's -- is held to it."""
+        sidecar's, the GLB's as a viewer reads it (its root extras' copy) --
+        is held to it; one a reader refuses FAILs with its cure, its rate
+        unread."""
         name = "animation_rate"
         rate = self.fbx._fps() if self.fbx is not None else None
         if not rate:
             return [Finding(SKIP, name, "no FBX that states a time mode")]
         stated = []
-        export = (self.sidecar or {}).get("data_export") or {}
+        export = (self.sidecar or {}).get(SceneStoreBase.name(Scope.DELIVERABLE)) or {}
         held = export.get(SceneRecords.SHOTS.key) if isinstance(export, dict) else None
-        if isinstance(held, dict) and SceneRecords.SHOTS.is_current(held):
+        held, refusal = SceneRecords.accepted(SceneRecords.SHOTS, held or None, shape=False)
+        refused = [f"the sidecar's record: {refusal}"] if refusal else []
+        if isinstance(held, dict):
             stated.append(("the sidecar's record", held.get("fps")))
         if self.reader is not None:
-            carried = SceneRecords.glb_block(self.reader.gltf, SceneRecords.SHOTS)
+            carried = MeshConvert.glb_record(
+                self.reader.gltf,
+                SceneRecords.SHOTS,
+                say=lambda said: refused.append(f"the GLB's record: {said}"),
+                shape=False,
+                carrier=False,
+            )
             if isinstance(carried, dict):
                 stated.append(("the GLB's record", carried.get("fps")))
         stated = [(where, fps) for where, fps in stated if isinstance(fps, (int, float))]
-        if not stated:
+        if not stated and not refused:
             return [Finding(SKIP, name, "no record states a rate")]
-        rows = [
+        rows = [Finding(FAIL, name, said) for said in refused] + [
             Finding(
                 FAIL,
                 name,
@@ -1253,21 +1272,11 @@ class ExportVerifier(_ExportVerifierInternal):
         record = None
         chosen = SceneStoreBase.reader_values(rows).get(spec.key)
         if chosen is not None:
-            try:
-                record = json.loads(bytes(chosen[0]).decode("utf-8"))
-            except (TypeError, ValueError, UnicodeDecodeError):
-                return [Finding(FAIL, name, f"the {spec.key!r} record is not JSON")]
+            record, refusal = SceneRecords.accepted(spec, bytes(chosen[0]), shape=False)
+            if refusal:
+                return [Finding(FAIL, name, refusal)]
         if record is None and not proxies:
             return [Finding(SKIP, name, "the FBX carries no render effect")]
-        if record is not None and not spec.is_current(record):
-            return [
-                Finding(
-                    FAIL,
-                    name,
-                    f"the {spec.key!r} record is version {record.get('version')!r}; "
-                    f"this reader reads version {spec.version} -- re-export the file",
-                )
-            ]
         # The record names a target as the delivery (a material, namespace
         # included) or its host (a node) does; its proxy by the transport's
         # name for it. The pair joins on that name; a failure says the

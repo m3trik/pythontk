@@ -248,14 +248,19 @@ class TestResolveBinary(unittest.TestCase):
                 return_value=None,
             ),
             patch("sys.stdin") as stdin,
+            # A faked stdin is no console the OS knows: the answer to "is
+            # anybody there" is the seam, or the decline is never reached.
+            patch(
+                "pythontk.core_utils.app_installer.AppInstaller._console_can_answer",
+                return_value=True,
+            ),
             # consent() writes the question to stdout; without this the suite
             # prints a live-looking "Download ... [y/N]" prompt mid-run, which
             # reads as the tests asking for input when they are not.
             patch("sys.stdout", new_callable=io.StringIO),
         ):
-            stdin.isatty.return_value = True
             stdin.readline.return_value = "n\n"
-            with self.assertRaises(FileNotFoundError):
+            with self.assertRaisesRegex(FileNotFoundError, "declined"):
                 MeshConvert.resolve_binary(
                     auto_install=True, prompt=True, required=True
                 )
@@ -273,12 +278,15 @@ class TestResolveBinary(unittest.TestCase):
                 return_value=installed,
             ) as ensure,
             patch("sys.stdin") as stdin,
+            patch(
+                "pythontk.core_utils.app_installer.AppInstaller._console_can_answer",
+                return_value=True,
+            ),
             # consent() writes the question to stdout; without this the suite
             # prints a live-looking "Download ... [y/N]" prompt mid-run, which
             # reads as the tests asking for input when they are not.
             patch("sys.stdout", new_callable=io.StringIO),
         ):
-            stdin.isatty.return_value = True
             stdin.readline.return_value = "y\n"
             result = MeshConvert.resolve_binary(auto_install=True, prompt=True)
             self.assertEqual(result, installed)
@@ -543,9 +551,10 @@ class TestFbxToGlb(unittest.TestCase):
         """
         seen = {}
 
-        def _spy(edit, search_dirs=(), hdr_codec=None):
+        def _spy(edit, search_dirs=(), hdr_codec=None, lights=None):
             seen["search_dirs"] = list(search_dirs)
             seen["hdr_codec"] = hdr_codec
+            seen["lights"] = lights
             return []
 
         def _run(cmd, **kw):
@@ -567,14 +576,16 @@ class TestFbxToGlb(unittest.TestCase):
             patch("subprocess.run", side_effect=_run),
             patch.object(MeshConvert, "apply_glb_lightmaps", side_effect=_spy),
         ):
-            codec = object()
+            codec, lights = object(), [{"name": "KEY"}]
             MeshConvert.fbx_to_glb(
-                self.src, lightmap_dirs=["D:/maps", "D:/more"], hdr_codec=codec
+                self.src, lightmap_dirs=["D:/maps", "D:/more"], hdr_codec=codec, lights=lights
             )
         self.assertEqual(seen.get("search_dirs"), ["D:/maps", "D:/more"])
         # ...and so must the host's own float-image codec (Added: 2026-10-17):
         # a GLB built in Blender, which has no cv2, shipped unlit without it.
         self.assertIs(seen.get("hdr_codec"), codec)
+        # ...and the export's lights, the highlight pass's one input (2026-12-05).
+        self.assertIs(seen.get("lights"), lights)
 
     def test_default_dst_derived_from_src(self):
         expected_dst = os.path.join(self.tmp, "model.glb")
@@ -1360,6 +1371,25 @@ def _ride_media(path, names, mime_type="image/png", scale=1.0):
     return path
 
 
+def _counting_session(path, built):
+    """An edit session on the GLB at *path* that appends to *built* the length
+    of each tail it builds (``GlbEdit.rest``): its read, then every BIN it
+    builds again."""
+
+    class Counted(MeshConvert.GlbEdit):
+        @property
+        def _rest(self):
+            return self.__dict__.get("_counted")
+
+        @_rest.setter
+        def _rest(self, value):
+            if value is not None:
+                built.append(len(value))
+            self.__dict__["_counted"] = value
+
+    return Counted.read(path)
+
+
 def _convert_prebuilt(tmp, converted, src=None, **kwargs):
     """`fbx_to_glb` with FBX2glTF stubbed by *converted*, a pre-built GLB.
 
@@ -1792,6 +1822,52 @@ class TestGlbEditSession(unittest.TestCase):
         self.assertNotIn("uri", image, "the embed stayed base64 in the JSON chunk")
         self.assertIn("bufferView", image)
 
+    def test_a_full_rewrite_that_fails_part_way_leaves_the_file_whole(self):
+        """A disk that fills while the file is rewritten must leave the GLB as
+        it was: written over in place, it was left truncated, and the callers
+        (``fbx_to_glb``, ``usd_to_glb``, ``GlbLods.merge``) then returned it
+        as a success."""
+        from pythontk.file_utils.mesh_convert.glb import edit as edit_module
+
+        path = self._write_glb(
+            {"asset": {"version": "2.0"}, "materials": [{"name": "Body"}]},
+            bin_chunk=b"GEOMETRYDATA1234" * 64,
+        )
+        before = open(path, "rb").read()
+
+        class _DiskFull:
+            """A file that takes 32 bytes, then raises ENOSPC."""
+
+            def __init__(self, fh):
+                self._fh, self._room = fh, 32
+
+            def write(self, data):
+                data = bytes(data)
+                if len(data) > self._room:
+                    self._fh.write(data[: self._room])
+                    self._room = 0
+                    raise OSError(errno.ENOSPC, "No space left on device")
+                self._room -= len(data)
+                return self._fh.write(data)
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                self._fh.close()
+
+        def disk_full_open(file, mode="r", *args, **kwargs):
+            fh = open(file, mode, *args, **kwargs)
+            return _DiskFull(fh) if "w" in mode else fh
+
+        edit = MeshConvert.GlbEdit.read(path)
+        edit.gltf["materials"][0]["emissiveFactor"] = [1.0, 1.0, 1.0]  # outgrows its chunk
+        with patch.object(edit_module, "open", disk_full_open, create=True):
+            with self.assertRaises(OSError):
+                MeshConvert.GlbEdit.write(edit)
+        self.assertEqual(open(path, "rb").read(), before)
+        self.assertEqual(os.listdir(self.tmp), ["s.glb"], "the partial file was left beside it")
+
     def test_an_unreadable_texture_is_skipped_not_raised(self):
         """A texture that exists but cannot be read must not abort the writer.
 
@@ -1915,6 +1991,17 @@ class TestGlbEditSession(unittest.TestCase):
                 session._rest,
                 "a repair with nothing to fix must not pull the geometry in",
             )
+
+    def test_an_image_uri_is_read_percent_decoded(self):
+        """glTF writes an image's ``uri`` percent-encoded: ``my%20map.png``
+        names ``my map.png`` beside the file, which was read as not there --
+        so the alpha and ORM probes left its material alone."""
+        png = self._png("my map.png")
+        path = self._write_glb({"asset": {"version": "2.0"}, "images": [{"uri": "my%20map.png"}]})
+        edit = MeshConvert._read_glb(path)
+        with open(png, "rb") as fh:
+            self.assertEqual(edit.image_bytes(edit.images[0]), fh.read())
+        self.assertEqual(edit.alpha_extrema(0), (255, 255))
 
     def test_bin_data_is_a_view_rather_than_a_copy(self):
         """Slicing the BIN chunk out put peak memory at twice the file size."""
@@ -2207,6 +2294,38 @@ class TestGlbEditSession(unittest.TestCase):
             geometry,
             "the original geometry moved -- the append is not append-only",
         )
+
+    def test_several_files_build_the_bin_once(self):
+        """Each file a record names (a lightmap, the probe, a shadow map) is
+        put one call at a time, and each put rebuilt everything after the JSON
+        chunk: K files on a GLB copied its geometry K times over. The appends
+        of one session now build it once, when it is next read."""
+        media = SceneRecords.GLB_MEDIA
+        geometry = bytes(range(256)) * 64
+        extra = self._xtra_chunk()
+        path = self._write_glb(
+            {"asset": {"version": "2.0"}, "buffers": [{"byteLength": len(geometry)}]},
+            bin_chunk=geometry,
+            tail=extra,
+        )
+        built = []
+        files = {f"map_{i}.png": bytes([i + 1]) * (5 + i) for i in range(8)}
+        session = _counting_session(path, built)
+        for name, data in files.items():
+            MeshConvert._media.put(session, name, data, "image/png")
+        MeshConvert.GlbEdit.write(session)
+        self.assertEqual(len(built), 2, f"one read and one build, not {len(built)}")
+
+        self._assert_container_intact(path)
+        edit = MeshConvert._read_glb(path)
+        self.assertEqual(bytes(edit.bin_data[: len(geometry)]), geometry)
+        self.assertTrue(edit.rest.endswith(extra), "the XTRA chunk was dropped")
+        self.assertEqual(edit.gltf["buffers"][0]["byteLength"], len(edit.bin_data))
+        for name, data in files.items():
+            view = edit.gltf["bufferViews"][media.view(edit.gltf, name)]
+            start = view["byteOffset"]
+            self.assertEqual(start % 4, 0, name)
+            self.assertEqual(bytes(edit.bin_data[start : start + view["byteLength"]]), data)
 
     def test_an_embedded_texture_carries_its_name(self):
         """The embed names its image; the texture sampling it went out unnamed.
@@ -3040,7 +3159,7 @@ class TestGlbEditSession(unittest.TestCase):
             return {"uri": f"data:image/png;base64,{b64}", "mimeType": "image/png"}
 
         key = SceneRecords.SHADOWS.key
-        record = {"version": SceneRecords.SHADOWS.version, "unit_scale": 1.0, "planes": []}
+        record = {"version": SceneRecords.SHADOWS.version, "planes": []}
         horizon = b"a horizon map: data, never decoded" * 3
         gltf = {
             "asset": {"version": "2.0"},
@@ -3507,7 +3626,7 @@ class TestGlbHandoff(unittest.TestCase):
         # Each row states what its block calls for: the blocks themselves.
         held = {
             lightmaps.key: _lightmaps_record("m"),
-            shadows.key: {"version": shadows.version, "unit_scale": 1.0, "planes": []},
+            shadows.key: {"version": shadows.version, "planes": []},
         }
         glb = self._glb(held)
         block = self._embedded(glb, {"application": "maya", "version": "2025"})
@@ -3630,8 +3749,10 @@ class TestGlbHandoff(unittest.TestCase):
         self.assertIsNone(MeshConvert.read_glb_handoff(out))
         self.assertTrue(
             any(
-                f"{HandoffRecord.KEY} record not applied -- {HandoffRecord.KEY}: v2 "
-                in line
+                line.endswith(
+                    f"the delivery's {HandoffRecord.KEY} record is version 2 and this reads version "
+                    f"{SceneRecords.HANDOFF.version} only: nothing of it is read; export the delivery again"
+                )
                 for line in logs.output
             ),
             logs.output,
@@ -3756,7 +3877,6 @@ class TestGlbHandoff(unittest.TestCase):
 
         shadows = {
             "version": SceneRecords.SHADOWS.version,
-            "unit_scale": 1.0,
             "planes": [],
         }
         scene = {SceneRecords.SHADOWS.key: json.dumps(shadows)}
@@ -3786,7 +3906,6 @@ class TestGlbHandoff(unittest.TestCase):
 
         shadows = {
             "version": SceneRecords.SHADOWS.version,
-            "unit_scale": 1.0,
             "planes": [],
         }
         rig = {"version": 1, "rigs": []}
@@ -4176,10 +4295,25 @@ class TestCurrentRecord(unittest.TestCase):
                                     self._gltf(spec.key, payload), spec
                                 )
                             )
-                        self.assertIn(
-                            f"{spec.key} record not applied -- {spec.key}: "
-                            f"v{version} is not the v{spec.version} a reader "
-                            "reads; re-export the file.",
+                        stated = (
+                            "states no version"
+                            if version is None
+                            else f"is version {version}"
+                        )
+                        # Rule 6: a past version names the release that
+                        # writes the one read, where the record declares it.
+                        again = "export the delivery again"
+                        cure = (
+                            "update pythontk to read it"
+                            if version is not None and version > spec.version
+                            else f"{again} with {spec.since} or later" if spec.since else again
+                        )
+                        self.assertTrue(
+                            logs.output[0].endswith(
+                                f"the delivery's {spec.key} record {stated} and this "
+                                f"reads version {spec.version} only: nothing of it "
+                                f"is read; {cure}"
+                            ),
                             logs.output[0],
                         )
 
@@ -4198,15 +4332,223 @@ class TestCurrentRecord(unittest.TestCase):
                 MeshConvert._current_record(self._gltf(spec.key, nameless), spec)
             )
         said = logs.output[0]
-        self.assertIn(f"{spec.key} record not applied -- {spec.key}.tracks[0]", said)
+        self.assertIn(
+            f"the delivery's {spec.key} record fails the shape version "
+            f"{spec.version} declares ({spec.key}.tracks[0]",
+            said,
+        )
         self.assertIn(f"{spec.key}.tracks[2]", said)
         self.assertNotIn(f"{spec.key}.tracks[3]", said)
-        self.assertIn("(+2 more); re-export the file.", said)
+        self.assertTrue(
+            said.endswith(
+                "; +2 more): nothing of it is read; export the delivery again"
+            ),
+            said,
+        )
 
     def test_a_file_carrying_none_has_none_and_says_nothing(self):
         with self.assertNoLogs(self.LOGGER, level="WARNING"):
             for spec in self.GATED:
                 self.assertIsNone(MeshConvert._current_record({"nodes": []}, spec))
+
+
+class TestGlbRecord(unittest.TestCase):
+    """``MeshConvert.glb_record``: the one read of a record in a glTF
+    document -- its root ``extras``' copy first, else its carrier's -- each
+    copy held by ``SceneRecords.accepted``, and one refusal said: the
+    carrier's where it holds a copy, else the root's. Added: 2026-12-04"""
+
+    LOGGER = "pythontk.file_utils.mesh_convert"
+    SPEC = SceneRecords.VISIBILITY
+
+    def _record(self, node="a", **changes):
+        record = {"version": self.SPEC.version, "tracks": [{"node": node, "channels": ["opacity"]}]}
+        record.update(changes)
+        return record
+
+    def _gltf(self, root=None, carrier=None):
+        """A document whose root extras hold *root* and whose ``data_export``
+        carrier holds *carrier* -- as text, as FBX2glTF transcribes it."""
+        gltf = {"nodes": []}
+        if root is not None:
+            gltf["extras"] = {self.SPEC.key: root}
+        if carrier is not None:
+            text = carrier if isinstance(carrier, str) else json.dumps(carrier)
+            gltf["nodes"].append({"name": "data_export", "extras": {self.SPEC.key: text}})
+        return gltf
+
+    def _refusal(self, stated, cure="export the delivery again"):
+        spec = self.SPEC
+        return (
+            f"the delivery's {spec.key} record {stated} and this reads version "
+            f"{spec.version} only: nothing of it is read; {cure}"
+        )
+
+    def _read(self, gltf, **kwargs):
+        """``(record, sentences said)`` of one read."""
+        heard = []
+        record = MeshConvert.glb_record(gltf, self.SPEC, say=heard.append, **kwargs)
+        return record, heard
+
+    def test_the_roots_copy_comes_first_and_is_the_documents_own(self):
+        gltf = self._gltf(root=self._record("root"), carrier=self._record("carrier"))
+        record, heard = self._read(gltf)
+        self.assertIs(record, gltf["extras"][self.SPEC.key])
+        self.assertEqual(heard, [])
+
+    def test_the_carriers_copy_is_read_where_the_root_holds_none(self):
+        record, heard = self._read(self._gltf(carrier=self._record("carrier")))
+        self.assertEqual((record, heard), (self._record("carrier"), []))
+
+    def test_a_root_copy_a_reader_refuses_gives_way_to_the_carriers_in_silence(self):
+        older = self._record("root", version=self.SPEC.version - 1)
+        record, heard = self._read(self._gltf(root=older, carrier=self._record("carrier")))
+        self.assertEqual((record, heard), (self._record("carrier"), []))
+
+    def test_both_refused_say_the_carriers_sentence_once(self):
+        older = self._record("root", version=self.SPEC.version - 1)
+        gltf = self._gltf(root=older, carrier={"tracks": []})
+        self.assertEqual(self._read(gltf), (None, [self._refusal("states no version")]))
+        with self.assertLogs(self.LOGGER, level="WARNING") as logs:
+            self.assertIsNone(MeshConvert.glb_record(gltf, self.SPEC))
+        self.assertEqual(
+            [r.getMessage() for r in logs.records], [self._refusal("states no version")]
+        )
+
+    def test_the_roots_refusal_is_said_where_no_carrier_holds_a_copy(self):
+        newer = self._record(version=self.SPEC.version + 1)
+        self.assertEqual(
+            self._read(self._gltf(root=newer)),
+            (
+                None,
+                [
+                    self._refusal(
+                        f"is version {self.SPEC.version + 1}", "update pythontk to read it"
+                    )
+                ],
+            ),
+        )
+
+    def test_say_false_says_nothing(self):
+        gltf = self._gltf(root=self._record(version=self.SPEC.version - 1))
+        with self.assertNoLogs(self.LOGGER, level="WARNING"):
+            self.assertIsNone(MeshConvert.glb_record(gltf, self.SPEC, say=False))
+
+    def test_the_reader_is_named_in_a_newer_records_cure(self):
+        newer = self._record(version=self.SPEC.version + 1)
+        _record, heard = self._read(self._gltf(carrier=newer), reader="a_reader")
+        self.assertEqual(
+            heard,
+            [self._refusal(f"is version {self.SPEC.version + 1}", "update a_reader to read it")],
+        )
+
+    def test_shape_false_holds_the_version_alone(self):
+        nameless = self._record(tracks=[{"channels": ["opacity"]}])
+        gltf = self._gltf(root=nameless)
+        record, heard = self._read(gltf)
+        self.assertIsNone(record)
+        self.assertEqual(len(heard), 1)
+        self.assertIn("fails the shape version", heard[0])
+        self.assertEqual(self._read(gltf, shape=False), (nameless, []))
+
+    def test_text_at_the_root_is_no_record(self):
+        """The record itself rides the root, never its text."""
+        text = json.dumps(self._record("root"))
+        self.assertEqual(self._read(self._gltf(root=text)), (None, []))
+        record, _heard = self._read(self._gltf(root=text, carrier=self._record("carrier")))
+        self.assertEqual(record, self._record("carrier"))
+
+    def test_json_null_on_a_carrier_is_no_record(self):
+        """The text ``null`` on a carrier holds no record, as the channel
+        read reads it (``data_export_channel``): no sentence."""
+        gltf = self._gltf(carrier="null")
+        self.assertIsNone(MeshConvert.data_export_channel(gltf, self.SPEC.key))
+        self.assertEqual(self._read(gltf), (None, []))
+
+    def test_carrier_false_reads_what_a_viewer_reads_the_root_alone(self):
+        """``carrier=False``: the root extras' copy alone, as the WebXR viewer
+        reads a GLB -- what a verifier holds a file to. A carrier's copy is
+        no record then, and a root copy a reader refuses is said though a
+        carrier holds a valid one."""
+        carried = self._gltf(carrier=self._record("carrier"))
+        self.assertEqual(self._read(carried, carrier=False), (None, []))
+        both = self._gltf(root=self._record("root"), carrier=self._record("carrier"))
+        self.assertEqual(self._read(both, carrier=False), (self._record("root"), []))
+        older = self._record("root", version=self.SPEC.version - 1)
+        refused = self._gltf(root=older, carrier=self._record("carrier"))
+        self.assertEqual(
+            self._read(refused, carrier=False),
+            (None, [self._refusal(f"is version {self.SPEC.version - 1}")]),
+        )
+
+
+class TestARefusalIsSaidOncePerConversion(unittest.TestCase):
+    """A record several passes of one conversion read is refused in one
+    sentence, said once (``_Sidecar.said_once``): the ``animation`` record
+    was said by the clip prune, the manifest and the record carry, the
+    ``render_effects`` record by the presence gate, the fades and the carry,
+    the ``articulation`` record by its pass and the carry. Added: 2026-12-04"""
+
+    REFUSED = (
+        SceneRecords.SHOTS,
+        SceneRecords.VISIBILITY,
+        SceneRecords.ARTICULATION,
+        SceneRecords.AUDIO,
+    )
+    LOGGER = "pythontk.file_utils.mesh_convert"
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="meshconvert_said_once_")
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+
+    @staticmethod
+    def _refusal(spec):
+        again = "export the delivery again"
+        return (
+            f"the delivery's {spec.key} record is version {spec.version - 1} and this "
+            f"reads version {spec.version} only: nothing of it is read; "
+            + (f"{again} with {spec.since} or later" if spec.since else again)
+        )
+
+    def _carrier(self):
+        props = {
+            spec.key: {"type": "eFbxString", "value": json.dumps({"version": spec.version - 1})}
+            for spec in self.REFUSED
+        }
+        return {"name": "data_export", "extras": {"fromFBX": {"userProperties": props}}}
+
+    def test_each_refusal_is_said_once_in_a_conversion(self):
+        converted = _write_glb_file(
+            os.path.join(self.tmp, "converted.glb"),
+            {
+                "asset": {"version": "2.0"},
+                "scene": 0,
+                "scenes": [{"nodes": [0, 1]}],
+                "nodes": [{"name": "box"}, self._carrier()],
+                # A take with no keyframes: the prune drops it and reads the
+                # shots it declares.
+                "animations": [{"name": "SHOT_A", "channels": [], "samplers": []}],
+            },
+        )
+        with self.assertLogs(self.LOGGER, level="WARNING") as logs:
+            _convert_prebuilt(self.tmp, converted)
+        said = [r.getMessage() for r in logs.records]
+        for spec in self.REFUSED:
+            with self.subTest(record=spec.key):
+                self.assertEqual(said.count(self._refusal(spec)), 1, said)
+
+    def test_outside_a_conversion_each_read_says_its_own(self):
+        """The scope is a conversion's: a pass run on its own says its
+        refusal each time it reads."""
+        spec = SceneRecords.SHADOWS
+        gltf = {"nodes": [self._carrier()]}
+        gltf["nodes"][0]["extras"]["fromFBX"]["userProperties"][spec.key] = json.dumps(
+            {"version": spec.version - 1}
+        )
+        with self.assertLogs(self.LOGGER, level="WARNING") as logs:
+            for _ in range(2):
+                self.assertIsNone(MeshConvert.glb_record(gltf, spec))
+        self.assertEqual([r.getMessage() for r in logs.records], [self._refusal(spec)] * 2)
 
 
 class TestVerifyGlb(unittest.TestCase):
@@ -4863,7 +5205,7 @@ class TestGlbLightmapMedia(unittest.TestCase):
         cv2.imwrite(path, np.full(shape + (3,), value, dtype=np.float32))
         return path
 
-    def _record(self, objects=None, probe=None, lights=None):
+    def _record(self, objects=None, probe=None):
         record = {
             "version": SceneRecords.LIGHTMAPS.version,
             "objects": [
@@ -4880,12 +5222,8 @@ class TestGlbLightmapMedia(unittest.TestCase):
                 ]
             ],
         }
-        if probe is not None or lights is not None:
-            record["unit_scale"] = 0.01
         if probe is not None:
             record["probe"] = probe
-        if lights is not None:
-            record["lights"] = lights
         return record
 
     def _room(self, record):
@@ -5012,7 +5350,7 @@ class TestGlbLightmapMedia(unittest.TestCase):
         hold are problems; a map an object here reads that rides nothing is a
         note (that object renders unlit). Added: 2026-11-07"""
         self._hdr("room_Probe.hdr", 0.75, shape=(16, 32))
-        probe = {"map": "room_Probe.hdr", "position": [0.0, 150.0, 0.0], "box": None}
+        probe = {"map": "room_Probe.hdr", "position": [0.0, 1.5, 0.0], "box": None}
         path, _bound = self._built(self._record(probe=probe))
         where = f"extras.{SceneRecords.LIGHTMAPS.key}"
 
@@ -5120,26 +5458,26 @@ class TestGlbLightmapMedia(unittest.TestCase):
         self.assertFalse([v for v in gltf.get("bufferViews") or [] if v.get("name")])
         self.assertEqual(MeshConvert.lit_nodes(gltf), {})
 
-    def test_the_probe_rides_as_radiance_under_its_name_in_the_records_units(self):
+    def test_the_probe_rides_as_radiance_under_its_name_as_the_record_places_it(self):
         """No light to draw: the bake's own probe, Radiance bytes under its
-        file name; its point and box stay in the record's units beside its
-        ``unit_scale``, as the record states them."""
+        file name; its point and box stay as the record states them, in
+        meters."""
         self._hdr("room_Probe.hdr", 0.75, shape=(16, 32))
-        probe = {"map": "room_Probe.hdr", "position": [0.0, 150.0, 0.0], "box": None}
+        probe = {"map": "room_Probe.hdr", "position": [0.0, 1.5, 0.0], "box": None}
         path, _bound = self._built(self._record(probe=probe))
         view, data = self._view_bytes(path, "room_Probe.hdr")
         self.assertEqual(view["extras"], self.MEDIA.extras(self.MEDIA.radiance))
         self.assertTrue(data.startswith(b"#?"))
         carried = MeshConvert._read_glb(path).gltf["extras"][SceneRecords.LIGHTMAPS.key]
         self.assertEqual(carried["probe"], probe)
-        self.assertEqual(carried["unit_scale"], 0.01)
+        self.assertNotIn("unit_scale", carried)
 
     def test_a_file_nothing_lights_carries_no_probe(self):
         """The probe lights what the bake lit: a file none of whose objects
         the record lights ships the record and no probe, as it shipped no
         block before."""
         self._hdr("room_Probe.hdr", 0.75, shape=(16, 32))
-        probe = {"map": "room_Probe.hdr", "position": [0.0, 150.0, 0.0], "box": None}
+        probe = {"map": "room_Probe.hdr", "position": [0.0, 1.5, 0.0], "box": None}
         record = self._record(
             objects=[{"name": "ghost", "map": "floor_LM.exr"}], probe=probe
         )
@@ -5633,15 +5971,14 @@ class TestGlbLightmaps(unittest.TestCase):
 
     def _probe_manifest(self, probe_map, **probe):
         """The bake's record with its reflection probe, every length in
-        centimeters -- the unit the record states once (``unit_scale``)."""
+        meters, as the record states every length."""
         manifest = self._manifest(
             [{"name": "room", "map": os.path.basename(self._exr())}]
         )
-        manifest["unit_scale"] = 0.01
         manifest["probe"] = {
             "map": probe_map,
-            "position": [100.0, 200.0, -300.0],
-            "box": {"min": [-400.0, 0.0, -400.0], "max": [400.0, 394.0, 400.0]},
+            "position": [1.0, 2.0, -3.0],
+            "box": {"min": [-4.0, 0.0, -4.0], "max": [4.0, 3.94, 4.0]},
             **probe,
         }
         return manifest
@@ -5658,17 +5995,17 @@ class TestGlbLightmaps(unittest.TestCase):
         )
         return cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_UNCHANGED)
 
-    def test_a_manifest_probe_ships_as_radiance_hdr_in_the_records_units(self):
+    def test_a_manifest_probe_ships_as_radiance_hdr_as_the_record_places_it(self):
         """The bake's probe rides the GLB whole: its light at 35, not clipped at
         1 as an 8-bit map would hold it, as Radiance bytes under its file name
-        -- and the record states its point and box as the bake did, in its own
-        units beside ``unit_scale`` (a reader multiplies them into metres)."""
+        -- and the record states its point and box as the bake did, in
+        meters (version 4: no unit beside them)."""
         manifest = self._probe_manifest(os.path.basename(self._probe_exr()))
         glb = self._glb(self._scene(manifest))
         self.assertEqual(len(MeshConvert.apply_glb_lightmaps(glb)), 1)
         record = self._carried(glb)
         self.assertEqual(record["probe"], manifest["probe"])
-        self.assertEqual(record["unit_scale"], 0.01)
+        self.assertNotIn("unit_scale", record)
         pixels = self._probe_pixels(glb, "room_Probe.exr")
         self.assertEqual(pixels.shape, (16, 32, 3), "alpha is dropped")
         # RGBE: 8-bit mantissas over a shared exponent -- within 1%.
@@ -5676,54 +6013,49 @@ class TestGlbLightmaps(unittest.TestCase):
         self.assertAlmostEqual(float(pixels[-1, -1, 1]), 0.5, delta=0.005)
 
     def test_the_bakes_lights_never_ship_as_lights(self):
-        """The bake's lights reach the GLB only as data -- the record's
-        ``lights``, which a reader lights none of while it has a probe -- and
-        as highlights drawn into the probe: a viewer that lit them live paid
-        for every light on every pixel, and one that does not know they are
-        baked lights the room twice. No ``KHR_lights_punctual`` rides."""
+        """The export's lights reach the GLB only as highlights drawn into
+        the probe: a viewer that lit them live paid for every light on every
+        pixel, and one that does not know they are baked lights the room
+        twice. No ``KHR_lights_punctual`` rides, and the record carries no
+        light (version 4)."""
         manifest = self._probe_manifest(os.path.basename(self._probe_exr()))
-        manifest["lights"] = [
-            {"type": "point", "position": [0.0, 300.0, 0.0],
-             "color": [1.0, 1.0, 1.0], "intensity": 40000.0},
-        ]
+        key = {"name": "KEY", "matrix": [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0.0, 3.0, 0.0, 1],
+               "light": {"type": "SphereLight", "intensity": 16.0, "normalize": True, "treatAsPoint": True}}
         glb = self._glb(self._scene(manifest))
-        self.assertEqual(len(MeshConvert.apply_glb_lightmaps(glb)), 1)
+        self.assertEqual(len(MeshConvert.apply_glb_lightmaps(glb, lights=[key])), 1)
         with MeshConvert.open_glb(glb) as edit:
             gltf = edit.gltf
         record = gltf["extras"][SceneRecords.LIGHTMAPS.key]
-        self.assertEqual(record["lights"], manifest["lights"])
+        self.assertNotIn("lights", record)
         self.assertNotIn("KHR_lights_punctual", gltf.get("extensions") or {})
         self.assertNotIn("KHR_lights_punctual", gltf.get("extensionsUsed") or [])
         # The probe the record names rides the file, under its own name.
         self.assertIsNotNone(SceneRecords.GLB_MEDIA.view(gltf, record["probe"]["map"]))
 
-    def test_a_malformed_light_refuses_the_record_before_anything_is_rebound(self):
+    def test_a_malformed_record_is_refused_before_anything_is_rebound(self):
         """REGRESSION: a light entry a host wrote wrong (a coordinate that is
-        no number, a scalar color) raised out of the pass AFTER the materials
-        were rebound, so the GLB kept its maps in the occlusion slot with no
-        ``lightmaps`` block to read them by. The record is read in its declared
-        shape now (2026-10-20): such a record is refused whole, and said,
-        before anything is touched -- the file stays as it was. The lights a
-        record does carry are read as ever (``lights_in_metres``)."""
+        no number) raised out of the pass AFTER the materials were rebound,
+        so the GLB kept its maps in the occlusion slot with no ``lightmaps``
+        block to read them by. The record is read in its declared shape now
+        (2026-10-20): a record it refuses -- a probe placed at no number --
+        is refused whole, and said, before anything is touched; the file
+        stays as it was."""
         manifest = self._probe_manifest(os.path.basename(self._probe_exr()))
-        manifest["lights"] = [
-            {"name": "NO_NUMBER", "type": "point", "position": [None, 1.0, 2.0], "intensity": 1.0},
-            {"name": "SCALAR", "type": "point", "position": [0.0, 1.0, 2.0], "color": 0.5, "intensity": 1.0},
-            {"name": "KEY", "type": "point", "position": [0.0, 1.0, 2.0], "intensity": 1.0},
-        ]
+        manifest["probe"]["position"] = [None, 1.0, 2.0]
         glb = self._glb(self._scene(manifest))
         with open(glb, "rb") as fh:
             before = fh.read()
         with self.assertLogs("pythontk.file_utils.mesh_convert", level="WARNING") as logs:
             self.assertEqual(MeshConvert.apply_glb_lightmaps(glb), [])
         said = "\n".join(logs.output)
-        self.assertIn(f"{SceneRecords.LIGHTMAPS.key} record not applied -- ", said)
-        self.assertIn(f"{SceneRecords.LIGHTMAPS.key}.lights[0]", said)
+        self.assertIn(
+            f"the delivery's {SceneRecords.LIGHTMAPS.key} record fails the shape "
+            f"version {SceneRecords.LIGHTMAPS.version} declares (",
+            said,
+        )
+        self.assertIn(f"{SceneRecords.LIGHTMAPS.key}.probe.position", said)
         with open(glb, "rb") as fh:
             self.assertEqual(fh.read(), before, "nothing rebound, nothing written")
-        self.assertEqual(
-            [light["name"] for light in MeshConvert.lights_in_metres(manifest["lights"])], ["KEY"]
-        )
 
     def test_the_probe_survives_bin_compaction(self):
         """The probe's view is held by its name, which no index references:
@@ -5755,7 +6087,6 @@ class TestGlbLightmaps(unittest.TestCase):
         has stated it: the record (a probe and a baked ``room``) lifted into
         the root extras, no file riding yet."""
         manifest = self._probe_manifest(os.path.basename(self._probe_exr()))
-        manifest["unit_scale"] = 1.0
         gltf = self._scene(manifest, nested=None)
         gltf["extras"] = {SceneRecords.LIGHTMAPS.key: manifest}
         return self._glb(gltf, name="native.glb"), manifest
@@ -6296,9 +6627,13 @@ class TestGlbLightmaps(unittest.TestCase):
         with self.assertLogs("pythontk.file_utils.mesh_convert", level="WARNING") as logs:
             self.assertEqual(MeshConvert.apply_glb_lightmaps(glb), [])
         said = "\n".join(logs.output)
-        self.assertIn(f"{SceneRecords.LIGHTMAPS.key} record not applied -- ", said)
+        self.assertIn(
+            f"the delivery's {SceneRecords.LIGHTMAPS.key} record fails the shape "
+            f"version {SceneRecords.LIGHTMAPS.version} declares (",
+            said,
+        )
         self.assertIn(f"{SceneRecords.LIGHTMAPS.key}.objects[0]", said)
-        self.assertIn("re-export the file", said)
+        self.assertIn("nothing of it is read; export the delivery again", said)
         with open(glb, "rb") as fh:
             self.assertEqual(fh.read(), before, "nothing bound, nothing written")
 
@@ -6380,10 +6715,15 @@ class TestGlbLightmaps(unittest.TestCase):
     def test_a_record_of_another_version_binds_nothing_and_says_so(self):
         """Misreading another schema would bind wrong data -- a newer one's
         fields, or an older one's units and box -- so the pass refuses both,
-        and says the file is to be re-exported."""
+        and says the cure: an older file is exported again, a newer one asks
+        for a newer reader."""
         exr = self._exr()
         current = SceneRecords.LIGHTMAPS.version
-        for version in (current - 1, 99):
+        cures = {
+            current - 1: f"export the delivery again with {SceneRecords.LIGHTMAPS.since} or later",
+            99: "update pythontk to read it",
+        }
+        for version, cure in cures.items():
             with self.subTest(version=version):
                 glb = self._glb(
                     self._scene(
@@ -6398,7 +6738,14 @@ class TestGlbLightmaps(unittest.TestCase):
                 ) as logs:
                     self.assertEqual(MeshConvert.apply_glb_lightmaps(glb), [])
                 self.assertTrue(
-                    any("re-export the file" in line for line in logs.output),
+                    any(
+                        line.endswith(
+                            f"the delivery's {SceneRecords.LIGHTMAPS.key} record is "
+                            f"version {version} and this reads version {current} "
+                            f"only: nothing of it is read; {cure}"
+                        )
+                        for line in logs.output
+                    ),
                     logs.output,
                 )
 
@@ -7474,6 +7821,35 @@ class TestOptimizeGlbKtx2(unittest.TestCase):
                 self.assertEqual(view["extras"], SceneRecords.GLB_MEDIA.extras(mime, 2.5))
                 self.assertTrue(payload.startswith(magic))
 
+    def test_several_media_lightmaps_build_the_bin_once(self):
+        """Each lightmap re-encoded was appended and the BIN read back before
+        the next one, so K maps copied the geometry K times. The pass reads
+        every map from the BIN it opened: the appends build it once, and the
+        compaction that collects the PNGs once more."""
+        path = self._media_lightmap_glb(size=(96, 64))
+        png = self._media_view(path)[2]
+        names = [f"room_{i}_Lightmap.exr" for i in range(3)]
+        with MeshConvert.open_glb(path) as edit:
+            for name in names:
+                (index,) = MeshConvert._append_bin_views(edit, [png])
+                edit.gltf["bufferViews"][index].update(
+                    {"name": name, "extras": SceneRecords.GLB_MEDIA.extras("image/png", 2.5)}
+                )
+            edit.dirty = True
+        built = []
+        session = _counting_session(path, built)
+
+        self.assertEqual(MeshConvert._textures._lightmap_media(session, "WEBP"), 4)
+        MeshConvert.GlbEdit.write(session)
+
+        self.assertEqual(
+            len(built), 3, f"its read, the appends and the compaction, not {len(built)}"
+        )
+        for name in ["room_Lightmap.exr", *names]:
+            _gltf, view, payload = self._media_view(path, name)
+            self.assertEqual(view["extras"], SceneRecords.GLB_MEDIA.extras("image/webp", 2.5))
+            self.assertEqual(self._media_pixels(payload)[1], self._media_pixels(png)[1])
+
     def _media_pixels(self, payload):
         from PIL import Image
 
@@ -8084,7 +8460,14 @@ class TestApplyGlbAnimations(unittest.TestCase):
             manifest = MeshConvert.apply_glb_animations(path)
 
         self.assertTrue(
-            any("animation record not applied" in m and "re-export" in m for m in caught.output),
+            any(
+                m.endswith(
+                    "the delivery's animation record is version 1 and this reads version "
+                    f"{SceneRecords.SHOTS.version} only: nothing of it is read; "
+                    "export the delivery again"
+                )
+                for m in caught.output
+            ),
             caught.output,
         )
         # Not carried: a GLB states no record its reader would refuse.
@@ -8391,7 +8774,10 @@ class TestGlbRenderEffects(unittest.TestCase):
         with self.assertLogs("pythontk", level="WARNING") as logs:
             self.assertIsNone(MeshConvert.apply_glb_visibility(path, curves=curves))
             self.assertIsNone(MeshConvert.apply_glb_fades(path, curves=curves))
-        self.assertTrue(any("re-export" in line for line in logs.output), logs.output)
+        self.assertTrue(
+            any(line.endswith("export the delivery again") for line in logs.output),
+            logs.output,
+        )
 
     def test_the_record_rides_the_glb_as_it_stands(self):
         """One layout, two containers: the GLB's root extras carry the record
@@ -9583,7 +9969,9 @@ class TestFbxToGlbReport(unittest.TestCase):
                 report["lightmap_manifest"],
                 edit.gltf["extras"][SceneRecords.LIGHTMAPS.key],
             )
-            self.assertIsNone(MeshConvert._lightmap_manifest(edit.gltf))
+            self.assertIsNone(
+                MeshConvert.data_export_channel(edit.gltf, SceneRecords.LIGHTMAPS.key)
+            )
             self.assertEqual(
                 [node.get("name") for node in edit.gltf["nodes"]], ["room"]
             )
@@ -9860,7 +10248,10 @@ class TestDataExportOverlay(unittest.TestCase):
         }
         with self.assertLogs("pythontk", level="WARNING") as caught:
             self.assertEqual(MeshConvert._animation._shot_clips(older), [])
-        self.assertTrue(any("re-export" in m for m in caught.output), caught.output)
+        self.assertTrue(
+            any(m.endswith("export the delivery again") for m in caught.output),
+            caught.output,
+        )
 
     def test_a_hold_never_rides_a_carrier_however_numbered(self):
         """A take's hold rides a scene root, never a ``data_export`` carrier
@@ -11373,6 +11764,49 @@ class TestCompactGlbAnimations(unittest.TestCase):
         )
         self.assertEqual(os.path.getsize(path), before, "and nothing may be rewritten")
 
+    def test_a_view_on_another_buffer_keeps_its_bytes(self):
+        """The repack copied every live view out of the BIN, a view on a
+        second (external) buffer too: its offset moved to where the copy
+        landed in the BIN, and it then read other bytes of its own file."""
+        from conftest import gltf_validator
+
+        from pythontk import GltfValidator
+
+        here, there = struct.pack("<3f", 1.0, 2.0, 3.0), struct.pack("<6f", 5.0, 6.0, 7.0, 9.0, 9.0, 9.0)
+        with open(os.path.join(self.tmp, "side.bin"), "wb") as fh:
+            fh.write(there)
+        gltf = {
+            "asset": {"version": "2.0"},
+            "buffers": [{"byteLength": 24}, {"uri": "side.bin", "byteLength": len(there)}],
+            "bufferViews": [
+                {"buffer": 0, "byteOffset": 0, "byteLength": 12},
+                {"buffer": 0, "byteOffset": 12, "byteLength": 12},  # orphaned
+                {"buffer": 1, "byteOffset": 0, "byteLength": 12},
+            ],
+            "accessors": [
+                {"bufferView": view, "componentType": 5126, "count": 1, "type": "VEC3", "min": low, "max": low}
+                for view, low in ((0, [1.0, 2.0, 3.0]), (2, [5.0, 6.0, 7.0]))
+            ],
+            "meshes": [
+                {"primitives": [{"attributes": {"POSITION": 0}, "mode": 0}]},
+                {"primitives": [{"attributes": {"POSITION": 1}, "mode": 0}]},
+            ],
+            "nodes": [{"name": "a", "mesh": 0}, {"name": "b", "mesh": 1}],
+            "scenes": [{"nodes": [0, 1]}],
+            "scene": 0,
+        }
+        path = _write_glb_file(os.path.join(self.tmp, "two.glb"), gltf, here + bytes(12))
+
+        with MeshConvert.open_glb(path) as edit:
+            MeshConvert._compact_bin(edit)
+
+        out = self._open(path).gltf
+        view = out["bufferViews"][out["accessors"][1]["bufferView"]]
+        start = view["byteOffset"]
+        self.assertEqual((view["buffer"], there[start : start + view["byteLength"]]), (1, there[:12]))
+        report = GltfValidator.validate(path, gltf_validator())
+        self.assertEqual(report["issues"]["numErrors"], 0, GltfValidator.messages(report, 0))
+
     def test_a_file_with_no_animations_is_a_no_op(self):
         path = _write_glb_file(
             os.path.join(self.tmp, "static.glb"),
@@ -11880,16 +12314,155 @@ class TestGlbHighlightProbes(unittest.TestCase):
                "right": [1.0, 0.0, 0.0], "color": [1.0, 1.0, 1.0], "intensity": 3.0, "width": 1.0, "height": 0.5}
 
     @staticmethod
-    def _as_recorded(light):
-        """A host's light as the record states it: its name is the scene's
-        bookkeeping, which no reader of the record uses (the hosts' producers
-        leave it out)."""
-        return {k: v for k, v in light.items() if k != "name"}
+    def _matrix(position, facing=(0.0, -1.0, 0.0), right=(1.0, 0.0, 0.0)):
+        """A light node's world matrix as an export hands it over: 16 floats,
+        row vectors (an axis a row, the position last), meters, +Y up -- its
+        local -Z along *facing*, its local X along *right*."""
+        z = -np.asarray(facing, float)
+        z /= np.linalg.norm(z)
+        x = np.asarray(right, float)
+        x = x - z * float(x @ z)
+        x /= np.linalg.norm(x)
+        y = np.cross(z, x)
+        return [*map(float, x), 0.0, *map(float, y), 0.0, *map(float, z), 0.0, *map(float, position), 1.0]
+
+    @classmethod
+    def _placed(cls, light):
+        """*light* -- the drawn form above -- as an export hands it to the
+        pass (``MeshConvert.drawn_lights``' input): its UsdLux statement
+        (a sphere normalized, so its radiant intensity is a quarter of its
+        intensity; a rect unnormalized, its radiance its intensity) and its
+        node's world matrix."""
+        color = list(light.get("color", [1.0, 1.0, 1.0]))
+        if light["type"] == "rect":
+            statement = {"type": "RectLight", "intensity": light["intensity"], "color": color,
+                         "width": light["width"], "height": light["height"]}
+        else:
+            statement = {"type": "SphereLight", "intensity": 4.0 * light["intensity"],
+                         "normalize": True, "treatAsPoint": True, "color": color}
+            if light["type"] == "spot":
+                statement["shaping:cone:angle"] = math.degrees(light["angle"])
+                statement["shaping:cone:softness"] = light.get("penumbra", 0.0)
+        matrix = cls._matrix(
+            light["position"], light.get("direction", (0.0, -1.0, 0.0)), light.get("right", (1.0, 0.0, 0.0))
+        )
+        return {"name": light.get("name", ""), "light": statement, "matrix": matrix}
+
+    def test_an_exports_lights_are_drawn_as_usdlux_defines_them(self):
+        """Lightmaps 4 (2026-12-05): the record carries no light; the pass
+        takes the export's lights in memory -- each its UsdLux statement and
+        its node's world matrix (row vectors, meters, +Y up) -- and draws each
+        as UsdLux defines it: a luminance of intensity x 2^exposure x color
+        (x its blackbody), over its area when normalized. A sphere's radiant
+        intensity is a quarter of that normalized, pi r^2 of the luminance
+        otherwise; a rect's or a disk's radiance is the luminance. Each emits
+        along its local -Z, a rect's width along its X, and its specular
+        multiplier scales the highlight it gives. A 4 x 4 matrix reads as its
+        16 floats do."""
+        at = [1.0, 2.0, 3.0]
+        rows = [list(r) for r in np.asarray(self._matrix(at, facing=(0.0, 0.0, -1.0))).reshape(4, 4)]
+        lights = MeshConvert.drawn_lights([
+            {"name": "BULB", "matrix": self._matrix(at),
+             "light": {"type": "SphereLight", "intensity": 8.0, "exposure": 1.0, "normalize": True, "treatAsPoint": True}},
+            {"name": "BALL", "matrix": self._matrix(at),
+             "light": {"type": "SphereLight", "intensity": 2.0, "radius": 0.1, "specular": 0.5}},
+            {"name": "SPOT", "matrix": rows,
+             "light": {"type": "SphereLight", "intensity": 4.0, "normalize": True, "radius": 0.05,
+                       "shaping:cone:angle": 30.0, "shaping:cone:softness": 0.25}},
+            {"name": "PANEL", "matrix": self._matrix(at, right=(0.0, 0.0, 1.0)),
+             "light": {"type": "RectLight", "intensity": 6.0, "normalize": True, "width": 2.0, "height": 0.5,
+                       "color": [1.0, 0.5, 0.25]}},
+            {"name": "WARM", "matrix": self._matrix(at),
+             "light": {"type": "DiskLight", "intensity": 3.0, "radius": 0.2,
+                       "enableColorTemperature": True, "colorTemperature": 3000.0}},
+        ])
+        self.assertEqual([light["name"] for light in lights], ["BULB", "BALL", "SPOT", "PANEL", "WARM"])
+        bulb, ball, spot, panel, warm = lights
+        self.assertEqual((bulb["type"], bulb["position"]), ("point", at))
+        self.assertAlmostEqual(bulb["intensity"], 8.0 * 2.0 / 4.0)
+        self.assertEqual(bulb.get("radius", 0.0), 0.0)
+        self.assertAlmostEqual(ball["intensity"], 2.0 * math.pi * 0.1**2 * 0.5)
+        self.assertAlmostEqual(ball["radius"], 0.1)
+        self.assertEqual(spot["type"], "spot")
+        np.testing.assert_allclose(spot["direction"], [0.0, 0.0, -1.0], atol=1e-12)
+        self.assertAlmostEqual(spot["angle"], math.radians(30.0))
+        self.assertAlmostEqual(spot["penumbra"], 0.25)
+        self.assertAlmostEqual(spot["intensity"], 1.0)
+        self.assertEqual(panel["type"], "rect")
+        self.assertAlmostEqual(panel["intensity"], 6.0 / (2.0 * 0.5))
+        np.testing.assert_allclose(panel["right"], [0.0, 0.0, 1.0], atol=1e-12)
+        np.testing.assert_allclose(panel["direction"], [0.0, -1.0, 0.0], atol=1e-12)
+        self.assertEqual((panel["width"], panel["height"]), (2.0, 0.5))
+        self.assertEqual(panel["color"], [1.0, 0.5, 0.25])
+        self.assertEqual((warm["type"], warm["radius"]), ("disk", 0.2))
+        self.assertAlmostEqual(warm["intensity"], 3.0)
+        np.testing.assert_allclose(warm["color"], ImgUtils.blackbody_rgb(3000.0))
+        # The pass's own form validates them as drawn.
+        self.assertEqual(MeshConvert.lights_in_metres(lights), lights)
+
+    def test_a_light_the_pass_cannot_draw_is_named_and_left_out(self):
+        """A sun or a tube has no highlight a probe copy holds here, and a
+        sphere with normalize off and no radius emits nothing (UsdLux): each
+        is left out and named, as is an entry that is no statement placed by
+        a matrix. The rest are drawn. Added: 2026-12-05"""
+        at = [0.0, 2.0, 0.0]
+        with self.assertLogs("pythontk.file_utils.mesh_convert", level="INFO") as logs:
+            lights = MeshConvert.drawn_lights([
+                {"name": "SUN", "light": {"type": "DistantLight"}, "matrix": self._matrix(at)},
+                {"name": "TUBE", "light": {"type": "CylinderLight"}, "matrix": self._matrix(at)},
+                {"name": "DARK", "light": {"type": "SphereLight", "treatAsPoint": True}, "matrix": self._matrix(at)},
+                {"name": "NOWHERE", "light": {"type": "SphereLight"}, "matrix": [1.0, 2.0]},
+                {"name": "KEY", "light": {"type": "SphereLight", "normalize": True}, "matrix": self._matrix(at)},
+            ])
+        self.assertEqual([light["name"] for light in lights], ["KEY"])
+        said = "\n".join(logs.output)
+        for name in ("SUN", "TUBE", "DARK", "NOWHERE"):
+            with self.subTest(name=name):
+                self.assertIn(name, said)
+        self.assertIsNone(MeshConvert.drawn_lights(None))
+        self.assertIsNone(MeshConvert.drawn_lights([]))
+
+    def test_the_strongest_lights_at_the_baked_geometry_are_drawn(self):
+        """At most ``HIGHLIGHT_MAX_LIGHTS`` lights are drawn: the strongest at
+        the center of what the bake lit (the exporter's choice under version
+        3, the pass's now) -- a faint light by the table outranks brighter
+        ones across the building. Added: 2026-12-05"""
+        limit = MeshConvert.HIGHLIGHT_MAX_LIGHTS
+        far = [dict(self.HANGING, name=f"FAR{i}", position=[30.0 + i, 2.0, 0.0], intensity=50.0) for i in range(limit)]
+        near = dict(self.HANGING, name="NEAR", intensity=0.5)
+        kept = MeshConvert._highlights._nearest(far + [near], np.array([0.0, 0.9, 0.0]))
+        names = [light["name"] for light in kept]
+        self.assertEqual(len(names), limit)
+        self.assertIn("NEAR", names)
+        self.assertNotIn(f"FAR{limit - 1}", names, "the farthest goes")
+        self.assertEqual(MeshConvert._highlights._nearest([near], None), [near])
 
     def _layers(self, lights, glb=None, **kw):
         return MeshConvert.highlight_probe_layers(
             glb or self._scene(), lights, probe=dict(self.PROBE, **kw.pop("probe", {})),
             width=128, baked=self.BAKED, **kw
+        )
+
+    def test_a_record_of_another_version_draws_nothing_and_says_why(self):
+        """Given no probe, the pass reads the file's own ``lightmaps``
+        record; one of another version read as none in silence, and the
+        lights drew nothing with no line saying why. It is refused with the
+        one sentence every reader says (``SceneRecords.accepted``).
+        Added: 2026-12-04"""
+        spec = SceneRecords.LIGHTMAPS
+        newer = spec.version + 1
+        glb = _write_glb_file(
+            os.path.join(self.tmp, "stale.glb"),
+            {"asset": {"version": "2.0"}, "extras": {spec.key: {"version": newer, "objects": []}}},
+        )
+        with self.assertLogs("pythontk.file_utils.mesh_convert", level="WARNING") as logs:
+            self.assertEqual(MeshConvert.highlight_probe_layers(glb, [self.HANGING]), [])
+        self.assertEqual(
+            [record.getMessage() for record in logs.records],
+            [
+                f"the delivery's {spec.key} record is version {newer} and this reads "
+                f"version {spec.version} only: nothing of it is read; update pythontk to read it"
+            ],
         )
 
     def test_the_shell_reads_the_probe_as_captured(self):
@@ -12080,9 +12653,9 @@ class TestGlbHighlightProbes(unittest.TestCase):
             self.assertIsNone(MeshConvert._highlight_eye(edit))
 
     def test_lights_in_metres_carries_metres_and_candela(self):
-        """The record's lights arrive in scene units with ``unit_scale``: a point
-        or spot light's intensity is candela over metres (its irradiance falls
-        over the unit squared), a rect's radiance is as it is."""
+        """Lights given in another unit carry its meters per unit as
+        ``unit_scale``: a point or spot light's radiant intensity falls over
+        the unit squared, a rect's radiance is as it is."""
         lights = MeshConvert.lights_in_metres([
             {"name": "KEY", "type": "spot", "position": [100.0, 300.0, 0.0], "direction": [0.0, -1.0, 0.0],
              "color": [1.0, 0.8, 0.6], "intensity": 40000.0, "angle": 0.5, "penumbra": 0.2, "radius": 5.0, "unit_scale": 0.01},
@@ -12098,10 +12671,9 @@ class TestGlbHighlightProbes(unittest.TestCase):
         self.assertEqual((bar["width"], bar["height"], bar["intensity"]), (2.5, 0.16, 2.5))
 
     def test_lights_in_metres_takes_a_lights_own_unit_then_the_records(self):
-        """A record states its unit once (``LightmapRecord``, version 2) while
-        a host's ``specular_lights`` carry one each: a light's own wins, then
-        the record's, then metres -- and a unit that is no length leaves the
-        light out. Added: 2026-10-20"""
+        """A caller states a unit once while a host's ``specular_lights``
+        carry one each: a light's own wins, then the caller's, then meters --
+        and a unit that is no length leaves the light out. Added: 2026-10-20"""
         bulb = {"name": "BULB", "type": "point", "position": [0.0, 200.0, 0.0], "intensity": 100.0}
         (record,) = MeshConvert.lights_in_metres([bulb], unit_scale=0.1)
         self.assertEqual(record["position"], [0.0, 20.0, 0.0])
@@ -12139,9 +12711,8 @@ class TestGlbHighlightProbes(unittest.TestCase):
                 "position": self.PROBE["position"],
                 "box": [self.BOX["min"], self.BOX["max"]],
             },
-            lights=[self._as_recorded(self.HANGING)],
-            unit_scale=1.0,
         )
+        self.lights = [self._placed(self.HANGING)]
         carrier = {"name": "data_export", "extras": {"fromFBX": {"userProperties": {
             "lightmaps": {"type": "eFbxString", "value": json.dumps(manifest)}}}}}
         glb = self._scene(extra_nodes=[carrier])
@@ -12150,7 +12721,7 @@ class TestGlbHighlightProbes(unittest.TestCase):
                 for prim in mesh["primitives"]:
                     prim["attributes"]["TEXCOORD_1"] = prim["attributes"]["POSITION"]
             edit.dirty = True
-        self.assertTrue(MeshConvert.apply_glb_lightmaps(glb, search_dirs=[self.tmp]))
+        self.assertTrue(MeshConvert.apply_glb_lightmaps(glb, search_dirs=[self.tmp], lights=self.lights))
         return glb, manifest
 
     def _deliverable(self, manifest):
@@ -12171,9 +12742,11 @@ class TestGlbHighlightProbes(unittest.TestCase):
 
     def _delivery(self, lights=None, pixels=None, baked=("FLOOR", "TABLE"), **room):
         """``(glb, record)``: the scene's geometry as an export's GLB holds it,
-        and the lightmaps record its FBX carries -- *baked* lightmapped, the
-        probe (its EXR written beside the scene: *pixels*, else a flat 0.2)
-        and *lights* (default the hanging one)."""
+        and the lightmaps record its FBX carries -- *baked* lightmapped and
+        the probe (its EXR written beside the scene: *pixels*, else a flat
+        0.2) -- with ``self.lights`` the export's lights as it hands them to
+        the pass: *lights* (default the hanging one), placed
+        (:meth:`_placed`)."""
         cv2 = _require_cv2()
 
         pixels = np.full((32, 64, 3), 0.2, np.float32) if pixels is None else pixels
@@ -12188,9 +12761,8 @@ class TestGlbHighlightProbes(unittest.TestCase):
                 "position": self.PROBE["position"],
                 "box": [self.BOX["min"], self.BOX["max"]],
             },
-            lights=[self._as_recorded(light) for light in (lights or [self.HANGING])],
-            unit_scale=1.0,
         )
+        self.lights = [self._placed(light) for light in (lights or [self.HANGING])]
         quads = room.pop("quads", None)
         return (self._room(quads, **room) if quads else self._scene(**room)), record
 
@@ -12236,31 +12808,39 @@ class TestGlbHighlightProbes(unittest.TestCase):
         COMPLETE probe for its group of receivers, the probe plus that group's
         lights, used in the probe's place. Each rides inside the FBX under its
         file name; the record names each copy with the objects it shades (an
-        engine binds a renderer, not a material), the rest as it was."""
+        engine binds a renderer, not a material), the rest as it was. Version
+        4 (2026-12-05): the lights are the export's, handed in memory, and
+        the record names the environment alone beside the lit probe -- the
+        probe as captured, Radiance, which a relight builds on."""
         glb, record = self._delivery()
         fbx = self._deliverable(record)
-        names = MeshConvert.embed_fbx_highlight_probes(fbx, glb)
+        names = MeshConvert.embed_fbx_highlight_probes(fbx, glb, lights=self.lights)
         shipped, files = self._shipped(fbx)
         probe = shipped["probe"]
         highlights = probe["highlights"]
         self.assertEqual(probe["map"], "room_Probe_Lights.hdr")
+        self.assertEqual(probe["environment"], "room_Probe_Environment.hdr")
         self.assertEqual([h["map"] for h in highlights], [f"room_Probe_Highlight{i}.hdr" for i in (1, 2, 3)])
-        self.assertEqual(names, [probe["map"]] + [h["map"] for h in highlights], "every file it shipped")
+        self.assertEqual(
+            names, [probe["map"], probe["environment"]] + [h["map"] for h in highlights], "every file it shipped"
+        )
         shaded = {tuple(o["name"] for o in h["objects"]): h for h in highlights}
         self.assertEqual(set(shaded), {("TABLE",), ("LAMP_BODY", "LAMP_GLASS"), ("STOOL",)})
         table = shaded[("TABLE",)]
         self.assertEqual(set(table), {"map", "objects"}, "the map and its objects")
         self.assertEqual(table["objects"], [{"name": "TABLE", "hierarchy": ["TABLE"]}])
         self.assertEqual(shipped["objects"], record["objects"], "the rest as it was")
-        self.assertEqual(shipped["lights"], record["lights"])
+        self.assertNotIn("lights", shipped)
         self.assertEqual(
-            {k: v for k, v in probe.items() if k not in ("map", "highlights")},
+            {k: v for k, v in probe.items() if k not in ("map", "environment", "highlights")},
             {k: v for k, v in record["probe"].items() if k != "map"},
         )
         for name in names:
             with self.subTest(file=name):
                 self.assertEqual(self._radiance(files[name]).shape[2], 3, "Radiance bytes")
-        self.assertNotIn("room_Probe.exr", files, "the probe as captured no longer ships")
+        environment = self._radiance(files[probe["environment"]])
+        np.testing.assert_allclose(environment, np.full((32, 64, 3), 0.2), rtol=2.0**-7)
+        self.assertNotIn("room_Probe.exr", files, "the probe as captured rides as the environment")
         self.assertEqual(SceneRecords.problems(SceneRecords.LIGHTMAPS, shipped), [])
 
     def test_each_copy_is_the_probe_and_its_layer_as_the_viewer_composed_them(self):
@@ -12272,11 +12852,11 @@ class TestGlbHighlightProbes(unittest.TestCase):
         pixels = self._textured_probe()
         glb, record = self._delivery(pixels=pixels)
         fbx = self._deliverable(record)
-        MeshConvert.embed_fbx_highlight_probes(fbx, glb)
+        MeshConvert.embed_fbx_highlight_probes(fbx, glb, lights=self.lights)
         shipped, files = self._shipped(fbx)
         layers = MeshConvert.highlight_probe_layers(
             glb,
-            record["lights"],
+            MeshConvert.drawn_lights(self.lights),
             probe={"position": self.PROBE["position"], "box": self.BOX},
             width=pixels.shape[1],
             baked=self.BAKED,
@@ -12308,14 +12888,18 @@ class TestGlbHighlightProbes(unittest.TestCase):
         drawn from the capture point at its own level, onto the box as the
         probe reads it -- the light along its own direction from that point.
         Receivers in no group reflect these highlights now; nothing else of
-        the environment changes."""
+        the environment changes. Version 4 (2026-12-05): the environment the
+        record names is the probe as captured, and the lit probe less its
+        drawn layer is that environment, per texel, within the encoding's
+        step."""
         pixels = self._textured_probe()
         glb, record = self._delivery(pixels=pixels)
         fbx = self._deliverable(record)
-        MeshConvert.embed_fbx_highlight_probes(fbx, glb)
+        MeshConvert.embed_fbx_highlight_probes(fbx, glb, lights=self.lights)
         shipped, files = self._shipped(fbx)
         lit = self._radiance(files[shipped["probe"]["map"]])
-        lights = MeshConvert.lights_in_metres(record["lights"], record["unit_scale"])
+        environment = self._radiance(files[shipped["probe"]["environment"]])
+        lights = MeshConvert.drawn_lights(self.lights)
         C = np.asarray(self.PROBE["position"], float)
         lo, hi = (np.asarray(self.BOX[k], float) for k in ("min", "max"))
         drawn = MeshConvert._highlight_layer(lights, [C] * len(lights), [1.0] * len(lights), C, lo, hi, pixels.shape[1])
@@ -12323,6 +12907,8 @@ class TestGlbHighlightProbes(unittest.TestCase):
         self.assertEqual(lit.shape, pixels.shape, "the probe's own size")
         err = np.abs(lit - want) / np.maximum(want.max(-1, keepdims=True), 1e-6)
         self.assertLessEqual(float(err.max()), 2 * 2.0**-7)
+        err = np.abs(environment - pixels) / np.maximum(pixels.max(-1, keepdims=True), 1e-6)
+        self.assertLessEqual(float(err.max()), 2.0**-7, "the environment is the probe as captured")
         self.assertGreater(float(drawn.max()), float(pixels.max()), "the light outshines the window")
         self._assert_peak_toward(drawn, np.asarray(self.HANGING["position"]) - C)
         untouched = drawn.max(-1) == 0.0
@@ -12341,7 +12927,7 @@ class TestGlbHighlightProbes(unittest.TestCase):
             ],
         )
         fbx = self._deliverable(record)
-        MeshConvert.embed_fbx_highlight_probes(fbx, glb)
+        MeshConvert.embed_fbx_highlight_probes(fbx, glb, lights=self.lights)
         shipped, _files = self._shipped(fbx)
         groups = [[o["name"] for o in h["objects"]] for h in shipped["probe"]["highlights"]]
         self.assertEqual(sorted(groups), [["STOOL"], ["TABLE"]])
@@ -12351,11 +12937,11 @@ class TestGlbHighlightProbes(unittest.TestCase):
         over the delivered file finds nothing to draw and writes nothing."""
         glb, record = self._delivery()
         fbx = self._deliverable(record)
-        self.assertTrue(MeshConvert.embed_fbx_highlight_probes(fbx, glb))
+        self.assertTrue(MeshConvert.embed_fbx_highlight_probes(fbx, glb, lights=self.lights))
         with open(fbx, "rb") as fh:
             before = fh.read()
         with patch.object(MeshConvert, "fbx_to_glb") as convert:
-            self.assertEqual(MeshConvert.embed_fbx_highlight_probes(fbx, glb), [])
+            self.assertEqual(MeshConvert.embed_fbx_highlight_probes(fbx, glb, lights=self.lights), [])
         convert.assert_not_called()
         with open(fbx, "rb") as fh:
             self.assertEqual(fh.read(), before)
@@ -12370,7 +12956,7 @@ class TestGlbHighlightProbes(unittest.TestCase):
             before = fh.read()
         host = logging.getLogger("test_mesh_convert.highlight_probe_missing")
         with self.assertLogs(host, level="WARNING") as logs:
-            self.assertEqual(MeshConvert.embed_fbx_highlight_probes(fbx, glb, logger=host), [])
+            self.assertEqual(MeshConvert.embed_fbx_highlight_probes(fbx, glb, lights=self.lights, logger=host), [])
         self.assertTrue(any("room_Probe.exr" in line for line in logs.output), logs.output)
         with open(fbx, "rb") as fh:
             self.assertEqual(fh.read(), before)
@@ -12389,8 +12975,8 @@ class TestGlbHighlightProbes(unittest.TestCase):
             return dst
 
         with patch.object(MeshConvert, "fbx_to_glb", side_effect=convert):
-            names = MeshConvert.embed_fbx_highlight_probes(fbx, search_dirs=[self.tmp])
-        self.assertEqual(len(names), 4, "the lit probe and three copies")
+            names = MeshConvert.embed_fbx_highlight_probes(fbx, lights=self.lights, search_dirs=[self.tmp])
+        self.assertEqual(len(names), 5, "the lit probe, the environment and three copies")
         self.assertEqual(seen["src"], fbx, "a file without takes is read as written")
         self.assertIsNone(seen["data_export"])
         # Geometry alone: the build runs no lightmap pass, so it encodes no
@@ -12400,12 +12986,46 @@ class TestGlbHighlightProbes(unittest.TestCase):
         self.assertNotIn("lightmap_dirs", seen)
         self.assertFalse(seen["auto_install"])
 
-    def test_a_record_without_lights_ships_no_copies(self):
+    def test_a_record_of_another_version_ships_no_copies_and_says_why(self):
+        """A ``lightmaps`` record of another version is no record a reader
+        reads: no copy is drawn from it, the FBX stays as written, and the
+        host's logger says why, with its cure (``SceneRecords.accepted``).
+        Added: 2026-12-04"""
         glb, record = self._delivery()
-        fbx = self._deliverable({k: v for k, v in record.items() if k != "lights"})
+        spec = SceneRecords.LIGHTMAPS
+        newer = spec.version + 1
+        fbx = self._deliverable(dict(record, version=newer))
         with open(fbx, "rb") as fh:
             before = fh.read()
-        self.assertEqual(MeshConvert.embed_fbx_highlight_probes(fbx, glb), [])
+        host = logging.getLogger("test_mesh_convert.highlight_probe_version")
+        with (
+            patch.object(MeshConvert, "fbx_to_glb") as convert,
+            self.assertLogs(host, level="WARNING") as logs,
+        ):
+            self.assertEqual(MeshConvert.embed_fbx_highlight_probes(fbx, glb, lights=self.lights, logger=host), [])
+        convert.assert_not_called()
+        self.assertEqual(
+            [r.getMessage() for r in logs.records],
+            [
+                f"{os.path.basename(fbx)}: the delivery's {spec.key} record is version "
+                f"{newer} and this reads version {spec.version} only: nothing of it is "
+                "read; update pythontk to read it"
+            ],
+        )
+        with open(fbx, "rb") as fh:
+            self.assertEqual(fh.read(), before)
+
+    def test_an_export_without_lights_ships_no_copies(self):
+        """Without the export's lights there is nothing to draw: the record
+        is not read and the file stays as written. Added: 2026-12-05"""
+        glb, record = self._delivery()
+        fbx = self._deliverable(record)
+        with open(fbx, "rb") as fh:
+            before = fh.read()
+        with patch.object(FbxMedia, "record") as read:
+            for lights in (None, [], [{"name": "SUN", "light": {"type": "DistantLight"}, "matrix": self._matrix([0.0, 2.0, 0.0])}]):
+                self.assertEqual(MeshConvert.embed_fbx_highlight_probes(fbx, glb, lights=lights), [])
+        read.assert_not_called()
         with open(fbx, "rb") as fh:
             self.assertEqual(fh.read(), before)
 
@@ -12438,8 +13058,8 @@ class TestGlbHighlightProbes(unittest.TestCase):
             return dst
 
         with patch.object(MeshConvert, "fbx_to_glb", side_effect=convert):
-            names = MeshConvert.embed_fbx_highlight_probes(fbx, search_dirs=[self.tmp])
-        self.assertEqual(len(names), 4)
+            names = MeshConvert.embed_fbx_highlight_probes(fbx, lights=self.lights, search_dirs=[self.tmp])
+        self.assertEqual(len(names), 5)
         self.assertNotEqual(os.path.abspath(seen["src"]), os.path.abspath(fbx))
         self.assertEqual(os.path.basename(seen["src"]), os.path.basename(fbx))
         self.assertEqual(seen["takes"], [])
@@ -12460,8 +13080,8 @@ class TestGlbHighlightProbes(unittest.TestCase):
             patch.object(MeshConvert, "fbx_to_glb") as convert,
             patch.object(FbxMedia, "drop_takes") as drop,
         ):
-            names = MeshConvert.embed_fbx_highlight_probes(fbx, glb)
-        self.assertEqual(len(names), 4)
+            names = MeshConvert.embed_fbx_highlight_probes(fbx, glb, lights=self.lights)
+        self.assertEqual(len(names), 5)
         convert.assert_not_called()
         drop.assert_not_called()
 
@@ -12479,7 +13099,9 @@ class TestGlbHighlightProbes(unittest.TestCase):
             patch.object(MeshConvert, "fbx_to_glb") as convert,
             self.assertLogs(host, level="WARNING") as logs,
         ):
-            names = MeshConvert.embed_fbx_highlight_probes(fbx, search_dirs=[self.tmp], logger=host)
+            names = MeshConvert.embed_fbx_highlight_probes(
+                fbx, lights=self.lights, search_dirs=[self.tmp], logger=host
+            )
         self.assertEqual(names, [])
         convert.assert_not_called()
         self.assertTrue(any("highlight copies not shipped" in line for line in logs.output), logs.output)
@@ -12547,9 +13169,13 @@ class TestGlbHighlightProbes(unittest.TestCase):
                     with patch.object(MeshConvert, "fbx_to_glb", side_effect=spy):
                         if build == "as_written":
                             with patch.object(MeshConvert, "_fbx_static_scene", side_effect=lambda f, _store: f):
-                                names = MeshConvert.embed_fbx_highlight_probes(fbx, search_dirs=[self.tmp])
+                                names = MeshConvert.embed_fbx_highlight_probes(
+                                    fbx, lights=self.lights, search_dirs=[self.tmp]
+                                )
                         else:
-                            names = MeshConvert.embed_fbx_highlight_probes(fbx, search_dirs=[self.tmp])
+                            names = MeshConvert.embed_fbx_highlight_probes(
+                                fbx, lights=self.lights, search_dirs=[self.tmp]
+                            )
                     self.assertEqual([len(t) for t in takes], [1] if build == "as_written" else [0])
                     record = FbxMedia.record(fbx, "lightmaps")["probe"]
                     out = os.path.join(self.tmp, build, f"{label}_maps")
@@ -12560,7 +13186,7 @@ class TestGlbHighlightProbes(unittest.TestCase):
                         with open(extracted[name], "rb") as fh:
                             maps[name] = fh.read()
                     shipped[build] = (names, record, maps)
-                self.assertEqual(len(shipped["as_written"][0]), 4)
+                self.assertEqual(len(shipped["as_written"][0]), 5)
                 self.assertEqual(shipped["without_takes"], shipped["as_written"])
 
     def test_a_node_goes_under_the_copy_holding_most_of_its_triangles(self):
@@ -12607,7 +13233,9 @@ class TestGlbHighlightProbes(unittest.TestCase):
 
         glb, manifest = self._lit_scene()
         media = SceneRecords.GLB_MEDIA
-        drawn = MeshConvert._highlights._deliverable_probes(glb, manifest, [self.tmp])
+        drawn = MeshConvert._highlights._deliverable_probes(
+            glb, manifest, MeshConvert.drawn_lights(self.lights), [self.tmp]
+        )
         with MeshConvert.open_glb(glb) as edit:
             record = edit.gltf["extras"][SceneRecords.LIGHTMAPS.key]
             self.assertEqual(record, drawn["record"])
@@ -12615,7 +13243,10 @@ class TestGlbHighlightProbes(unittest.TestCase):
             self.assertEqual(
                 probe["map"], MeshConvert.HIGHLIGHT_PROBE_NAME.format(stem="room_Probe")
             )
-            self.assertEqual(record["lights"], manifest["lights"])
+            self.assertNotIn("lights", record)
+            self.assertEqual(
+                probe["environment"], MeshConvert.HIGHLIGHT_ENVIRONMENT_NAME.format(stem="room_Probe")
+            )
             readers = {o["name"]: c["map"] for c in probe["highlights"] for o in c["objects"]}
             self.assertIn("TABLE", readers)
             self.assertNotIn("FLOOR", readers)
@@ -12645,8 +13276,10 @@ class TestGlbHighlightProbes(unittest.TestCase):
 
         cv2 = _require_cv2()
         glb, manifest = self._lit_scene()
-        drawn = MeshConvert._highlights._deliverable_probes(glb, manifest, [self.tmp])
-        self.assertGreaterEqual(len(drawn["files"]), 2, "the fixture draws a probe and a copy")
+        drawn = MeshConvert._highlights._deliverable_probes(
+            glb, manifest, MeshConvert.drawn_lights(self.lights), [self.tmp]
+        )
+        self.assertGreaterEqual(len(drawn["files"]), 3, "the fixture draws a probe, its environment and a copy")
         for name, _data in drawn["files"]:
             self.assertFalse(os.path.exists(os.path.join(self.tmp, name)), name)
         fbx = build_carrier_fbx(
@@ -12701,11 +13334,12 @@ class TestFinishFbxDeliverable(unittest.TestCase):
             fh.write("not an fbx")
 
     def test_the_passes_run_in_order_and_a_failure_costs_only_its_own(self):
-        ran = []
+        ran, given = [], {}
 
         def step(name, result=None, error=None):
-            def run(*_args, **_kwargs):
+            def run(*_args, **kwargs):
                 ran.append(name)
+                given[name] = kwargs
                 if error:
                     raise error
                 return result
@@ -12718,9 +13352,12 @@ class TestFinishFbxDeliverable(unittest.TestCase):
             patch.object(FbxMedia, "embed_dependencies", side_effect=step("dependencies", {"embedded": []})),
             self.assertLogs("pythontk", level="WARNING") as logs,
         ):
-            report = MeshConvert.finish_fbx_deliverable(self.fbx, search_dirs=["D:/maps"])
+            lights = [{"name": "KEY"}]
+            report = MeshConvert.finish_fbx_deliverable(self.fbx, search_dirs=["D:/maps"], lights=lights)
         # The copies first: a build then reads the file a GLB export reads.
         self.assertEqual(ran, ["highlights", "instances", "host_lighting", "dependencies"])
+        # The export's lights, in memory, reach the highlight pass (2026-12-05).
+        self.assertIs(given["highlights"]["lights"], lights)
         self.assertIsNone(report["host_lighting"])
         self.assertEqual(report["highlights"], ["a.hdr"])
         self.assertTrue(any("host_lighting pass failed" in line for line in logs.output))
@@ -12780,7 +13417,6 @@ class TestFinishFbxDeliverable(unittest.TestCase):
 
         lightmaps = {
             "version": SceneRecords.LIGHTMAPS.version,
-            "unit_scale": 0.01,
             "objects": [
                 {
                     "name": "Crate",
@@ -12831,6 +13467,8 @@ class TestFinishFbxDeliverable(unittest.TestCase):
         module logger, which no host's run log shows, and the deliverable
         shipped without its highlights in silence. Added: 2026-10-19"""
         host = logging.getLogger("test_mesh_convert.finish_host")
+        key = {"name": "KEY", "matrix": [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 2, 0, 1],
+               "light": {"type": "SphereLight", "normalize": True}}
         with (
             patch.object(FbxMedia, "record", side_effect=OSError("locked")),
             patch.object(FbxMedia, "split_pivot_instances", return_value={}),
@@ -12838,7 +13476,7 @@ class TestFinishFbxDeliverable(unittest.TestCase):
             patch.object(FbxMedia, "embed_dependencies", return_value={}),
             self.assertLogs(host, level="WARNING") as logs,
         ):
-            MeshConvert.finish_fbx_deliverable(self.fbx, logger=host)
+            MeshConvert.finish_fbx_deliverable(self.fbx, logger=host, lights=[key])
         self.assertTrue(
             any("highlight copies" in line for line in logs.output), logs.output
         )
@@ -12950,7 +13588,7 @@ class TestBakedLightsLeaveTheGlb(unittest.TestCase):
         self.tmp = artifacts.dir_path()
         self.addCleanup(artifacts.cleanup)
 
-    def _prebuilt(self, lightmapped, version=None):
+    def _prebuilt(self, lightmapped, version=None, name="prebuilt"):
         gltf = {
             "asset": {"version": "2.0"},
             "scenes": [{"nodes": [0, 1]}],
@@ -12970,7 +13608,7 @@ class TestBakedLightsLeaveTheGlb(unittest.TestCase):
         if lightmapped:
             record = _lightmaps_record("ROOM", version=version)
             gltf["extras"] = {SceneRecords.LIGHTMAPS.key: record}
-        path = _write_glb_file(os.path.join(self.tmp, "prebuilt.glb"), gltf)
+        path = _write_glb_file(os.path.join(self.tmp, f"{name}.glb"), gltf)
         return _ride_media(path, ["ROOM_LM.exr"]) if lightmapped else path
 
     @staticmethod
@@ -12988,36 +13626,172 @@ class TestBakedLightsLeaveTheGlb(unittest.TestCase):
             self.assertNotIn("KHR_lights_punctual", node.get("extensions") or {})
         self.assertEqual([n["name"] for n in gltf["nodes"]], ["KEY", "ROOM"])
 
-    def test_an_unbaked_glb_keeps_its_lights(self):
-        gltf = self._converted(lightmapped=False)
-        self.assertEqual(len(gltf["extensions"]["KHR_lights_punctual"]["lights"]), 1)
-        self.assertIn("KHR_lights_punctual", gltf["nodes"][0]["extensions"])
+    def _animated(self):
+        """A lightmapped GLB whose light ``KEY`` a pointer channel animates:
+        clip ``Flicker`` is that channel alone, clip ``Move`` that channel and
+        ``ROOM``'s translation."""
+        light = "/extensions/KHR_lights_punctual/lights/0/intensity"
+        times, intensity, moves = (0.0, 1.0), (1.0, 5.0), (0.0, 0.0, 0.0, 1.0, 0.0, 0.0)
+        triangle, uvs = (0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0), (0.0, 0.0, 1.0, 0.0, 0.0, 1.0)
+        parts = (times, intensity, moves, triangle, uvs)
+        floats = b"".join(struct.pack(f"<{len(p)}f", *p) for p in parts)
+        views, offset = [], 0
+        for part in parts:
+            views.append({"buffer": 0, "byteOffset": offset, "byteLength": 4 * len(part)})
+            offset += 4 * len(part)
+        accessors = [
+            {"bufferView": 0, "componentType": 5126, "count": 2, "type": "SCALAR", "min": [0.0], "max": [1.0]},
+            {"bufferView": 1, "componentType": 5126, "count": 2, "type": "SCALAR"},
+            {"bufferView": 2, "componentType": 5126, "count": 2, "type": "VEC3"},
+            {"bufferView": 3, "componentType": 5126, "count": 3, "type": "VEC3", "min": [0.0] * 3, "max": [1.0, 1.0, 0.0]},
+            {"bufferView": 4, "componentType": 5126, "count": 3, "type": "VEC2"},
+        ]
+        pointer = {"path": "pointer", "extensions": {"KHR_animation_pointer": {"pointer": light}}}
+        gltf = MeshConvert._read_glb(self._prebuilt(lightmapped=True)).gltf
+        gltf["meshes"][0]["primitives"][0]["attributes"] = {"POSITION": 3, "TEXCOORD_0": 4, "TEXCOORD_1": 4}
+        gltf["extensionsUsed"].append("KHR_animation_pointer")
+        gltf.update(
+            buffers=[{"byteLength": len(floats)}],
+            bufferViews=views,
+            accessors=accessors,
+            animations=[
+                {
+                    "name": "Flicker",
+                    "samplers": [{"input": 0, "output": 1}],
+                    "channels": [{"sampler": 0, "target": pointer}],
+                },
+                {
+                    "name": "Move",
+                    "samplers": [{"input": 0, "output": 1}, {"input": 0, "output": 2}],
+                    "channels": [
+                        {"sampler": 0, "target": pointer},
+                        {"sampler": 1, "target": {"node": 1, "path": "translation"}},
+                    ],
+                },
+            ],
+        )
+        path = _write_glb_file(os.path.join(self.tmp, "animated.glb"), gltf, floats)
+        return _ride_media(path, ["ROOM_LM.exr"])
 
-    def test_a_record_lighting_nothing_here_strips_no_light(self):
-        """Keyed on what the record lights IN THIS FILE: a record whose map
-        rides nothing here (a node of the file it names, but its bake not
-        shipped) leaves the file its lights -- then its only lighting.
-        Added: 2026-11-07"""
-        path = self._prebuilt(lightmapped=True)
-        with MeshConvert.open_glb(path) as edit:
+    def test_a_channel_animating_a_dropped_light_goes_with_it(self):
+        """A ``KHR_animation_pointer`` channel into a light pointed at nothing
+        once the lights were stripped. It goes with them -- its sampler too,
+        and a clip it was all of, which glTF cannot carry empty -- and the
+        rest of the clip keeps playing."""
+        from conftest import gltf_validator
+
+        from pythontk import GltfValidator
+
+        path = self._animated()
+        self.assertEqual(MeshConvert.strip_glb_baked_lights(path), ["KEY"])
+
+        out = self._gltf(path)
+        self.assertEqual([a["name"] for a in out["animations"]], ["Move"])
+        move = out["animations"][0]
+        self.assertEqual(move["channels"], [{"sampler": 0, "target": {"node": 1, "path": "translation"}}])
+        self.assertEqual(len(move["samplers"]), 1)
+        self.assertEqual(GlbReader.load(path).sample("Move", "ROOM", "translation", 0.5), (0.5, 0.0, 0.0))
+        report = GltfValidator.validate(path, gltf_validator())
+        self.assertEqual(report["issues"]["numErrors"], 0, GltfValidator.messages(report, 0))
+
+    def test_an_unbaked_glb_ships_no_light_either(self):
+        """A delivery GLB states no light, baked or not: KHR_lights_punctual
+        would state each light a second time, in the exporter's units, with no
+        area light, exposure or temperature, and nothing reads it (the viewer
+        lights by the lightmaps, Unity reads the FBX). The node stays.
+        Changed: 2026-12-05 (an unbaked GLB kept its lights)"""
+        gltf = self._converted(lightmapped=False)
+        self.assertNotIn("KHR_lights_punctual", gltf.get("extensions") or {})
+        self.assertNotIn("KHR_lights_punctual", gltf.get("extensionsUsed") or [])
+        for node in gltf["nodes"]:
+            self.assertNotIn("KHR_lights_punctual", node.get("extensions") or {})
+        self.assertEqual([n["name"] for n in gltf["nodes"]], ["KEY", "ROOM"])
+
+    def test_whatever_its_record_states_a_glb_ships_no_light(self):
+        """No record, a record whose maps ride nothing here, one of another
+        version: each GLB loses its lights alike. Changed: 2026-12-05 (each
+        kept them)"""
+        bare = self._prebuilt(lightmapped=False, name="bare")
+        unshipped = self._prebuilt(lightmapped=True, name="unshipped")
+        with MeshConvert.open_glb(unshipped) as edit:
             for view in edit.gltf["bufferViews"]:
                 view.pop(SceneRecords.GLB_MEDIA.name, None)
             edit.dirty = True
-        self.assertEqual(MeshConvert.strip_glb_baked_lights(path), [])
-
-    def test_a_block_of_another_version_strips_no_light(self):
-        """The lightmaps are read off the record in its current schema alone
-        (``SceneRecords.glb_block``): a file whose record is another version --
-        an older one too -- keeps its lights until it is re-exported, rather
-        than losing them to a guess. Added: 2026-10-20"""
         current = SceneRecords.LIGHTMAPS.version
+        cases = {"no record": bare, "maps not shipped": unshipped}
         for version in (current - 1, current + 1):
-            with self.subTest(version=version):
-                path = self._prebuilt(lightmapped=True, version=version)
-                self.assertEqual(MeshConvert.strip_glb_baked_lights(path), [])
-                self.assertIn(
+            cases[f"version {version}"] = self._prebuilt(
+                lightmapped=True, version=version, name=f"v{version}"
+            )
+        for label, path in cases.items():
+            with self.subTest(label):
+                self.assertEqual(MeshConvert.strip_glb_baked_lights(path), ["KEY"])
+                self.assertNotIn(
                     "KHR_lights_punctual", self._gltf(path).get("extensions") or {}
                 )
+
+    def test_the_conversion_names_each_light_it_leaves_out_once(self):
+        """Once per file: in the conversion's report when the caller asks for
+        one (``GlbPipeline`` says it in the caller's log), else in this
+        module's log. Added: 2026-12-05"""
+        logger = logging.getLogger("pythontk.file_utils.mesh_convert")
+        said = []
+
+        class Heard(logging.Handler):
+            def emit(self, record):
+                said.append(record.getMessage())
+
+        heard, level = Heard(level=logging.INFO), logger.level
+        logger.addHandler(heard)
+        logger.setLevel(logging.INFO)
+        self.addCleanup(logger.removeHandler, heard)
+        self.addCleanup(logger.setLevel, level)
+        report = {}
+        _convert_prebuilt(self.tmp, self._prebuilt(lightmapped=False), report=report)
+        self.assertEqual(report["lights_left_out"], ["KEY"])
+        self.assertFalse([line for line in said if "KEY" in line], "the caller says it")
+        _convert_prebuilt(self.tmp, self._prebuilt(lightmapped=False))
+        named = [line for line in said if "KEY" in line]
+        self.assertEqual(len(named), 1, said)
+
+    def test_a_conversion_that_keeps_lights_keeps_them_and_their_animation(self):
+        """A delivery's rule is a delivery's: a general conversion asks
+        ``strip_lights=False`` and its GLB keeps its
+        ``KHR_lights_punctual`` lights, each node's light and the channels that
+        animate them, naming nothing as left out. A delivery (the default)
+        strips and names each. Added: 2026-12-05"""
+        report = {}
+        kept = self._gltf(_convert_prebuilt(self.tmp, self._animated(), report=report, strip_lights=False))
+        self.assertEqual(report["lights_left_out"], [])
+        self.assertIn("KHR_lights_punctual", kept["extensions"])
+        self.assertIn("KHR_lights_punctual", kept["extensionsUsed"])
+        self.assertEqual(kept["nodes"][0]["extensions"]["KHR_lights_punctual"], {"light": 0})
+        self.assertEqual(sorted(a["name"] for a in kept["animations"]), ["Flicker", "Move"])
+        pointers = [
+            channel["target"]["extensions"]["KHR_animation_pointer"]["pointer"]
+            for clip in kept["animations"]
+            for channel in clip["channels"]
+            if "extensions" in channel["target"]
+        ]
+        self.assertEqual(pointers, ["/extensions/KHR_lights_punctual/lights/0/intensity"] * 2)
+
+        report = {}
+        stripped = self._gltf(_convert_prebuilt(self.tmp, self._animated(), report=report))
+        self.assertEqual(report["lights_left_out"], ["KEY"])
+        self.assertNotIn("KHR_lights_punctual", stripped.get("extensions") or {})
+        self.assertEqual([a["name"] for a in stripped["animations"]], ["Move"])
+
+    def test_a_glb_with_no_light_names_none(self):
+        """Nothing left out, nothing said. Added: 2026-12-05"""
+        path = self._prebuilt(lightmapped=False)
+        with MeshConvert.open_glb(path) as edit:
+            del edit.gltf["nodes"][0]["extensions"]
+            del edit.gltf["extensions"]
+            del edit.gltf["extensionsUsed"]
+            edit.dirty = True
+        report = {}
+        _convert_prebuilt(self.tmp, path, report=report)
+        self.assertEqual(report["lights_left_out"], [])
 
 
 class TestMaterialsRecord(unittest.TestCase):
@@ -13269,7 +14043,9 @@ class TestMaterialsRecord(unittest.TestCase):
                 self.assertTrue(
                     any("materials record" in line for line in logs.output), logs.output
                 )
-        self.assertTrue(any("re-export" in line for line in logs.output), logs.output)
+        self.assertTrue(
+            any("export the delivery again" in line for line in logs.output), logs.output
+        )
 
     def test_the_record_is_read_off_a_carrier_alone(self):
         """The scene's own carrier's record wins, else a module's carrier's
@@ -14679,6 +15455,49 @@ class TestFlatNodeRotations(unittest.TestCase):
         )
         with open(glb, "rb") as fh:
             self.assertEqual(fh.read(), before)
+
+
+class TestGltfValidator(unittest.TestCase):
+    """``GltfValidator.validate``: the Khronos validator's report, read as the
+    UTF-8 it writes, and its failures as the ``RuntimeError`` it documents."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="gltf_validator_")
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+
+    def test_a_report_naming_text_outside_the_code_page_comes_back(self):
+        """The report is UTF-8: read in the locale's code page, a name holding a
+        character it lacks raised in the reader thread and the caller then
+        failed on ``None`` (an ``AttributeError``); one it maps came back
+        garbled."""
+        from conftest import gltf_validator
+        from pythontk import GltfValidator
+
+        name = "Lid “left” café"
+        path = os.path.join(self.tmp, "named.gltf")
+        document = {
+            "asset": {"version": "2.0", "generator": name},
+            "nodes": [{"name": name}],
+            "scenes": [{"nodes": [0]}],
+            "scene": 0,
+        }
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump(document, fh, ensure_ascii=False)
+        report = GltfValidator.validate(path, gltf_validator())
+        self.assertEqual(report["info"]["generator"], name)
+
+    def test_a_validation_past_its_timeout_raises_the_documented_error(self):
+        from pythontk import GltfValidator
+        from pythontk.file_utils.mesh_convert import gltf_validator
+
+        path = os.path.join(self.tmp, "slow.gltf")
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump({"asset": {"version": "2.0"}}, fh)
+        expired = subprocess.TimeoutExpired(["gltf_validator"], GltfValidator.TIMEOUT)
+        with patch.object(gltf_validator.subprocess, "run", side_effect=expired):
+            with self.assertRaises(RuntimeError) as raised:
+                GltfValidator.validate(path, "gltf_validator")
+        self.assertIn(str(GltfValidator.TIMEOUT), str(raised.exception))
 
 
 if __name__ == "__main__":

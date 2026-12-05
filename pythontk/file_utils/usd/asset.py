@@ -42,8 +42,10 @@ so any backend that writes one writes this asset too (a placement's own color
 is named by the import's color-zone rule, ``CadImport.material_name``).
 
 The meshes are read from the record's OBJ files with their ``usemtl`` groups,
-each a color zone; ``UsdMeshWriter``'s reader merges a file into one mesh and
-drops its groups, so this module reads them itself. Weighed (2026-12-02):
+each a color zone, in the layout ``CadImport`` writes (triangles, each corner a
+point and its own normal: ``f a//a b//b c//c``; any other is refused);
+``UsdMeshWriter``'s reader merges a file into one mesh and drops its groups, so
+this module reads them itself. Weighed (2026-12-02):
 writing the asset from the importer's in-memory meshes (the record, not the
 importer, is the contract a later backend writes), and NVIDIA's OpenUSD
 Exchange SDK for the prims (its wheels bundle their own USD).
@@ -52,6 +54,7 @@ Exchange SDK for the prims (its wheels bundle their own USD).
 import hashlib
 import json
 import os
+import re
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 import numpy as np
@@ -72,6 +75,10 @@ _UP_TO_Y = {
     "z": np.array([[1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, -1.0, 0.0]]),
 }
 
+#: OBJ face lines (after ``f``) as a record's OBJ states them: triangles, each
+#: corner a point and its normal (``a//a``).
+_TRIANGLES = re.compile(r"(?:[ \t]*\d+//\d+[ \t]+\d+//\d+[ \t]+\d+//\d+[ \t]*\r?\n)*")
+
 
 class _UsdAssetInternal:
     """The record's parts as plain arrays, and the pxr writing, kept apart."""
@@ -82,7 +89,8 @@ class _UsdAssetInternal:
         per vertex (its faces name a normal per vertex, ``a//a``), and
         ``groups``: ``[(material name, faces (M, 3))]``, one per material in
         the order first met (``usemtl`` switches the material, so a name met
-        again adds to its group)."""
+        again adds to its group). Faces of any other layout (more corners, UV
+        corners, a shared normal) raise ``ValueError``, never read as others."""
         points: List[str] = []
         normals: List[str] = []
         groups: Dict[str, List[str]] = {}
@@ -98,7 +106,7 @@ class _UsdAssetInternal:
                 elif line.startswith("f "):
                     if current is None:
                         current = groups.setdefault("cad_default", [])
-                    current.append(line[2:].replace("//", " "))
+                    current.append(line[2:])
         out = {
             "points": np.array(" ".join(points).split(), float).reshape(-1, 3),
             "normals": np.array(" ".join(normals).split(), float).reshape(-1, 3),
@@ -106,8 +114,16 @@ class _UsdAssetInternal:
         }
         for name, faces in groups.items():
             if faces:
-                ids = np.array(" ".join(faces).split(), int).reshape(-1, 6)[:, ::2] - 1
-                out["groups"].append((name, ids))
+                text = "".join(faces)
+                ids = None
+                if _TRIANGLES.fullmatch(text if text.endswith("\n") else text + "\n"):
+                    ids = np.array(text.replace("//", " ").split(), int).reshape(-1, 6)
+                if ids is None or (ids[:, ::2] != ids[:, 1::2]).any():
+                    raise ValueError(
+                        f"{path}: its faces of {name!r} are not triangles whose corners name a point and its own "
+                        "normal (f a//a b//b c//c), the layout a record's OBJ is read in (CadImport writes it)"
+                    )
+                out["groups"].append((name, ids[:, ::2] - 1))
         return out
 
     @staticmethod
@@ -129,20 +145,9 @@ class _UsdAssetInternal:
                     found[name][3] = float(words[1])
         return {k: tuple(v) for k, v in found.items()}
 
-    @staticmethod
-    def _prim_name(text: str) -> str:
-        """*text* as a USD prim name, a function of *text* alone: itself when it
-        is a valid identifier, else its sanitized form and eight hex digits of
-        its SHA-1 -- so no two ids meet (``Tf.MakeValidIdentifier`` alone turns
-        ``91274A118`` and ``81274A118`` into one name), and a name never
-        depends on what else the record holds or in what order."""
-        from pxr import Tf
-
-        text = str(text or "")
-        if text and Tf.IsValidIdentifier(text):
-            return text
-        digest = hashlib.sha1(text.encode("utf-8")).hexdigest()[:8]
-        return f"{Tf.MakeValidIdentifier(text or '_')}_{digest}"
+    #: *text* as a USD prim name, a function of *text* alone: the package's one
+    #: rule, which the look layer's materials are spelled by too.
+    _prim_name = staticmethod(UsdLayers._prim_name)
 
     @staticmethod
     def _claim(name: str, taken: set, what: str) -> str:
@@ -494,8 +499,9 @@ class UsdAsset(HelpMixin, _UsdAssetInternal):
         paths: Dict[int, str],
         up_axis: str = "y",
     ) -> None:
+        from pxr import Sdf
+
         stage = cls._new_stage(path, root, up_axis)
-        stage.OverridePrim(f"/{root}")
         scope = f"/{root}/{cls.LOOK}"
         # Every zone the geometry binds -- one per color the asset wears -- as
         # glTF materials (a CAD color is a dull dielectric: metal 0, roughness
@@ -508,22 +514,22 @@ class UsdAsset(HelpMixin, _UsdAssetInternal):
         for node in data["nodes"]:
             if node["part"] and node.get("color"):
                 colors.setdefault(CadImport.material_name(node["color"]), node["color"])
-        # A zone is any backend's material name: its prim is that name's USD
-        # spelling (the geometry binds the same), its own spelling the
-        # material's displayName, as a placement's is.
+        # A zone is any backend's material name: the writer spells its prim by
+        # the rule the geometry binds by (:meth:`_prim_name`), its own spelling
+        # the material's displayName, as a placement's is.
         document = {
             "materials": [
                 dict(
-                    {"name": cls._prim_name(name), "pbrMetallicRoughness": {"baseColorFactor": list(rgba), "metallicFactor": 0.0, "roughnessFactor": 0.5}},
+                    {"name": name, "pbrMetallicRoughness": {"baseColorFactor": list(rgba), "metallicFactor": 0.0, "roughnessFactor": 0.5}},
                     **({"alphaMode": "BLEND"} if rgba[3] < 1.0 else {}),
                 )
                 for name, rgba in colors.items()
             ]
         }
-        written = UsdMaterials.author(stage, document, scope, ("st",))
-        for name in colors:
-            if cls._prim_name(name) != name:
-                stage.GetPrimAtPath(written[cls._prim_name(name)]).SetDisplayName(name)
+        UsdMaterials.author(stage, document, scope, ("st",))
+        # The root is the geometry layer's: this one only adds opinions over it
+        # (defining the scope made it a def).
+        stage.GetRootLayer().GetPrimAtPath(f"/{root}").specifier = Sdf.SpecifierOver
         stage.GetRootLayer().Save()
 
     @classmethod

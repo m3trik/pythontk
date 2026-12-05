@@ -401,6 +401,13 @@ class TestContractBeforeTheBackend(unittest.TestCase):
         self.assertEqual(len({i.casefold() for i in ids}), 4, ids)
         self.assertEqual(ids[0], "Bolt")
 
+    def test_a_part_named_like_a_numbered_copy_keeps_its_name_in_any_order(self):
+        """Two parts alike are numbered, never onto a name another part holds,
+        so that part's id is its name whatever the file's order (2026-12-04
+        review: "a_2" became "a_2_2" when it came last)."""
+        self.assertEqual(CadImport._part_ids(["a", "a", "a_2"]), ["a", "a_3", "a_2"])
+        self.assertEqual(CadImport._part_ids(["a_2", "a", "a"]), ["a_2", "a", "a_3"])
+
     def test_part_ids_keep_a_part_numbers_dashes_dots_and_letters(self):
         # Red before for the accent: "Café Bracket" became "Caf_Bracket".
         ids = CadImport._part_ids(

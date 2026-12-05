@@ -106,8 +106,10 @@ GLB is older than the scene.
 
 ## Rigs, fixtures and the library
 
-`LookMatch.to_rig` writes a `LightRigPayload` and validates it: lights in the host-neutral
-spelling (`spot`, `cone`, `radius`...), overrides on nodes the rig does not own, and **fixtures**
+`LookMatch.to_rig` writes a version 2 `LightRigPayload` and validates it: each layer's lights
+as statements in UsdLux's terms, white at the layer's weight and tinted by its color temperature
+(a layer spelled as version 1 is upgraded on the way), overrides on nodes the rig does not own,
+and **fixtures**
 (`LightRigFixture`) -- a light fixture in the scene and which of three ways lights the room from
 it, exactly one at a time:
 

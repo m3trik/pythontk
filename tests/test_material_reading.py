@@ -221,9 +221,11 @@ class TestTheEntry(unittest.TestCase):
 
 
 class TestTheOlderEntry(unittest.TestCase):
-    """The shape hand-offs wrote before the reading, read under a notice: its
-    files, and a channel for each (``slots``) that a receiver used only where
-    the file's name said no map type and no named file already held it."""
+    """The shape hand-offs wrote before the reading, read under a notice until
+    its window closes: its files, and a channel for each (``slots``) that a
+    receiver used only where the file's name said no map type and no named
+    file already held it. ``HandoffManifest.OLDEST`` refuses the documents
+    that wrote it; a caller reading an entry of its own still reaches here."""
 
     def _old(self, files, slots, **more):
         return dict({"name": "Crate", "shader_type": "principled_bsdf", "fbx_material": "Crate", "objects": ["body"], "files": files, "slots": slots}, **more)
@@ -233,9 +235,11 @@ class TestTheOlderEntry(unittest.TestCase):
         with self.assertWarns(DeprecationWarning):
             return MaterialReading.from_entry(self._old(files, slots, **more))
 
-    def test_an_entry_of_this_shape_is_itself(self):
+    def test_an_entry_of_this_shape_is_itself_copied(self):
         entry = MaterialReading.entry(TestTheEntry.READING, files=["C:/t/x.png"], objects=["body"])
-        self.assertEqual(MaterialReading.from_entry(entry), entry)
+        read = MaterialReading.from_entry(entry)
+        self.assertEqual(read, entry)
+        self.assertIsNot(read, entry)
 
     def test_a_slot_whose_file_names_no_type_is_a_stated_map(self):
         read = self._read(["C:/t/crate.png"], {"baseColor": "C:/t/crate.png"})
@@ -264,10 +268,11 @@ class TestTheOlderEntry(unittest.TestCase):
 
     def test_the_older_shape_is_read_under_a_notice_that_names_its_release(self):
         """Its window is a version the release gate holds (``Deprecation``), not a
-        sentence; an entry of this shape reads with no notice."""
+        sentence: 0.29.0 shipped inside it (not before 2027-01-03), so it
+        moved to the next minor. An entry of this shape reads with no notice."""
         with self.assertWarns(DeprecationWarning) as caught:
             MaterialReading.from_entry(self._old([], {}))
-        self.assertIn("0.29.0", str(caught.warning))
+        self.assertIn("0.30.0", str(caught.warning))
         with warnings.catch_warnings():
             warnings.simplefilter("error")
             MaterialReading.from_entry(MaterialReading.entry(TestTheEntry.READING))

@@ -200,21 +200,12 @@ class _FbxMaterials:
     def _readable(carried: Any) -> Optional[Mapping[str, Any]]:
         """*carried* when a reader reads it, else ``None`` -- a record its
         declaration refuses (another version, the flat version 1 among them,
-        or what its shape refuses: ``SceneRecords.problems``, every record's
+        or what its shape refuses: ``SceneRecords.accepted``, every record's
         one gate) is ignored whole, said with its cure, never guessed at."""
-        if carried is None:
-            return None
-        problems = SceneRecords.problems(SceneRecords.MATERIALS, carried)
-        if not problems:
-            return carried
-        more = f" (+{len(problems) - 3} more)" if len(problems) > 3 else ""
-        logger.warning(
-            "The file's materials record is not read -- %s%s; re-export the "
-            "file to state its materials. They are read from the file instead.",
-            "; ".join(problems[:3]),
-            more,
-        )
-        return None
+        record, refusal = SceneRecords.accepted(SceneRecords.MATERIALS, carried)
+        if refusal:
+            logger.warning("%s; the materials are read from the file instead.", refusal)
+        return record
 
     @staticmethod
     def _parsed_fbx(fbx: FbxSource):

@@ -41,7 +41,7 @@ class ArticulationChannel(SchemaSpec):
     channel: str = _field(
         help=(
             "rx/ry/rz turn about the anchor's axes through its point "
-            "(degrees); tx/ty/tz slide along them (metres, as 't' is)."
+            "(degrees); tx/ty/tz slide along them (meters, as 't' is)."
         ),
         required=True,
         choices=CHANNELS,
@@ -78,7 +78,7 @@ class ArticulationAnchor(SchemaSpec):
     IDENTITY = {"t": (0.0, 0.0, 0.0), "q": (0.0, 0.0, 0.0, 1.0)}
 
     t: Tuple[float, float, float] = _field(
-        help="The point the joint turns about, in its rest frame (metres, as 't' is).",
+        help="The point the joint turns about, in its rest frame (meters, as 't' is).",
         required=True,
         default_factory=lambda: list(ArticulationAnchor.IDENTITY["t"]),
     )
@@ -115,7 +115,7 @@ class ArticulationJointPose(SchemaSpec):
     )
     t: Tuple[float, float, float] = _field(
         help=(
-            "The rest translate in the parent joint's frame, in metres as "
+            "The rest translate in the parent joint's frame, in meters as "
             "glTF frames the file: an FBX's own value x 0.01 whatever its "
             "UnitScaleFactor, a GLB node's local exactly (a scale a node "
             "above carries scales it). A reader whose import converts the "

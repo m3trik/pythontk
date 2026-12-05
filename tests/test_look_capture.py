@@ -21,11 +21,9 @@ from PIL import Image
 from pythontk.net_utils.preview.look_capture import LookCapture
 
 #: A template's ``lightmaps`` record, as its GLB carries it: two objects baked
-#: into a map each, and the probe -- every length in the record's units
-#: (centimeters) beside its ``unit_scale``.
+#: into a map each, and the probe -- every length in meters (version 4).
 MANIFEST = {
-    "version": 3,
-    "unit_scale": 0.01,
+    "version": 4,
     "objects": [
         {
             "name": name,
@@ -37,11 +35,11 @@ MANIFEST = {
     ],
     "probe": {
         "map": "SCENE_Probe.hdr",
-        "position": [0.0, 150.0, 0.0],
-        "box": {"min": [-300.0, 0.0, -300.0], "max": [300.0, 300.0, 300.0]},
+        "position": [0.0, 1.5, 0.0],
+        "box": {"min": [-3.0, 0.0, -3.0], "max": [3.0, 3.0, 3.0]},
     },
 }
-#: The probe as the viewer places it: the record's lengths in meters.
+#: The probe as the viewer places it: the record's lengths, meters.
 PLACED = {
     "position": [0.0, 1.5, 0.0],
     "box": {"min": [-3.0, 0.0, -3.0], "max": [3.0, 3.0, 3.0]},
@@ -128,10 +126,12 @@ class TestPayload(unittest.TestCase):
         return path
 
     def test_the_manifest_is_the_templates_current_block(self):
-        """The template's ``lightmaps`` record, read as every reader reads it
-        (``SceneRecords.glb_block``): in the root extras, as the GLB carries
-        it, in the schema it declares. One anywhere else, or of another
-        version, is none -- the template is re-exported. Added: 2026-10-20"""
+        """The template's ``lightmaps`` record, read as a reader reads a GLB's
+        (``MeshConvert.glb_record``): its root extras' copy, as the GLB
+        carries it, else a converted carrier's (a template converted before
+        the carry), in the version it declares. One in a scene's extras -- no
+        place a reader reads -- or of another version is none: the template
+        is re-exported. Added: 2026-10-20"""
         from pythontk import SceneRecords, TempArtifacts
 
         artifacts = TempArtifacts("look_capture_manifest", policy="scoped")
@@ -141,6 +141,15 @@ class TestPayload(unittest.TestCase):
             artifacts, {"asset": {"version": "2.0"}, "extras": {key: MANIFEST}}
         )
         self.assertEqual(LookCapture(current).manifest, MANIFEST)
+        carried = self._template(
+            artifacts,
+            {
+                "asset": {"version": "2.0"},
+                "nodes": [{"name": "data_export", "extras": {key: json.dumps(MANIFEST)}}],
+            },
+            "carried.glb",
+        )
+        self.assertEqual(LookCapture(carried).manifest, MANIFEST)
         for name, gltf in (
             (
                 "scene.glb",
@@ -158,6 +167,69 @@ class TestPayload(unittest.TestCase):
                 self.assertEqual(
                     LookCapture(self._template(artifacts, gltf, name)).manifest, {}
                 )
+
+    def test_a_template_whose_record_is_of_another_version_says_why_it_has_none(self):
+        """A template carrying a ``lightmaps`` record of another version read
+        as none in silence: a relight swapped nothing and nothing said why.
+        The record is refused with the one sentence every reader says
+        (``SceneRecords.accepted``). Added: 2026-12-04"""
+        from pythontk import SceneRecords, TempArtifacts
+
+        artifacts = TempArtifacts("look_capture_stale", policy="scoped")
+        self.addCleanup(artifacts.cleanup)
+        spec = SceneRecords.LIGHTMAPS
+        older = spec.version - 1
+        path = self._template(
+            artifacts,
+            {"asset": {"version": "2.0"}, "extras": {spec.key: dict(MANIFEST, version=older)}},
+        )
+        with self.assertLogs("pythontk.file_utils.mesh_convert", level="WARNING") as logs:
+            self.assertEqual(LookCapture(path).manifest, {})
+        self.assertEqual(
+            [record.getMessage() for record in logs.records],
+            [
+                f"the delivery's {spec.key} record is version {older} and this reads "
+                f"version {spec.version} only: nothing of it is read; export the delivery "
+                f"again with {spec.since} or later"
+            ],
+        )
+
+    def test_a_refused_record_is_said_once_however_often_it_relights(self):
+        """The template's record is read once (:attr:`LookCapture.manifest`),
+        and its refusal said there: every relight with lights read it again
+        to draw the highlights (``MeshConvert.highlight_probe_layers``) and
+        said it again. The draw takes the record the capture has read.
+        Added: 2026-12-04"""
+        from unittest import mock
+
+        from pythontk import SceneRecords, TempArtifacts
+
+        artifacts = TempArtifacts("look_capture_said_once", policy="scoped")
+        self.addCleanup(artifacts.cleanup)
+        spec = SceneRecords.LIGHTMAPS
+        older = spec.version - 1
+        path = self._template(
+            artifacts,
+            {"asset": {"version": "2.0"}, "extras": {spec.key: dict(MANIFEST, version=older)}},
+        )
+        capture = LookCapture(path)
+        bakes = {"SCENE_Probe.exr": np.full((8, 16, 3), 0.25, np.float32)}
+        light = {"type": "point", "position": [0.0, 2.0, 0.0], "intensity": 10.0}
+        with (
+            mock.patch.object(LookCapture, "_call", return_value=0),
+            self.assertLogs("pythontk.file_utils.mesh_convert", level="WARNING") as logs,
+        ):
+            self.assertEqual(capture.manifest, {})
+            for _ in range(2):
+                capture.relight(bakes, probe=PLACED, lights=[light])
+        self.assertEqual(
+            [record.getMessage() for record in logs.records],
+            [
+                f"the delivery's {spec.key} record is version {older} and this reads "
+                f"version {spec.version} only: nothing of it is read; export the delivery "
+                f"again with {spec.since} or later"
+            ],
+        )
 
     def test_a_current_template_maps_each_map_its_record_lights_with(self):
         """What a relight swaps on a template built today: each map the
@@ -286,21 +358,24 @@ class TestPayload(unittest.TestCase):
         boxed = raw.reshape(2, 2, 4, 2, 3).mean((1, 3))
         np.testing.assert_allclose(half(copy, (2, 4)), boxed + layer, rtol=2e-3)
 
-    def test_a_swap_without_a_probe_builds_its_copies_on_the_raw_environment(self):
+    def test_a_swap_without_a_probe_builds_its_copies_on_the_environment(self):
         """Lights over a swap that brings no probe ride the template's own,
         which ships with its lights drawn in already: the copies are built on
-        the environment WITHOUT them -- as the delivery builds each copy, on
-        the raw probe -- so the capture point's lights are not counted twice,
-        and the probe sent is the environment with the swap's lights drawn in
-        once. Added: 2026-11-07"""
+        the environment its record names beside it (version 4, 2026-12-05:
+        read, never the lit probe less lights drawn again) -- as the delivery
+        builds each copy, on the probe as captured -- so the capture point's
+        lights are not counted twice, and the probe sent is the environment
+        with the swap's lights drawn in once. Added: 2026-11-07"""
         from unittest import mock
 
         from pythontk.file_utils.mesh_convert._mesh_convert import MeshConvert
 
-        light = {"type": "point", "position": [0.0, 250.0, 0.0], "color": [1.0, 1.0, 1.0], "intensity": 40000.0}
-        manifest = dict(MANIFEST, lights=[light])
-        manifest["probe"] = dict(MANIFEST["probe"], map="SCENE_Probe_Lights.hdr")
-        lights = MeshConvert.lights_in_metres([light], manifest["unit_scale"])
+        light = {"type": "point", "position": [0.0, 2.5, 0.0], "color": [1.0, 1.0, 1.0], "intensity": 4.0}
+        manifest = dict(MANIFEST)
+        manifest["probe"] = dict(
+            MANIFEST["probe"], map="SCENE_Probe_Lights.hdr", environment="SCENE_Probe_Environment.hdr"
+        )
+        lights = MeshConvert.lights_in_metres([light])
         lo, hi = (np.asarray(PLACED["box"][k], float) for k in ("min", "max"))
         C = np.asarray(PLACED["position"], float)
         seen = MeshConvert._highlight_layer(lights, [C], [1.0], C, lo, hi, 16)
@@ -317,8 +392,12 @@ class TestPayload(unittest.TestCase):
         capture._probe_pixels = (raw + seen).astype(np.float32)  # as the file ships it
         capture._probe_payload = dict(PLACED, width=16, height=8, b64=LookCapture._half_b64(capture._probe_pixels))
         payload = {"maps": {}, "images": {}, "probe": None}
-        with mock.patch.object(MeshConvert, "highlight_probe_layers", return_value=layers):
+        with (
+            mock.patch.object(MeshConvert, "highlight_probe_layers", return_value=layers),
+            mock.patch.object(LookCapture, "_view_pixels", return_value=raw) as read,
+        ):
             (copy,) = capture._highlights(payload, {}, lights)
+        read.assert_called_once_with("SCENE_Probe_Environment.hdr")
 
         def half(entry, shape):
             data = np.frombuffer(base64.b64decode(entry["b64"]), np.float16)
@@ -329,6 +408,101 @@ class TestPayload(unittest.TestCase):
         np.testing.assert_allclose(half(payload["probe"], (8, 16)), raw + seen, rtol=2e-3, atol=2e-3)
         # The template's own payload is left as the file ships it.
         np.testing.assert_allclose(capture._probe_pixels, raw + seen)
+
+    def test_an_environment_the_template_does_not_carry_draws_nothing_and_says_why(self):
+        """A record naming its environment beside the lit probe that the file
+        does not carry is refused, with the one sentence for a named file that
+        is missing (``SceneRecords.unfound``): nothing is drawn on the lit
+        probe, which would count its lights twice. Added: 2026-12-05"""
+        from pythontk import SceneRecords, TempArtifacts
+
+        artifacts = TempArtifacts("look_capture_no_environment", policy="scoped")
+        self.addCleanup(artifacts.cleanup)
+        manifest = dict(MANIFEST)
+        manifest["probe"] = dict(
+            MANIFEST["probe"], map="SCENE_Probe_Lights.hdr", environment="SCENE_Probe_Environment.hdr"
+        )
+        path = self._template(
+            artifacts,
+            {"asset": {"version": "2.0"}, "bufferViews": [_media_view("SCENE_Probe_Lights.hdr")],
+             "extras": {SceneRecords.LIGHTMAPS.key: manifest}},
+        )
+        capture = LookCapture(path)
+        capture._probe_pixels = np.full((8, 16, 3), 0.25, np.float32)
+        capture._probe_payload = dict(PLACED, width=16, height=8, b64="")
+        payload = {"maps": {}, "images": {}, "probe": None}
+        light = {"type": "point", "position": [0.0, 2.0, 0.0], "intensity": 1.0}
+        with self.assertLogs("pythontk.net_utils.preview.look_capture", level="WARNING") as logs:
+            self.assertIsNone(capture._highlights(payload, {}, [light]))
+        self.assertEqual(
+            [record.getMessage() for record in logs.records],
+            [SceneRecords.unfound(SceneRecords.LIGHTMAPS, "SCENE_Probe_Environment.hdr")],
+        )
+        self.assertIn("export the delivery again", logs.records[0].getMessage())
+
+    def test_the_environment_is_read_once_per_capture(self):
+        """A capture relights a template many times (a look match's every
+        frame); the environment its record names is the same file each time,
+        so it is decoded on the first relight and kept. Added: 2026-12-05"""
+        from unittest import mock
+
+        from pythontk.file_utils.mesh_convert._mesh_convert import MeshConvert
+
+        manifest = dict(MANIFEST)
+        manifest["probe"] = dict(
+            MANIFEST["probe"], map="SCENE_Probe_Lights.hdr", environment="SCENE_Probe_Environment.hdr"
+        )
+        raw = np.full((8, 16, 3), 0.25, np.float32)
+        capture = LookCapture("template.glb")
+        capture._manifest, capture._maps = manifest, {}
+        capture._probe_pixels = raw
+        capture._probe_payload = dict(PLACED, width=16, height=8, b64="")
+        layers = [{"receivers": "probe", "materials": [], "objects": [], "image": np.zeros_like(raw)}]
+        light = {"type": "point", "position": [0.0, 2.0, 0.0], "intensity": 1.0}
+        with (
+            mock.patch.object(MeshConvert, "highlight_probe_layers", return_value=layers),
+            mock.patch.object(LookCapture, "_view_pixels", return_value=raw) as read,
+            mock.patch.object(LookCapture, "_call", return_value=0),
+        ):
+            capture.relight({}, lights=[light])
+            capture.relight({}, lights=[light])
+        read.assert_called_once_with("SCENE_Probe_Environment.hdr")
+
+    def test_an_environment_the_template_does_not_carry_is_said_once(self):
+        """A missing environment is said with its cure on the first relight,
+        and every later relight of the capture draws nothing without saying it
+        again. Added: 2026-12-05"""
+        from unittest import mock
+
+        from pythontk import SceneRecords, TempArtifacts
+
+        artifacts = TempArtifacts("look_capture_said_once", policy="scoped")
+        self.addCleanup(artifacts.cleanup)
+        manifest = dict(MANIFEST)
+        manifest["probe"] = dict(
+            MANIFEST["probe"], map="SCENE_Probe_Lights.hdr", environment="SCENE_Probe_Environment.hdr"
+        )
+        path = self._template(
+            artifacts,
+            {"asset": {"version": "2.0"}, "bufferViews": [_media_view("SCENE_Probe_Lights.hdr")],
+             "extras": {SceneRecords.LIGHTMAPS.key: manifest}},
+        )
+        capture = LookCapture(path)
+        capture._manifest, capture._maps = manifest, {}
+        capture._probe_pixels = np.full((8, 16, 3), 0.25, np.float32)
+        capture._probe_payload = dict(PLACED, width=16, height=8, b64="")
+        light = {"type": "point", "position": [0.0, 2.0, 0.0], "intensity": 1.0}
+        with (
+            mock.patch.object(LookCapture, "_call", return_value=0) as call,
+            self.assertLogs("pythontk.net_utils.preview.look_capture", level="WARNING") as logs,
+        ):
+            capture.relight({}, lights=[light])
+            capture.relight({}, lights=[light])
+        self.assertEqual(
+            [record.getMessage() for record in logs.records],
+            [SceneRecords.unfound(SceneRecords.LIGHTMAPS, "SCENE_Probe_Environment.hdr")],
+        )
+        self.assertEqual([c.args[1]["highlights"] for c in call.call_args_list], [None, None])
 
 
 class TestShots(unittest.TestCase):
@@ -593,9 +767,9 @@ class TestRequests(unittest.TestCase):
         self.assertEqual(store.info("rim")["scene"], info["scene"])
 
     def test_a_bake_folders_lights_light_their_highlights_in_the_layer(self):
-        """A layer's lights (layer.json, the record's form) reach the capture in
-        meters, drawn into the probe's highlight copies as the deliverable's are,
-        so the layer holds its highlights."""
+        """A layer's lights (layer.json, the drawn form, each in its unit)
+        reach the capture in meters, drawn into the probe's highlight copies as
+        the deliverable's are, so the layer holds its highlights."""
         os.environ.setdefault("OPENCV_IO_ENABLE_OPENEXR", "1")
         from pythontk import LightLayers
 
