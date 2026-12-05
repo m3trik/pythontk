@@ -537,6 +537,15 @@ class TestTheVersion1Upgrade(unittest.TestCase):
         # host draws what UsdLux does not, so its factor stays pending.
         self.assertRefused("point_normalize_off", "BULB", "point normalize off", "pending")
 
+    def test_a_sized_point_with_normalize_off_upgrades_through_its_factor(self):
+        """With a radius, the second host's point with normalize off has its
+        measured factor (1/pi): the upgrade reads its radius, as the host's read does."""
+        out, notice, lights = self.upgrade("point_normalize_off_sized")
+        bulb = lights["BULB"]
+        self.assertIs(bulb["normalize"], False)
+        self.assertClose(bulb["intensity"], 10.0 / math.pi)
+        self.assertClose(bulb["radius"], 0.05)
+
     def test_a_rig_that_names_no_one_host_is_refused(self):
         self.assertRefused("mixed", "pointLight", "POINT")
         self.assertRefused("unknown_host", "'other'")

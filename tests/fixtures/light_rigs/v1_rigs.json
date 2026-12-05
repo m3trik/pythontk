@@ -126,6 +126,10 @@
     "version": 1,
     "lights": [{"name": "BULB", "type": "POINT", "attrs": {"normalize": false}}]
   },
+  "point_normalize_off_sized": {
+    "version": 1,
+    "lights": [{"name": "BULB", "type": "POINT", "attrs": {"energy": 10.0, "normalize": false, "shadow_soft_size": 5.0}}]
+  },
   "gobo": {
     "version": 1,
     "source": {"tool": "look-match"},

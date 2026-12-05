@@ -231,6 +231,8 @@ class _LightRigUpgrade(object):
             temperature = kelvin_spec["default"]
 
         statement_type, sizes = self._shape(name, host_type, attrs, light)
+        # Its radius, read without taking it: a factor may hold only at a radius.
+        radius = attrs.get(*inputs["radius"]) if "radius" in inputs else None
         try:
             stated = LightFactors.to_statement(
                 host,
@@ -239,6 +241,7 @@ class _LightRigUpgrade(object):
                 normalize=bool(take("normalize")),
                 kelvin=float(temperature) if enabled else None,
                 statement_type=statement_type,
+                radius=None if radius is None else float(radius),
             )
         except ValueError as e:
             raise self.refused(
