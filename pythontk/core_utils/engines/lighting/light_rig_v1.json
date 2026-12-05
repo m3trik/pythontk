@@ -67,9 +67,11 @@
         "aiAreaLight": {
           "attr": "aiTranslator",
           "default": "quad",
-          "shapes": {"quad": {"type": "RectLight", "width": [2.0, null], "height": [2.0, null]}},
+          "shapes": {
+            "quad": {"type": "RectLight", "width": [2.0, null], "height": [2.0, null]},
+            "disk": {"type": "DiskLight", "radius": [1.0, null]}
+          },
           "refused": {
-            "disk": "whose size a version 1 rig does not state in the statement's terms",
             "cylinder": "whose size and axis a version 1 rig does not state in the statement's terms"
           }
         }

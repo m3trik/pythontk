@@ -17,17 +17,22 @@
       "meters_per_unit": 0.01,
       "renderer": "Arnold, which renders in centimeters whatever the scene's working unit (a meter scene measured alike).",
       "kelvin": {
-        "level": "brightest_channel",
-        "pending": "kelvin"
+        "level": "brightest_channel"
       },
       "lights": {
         "pointLight": {
           "states": ["SphereLight"],
-          "factors": [{"normalize": true, "scale": 4, "unit_power": 2}]
+          "factors": [
+            {"normalize": true, "scale": 4, "unit_power": 2},
+            {"normalize": false, "scale": 1}
+          ]
         },
         "spotLight": {
           "states": ["SphereLight"],
-          "factors": [{"normalize": true, "scale": 4, "unit_power": 2}]
+          "factors": [
+            {"normalize": true, "scale": 4, "unit_power": 2},
+            {"normalize": false, "scale": 1}
+          ]
         },
         "areaLight": {
           "states": ["RectLight"],

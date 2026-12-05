@@ -174,8 +174,11 @@ class TestTheFactorTable(unittest.TestCase):
     def test_the_sending_hosts_factors_are_the_subjects(self):
         a = self.sender
         for light_type, normalize, factor in (
-            ("pointLight", None, 4e-4),
-            ("spotLight", None, 4e-4),
+            ("pointLight", True, 4e-4),
+            ("spotLight", True, 4e-4),
+            # Off, the sphere's radiance: measured on a 5 cm radius.
+            ("pointLight", False, 1.0),
+            ("spotLight", False, 1.0),
             ("areaLight", True, 1e-4),
             ("aiAreaLight", True, 1e-4),
             ("areaLight", False, 1.0),
@@ -223,19 +226,26 @@ class TestTheFactorTable(unittest.TestCase):
 
     def test_a_light_the_table_has_no_entry_for_is_refused_by_name(self):
         with self.assertRaises(ValueError) as caught:
-            LightFactors.from_statement(self.sender, "pointLight", 1.0, normalize=False)
-        self.assertIn("pointLight", str(caught.exception))
+            LightFactors.from_statement(self.sender, "directionalLight", 1.0, normalize=False)
+        self.assertIn("directionalLight", str(caught.exception))
         with self.assertRaises(ValueError) as caught:
             LightFactors.to_statement(self.sender, "aiPhotometricLight", 1.0)
         self.assertIn("photometric", str(caught.exception))
 
-    def test_a_kelvin_light_keeps_its_level_and_says_it_is_pending(self):
+    def test_a_kelvin_light_keeps_its_level(self):
         level = LightFactors.kelvin_factor(self.sender, 4500)
         self.assertAlmostEqual(level, 0.7688, delta=1e-3)  # 1 / max(rgb(4500 K))
         self.assertEqual(LightFactors.kelvin_factor(self.receiver, 4500), 1.0)
-        stated = LightFactors.to_statement(self.sender, "pointLight", 1.0, kelvin=4500)
+        stated = LightFactors.to_statement(
+            self.sender, "pointLight", 1.0, normalize=True, kelvin=4500
+        )
         self.assertLess(_rel(stated.intensity, 4e-4 * level), 1e-12)
-        self.assertEqual(stated.pending, ("kelvin",))
+        # Measured at 2700, 4500 and 9000 K, in Rec.709 and ACEScg scenes.
+        self.assertEqual(stated.pending, ())
+        self.assertEqual(
+            LightFactors.to_statement(self.receiver, "POINT", 1.0, normalize=True, kelvin=4500).pending,
+            ("kelvin",),
+        )
         built = LightFactors.from_statement(
             self.sender, "pointLight", stated.intensity, normalize=True, kelvin=4500
         )

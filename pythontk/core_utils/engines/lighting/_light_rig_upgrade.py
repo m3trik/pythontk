@@ -242,7 +242,7 @@ class _LightRigUpgrade(object):
             "type": stated.type,
             "intensity": stated.intensity,
             "exposure": float(take("exposure")),
-            "color": self._color(name, take("color"), enabled),
+            "color": self._color(name, take("color"), enabled, temperature),
             "normalize": stated.normalize,
         }
         if enabled:
@@ -314,8 +314,18 @@ class _LightRigUpgrade(object):
             attrs.pop(attr, None)
         return spec["type"], sizes
 
-    def _color(self, name: str, color: Any, kelvin: bool) -> List[float]:
-        """*color*, read in the host's rendering space, as linear Rec.709."""
+    def _color(
+        self, name: str, color: Any, kelvin: bool, temperature: Optional[float] = None
+    ) -> List[float]:
+        """*color*, read in the host's rendering space, as linear Rec.709.
+
+        Where the renderer replaces the color with its temperature, it writes
+        the temperature's Rec.709 blackbody as its rendering space's primaries
+        (measured: MtoA in ACEScg): the statement's color is what turns USD's
+        blackbody into that, white in a Rec.709 space.
+        """
+        from pythontk.img_utils._img_utils import ImgUtils
+
         color = [float(c) for c in color]
         white = all(abs(c - 1.0) <= 1e-9 for c in color)
         if kelvin and self.spec["kelvin"]["replaces_color"]:
@@ -324,10 +334,11 @@ class _LightRigUpgrade(object):
                     f"{name}: its color is not carried: {LightFactors.label(self.host)}'s "
                     "renderer replaces it with its color temperature."
                 )
-            return [1.0, 1.0, 1.0]
+            blackbody = ImgUtils.blackbody_rgb(float(temperature))
+            rendered = ImgUtils.convert_scene_linear(blackbody, self.spec["rendering_space"])
+            return [float(r) / b for r, b in zip(rendered, blackbody)]
         if white:
             return color
-        from pythontk.img_utils._img_utils import ImgUtils
 
         self.colored = True
         out = [float(c) for c in ImgUtils.convert_scene_linear(color, self.spec["rendering_space"])]

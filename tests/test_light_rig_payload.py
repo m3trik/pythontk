@@ -309,6 +309,27 @@ class TestTheVersion1Upgrade(unittest.TestCase):
         self.assertEqual(out["viewer"], rig["viewer"])
         self.assertEqual(len(lights), 27)
 
+    def test_a_disk_and_a_point_with_normalize_off_upgrade_as_measured(self):
+        """As the first host's renderer measured: a disk's radius is 1 cm by its
+        X scale; a point with normalize off is a sphere of its own radiance."""
+        payload = {
+            "version": 1,
+            "host": self.first,
+            "lights": [
+                {"name": "DISK", "type": "aiAreaLight", "pos": [0, 0, 0],
+                 "scale": [25, 25, 25], "attrs": {"aiTranslator": "disk"}},
+                {"name": "BULB", "type": "pointLight", "pos": [0, 0, 0],
+                 "intensity": 2.0, "attrs": {"aiNormalize": False, "aiRadius": 5.0}},
+            ],
+        }
+        out, _notice = LightRigPayload.upgrade(payload, "measured")
+        lights = {light["name"]: light for light in out["lights"]}
+        self.assertEqual(lights["DISK"]["type"], "DiskLight")
+        self.assertClose(lights["DISK"]["radius"], 0.25)
+        self.assertIs(lights["BULB"]["normalize"], False)
+        self.assertClose(lights["BULB"]["intensity"], 2.0)
+        self.assertClose(lights["BULB"]["radius"], 0.05)
+
     def test_a_rig_spelled_as_the_first_host_captures(self):
         out, notice, lights = self.upgrade("first_host")
         self.assertEqual(out["source"]["host"], self.first)
@@ -318,7 +339,12 @@ class TestTheVersion1Upgrade(unittest.TestCase):
         self.assertEqual(key["exposure"], 3.0)
         self.assertIs(key["enableColorTemperature"], True)
         self.assertEqual(key["colorTemperature"], 4500.0)
-        self.assertClose(key["color"], [1.0, 1.0, 1.0])
+        # The first host's renderer writes the Rec.709 blackbody as ACEScg
+        # primaries (measured): the color turns USD's blackbody into that.
+        blackbody = ImgUtils.blackbody_rgb(4500.0)
+        self.assertClose(
+            [c * b for c, b in zip(key["color"], blackbody)], _rec709(blackbody, "ACEScg")
+        )
         self.assertClose(key["radius"], 0.05)
         self.assertClose(key["translate"], [1.0, 2.0, 0.0])
         self.assertSameRotation([30, 45, 60], "zxy", key["rotateXYZ"])
@@ -333,7 +359,8 @@ class TestTheVersion1Upgrade(unittest.TestCase):
         self.assertClose(beam["shaping:cone:angle"], 30.0)
         self.assertIs(beam["shadow:enable"], False)
         self.assertEmits(beam["rotateXYZ"], [0.0, -1.0, 0.0])  # at its aim, straight down
-        self.assertIn("kelvin", notice)
+        # Maya's kelvin is measured (2700, 4500, 9000 K; Rec.709 and ACEScg).
+        self.assertNotIn("(kelvin)", notice)
 
     def test_a_rig_spelled_as_the_second_host_captures(self):
         out, notice, lights = self.upgrade("second_host")
