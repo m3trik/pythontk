@@ -71,28 +71,37 @@ RIG = {
 
 
 class TestLightRigPayload(unittest.TestCase):
-    def test_a_rig_in_the_neutral_spelling_fits(self):
-        checked = LightRigPayload.validate(RIG)
+    def setUp(self):
+        self.rig = LightRigPayload.upgrade(RIG, "RIG")[0]
+
+    def test_a_rig_is_version_2_its_lights_statements(self):
+        checked = LightRigPayload.validate(self.rig)
         self.assertEqual((checked.errors, checked.warnings), ([], []))
+        self.assertEqual(self.rig["version"], LightRigPayload.VERSION)
+        for light in RIG["lights"]:  # version 1's spelling, what the upgrade reads
+            checked = LightRigLight.validate(light)
+            self.assertEqual((checked.errors, checked.warnings), ([], []))
 
     def test_a_light_outside_the_contract_is_an_error(self):
         bad = dict(
-            RIG,
+            self.rig,
             lights=[
                 {"name": "X", "type": "laser"},
-                {"name": "Y", "type": "spot", "color": "warm"},
+                {"name": "Y", "type": "SphereLight", "color": "warm"},
+                {"name": "Z", "type": "SphereLight", "width": 1.0},
             ],
         )
         errors = LightRigPayload.validate(bad).errors
         self.assertTrue(any("laser" in e for e in errors), errors)
         self.assertTrue(any("color" in e for e in errors), errors)
+        self.assertTrue(any("width" in e for e in errors), errors)
         self.assertTrue(
-            LightRigPayload.validate({"version": 1}).errors
+            LightRigPayload.validate({"version": 2}).errors
         )  # no lights key
 
     def test_fixtures_name_one_mode_each(self):
         rig = dict(
-            RIG,
+            self.rig,
             fixtures=[
                 {"name": "PANELS", "mode": "lamp", "meshes": ["LIGHT_D"], "lamps": {"LIGHT_A": 2.5}},
                 {"name": "DESK", "mode": "glow", "meshes": ["LAMP_MESH"]},
@@ -107,19 +116,73 @@ class TestLightRigPayload(unittest.TestCase):
             any("meshes" in e for e in LightRigPayload.validate(no_meshes).errors)
         )
 
-    def test_lengths_are_centimeters_and_angles_degrees_whatever_the_scene(self):
+    def test_units_are_fixed_whatever_the_scene(self):
         """A rig saved in one scene lights another, whatever units either works
-        in: the contract fixes them, and its published schema says which
-        (2026-10-19: positions rode the scene's working unit, radii cm)."""
+        in: the contract fixes them, and its published schema says which -- a
+        light's in meters and degrees, an override's in version 1's centimeters
+        and degrees (2026-10-19: positions rode the scene's working unit)."""
         doc = LightRigPayload.json_schema()
-        props = doc["$defs"]["LightRigLight"]["properties"]
-        for name in ("pos", "aim", "radius", "scale"):
-            self.assertIn("centimeters", props[name]["description"], name)
-        for name in ("rot", "cone", "penumbra", "gobo_rotate"):
+        props = doc["$defs"]["LightRigStatement"]["properties"]
+        for name in ("translate", "radius", "width", "height", "length"):
+            self.assertIn("meters", props[name]["description"], name)
+        for name in ("rotateXYZ", "shaping:cone:angle"):
             self.assertIn("degrees", props[name]["description"], name)
-        for summary in (doc["description"], doc["$defs"]["LightRigLight"]["description"]):
-            self.assertIn("centimeters", summary)
-            self.assertIn("degrees", summary)
+        self.assertIn("+Y up", props["translate"]["description"])
+        for name in ("existing",):
+            described = doc["properties"][name]["description"]
+            self.assertIn("centimeters", described, name)
+            self.assertIn("degrees", described, name)
+        v1 = LightRigLight.json_schema()
+        for name in ("pos", "aim", "radius", "scale"):
+            self.assertIn("centimeters", v1["properties"][name]["description"], name)
+        for name in ("rot", "cone", "penumbra", "gobo_rotate"):
+            self.assertIn("degrees", v1["properties"][name]["description"], name)
+
+    def test_a_hosts_placement_is_meters_y_up_and_rotate_xyz(self):
+        """A host reads where a light stands in its own world (Y- or Z-up, a
+        scale on its axes) and builds it back: the one transform convention
+        both hosts share."""
+        rotate = [-35.0, 20.0, 10.0]
+        m = Quaternion.to_matrix(Quaternion.from_euler("xyz", rotate))
+        scaled = [[v * s for v, s in zip(row, (2.0, 3.0, 0.5))] for row in m]
+        placed = LightRigStatement.from_world([1.0, 2.0, 3.0], scaled)
+        self.assertEqual(placed["translate"], [1.0, 2.0, 3.0])
+        for a, b in zip(placed["rotateXYZ"], rotate):
+            self.assertAlmostEqual(a, b)
+        # The same light in a Z-up world: +Y up there is +Z, and -Z is +Y.
+        light = dict(placed, name="L", type="SphereLight")
+        t_z, m_z = LightRigStatement.to_world(light, up="z")
+        self.assertEqual(t_z, [1.0, -3.0, 2.0])
+        back = LightRigStatement.from_world(t_z, m_z, up="z")
+        for a, b in zip(back["translate"] + back["rotateXYZ"], [1.0, 2.0, 3.0] + rotate):
+            self.assertAlmostEqual(a, b)
+        up = LightRigStatement.from_world([0, 0, 0], [[1, 0, 0], [0, 0, -1], [0, 1, 0]], up="z")
+        for a, b in zip(up["rotateXYZ"], [0.0, 0.0, 0.0]):  # Z-up's turn to stand up
+            self.assertAlmostEqual(a, b)
+        with self.assertRaises(ValueError):
+            LightRigStatement.from_world([0, 0, 0], m, up="x")
+
+    def test_a_layer_light_is_white_at_its_gain(self):
+        """A light layer is baked white and a mix tints it: the bake and the
+        mix's rig whiten one way (USD's blackbody is at the luminance of white)."""
+        light = {
+            "name": "K",
+            "type": "SphereLight",
+            "intensity": 3.0,
+            "color": [1.0, 0.5, 0.25],
+            "enableColorTemperature": True,
+            "colorTemperature": 3200.0,
+            "translate": [0.0, 1.0, 0.0],
+        }
+        before = copy.deepcopy(light)
+        white = LightRigStatement.whitened(light, 2.0)
+        self.assertEqual(light, before)
+        self.assertEqual(
+            white,
+            {"name": "K", "type": "SphereLight", "intensity": 6.0, "translate": [0.0, 1.0, 0.0]},
+        )
+        sun = LightRigStatement.whitened({"name": "S", "type": "DistantLight"}, 0.5)
+        self.assertEqual(sun["intensity"], 25000.0)  # UsdLux's fallback, at the gain
 
     def test_settings_and_notes_are_declared_fields(self):
         """A host maps each setting onto its own attribute: they must be real
@@ -254,7 +317,7 @@ class TestTheVersion1Upgrade(unittest.TestCase):
         rig = _rig("rig_h4")
         out, notice, lights = self.upgrade("rig_h4")
         self.assertEqual(out["version"], 2)
-        self.assertEqual(LightRigPayload.VERSION, 1)  # moves with the host builds
+        self.assertEqual(LightRigPayload.VERSION, 2)
         self.assertEqual(out["source"]["host"], self.first)
         self.assertEqual(out["source"]["table"], LightFactors.VERSION)
         self.assertEqual(out["source"]["tool"], "look-match")
@@ -330,6 +393,31 @@ class TestTheVersion1Upgrade(unittest.TestCase):
         self.assertClose(lights["BULB"]["intensity"], 2.0)
         self.assertClose(lights["BULB"]["radius"], 0.05)
 
+    def test_a_hosts_own_setting_is_carried_as_its_read_states_it(self):
+        """``attrs[host]`` holds what the host's version 2 read states: its own
+        settings off the value it leaves unsaid, in its units, and the node
+        type where the statement builds another. The rest is named, not carried."""
+        _out, _notice, lights = self.upgrade("rig_h4")
+        self.assertNotIn("attrs", lights["L_ROOMFILL"])  # an area light's spread 1: unsaid
+        _out, _notice, lights = self.upgrade("first_host")
+        self.assertEqual(lights["FILL"]["attrs"], {self.first: {"aiSpread": 0.5, "nodeType": "aiAreaLight"}})
+        payload = {
+            "version": 1,
+            "host": self.first,
+            "lights": [{"name": "BULB", "type": "pointLight", "attrs": {"emitSpecular": 0, "aiSamples": 1}}],
+        }
+        out, notice = LightRigPayload.upgrade(payload, "held")
+        self.assertNotIn("attrs", out["lights"][0])
+        self.assertIn("BULB: its emitSpecular not carried", notice)
+        payload = {
+            "version": 1,
+            "host": self.second,
+            "lights": [{"name": "WIDE", "type": "AREA", "attrs": {"spread": 90.0, "visible_camera": True}}],
+        }
+        out, notice = LightRigPayload.upgrade(payload, "held")
+        self.assertClose(out["lights"][0]["attrs"][self.second]["spread"], math.radians(90.0))
+        self.assertIn("WIDE: its visible_camera not carried", notice)
+
     def test_a_rig_spelled_as_the_first_host_captures(self):
         out, notice, lights = self.upgrade("first_host")
         self.assertEqual(out["source"]["host"], self.first)
@@ -372,6 +460,8 @@ class TestTheVersion1Upgrade(unittest.TestCase):
         beam = lights["BEAM"]
         self.assertClose(beam["shaping:cone:angle"], 30.0)
         self.assertEqual(beam["attrs"], {self.second: {"spot_blend": 0.15}})  # its default: soft
+        # A fresh light's radius in the Blender that saved version 1 (5.1): a point.
+        self.assertEqual((beam["radius"], beam["treatAsPoint"]), (0.0, True))
         panel = lights["PANEL"]
         self.assertEqual((panel["type"], panel["normalize"]), ("RectLight", True))
         self.assertClose([panel["width"], panel["height"]], [2.0, 0.5])
@@ -415,6 +505,25 @@ class TestTheVersion1Upgrade(unittest.TestCase):
         message = self.assertRefused("unnamed_neutral", '"version"')
         for host in LightFactors.hosts():
             self.assertIn(f'"host": "{host}"', message)
+
+    def test_a_rig_of_overrides_alone_needs_no_host(self):
+        """No light to read, no host to read it as: a rig that only overrides
+        (an emission layer, office lights off) upgrades as it stands."""
+        rig = {
+            "version": 1,
+            "lights": [],
+            "existing": {"OFFICE": {"intensity": 0.0}},
+            "materials": {"PANELS": {"emission": 2.0}},
+        }
+        out, notice = LightRigPayload.upgrade(rig, "glow")
+        self.assertEqual(out["lights"], [])
+        self.assertEqual(out["existing"], rig["existing"])
+        self.assertEqual(out["materials"], rig["materials"])
+        self.assertEqual(out["source"], {"table": LightFactors.VERSION})
+        self.assertIn("'glow'", notice)
+        self.assertIn("no lights", notice)
+        no_key = LightRigPayload.upgrade({"version": 1, "materials": {}}, "bare")[0]
+        self.assertEqual(no_key["lights"], [])
 
     def test_a_light_the_statement_does_not_hold_is_refused_with_its_cure(self):
         self.assertRefused("photometric", "IES", "photometric", "rebuild")

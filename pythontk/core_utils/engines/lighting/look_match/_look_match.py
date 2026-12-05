@@ -34,7 +34,11 @@ from pythontk.core_utils.cli import CLI
 from pythontk.file_utils._file_utils import FileUtils
 from pythontk.img_utils._img_utils import ImgUtils
 from pythontk.core_utils.engines.lighting.light_layers import LightLayers, LightMix
-from pythontk.core_utils.engines.lighting.light_rig_payload import LightRigPayload
+from pythontk.core_utils.engines.lighting.light_rig_payload import (
+    LightRigPayload,
+    LightRigStatement,
+)
+from pythontk.core_utils.engines.lighting.light_statement import LightFactors
 from pythontk.core_utils.engines.lighting.light_predictor import (
     LightPredictor,
     ViewerTransform,
@@ -361,30 +365,36 @@ class LookMatch:
         self,
         mix: Optional[LightMix] = None,
         gain: float = 1.0,
-        color_space: str = "ACEScg",
         min_weight: float = 1e-4,
         group: str = "LIGHT_RIG",
     ) -> Dict[str, Any]:
-        """The mix as a light rig payload (version 1, look-match spelling).
+        """The mix as a light rig payload, version 2 (``ptk.LightRigPayload``).
 
-        Each active light layer contributes its spec's lights at
-        ``intensity * gain * weight``, colored by its tint expressed in the
-        scene's rendering space. Emission layers become material overrides
+        Each active light layer contributes its spec's lights, each a
+        ``ptk.LightRigStatement`` (a version 1 spec, as a bake job writes it, is
+        read as the host that baked it: ``LightRigPayload.upgrade``), white at
+        ``gain * weight`` as its layer was baked (``LightRigStatement.whitened``)
+        and tinted in linear Rec.709. Emission layers become material overrides
         (their manifest ``target``: ``{"node", "attr", "scale"}``); viewer-only
         panels cannot ship and are listed under ``source.viewer_only``.
+        ``source.host`` names the host the version 1 specs were read as, and
+        ``source.table`` the light factor table's version.
 
         Parameters:
             gain: Light units per layer unit -- what a bake multiplies a light
                 by for the viewer to show it at weight 1 (1: the WebXR viewer
                 draws a bake as stored, as the renderer does; pi until
                 2026-11-07, while it drew baked light pi below).
-            color_space: The scene's rendering space, for the light colors.
             min_weight: Lights below it are left out.
             group: The scene group the rig's lights live under.
+
+        Raises:
+            ValueError: A layer's light cannot be read as a version 2 light
+                (naming it and the cure), or the rig does not fit the payload.
         """
         mix = mix or self.mix
         rig: Dict[str, Any] = {
-            "version": 1,
+            "version": LightRigPayload.VERSION,
             "group": group,
             "lights": [],
             # The material state the layers were baked under (an office's
@@ -395,7 +405,7 @@ class LookMatch:
         existing = self.layers.stamp.get("existing")
         if existing:
             rig["existing"] = existing
-        viewer_only, unbuilt = [], []
+        viewer_only, unbuilt, hosts = [], [], []
 
         def build_material(rig, name, info, weight) -> bool:
             target = info.get("target")
@@ -406,26 +416,30 @@ class LookMatch:
             )
             return True
 
+        def statements(name, spec) -> List[Dict[str, Any]]:
+            """The layer's lights as version 2 lights."""
+            if spec.get("version", 1) >= 2:
+                return spec["lights"]
+            v1 = {"version": 1, "lights": spec["lights"], "source": {"tool": "look-match"}}
+            if "host" in spec:
+                v1["host"] = spec["host"]
+            upgraded, _notice = LightRigPayload.upgrade(v1, f"layer {name}")
+            if upgraded["source"]["host"] not in hosts:
+                hosts.append(upgraded["source"]["host"])
+            return upgraded["lights"]
+
         def build_lights(rig, name, info, weight) -> bool:
             if weight < min_weight:
                 return True  # off: nothing to build, and nothing missing
             spec = info.get("spec") or {}
             if not spec.get("lights"):
                 return False
-            tint = np.asarray(ImgUtils.kelvin_tint(mix.kelvin(name)), np.float32)
-            color = np.asarray(
-                ImgUtils.convert_scene_linear(
-                    tint.reshape(1, 1, 3), "scene-linear Rec.709-sRGB", color_space
-                )
-            ).reshape(3)
-            peak = float(color.max())
-            for light in spec["lights"]:
-                out = dict(light)
-                out["intensity"] = (
-                    float(light.get("intensity", 1.0)) * gain * weight * peak
-                )
-                out["color"] = [round(float(c / peak), 5) for c in color]
-                if mix.specular(name) != 1.0:  # LightRig sets it as aiSpecular
+            tint = np.asarray(ImgUtils.kelvin_tint(mix.kelvin(name)), np.float64)
+            peak = float(tint.max())
+            for light in statements(name, spec):
+                out = LightRigStatement.whitened(light, gain * weight * peak)
+                out["color"] = [round(float(c / peak), 5) for c in tint]
+                if mix.specular(name) != 1.0:
                     out["specular"] = round(mix.specular(name), 5)
                 rig["lights"].append(out)
             return True
@@ -446,7 +460,10 @@ class LookMatch:
             "mix": mix.to_dict(),
             "viewer_only": viewer_only,
             "unbuilt": unbuilt,
+            "table": LightFactors.VERSION,
         }
+        if len(hosts) == 1:
+            rig["source"]["host"] = hosts[0]
         checked = LightRigPayload.validate(rig)
         if checked.errors:  # a role's lights spelled outside the contract
             raise ValueError(
@@ -524,7 +541,6 @@ class LookMatch:
                     out,
                     ("--gain", {"type": float, "default": 1.0}),
                     ("--group", {"default": "LIGHT_RIG"}),
-                    ("--color-space", {"default": "ACEScg"}),
                 ],
             ),
             "layers": command("list the layer store", cls._cli_layers),
@@ -652,9 +668,7 @@ class LookMatch:
 
     @classmethod
     def _cli_rig(cls, args) -> None:
-        rig = cls._cli_session(args).to_rig(
-            gain=args.gain, group=args.group, color_space=args.color_space
-        )
+        rig = cls._cli_session(args).to_rig(gain=args.gain, group=args.group)
         FileUtils.write_json(args.out, rig, indent=1)
         print(
             f"{args.out}: {len(rig['lights'])} lights; viewer-only: {rig['source']['viewer_only'] or 'none'}"

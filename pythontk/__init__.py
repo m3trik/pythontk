@@ -1010,6 +1010,34 @@ MOVED_NAMES = {
         "pythontk.ScriptRunner.run_script_to_artifact (a file the run creates)",
         "0.29.0",
     ),
+    # The light rig is version 2 (2026-12-05): a light is its statement in
+    # UsdLux's terms, built and read by each host's light statement adapter.
+    "LightRigHost.defaults": (
+        "pythontk.LightStatement.fallback (a key left out is UsdLux's fallback)",
+        "0.29.0",
+    ),
+    "PureLightRigHost.defaults": (
+        "pythontk.LightStatement.fallback (a key left out is UsdLux's fallback)",
+        "0.29.0",
+    ),
+    "LightRigHost.gobo_filter": (
+        "pythontk.LightRigPayload.upgrade (a version 2 light holds no gobo; the upgrade names one)",
+        "0.29.0",
+    ),
+    "PureLightRigHost.gobo_filter": (
+        "pythontk.LightRigPayload.upgrade (a version 2 light holds no gobo; the upgrade names one)",
+        "0.29.0",
+    ),
+    "LightRig.TYPES": ("pythontk.LightStatement.TYPES (a version 2 light's type)", "0.29.0"),
+    "LightRig.HOST_TYPES": (
+        "pythontk.LightStatement.TYPES (a version 2 light's type)",
+        "0.29.0",
+    ),
+    "LightRig.KELVIN_ATTRS": (
+        "pythontk.LightStatement (enableColorTemperature, colorTemperature)",
+        "0.29.0",
+    ),
+    "LightRig.NOTES": ("pythontk.LightRigLight.NOTES (version 1's notes)", "0.29.0"),
 }
 
 bootstrap_package(globals(), include=DEFAULT_INCLUDE, moved=MOVED_NAMES)

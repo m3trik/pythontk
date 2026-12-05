@@ -6,14 +6,16 @@ A version 1 rig is read as the host that saved it built it: its intensities in
 that host's terms (through ``ptk.LightFactors``), its colors in that host's
 rendering space, its lengths in centimeters and its angles in degrees. How
 version 1 spells each host's light is data (``light_rig_v1.json``); which
-host saved a rig is read from its lights' type names, else its ``host`` key,
-else its source tool. What cannot be read is refused, naming the rig and the
-cure; what was assumed is said once, in the notice.
+host saved a rig is read from its ``host`` key, else its lights' type names,
+else its source tool. A light's host attributes become what the host's version
+2 read states, no more. What cannot be read is refused, naming the rig and the
+cure; what was assumed or left out is said once, in the notice.
 """
 
 import copy
 import dataclasses
 import json
+import math
 from pathlib import Path
 from typing import Any, ClassVar, Dict, List, Optional, Tuple
 
@@ -74,8 +76,9 @@ class _LightRigUpgrade(object):
         version = self.payload.get("version")
         if version != 1:
             raise self.refused(f"it is version {version}: only version 1 upgrades to 2.")
-        self.host, why = self._saving_host()
-        self.spec = self.data()["hosts"][self.host]
+        if self.payload.get("lights"):
+            self.host, why = self._saving_host()
+            self.spec = self.data()["hosts"][self.host]
         lights = [self._light(light) for light in self.payload.get("lights") or []]
         out: Dict[str, Any] = {"version": 2}
         for key, value in self.payload.items():
@@ -83,7 +86,15 @@ class _LightRigUpgrade(object):
                 out[key] = lights if key == "lights" else copy.deepcopy(value)
         out.setdefault("lights", lights)
         source = dict(out.get("source") or {})
-        source.update(host=self.host, table=LightFactors.VERSION)
+        source["table"] = LightFactors.VERSION
+        if not self.host:  # no light to read: no host read it
+            source.pop("host", None)
+            out["source"] = source
+            return out, (
+                f"Light rig {self.name!r} upgraded from version 1 to 2: it holds no "
+                "lights, only overrides, which version 2 keeps as they are."
+            )
+        source["host"] = self.host
         out["source"] = source
         return out, self._notice(why)
 
@@ -272,6 +283,7 @@ class _LightRigUpgrade(object):
                 self.pending.setdefault("cone edge", []).append(name)
         out.update(self._placement(name, light, statement_type))
         host_attrs.update(attrs)
+        host_attrs = self._own(name, host_type, stated.type, host_attrs)
         if host_attrs:
             out["attrs"] = {host: host_attrs}
         if light.get("user_attrs"):
@@ -280,6 +292,35 @@ class _LightRigUpgrade(object):
             f"Light rig {self.name!r}: light {name!r} upgrades to a statement that "
             "does not fit: "
         )
+        return out
+
+    def _own(
+        self, name: str, host_type: str, statement_type: str, attrs: Dict[str, Any]
+    ) -> Dict[str, Any]:
+        """``attrs[host]`` as the host's version 2 read states it: each of its
+        own settings off the value the read leaves unsaid, in version 2's
+        units, and the node type where the statement builds another. Any other
+        attribute is named in the notice and not carried."""
+        spec = self.spec
+        unsaid = spec["unsaid"].get(host_type, {})
+        out: Dict[str, Any] = {}
+        dropped = []
+        for attr, value in attrs.items():
+            if attr not in unsaid:
+                dropped.append(attr)
+                continue
+            if attr in spec.get("radians", ()):
+                value = math.radians(float(value))  # version 1 states an angle in degrees
+            if not LightRig.same(value, unsaid[attr], 1e-6):
+                out[attr] = value
+        builds = spec.get("builds", {}).get(statement_type)
+        if builds is not None and builds != host_type:
+            out[spec["node_type"]] = host_type
+        if dropped:
+            self.notes.append(
+                f"{name}: its {', '.join(sorted(dropped))} not carried: version 2 holds "
+                f"no such {LightFactors.label(self.host)} setting."
+            )
         return out
 
     def _shape(
