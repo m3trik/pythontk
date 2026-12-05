@@ -33,10 +33,13 @@ SetColorSpace``); from 25.05 ``UsdColorSpaceAPI`` reads the same metadata, so a
 reader in another rendering space converts it.
 
 Reported by name, never raised: a statement whose prim is missing, one whose
-prim is neither a light nor a transform, an entry that is no statement, and a
-light prim no statement names (a dome, a mesh light), which is left as the
-exporter wrote it. What only a host states (``attrs``) has no place in USD and
-is not written. Every ``pxr`` import sits in the path that uses it.
+prim is neither a light nor a transform, an entry that is no statement, an
+input the exporter animated that the entry carries no samples for (written
+still), and a light prim no statement names (a dome, a mesh light), which is
+left as the exporter wrote it. A host states an input it animates as samples
+(:meth:`UsdLightPass.samples_of`, from its read at each frame); a size
+under an animated scale is written at each of its transforms' samples. What
+only a host states (``attrs``) has no place in USD and is not written. Every ``pxr`` import sits in the path that uses it.
 """
 
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
@@ -111,6 +114,28 @@ class _UsdLightPassInternal:
             return isinstance(value, bool)
         return isinstance(value, (int, float)) and not isinstance(value, bool)
 
+    @staticmethod
+    def _xform_times(prim) -> List[float]:
+        """The time samples of *prim*'s transform and its parents', in order."""
+        from pxr import UsdGeom
+
+        times = set()
+        while prim and not prim.IsPseudoRoot():
+            xformable = UsdGeom.Xformable(prim)
+            if xformable:
+                times.update(xformable.GetTimeSamples())
+            prim = prim.GetParent()
+        return sorted(times)
+
+    @staticmethod
+    def _animated(attr) -> bool:
+        """Whether *attr*'s time samples hold more than one value."""
+        times = attr.GetTimeSamples()
+        if len(times) < 2:
+            return False
+        first = attr.Get(times[0])
+        return any(attr.Get(time) != first for time in times[1:])
+
     @classmethod
     def _write(cls, prim, entry: Mapping[str, Any], mpu: float) -> List[str]:
         """Make *prim* the light *entry* states; return what it reports."""
@@ -148,10 +173,21 @@ class _UsdLightPassInternal:
                 api.Apply(prim)
             elif not wanted and prim.HasAPI(api):
                 prim.RemoveAPI(api)
+        stilled = []
         for attr in prim.GetAuthoredAttributes():  # nothing of the exporter's light values stays
             name = attr.GetName()
             if name.startswith("inputs:") or name in LightStatement.ATTRIBUTES:
+                key = name[len("inputs:"):] if name.startswith("inputs:") else name
+                if key not in samples and cls._animated(attr):
+                    stilled.append(key)
                 prim.RemoveProperty(name)  # its samples and connections too
+        if stilled:
+            notices.append(
+                f"The light {spelled}'s {', '.join(sorted(stilled))} "
+                + ("was" if len(stilled) == 1 else "were")
+                + " animated in the exported layer, but its statement carries no samples; "
+                "written still, at the statement's value."
+            )
 
         resolved = LightStatement.resolved(light)
 
@@ -174,6 +210,19 @@ class _UsdLightPassInternal:
             if key == "color":
                 attr.SetColorSpace(UsdLightPass.COLOR_SPACE)
         times = set()
+        # A size under an animated scale: written at each of the transforms'
+        # samples (the prim's and its parents'), so its world size holds.
+        moving = cls._xform_times(prim)
+        for key in axes:
+            if key in samples or key not in written or len(moving) < 2:
+                continue
+            values = [value_at(key, resolved[key], Usd.TimeCode(t)) for t in moving]
+            if None in values or max(values) - min(values) <= cls._EVEN * max(values):
+                continue
+            attr = prim.GetAttribute(LightStatement.usd_attribute(key))
+            for t, value in zip(moving, values):
+                attr.Set(float(value), Usd.TimeCode(t))
+            times.update(moving)
         for key, pairs in samples.items():
             attr = prim.GetAttribute(LightStatement.usd_attribute(key))
             for time, value in pairs:
@@ -194,7 +243,7 @@ class _UsdLightPassInternal:
             bounds = UsdGeom.Boundable.ComputeExtentFromPlugins(boundable, time)
             if bounds:
                 extent.Set(bounds, time)
-        return notices
+        return list(dict.fromkeys(notices))  # a size written at each time says it once
 
 
 class UsdLightPass(HelpMixin, _UsdLightPassInternal):
@@ -247,6 +296,30 @@ class UsdLightPass(HelpMixin, _UsdLightPassInternal):
         point = light_type == "SphereLight" and (resolved["treatAsPoint"] or resolved["radius"] == 0.0)
         scaled = point or (resolved["normalize"] and light_type != "DistantLight")
         return 1.0 / float(meters_per_unit) ** 2 if scaled else 1.0
+
+    @staticmethod
+    def samples_of(statements: Mapping[float, Mapping[str, Any]]) -> Dict[str, List[List[Any]]]:
+        """An entry's ``samples`` from one light's statement at each time: each
+        key whose value changes, ``[[time, value], ...]`` in time order, a key
+        left out read as UsdLux's fallback. How a host states a light it
+        animates: its read adapter at each frame, converted as every value is.
+
+        Parameters:
+            statements: ``{time: statement}``, every statement of one type.
+
+        Example:
+            >>> UsdLightPass.samples_of({1: {"type": "RectLight", "intensity": 1.0},
+            ...                          2: {"type": "RectLight", "intensity": 2.0}})
+            {'intensity': [[1.0, 1.0], [2.0, 2.0]]}
+        """
+        times = sorted(statements)
+        resolved = [LightStatement.resolved(dict(statements[t])) for t in times]
+        out: Dict[str, List[List[Any]]] = {}
+        for key in resolved[0] if resolved else ():
+            values = [r[key] for r in resolved]
+            if key != "type" and any(v != values[0] for v in values[1:]):
+                out[key] = [[float(t), v] for t, v in zip(times, values)]
+        return out
 
     @classmethod
     def apply(cls, usd_path: str, entries: Iterable[Mapping[str, Any]]) -> List[str]:

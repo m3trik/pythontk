@@ -170,6 +170,24 @@ class TestUsdLightPass(unittest.TestCase):
         self.assertFalse(area.GetNormalizeAttr().HasAuthoredValue())  # not stated: UsdLux's own
         self.assertAlmostEqual(area.GetIntensityAttr().Get(), 1.0)  # removed: the fallback, unscaled
 
+    def test_a_size_holds_under_an_animated_scale(self):
+        """A parent whose scale is animated: the size is written at each of its
+        transform's samples, so the world size is the statement's at each.
+        Added: 2026-12-05"""
+        from pxr import Gf, Usd, UsdGeom, UsdLux
+
+        path = self._layer(1.0)
+        stage = self._open(path)
+        scale = UsdGeom.Xformable(stage.GetPrimAtPath("/root/rig")).GetOrderedXformOps()[-1]
+        scale.Set(Gf.Vec3f(1.0, 1.0, 1.0), Usd.TimeCode(1.0))
+        scale.Set(Gf.Vec3f(4.0, 4.0, 4.0), Usd.TimeCode(2.0))
+        stage.GetRootLayer().Save()
+        UsdLightPass.apply(path, [_entry(["root", "rig", "area"], type="RectLight", width=0.5, height=0.25)])
+        area = UsdLux.RectLight(self._open(path).GetPrimAtPath("/root/rig/area"))
+        self.assertAlmostEqual(area.GetWidthAttr().Get(Usd.TimeCode(1.0)), 0.5 / 25.0, places=6)
+        self.assertAlmostEqual(area.GetWidthAttr().Get(Usd.TimeCode(2.0)), 0.5 / 100.0, places=6)
+        self.assertAlmostEqual(area.GetHeightAttr().Get(Usd.TimeCode(2.0)), 0.25 / 100.0, places=6)
+
     def test_the_exporters_light_values_leave(self):
         """Every authored light input the statement does not state goes, the
         shadow API with its declared inputs too, so a key left out means
@@ -281,6 +299,56 @@ class TestUsdLightPass(unittest.TestCase):
         extent = area.GetAttribute("extent")
         self.assertEqual(extent.GetTimeSamples(), [1.0, 10.0])
         self.assertAlmostEqual(extent.Get(Usd.TimeCode(10.0))[1][0], 0.25, places=5)  # half the local width
+
+    def test_a_lights_samples_are_the_keys_that_vary(self):
+        """A host's read at each frame makes the samples: each key whose value
+        changes, a key left out read as UsdLux's fallback. Added: 2026-12-05"""
+
+        def at(intensity, exposure=None):
+            st = {"type": "SphereLight", "intensity": intensity, "color": [1.0, 0.5, 0.25], "radius": 0.1}
+            if exposure is not None:
+                st["exposure"] = exposure
+            return st
+
+        got = UsdLightPass.samples_of({1.0: at(1.0), 2.0: at(2.0, 1.0), 3.0: at(2.0)})
+        self.assertEqual(
+            got,
+            {
+                "intensity": [[1.0, 1.0], [2.0, 2.0], [3.0, 2.0]],
+                "exposure": [[1.0, 0.0], [2.0, 1.0], [3.0, 0.0]],
+            },
+        )
+        self.assertEqual(UsdLightPass.samples_of({1.0: at(1.0), 2.0: at(1.0)}), {})
+        self.assertEqual(UsdLightPass.samples_of({}), {})
+
+    def test_an_exporters_animation_left_unstated_is_said(self):
+        """An input the exporter animated, for which the entry carries no
+        samples, is written still and said by name; one it sampled without
+        change is not. Added: 2026-12-05"""
+        from pxr import Usd
+
+        path = self._layer(1.0)
+        stage = self._open(path)
+        moving = stage.GetPrimAtPath("/root/key").GetAttribute("inputs:intensity")
+        moving.Set(2.5, Usd.TimeCode(1.0))
+        moving.Set(5.0, Usd.TimeCode(10.0))
+        still = stage.GetPrimAtPath("/root/spot").GetAttribute("inputs:intensity")
+        still.Set(2.5, Usd.TimeCode(1.0))
+        still.Set(2.5, Usd.TimeCode(10.0))
+        stage.GetRootLayer().Save()
+        notices = UsdLightPass.apply(
+            path,
+            [
+                _entry(["root", "key"], type="SphereLight", intensity=1.0),
+                _entry(["root", "spot"], type="SphereLight", intensity=1.0),
+            ],
+        )
+        said = [n for n in notices if "animat" in n]
+        self.assertEqual(len(said), 1, notices)
+        self.assertIn("root|key", said[0])
+        self.assertIn("intensity", said[0])
+        key = self._open(path).GetPrimAtPath("/root/key").GetAttribute("inputs:intensity")
+        self.assertEqual(key.GetTimeSamples(), [])
 
     def test_what_it_cannot_write_is_reported_by_name(self):
         """A statement whose prim is missing, one naming a mesh, an entry that

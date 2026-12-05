@@ -279,6 +279,20 @@ class _LightFactorsInternal(object):
         return light, factor
 
     @classmethod
+    def _check_radius(
+        cls, host: str, light_type: str, factor: Dict[str, Any], radius: Optional[float]
+    ) -> None:
+        """Refuse *factor* where its radius 0 draws otherwise (``radius_0``)
+        and *radius* is 0 or unsaid, naming its pending note."""
+        name = factor.get("radius_0")
+        if name and not radius:
+            raise ValueError(
+                f"{cls.label(host)} {light_type}{cls._says(factor['normalize'])} at radius 0 "
+                f"(or a radius unsaid): its factor is pending the proof "
+                f"({name!r}: {cls._table()['pending'][name]})"
+            )
+
+    @classmethod
     def _factor(
         cls, host: str, factor: Dict[str, Any], meters_per_unit: Optional[float]
     ) -> Tuple[float, Tuple[str, ...]]:
@@ -289,8 +303,6 @@ class _LightFactorsInternal(object):
         s = spec["meters_per_unit"]
         if s is None:
             s = 1.0 if meters_per_unit is None else float(meters_per_unit)
-            if unit_power and s != 1.0:
-                pending.append("scene scale")
         value = factor["scale"] * math.pi ** factor.get("pi_power", 0) * s**unit_power
         return value, tuple(pending)
 
@@ -369,6 +381,13 @@ class LightFactors(_LightFactorsInternal):
         return [dict(c) for c in cls._table()["measured"]["cases"]]
 
     @classmethod
+    def cards(cls) -> List[Dict[str, Any]]:
+        """The proof of the statement: ``{"case", "light", "E", "xy"}``, the
+        irradiance (and chromaticity) a statement lights the card with at 1 m,
+        which every host's build of it renders within 5 percent (and 0.01)."""
+        return [dict(c) for c in cls._table()["measured"]["cards"]["cases"]]
+
+    @classmethod
     def kelvin_factor(cls, host: str, kelvin: float) -> float:
         """The factor a kelvin light's intensity takes on its way to the statement.
 
@@ -393,6 +412,7 @@ class LightFactors(_LightFactorsInternal):
         kelvin: Optional[float] = None,
         meters_per_unit: Optional[float] = None,
         statement_type: Optional[str] = None,
+        radius: Optional[float] = None,
     ) -> LightConversion:
         """*host*'s light of *light_type* at *intensity*, as the statement's intensity.
 
@@ -407,16 +427,19 @@ class LightFactors(_LightFactorsInternal):
                 units (else it is ignored); default 1.
             statement_type: Which of the types the light states (``states``:
                 an area light's shape); default its first.
+            radius: Its radius, where it has one: an entry whose radius 0
+                draws otherwise (``radius_0``) is refused at 0 or unsaid.
 
         Returns:
             LightConversion: the statement's type, normalize and intensity.
 
         Raises:
             ValueError: The table refuses the light, has no factor for it, or
-                its factor is pending with none yet; or *statement_type* is not
-                one the light states.
+                its factor is pending with none yet (at its radius); or
+                *statement_type* is not one the light states.
         """
         light, factor = cls._entry(host, light_type, normalize)
+        cls._check_radius(host, light_type, factor, radius)
         if statement_type is None:
             statement_type = light["states"][0]
         elif statement_type not in light["states"]:
@@ -440,6 +463,7 @@ class LightFactors(_LightFactorsInternal):
         normalize: bool,
         kelvin: Optional[float] = None,
         meters_per_unit: Optional[float] = None,
+        radius: Optional[float] = None,
     ) -> LightConversion:
         """The statement's *intensity* as *host*'s light of *light_type*: the
         inverse of :meth:`to_statement`.
@@ -451,6 +475,7 @@ class LightFactors(_LightFactorsInternal):
             normalize: The statement's normalize.
             kelvin: Its color temperature, where it enables one.
             meters_per_unit: As :meth:`to_statement`.
+            radius: The statement's radius (0 for a point), as :meth:`to_statement`.
 
         Returns:
             LightConversion: *light_type*, the host light's normalize and its intensity.
@@ -460,6 +485,7 @@ class LightFactors(_LightFactorsInternal):
                 for the statement's normalize, among others.
         """
         _light, factor = cls._entry(host, light_type, normalize)
+        cls._check_radius(host, light_type, factor, radius)
         value, pending = cls._factor(host, factor, meters_per_unit)
         if kelvin is not None:
             value *= cls.kelvin_factor(host, kelvin)

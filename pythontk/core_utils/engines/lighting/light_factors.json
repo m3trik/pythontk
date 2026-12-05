@@ -2,14 +2,12 @@
   "version": 1,
   "about": [
     "The light factor table (ptk.LightFactors): the whole conversion from each host's light to the light statement (ptk.LightStatement) and back, per light type and per normalize, declared once for every host's read and build adapter and the light rig's upgrade.",
-    "Each entry is derived from UsdLux's definition and the host renderer's own model, and measured: statement intensity = host intensity x scale x pi^pi_power x s^unit_power, where s is the meters one of the renderer's length units is (the host's meters_per_unit where its renderer has a fixed unit, else the scene's). A host light with no normalize of its own has one entry, the statement's normalize. Exposure carries as exposure.",
+    "Each entry is derived from UsdLux's definition and the host renderer's own model, and measured: statement intensity = host intensity x scale x pi^pi_power x s^unit_power, where s is the meters one of the renderer's length units is (the host's meters_per_unit where its renderer has a fixed unit, else the scene's). A host light with no normalize of its own has one entry, the statement's normalize. Exposure carries as exposure. An entry whose radius 0 draws otherwise names its pending note (radius_0): a conversion that does not say its radius is refused with it.",
     "An entry the proof has not measured yet names its pending note: a conversion through it says so by name, and one with no factor yet is refused. A correction is a new version, which a light rig records (source.table) so its upgrade can read it."
   ],
   "pending": {
-    "cone edge": "A spot's soft edge (a penumbra, a dropoff, a blend) against shaping:cone:angle and shaping:cone:softness is measured only hard (no penumbra, no blend): the host's own values ride in attrs and no softness is stated.",
-    "point normalize off": "A point or spot light with normalize off is measured only at radius 0 (four times a normalized one): its factor waits for the proof.",
-    "kelvin": "A color temperature's level is measured at 4500 K in a scene-linear Rec.709 rendering space only: 2700 K, 9000 K and a wide-gamut rendering space wait for the proof.",
-    "scene scale": "A scene whose length unit is not one meter is derived (the renderer renders in scene units), not yet measured."
+    "cone edge": "A spot's soft edge is not stated (the host's values ride in attrs): on a 30 degree cone, Arnold's USD reader draws softness s inside the edge over 2 s times the cone angle, which a Maya penumbraAngle of -2 s times the angle matches within 0.007, while Blender's spot_blend (a smoothstep over the cosine) misses it by 0.15 at s 0.3 and cannot pass it.",
+    "point normalize off": "A point or spot light with normalize off at radius 0 is not converted: Cycles draws it as a normalized one at four times its energy, while UsdLux's definition and Arnold give it no light."
   },
   "hosts": {
     "maya": {
@@ -62,22 +60,21 @@
       "meters_per_unit": null,
       "renderer": "Cycles, which renders in Blender units, s meters each (the scene's unit scale).",
       "kelvin": {
-        "level": "usd",
-        "pending": "kelvin"
+        "level": "usd"
       },
       "lights": {
         "POINT": {
           "states": ["SphereLight"],
           "factors": [
             {"normalize": true, "scale": 1, "pi_power": -1, "unit_power": 2},
-            {"normalize": false, "pending": "point normalize off"}
+            {"normalize": false, "scale": 1, "pi_power": -1, "radius_0": "point normalize off"}
           ]
         },
         "SPOT": {
           "states": ["SphereLight"],
           "factors": [
             {"normalize": true, "scale": 1, "pi_power": -1, "unit_power": 2},
-            {"normalize": false, "pending": "point normalize off"}
+            {"normalize": false, "scale": 1, "pi_power": -1, "radius_0": "point normalize off"}
           ]
         },
         "AREA": {
@@ -103,6 +100,22 @@
       {"case": "area, normalized", "from": ["maya", "areaLight"], "to": ["blender", "AREA"], "normalize": true, "measured": 3.1413e-4},
       {"case": "area", "from": ["maya", "areaLight"], "to": ["blender", "AREA"], "normalize": false, "measured": 3.1414},
       {"case": "distant", "from": ["maya", "directionalLight"], "to": ["blender", "SUN"], "normalize": true, "measured": 1.0}
-    ]
+    ],
+    "cards": {
+      "about": "The proof of the statement (2026-12-05, the same renderers and Arnold's USD reader): each statement built in Maya in a meter scene and in Blender at scale_length 0.01 and 1, crossing the bridge on FBX and USD both ways, lit the card at 1 m; E is the irradiance at its center Arnold renders, xy its chromaticity. Every render agreed within 0.2 percent and 0.0001 (the bar: 5 percent and 0.01), but for the readers' departures (file_utils/usd/light_readers.json) and the bridge's own (its backlog). mayatk's tests/test_light_cards.py and blendertk's tests/test_light_cards.py render each again against these.",
+      "cases": [
+        {"case": "point", "light": {"type": "SphereLight", "intensity": 1.0, "normalize": true, "treatAsPoint": true, "radius": 0.0}, "E": 0.2500, "xy": [0.3127, 0.3290]},
+        {"case": "spot, 4500 K, exposure 2", "light": {"type": "SphereLight", "intensity": 0.25, "exposure": 2.0, "normalize": true, "treatAsPoint": true, "radius": 0.0, "enableColorTemperature": true, "colorTemperature": 4500.0, "shaping:cone:angle": 30.0}, "E": 0.2500, "xy": [0.3608, 0.3636]},
+        {"case": "2700 K", "light": {"type": "SphereLight", "intensity": 1.0, "normalize": true, "treatAsPoint": true, "radius": 0.0, "enableColorTemperature": true, "colorTemperature": 2700.0}, "E": 0.2500, "xy": [0.4599, 0.4106]},
+        {"case": "9000 K", "light": {"type": "SphereLight", "intensity": 1.0, "normalize": true, "treatAsPoint": true, "radius": 0.0, "enableColorTemperature": true, "colorTemperature": 9000.0}, "E": 0.2499, "xy": [0.2869, 0.2956]},
+        {"case": "saturated", "light": {"type": "SphereLight", "intensity": 1.0, "normalize": true, "treatAsPoint": true, "radius": 0.0, "color": [1.0, 0.1, 0.0]}, "E": 0.07102, "xy": [0.5870, 0.3721]},
+        {"case": "point, radius 5 cm", "light": {"type": "SphereLight", "intensity": 1.0, "normalize": true, "radius": 0.05}, "E": 0.2498, "xy": [0.3127, 0.3290]},
+        {"case": "point, radius 5 cm, normalize off", "light": {"type": "SphereLight", "intensity": 1.0, "normalize": false, "radius": 0.05}, "E": 0.007853, "xy": [0.3127, 0.3290]},
+        {"case": "rect, normalized", "light": {"type": "RectLight", "intensity": 1.0, "normalize": true, "width": 0.5, "height": 0.5}, "E": 0.9231, "xy": [0.3127, 0.3290]},
+        {"case": "rect", "light": {"type": "RectLight", "intensity": 1.0, "normalize": false, "width": 0.5, "height": 0.5}, "E": 0.2308, "xy": [0.3127, 0.3290]},
+        {"case": "disk", "light": {"type": "DiskLight", "intensity": 1.0, "normalize": true, "radius": 0.25}, "E": 0.9410, "xy": [0.3127, 0.3290]},
+        {"case": "sun", "light": {"type": "DistantLight", "intensity": 1.0, "normalize": true, "angle": 0.53}, "E": 1.000, "xy": [0.3127, 0.3290]}
+      ]
+    }
   }
 }

@@ -473,8 +473,10 @@ class TestTheVersion1Upgrade(unittest.TestCase):
         self.assertClose([disc["radius"], disc["intensity"]], [0.2, 5.0 / math.pi])
         sun = lights["SUN"]
         self.assertClose([sun["intensity"], sun["angle"]], [3.0, 0.526])
-        for said in ("cone edge", "BEAM", "kelvin", "one meter"):
+        for said in ("cone edge", "BEAM", "one meter"):
             self.assertIn(said, notice)
+        # The second host's kelvin is measured too (2700, 4500, 9000 K; Rec.709 and ACEScg).
+        self.assertNotIn("(kelvin)", notice)
 
     def test_a_neutral_rig_reads_as_the_host_it_names(self):
         out, _notice, lights = self.upgrade("named_neutral")
@@ -531,6 +533,8 @@ class TestTheVersion1Upgrade(unittest.TestCase):
         self.assertRefused("gobo", "PATTERN", "gobo", "rebuild")
 
     def test_a_light_through_a_pending_factor_is_refused_by_name(self):
+        # A point with normalize off at radius 0 (its radius unsaid): its
+        # host draws what UsdLux does not, so its factor stays pending.
         self.assertRefused("point_normalize_off", "BULB", "point normalize off", "pending")
 
     def test_a_rig_that_names_no_one_host_is_refused(self):

@@ -13,10 +13,12 @@ import math
 import subprocess
 import sys
 import unittest
+from unittest import mock
 
 from pythontk.core_utils.engines.lighting.light_statement import (
     LightFactors,
     LightStatement,
+    _LightFactorsInternal,
 )
 
 #: The factors the card measured (2026-12-04), chained from the sending host
@@ -197,10 +199,14 @@ class TestTheFactorTable(unittest.TestCase):
             b, "POINT", 1.0, normalize=True, meters_per_unit=0.01
         )
         self.assertLess(_rel(scaled.intensity, 1e-4 / math.pi), 1e-12)
-        self.assertEqual(scaled.pending, ("scene scale",))  # derived, said by name
-        flat = LightFactors.to_statement(b, "AREA", 1.0, normalize=False, meters_per_unit=0.01)
-        self.assertLess(_rel(flat.intensity, 1 / math.pi), 1e-12)
-        self.assertEqual(flat.pending, ())  # no length in it
+        self.assertEqual(scaled.pending, ())  # measured at scale_length 0.01
+        for light_type in ("AREA", "POINT", "SPOT"):  # a radiance: no length in it
+            with self.subTest(light=light_type):
+                flat = LightFactors.to_statement(
+                    b, light_type, 1.0, normalize=False, meters_per_unit=0.01, radius=0.05
+                )
+                self.assertLess(_rel(flat.intensity, 1 / math.pi), 1e-12)
+                self.assertEqual(flat.pending, ())
 
     def test_each_entry_goes_there_and_back(self):
         for host in LightFactors.hosts():
@@ -210,19 +216,38 @@ class TestTheFactorTable(unittest.TestCase):
                         continue
                     with self.subTest(host=host, light=light_type, normalize=factor["normalize"]):
                         there = LightFactors.to_statement(
-                            host, light_type, 3.0, normalize=factor["normalize"]
+                            host, light_type, 3.0, normalize=factor["normalize"], radius=0.05
                         )
                         back = LightFactors.from_statement(
-                            host, light_type, there.intensity, normalize=there.normalize
+                            host, light_type, there.intensity, normalize=there.normalize, radius=0.05
                         )
                         self.assertLess(_rel(back.intensity, 3.0), 1e-12)
                         self.assertEqual(back.normalize, factor["normalize"])
 
     def test_a_pending_entry_is_refused_by_name(self):
-        with self.assertRaises(ValueError) as caught:
-            LightFactors.to_statement(self.receiver, "POINT", 10.0, normalize=False)
+        table = json.loads(json.dumps(LightFactors._table()))
+        table["hosts"][self.receiver]["lights"]["POINT"]["factors"][1] = {
+            "normalize": False,
+            "pending": "point normalize off",
+        }
+        with mock.patch.object(_LightFactorsInternal, "_data", table):
+            with self.assertRaises(ValueError) as caught:
+                LightFactors.to_statement(self.receiver, "POINT", 10.0, normalize=False)
         self.assertIn("point normalize off", str(caught.exception))
         self.assertIn("pending", str(caught.exception))
+
+    def test_a_point_not_normalized_is_refused_at_radius_0(self):
+        """The receiving host's renderer draws it as a normalized point at four
+        times its energy; UsdLux, and the reference renderer, give it no light
+        (measured 2026-12-05)."""
+        for radius in (None, 0.0):
+            for convert in (LightFactors.to_statement, LightFactors.from_statement):
+                with self.subTest(radius=radius, convert=convert.__name__):
+                    with self.assertRaises(ValueError) as caught:
+                        convert(self.receiver, "SPOT", 1.0, normalize=False, radius=radius)
+                    self.assertIn("point normalize off", str(caught.exception))
+        stated = LightFactors.to_statement(self.receiver, "POINT", math.pi, normalize=False, radius=0.05)
+        self.assertLess(_rel(stated.intensity, 1.0), 1e-12)
 
     def test_a_light_the_table_has_no_entry_for_is_refused_by_name(self):
         with self.assertRaises(ValueError) as caught:
@@ -244,7 +269,7 @@ class TestTheFactorTable(unittest.TestCase):
         self.assertEqual(stated.pending, ())
         self.assertEqual(
             LightFactors.to_statement(self.receiver, "POINT", 1.0, normalize=True, kelvin=4500).pending,
-            ("kelvin",),
+            (),
         )
         built = LightFactors.from_statement(
             self.sender, "pointLight", stated.intensity, normalize=True, kelvin=4500
@@ -252,8 +277,17 @@ class TestTheFactorTable(unittest.TestCase):
         self.assertLess(_rel(built.intensity, 1.0), 1e-12)
 
     def test_every_pending_name_has_its_note(self):
-        for name in ("cone edge", "point normalize off", "kelvin", "scene scale"):
+        for name in ("cone edge", "point normalize off"):
             self.assertTrue(LightFactors.pending_note(name))
+
+    def test_each_card_is_a_statement_with_its_light(self):
+        cards = LightFactors.cards()
+        self.assertGreaterEqual(len(cards), 10)
+        for card in cards:
+            with self.subTest(case=card["case"]):
+                self.assertTrue(LightStatement.validate(card["light"]).ok, card["light"])
+                self.assertGreater(card["E"], 0.0)
+                self.assertEqual(len(card["xy"]), 2)
 
 
 if __name__ == "__main__":

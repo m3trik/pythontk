@@ -27,7 +27,9 @@
       "departs_from_usdlux": [
         "A normalized SphereLight draws a radiant intensity equal to its intensity (E = 1.0 at 1 m for intensity 1), four times UsdLux's definition: it normalizes by the projected disk (pi r^2), not the surface (4 pi r^2).",
         "treatAsPoint draws a point of radius 0 whatever the radius and normalize, so a SphereLight with treatAsPoint draws like a normalized point.",
-        "A SphereLight of radius 0 not normalized draws like a normalized one (UsdLux's definition gives it no light)."
+        "A SphereLight of radius 0 not normalized draws like a normalized one (UsdLux's definition gives it no light).",
+        "A DiskLight draws its radius unscaled by its prim's transform: radius 1 under a scale of 25 on a centimeter stage drew E = 0.99990, a disk of 1 cm, against 0.941176 for the 0.25 m disk it is (measured 2026-12-05; a RectLight's scale applies).",
+        "A light's color is read as numbers in the rendering space, its colorSpace metadata unread: (1, 0.1, 0) stated lin_rec709_scene drew the same pixels in its default ACEScg rendering space as in Rec.709 (measured 2026-12-05), so render in Rec.709 to compare colors."
       ],
       "agrees_with_usdlux": "RectLight (0.5 m normalized: 0.92330 drawn, 0.92334 by the definition), DiskLight (1 / 1.0625 = 0.941176, exact), a SphereLight of radius 0.05 m not normalized (pi 0.05^2 = 0.0078540) and DistantLight (E = intensity)."
     },
