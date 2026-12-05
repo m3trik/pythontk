@@ -662,6 +662,7 @@ class TestAppInstaller(unittest.TestCase):
                 self.assertEqual(AppInstaller.get_path("pinned", version="1.0"), exe)
                 self.assertIsNone(AppInstaller.get_path("pinned", version="2.0"))
                 self.assertIsNone(AppInstaller.get_path("loose", version="2.0"))
+                self.assertEqual(AppInstaller.get_path("loose"), loose)
                 with patch.dict(os.environ, {"PATH": ""}):
                     AppInstaller.get_path("pinned", version="2.0", add_to_path=True)
                     self.assertEqual(os.environ["PATH"], "", "another version never joins PATH")
