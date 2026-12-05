@@ -159,9 +159,9 @@ class ExportContext:
         # is one meter (measured: a 1 BU = 1 cm scene's node at 100 BU wrote
         # 100 to the glTF, 2026-10-17, and 100 m to the USD under every
         # convert_scene_units, its metersPerUnit and root scale agreeing,
-        # 2026-10-31). The host library's USD export scales the metersPerUnit
-        # the writer states by scale_length (apply_unit_scale, on by default),
-        # so its file states the scene's unit under every convert_scene_units.
+        # 2026-10-31). The host library's USD export converts from the scene's
+        # unit (apply_unit_scale, on by default): its file holds one BU as
+        # scale_length meters under every convert_scene_units.
         ("blender", "gltf"): lambda scene, options: 1.0,
         ("blender", "usd"): lambda scene, options: (
             scene if options.get("apply_unit_scale", True) else 1.0
