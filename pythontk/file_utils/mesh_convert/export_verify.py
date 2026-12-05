@@ -951,14 +951,20 @@ class ExportVerifier(_ExportVerifierInternal):
     def check_glb_shot_clips(self) -> List[Finding]:
         """Every shot the GLB's ``animation`` record names plays the glTF
         animation of its clip's name -- the join every reader of the GLB
-        makes (the record rides it as it stands). Read off the GLB alone; a
-        record a reader refuses FAILs with its cure, its shots unread."""
+        makes (the record rides it as it stands). Read off the GLB alone, as
+        a viewer reads it: its root extras' copy (a converted carrier's is
+        none a viewer reads); a record a reader refuses FAILs with its cure,
+        its shots unread."""
         name = "glb_shot_clips"
         if self.reader is None:
             return [Finding(SKIP, name, "no readable GLB")]
         refused: List[str] = []
         record = MeshConvert.glb_record(
-            self.reader.gltf, SceneRecords.SHOTS, say=refused.append, shape=False
+            self.reader.gltf,
+            SceneRecords.SHOTS,
+            say=refused.append,
+            shape=False,
+            carrier=False,
         )
         if refused:
             return [Finding(FAIL, name, refusal) for refusal in refused]
@@ -986,8 +992,9 @@ class ExportVerifier(_ExportVerifierInternal):
         ``GlobalSettings`` time mode): the record states it for a reader of a
         format that holds none (a GLB's), and a reader of the FBX uses the
         file's -- so the two must be one rate. Each record read -- the
-        sidecar's, the GLB's -- is held to it; one a reader refuses FAILs
-        with its cure, its rate unread."""
+        sidecar's, the GLB's as a viewer reads it (its root extras' copy) --
+        is held to it; one a reader refuses FAILs with its cure, its rate
+        unread."""
         name = "animation_rate"
         rate = self.fbx._fps() if self.fbx is not None else None
         if not rate:
@@ -1005,6 +1012,7 @@ class ExportVerifier(_ExportVerifierInternal):
                 SceneRecords.SHOTS,
                 say=lambda said: refused.append(f"the GLB's record: {said}"),
                 shape=False,
+                carrier=False,
             )
             if isinstance(carried, dict):
                 stated.append(("the GLB's record", carried.get("fps")))

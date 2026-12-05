@@ -965,6 +965,36 @@ class TestApplyGlbShadows(unittest.TestCase):
         self.assertEqual(gltf["extras"][ptk.SceneRecords.SHADOWS.key], self._v3())
         self.assertIn("Box_horizon.png", _media_views(gltf))
 
+    def test_a_conversion_says_a_refused_record_once(self):
+        """A version-old ``shadows`` record on the converted carrier was said
+        twice in one conversion: by the shadow pass that refuses it, and again
+        by the record carry, which reads every record a GLB carries. A
+        refusal is said once per conversion. Added: 2026-12-04"""
+        spec = ptk.SceneRecords.SHADOWS
+        older = spec.version - 1
+        fixture = self._glb(_payload([_record("Box_shadow")], version=older))
+        src = os.path.join(self.temp.dir_path(), "older.fbx")
+        with open(src, "wb") as fh:
+            fh.write(b"Kaydara FBX Binary  \x00")
+
+        def fake_run(cmd, **kwargs):
+            shutil.copy(fixture, cmd[cmd.index("-o") + 1] + ".glb")
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+
+        with (
+            patch.object(MeshConvert, "resolve_binary", return_value="FBX2glTF"),
+            patch(f"{FBX2GLTF_MODULE}.subprocess.run", side_effect=fake_run),
+            self.assertLogs(MESH_CONVERT_LOGGER, level="WARNING") as logs,
+        ):
+            out = MeshConvert.fbx_to_glb(src, timeout=60, lightmaps=False)
+        refusal = (
+            f"the delivery's {spec.key} record is version {older} and this reads "
+            f"version {spec.version} only: nothing of it is read; export the delivery again"
+        )
+        said = [r.getMessage() for r in logs.records]
+        self.assertEqual(said.count(refusal), 1, said)
+        self.assertNotIn(spec.key, self._read(out).get("extras") or {})
+
     def test_a_glb_built_from_a_finished_fbx_rides_the_maps_it_embeds(self):
         """A delivered FBX ships nothing beside it (every map the record names
         embedded, ``FbxMedia.DEPENDENCY_FIELDS``): a GLB built from it reads

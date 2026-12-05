@@ -128,10 +128,12 @@ class TestPayload(unittest.TestCase):
         return path
 
     def test_the_manifest_is_the_templates_current_block(self):
-        """The template's ``lightmaps`` record, read as every reader reads it
-        (``SceneRecords.glb_block``): in the root extras, as the GLB carries
-        it, in the schema it declares. One anywhere else, or of another
-        version, is none -- the template is re-exported. Added: 2026-10-20"""
+        """The template's ``lightmaps`` record, read as a reader reads a GLB's
+        (``MeshConvert.glb_record``): its root extras' copy, as the GLB
+        carries it, else a converted carrier's (a template converted before
+        the carry), in the version it declares. One in a scene's extras -- no
+        place a reader reads -- or of another version is none: the template
+        is re-exported. Added: 2026-10-20"""
         from pythontk import SceneRecords, TempArtifacts
 
         artifacts = TempArtifacts("look_capture_manifest", policy="scoped")
@@ -141,6 +143,15 @@ class TestPayload(unittest.TestCase):
             artifacts, {"asset": {"version": "2.0"}, "extras": {key: MANIFEST}}
         )
         self.assertEqual(LookCapture(current).manifest, MANIFEST)
+        carried = self._template(
+            artifacts,
+            {
+                "asset": {"version": "2.0"},
+                "nodes": [{"name": "data_export", "extras": {key: json.dumps(MANIFEST)}}],
+            },
+            "carried.glb",
+        )
+        self.assertEqual(LookCapture(carried).manifest, MANIFEST)
         for name, gltf in (
             (
                 "scene.glb",
@@ -176,6 +187,42 @@ class TestPayload(unittest.TestCase):
         )
         with self.assertLogs("pythontk.file_utils.mesh_convert", level="WARNING") as logs:
             self.assertEqual(LookCapture(path).manifest, {})
+        self.assertEqual(
+            [record.getMessage() for record in logs.records],
+            [
+                f"the delivery's {spec.key} record is version {older} and this reads "
+                f"version {spec.version} only: nothing of it is read; export the delivery again"
+            ],
+        )
+
+    def test_a_refused_record_is_said_once_however_often_it_relights(self):
+        """The template's record is read once (:attr:`LookCapture.manifest`),
+        and its refusal said there: every relight with lights read it again
+        to draw the highlights (``MeshConvert.highlight_probe_layers``) and
+        said it again. The draw takes the record the capture has read.
+        Added: 2026-12-04"""
+        from unittest import mock
+
+        from pythontk import SceneRecords, TempArtifacts
+
+        artifacts = TempArtifacts("look_capture_said_once", policy="scoped")
+        self.addCleanup(artifacts.cleanup)
+        spec = SceneRecords.LIGHTMAPS
+        older = spec.version - 1
+        path = self._template(
+            artifacts,
+            {"asset": {"version": "2.0"}, "extras": {spec.key: dict(MANIFEST, version=older)}},
+        )
+        capture = LookCapture(path)
+        bakes = {"SCENE_Probe.exr": np.full((8, 16, 3), 0.25, np.float32)}
+        light = {"type": "point", "position": [0.0, 2.0, 0.0], "intensity": 10.0}
+        with (
+            mock.patch.object(LookCapture, "_call", return_value=0),
+            self.assertLogs("pythontk.file_utils.mesh_convert", level="WARNING") as logs,
+        ):
+            self.assertEqual(capture.manifest, {})
+            for _ in range(2):
+                capture.relight(bakes, probe=PLACED, lights=[light])
         self.assertEqual(
             [record.getMessage() for record in logs.records],
             [

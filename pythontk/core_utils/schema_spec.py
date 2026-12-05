@@ -445,6 +445,45 @@ class _SchemaSpecInternal(object):
         return value
 
     @staticmethod
+    def _is_whole(value: Any) -> bool:
+        """Whether *value* is a float whose fractional part is zero -- an
+        integer by JSON Schema's own rule (``3.0``), as a reader in another
+        language reads it; never an infinity or a NaN."""
+        return isinstance(value, float) and value.is_integer()
+
+    @classmethod
+    def _whole_value(cls, tp: Any, value: Any) -> Any:
+        """*value* with each whole number (:meth:`_is_whole`) the annotation
+        *tp* declares an integer held as one -- a list's or a mapping's in
+        place, through ``Optional``, ``List``, ``Tuple``, ``Dict`` values and
+        nested specs; anything else, or a union of several types, as it is."""
+        if tp is int:
+            return int(value) if cls._is_whole(value) else value
+        if isinstance(tp, type) and issubclass(tp, SchemaSpec):
+            if isinstance(value, dict):
+                hints = cls._hints(tp)
+                for key in [k for k in value if k in hints]:
+                    value[key] = cls._whole_value(hints[key], value[key])
+            return value
+        origin, args = typing.get_origin(tp), typing.get_args(tp)
+        if origin in _UNION_ORIGINS:
+            options = [a for a in args if a is not type(None)]
+            return cls._whole_value(options[0], value) if len(options) == 1 else value
+        if isinstance(value, list) and (
+            origin is tuple or origin in _ARRAY_ORIGINS
+        ) and args:
+            fixed = origin is tuple and args[-1] is not Ellipsis
+            if fixed and len(value) != len(args):
+                return value
+            for i, item in enumerate(value):
+                value[i] = cls._whole_value(args[i] if fixed else args[0], item)
+            return value
+        if isinstance(value, dict) and origin in _OBJECT_ORIGINS and len(args) == 2:
+            for key in list(value):
+                value[key] = cls._whole_value(args[1], value[key])
+        return value
+
+    @staticmethod
     def _for_reader(node: Any, reader: str) -> Any:
         """*node* with every property another reader's extension holds left
         out (an ``x-readers`` that does not name *reader*), at any depth."""
@@ -560,7 +599,9 @@ class _SchemaSpecInternal(object):
             return
         for kind, py in _SCALARS:
             if tp is py:
-                ok = isinstance(value, (int, float) if py is float else py)
+                ok = isinstance(value, (int, float) if py is float else py) or (
+                    py is int and cls._is_whole(value)
+                )
                 if py is not bool and isinstance(value, bool):
                     ok = False
                 if not ok:
@@ -680,6 +721,23 @@ class SchemaSpec(_SchemaSpecInternal):
                 (``"planes[0].name"``), for a caller that says what it cut.
         """
         return cls._pruned(cls, data, "", [] if dropped is None else dropped)
+
+    @classmethod
+    def whole_numbers(cls, data: Any) -> Any:
+        """*data* with each whole number a field declares an integer held as
+        one, in place (``3.0`` -> ``3``), and returned: JSON Schema's own rule
+        (a number whose fractional part is zero is an integer, as
+        :meth:`validate` admits it) read as a reader in another language
+        reads it (its generated types), so a Python reader that indexes or
+        counts by the value reads what it reads. Through ``Optional``,
+        ``List``, ``Tuple`` and ``Dict`` values and nested specs; a float
+        field's value, a fraction, a key this spec does not declare and a
+        value that is not a mapping are left as they are.
+
+        Parameters:
+            data: The payload, changed in place.
+        """
+        return cls._whole_value(cls, data)
 
     def to_dict(self) -> Dict[str, Any]:
         """Serialize to a JSON/YAML-safe ``dict``; unset optionals are omitted."""

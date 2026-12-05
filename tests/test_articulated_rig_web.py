@@ -607,6 +607,21 @@ class TestApplyGlbArticulation(unittest.TestCase):
             [p for p in report["problems"] if p.startswith(where)], report["problems"]
         )
 
+    def test_verify_glb_notes_only_the_record_a_viewer_reads(self):
+        """The notes are what a viewer of the GLB cannot pose of the record
+        it reads: the root extras' copy alone. A record riding only a
+        converted carrier (a build that did not carry it) was read for them
+        as a build's pass reads it, and noted as if a viewer read it.
+        Added: 2026-12-04"""
+        path = self._glb(_arm_nodes(_rig_record(), payload=_payload(_rig_record("gone"))))
+        with MeshConvert.open_glb(path) as edit:
+            MeshConvert.embed_glb_handoff(
+                edit, ptk.HandoffRecord.block("glb", [], {"application": "maya"})
+            )
+        report = MeshConvert.verify_glb(path)
+        where = f"extras.{ptk.SceneRecords.ARTICULATION.key}: "
+        self.assertEqual([n for n in report["notes"] if n.startswith(where)], [])
+
     def test_the_handoff_names_the_record(self):
         """A standalone reader is told the record is there, in the artifact:
         the handoff of a file carrying it names it -- its ``assembly`` row,

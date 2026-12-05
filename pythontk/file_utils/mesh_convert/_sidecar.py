@@ -13,6 +13,8 @@ One job of :class:`MeshConvert`, composed in ``_mesh_convert.py``; it reaches
 the other passes through the facade it holds (``self._mc``).
 """
 
+import contextlib
+import contextvars
 import copy
 import json
 import logging
@@ -21,6 +23,7 @@ from typing import (
     Callable,
     Dict,
     Iterable,
+    Iterator,
     List,
     Mapping,
     Optional,
@@ -42,6 +45,13 @@ from pythontk.core_utils.engines.scene_export.scene_store import SceneStoreBase
 from pythontk.file_utils.mesh_convert.glb.edit import GlbEdit, GlbTarget
 
 logger = logging.getLogger(__name__)
+
+#: The refusals said in the conversion this context runs
+#: (:meth:`_Sidecar.said_once`), or ``None`` outside one: a context's own, so
+#: two conversions on two threads never silence each other.
+_SAID: "contextvars.ContextVar[Optional[Set[str]]]" = contextvars.ContextVar(
+    "mesh_convert_said", default=None
+)
 
 
 class _Sidecar:
@@ -557,9 +567,11 @@ class _Sidecar:
         ``extras``, under its key -- one layout, two containers -- unless a
         pass has already put it there (:meth:`apply_glb_animations` carries
         ``animation`` with its takes renamed), less the fields that describe
-        the FBX container (:attr:`GLB_CONTAINER_FIELDS`). Read in the schema
-        it declares (:meth:`_current_record`: another version is refused,
-        warned), so the GLB never states what the FBX's record did not.
+        the FBX container (:attr:`GLB_CONTAINER_FIELDS`). Read in the version
+        and shape it declares (:meth:`_current_record`: another is refused,
+        said -- once in a conversion, where a pass that applies the record
+        has said it already, :meth:`said_once`), so the GLB never states what
+        the FBX's record did not.
         Before :meth:`strip_fbx_records` takes the carrier away. A key in
         *skip* is not carried (a build told to leave its files out names none
         of them).
@@ -597,9 +609,43 @@ class _Sidecar:
         fields mean. Every pass that applies a record off the carrier alone
         reads it here; :meth:`glb_record` reads the root ``extras`` first."""
         record, refusal = self._carrier_accepted(gltf, spec)
-        if refusal:
-            logger.warning(refusal)
+        self._say(refusal)
         return record
+
+    @staticmethod
+    @contextlib.contextmanager
+    def said_once() -> Iterator[None]:
+        """Within it -- one conversion -- each refusal a record read says
+        (:meth:`glb_record`, :meth:`_current_record`) is said once, however
+        many passes read that record: the ``animation`` record is read by the
+        prune, the manifest and the record carry, ``render_effects`` by the
+        gate, the fades and the carry. Outside one, every read says its own.
+        Nested, the outer scope holds."""
+        if _SAID.get() is not None:
+            yield
+            return
+        token = _SAID.set(set())
+        try:
+            yield
+        finally:
+            _SAID.reset(token)
+
+    @staticmethod
+    def _say(refusal: Optional[str], say: Union[bool, Callable[[str], Any]] = True) -> None:
+        """Say *refusal* where *say* points (:meth:`glb_record`'s *say*): a
+        callable is handed it; ``True`` warns it through this module's logger,
+        unless :meth:`said_once` has heard it already."""
+        if not refusal or not say:
+            return
+        if callable(say):
+            say(refusal)
+            return
+        said = _SAID.get()
+        if said is not None:
+            if refusal in said:
+                return
+            said.add(refusal)
+        logger.warning(refusal)
 
     def _carrier_accepted(
         self, gltf: dict, spec: RecordSpec, reader: str = "pythontk", shape: bool = True
@@ -619,6 +665,7 @@ class _Sidecar:
         say: Union[bool, Callable[[str], Any]] = True,
         reader: str = "pythontk",
         shape: bool = True,
+        carrier: bool = True,
     ) -> Optional[Dict[str, Any]]:
         spec = SceneRecords.resolve(item)
         refusal = None
@@ -635,12 +682,12 @@ class _Sidecar:
                     return record
         # Before the carry -- or past a root copy a reader refuses -- the
         # carrier's; where it holds one, its refusal is the one said.
-        record, said = self._carrier_accepted(gltf, spec, reader, shape)
-        if record is not None:
-            return record
-        refusal = said or refusal
-        if refusal and say:
-            (say if callable(say) else logger.warning)(refusal)
+        if carrier:
+            record, said = self._carrier_accepted(gltf, spec, reader, shape)
+            if record is not None:
+                return record
+            refusal = said or refusal
+        self._say(refusal, say)
         return None
 
     def _channel(self, gltf: dict, key: str) -> Optional[Tuple[dict, Any]]:

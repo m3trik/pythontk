@@ -274,6 +274,20 @@ def _declared(key: str, shape: Any, body: Dict[str, Any]) -> Dict[str, Any]:
     return body
 
 
+def _whole(value: Any) -> Optional[int]:
+    """*value* as the whole number a version is, or ``None``: an integer,
+    or a float whose fractional part is zero (``3.0``: JSON Schema's own
+    rule, as a reader in another language reads it); never a boolean,
+    though Python counts one an integer."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float) and value.is_integer():
+        return int(value)
+    return None
+
+
 def _finite_json(where: str, payload: Any) -> str:
     """*payload* as JSON text (``default=str``, as :meth:`RecordSpec.encode`
     writes it), refusing a number that is not finite: JSON has no NaN or
@@ -607,8 +621,9 @@ class RecordSpec:
         """Whether *payload* is this record in the schema this declaration
         describes -- the one a reader reads. An older payload is refused as a
         newer one is: a file written before the current schema is re-exported,
-        never read through a branch for its shape."""
-        return isinstance(payload, Mapping) and payload.get("version") == self.version
+        never read through a branch for its shape. Its version is a whole
+        number (:func:`_whole`): ``3.0`` is 3, a boolean none."""
+        return isinstance(payload, Mapping) and _whole(payload.get("version")) == self.version
 
     @property
     def path_keys(self) -> Optional[Tuple[str, ...]]:
@@ -2306,8 +2321,9 @@ class SceneRecords:
         root ``extras``, under the record's key, the record's version stamped
         (a writer's own wins) and pruned to its declared shape, as
         :meth:`RecordSpec.make` does a record. The one writer of every
-        record a GLB carries, beside :meth:`glb_block`, its one reader.
-        Returns the block written.
+        record a GLB carries; a reader reads it through
+        ``MeshConvert.glb_record`` (which says why it refuses one) or, in
+        silence, :meth:`glb_block`. Returns the block written.
 
         A "block" is the GLB's word for a root-``extras`` entry, and every
         one is now its record itself (no index-bound projection is left,
@@ -2375,7 +2391,7 @@ class SceneRecords:
         if not isinstance(payload, Mapping):
             return [f"{where}: not an object"]
         found = payload.get("version")
-        if found != version:
+        if _whole(found) != version:
             return [f"{where}: v{found} is not the v{version} a reader reads"]
         if shape is None:
             return []
@@ -2393,16 +2409,26 @@ class SceneRecords:
         """*payload* -- a delivered *item* record, or its JSON text -- as a
         reader takes it: ``(record, None)`` where it reads it, ``(None,
         sentence)`` where it refuses it, the sentence naming why and the cure,
-        and ``(None, None)`` for no record (``None``, or empty text). The one
-        decision and the one sentence of every reader of a delivered record,
-        off an FBX's carrier or a GLB's extras alike.
+        and ``(None, None)`` for no record (``None``, empty text, or the text
+        ``null``). The one decision and the one sentence of every reader of a
+        delivered record, off an FBX's carrier or a GLB's extras alike.
 
         A reader reads the version its declaration states alone
         (:meth:`RecordSpec.is_current`): a record of another version is
-        refused -- a whole number above it needs *reader* updated, any other
-        (older, none, no whole number) the delivery exported again -- as is
-        text that is not JSON, and, with *shape*, a record its declared shape
-        refuses (:meth:`problems`, its first three lines named).
+        refused -- a whole number above it (``4``, or ``4.0``: JSON Schema's
+        rule, every reader's) needs *reader* updated, any other (older,
+        none, no whole number) the delivery exported again -- as is text that
+        is not JSON, and, with *shape*, a record its declared shape refuses
+        (:meth:`problems`, its first three lines named). A record it reads
+        holds each whole number its shape declares an integer as one
+        (``SchemaSpec.whole_numbers``, in place), as a reader in another
+        language (its generated types) reads it.
+
+        Not :meth:`RecordSpec.decode`: that is the scene side's storage codec,
+        tolerant on purpose -- it reads an older payload a scene still holds
+        and refuses only a newer one, in a warning of its own -- where a
+        reader of a delivery reads its declared version alone and says why it
+        refuses any other.
 
         Parameters:
             item: The record's declaration, or its key.
@@ -2431,19 +2457,20 @@ class SceneRecords:
                 payload = json.loads(payload)
             except ValueError:
                 return None, f"{said} is not JSON: nothing of it is read; {again}"
-        elif payload is None:
+        if payload is None:  # no record, or the text ``null``
             return None, None
         if not spec.is_current(payload):
             found = payload.get("version") if isinstance(payload, Mapping) else None
             # Only a whole number above the declared one is newer: any other
             # is named as the file writes it.
-            whole = isinstance(found, int) and not isinstance(found, bool)
+            whole = _whole(found)
             stated = (
                 "states no version"
                 if found is None
                 else f"is version {json.dumps(found, default=str)}"
             )
-            cure = f"update {reader} to read it" if whole and found > spec.version else again
+            newer = whole is not None and whole > spec.version
+            cure = f"update {reader} to read it" if newer else again
             return None, (
                 f"{said} {stated} and this reads version {spec.version} only: "
                 f"nothing of it is read; {cure}"
@@ -2455,6 +2482,9 @@ class SceneRecords:
                 f"{said} fails the shape version {spec.version} declares "
                 f"({'; '.join(problems[:3])}{more}): nothing of it is read; {again}"
             )
+        declared = cls.shape(spec)
+        if declared is not None:
+            declared.whole_numbers(payload)
         return payload, None
 
     @classmethod

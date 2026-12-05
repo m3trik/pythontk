@@ -109,8 +109,10 @@ class LookCapture:
     @property
     def manifest(self) -> Dict[str, Any]:
         """The template's ``lightmaps`` record, as a GLB carries it
-        (``MeshConvert.glb_record``: its root extras, in the current version;
-        one of another is refused, said)."""
+        (``MeshConvert.glb_record``: its root extras, else a converted
+        carrier's, in the current version; one of another is refused, and
+        said here, once): read once, and handed to every draw that needs it
+        (:meth:`relight`'s highlights)."""
         if self._manifest is None:
             from pythontk.file_utils.mesh_convert._mesh_convert import MeshConvert
 
@@ -357,11 +359,14 @@ class LookCapture:
         else:
             pixels = np.asarray(stems[stem], np.float32)[..., :3]
         probe = payload["probe"]
+        # The record this capture read, its refusal said there once: never
+        # read (and said) again on every relight.
         layers = MeshConvert.highlight_probe_layers(
             self.template,
             [dict(light) for light in lights],
             probe={"position": probe["position"], "box": probe.get("box")},
             width=int(probe["width"]),
+            record=self.manifest,
         )
         copies = []
         for layer in layers:

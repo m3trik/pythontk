@@ -412,6 +412,39 @@ class TypedValidateTest(unittest.TestCase):
         doc = {"count": 1, "legs": [{"side": "right", "length": 3, "tip": [1, 2, 3]}]}
         self.assertTrue(Body.validate(doc).ok)
 
+    def test_a_whole_number_is_an_integer(self):
+        """JSON Schema's own rule: a number whose fractional part is zero is
+        an integer (``2.0``), as a reader in another language reads it;
+        ``2.0`` was refused here while that reader read it. One with a fraction, an infinity or a NaN is not, and a
+        boolean never is. Added: 2026-12-04"""
+        self.assertEqual(Body.validate(dict(self.VALID, count=2.0)).errors, [])
+        for count in (2.5, float("inf"), float("nan")):
+            with self.subTest(count=count):
+                self.assertEqual(
+                    Body.validate(dict(self.VALID, count=count)).errors,
+                    ["count: expected integer, got number"],
+                )
+
+    def test_whole_numbers_reads_a_declared_integer_as_one(self):
+        """``whole_numbers``: each whole number a field declares an integer
+        held as one, in place -- what a reader indexing by it reads -- and
+        everything else as it is: a float field's, a fraction, a key the
+        spec does not declare, a value that is no mapping. Added: 2026-12-04"""
+        leg = {"side": "left", "length": 3.0, "tip": [0.0, 1, 2], "tags": {"a": 1.0, "b": 1.5}}
+        doc = {"count": 2.0, "legs": [leg], "lead": dict(leg, tags={"c": 4.0}), "extra": 4.0}
+        self.assertIs(Body.whole_numbers(doc), doc)
+        self.assertEqual(
+            [type(v) for v in (doc["count"], leg["tags"]["a"], doc["lead"]["tags"]["c"])],
+            [int, int, int],
+        )
+        self.assertEqual(leg["tags"]["b"], 1.5)
+        self.assertEqual(
+            [type(v) for v in (leg["length"], leg["tip"][0], doc["extra"])],
+            [float, float, float],
+        )
+        self.assertEqual(Body.whole_numbers([1.0]), [1.0])
+        self.assertEqual(Body.whole_numbers({"count": True}), {"count": True})
+
     def test_errors_are_located_through_nesting(self):
         doc = {
             "count": 1,

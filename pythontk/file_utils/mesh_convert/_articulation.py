@@ -58,8 +58,9 @@ class _Articulation:
         self, gltf: dict, record: Optional[Dict[str, Any]] = None
     ) -> List[Tuple[int, str]]:
         """``[(logging level, text)]``: what a reader of *gltf* cannot pose
-        of its ``articulation`` record (*record*, else the one it carries),
-        each said once, as every reader resolves the record:
+        of its ``articulation`` record (*record*, else the one a viewer of
+        it reads: its root extras' copy), each said once, as every reader
+        resolves the record:
 
         - a rig's joints resolved by name over every node as ONE assignment
           (the record rule, ``_Media.resolve_entries``: exactly, else by the
@@ -79,8 +80,11 @@ class _Articulation:
         """
         if record is None:
             # A refusal is said by the build that carries the record, and by
-            # the verifier as a problem of the file.
-            record = self._mc.glb_record(gltf, SceneRecords.ARTICULATION, say=False)
+            # the verifier as a problem of the file; a converted carrier's
+            # copy is none a viewer reads.
+            record = self._mc.glb_record(
+                gltf, SceneRecords.ARTICULATION, say=False, carrier=False
+            )
         if not isinstance(record, dict):
             return []
         media = self._mc._media

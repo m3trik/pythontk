@@ -42,17 +42,6 @@ class _Lightmaps:
     def __init__(self, mc: type) -> None:
         self._mc = mc  # the facade class: every name it exposes is read through it
 
-    def _lightmap_manifest(self, gltf: dict) -> Optional[Dict[str, Any]]:
-        """The ``lightmaps`` record on a parsed glTF's carrier, or ``None``.
-
-        The channel read is :meth:`data_export_channel`; this adds only the
-        applier's own expectation that the manifest is an OBJECT, so a channel
-        holding anything else reads as absent rather than reaching the walk as
-        something without ``.get``.
-        """
-        data = self._mc.data_export_channel(gltf, SceneRecords.LIGHTMAPS.key)
-        return data if isinstance(data, dict) else None
-
     def _lightmap_record(self, gltf: dict) -> Optional[dict]:
         """The ``lightmaps`` record *gltf* carries in its current version
         (``MeshConvert.glb_record``, its shape unheld, as these reads always

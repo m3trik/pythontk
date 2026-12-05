@@ -107,6 +107,8 @@ class _Highlights:
         width: Optional[int] = None,
         baked: Optional[Sequence[str]] = None,
         eye: Optional[Sequence[float]] = None,
+        *,
+        record: Optional[Mapping[str, Any]] = None,
     ) -> List[Dict[str, Any]]:
         # The one light validator (idempotent on its own output): a light
         # written wrong is left out, never the pass.
@@ -115,11 +117,14 @@ class _Highlights:
             return []
         with self._mc.open_glb(glb) as edit:
             # The file's own record -- a GLB carries it as it stands -- when
-            # the caller gives no probe or baked materials; one of another
-            # version is refused and said.
-            record = (
-                self._mc.glb_record(edit.gltf, SceneRecords.LIGHTMAPS, shape=False) or {}
-            )
+            # the caller gives no probe or baked materials: the one the caller
+            # has read, else read here, one of another version refused and
+            # said.
+            if record is None:
+                record = self._mc.glb_record(
+                    edit.gltf, SceneRecords.LIGHTMAPS, shape=False
+                )
+            record = record or {}
             probe = probe if probe is not None else self._probe_in_metres(record)
             if not isinstance(probe, dict) or not probe.get("position"):
                 return []

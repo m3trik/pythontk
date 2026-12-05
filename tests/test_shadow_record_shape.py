@@ -443,7 +443,7 @@ class TestRejections(unittest.TestCase):
             source=None, follow_source=1, radius="60", fade_height=None, canvas=[-1.0, 1.0]
         )
         plane["silhouette"].update(atlas=None, draw="yes")
-        plane["horizon"]["size"] = 128.0
+        plane["horizon"]["size"] = 128.5
         res = ShadowRecord.validate(_payload([plane]))
         self.assertCountEqual(
             res.errors,
@@ -458,6 +458,21 @@ class TestRejections(unittest.TestCase):
                 "planes[0].silhouette.atlas: expected a mapping for nested schema",
             ],
         )
+
+    def test_a_whole_number_written_as_a_float_is_that_integer(self):
+        """A horizon map's ``size`` written ``128.0`` is the integer 128 (JSON
+        Schema's rule), as a reader in another language reads it: it was
+        refused here. A
+        record a reader accepts holds it as the integer, which a Python
+        reader can index and count by. Added: 2026-12-04"""
+        plane = self._plane()
+        plane["horizon"]["size"] = 128.0
+        payload = json.loads(json.dumps(_payload([plane])))
+        self.assertEqual(ShadowRecord.validate(payload).errors, [])
+        record, refusal = ptk.SceneRecords.accepted(ptk.SceneRecords.SHADOWS, payload)
+        self.assertIsNone(refusal)
+        size = record["planes"][0]["horizon"]["size"]
+        self.assertEqual((size, type(size)), (128, int))
 
     def test_a_ramp_a_reader_would_divide_by_zero_is_an_error(self):
         """``source_ramp`` is the fade's divisor: none, or under none, is

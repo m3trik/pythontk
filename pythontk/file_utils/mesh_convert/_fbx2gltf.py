@@ -483,9 +483,11 @@ class _Fbx2Gltf:
         # One post-conversion edit session for everything that touches the
         # JSON chunk: the alpha repair and (when given) the scene sidecar.
         # The alpha repair keeps its own guard so its failure never costs the
-        # sidecar, and neither ever costs the successful conversion.
+        # sidecar, and neither ever costs the successful conversion. Several
+        # passes read one record (the prune, the manifest and the carry read
+        # the shots), so each refusal is said once in the session.
         try:
-            with self._mc.open_glb(dst_abs) as edit:
+            with self._mc.open_glb(dst_abs) as edit, self._mc._sidecar.said_once():
                 # FIRST, on the converter's own output: FBX2glTF merges
                 # identical vertices across meshes and hands a later skinned
                 # mesh an earlier one's weights, which only the FBX it read

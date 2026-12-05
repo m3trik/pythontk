@@ -937,35 +937,47 @@ class MeshConvert(HelpMixin):
         say: Union[bool, Callable[[str], Any]] = True,
         reader: str = "pythontk",
         shape: bool = True,
+        carrier: bool = True,
     ) -> Optional[Dict[str, Any]]:
         """The record *item* a parsed glTF document carries, where a reader
         reads it, else ``None`` -- the one read of a record in a glTF document.
 
         Its root ``extras``' copy first, under the record's key (a record a
         GLB carries as it stands, ``RecordSpec.glb_verbatim``: the record as
-        the file ships it), else its carrier's (before the carry, the
-        :meth:`data_export_channel` precedence). Each copy is held by
-        ``SceneRecords.accepted``: another version, text that is not JSON or
-        (with *shape*) a shape the declaration refuses is refused, and said
-        once -- the carrier's refusal where it holds a copy, else the root's.
+        the file ships it), else -- with *carrier* -- its carrier's (before
+        the carry, the :meth:`data_export_channel` precedence). Each copy is
+        held by ``SceneRecords.accepted``: another version, text that is not
+        JSON or (with *shape*) a shape the declaration refuses is refused,
+        and said once -- the carrier's refusal where it holds a copy, else the
+        root's. Text at the root is no record (a GLB carries the record
+        itself there), and neither is the text ``null`` on a carrier.
 
         Parameters:
             gltf: The parsed document.
             item: The record's declaration, or its key.
-            say: Where a refusal is said: ``True`` warns it through this
-                module's logger, ``False`` says nothing (a read the pass that
-                applies the record has said already), a callable is handed the
-                sentence (a reader that reports it elsewhere: a list of issues).
+            say: Where a refusal is said: ``True`` warns it through the
+                ``pythontk.file_utils.mesh_convert._sidecar`` logger (once
+                in a conversion, however many passes read the record),
+                ``False`` says nothing (a read the pass that applies the
+                record has said already), a callable is handed the sentence
+                (a reader that reports it elsewhere: a list of issues).
             reader: The package reading it, named in a newer record's cure.
             shape: As ``SceneRecords.accepted``'s: ``False`` holds the
                 version alone, for a reader that reads the fields it finds.
+            carrier: Whether a converted carrier's copy is read where the
+                root holds none a reader reads -- a build's passes read the
+                FBX's records so, before the carry. ``False`` reads what a
+                viewer of the GLB reads, the root alone: what a verifier holds
+                a file to.
 
         Returns:
             The record, or ``None``. The root's copy is the document's own
             object, so a pass that edits it edits the document; the carrier's
             is parsed from its text.
         """
-        return cls._sidecar.glb_record(gltf, item, say=say, reader=reader, shape=shape)
+        return cls._sidecar.glb_record(
+            gltf, item, say=say, reader=reader, shape=shape, carrier=carrier
+        )
 
     @classmethod
     def overlay_data_export(cls, gltf: dict, channels: Dict[str, Any]) -> List[str]:
@@ -1177,11 +1189,6 @@ class MeshConvert(HelpMixin):
             glb, search_dirs, percentile=percentile, hdr_codec=hdr_codec
         )
 
-    # Read beyond the facade (its tests, sibling modules): the part's own.
-    @classmethod
-    def _lightmap_manifest(cls, gltf: dict) -> Optional[Dict[str, Any]]:
-        return cls._lightmaps._lightmap_manifest(gltf)
-
     # ---------------- _highlights.py: the bake's lights in its probe and its copies
 
     HIGHLIGHT_ROUGHNESS = _Highlights.HIGHLIGHT_ROUGHNESS
@@ -1204,6 +1211,8 @@ class MeshConvert(HelpMixin):
         width: Optional[int] = None,
         baked: Optional[Sequence[str]] = None,
         eye: Optional[Sequence[float]] = None,
+        *,
+        record: Optional[Mapping[str, Any]] = None,
     ) -> List[Dict[str, Any]]:
         """The probe's highlight layers: for each receiver group, the lights it is shown.
 
@@ -1234,6 +1243,11 @@ class MeshConvert(HelpMixin):
                 material).
             eye: Where the room is seen from; default the start camera's node
                 (:attr:`HIGHLIGHT_EYE_NODE`), else the probe's position.
+            record: The file's ``lightmaps`` record as the caller has read it
+                (``{}`` for none), so a caller that reads it once -- and says
+                once why it refuses one (``LookCapture``) -- is not read
+                again; default: read here (:meth:`glb_record`, its version
+                held).
 
         Returns:
             ``[{"materials", "objects", "receivers", "image"}]`` --
@@ -1245,7 +1259,7 @@ class MeshConvert(HelpMixin):
             float32 array. Empty when there is nothing to light.
         """
         return cls._highlights.highlight_probe_layers(
-            glb, lights, probe, width, baked, eye
+            glb, lights, probe, width, baked, eye, record=record
         )
 
     @classmethod

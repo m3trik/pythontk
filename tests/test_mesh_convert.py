@@ -4348,6 +4348,204 @@ class TestCurrentRecord(unittest.TestCase):
                 self.assertIsNone(MeshConvert._current_record({"nodes": []}, spec))
 
 
+class TestGlbRecord(unittest.TestCase):
+    """``MeshConvert.glb_record``: the one read of a record in a glTF
+    document -- its root ``extras``' copy first, else its carrier's -- each
+    copy held by ``SceneRecords.accepted``, and one refusal said: the
+    carrier's where it holds a copy, else the root's. Added: 2026-12-04"""
+
+    LOGGER = "pythontk.file_utils.mesh_convert"
+    SPEC = SceneRecords.VISIBILITY
+
+    def _record(self, node="a", **changes):
+        record = {"version": self.SPEC.version, "tracks": [{"node": node, "channels": ["opacity"]}]}
+        record.update(changes)
+        return record
+
+    def _gltf(self, root=None, carrier=None):
+        """A document whose root extras hold *root* and whose ``data_export``
+        carrier holds *carrier* -- as text, as FBX2glTF transcribes it."""
+        gltf = {"nodes": []}
+        if root is not None:
+            gltf["extras"] = {self.SPEC.key: root}
+        if carrier is not None:
+            text = carrier if isinstance(carrier, str) else json.dumps(carrier)
+            gltf["nodes"].append({"name": "data_export", "extras": {self.SPEC.key: text}})
+        return gltf
+
+    def _refusal(self, stated, cure="export the delivery again"):
+        spec = self.SPEC
+        return (
+            f"the delivery's {spec.key} record {stated} and this reads version "
+            f"{spec.version} only: nothing of it is read; {cure}"
+        )
+
+    def _read(self, gltf, **kwargs):
+        """``(record, sentences said)`` of one read."""
+        heard = []
+        record = MeshConvert.glb_record(gltf, self.SPEC, say=heard.append, **kwargs)
+        return record, heard
+
+    def test_the_roots_copy_comes_first_and_is_the_documents_own(self):
+        gltf = self._gltf(root=self._record("root"), carrier=self._record("carrier"))
+        record, heard = self._read(gltf)
+        self.assertIs(record, gltf["extras"][self.SPEC.key])
+        self.assertEqual(heard, [])
+
+    def test_the_carriers_copy_is_read_where_the_root_holds_none(self):
+        record, heard = self._read(self._gltf(carrier=self._record("carrier")))
+        self.assertEqual((record, heard), (self._record("carrier"), []))
+
+    def test_a_root_copy_a_reader_refuses_gives_way_to_the_carriers_in_silence(self):
+        older = self._record("root", version=self.SPEC.version - 1)
+        record, heard = self._read(self._gltf(root=older, carrier=self._record("carrier")))
+        self.assertEqual((record, heard), (self._record("carrier"), []))
+
+    def test_both_refused_say_the_carriers_sentence_once(self):
+        older = self._record("root", version=self.SPEC.version - 1)
+        gltf = self._gltf(root=older, carrier={"tracks": []})
+        self.assertEqual(self._read(gltf), (None, [self._refusal("states no version")]))
+        with self.assertLogs(self.LOGGER, level="WARNING") as logs:
+            self.assertIsNone(MeshConvert.glb_record(gltf, self.SPEC))
+        self.assertEqual(
+            [r.getMessage() for r in logs.records], [self._refusal("states no version")]
+        )
+
+    def test_the_roots_refusal_is_said_where_no_carrier_holds_a_copy(self):
+        newer = self._record(version=self.SPEC.version + 1)
+        self.assertEqual(
+            self._read(self._gltf(root=newer)),
+            (
+                None,
+                [
+                    self._refusal(
+                        f"is version {self.SPEC.version + 1}", "update pythontk to read it"
+                    )
+                ],
+            ),
+        )
+
+    def test_say_false_says_nothing(self):
+        gltf = self._gltf(root=self._record(version=self.SPEC.version - 1))
+        with self.assertNoLogs(self.LOGGER, level="WARNING"):
+            self.assertIsNone(MeshConvert.glb_record(gltf, self.SPEC, say=False))
+
+    def test_the_reader_is_named_in_a_newer_records_cure(self):
+        newer = self._record(version=self.SPEC.version + 1)
+        _record, heard = self._read(self._gltf(carrier=newer), reader="a_reader")
+        self.assertEqual(
+            heard,
+            [self._refusal(f"is version {self.SPEC.version + 1}", "update a_reader to read it")],
+        )
+
+    def test_shape_false_holds_the_version_alone(self):
+        nameless = self._record(tracks=[{"channels": ["opacity"]}])
+        gltf = self._gltf(root=nameless)
+        record, heard = self._read(gltf)
+        self.assertIsNone(record)
+        self.assertEqual(len(heard), 1)
+        self.assertIn("fails the shape version", heard[0])
+        self.assertEqual(self._read(gltf, shape=False), (nameless, []))
+
+    def test_text_at_the_root_is_no_record(self):
+        """The record itself rides the root, never its text."""
+        text = json.dumps(self._record("root"))
+        self.assertEqual(self._read(self._gltf(root=text)), (None, []))
+        record, _heard = self._read(self._gltf(root=text, carrier=self._record("carrier")))
+        self.assertEqual(record, self._record("carrier"))
+
+    def test_json_null_on_a_carrier_is_no_record(self):
+        """The text ``null`` on a carrier holds no record, as the channel
+        read reads it (``data_export_channel``): no sentence."""
+        gltf = self._gltf(carrier="null")
+        self.assertIsNone(MeshConvert.data_export_channel(gltf, self.SPEC.key))
+        self.assertEqual(self._read(gltf), (None, []))
+
+    def test_carrier_false_reads_what_a_viewer_reads_the_root_alone(self):
+        """``carrier=False``: the root extras' copy alone, as the WebXR viewer
+        reads a GLB -- what a verifier holds a file to. A carrier's copy is
+        no record then, and a root copy a reader refuses is said though a
+        carrier holds a valid one."""
+        carried = self._gltf(carrier=self._record("carrier"))
+        self.assertEqual(self._read(carried, carrier=False), (None, []))
+        both = self._gltf(root=self._record("root"), carrier=self._record("carrier"))
+        self.assertEqual(self._read(both, carrier=False), (self._record("root"), []))
+        older = self._record("root", version=self.SPEC.version - 1)
+        refused = self._gltf(root=older, carrier=self._record("carrier"))
+        self.assertEqual(
+            self._read(refused, carrier=False),
+            (None, [self._refusal(f"is version {self.SPEC.version - 1}")]),
+        )
+
+
+class TestARefusalIsSaidOncePerConversion(unittest.TestCase):
+    """A record several passes of one conversion read is refused in one
+    sentence, said once (``_Sidecar.said_once``): the ``animation`` record
+    was said by the clip prune, the manifest and the record carry, the
+    ``render_effects`` record by the presence gate, the fades and the carry,
+    the ``articulation`` record by its pass and the carry. Added: 2026-12-04"""
+
+    REFUSED = (
+        SceneRecords.SHOTS,
+        SceneRecords.VISIBILITY,
+        SceneRecords.ARTICULATION,
+        SceneRecords.AUDIO,
+    )
+    LOGGER = "pythontk.file_utils.mesh_convert"
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="meshconvert_said_once_")
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+
+    @staticmethod
+    def _refusal(spec):
+        return (
+            f"the delivery's {spec.key} record is version {spec.version - 1} and this "
+            f"reads version {spec.version} only: nothing of it is read; export the "
+            "delivery again"
+        )
+
+    def _carrier(self):
+        props = {
+            spec.key: {"type": "eFbxString", "value": json.dumps({"version": spec.version - 1})}
+            for spec in self.REFUSED
+        }
+        return {"name": "data_export", "extras": {"fromFBX": {"userProperties": props}}}
+
+    def test_each_refusal_is_said_once_in_a_conversion(self):
+        converted = _write_glb_file(
+            os.path.join(self.tmp, "converted.glb"),
+            {
+                "asset": {"version": "2.0"},
+                "scene": 0,
+                "scenes": [{"nodes": [0, 1]}],
+                "nodes": [{"name": "box"}, self._carrier()],
+                # A take with no keyframes: the prune drops it and reads the
+                # shots it declares.
+                "animations": [{"name": "SHOT_A", "channels": [], "samplers": []}],
+            },
+        )
+        with self.assertLogs(self.LOGGER, level="WARNING") as logs:
+            _convert_prebuilt(self.tmp, converted)
+        said = [r.getMessage() for r in logs.records]
+        for spec in self.REFUSED:
+            with self.subTest(record=spec.key):
+                self.assertEqual(said.count(self._refusal(spec)), 1, said)
+
+    def test_outside_a_conversion_each_read_says_its_own(self):
+        """The scope is a conversion's: a pass run on its own says its
+        refusal each time it reads."""
+        spec = SceneRecords.SHADOWS
+        gltf = {"nodes": [self._carrier()]}
+        gltf["nodes"][0]["extras"]["fromFBX"]["userProperties"][spec.key] = json.dumps(
+            {"version": spec.version - 1}
+        )
+        with self.assertLogs(self.LOGGER, level="WARNING") as logs:
+            for _ in range(2):
+                self.assertIsNone(MeshConvert.glb_record(gltf, spec))
+        self.assertEqual([r.getMessage() for r in logs.records], [self._refusal(spec)] * 2)
+
+
 class TestVerifyGlb(unittest.TestCase):
     """The reader a RECIPIENT runs against a delivered GLB.
 
@@ -9781,7 +9979,9 @@ class TestFbxToGlbReport(unittest.TestCase):
                 report["lightmap_manifest"],
                 edit.gltf["extras"][SceneRecords.LIGHTMAPS.key],
             )
-            self.assertIsNone(MeshConvert._lightmap_manifest(edit.gltf))
+            self.assertIsNone(
+                MeshConvert.data_export_channel(edit.gltf, SceneRecords.LIGHTMAPS.key)
+            )
             self.assertEqual(
                 [node.get("name") for node in edit.gltf["nodes"]], ["room"]
             )
@@ -12665,6 +12865,35 @@ class TestGlbHighlightProbes(unittest.TestCase):
         self.assertNotIn("hdr_codec", seen)
         self.assertNotIn("lightmap_dirs", seen)
         self.assertFalse(seen["auto_install"])
+
+    def test_a_record_of_another_version_ships_no_copies_and_says_why(self):
+        """A ``lightmaps`` record of another version is no record a reader
+        reads: no copy is drawn from it, the FBX stays as written, and the
+        host's logger says why, with its cure (``SceneRecords.accepted``).
+        Added: 2026-12-04"""
+        glb, record = self._delivery()
+        spec = SceneRecords.LIGHTMAPS
+        newer = spec.version + 1
+        fbx = self._deliverable(dict(record, version=newer))
+        with open(fbx, "rb") as fh:
+            before = fh.read()
+        host = logging.getLogger("test_mesh_convert.highlight_probe_version")
+        with (
+            patch.object(MeshConvert, "fbx_to_glb") as convert,
+            self.assertLogs(host, level="WARNING") as logs,
+        ):
+            self.assertEqual(MeshConvert.embed_fbx_highlight_probes(fbx, glb, logger=host), [])
+        convert.assert_not_called()
+        self.assertEqual(
+            [r.getMessage() for r in logs.records],
+            [
+                f"{os.path.basename(fbx)}: the delivery's {spec.key} record is version "
+                f"{newer} and this reads version {spec.version} only: nothing of it is "
+                "read; update pythontk to read it"
+            ],
+        )
+        with open(fbx, "rb") as fh:
+            self.assertEqual(fh.read(), before)
 
     def test_a_record_without_lights_ships_no_copies(self):
         glb, record = self._delivery()

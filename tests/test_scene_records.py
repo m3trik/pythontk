@@ -755,6 +755,45 @@ class TestContracts(SceneRecordsCase):
             (None, f"{said} is version {v - 1} {only}{again}"),
         )
 
+    def test_a_whole_number_written_as_a_float_is_that_number(self):
+        """JSON Schema's own rule: a number whose fractional part is zero is
+        an integer, and a reader in another language reads one so. A
+        version written ``3.0`` above this reader's said to export the
+        delivery again where that reader says to update it, and a current
+        record whose version was written ``2.0`` was refused by its shape
+        ("expected integer, got number") where that reader reads it. A whole
+        number is that number: the newer one
+        names the reader to update, the current one is read, its version
+        the integer. A boolean is no version, even where it equals one in
+        Python. Added: 2026-12-04"""
+        spec = SR.VISIBILITY
+        v = spec.version
+        current = {"version": float(v), "tracks": [{"node": "a", "channels": ["opacity"]}]}
+        record, refusal = SR.accepted(spec, json.dumps(current))
+        self.assertIsNone(refusal)
+        self.assertEqual(record, current)
+        self.assertIs(type(record["version"]), int)
+        self.assertEqual(
+            SR.accepted(spec, dict(current, version=float(v + 1)))[1],
+            f"the delivery's {spec.key} record is version {float(v + 1)} and this reads "
+            f"version {v} only: nothing of it is read; update pythontk to read it",
+        )
+        lods = SR.LODS
+        self.assertEqual(lods.version, 1, "a version a boolean equals in Python")
+        self.assertEqual(
+            SR.accepted(lods, {"version": True, "groups": []}, shape=False)[1],
+            f"the delivery's {lods.key} record is version true and this reads "
+            "version 1 only: nothing of it is read; export the delivery again",
+        )
+
+    def test_json_null_is_no_record(self):
+        """A carrier holding the text ``null`` holds no record, as the
+        channel read (``MeshConvert.data_export_channel``) reads it: it was
+        refused as a record that "states no version". Added: 2026-12-04"""
+        for nothing in ("null", " null ", b"null"):
+            with self.subTest(nothing=nothing):
+                self.assertEqual(SR.accepted(SR.VISIBILITY, nothing), (None, None))
+
     def test_the_preview_activates_its_scripts_on_record_keys(self):
         """Every key a packaged script is activated on is a record's key, the
         one its block rides under."""
