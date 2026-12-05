@@ -130,7 +130,7 @@ class TestVersions(_SidecarCase):
         self.assertLessEqual(HandoffManifest.OLDEST, HandoffManifest.VERSION)
 
     def test_a_version_4_sidecar_is_refused(self):
-        """Its lights are Blender's watts: built as statements they would be wrong."""
+        """Its lights are a host's watts: built as statements they would be wrong."""
         self.write_sidecar({"version": 4, "lights": [{"name": "key", "energy": 1000.0}]})
         m = HandoffManifest.read(self.payload)
         self.assertIn("4", m.refused or "")
