@@ -2915,13 +2915,21 @@ class EmbedTestCase(unittest.TestCase):
 
     def test_audio_sounds_refuses_a_record_of_another_version(self):
         """Version 2 named tracks at frames: read as cues it would name no
-        file the delivery carries. Refused, warned, its fix said. Added:
+        file the delivery carries. Refused, warned, its fix said: the one
+        sentence every reader says (``SceneRecords.accepted``). Added:
         2026-11-05"""
         v2 = {"version": 2, "fps": 24.0, "events": [{"clip": "", "frame": 0, "name": "footstep"}]}
         path = build_carrier_fbx(os.path.join(self.dir, "audio.fbx"), {"audio": v2})
         with self.assertLogs("pythontk.file_utils.mesh_convert.fbx_media", "WARNING") as logs:
             self.assertEqual(FbxMedia.audio_sounds(path), [])
-        self.assertIn("re-export", " ".join(logs.output))
+        self.assertEqual(
+            [record.getMessage() for record in logs.records],
+            [
+                "audio.fbx: the delivery's audio record is version 2 and this reads "
+                f"version {SceneRecords.AUDIO.version} only: nothing of it is read; "
+                "export the delivery again"
+            ],
+        )
 
     def test_audio_sounds_reads_the_carrier_the_readers_read(self):
         """An assembly ships a stray ``data_export1`` (and a module's
@@ -3624,7 +3632,7 @@ class StateMaterialsTestCase(unittest.TestCase):
         before = open(path, "rb").read()
         with self.assertLogs("pythontk.file_utils.mesh_convert.fbx_media", "WARNING") as logs:
             self.assertEqual(FbxMedia.state_materials(path), {"materials": []})
-        self.assertIn("re-export", logs.output[0])
+        self.assertIn("nothing of it is read; export the delivery again", logs.output[0])
         self.assertEqual(open(path, "rb").read(), before)
 
     def test_a_file_without_a_record_is_not_written(self):

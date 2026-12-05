@@ -115,8 +115,11 @@ class _Highlights:
             return []
         with self._mc.open_glb(glb) as edit:
             # The file's own record -- a GLB carries it as it stands -- when
-            # the caller gives no probe or baked materials.
-            record = SceneRecords.glb_block(edit.gltf, SceneRecords.LIGHTMAPS) or {}
+            # the caller gives no probe or baked materials; one of another
+            # version is refused and said.
+            record = (
+                self._mc.glb_record(edit.gltf, SceneRecords.LIGHTMAPS, shape=False) or {}
+            )
             probe = probe if probe is not None else self._probe_in_metres(record)
             if not isinstance(probe, dict) or not probe.get("position"):
                 return []
@@ -268,11 +271,16 @@ class _Highlights:
         from pythontk.file_utils.temp_artifacts import TempArtifacts
 
         log = logger or logging.getLogger(__name__)
-        key = SceneRecords.LIGHTMAPS.key
+        spec = SceneRecords.LIGHTMAPS
+        key = spec.key
         try:
             record = FbxMedia.record(fbx, key)
         except (OSError, ValueError) as error:
             log.warning("FBX highlight copies: %s not read (%s).", fbx, error)
+            return []
+        record, refusal = SceneRecords.accepted(spec, record, shape=False)
+        if refusal:
+            log.warning("%s: %s", os.path.basename(fbx), refusal)
             return []
         if not self._wants_highlights(record):
             return []

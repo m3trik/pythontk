@@ -2342,14 +2342,15 @@ class SceneRecords:
         version); ``None`` otherwise, and for a record a GLB does not carry
         (:attr:`RecordSpec.glb_verbatim`). The block itself -- the record as
         it stands under its key (a "block" is a root-``extras`` entry,
-        :meth:`put_glb_block`) -- so a pass that edits it edits the document."""
+        :meth:`put_glb_block`) -- so a pass that edits it edits the document.
+        Silent, its version alone held: a reader that says why it refuses a
+        block takes it through :meth:`accepted`."""
         spec = cls.resolve(item)
         extras = gltf.get("extras") if isinstance(gltf, Mapping) else None
         if not spec.glb_verbatim or not isinstance(extras, Mapping):
             return None
         block = extras.get(spec.key)
-        current = isinstance(block, dict) and block.get("version") == spec.version
-        return block if current else None
+        return block if isinstance(block, dict) and spec.is_current(block) else None
 
     @classmethod
     def glb_records(cls) -> List[RecordSpec]:
@@ -2379,6 +2380,82 @@ class SceneRecords:
         if shape is None:
             return []
         return [_located(where, error) for error in shape.validate(payload).errors]
+
+    @classmethod
+    def accepted(
+        cls,
+        item: Union[RecordSpec, str],
+        payload: Any,
+        *,
+        reader: str = "pythontk",
+        shape: bool = True,
+    ) -> Tuple[Optional[Any], Optional[str]]:
+        """*payload* -- a delivered *item* record, or its JSON text -- as a
+        reader takes it: ``(record, None)`` where it reads it, ``(None,
+        sentence)`` where it refuses it, the sentence naming why and the cure,
+        and ``(None, None)`` for no record (``None``, or empty text). The one
+        decision and the one sentence of every reader of a delivered record,
+        off an FBX's carrier or a GLB's extras alike.
+
+        A reader reads the version its declaration states alone
+        (:meth:`RecordSpec.is_current`): a record of another version is
+        refused -- a whole number above it needs *reader* updated, any other
+        (older, none, no whole number) the delivery exported again -- as is
+        text that is not JSON, and, with *shape*, a record its declared shape
+        refuses (:meth:`problems`, its first three lines named).
+
+        Parameters:
+            item: The record's declaration, or its key.
+            payload: The record as read (a mapping), or its JSON text (a
+                string, or UTF-8 bytes as an FBX holds it).
+            reader: The package reading it, named in a newer record's cure.
+            shape: Whether the record is held to its declared shape too;
+                ``False`` holds its version alone, for a reader that reads
+                the fields it finds.
+
+        Returns:
+            ``(record, refusal)``: at most one of them is not ``None``.
+        """
+        spec = cls.resolve(item)
+        said = f"the delivery's {spec.key} record"
+        again = "export the delivery again"
+        if isinstance(payload, (bytes, bytearray)):
+            try:
+                payload = bytes(payload).decode("utf-8")
+            except UnicodeDecodeError:
+                return None, f"{said} is not JSON: nothing of it is read; {again}"
+        if isinstance(payload, str):
+            if not payload.strip():
+                return None, None
+            try:
+                payload = json.loads(payload)
+            except ValueError:
+                return None, f"{said} is not JSON: nothing of it is read; {again}"
+        elif payload is None:
+            return None, None
+        if not spec.is_current(payload):
+            found = payload.get("version") if isinstance(payload, Mapping) else None
+            # Only a whole number above the declared one is newer: any other
+            # is named as the file writes it.
+            whole = isinstance(found, int) and not isinstance(found, bool)
+            stated = (
+                "states no version"
+                if found is None
+                else f"is version {json.dumps(found, default=str)}"
+            )
+            cure = f"update {reader} to read it" if whole and found > spec.version else again
+            return None, (
+                f"{said} {stated} and this reads version {spec.version} only: "
+                f"nothing of it is read; {cure}"
+            )
+        problems = cls.problems(spec, payload) if shape else []
+        if problems:
+            more = f"; +{len(problems) - 3} more" if len(problems) > 3 else ""
+            return None, (
+                f"{said} fails the shape version {spec.version} declares "
+                f"({'; '.join(problems[:3])}{more}): nothing of it is read; {again}"
+            )
+        return payload, None
 
     @classmethod
     def portable(cls) -> List[RecordSpec]:

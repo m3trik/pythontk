@@ -664,10 +664,15 @@ class TestApplyGlbShadows(unittest.TestCase):
     def test_a_record_of_another_version_is_refused_not_guessed(self):
         """A reader reads the schema the record declares alone: v2 -- a
         plane's 'type' and its silhouette's fields on the plane, no fade terms
-        -- is refused as a newer one is, and said, the cure a re-export; never
-        read through a branch for its shape. Added: 2026-10-20"""
+        -- is refused as a newer one is, and said with its cure (an older
+        file exported again, a newer one read by a newer reader); never read
+        through a branch for its shape. Added: 2026-10-20"""
         current = ptk.SceneRecords.SHADOWS.version
-        for version in (current - 1, current + 1):
+        cures = {
+            current - 1: "export the delivery again",
+            current + 1: "update pythontk to read it",
+        }
+        for version, cure in cures.items():
             with self.subTest(version=version):
                 path = self._glb(_payload([_record("Box_shadow")], version=version))
                 with self.assertLogs(MESH_CONVERT_LOGGER, level="WARNING") as log:
@@ -676,7 +681,11 @@ class TestApplyGlbShadows(unittest.TestCase):
                     )
                 self.assertTrue(
                     any(
-                        f"v{version} " in line and "re-export the file" in line
+                        line.endswith(
+                            f"the delivery's {ptk.SceneRecords.SHADOWS.key} record is "
+                            f"version {version} and this reads version {current} "
+                            f"only: nothing of it is read; {cure}"
+                        )
                         for line in log.output
                     ),
                     log.output,
@@ -813,7 +822,10 @@ class TestApplyGlbShadows(unittest.TestCase):
         with self.assertLogs(MESH_CONVERT_LOGGER, level="WARNING") as log:
             self.assertIsNone(MeshConvert.apply_glb_shadows(path, search_dirs=[self.maps]))
         self.assertTrue(
-            any("source_ramp" in line and "re-export" in line for line in log.output),
+            any(
+                "source_ramp" in line and line.endswith("export the delivery again")
+                for line in log.output
+            ),
             log.output,
         )
         self.assertEqual(_media_views(self._read(path)), {})

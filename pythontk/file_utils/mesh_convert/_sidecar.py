@@ -18,6 +18,7 @@ import json
 import logging
 from typing import (
     Any,
+    Callable,
     Dict,
     Iterable,
     List,
@@ -26,6 +27,7 @@ from typing import (
     Sequence,
     Set,
     Tuple,
+    Union,
 )
 
 # Eager: the channel keys below are the registry's and the handoff's own,
@@ -588,34 +590,77 @@ class _Sidecar:
         return carried
 
     def _current_record(self, gltf: dict, spec: RecordSpec) -> Optional[Dict[str, Any]]:
-        """*spec*'s record on *gltf*'s carrier in the schema it declares
-        (:meth:`RecordSpec.is_current`); ``None`` when the file carries none,
-        and -- warned -- when it carries another: a reader refuses rather than
-        guesses what another schema's fields mean, and the cure is a
-        re-export. Every pass that applies a record reads it here."""
-        payload = self._mc.data_export_channel(gltf, spec.key)
-        if payload is None:
-            return None
-        problems = SceneRecords.problems(spec, payload)
-        if not problems:
-            return payload
-        more = f" (+{len(problems) - 3} more)" if len(problems) > 3 else ""
-        logger.warning(
-            "%s record not applied -- %s%s; re-export the file.",
-            spec.key,
-            "; ".join(problems[:3]),
-            more,
+        """*spec*'s record on *gltf*'s carrier in the version and shape it
+        declares; ``None`` when the file carries none, and -- warned -- when
+        it carries one a reader refuses (``SceneRecords.accepted``, the one
+        sentence): a reader refuses rather than guesses what another schema's
+        fields mean. Every pass that applies a record off the carrier alone
+        reads it here; :meth:`glb_record` reads the root ``extras`` first."""
+        record, refusal = self._carrier_accepted(gltf, spec)
+        if refusal:
+            logger.warning(refusal)
+        return record
+
+    def _carrier_accepted(
+        self, gltf: dict, spec: RecordSpec, reader: str = "pythontk", shape: bool = True
+    ) -> Tuple[Optional[Any], Optional[str]]:
+        """``SceneRecords.accepted`` of *spec*'s channel on *gltf*'s carrier,
+        as the converter wrote it (:meth:`_channel`)."""
+        found = self._channel(gltf, spec.key)
+        return SceneRecords.accepted(
+            spec, found[1] if found else None, reader=reader, shape=shape
         )
+
+    def glb_record(
+        self,
+        gltf: dict,
+        item: Union[RecordSpec, str],
+        *,
+        say: Union[bool, Callable[[str], Any]] = True,
+        reader: str = "pythontk",
+        shape: bool = True,
+    ) -> Optional[Dict[str, Any]]:
+        spec = SceneRecords.resolve(item)
+        refusal = None
+        extras = gltf.get("extras") if isinstance(gltf, Mapping) else None
+        if spec.glb_verbatim and isinstance(extras, Mapping):
+            # The record itself rides the root, never its text (as glb_block
+            # reads it): text there is no block.
+            block = extras.get(spec.key)
+            if block is not None and not isinstance(block, (str, bytes)):
+                record, refusal = SceneRecords.accepted(
+                    spec, block, reader=reader, shape=shape
+                )
+                if record is not None:
+                    return record
+        # Before the carry -- or past a root copy a reader refuses -- the
+        # carrier's; where it holds one, its refusal is the one said.
+        record, said = self._carrier_accepted(gltf, spec, reader, shape)
+        if record is not None:
+            return record
+        refusal = said or refusal
+        if refusal and say:
+            (say if callable(say) else logger.warning)(refusal)
         return None
 
-    def data_export_channel(self, gltf: dict, key: str) -> Optional[Any]:
+    def _channel(self, gltf: dict, key: str) -> Optional[Tuple[dict, Any]]:
+        """``(node, value)``: the carrier holding *gltf*'s *key* channel
+        (:meth:`_data_export_carrier`) and the value as written -- its JSON
+        text, as FBX2glTF transcribes a user property -- or ``None`` where no
+        carrier holds one."""
         found = self._data_export_carrier(gltf, key)
         if found is None:
             return None
         node, props = found
         entry = props[key]
         # FBX2glTF wraps each property as {"type": ..., "value": ...}.
-        raw = entry.get("value") if isinstance(entry, dict) else entry
+        return node, (entry.get("value") if isinstance(entry, dict) else entry)
+
+    def data_export_channel(self, gltf: dict, key: str) -> Optional[Any]:
+        found = self._channel(gltf, key)
+        if found is None:
+            return None
+        node, raw = found
         if isinstance(raw, str) and not raw.strip():
             # A producer with nothing to publish CLEARS its channel to "" rather
             # than deleting the attribute, so an empty string is "absent", not

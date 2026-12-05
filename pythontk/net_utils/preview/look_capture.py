@@ -109,10 +109,15 @@ class LookCapture:
     @property
     def manifest(self) -> Dict[str, Any]:
         """The template's ``lightmaps`` record, as a GLB carries it
-        (``SceneRecords.glb_block``: its root extras, in the current schema)."""
+        (``MeshConvert.glb_record``: its root extras, in the current version;
+        one of another is refused, said)."""
         if self._manifest is None:
+            from pythontk.file_utils.mesh_convert._mesh_convert import MeshConvert
+
             gltf = GlbReader.load(self.template).gltf
-            self._manifest = SceneRecords.glb_block(gltf, SceneRecords.LIGHTMAPS) or {}
+            self._manifest = (
+                MeshConvert.glb_record(gltf, SceneRecords.LIGHTMAPS, shape=False) or {}
+            )
         return self._manifest
 
     @property

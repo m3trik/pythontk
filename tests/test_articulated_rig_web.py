@@ -454,8 +454,12 @@ class TestApplyGlbArticulation(unittest.TestCase):
         with self.assertLogs(MESH_CONVERT_LOGGER, level="WARNING") as logs:
             self.assertIsNone(MeshConvert.apply_glb_articulation(path))
         said = "\n".join(logs.output)
-        self.assertIn("v1 is not the v2", said)
-        self.assertIn("re-export", said)
+        self.assertIn(
+            f"the delivery's {ptk.SceneRecords.ARTICULATION.key} record is version 1 and "
+            f"this reads version {ptk.SceneRecords.ARTICULATION.version} only: nothing of "
+            "it is read; export the delivery again",
+            said,
+        )
         self.assertNotIn(ptk.SceneRecords.ARTICULATION.key, _extras(path))
 
     def test_a_joint_that_states_no_parent_is_refused_and_said(self):
@@ -470,7 +474,10 @@ class TestApplyGlbArticulation(unittest.TestCase):
         with self.assertLogs(MESH_CONVERT_LOGGER, level="WARNING") as logs:
             self.assertIsNone(MeshConvert.apply_glb_articulation(path))
         said = "\n".join(logs.output)
-        self.assertIn(f"{ptk.SceneRecords.ARTICULATION.key} record not applied", said)
+        self.assertIn(
+            f"the delivery's {ptk.SceneRecords.ARTICULATION.key} record fails the shape",
+            said,
+        )
         self.assertIn("missing required key 'parent'", said)
 
     def test_rerunning_is_idempotent_and_the_carried_record_stands(self):

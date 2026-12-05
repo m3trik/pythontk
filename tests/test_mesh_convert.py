@@ -3746,8 +3746,10 @@ class TestGlbHandoff(unittest.TestCase):
         self.assertIsNone(MeshConvert.read_glb_handoff(out))
         self.assertTrue(
             any(
-                f"{HandoffRecord.KEY} record not applied -- {HandoffRecord.KEY}: v2 "
-                in line
+                line.endswith(
+                    f"the delivery's {HandoffRecord.KEY} record is version 2 and this reads version "
+                    f"{SceneRecords.HANDOFF.version} only: nothing of it is read; export the delivery again"
+                )
                 for line in logs.output
             ),
             logs.output,
@@ -4292,10 +4294,22 @@ class TestCurrentRecord(unittest.TestCase):
                                     self._gltf(spec.key, payload), spec
                                 )
                             )
-                        self.assertIn(
-                            f"{spec.key} record not applied -- {spec.key}: "
-                            f"v{version} is not the v{spec.version} a reader "
-                            "reads; re-export the file.",
+                        stated = (
+                            "states no version"
+                            if version is None
+                            else f"is version {version}"
+                        )
+                        cure = (
+                            "update pythontk to read it"
+                            if version is not None and version > spec.version
+                            else "export the delivery again"
+                        )
+                        self.assertTrue(
+                            logs.output[0].endswith(
+                                f"the delivery's {spec.key} record {stated} and this "
+                                f"reads version {spec.version} only: nothing of it "
+                                f"is read; {cure}"
+                            ),
                             logs.output[0],
                         )
 
@@ -4314,10 +4328,19 @@ class TestCurrentRecord(unittest.TestCase):
                 MeshConvert._current_record(self._gltf(spec.key, nameless), spec)
             )
         said = logs.output[0]
-        self.assertIn(f"{spec.key} record not applied -- {spec.key}.tracks[0]", said)
+        self.assertIn(
+            f"the delivery's {spec.key} record fails the shape version "
+            f"{spec.version} declares ({spec.key}.tracks[0]",
+            said,
+        )
         self.assertIn(f"{spec.key}.tracks[2]", said)
         self.assertNotIn(f"{spec.key}.tracks[3]", said)
-        self.assertIn("(+2 more); re-export the file.", said)
+        self.assertTrue(
+            said.endswith(
+                "; +2 more): nothing of it is read; export the delivery again"
+            ),
+            said,
+        )
 
     def test_a_file_carrying_none_has_none_and_says_nothing(self):
         with self.assertNoLogs(self.LOGGER, level="WARNING"):
@@ -5833,7 +5856,11 @@ class TestGlbLightmaps(unittest.TestCase):
         with self.assertLogs("pythontk.file_utils.mesh_convert", level="WARNING") as logs:
             self.assertEqual(MeshConvert.apply_glb_lightmaps(glb), [])
         said = "\n".join(logs.output)
-        self.assertIn(f"{SceneRecords.LIGHTMAPS.key} record not applied -- ", said)
+        self.assertIn(
+            f"the delivery's {SceneRecords.LIGHTMAPS.key} record fails the shape "
+            f"version {SceneRecords.LIGHTMAPS.version} declares (",
+            said,
+        )
         self.assertIn(f"{SceneRecords.LIGHTMAPS.key}.lights[0]", said)
         with open(glb, "rb") as fh:
             self.assertEqual(fh.read(), before, "nothing rebound, nothing written")
@@ -6412,9 +6439,13 @@ class TestGlbLightmaps(unittest.TestCase):
         with self.assertLogs("pythontk.file_utils.mesh_convert", level="WARNING") as logs:
             self.assertEqual(MeshConvert.apply_glb_lightmaps(glb), [])
         said = "\n".join(logs.output)
-        self.assertIn(f"{SceneRecords.LIGHTMAPS.key} record not applied -- ", said)
+        self.assertIn(
+            f"the delivery's {SceneRecords.LIGHTMAPS.key} record fails the shape "
+            f"version {SceneRecords.LIGHTMAPS.version} declares (",
+            said,
+        )
         self.assertIn(f"{SceneRecords.LIGHTMAPS.key}.objects[0]", said)
-        self.assertIn("re-export the file", said)
+        self.assertIn("nothing of it is read; export the delivery again", said)
         with open(glb, "rb") as fh:
             self.assertEqual(fh.read(), before, "nothing bound, nothing written")
 
@@ -6496,10 +6527,15 @@ class TestGlbLightmaps(unittest.TestCase):
     def test_a_record_of_another_version_binds_nothing_and_says_so(self):
         """Misreading another schema would bind wrong data -- a newer one's
         fields, or an older one's units and box -- so the pass refuses both,
-        and says the file is to be re-exported."""
+        and says the cure: an older file is exported again, a newer one asks
+        for a newer reader."""
         exr = self._exr()
         current = SceneRecords.LIGHTMAPS.version
-        for version in (current - 1, 99):
+        cures = {
+            current - 1: "export the delivery again",
+            99: "update pythontk to read it",
+        }
+        for version, cure in cures.items():
             with self.subTest(version=version):
                 glb = self._glb(
                     self._scene(
@@ -6514,7 +6550,14 @@ class TestGlbLightmaps(unittest.TestCase):
                 ) as logs:
                     self.assertEqual(MeshConvert.apply_glb_lightmaps(glb), [])
                 self.assertTrue(
-                    any("re-export the file" in line for line in logs.output),
+                    any(
+                        line.endswith(
+                            f"the delivery's {SceneRecords.LIGHTMAPS.key} record is "
+                            f"version {version} and this reads version {current} "
+                            f"only: nothing of it is read; {cure}"
+                        )
+                        for line in logs.output
+                    ),
                     logs.output,
                 )
 
@@ -8229,7 +8272,14 @@ class TestApplyGlbAnimations(unittest.TestCase):
             manifest = MeshConvert.apply_glb_animations(path)
 
         self.assertTrue(
-            any("animation record not applied" in m and "re-export" in m for m in caught.output),
+            any(
+                m.endswith(
+                    "the delivery's animation record is version 1 and this reads version "
+                    f"{SceneRecords.SHOTS.version} only: nothing of it is read; "
+                    "export the delivery again"
+                )
+                for m in caught.output
+            ),
             caught.output,
         )
         # Not carried: a GLB states no record its reader would refuse.
@@ -8536,7 +8586,10 @@ class TestGlbRenderEffects(unittest.TestCase):
         with self.assertLogs("pythontk", level="WARNING") as logs:
             self.assertIsNone(MeshConvert.apply_glb_visibility(path, curves=curves))
             self.assertIsNone(MeshConvert.apply_glb_fades(path, curves=curves))
-        self.assertTrue(any("re-export" in line for line in logs.output), logs.output)
+        self.assertTrue(
+            any(line.endswith("export the delivery again") for line in logs.output),
+            logs.output,
+        )
 
     def test_the_record_rides_the_glb_as_it_stands(self):
         """One layout, two containers: the GLB's root extras carry the record
@@ -10005,7 +10058,10 @@ class TestDataExportOverlay(unittest.TestCase):
         }
         with self.assertLogs("pythontk", level="WARNING") as caught:
             self.assertEqual(MeshConvert._animation._shot_clips(older), [])
-        self.assertTrue(any("re-export" in m for m in caught.output), caught.output)
+        self.assertTrue(
+            any(m.endswith("export the delivery again") for m in caught.output),
+            caught.output,
+        )
 
     def test_a_hold_never_rides_a_carrier_however_numbered(self):
         """A take's hold rides a scene root, never a ``data_export`` carrier
@@ -12080,6 +12136,28 @@ class TestGlbHighlightProbes(unittest.TestCase):
             width=128, baked=self.BAKED, **kw
         )
 
+    def test_a_record_of_another_version_draws_nothing_and_says_why(self):
+        """Given no probe, the pass reads the file's own ``lightmaps``
+        record; one of another version read as none in silence, and the
+        lights drew nothing with no line saying why. It is refused with the
+        one sentence every reader says (``SceneRecords.accepted``).
+        Added: 2026-12-04"""
+        spec = SceneRecords.LIGHTMAPS
+        newer = spec.version + 1
+        glb = _write_glb_file(
+            os.path.join(self.tmp, "stale.glb"),
+            {"asset": {"version": "2.0"}, "extras": {spec.key: {"version": newer, "objects": []}}},
+        )
+        with self.assertLogs("pythontk.file_utils.mesh_convert", level="WARNING") as logs:
+            self.assertEqual(MeshConvert.highlight_probe_layers(glb, [self.HANGING]), [])
+        self.assertEqual(
+            [record.getMessage() for record in logs.records],
+            [
+                f"the delivery's {spec.key} record is version {newer} and this reads "
+                f"version {spec.version} only: nothing of it is read; update pythontk to read it"
+            ],
+        )
+
     def test_the_shell_reads_the_probe_as_captured(self):
         """The floor lies on the box's bottom face: lights placed for the bench
         and read from it glowed where no light shines, so it gets no copy."""
@@ -13520,7 +13598,9 @@ class TestMaterialsRecord(unittest.TestCase):
                 self.assertTrue(
                     any("materials record" in line for line in logs.output), logs.output
                 )
-        self.assertTrue(any("re-export" in line for line in logs.output), logs.output)
+        self.assertTrue(
+            any("export the delivery again" in line for line in logs.output), logs.output
+        )
 
     def test_the_record_is_read_off_a_carrier_alone(self):
         """The scene's own carrier's record wins, else a module's carrier's

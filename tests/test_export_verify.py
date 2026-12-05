@@ -60,12 +60,14 @@ def build_glb(
     hold_frames: float = 0.0,
     hold_moves: bool = False,
     record_clips=None,
+    record_version=None,
 ) -> str:
     """Write a tiny, valid GLB: two nodes, one clip, one skin, two images.
 
     *record_fps* carries the ``animation`` record in the root ``extras``, as
     the conversion carries it: the scene's rate and one shot per name of
-    *record_clips* (default: the one clip's)."""
+    *record_clips* (default: the one clip's), in *record_version* (default:
+    the declared one)."""
     bin_parts = []
     views = []
     accessors = []
@@ -170,7 +172,7 @@ def build_glb(
     if record_fps is not None:
         gltf["extras"] = {
             SceneRecords.SHOTS.key: {
-                "version": SceneRecords.SHOTS.version,
+                "version": record_version or SceneRecords.SHOTS.version,
                 "fps": record_fps,
                 "shots": [{"clip": name} for name in record_clips or [clip_name]],
             }
@@ -1648,8 +1650,12 @@ class TestExportVerifier(_FixtureCase):
         )
         self.assertEqual([r.status for r in report.rows], [FAIL] * 3, report.summary())
         for row in report.rows:
-            self.assertIn("version 1", row.detail)
-            self.assertIn("re-export", row.detail)
+            self.assertIn(
+                f"the delivery's {SceneRecords.SHOTS.key} record is version 1 and this "
+                f"reads version {SceneRecords.SHOTS.version} only: nothing of it is read; "
+                "export the delivery again",
+                row.detail,
+            )
 
     # ---- the rate the record states (2026-11-05) ---------------------------
 
@@ -1709,6 +1715,28 @@ class TestExportVerifier(_FixtureCase):
         plain = build_glb(self.path("plain.glb"))
         report = ExportVerifier(glb=plain, sidecar=None).run(["check_glb_shot_clips"])
         self.assertEqual([r.status for r in report.rows], [SKIP])
+
+    def test_a_glb_record_of_another_version_fails_the_gates_that_read_it(self):
+        """The GLB's ``animation`` record of another version was passed over
+        in silence: the shot-clip gate SKIPped as if the file carried none and
+        the rate gate held nothing to the FBX. Each gate reading it FAILs with
+        the one sentence every reader says (``SceneRecords.accepted``), as the
+        sidecar's record does. Added: 2026-12-04"""
+        spec = SceneRecords.SHOTS
+        glb = build_glb(self.path("asset.glb"), record_fps=30.0, record_version=spec.version - 1)
+        refusal = (
+            f"the delivery's {spec.key} record is version {spec.version - 1} and this reads "
+            f"version {spec.version} only: nothing of it is read; export the delivery again"
+        )
+        report = ExportVerifier(glb=glb, sidecar=None).run(["check_glb_shot_clips"])
+        self.assertEqual([(r.status, r.detail) for r in report.rows], [(FAIL, refusal)])
+        report = ExportVerifier(glb=glb, fbx=self._rated_fbx(), sidecar=None).run(
+            ["check_animation_rate"]
+        )
+        self.assertEqual(
+            [(r.status, r.detail) for r in report.rows],
+            [(FAIL, f"the GLB's record: {refusal}")],
+        )
 
     def test_the_retired_clip_origin_gate_is_gone(self):
         """No clip is cut from a whole-timeline stack, so there is no origin
@@ -2326,9 +2354,17 @@ class TestFbxRenderEffectsGate(_FixtureCase):
 
     def test_a_version_1_record_fails_naming_its_fix(self):
         rows = self._rows({"version": 1, "fps": 30.0, "tracks": []}, ["Crate__opacity"])
-        self.assertEqual(len(rows), 1)
-        self.assertEqual(rows[0][0], FAIL)
-        self.assertIn("re-export", rows[0][1])
+        self.assertEqual(
+            rows,
+            [
+                (
+                    FAIL,
+                    f"the delivery's {SceneRecords.VISIBILITY.key} record is version 1 and "
+                    f"this reads version {SceneRecords.VISIBILITY.version} only: nothing of "
+                    "it is read; export the delivery again",
+                )
+            ],
+        )
 
     def test_a_file_with_no_effect_skips(self):
         self.assertEqual(self._rows(None), [(SKIP, "the FBX carries no render effect")])

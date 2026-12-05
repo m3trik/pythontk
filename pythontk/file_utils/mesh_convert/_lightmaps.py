@@ -53,18 +53,11 @@ class _Lightmaps:
         data = self._mc.data_export_channel(gltf, SceneRecords.LIGHTMAPS.key)
         return data if isinstance(data, dict) else None
 
-    def _lightmap_record(self, gltf: dict, warn: bool = False) -> Optional[dict]:
-        """The ``lightmaps`` record *gltf* carries in its current schema: its
-        root ``extras``' (the record as the file ships it), else its carrier's
-        (before the carry; :meth:`_current_record`, which says why another
-        version is refused when *warn*); ``None`` without one."""
-        carried = SceneRecords.glb_block(gltf, SceneRecords.LIGHTMAPS)
-        if carried is not None:
-            return carried
-        if warn:
-            return self._mc._current_record(gltf, SceneRecords.LIGHTMAPS)
-        record = self._lightmap_manifest(gltf)
-        return record if SceneRecords.LIGHTMAPS.is_current(record) else None
+    def _lightmap_record(self, gltf: dict) -> Optional[dict]:
+        """The ``lightmaps`` record *gltf* carries in its current version
+        (``MeshConvert.glb_record``, its shape unheld, as these reads always
+        took it), unsaid: the pass that applies it says why it refuses one."""
+        return self._mc.glb_record(gltf, SceneRecords.LIGHTMAPS, say=False, shape=False)
 
     def lit_nodes(self, gltf: dict) -> Dict[int, Dict[str, Any]]:
         """``{node index: entry}``: the mesh nodes *gltf*'s ``lightmaps`` record
@@ -285,8 +278,9 @@ class _Lightmaps:
         with self._mc.open_glb(glb) as edit:
             gltf = edit.gltf
             # A map bound through a misread record looks like a bad bake
-            # rather than a version problem: another schema is refused.
-            record = self._lightmap_record(gltf, warn=True)
+            # rather than a version problem: another schema, or a record its
+            # shape refuses, is refused and said.
+            record = self._mc.glb_record(gltf, SceneRecords.LIGHTMAPS)
             if not record:
                 return []
             # The record as it stands, under its key in the root extras: one

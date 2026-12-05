@@ -159,6 +159,31 @@ class TestPayload(unittest.TestCase):
                     LookCapture(self._template(artifacts, gltf, name)).manifest, {}
                 )
 
+    def test_a_template_whose_record_is_of_another_version_says_why_it_has_none(self):
+        """A template carrying a ``lightmaps`` record of another version read
+        as none in silence: a relight swapped nothing and nothing said why.
+        The record is refused with the one sentence every reader says
+        (``SceneRecords.accepted``). Added: 2026-12-04"""
+        from pythontk import SceneRecords, TempArtifacts
+
+        artifacts = TempArtifacts("look_capture_stale", policy="scoped")
+        self.addCleanup(artifacts.cleanup)
+        spec = SceneRecords.LIGHTMAPS
+        older = spec.version - 1
+        path = self._template(
+            artifacts,
+            {"asset": {"version": "2.0"}, "extras": {spec.key: dict(MANIFEST, version=older)}},
+        )
+        with self.assertLogs("pythontk.file_utils.mesh_convert", level="WARNING") as logs:
+            self.assertEqual(LookCapture(path).manifest, {})
+        self.assertEqual(
+            [record.getMessage() for record in logs.records],
+            [
+                f"the delivery's {spec.key} record is version {older} and this reads "
+                f"version {spec.version} only: nothing of it is read; export the delivery again"
+            ],
+        )
+
     def test_a_current_template_maps_each_map_its_record_lights_with(self):
         """What a relight swaps on a template built today: each map the
         template's record lights an object with -- the entry resolved to its

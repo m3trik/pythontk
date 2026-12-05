@@ -929,6 +929,45 @@ class MeshConvert(HelpMixin):
         return cls._sidecar.data_export_channel(gltf, key)
 
     @classmethod
+    def glb_record(
+        cls,
+        gltf: dict,
+        item: Union[RecordSpec, str],
+        *,
+        say: Union[bool, Callable[[str], Any]] = True,
+        reader: str = "pythontk",
+        shape: bool = True,
+    ) -> Optional[Dict[str, Any]]:
+        """The record *item* a parsed glTF document carries, where a reader
+        reads it, else ``None`` -- the one read of a record in a glTF document.
+
+        Its root ``extras``' copy first, under the record's key (a record a
+        GLB carries as it stands, ``RecordSpec.glb_verbatim``: the record as
+        the file ships it), else its carrier's (before the carry, the
+        :meth:`data_export_channel` precedence). Each copy is held by
+        ``SceneRecords.accepted``: another version, text that is not JSON or
+        (with *shape*) a shape the declaration refuses is refused, and said
+        once -- the carrier's refusal where it holds a copy, else the root's.
+
+        Parameters:
+            gltf: The parsed document.
+            item: The record's declaration, or its key.
+            say: Where a refusal is said: ``True`` warns it through this
+                module's logger, ``False`` says nothing (a read the pass that
+                applies the record has said already), a callable is handed the
+                sentence (a reader that reports it elsewhere: a list of issues).
+            reader: The package reading it, named in a newer record's cure.
+            shape: As ``SceneRecords.accepted``'s: ``False`` holds the
+                version alone, for a reader that reads the fields it finds.
+
+        Returns:
+            The record, or ``None``. The root's copy is the document's own
+            object, so a pass that edits it edits the document; the carrier's
+            is parsed from its text.
+        """
+        return cls._sidecar.glb_record(gltf, item, say=say, reader=reader, shape=shape)
+
+    @classmethod
     def overlay_data_export(cls, gltf: dict, channels: Dict[str, Any]) -> List[str]:
         """Replace ``data_export`` channels in a parsed glTF, ahead of every reader.
 
@@ -1621,8 +1660,8 @@ class MeshConvert(HelpMixin):
         another case alone is renamed to it, and a shot no animation is named
         after is warned (the take split did not reach the file, its take held
         no keyframes and was pruned, or the names disagree). A record of
-        another version is refused, warned -- re-export the file -- and
-        carries nothing.
+        another version is refused, warned with its cure
+        (``SceneRecords.accepted``), and carries nothing.
 
         Reads its inputs out of the deliverable itself (the shots record,
         ``animation``, on the ``data_export`` carrier) rather than

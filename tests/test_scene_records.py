@@ -688,6 +688,73 @@ class TestContracts(SceneRecordsCase):
         undeclared = RecordSpec("x", Scope.DELIVERABLE, 1, "t", "d")
         self.assertEqual(SR.problems(undeclared, {"version": 1, "any": [1]}), [])
 
+    def test_accepted_is_the_record_or_the_one_sentence_its_reader_says(self):
+        """``SceneRecords.accepted``: a delivered record, or its JSON text, as
+        every reader takes it -- the record where it reads it, else the one
+        sentence naming why and the cure: another version (a newer one needs
+        the reading package updated; an older one, none or one that is no
+        whole number, the delivery exported again), text that is not JSON, a
+        shape the declaration refuses. No record says nothing. Each reader
+        spelled its own sentence, and most said none. Added: 2026-12-04"""
+        spec = SR.VISIBILITY
+        v = spec.version
+        current = {"version": v, "tracks": [{"node": "a", "channels": ["opacity"]}]}
+        self.assertEqual(SR.accepted(spec, current), (current, None))
+        self.assertEqual(
+            SR.accepted(spec.key, json.dumps(current)),
+            (current, None),
+            "its text and its key read alike",
+        )
+        self.assertEqual(SR.accepted(spec, json.dumps(current).encode("utf-8")), (current, None))
+        for nothing in (None, "", "  "):
+            with self.subTest(nothing=nothing):
+                self.assertEqual(SR.accepted(spec, nothing), (None, None))
+        said = f"the delivery's {spec.key} record"
+        only = f"and this reads version {v} only: nothing of it is read; "
+        again = "export the delivery again"
+        cases = {
+            "newer": (
+                dict(current, version=v + 1),
+                f"{said} is version {v + 1} {only}update pythontk to read it",
+            ),
+            "older": (dict(current, version=v - 1), f"{said} is version {v - 1} {only}{again}"),
+            "versionless": ({"tracks": []}, f"{said} states no version {only}{again}"),
+            "no object": (["a"], f"{said} states no version {only}{again}"),
+            "no whole number": (dict(current, version=v + 0.5), f"{said} is version {v + 0.5} {only}{again}"),
+            "spelled": (dict(current, version=str(v)), f'{said} is version "{v}" {only}{again}'),
+            "not JSON": (
+                '{"version": %d, "tracks": [' % v,
+                f"{said} is not JSON: nothing of it is read; {again}",
+            ),
+            "not UTF-8": (b'{"version": \xff}', f"{said} is not JSON: nothing of it is read; {again}"),
+            "shape": (
+                dict(current, tracks=[{"channels": ["opacity"]}]),
+                f"{said} fails the shape version {v} declares ({spec.key}.tracks[0]: "
+                f"missing required key 'node'): nothing of it is read; {again}",
+            ),
+            "shapes": (
+                dict(current, tracks=[{"channels": ["opacity"]}] * 5),
+                f"{said} fails the shape version {v} declares ("
+                + "; ".join(f"{spec.key}.tracks[{i}]: missing required key 'node'" for i in range(3))
+                + f"; +2 more): nothing of it is read; {again}",
+            ),
+        }
+        for case, (payload, sentence) in cases.items():
+            with self.subTest(case):
+                self.assertEqual(SR.accepted(spec, payload), (None, sentence))
+        # The reading package names itself in the cure for a newer record.
+        self.assertEqual(
+            SR.accepted(spec, dict(current, version=v + 1), reader="a_reader")[1],
+            f"{said} is version {v + 1} {only}update a_reader to read it",
+        )
+        # A reader that reads the fields it finds holds the version alone.
+        shapeless = dict(current, tracks=[{"channels": ["opacity"]}])
+        self.assertEqual(SR.accepted(spec, shapeless, shape=False), (shapeless, None))
+        self.assertEqual(
+            SR.accepted(spec, dict(shapeless, version=v - 1), shape=False),
+            (None, f"{said} is version {v - 1} {only}{again}"),
+        )
+
     def test_the_preview_activates_its_scripts_on_record_keys(self):
         """Every key a packaged script is activated on is a record's key, the
         one its block rides under."""

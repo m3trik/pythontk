@@ -37,28 +37,13 @@ class _Articulation:
     def __init__(self, mc: type) -> None:
         self._mc = mc  # the facade class: every name it exposes is read through it
 
-    def _articulation_record(self, gltf: dict, warn: bool = False) -> Optional[dict]:
-        """The ``articulation`` record *gltf* carries in its current shape:
-        its root ``extras``' (the record as the file ships it), else its
-        carrier's (before the carry; :meth:`_current_record`, which says why
-        it refuses another version or shape when *warn*); ``None`` without
-        one. A reader refuses rather than guesses, and the cure is a
-        re-export."""
-        spec = SceneRecords.ARTICULATION
-        carried = SceneRecords.glb_block(gltf, spec)
-        if carried is not None and not SceneRecords.problems(spec, carried):
-            return carried
-        if warn:
-            return self._mc._current_record(gltf, spec)
-        record = self._mc.data_export_channel(gltf, spec.key)
-        return record if not SceneRecords.problems(spec, record) else None
-
     def apply_glb_articulation(self, glb: GlbTarget) -> Optional[Dict[str, Any]]:
         # ONE session for the read and the write: the record is read from the
-        # very GLB being edited.
+        # very GLB being edited, in its current shape (another is refused,
+        # said: the cure is a re-export).
         with self._mc.open_glb(glb) as edit:
             gltf = edit.gltf
-            record = self._articulation_record(gltf, warn=True)
+            record = self._mc.glb_record(gltf, SceneRecords.ARTICULATION)
             if not record:
                 return None
             # The record as it stands, under its key in the root extras: one
@@ -92,7 +77,10 @@ class _Articulation:
         root's chain is posed and solved in the space its own root hangs
         in, and no channel spans two roots, so nothing needs one space.
         """
-        record = record if record is not None else self._articulation_record(gltf)
+        if record is None:
+            # A refusal is said by the build that carries the record, and by
+            # the verifier as a problem of the file.
+            record = self._mc.glb_record(gltf, SceneRecords.ARTICULATION, say=False)
         if not isinstance(record, dict):
             return []
         media = self._mc._media

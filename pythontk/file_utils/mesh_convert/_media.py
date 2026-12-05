@@ -359,17 +359,14 @@ class _Media:
         path the FBX's own bytes are found on. A GLB built from a finished FBX
         names the drawn probe and its copies, which the FBX alone holds, and
         the shadow maps the export embedded. The record is read as the file
-        ships it (its root ``extras``), else off its carrier in the current
-        schema. An FBX this reader cannot parse (a stand-in, a text FBX)
-        holds none."""
+        ships it (its root ``extras``), else off its carrier, in the current
+        version (``MeshConvert.glb_record``), unsaid: the pass that applies
+        it next says why it refuses one. An FBX this reader cannot parse (a
+        stand-in, a text FBX) holds none."""
         from pythontk.file_utils.mesh_convert.fbx_media import FbxMedia
 
         spec = spec or SceneRecords.LIGHTMAPS
-        record = SceneRecords.glb_block(gltf, spec)
-        if record is None:
-            payload = self._mc.data_export_channel(gltf, spec.key)
-            current = isinstance(payload, dict) and spec.is_current(payload)
-            record = payload if current else None
+        record = self._mc.glb_record(gltf, spec, say=False, shape=False)
         if not record:
             return []
         names = FbxMedia.named_files({spec.key: [record]})
