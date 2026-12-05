@@ -100,6 +100,11 @@ class LookCapture:
         #: and its linear pixels (what its highlight copies are built on).
         self._probe_payload: Optional[Dict[str, Any]] = None
         self._probe_pixels: Optional["np.ndarray"] = None
+        #: The environment its record names beside the lit probe, decoded on
+        #: the first relight (:meth:`_environment`), or ``None`` where the
+        #: file does not carry it (said then, once).
+        self._environment_read = False
+        self._environment_pixels: Optional["np.ndarray"] = None
         self._server = self._playwright = self._browser = self._page = None
         self._module_url = ""
 
@@ -400,9 +405,16 @@ class LookCapture:
         beside the lit probe (``probe.environment``) where the delivery drew
         its lights in, else the probe itself. ``None`` where the record names
         an environment the file does not carry, said with its cure
-        (``SceneRecords.unfound``). :meth:`_file_probe` first."""
+        (``SceneRecords.unfound``). :meth:`_file_probe` first. Read once per
+        capture, as the probe is: every relight builds on the same file, and a
+        missing one is said once."""
         name = (self.manifest.get("probe") or {}).get("environment")
-        return self._view_pixels(name) if name else self._probe_pixels
+        if not name:
+            return self._probe_pixels
+        if not self._environment_read:
+            self._environment_pixels = self._view_pixels(name)
+            self._environment_read = True
+        return self._environment_pixels
 
     def _view_pixels(self, name: Any) -> Optional["np.ndarray"]:
         """The image the template carries as the file *name* its ``lightmaps``

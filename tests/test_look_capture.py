@@ -440,6 +440,70 @@ class TestPayload(unittest.TestCase):
         )
         self.assertIn("export the delivery again", logs.records[0].getMessage())
 
+    def test_the_environment_is_read_once_per_capture(self):
+        """A capture relights a template many times (a look match's every
+        frame); the environment its record names is the same file each time,
+        so it is decoded on the first relight and kept. Added: 2026-12-05"""
+        from unittest import mock
+
+        from pythontk.file_utils.mesh_convert._mesh_convert import MeshConvert
+
+        manifest = dict(MANIFEST)
+        manifest["probe"] = dict(
+            MANIFEST["probe"], map="SCENE_Probe_Lights.hdr", environment="SCENE_Probe_Environment.hdr"
+        )
+        raw = np.full((8, 16, 3), 0.25, np.float32)
+        capture = LookCapture("template.glb")
+        capture._manifest, capture._maps = manifest, {}
+        capture._probe_pixels = raw
+        capture._probe_payload = dict(PLACED, width=16, height=8, b64="")
+        layers = [{"receivers": "probe", "materials": [], "objects": [], "image": np.zeros_like(raw)}]
+        light = {"type": "point", "position": [0.0, 2.0, 0.0], "intensity": 1.0}
+        with (
+            mock.patch.object(MeshConvert, "highlight_probe_layers", return_value=layers),
+            mock.patch.object(LookCapture, "_view_pixels", return_value=raw) as read,
+            mock.patch.object(LookCapture, "_call", return_value=0),
+        ):
+            capture.relight({}, lights=[light])
+            capture.relight({}, lights=[light])
+        read.assert_called_once_with("SCENE_Probe_Environment.hdr")
+
+    def test_an_environment_the_template_does_not_carry_is_said_once(self):
+        """A missing environment is said with its cure on the first relight,
+        and every later relight of the capture draws nothing without saying it
+        again. Added: 2026-12-05"""
+        from unittest import mock
+
+        from pythontk import SceneRecords, TempArtifacts
+
+        artifacts = TempArtifacts("look_capture_said_once", policy="scoped")
+        self.addCleanup(artifacts.cleanup)
+        manifest = dict(MANIFEST)
+        manifest["probe"] = dict(
+            MANIFEST["probe"], map="SCENE_Probe_Lights.hdr", environment="SCENE_Probe_Environment.hdr"
+        )
+        path = self._template(
+            artifacts,
+            {"asset": {"version": "2.0"}, "bufferViews": [_media_view("SCENE_Probe_Lights.hdr")],
+             "extras": {SceneRecords.LIGHTMAPS.key: manifest}},
+        )
+        capture = LookCapture(path)
+        capture._manifest, capture._maps = manifest, {}
+        capture._probe_pixels = np.full((8, 16, 3), 0.25, np.float32)
+        capture._probe_payload = dict(PLACED, width=16, height=8, b64="")
+        light = {"type": "point", "position": [0.0, 2.0, 0.0], "intensity": 1.0}
+        with (
+            mock.patch.object(LookCapture, "_call", return_value=0) as call,
+            self.assertLogs("pythontk.net_utils.preview.look_capture", level="WARNING") as logs,
+        ):
+            capture.relight({}, lights=[light])
+            capture.relight({}, lights=[light])
+        self.assertEqual(
+            [record.getMessage() for record in logs.records],
+            [SceneRecords.unfound(SceneRecords.LIGHTMAPS, "SCENE_Probe_Environment.hdr")],
+        )
+        self.assertEqual([c.args[1]["highlights"] for c in call.call_args_list], [None, None])
+
 
 class TestShots(unittest.TestCase):
     def test_a_png_shot_decodes_to_rgb(self):

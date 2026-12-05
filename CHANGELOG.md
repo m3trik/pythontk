@@ -1,6 +1,9 @@
 # pythontk — Changelog
 
 ## 2026
+- **2026-12-05 -- Fixed: a capture reads its environment once (`net_utils/preview/look_capture.py` `LookCapture._environment`).** Every relight with lights decoded the environment its record names beside the lit probe again, and a file that does not carry it said so on every relight. It is decoded on the first relight and kept on the capture, as the probe is, a missing one said once.
+  - Tests: `tests/test_look_capture.py` `test_the_environment_is_read_once_per_capture` (two reads) and `test_an_environment_the_template_does_not_carry_is_said_once` (two warnings) failed first; the module 44 run, 40 passed, 4 skipped.
+
 - **2026-12-05 -- Fixed: a conversion that is no delivery keeps its lights (`file_utils/mesh_convert/_mesh_convert.py` `MeshConvert.fbx_to_glb(strip_lights=)`; `_fbx2gltf.py`).** `fbx_to_glb` took every GLB's `KHR_lights_punctual` ("a delivery GLB carries no light", below), so extapps' Mesh Converter, which converts a person's file, dropped the file's lights unasked. `strip_lights` (True by default) states it: the delivery paths keep the default and strip and name each light (`GlbPipeline.build`, so both hosts' Scene Exporters and the preview; the highlight pass's geometry in `_highlights.py`; mayatk's `EnvUtils` scene save as GLB), and the Mesh Converter passes False, keeping the lights and their animation channels, its report's `lights_left_out` empty.
   - Tests: `tests/test_mesh_convert.py` `test_a_conversion_that_keeps_lights_keeps_them_and_their_animation` failed first (an unexpected keyword); `TestBakedLightsLeaveTheGlb` 7 passed.
 
