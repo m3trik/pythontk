@@ -541,10 +541,21 @@ class LightRig(_LightRigInternal, LoggingMixin):
         checked (:meth:`_light`). The overrides are left as written.
 
         Raises:
-            ValueError: The payload is newer than this version reads, cannot be
-                upgraded (naming the cure), or a light is no version 2 light.
+            ValueError: The payload's version is no version (text, a fraction,
+                below 1) or newer than this version reads, it cannot be
+                upgraded (each naming the rig and the cure), or a light is no
+                version 2 light.
         """
         version = payload.get("version", 1)
+        if isinstance(version, float) and version.is_integer():
+            version = int(version)  # a whole number, as JSON Schema reads it
+        if type(version) is not int or version < 1:
+            label = name or payload.get("group") or "(unnamed)"
+            raise ValueError(
+                f'Light rig {label!r}: its "version" is {version!r}, which is no '
+                f"version: make it the number of the version it was saved as "
+                f"(1 to {cls.PAYLOAD_VERSION}) and load it again."
+            )
         if version > cls.PAYLOAD_VERSION:
             raise ValueError(
                 f"Light rig payload version {version} is newer than this "

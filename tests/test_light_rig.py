@@ -181,6 +181,23 @@ class TestTheDoor(_RigCase):
         with self.assertRaisesRegex(ValueError, '"host"'):
             self.Rig.normalize(_v1("unnamed_neutral"))
 
+    def test_a_version_that_is_no_number_is_refused_with_its_cure(self):
+        """A ``"version"`` written as text (or no whole number) is refused as
+        the door's other refusals are, naming the rig and the cure; it raised
+        a TypeError. Added: 2026-12-05"""
+        for version in ("2", "1", None, 1.5, True, 0):
+            with self.subTest(version=version):
+                with self.assertRaises(ValueError) as caught:
+                    self.Rig.normalize({"version": version, "group": "G", "lights": []}, name="studio")
+                said = str(caught.exception)
+                self.assertIn("'studio'", said)
+                self.assertIn(repr(version), said)
+                self.assertIn('"version"', said)
+        with self.assertRaises(ValueError) as caught:
+            self.Rig.normalize({"version": "2", "group": "G", "lights": []})
+        self.assertIn("'G'", str(caught.exception))
+        self.assertEqual(self.Rig.normalize({"version": 2.0, "lights": []})["version"], 2)
+
 
 class TestLibraryAndRecord(_RigCase):
     def test_save_records_the_scene_rig_and_edits_read_as_edited(self):

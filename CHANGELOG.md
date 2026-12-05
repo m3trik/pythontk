@@ -1,6 +1,9 @@
 # pythontk — Changelog
 
 ## 2026
+- **2026-12-05 -- Fixed: a rig whose version is no number is refused with its cure (`core_utils/engines/lighting/light_rig.py` `LightRig.normalize`, `load`, `apply`).** A `"version"` written as text raised a TypeError at the library's door. A version that is no whole number of 1 or more (text, `null`, a fraction, a bool, 0) is refused as the door's other refusals are, naming the rig and the cure (make it the version it was saved as, 1 to 2); a whole number written as a float (`2.0`) reads as that version.
+  - Tests: `tests/test_light_rig.py` `test_a_version_that_is_no_number_is_refused_with_its_cure` failed first; with `test_light_rig_payload` and `test_look_match`, 85 passed.
+
 - **2026-12-05 -- Fixed: no host light states a CylinderLight yet (`core_utils/engines/lighting/light_factors.json`; `light_statement.py` `LightStatement.TYPES`' comment).** Maya's `aiAreaLight` listed `CylinderLight` among what it states, through the rect's factor, unmeasured; the design has a cylinder join when a consumer builds it, and both hosts' adapters report one as not stated. It leaves `states`, so `to_statement(..., statement_type="CylinderLight")` is refused, naming the light and what it states; the table's `about` says when a cylinder joins.
   - Tests: `tests/test_light_factors.py` `test_a_cylinder_is_stated_by_no_host_light_yet` failed first; the lighting modules 123 passed.
 
