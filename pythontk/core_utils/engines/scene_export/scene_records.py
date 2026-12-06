@@ -1724,32 +1724,68 @@ class SceneRecords:
             "'<target>__<channel>' proxy's scale.x: transport, not content."
         ),
     )
+    #: The lighting the scene was approved under, by section (``renderer``,
+    #: ``environment``, ``keyLight``, ``lightmappedMaterials``): the
+    #: reference viewer's recipe (``HandoffRecord.RENDERING_POLICY``) with
+    #: the export's choices laid over it, stating only the settings the
+    #: file's content uses. Until 2026-12-05 it was the handoff's own
+    #: ``rendering`` section; a fact a tool acts on is a record, and the
+    #: handoff now only describes the file. The handoff's lighting rows say
+    #: what each setting means, so it has no row of its own.
+    RENDERING = RecordSpec(
+        "rendering",
+        Scope.DELIVERABLE,
+        1,
+        owner="Export",
+        description=(
+            "the lighting the scene was approved under, by section: the "
+            "reference viewer's recipe with the export's choices over it"
+        ),
+        # Restated from what each file holds (a setting only a lightmapped
+        # file uses goes with its lightmaps), the export's choices kept.
+        kind=Kind.DERIVED,
+        # The WebXR viewer lights a GLB by it, and Unity's importers set the
+        # tone mapping, the environment and the key light by it.
+        consumers=("glb", "unity"),
+        shape=(
+            "pythontk.core_utils.engines.scene_export.handoff_record",
+            "RenderingRecord",
+        ),
+        glb_verbatim=True,
+        assembly=(
+            "The lighting the scene was approved under, by section, each "
+            "setting a value alone; the lighting rows say what each means."
+        ),
+    )
     #: Version 2 (2026-10-14) added ``assembly`` and published ``rendering``
     #: in the carrier's own addresses. Version 3 (2026-10-20) is the shape
     #: every block keeps: the fundamentals at the top (``instructions``,
     #: ``assembly`` -- each part named as on every carrier, its ``data`` the
     #: addresses it reads -- and ``rendering``, its values alone, their
     #: meaning in the lighting rows' specs) and the rest under ``extras``
-    #: (``source``), where a later addition needs no new version. Which block
-    #: describes a file is the node it rides, never its version: a referenced
-    #: module's block -- a version-1 one says the maps are not embedded and
-    #: that ``intensity`` is a multiplier to apply -- describes that module
-    #: alone, whichever is newer.
+    #: (``source``), where a later addition needs no new version. Version 4
+    #: (2026-12-05) is the note at the head of each file: it describes the
+    #: file and holds no fact a tool acts on (the lighting is the
+    #: ``rendering`` record), and lists each record the file holds by name
+    #: and size (``records``) and what was left out (``left_out``). An FBX
+    #: holds it in its header (``SceneInfo``), a GLB in ``asset.extras``, a
+    #: USD in its root layer's ``customLayerData``; a file written before
+    #: holds it on its carrier node, or in a GLB's root ``extras``. Which
+    #: block describes a file is where it rides, never its version: a
+    #: referenced module's block describes that module alone.
     HANDOFF = RecordSpec(
         "handoff",
         Scope.DELIVERABLE,
-        3,
+        4,
         owner="Export",
         description=(
-            "the standalone-reader contract: the approved scene part by part "
-            "and the lighting it was approved under"
+            "the note: what the file is, the approved scene part by part, "
+            "each record it holds by name and size, and what was left out"
         ),
         kind=Kind.DERIVED,
-        # The GLB build reads the FBX's to state the GLB's, and the glTF
-        # runtimes the GLB's. Unity lights with its pipeline's own Lit and
-        # reads its 'rendering' renderer section: the look the file was
-        # approved under.
-        consumers=("glb", "unity"),
+        # The GLB build reads the FBX's to state the GLB's. No tool acts on
+        # it: what one acts on is a record.
+        consumers=("glb",),
         shape=(
             "pythontk.core_utils.engines.scene_export.handoff_record",
             "HandoffBlock",
@@ -3070,8 +3106,8 @@ class SceneRecords:
             "description": (
                 "What a GLB holds, each under its record's key: each record "
                 "it carries as JSON text in the extras of its 'data_export' "
-                "node (the FBX's carrier, the same text), and the 'handoff' "
-                "block in its root extras."
+                "node (the FBX's carrier, the same text), and its note "
+                "('handoff') in the extras of its 'asset'."
             ),
             "properties": blocks,
         }

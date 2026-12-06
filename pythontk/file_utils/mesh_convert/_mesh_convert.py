@@ -484,13 +484,13 @@ class MeshConvert(HelpMixin):
                            embedded-media extraction goes to a temp store
                            removed when the call returns, unless these name
                            ``--fbx-temp-dir`` themselves.
-            sidecar:       A handoff block (``HandoffRecord.block("glb", ...)``) to embed in
-                           place of the one the FBX's own ``handoff`` record
-                           implies; ``None`` -- every export -- reads it off
-                           the file, so the GLB says what its FBX says, and a
-                           file with no record gets none. An envelope (an
-                           older host's ``{"source", "handoff", "sections"}``)
-                           gives its handoff; its sections are no longer read
+            sidecar:       A note (``HandoffRecord.block("glb", ...)``) to embed in
+                           place of the one the FBX's own note implies;
+                           ``None`` -- every export -- reads it off the file,
+                           so the GLB says what its FBX says, and a file with
+                           no note gets none. An envelope (an older host's
+                           ``{"source", "handoff", "sections"}``) gives its
+                           note; its sections are no longer read
                            -- the FBX's ``materials`` record states every
                            material.
             rendering:     The export's choices over the lighting recipe
@@ -828,9 +828,9 @@ class MeshConvert(HelpMixin):
         ``data_export`` carrier and each baked object's ``lightmapInfo``
         marker. The build consumes them -- the materials stated, the
         lightmaps bound, the clips joined -- and states each in glTF's own
-        terms (the materials, ``extras.handoff`` and the records), so
-        what remains is a repeat, and a record of another file: the handoff
-        it held describes the FBX. Run last, once every pass has read them.
+        terms (the materials, its note and the records), so what remains is
+        a repeat, and a record of another file: the note it held describes
+        the FBX. Run last, once every pass has read them.
 
         Removes every record of a carrier node and the marker from every
         other node, and the converter's own notes with them -- what a host
@@ -882,8 +882,8 @@ class MeshConvert(HelpMixin):
     @classmethod
     def embed_glb_handoff(cls, edit: "GlbEdit", handoff: Mapping[str, Any]) -> None:
         """Write *handoff* (``HandoffRecord.block("glb", ...)``) as the open GLB's
-        ``extras.handoff``, name the records the file carries
-        in it (:meth:`_finish_glb_handoff`), and stamp this pipeline in
+        note, at its head (``asset.extras.handoff``), name the records the file
+        carries in it (:meth:`_finish_glb_handoff`), and stamp this pipeline in
         ``asset.generator``.
 
         Parameters:
@@ -894,7 +894,9 @@ class MeshConvert(HelpMixin):
 
     @classmethod
     def read_glb_handoff(cls, glb: GlbTarget) -> Optional[Dict[str, Any]]:
-        """The handoff block a GLB carries (``extras.handoff``), or ``None``.
+        """The note a GLB carries (``HandoffRecord.glb_note``: at its head,
+        ``asset.extras.handoff``, else at the root of a file written before),
+        or ``None``.
 
         What a downstream tool (or a test) calls to get the file's account of
         itself back out with no side files. Reads only the JSON chunk; the
@@ -929,7 +931,7 @@ class MeshConvert(HelpMixin):
             A report dict, always carrying ``ok`` (bool), ``problems`` (the
             findings that made ``ok`` False) and ``notes`` (observations that
             did not), plus what was inspected: ``handoff`` (``version`` and
-            ``source`` of ``extras.handoff``, or ``None``), ``orm`` (per
+            ``source`` of its note, ``HandoffRecord.glb_note``, or ``None``), ``orm`` (per
             :meth:`suspect_orm_materials`, when it found a destructive
             packing), ``animation`` (clip counts, rate and default clip, when
             the file carries that block), ``extensions`` (``required`` /
@@ -1058,8 +1060,12 @@ class MeshConvert(HelpMixin):
         return cls._sidecar._write_glb_handoff(edit, handoff)
 
     @classmethod
-    def _finish_glb_handoff(cls, edit: "GlbEdit") -> bool:
-        return cls._sidecar._finish_glb_handoff(edit)
+    def _finish_glb_handoff(
+        cls,
+        edit: "GlbEdit",
+        rendering: Optional[Mapping[str, Mapping[str, Any]]] = None,
+    ) -> bool:
+        return cls._sidecar._finish_glb_handoff(edit, rendering)
 
     _requirement_note = staticmethod(_Sidecar._requirement_note)
 

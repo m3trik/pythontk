@@ -266,19 +266,43 @@ class TestPackage(unittest.TestCase):
         self.assertEqual(read["media"], {"beep.wav": hashlib.sha256(b"RIFF....WAVE").hexdigest()})
         self.assertEqual(read["cues"], audio["cues"])
 
-    def test_the_handoff_describes_the_package_its_source_and_lighting_kept(self):
-        """The scene's carrier holds the FBX's handoff; the package's states
-        the package (``HandoffRecord.CARRIERS["usd"]``), naming the records it
-        holds, as the FBX's names the FBX's."""
+    def test_the_note_at_the_head_describes_the_package_its_source_kept(self):
+        """The scene's carrier holds the FBX's note; the package states its
+        own at the head of its root layer (``customLayerData``), naming the
+        records the prim holds by size (``HandoffRecord.CARRIERS["usd"]``),
+        its source and what was left out kept; the prim holds no copy, and the
+        ``rendering`` record rides as the FBX holds it. Added: 2026-12-05"""
+        from pxr import Sdf
+
         layer = self._layer()
         source = {"application": "Modeler", "version": "1.0", "scene": "crate.scene"}
-        rendering = {"environment": {"intensity": 0.5}}
-        fbx = ptk.HandoffRecord.block("fbx", _texts(lods=LODS), source, rendering)
-        ptk.UsdDelivery.package(layer, self.package, _texts(lods=LODS, handoff=fbx))
+        held = {
+            "lods": LODS,
+            "rendering": ptk.HandoffRecord.rendering_record(
+                {"environment": {"intensity": 0.5}}, {"lods": LODS}
+            ),
+        }
+        left_out = ["audio: excluded by the exporter's settings"]
+        fbx = ptk.HandoffRecord.block("fbx", held, source, left_out)
+        ptk.UsdDelivery.package(layer, self.package, _texts(**held, handoff=fbx))
         read = ptk.UsdDelivery.records(self.package)
-        self.assertEqual(read["handoff"], ptk.HandoffRecord.block("usd", {"lods": LODS}, source, rendering))
-        self.assertIn("userProperties:", read["handoff"]["instructions"])
-        self.assertEqual(read["lods"], LODS)
+        self.assertEqual(read, held, "the prim holds the records, no note")
+        note = ptk.UsdDelivery.note(self.package)
+        self.assertEqual(note, ptk.HandoffRecord.block("usd", held, source, left_out))
+        self.assertIn("userProperties:", note["instructions"])
+        root = Sdf.Layer.FindOrOpen(self.package)
+        self.assertEqual(
+            json.loads(root.customLayerData[ptk.HandoffRecord.KEY]), note, "at the head"
+        )
+
+    def test_a_package_written_before_states_its_note_on_the_prim(self):
+        """A package written before the note moved to the head holds it on
+        the ``data_export`` prim: read there. Added: 2026-12-05"""
+        layer = self._layer(name="written_before.usda")
+        note = ptk.HandoffRecord.block("usd", {"lods": LODS})
+        UsdLayers.author_records(layer, "/crate/data_export", _texts(lods=LODS, handoff=note))
+        self.assertEqual(ptk.UsdDelivery.note(layer), note)
+        self.assertIsNone(ptk.UsdDelivery.note(self._layer(name="plain.usda")))
 
     def test_a_file_outside_the_layers_folder_is_brought_in_under_the_name_the_layer_then_gives_it(self):
         from pxr import Usd
@@ -482,6 +506,22 @@ class TestRecords(unittest.TestCase):
         path = self._layer("data_export")
         UsdLayers.author_records(path, "/delivery/data_export", {"lods": "not json", "audio": ""})
         self.assertEqual(ptk.UsdDelivery.records(path), {})
+
+    def test_a_reader_says_what_the_stage_holds_against_its_note(self):
+        """``UsdDelivery.report``, ``FbxMedia.report``'s twin: a plain stage,
+        a record its note names and it lacks, and records with no note.
+        Added: 2026-12-06"""
+        from pxr import Sdf
+
+        path = self._layer("data_export", "crate")
+        self.assertEqual(ptk.UsdDelivery.report(path), [ptk.HandoffRecord.PLAIN])
+        UsdLayers.author_records(path, "/delivery/data_export", _texts(lods=LODS))
+        self.assertEqual(ptk.UsdDelivery.report(path), [ptk.HandoffRecord.UNNOTED])
+        layer = Sdf.Layer.FindOrOpen(path)
+        note = ptk.HandoffRecord.block("usd", {"lods": LODS, "audio": self.AUDIO})
+        layer.customLayerData = dict(layer.customLayerData, handoff=json.dumps(note))
+        layer.Save()
+        self.assertEqual(ptk.UsdDelivery.report(path), [f"audio: {ptk.HandoffRecord.MISSING}"])
 
     def test_a_file_that_is_no_stage_is_refused_by_name(self):
         path = os.path.join(self.out, "empty.usda")

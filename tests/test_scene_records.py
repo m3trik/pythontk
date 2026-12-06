@@ -426,15 +426,32 @@ class TestContracts(SceneRecordsCase):
     def test_a_glb_carries_a_records_block_under_the_records_key(self):
         """One name per record in every file (2026-10-20): the block a GLB
         carries is the record's, under its key -- ``render_effects`` among them
-        since its v2 (2026-11-05), the record itself."""
+        since its v2 (2026-11-05), the record itself, and ``rendering``, the
+        lighting the scene was approved under, since 2026-12-05."""
         records = SR.glb_records()
         self.assertEqual(
             [s.key for s in records],
-            ["animation", "audio", "lightmaps", "shadows", "articulation", "render_effects"],
+            [
+                "animation",
+                "audio",
+                "lightmaps",
+                "shadows",
+                "articulation",
+                "render_effects",
+                "rendering",
+            ],
         )
         self.assertEqual(
             records,
-            [SR.SHOTS, SR.AUDIO, SR.LIGHTMAPS, SR.SHADOWS, SR.ARTICULATION, SR.VISIBILITY],
+            [
+                SR.SHOTS,
+                SR.AUDIO,
+                SR.LIGHTMAPS,
+                SR.SHADOWS,
+                SR.ARTICULATION,
+                SR.VISIBILITY,
+                SR.RENDERING,
+            ],
         )
         self.assertTrue(all(s.scope is Scope.DELIVERABLE for s in records))
         # Each as it stands (``glb_verbatim``): the one way a GLB carries one.
@@ -1270,8 +1287,8 @@ class TestMigrate(SceneRecordsCase):
         self.assertIsNone(DictStore.read(Scope.DELIVERABLE, "lightmap_metadata"))
 
     def test_an_export_commit_migrates_first(self):
-        """The writes and the handoff see current keys alone: a scene written
-        before the rename ships no record twice, nor a handoff naming a key no
+        """The writes and the note see current keys alone: a scene written
+        before the rename ships no record twice, nor a note naming a key no
         reader reads."""
         self._stored(
             Scope.DELIVERABLE, "visibility_tracks", {"version": 1, "tracks": [1]}
@@ -1281,7 +1298,7 @@ class TestMigrate(SceneRecordsCase):
         self.assertEqual(SR.VISIBILITY.load(DictStore)["tracks"], [1])
         self.assertEqual(
             _records(SR.HANDOFF.load(DictStore)),
-            ["data_export.animation", "data_export.render_effects"],
+            ["animation", "render_effects", "rendering"],
         )
 
     def test_a_failed_migration_costs_the_export_nothing(self):
@@ -1443,15 +1460,9 @@ class TestLeftoverCarriers(unittest.TestCase):
 # -- the handoff --------------------------------------------------------------------
 
 
-def _records(block):
-    """The ``data_export`` records an FBX handoff block names, by address."""
-    return sorted(
-        {
-            row["data"][0]
-            for row in block["assembly"]
-            if row["data"] and row["data"][0].startswith("data_export.")
-        }
-    )
+def _records(note):
+    """The records an FBX's note names (its ``records``), by key."""
+    return sorted(note["records"])
 
 
 class TestHandoff(SceneRecordsCase):
@@ -1616,10 +1627,10 @@ class TestTransientRecords(SceneRecordsCase):
         self.assertEqual(snap.scene_wide, {"materials": None})
         snap.commit(DictStore)
         self.assertIsNotNone(SR.MATERIALS.load(DictStore), "the write carries it")
-        self.assertIn("data_export.materials", _records(SR.HANDOFF.load(DictStore)))
+        self.assertIn("materials", _records(SR.HANDOFF.load(DictStore)))
         snap.restore_scene_wide(DictStore)
         self.assertIsNone(SR.MATERIALS.load(DictStore), "the scene never holds it")
-        self.assertNotIn("data_export.materials", _records(SR.HANDOFF.load(DictStore)))
+        self.assertNotIn("materials", _records(SR.HANDOFF.load(DictStore)))
         self.assertIsNotNone(SR.SHOTS.load(DictStore), "the scene's own records stay")
 
     def test_a_carrier_the_write_alone_needed_is_discarded(self):
@@ -1757,7 +1768,7 @@ class TestSnapshot(SceneRecordsCase):
         )
         self.assertIsNone(snap.record(SR.LIGHTMAPS))
 
-    def test_commit_writes_once_clears_the_empty_and_stamps_the_handoff(self):
+    def test_commit_writes_once_clears_the_empty_and_states_the_note(self):
         SR.LIGHTMAPS.save(DictStore, {"objects": [1]})  # stale, about to be cleared
         snap = ExportSnapshot.assemble(
             PRODUCERS, ExportContext(source={"application": "test"})
@@ -1767,34 +1778,26 @@ class TestSnapshot(SceneRecordsCase):
             SR.LIGHTMAPS.load(DictStore), "a producer with nothing to say clears"
         )
         self.assertEqual(SR.SHOTS.load(DictStore)["shots"][0]["clip"], "A")
-        handoff = SR.HANDOFF.load(DictStore)
-        self.assertEqual(
-            _records(handoff),
-            ["data_export.animation", "data_export.render_effects"],
-        )
-        self.assertEqual(handoff["extras"]["source"], {"application": "test"})
+        note = SR.HANDOFF.load(DictStore)
+        self.assertEqual(_records(note), ["animation", "render_effects", "rendering"])
+        self.assertEqual(note["extras"]["source"], {"application": "test"})
         self.assertIsNone(written[SR.LIGHTMAPS.key])
         self.assertIn("handoff", written)
 
-    def test_the_handoff_publishes_the_exports_lighting_choices(self):
+    def test_the_rendering_record_publishes_the_exports_lighting_choices(self):
         """What the export decided about the lighting recipe (a baked-reflection
-        level) is an input: the stamped handoff carries it,
-        merged the way the GLB's envelope merges it -- as the file's records
-        use the recipe (a lightmapped material's level, where it carries
-        lightmaps). Added: 2026-09-21"""
+        level) is an input: the ``rendering`` record carries it over the
+        recipe, as the file's records use it (a lightmapped material's level,
+        where it carries lightmaps), and reads it back as the export's
+        choice. Added: 2026-09-21"""
         rendering = {"lightmappedMaterials": {"envMapIntensity": 0.5}}
         producers = {**PRODUCERS, SR.LIGHTMAPS: _scoped_lightmaps}
         ExportSnapshot.assemble(producers, ExportContext(rendering=rendering)).commit(
             DictStore
         )
-        published = SR.HANDOFF.load(DictStore)["rendering"]
-        self.assertEqual(
-            published,
-            HandoffRecord.rendering_policy(
-                rendering, DictStore.channels(Scope.DELIVERABLE)
-            ),
-        )
+        published = SR.RENDERING.load(DictStore)
         self.assertEqual(published["lightmappedMaterials"]["envMapIntensity"], 0.5)
+        self.assertEqual(HandoffRecord.overrides(published), rendering)
 
     def test_the_same_context_produces_the_same_records_twice(self):
         """Re-running an assembly is harmless by construction -- the defect the
@@ -2015,7 +2018,7 @@ class TestSnapshot(SceneRecordsCase):
     def test_publish_is_the_one_call_authoring_time_commit(self):
         """A tool republishing its own record hands payloads (or records, or a
         falsy value to clear) and gets the same commit an export makes -- the
-        handoff restamped included."""
+        note stated again included."""
         snap = ExportSnapshot.publish(
             DictStore,
             {
@@ -2028,13 +2031,13 @@ class TestSnapshot(SceneRecordsCase):
         self.assertEqual(SR.SHADOWS.load(DictStore)["version"], SR.SHADOWS.version)
         self.assertEqual(
             _records(SR.HANDOFF.load(DictStore)),
-            ["data_export.lightmaps", "data_export.shadows"],
+            ["lightmaps", "rendering", "shadows"],
         )
         ExportSnapshot.publish(DictStore, {SR.LIGHTMAPS: None})
         self.assertIsNone(SR.LIGHTMAPS.load(DictStore))
         self.assertEqual(
             _records(SR.HANDOFF.load(DictStore)),
-            ["data_export.shadows"],
+            ["rendering", "shadows"],
         )
 
     def test_channels_and_summary(self):

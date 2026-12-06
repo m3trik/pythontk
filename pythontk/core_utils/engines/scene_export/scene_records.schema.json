@@ -134,13 +134,22 @@
       ],
       "x-in-frame": false
     },
-    "handoff": {
-      "description": "the standalone-reader contract: the approved scene part by part and the lighting it was approved under",
-      "$ref": "#/$defs/HandoffBlock",
-      "x-version": 3,
+    "rendering": {
+      "description": "the lighting the scene was approved under, by section: the reference viewer's recipe with the export's choices over it",
+      "$ref": "#/$defs/RenderingRecord",
+      "x-version": 1,
       "x-readers": [
         "glb",
         "unity"
+      ],
+      "x-in-frame": false
+    },
+    "handoff": {
+      "description": "the note: what the file is, the approved scene part by part, each record it holds by name and size, and what was left out",
+      "$ref": "#/$defs/HandoffBlock",
+      "x-version": 4,
+      "x-readers": [
+        "glb"
       ],
       "x-in-frame": false
     }
@@ -1669,6 +1678,35 @@
         "tracks"
       ]
     },
+    "RenderingRecord": {
+      "type": "object",
+      "description": "The ``rendering`` record: the lighting the scene was approved under, by section (:meth:`HandoffRecord.rendering_record`) -- the reference viewer's recipe (:attr:`HandoffRecord.RENDERING_POLICY`) with the export's choices laid over it, the settings the file's content uses.",
+      "properties": {
+        "version": {
+          "type": "integer",
+          "description": "The record's schema version (SceneRecords.RENDERING.version)."
+        },
+        "renderer": {
+          "type": "object",
+          "description": "The tone mapping: {setting: value}, each value a number, a vector of numbers (colors linear RGB) or an identifier; the note's lighting rows say what each means."
+        },
+        "environment": {
+          "type": "object",
+          "description": "The ambient and reflected light: {setting: value}, each value a number, a vector of numbers (colors linear RGB) or an identifier; the note's lighting rows say what each means."
+        },
+        "keyLight": {
+          "type": "object",
+          "description": "The one directional light: {setting: value}, each value a number, a vector of numbers (colors linear RGB) or an identifier; the note's lighting rows say what each means."
+        },
+        "lightmappedMaterials": {
+          "type": "object",
+          "description": "How a lightmapped surface is lit: {setting: value}, each value a number, a vector of numbers (colors linear RGB) or an identifier; the note's lighting rows say what each means; absent in a file without lightmaps."
+        }
+      },
+      "required": [
+        "version"
+      ]
+    },
     "HandoffPart": {
       "type": "object",
       "description": "One part of the approved scene: where the file holds it and what it makes of the scene.",
@@ -1682,7 +1720,7 @@
           "items": {
             "type": "string"
           },
-          "description": "Where the file holds it, in its carrier's addresses ('data_export.lightmaps', 'rendering.keyLight'); empty for the file's own content."
+          "description": "Where the file holds it, in its carrier's addresses ('data_export.lightmaps', 'data_export.rendering.keyLight'); empty for the file's own content."
         },
         "spec": {
           "type": "string",
@@ -1728,15 +1766,15 @@
     },
     "HandoffBlock": {
       "type": "object",
-      "description": "The ``handoff`` block: how to read the file, the approved scene part by part, and the lighting it was approved under (:meth:`HandoffRecord.block`).",
+      "description": "The ``handoff`` note: how to read the file, the approved scene part by part, each record it holds by name and size, and what was left out (:meth:`HandoffRecord.block`). It describes; no tool acts on it.",
       "properties": {
         "version": {
           "type": "integer",
-          "description": "The block's schema version (HandoffRecord.VERSION)."
+          "description": "The note's schema version (HandoffRecord.VERSION)."
         },
         "instructions": {
           "type": "string",
-          "description": "How to read the file and its blocks, for a reader holding nothing else."
+          "description": "How to read the file and its records, for a reader holding nothing else."
         },
         "assembly": {
           "type": "array",
@@ -1745,12 +1783,16 @@
           },
           "description": "The approved scene, part by part, then the lighting."
         },
-        "rendering": {
+        "records": {
           "type": "object",
-          "additionalProperties": {
-            "type": "object"
+          "description": "Each record the file holds, by key: the size of its JSON text in bytes (UTF-8), null where the writer had its key alone; empty while the records are not known yet."
+        },
+        "left_out": {
+          "type": "array",
+          "items": {
+            "type": "string"
           },
-          "description": "The lighting recipe by section -- {section: {setting: value}}, each value a number, a vector of numbers (colors linear RGB) or an identifier -- the settings this file's content uses (one without lightmaps states none of the lightmapped materials'); the assembly's lighting rows say what each means."
+          "description": "What the file leaves out of the scene it was written from, each '<part>: <why>'; empty when nothing was."
         },
         "extras": {
           "$ref": "#/$defs/HandoffExtras",
@@ -1761,12 +1803,13 @@
         "version",
         "instructions",
         "assembly",
-        "rendering"
+        "records",
+        "left_out"
       ]
     },
     "GlbExtras": {
       "type": "object",
-      "description": "What a GLB holds, each under its record's key: each record it carries as JSON text in the extras of its 'data_export' node (the FBX's carrier, the same text), and the 'handoff' block in its root extras.",
+      "description": "What a GLB holds, each under its record's key: each record it carries as JSON text in the extras of its 'data_export' node (the FBX's carrier, the same text), and its note ('handoff') in the extras of its 'asset'.",
       "properties": {
         "animation": {
           "description": "shot definitions -- per shot its clip name, the name of the file's take for it, and what a clip cannot hold: its description and its metadata -- and the scene's frame rate (a scene that animates and declares no shot states the rate alone); the clip name is the join key to the imported animation clip",
@@ -1825,13 +1868,21 @@
             "verifier"
           ]
         },
-        "handoff": {
-          "description": "the standalone-reader contract: the approved scene part by part and the lighting it was approved under",
-          "$ref": "#/$defs/HandoffBlock",
-          "x-version": 3,
+        "rendering": {
+          "description": "the lighting the scene was approved under, by section: the reference viewer's recipe with the export's choices over it",
+          "$ref": "#/$defs/RenderingRecord",
+          "x-version": 1,
           "x-readers": [
             "glb",
             "unity"
+          ]
+        },
+        "handoff": {
+          "description": "the note: what the file is, the approved scene part by part, each record it holds by name and size, and what was left out",
+          "$ref": "#/$defs/HandoffBlock",
+          "x-version": 4,
+          "x-readers": [
+            "glb"
           ]
         }
       }

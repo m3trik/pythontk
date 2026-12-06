@@ -622,9 +622,9 @@ class _Fbx2Gltf:
                     else:
                         if report is not None:
                             report["materials"] = written
-                # The handoff: the caller's, else the one the FBX's own record
-                # implies -- its source and lighting, in this file's
-                # addresses. It names the blocks the file carries once every
+                # The note: the caller's, else the one the FBX's own implies
+                # -- its source and what it left out, in this file's
+                # addresses. It names the records the file holds once every
                 # pass has run (the tail of this session).
                 try:
                     self._mc._sidecar._warn_destructive_orms(
@@ -639,7 +639,7 @@ class _Fbx2Gltf:
                     handoff = (
                         self._mc._sidecar._handoff_of(sidecar)
                         if sidecar
-                        else self._mc._sidecar._fbx_handoff(edit.gltf, rendering)
+                        else self._mc._sidecar._fbx_note(edit.gltf, src_abs)
                     )
                     if handoff:
                         # Named last, once every pass has added its block
@@ -950,7 +950,7 @@ class _Fbx2Gltf:
                         report["lightmap_manifest"] = SceneRecords.glb_block(
                             edit.gltf, SceneRecords.LIGHTMAPS
                         )
-                    self._mc._finish_glb_handoff(edit)
+                    self._mc._finish_glb_handoff(edit, rendering)
                     stripped = self._mc.strip_fbx_records(edit.gltf)
                 except Exception as exc:  # noqa: BLE001
                     logger.warning("GLB record strip skipped: %s", exc)

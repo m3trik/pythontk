@@ -30,13 +30,16 @@ export const SHADOWS = Object.freeze({ key: 'shadows', version: 4, since: 'pytho
 export const ARTICULATION = Object.freeze({ key: 'articulation', version: 2, since: '' });
 /** The `render_effects` record. @type {Readonly<GlbRecord>} */
 export const VISIBILITY = Object.freeze({ key: 'render_effects', version: 2, since: '' });
-/** The `handoff` record. @type {Readonly<GlbRecord>} */
-export const HANDOFF = Object.freeze({ key: 'handoff', version: 3, since: '' });
-/** Every record a GLB carries on its data_export node (CARRIER), the
- * handoff aside. @type {ReadonlyArray<Readonly<GlbRecord>>} */
-export const RECORDS = Object.freeze([SHOTS, AUDIO, LIGHTMAPS, SHADOWS, ARTICULATION, VISIBILITY]);
-/** Every record above, for a pass over all of them. @type {ReadonlyArray<Readonly<GlbRecord>>} */
-export const BLOCKS = Object.freeze([SHOTS, AUDIO, LIGHTMAPS, SHADOWS, ARTICULATION, VISIBILITY, HANDOFF]);
+/** The `rendering` record. @type {Readonly<GlbRecord>} */
+export const RENDERING = Object.freeze({ key: 'rendering', version: 1, since: '' });
+/** Every record a GLB carries on its data_export node (CARRIER).
+ * @type {ReadonlyArray<Readonly<GlbRecord>>} */
+export const RECORDS = Object.freeze([SHOTS, AUDIO, LIGHTMAPS, SHADOWS, ARTICULATION, VISIBILITY, RENDERING]);
+/** The note of a GLB written before the lighting became a record
+ * (RENDERING), at its root extras: it states the lighting under
+ * `rendering` at this version (HandoffRecord.RELEASED_LIGHTING).
+ * @type {Readonly<GlbRecord>} */
+export const RELEASED_LIGHTING = Object.freeze({ key: 'handoff', version: 3, since: '' });
 /** Root-extras keys of blocks a GLB written before these carries, which
  * nothing reads (SceneRecords.RETIRED_BLOCKS): a file holding one is
  * re-exported. @type {ReadonlyArray<string>} */
@@ -328,39 +331,17 @@ export const LIGHTMAP_UV_SET = 1;
  * @property {number} weight The emission's weight in this state, 0..1 (0: off).
  */
 
-/* ------------ the `HandoffBlock` block, declared in pythontk ------------ */
+/* ------------ the `RenderingRecord` block, declared in pythontk ------------ */
 
 /**
- * The `handoff` block: how to read the file, the approved scene part by
- * part, and the lighting it was approved under
- * (:meth:`HandoffRecord.block`).
- * @typedef {object} HandoffBlock
- * @property {number} version The block's schema version (HandoffRecord.VERSION).
- * @property {string} instructions How to read the file and its blocks, for a reader holding nothing else.
- * @property {HandoffPart[]} assembly The approved scene, part by part, then the lighting.
- * @property {Object<string, object>} rendering The lighting recipe by section -- {section: {setting: value}}, each value a number, a vector of numbers (colors linear RGB) or an identifier -- the settings this file's content uses (one without lightmaps states none of the lightmapped materials'); the assembly's lighting rows say what each means.
- * @property {HandoffExtras} [extras] What a reader may ignore; absent when there is nothing to say.
- */
-
-/**
- * One part of the approved scene: where the file holds it and what it makes
- * of the scene.
- * @typedef {object} HandoffPart
- * @property {string} part The part: 'geometry', 'materials', a record's key, or a lighting setting's name.
- * @property {string[]} data Where the file holds it, in its carrier's addresses ('data_export.lightmaps', 'rendering.keyLight'); empty for the file's own content.
- * @property {string} spec What the part makes of the approved scene, field by field.
- */
-
-/**
- * What a reader may ignore.
- * @typedef {object} HandoffExtras
- * @property {HandoffSource} [source] Where the file came from.
- */
-
-/**
- * Where the file came from: provenance, never identity.
- * @typedef {object} HandoffSource
- * @property {string} application The application that wrote it, by its lowercase name.
- * @property {string} [version] That application's version.
- * @property {string} [scene] The scene file it was written from.
+ * The `rendering` record: the lighting the scene was approved under, by
+ * section (:meth:`HandoffRecord.rendering_record`) -- the reference viewer's
+ * recipe (:attr:`HandoffRecord.RENDERING_POLICY`) with the export's choices
+ * laid over it, the settings the file's content uses.
+ * @typedef {object} RenderingRecord
+ * @property {number} version The record's schema version (SceneRecords.RENDERING.version).
+ * @property {object} [renderer] The tone mapping: {setting: value}, each value a number, a vector of numbers (colors linear RGB) or an identifier; the note's lighting rows say what each means.
+ * @property {object} [environment] The ambient and reflected light: {setting: value}, each value a number, a vector of numbers (colors linear RGB) or an identifier; the note's lighting rows say what each means.
+ * @property {object} [keyLight] The one directional light: {setting: value}, each value a number, a vector of numbers (colors linear RGB) or an identifier; the note's lighting rows say what each means.
+ * @property {object} [lightmappedMaterials] How a lightmapped surface is lit: {setting: value}, each value a number, a vector of numbers (colors linear RGB) or an identifier; the note's lighting rows say what each means; absent in a file without lightmaps.
  */

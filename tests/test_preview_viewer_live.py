@@ -2282,12 +2282,8 @@ class TestPreviewViewerLive(unittest.TestCase):
         if exposure is not None:
             rendering["renderer"] = {"toneMappingExposure": exposure}
         if rendering:
-            gltf["extras"] = {
-                ptk.HandoffRecord.KEY: {
-                    "version": ptk.HandoffRecord.VERSION,
-                    "rendering": rendering,
-                }
-            }
+            spec = ptk.SceneRecords.RENDERING
+            gltf["extras"] = {spec.key: dict(rendering, version=spec.version)}
         path = self._write(gltf, uvs=True)
         media = ptk.SceneRecords.GLB_MEDIA
         encode, stated = ptk.ImgUtils.encode_hdr_exr_pixels, media.exr

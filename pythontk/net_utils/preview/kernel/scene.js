@@ -8,7 +8,7 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { readBlock, recordsOf } from './extras.js';
-import { HANDOFF } from './records.js';
+import { RELEASED_LIGHTING, RENDERING } from './records.js';
 
 export const renderer = new THREE.WebGLRenderer({ antialias: true });
 renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
@@ -113,7 +113,7 @@ export const DEFAULT_PROBE_INTENSITY = 1;
 
 // The rig this page renders with. The values above are what it FALLS BACK to;
 // the live ones come from the deliverable itself, which publishes the whole
-// recipe as `extras.handoff.rendering`. That direction matters: the asset
+// recipe as its `rendering` record. That direction matters: the asset
 // carries no lights, so the policy is part of the hand-off, and while the
 // viewer defined its own numbers the published recipe could only be kept
 // honest by a test pinning the two spellings together. Now the file is the
@@ -133,8 +133,16 @@ export function readExtras(gltf, block) {
   return readBlock(recordsOf(gltf.parser?.json), block);
 }
 
-// Reads `extras.handoff.rendering`, written by MeshConvert.embed_glb_handoff.
-// Every field this reads is taken only if it is a finite NUMBER: the policy's
+// The lighting a loaded file was approved under, by section (pythontk
+// HandoffRecord.glb_rendering): its `rendering` record, else -- a file written
+// before the lighting became a record -- its note's (RELEASED_LIGHTING, at the
+// root extras); null where it states neither.
+export function renderingOf(gltf) {
+  const held = recordsOf(gltf.parser?.json);
+  return readBlock(held, RENDERING) ?? readBlock(held, RELEASED_LIGHTING)?.rendering ?? null;
+}
+
+// Reads renderingOf, written by MeshConvert's GLB build. Every field this reads is taken only if it is a finite NUMBER: the policy's
 // names (`reflectionNormalization: 'lightmapLuma'` and the like) state what
 // this page implements by construction, and a GLB published before the policy
 // was values alone carried prose there -- a viewer that assigned a string to
@@ -142,7 +150,7 @@ export function readExtras(gltf, block) {
 // GLB that publishes no policy -- older than it, or from another producer --
 // simply keeps the fallbacks.
 export function readRenderingPolicy(gltf) {
-  const published = readExtras(gltf, HANDOFF)?.rendering;
+  const published = renderingOf(gltf);
   const num = (value, fallback) =>
     (typeof value === 'number' && isFinite(value) ? value : fallback);
   // Falling back through POLICY_FALLBACK rather than through the constants

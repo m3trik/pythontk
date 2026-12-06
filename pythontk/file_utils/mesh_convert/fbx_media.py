@@ -67,6 +67,7 @@ from typing import (
     Tuple,
 )
 
+from pythontk.core_utils.engines.scene_export.handoff_record import HandoffRecord
 from pythontk.core_utils.engines.scene_export.material_record import MaterialFamilies
 from pythontk.core_utils.engines.scene_export.scene_records import Scope, SceneRecords
 from pythontk.core_utils.engines.scene_export.scene_store import SceneStoreBase
@@ -1934,6 +1935,135 @@ class FbxMedia(_FbxMediaInternal):
             part = cls._write_part(target, version, roots, footer_id, magic)
         cls._promote(part, target)
         return report
+
+    @staticmethod
+    def _scene_info(roots: Iterable[_Record]) -> Optional[_Record]:
+        """The ``Properties70`` of the header's ``SceneInfo`` -- the rows a
+        writer states about the document (Maya's, Blender's: its application,
+        its URLs) -- ``None`` where the header states none."""
+        for root in roots:
+            if root.name != b"FBXHeaderExtension":
+                continue
+            for info in root.children:
+                if info.name != b"SceneInfo":
+                    continue
+                for block in info.children:
+                    if block.name == b"Properties70":
+                        return block
+        return None
+
+    @classmethod
+    def note(cls, path: str) -> Optional[Dict[str, Any]]:
+        """The note the FBX holds (``HandoffRecord``): the header's
+        ``SceneInfo`` property of its name, else -- a file written before the
+        note moved to the head -- the scene's own carrier's record of that
+        name (:meth:`record`). ``None`` where it holds neither.
+
+        Raises:
+            ValueError: *path* is not a binary FBX this reader can parse.
+        """
+        key = SceneRecords.HANDOFF.key
+        with (
+            open(path, "rb") as fh,
+            mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ) as buf,
+        ):
+            _version, roots, _fid, _magic = cls._load(buf)
+            props = cls._scene_info(roots)
+            for row in props.children if props is not None else ():
+                head = cls._scalars(row)
+                if len(head) < 5 or head[0] != key.encode() or not isinstance(head[4], bytes):
+                    continue
+                try:
+                    found = json.loads(head[4].decode("utf-8"))
+                except (ValueError, UnicodeDecodeError):
+                    continue
+                if isinstance(found, dict):
+                    return found
+            held = cls._applied_channel(roots, key)
+        return held[1] if held is not None and isinstance(held[1], dict) else None
+
+    @classmethod
+    def report(cls, path: str) -> List[str]:
+        """What a reader says of the FBX at *path*: its note (:meth:`note`)
+        compared by name with the records it holds (:meth:`records`),
+        ``HandoffRecord.report`` -- nothing where it holds every record its
+        note names.
+
+        Raises:
+            ValueError: *path* is not a binary FBX this reader can parse.
+        """
+        return HandoffRecord.report(cls.note(path), cls.records(path))
+
+    @classmethod
+    def set_note(
+        cls, src: str, note: Mapping[str, Any], dst: Optional[str] = None
+    ) -> str:
+        """Write *note* (``HandoffRecord.block("fbx", ...)``) at the head of
+        the FBX: the header's ``SceneInfo`` property of its name, plain JSON
+        text in the file's first bytes, which every importer reads past
+        (measured: stock Maya, Blender and Unity build the same scene with
+        and without it). The one note the file holds: each carrier's copy
+        goes. A header stating no ``SceneInfo`` (a writer of ours always finds
+        one) keeps it where a file written before holds it, the scene's own
+        carrier's copy replaced. Written only when that changes the file.
+
+        Returns:
+            Where the note is: ``"header"``, ``"node"``, or ``""`` for a file
+            with neither a ``SceneInfo`` nor a note to replace (left as it
+            was).
+
+        Raises:
+            ValueError: *src* is not a binary FBX this writer can re-emit.
+        """
+        key = SceneRecords.HANDOFF.key.encode()
+        text = json.dumps(dict(note)).encode("utf-8")
+        with (
+            open(src, "rb") as fh,
+            mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ) as buf,
+        ):
+            version, roots, footer_id, magic = cls._load(buf)
+            props = cls._scene_info(roots)
+            if props is None:
+                found = cls._applied_channel(roots, SceneRecords.HANDOFF.key)
+                if found is None:
+                    return ""
+                where = "node"
+                changed = found[1] != json.loads(text)
+                if changed:
+                    cls._replace_prop(found[0], 4, cls._pack_string(text))
+            else:
+                where = "header"
+                rows = [r for r in props.children if cls._scalars(r)[:1] == [key]]
+                changed = not (
+                    len(rows) == 1
+                    and len(cls._scalars(rows[0])) >= 5
+                    and cls._scalars(rows[0])[4] == text
+                )
+                if changed:
+                    s = cls._pack_string
+                    hlen = cls._header_fmt(version >= 7500)[1]
+                    props.children[:] = [r for r in props.children if r not in rows]
+                    props.children.append(
+                        cls._new_record(
+                            b"P", (s(key), s(b"KString"), s(b""), s(b"U"), s(text)), (), hlen
+                        )
+                    )
+                for name, model in cls._models(roots):
+                    if not SceneStoreBase.is_carrier(name):
+                        continue
+                    for block in model.children:
+                        if block.name != b"Properties70":
+                            continue
+                        kept = [r for r in block.children if cls._scalars(r)[:1] != [key]]
+                        if len(kept) != len(block.children):
+                            block.children[:] = kept
+                            changed = True
+            if not changed:
+                return where
+            target = dst or src
+            part = cls._write_part(target, version, roots, footer_id, magic)
+        cls._promote(part, target)
+        return where
 
     @classmethod
     def split_pivot_instances(

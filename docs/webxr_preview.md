@@ -636,12 +636,13 @@ only the page.
 Nothing in it is a re-description. It is two sources that are already the truth:
 
 - **the published GLB's own JSON chunk, verbatim** -- materials, textures, samplers, extensions,
-  extras (`handoff`, `lightmaps` ...), nodes, meshes -- but for a base64 `data:` URI in
+  extras (the note, `lightmaps` ...), nodes, meshes -- but for a base64 `data:` URI in
   `buffers` / `images`, cut to its media type and size (bytes, not structure: one embedded texture
   would be megabytes in a single item);
-- **the lighting recipe** the viewer renders it with (`rendering`): the asset's own
-  `extras.handoff.rendering`, found where the viewer's `readExtras` looks (the root `extras`,
-  in the current `HandoffRecord.VERSION` only) -- or, for an asset that publishes none, `HandoffRecord.RENDERING_POLICY`, the viewer's own fallback. `renderingSource` says which
+- **the lighting recipe** the viewer renders it with (`rendering`): the asset's own `rendering`
+  record, found where the viewer's `renderingOf` looks (`HandoffRecord.glb_rendering`: the record in
+  its current version, else the note of a file written before the lighting became a record,
+  `HandoffRecord.RELEASED_LIGHTING`) -- or, for an asset that publishes none, `HandoffRecord.RENDERING_POLICY`, the viewer's own fallback. `renderingSource` says which
   (`"asset"` / `"viewer default"`), and `viewer.three` names the three.js release the served page
   imports. The recipe is where most "renders differently" answers are: a lightmapped material takes
   no environment diffuse and no key light, only reflections normalized by its bake -- an engine that
@@ -1346,21 +1347,23 @@ generated from the declarations the readers enforce.
 `extras` -- glTF's own convention, so a reader ignores an extra it does not know and adding one
 never needs a new version.
 
-**One declaration, every carrier.** The handoff is declared once (`ptk.HandoffRecord`): its instructions,
-the approved scene part by part, and the lighting it was approved under. The FBX's `handoff`
-record and the GLB's block are both `HandoffRecord.block(carrier, …)` -- the same keys and the same
-parts (`geometry`, `materials`, then each record by its key -- `lightmaps`, `animation`, … --
-then the lighting), each `data` the address the carrier holds it at: `data_export.lightmaps` in
-the FBX and in the GLB alike. A record has one key in every file
+**One declaration, every carrier.** The note is declared once (`ptk.HandoffRecord`): its
+instructions, the approved scene part by part, each record the file holds by name and size, and
+what was left out and why. It describes and changes nothing, and sits at the head of every file:
+the FBX header's `SceneInfo` property `handoff`, the GLB's `asset.extras.handoff`, the USD root
+layer's `customLayerData.handoff`. Each is `HandoffRecord.block(carrier, …)` -- the same keys and
+the same parts (`geometry`, `materials`, then each record by its key -- `lightmaps`, `animation`,
+… -- then the lighting), each `data` the address the carrier holds it at: `data_export.lightmaps`
+in the FBX and in the GLB alike. A record has one key in every file
 (`ptk.SceneRecords`); a GLB carries each record as it stands (`RecordSpec.glb_verbatim`:
-`animation`, `audio`, `lightmaps`, `shadows`, `articulation`, `render_effects`), its names resolved
+`animation`, `audio`, `lightmaps`, `shadows`, `articulation`, `render_effects`, `rendering`), its names resolved
 by each reader in the file's own scene -- none is bound to the file's indices, so no pass that
 renumbers the nodes follows one -- and a deliverable record a GLB states in its own terms
 (`materials`) rides none. A part with no address is the file's own content. A new carrier
 (USD) is one `HandoffRecord.CARRIERS` row.
 
-**`rendering` holds values; `assembly` says what they mean.** The recipe is numbers and names a
-runtime switches on (`toneMappingExposure`, `probeIntensity`, `reflectionNormalization:
+**`rendering` holds values; `assembly` says what they mean.** The recipe, the `rendering` record,
+is numbers and names a runtime switches on (`toneMappingExposure`, `probeIntensity`, `reflectionNormalization:
 "lightmapLuma"`; every colour linear RGB), the same on every carrier; each lighting row's `spec`
 carries the formula or the rule, in the carrier's addresses (`HandoffRecord.lighting`).
 
@@ -1368,7 +1371,7 @@ carries the formula or the rule, in the carrier's addresses (`HandoffRecord.ligh
 no material slot -- the record names each object's map, read through its second UV set, and the
 file holds the map as the bufferView of its name, its bytes stated by that view
 (`SceneRecords.GLB_MEDIA`); a probe image's size and format are its own OpenEXR header's. The FBX's own account of itself does not ride into the GLB: once every
-pass has read them, the records a GLB states in its own terms (`materials`, the FBX's `handoff`), each baked
+pass has read them, the records a GLB states in its own terms (`materials`; the FBX's note, which its own replaces), each baked
 object's `lightmapInfo` marker and the converter's own `fromFBX` notes leave the nodes and
 materials; the records it carries as they stand (`animation`, `audio`, `render_effects` ...) stay
 on the carrier, verbatim (one layout, two containers)
@@ -1381,7 +1384,7 @@ the GLB's own frame (`ptk.LightmapRecord`), so no reader multiplies a unit back 
 exporter (blendertk's native glTF export) finishes the file it wrote with the same pass
 (`MeshConvert.finish_glb`), so a record always lands on the carrier, as its JSON text.
 
-`handoff.instructions` is the reading contract *as data in the artifact* rather than prose in a doc
+The note's `instructions` is the reading contract *as data in the artifact* rather than prose in a doc
 the recipient was never given -- a rule that only exists in documentation is not part of the
 hand-off. It and `assembly` are declarative about the file and the scene it rebuilds and never name
 an action outside the file, so an agent can read them as untrusted content safely.

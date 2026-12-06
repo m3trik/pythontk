@@ -34,7 +34,9 @@ from pythontk.file_utils.mesh_convert.export_verify import (
 )
 from pythontk.core_utils.engines.scene_export.scene_records import SceneRecords
 from pythontk.file_utils.mesh_convert.export_fingerprint import ExportFingerprint
+from pythontk.core_utils.engines.scene_export.handoff_record import HandoffRecord
 from pythontk.file_utils.mesh_convert.fbx_file import FbxFile
+from pythontk.file_utils.mesh_convert.fbx_media import FbxMedia
 from pythontk.file_utils.mesh_convert.glb.reader import GlbReader
 
 
@@ -2007,8 +2009,8 @@ class TestExportVerifier(_FixtureCase):
 
     def test_the_handoff_gate_runs_the_recipients_reader(self):
         """``check_glb_handoff`` hands a GLB that says what it is -- its
-        ``extras.handoff`` -- to ``verify_glb``: a problem FAILs, a clean
-        report PASSes, and a GLB that carries no handoff is skipped.
+        note, ``asset.extras.handoff`` -- to ``verify_glb``: a problem FAILs,
+        a clean report PASSes, and a GLB that carries no note is skipped.
         Added: 2026-10-20"""
         from unittest.mock import patch
 
@@ -2022,12 +2024,12 @@ class TestExportVerifier(_FixtureCase):
             return [(row.status, row.check, row.detail) for row in report.rows]
 
         glb = build_glb(self.path("asset.glb"))
-        self.assertEqual(rows(glb), [(SKIP, "glb_handoff", "no embedded handoff")])
+        self.assertEqual(rows(glb), [(SKIP, "glb_handoff", "no embedded note")])
         with MeshConvert.open_glb(glb) as edit:
             MeshConvert.embed_glb_handoff(edit, HandoffRecord.block("glb", []))
-        problem = "the handoff states no 'rendering'"
+        problem = "the note states no 'left_out'"
         for verified, expected in (
-            ({"problems": [], "notes": []}, (PASS, "handoff verified")),
+            ({"problems": [], "notes": []}, (PASS, "note verified")),
             ({"problems": [problem], "notes": []}, (FAIL, problem)),
         ):
             with (
@@ -2523,6 +2525,55 @@ class TestFbxRecordsGate(_FixtureCase):
         self.assertEqual((row.status, row.detail), (SKIP, "no readable FBX"))
 
 
+class TestFbxNoteGate(_FixtureCase):
+    """``fbx_note``: the FBX's note against the records it holds -- the
+    reader's four reports (``HandoffRecord.report``). Added: 2026-12-06"""
+
+    EFFECTS = TestFbxRecordsGate.EFFECTS
+
+    def _rows(self, channels, note=None):
+        from test_fbx_media import build_carrier_fbx
+
+        fbx = build_carrier_fbx(
+            self.path("note.fbx"), channels, scene_info={"Original|ApplicationName": "Maya"}
+        )
+        if note is not None:
+            FbxMedia.set_note(fbx, note)
+        report = ExportVerifier(fbx=fbx, sidecar=None).run(["check_fbx_note"])
+        return [(row.status, row.detail) for row in report.rows]
+
+    def test_a_note_naming_what_the_file_holds_passes(self):
+        effects = SceneRecords.VISIBILITY.key
+        note = HandoffRecord.block("fbx", {effects: self.EFFECTS})
+        self.assertEqual(
+            self._rows({effects: self.EFFECTS}, note),
+            [(PASS, "every record the note names is held")],
+        )
+
+    def test_a_record_the_note_names_and_the_file_lacks_fails(self):
+        """The second report: a tool that strips the carrier and keeps the
+        head (an optimizer, a re-save) leaves the note naming what is gone."""
+        effects = SceneRecords.VISIBILITY.key
+        note = HandoffRecord.block("fbx", {effects: self.EFFECTS, "audio": {"version": 1}})
+        self.assertEqual(
+            self._rows({effects: self.EFFECTS}, note),
+            [(FAIL, f"audio: {HandoffRecord.MISSING}")],
+        )
+
+    def test_records_with_no_note_warn_and_a_plain_file_skips(self):
+        effects = SceneRecords.VISIBILITY.key
+        self.assertEqual(
+            self._rows({effects: self.EFFECTS}), [(WARN, HandoffRecord.UNNOTED)]
+        )
+        self.assertEqual(self._rows({}), [(SKIP, HandoffRecord.PLAIN)])
+
+    def test_a_note_of_another_version_fails(self):
+        note = dict(HandoffRecord.block("fbx", {}), version=HandoffRecord.VERSION + 1)
+        rows = self._rows({}, note)
+        self.assertEqual([status for status, _ in rows], [FAIL])
+        self.assertIn(f"v{HandoffRecord.VERSION + 1}", rows[0][1])
+
+
 class TestExportFingerprint(_FixtureCase):
     """A fingerprint pins what an export wrote, so the same scene exported
     again after a code move diffs empty, and any change is named by path."""
@@ -2575,6 +2626,32 @@ class TestExportFingerprint(_FixtureCase):
             ExportFingerprint.diff(at30, at24),
             [f"extras/{SceneRecords.SHOTS.key}/fps: 30.0 -> 24.0"],
         )
+
+    def test_the_note_at_the_head_is_pinned_each_record_by_key(self):
+        """The note rides at the head of the file, on no node
+        (``HandoffRecord``): a fingerprint holds it, each record it names by
+        key and a size by kind alone, as a size moves with a record's text; a
+        file holding none says ``None``. Added: 2026-12-06"""
+        from test_fbx_media import build_carrier_fbx
+
+        from pythontk.file_utils.mesh_convert._mesh_convert import MeshConvert
+
+        audio = {"audio": {"version": 1, "cues": []}}
+        info = {"Original|ApplicationName": "Modeler"}
+        plain = build_carrier_fbx(self.path("p.fbx"), {}, scene_info=info)
+        self.assertIsNone(ExportFingerprint.of(plain)["note"])
+        fbx = build_carrier_fbx(self.path("n.fbx"), audio, scene_info=info)
+        self.assertEqual(FbxMedia.set_note(fbx, HandoffRecord.block("fbx", audio)), "header")
+        glb = build_glb(self.path("a.glb"))
+        self.assertIsNone(ExportFingerprint.of(glb)["note"])
+        with MeshConvert.open_glb(glb) as edit:
+            HandoffRecord.put_glb_note(edit.gltf, HandoffRecord.block("glb", audio))
+            edit.dirty = True
+        for path in (fbx, glb):
+            with self.subTest(path=os.path.basename(path)):
+                note = ExportFingerprint.of(path)["note"]
+                self.assertEqual(note["records"], {"audio": "size"})
+                self.assertEqual(note["version"], SceneRecords.HANDOFF.version)
 
     def test_numbers_within_the_tolerance_are_equal(self):
         self.assertEqual(ExportFingerprint.diff({"a": [1.0]}, {"a": [1.0004]}), [])

@@ -8,9 +8,9 @@ out why the same asset renders differently in their own engine. Nothing in it
 is a re-description: it is the published GLB's own JSON chunk, verbatim (but
 for an embedded ``data:`` payload, cut to its size), and
 the lighting recipe the asset carries for exactly that reader
-(``extras.handoff.rendering``) -- or, for an asset that carries
-none, :attr:`HandoffRecord.RENDERING_POLICY`, the same fallback the viewer
-renders it with. A guest gets it too: it is the JSON of the asset a guest can
+(its ``rendering`` record, ``HandoffRecord.glb_rendering``) -- or, for
+an asset that carries none, :attr:`HandoffRecord.RENDERING_POLICY`, the same
+fallback the viewer renders it with. A guest gets it too: it is the JSON of the asset a guest can
 already download, read for them.
 
 Sized for a reader with a context window. A production GLB's JSON runs to
@@ -169,21 +169,14 @@ class _SceneDescription:
     @staticmethod
     def rendering(gltf: Dict[str, Any]) -> Tuple[Dict[str, Any], str]:
         """The recipe the viewer lights *gltf* with, and where it came from:
-        the asset's handoff (``extras.handoff``, the current schema), else
-        the policy."""
+        the asset's (``HandoffRecord.glb_rendering``), else the policy."""
         from pythontk.core_utils.engines.scene_export.handoff_record import (
             HandoffRecord,
         )
 
-        extras = gltf.get("extras")
-        handoff = extras.get(HandoffRecord.KEY) if isinstance(extras, dict) else None
-        if (
-            isinstance(handoff, dict)
-            and handoff.get("version") == HandoffRecord.VERSION
-        ):
-            rendering = handoff.get("rendering")
-            if isinstance(rendering, dict):
-                return rendering, "asset"
+        rendering = HandoffRecord.glb_rendering(gltf)
+        if rendering is not None:
+            return rendering, "asset"
         return HandoffRecord.rendering_policy(), "viewer default"
 
     def viewer(self) -> Optional[Dict[str, Any]]:

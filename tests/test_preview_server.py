@@ -786,14 +786,17 @@ class PreviewServerTestCase(unittest.TestCase):
         While the viewer declared its own numbers, a value could only be
         changed in two places at once and a regex tripwire was all that held
         them together. The read path is what removes the duplication, so it is
-        pinned here by the fields it actually walks -- the handoff block the
-        converter writes, and the ``rendering`` section inside it.
+        pinned here by the fields it actually walks -- the ``rendering`` record
+        the converter carries, else a file written before's note.
         """
         self._serve()
         page = _served_page(self.root)
         self.assertIn("function readRenderingPolicy(gltf)", page)
-        self.assertIn("readExtras(gltf, HANDOFF)?.rendering", page)
-        # ONE read for every block the page reads (handoff, lightmaps,
+        self.assertIn("export function renderingOf(gltf)", page)
+        self.assertIn(
+            "readBlock(held, RENDERING) ?? readBlock(held, RELEASED_LIGHTING)?.rendering", page
+        )
+        # ONE read for every block the page reads (rendering, lightmaps,
         # animation, the rigs): the records the file holds -- its data_export
         # node's, else the root extras of a file released before the node
         # held them (recordsOf, SceneRecords.glb_held's twin) -- under the
@@ -803,7 +806,7 @@ class PreviewServerTestCase(unittest.TestCase):
         self.assertEqual(page.count("export function readBlock("), 1)
         self.assertEqual(page.count("export function recordsOf("), 1)
         self.assertIn("value.version === block.version", page)
-        self.assertIn("staleBlocks(recordsOf(part.gltf.parser?.json), BLOCKS)", page)
+        self.assertIn("staleBlocks(recordsOf(part.gltf.parser?.json), RECORDS)", page)
         self.assertIn("is not the v${block.version} this page reads -- ${cure}", page)
         # A past version's cure names the release that writes the one read (rule 6).
         self.assertIn("`export the delivery again${block.since ? ` with ${block.since} or later` : ''}`", page)
@@ -813,18 +816,24 @@ class PreviewServerTestCase(unittest.TestCase):
             "import { CARRIER, GLB_MEDIA, RECORDS, RETIRED_BLOCK_KEYS } from './records.js';", page
         )
         self.assertIn("is a retired block -- re-export the file", page)
-        # The page's table of blocks is the declarations' own (records.js).
-        for spec in (*SceneRecords.glb_records(), SceneRecords.HANDOFF):
+        # The page's table of blocks is the declarations' own (records.js),
+        # and the note version a file written before states its lighting in.
+        for spec in SceneRecords.glb_records():
             with self.subTest(block=spec.key):
                 self.assertIn(
                     f"{{ key: '{spec.key}', version: {spec.version}, since: '{spec.since}' }}", page
                 )
+        self.assertIn(
+            f"RELEASED_LIGHTING = Object.freeze({{ key: '{HandoffRecord.KEY}', "
+            f"version: {HandoffRecord.RELEASED_LIGHTING}, since: '' }})",
+            page,
+        )
         # Read BEFORE the lights are set, or the first frame of a new model is
         # lit by the previous one's policy. In the load path itself: the
         # Environment menu re-applies the lighting too, after its switch. Of
         # several parts, the first that publishes one (parts.js).
         load = (self.root / "kernel" / "load.js").read_text(encoding="utf-8")
-        self.assertIn("readExtras(part.gltf, HANDOFF)?.rendering", load)
+        self.assertIn("renderingOf(part.gltf)", load)
         self.assertLess(
             load.index("readRenderingPolicy("), load.index("applyLighting();")
         )
@@ -2886,8 +2895,9 @@ class PreviewDelivererTestCase(unittest.TestCase):
             handoff["extras"]["source"], {"application": "stub", "version": "0"}
         )
         with MeshConvert.open_glb(str(served)) as edit:
-            self.assertNotIn("scene_sidecar", edit.gltf["extras"])
-            self.assertNotIn("scene_sidecar_applied", edit.gltf["extras"])
+            extras = edit.gltf.get("extras") or {}
+        self.assertNotIn("scene_sidecar", extras)
+        self.assertNotIn("scene_sidecar_applied", extras)
         self.assertEqual(result["sidecar"], {})
 
     def test_the_deliverer_sets_the_start_and_locomotion_on_every_publish(self):
@@ -4973,29 +4983,42 @@ class PreviewSceneDescriptionTestCase(unittest.TestCase):
         self.assertEqual((status, chunk["value"]), (200, gltf["asset"]))
 
     def test_the_rendering_is_the_one_the_asset_publishes(self):
-        """Where the viewer reads it: ``extras.handoff`` in the root extras, in
-        the schema the page reads. A handoff anywhere else -- the first
-        scene's extras, the ``scene_sidecar`` envelope of a file built before
-        the block -- or of another version is none: the viewer lights the
-        file with its own recipe, and the file is re-exported."""
+        """Where the viewer reads it (``HandoffRecord.glb_rendering``): the
+        file's ``rendering`` record, on its ``data_export`` node, else -- a
+        file written before the lighting became a record -- its note's, at the
+        root extras (``HandoffRecord.RELEASED_LIGHTING``). A recipe anywhere
+        else -- the first scene's extras, the ``scene_sidecar`` envelope of a
+        file built before the note -- or of another version is none: the
+        viewer lights the file with its own recipe, and the file is
+        re-exported."""
+        spec = SceneRecords.RENDERING
         recipe = {"renderer": {"toneMapping": "Neutral", "toneMappingExposure": 1.4}}
-        block = {"version": HandoffRecord.VERSION, "rendering": recipe}
-        gltf = self._room()
-        gltf["extras"] = {HandoffRecord.KEY: block}
-        self._publish(gltf)
-        _status, scene = self._get(f"/{SCENE_PATH}")
-        self.assertEqual(scene["rendering"], recipe)
-        self.assertEqual(scene["renderingSource"], "asset")
+        record = dict(recipe, version=spec.version)
+        released = {"version": HandoffRecord.RELEASED_LIGHTING, "rendering": recipe}
+        for where in ("node", "released"):
+            with self.subTest(where=where):
+                gltf = self._room()
+                if where == "node":
+                    carrier = SceneRecords.glb_carrier(gltf, create=True)
+                    gltf["nodes"][carrier]["extras"] = {spec.key: json.dumps(record)}
+                else:
+                    gltf["extras"] = {HandoffRecord.KEY: released}
+                self._publish(gltf)
+                _status, scene = self._get(f"/{SCENE_PATH}")
+                self.assertEqual(scene["rendering"], recipe)
+                self.assertEqual(scene["renderingSource"], "asset")
 
-        for where in ("scene", "envelope", "older"):
+        for where in ("scene", "envelope", "older", "another version"):
             with self.subTest(where=where):
                 gltf = self._room()
                 if where == "scene":
-                    gltf["scenes"][0]["extras"] = {HandoffRecord.KEY: json.dumps(block)}
+                    gltf["scenes"][0]["extras"] = {spec.key: json.dumps(record)}
                 elif where == "envelope":
-                    gltf["extras"] = {"scene_sidecar": {"handoff": block}}
+                    gltf["extras"] = {"scene_sidecar": {"handoff": released}}
+                elif where == "older":
+                    gltf["extras"] = {HandoffRecord.KEY: dict(released, version=2)}
                 else:
-                    gltf["extras"] = {HandoffRecord.KEY: dict(block, version=2)}
+                    gltf["extras"] = {spec.key: dict(record, version=spec.version + 1)}
                 self._publish(gltf)
                 _status, scene = self._get(f"/{SCENE_PATH}")
                 self.assertEqual(scene["rendering"], HandoffRecord.rendering_policy())

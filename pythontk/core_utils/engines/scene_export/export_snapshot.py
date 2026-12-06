@@ -63,12 +63,12 @@ class ExportContext:
             tool republishing its own record -- no write, so a
             :attr:`RecordSpec.transient` record named is cleared, never
             produced).
-        source: Producer identity and provenance for the handoff block
+        source: Producer identity and provenance for the note
             (``application``, ``version``, ``scene``).
-        rendering: The export's choices over the lighting recipe the handoff
-            block publishes (``ExportRun.rendering``: ``{section: {field:
-            value}}`` over ``HandoffRecord.RENDERING_POLICY``); empty = the policy
-            as it stands.
+        rendering: The export's choices over the lighting recipe the
+            ``rendering`` record states (``ExportRun.rendering``: ``{section:
+            {field: value}}`` over ``HandoffRecord.RENDERING_POLICY``); empty =
+            the policy as it stands.
         records: Every record produced so far in this assembly, by key --
             how a producer reads another's output.
         notes: What a producer left out of its record, or could not keep,
@@ -712,31 +712,58 @@ class ExportSnapshot:
                 "Scene records not written (%s): %s", ", ".join(sorted(keys)), why
             )
             self.noted.setdefault(keys[0], []).append(why)
+        self._state_the_lighting(store)
+        return self.written
+
+    #: Why a record the exporter's settings leave out is not in the file
+    #: (:attr:`ExportContext.excluded`), as the note's ``left_out`` says it.
+    EXCLUDED = "excluded by the exporter's settings"
+
+    def _state_the_lighting(self, store) -> None:
+        """Write the ``rendering`` record -- the export's choices
+        (:attr:`ExportContext.rendering`) over the recipe, as the records the
+        write ships use it -- then the note from what the carrier then holds
+        (``HandoffRecord.block``): each record by size, and each the scene
+        held that the write ships none of, with why. A carrier holding no
+        other record has nothing to light or describe: neither is written,
+        a stale copy of each cleared, and no carrier made to hold one. The
+        payloads, not just the keys: each row states what its record calls
+        for and nothing more. A failure never costs the export."""
+        rendering, handoff = SceneRecords.RENDERING, SceneRecords.HANDOFF
         try:
-            handoff = SceneRecords.HANDOFF
             present = store.channels(Scope.DELIVERABLE)
-            held = HandoffRecord.carried(present)
-            # A carrier holding no record has nothing to describe: no block,
-            # and no carrier made to hold one.
-            # The payloads, not just the keys: each row states what its
-            # record calls for and nothing more.
-            block = (
-                HandoffRecord.block(
-                    "fbx", present, source=self.ctx.source, rendering=self.ctx.rendering
+            held = {
+                key: value
+                for key, value in HandoffRecord.payloads(present).items()
+                if key != rendering.key
+            }
+            if held:
+                text = rendering.make(
+                    HandoffRecord.rendering_record(self.ctx.rendering, held)
+                ).text
+                rendering.write_text(store, text)
+                self.written[rendering.key] = text
+                left_out = [
+                    f"{key}: {self.ctx.withheld.get(key) or self.EXCLUDED}"
+                    for key in self.scene_wide
+                    if key in self.ctx.withheld or key in self.ctx.excluded
+                ]
+                note = HandoffRecord.block(
+                    "fbx",
+                    store.channels(Scope.DELIVERABLE),
+                    source=self.ctx.source,
+                    left_out=left_out,
                 )
-                if held
-                else {}
-            )
-            if block:
-                text = handoff.make(block).text
+                text = handoff.make(note).text
                 handoff.write_text(store, text)
                 self.written[handoff.key] = text
-            elif handoff.key in present:
-                handoff.clear(store)
-                self.written[handoff.key] = None
+                return
+            for spec in (rendering, handoff):
+                if spec.key in present:
+                    spec.clear(store)
+                    self.written[spec.key] = None
         except Exception:  # noqa: BLE001 - a missing description never costs the export
-            logger.debug("Handoff record not stamped.", exc_info=True)
-        return self.written
+            logger.debug("Rendering record or note not written.", exc_info=True)
 
     def _keep_stored(self, store) -> None:
         """Keep in :attr:`scene_wide` the stored text of each record whose

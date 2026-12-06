@@ -2115,7 +2115,13 @@ class DropApparatusTestCase(unittest.TestCase):
 
 
 def build_carrier_fbx(
-    path: str, channels, media=None, definitions=True, others=None, parents=None
+    path: str,
+    channels,
+    media=None,
+    definitions=True,
+    others=None,
+    parents=None,
+    scene_info=None,
 ) -> str:
     """An FBX shaped like a Scene Exporter's: a mesh, a ``data_export`` carrier
     holding *channels* ``{record key: payload}`` as user properties, and the
@@ -2124,7 +2130,9 @@ def build_carrier_fbx(
     ``{carrier name: channels}`` are further carriers written AHEAD of the
     scene's own (a module's ``NS:data_export``, a stray ``data_export1``);
     *parents* ``{carrier name: group name}`` wires one of them under a group
-    Model of that name (a grouped module's own ``data_export``)."""
+    Model of that name (a grouped module's own ``data_export``). *scene_info*
+    ``{name: text}`` writes the header's ``SceneInfo`` rows, as every writer
+    does (Maya's, Blender's)."""
 
     def carrier(uid, name, held):
         props = [
@@ -2161,6 +2169,9 @@ def build_carrier_fbx(
         *(("C", [b"OO", uid, 0], []) for uid in groups.values()),
     ] + media_connections
     roots = []
+    if scene_info is not None:
+        header = [("FBXHeaderVersion", [I32(1003)], []), _scene_info(scene_info)]
+        roots.append(("FBXHeaderExtension", [], header))
     if definitions:
         counts = {}
         for kind, _props, _children in objects:
@@ -3274,6 +3285,61 @@ class RecordTestCase(unittest.TestCase):
         self.assertFalse(report["replaced"])
         with open(src, "rb") as fh:
             self.assertEqual(fh.read(), before)
+
+
+class NoteTestCase(unittest.TestCase):
+    """``note`` / ``set_note``: the note at the head of the file -- the
+    header's ``SceneInfo`` property ``handoff``, plain JSON text in the first
+    bytes, which every importer reads past -- the one note the file holds.
+    Added: 2026-12-05"""
+
+    NOTE = {"version": 4, "instructions": "x", "assembly": [], "records": {}, "left_out": []}
+    OLD = {"version": 4, "instructions": "on the node", "assembly": [], "records": {}, "left_out": []}
+
+    def setUp(self):
+        self.temp = TempArtifacts("test_fbx_media_note", policy="scoped")
+        self.addCleanup(self.temp.cleanup)
+        self.dir = self.temp.dir_path()
+
+    def _fbx(self, scene_info=True, module=False):
+        return build_carrier_fbx(
+            os.path.join(self.dir, "note.fbx"),
+            {"lightmaps": RecordTestCase.OWN, "handoff": self.OLD},
+            others={"MOD:data_export": {"handoff": self.OLD}} if module else None,
+            scene_info={"Original|ApplicationName": "Maya"} if scene_info else None,
+        )
+
+    def test_the_note_goes_to_the_head_and_no_carrier_keeps_one(self):
+        src = self._fbx(module=True)
+        self.assertEqual(FbxMedia.set_note(src, self.NOTE), "header")
+        self.assertEqual(FbxMedia.note(src), self.NOTE)
+        self.assertEqual(FbxMedia.records(src), {"lightmaps": RecordTestCase.OWN})
+        loaded = FbxFile.load(src)
+        self.assertEqual(loaded.user_properties("handoff"), [], "no carrier keeps a copy")
+        with open(src, "rb") as fh:
+            data = fh.read()
+        at = data.find(b'"instructions": "x"')
+        self.assertTrue(0 <= at < data.find(b"data_export"), "ahead of the scene")
+        # The header's own rows are as they were.
+        self.assertIn(b"Original|ApplicationName", data[:at])
+        self.assertEqual(FbxMedia.set_note(src, self.NOTE), "header", "written again: the same")
+        self.assertEqual(FbxMedia.note(src), self.NOTE)
+
+    def test_a_file_written_before_states_it_on_the_scenes_carrier(self):
+        self.assertEqual(FbxMedia.note(self._fbx()), self.OLD)
+        self.assertIsNone(
+            FbxMedia.note(build_carrier_fbx(os.path.join(self.dir, "plain.fbx"), {}))
+        )
+
+    def test_a_file_whose_header_states_no_scene_keeps_it_on_the_carrier(self):
+        """No ``SceneInfo`` (a writer of ours always finds one): the note
+        replaces the scene's carrier's copy, where a released file holds it."""
+        src = self._fbx(scene_info=False)
+        self.assertEqual(FbxMedia.set_note(src, self.NOTE), "node")
+        self.assertEqual(FbxMedia.note(src), self.NOTE)
+        plain = build_carrier_fbx(os.path.join(self.dir, "plain.fbx"), {})
+        self.assertEqual(FbxMedia.set_note(plain, self.NOTE), "")
+        self.assertIsNone(FbxMedia.note(plain))
 
 
 class ExtractTestCase(unittest.TestCase):

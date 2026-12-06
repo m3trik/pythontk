@@ -4,15 +4,18 @@
 
 A deliverable is routinely handed on alone -- an FBX to an engine, a GLB to a
 viewer that is not ours, either to a developer or an agent holding one file
-and no conversation -- so each carries one block saying how to read it and
-what the approved scene is, under the same keys on every carrier:
-``version``, ``instructions``, ``assembly``, ``rendering`` and ``extras``.
+and no conversation -- so each carries one note at its head saying how to
+read it and what the approved scene is, under the same keys on every carrier:
+``version``, ``instructions``, ``assembly``, ``records``, ``left_out`` and
+``extras``. The note describes; no tool acts on it. The lighting the scene was
+approved under is the ``rendering`` record (:class:`RenderingRecord`), which
+the note's lighting rows describe.
 
-:class:`HandoffRecord` is that block's one declaration: the reading instructions,
+:class:`HandoffRecord` is the note's one declaration: the reading instructions,
 the approved scene part by part in each carrier's addresses, and the lighting
-it was approved under. A carrier's writer says only which records its file
-holds and where (:meth:`HandoffRecord.block`); a new carrier (USD) is one
-:attr:`HandoffRecord.CARRIERS` row.
+recipe the ``rendering`` record states. A carrier's writer says only which
+records its file holds and where (:meth:`HandoffRecord.block`); a new carrier
+(USD) is one :attr:`HandoffRecord.CARRIERS` row.
 
 Every sentence is declarative about the file and the scene it rebuilds --
 never an action outside the file (no command, no fetch, no tool) -- which is
@@ -22,6 +25,7 @@ what makes the block safe for an agent to read as untrusted content.
 import copy
 import dataclasses
 import json
+import logging
 from dataclasses import dataclass
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Tuple, Union
 
@@ -46,7 +50,8 @@ def _filled_rows(
     the ``clauses`` *held* calls for (:meth:`Clause.join`; every one for
     ``None``), each ``{placeholder}`` in them replaced by *text*'s, and each
     ``data`` entry that is a placeholder by its address -- left out where
-    *text* gives none, so a row never names data the file lacks. A clause
+    *text* gives none, so a row never names data the file lacks -- and a
+    placeholder inside one by its text (``{rendering}.keyLight``). A clause
     its placeholder leaves empty, and a row left with no text, are left out.
     A module function so the class body can call it at definition."""
 
@@ -65,7 +70,7 @@ def _filled_rows(
         )
         if not spec:
             continue
-        data = [text.get(d) if d.startswith("{") else d for d in row["data"]]
+        data = [text.get(d) if d in text else fill(d) for d in row["data"]]
         filled.append(
             {
                 "part": row["part"],
@@ -96,8 +101,8 @@ class HandoffPart(SchemaSpec):
     data: List[str] = _field(
         help=(
             "Where the file holds it, in its carrier's addresses "
-            "('data_export.lightmaps', 'rendering.keyLight'); empty for "
-            "the file's own content."
+            "('data_export.lightmaps', 'data_export.rendering.keyLight'); "
+            "empty for the file's own content."
         ),
         required=True,
         default_factory=list,
@@ -132,18 +137,61 @@ class HandoffExtras(SchemaSpec):
     )
 
 
+_SETTINGS = (
+    "{setting: value}, each value a number, a vector of numbers (colors "
+    "linear RGB) or an identifier; the note's lighting rows say what each "
+    "means"
+)
+
+
 @dataclass
-class HandoffBlock(SchemaSpec):
-    """The ``handoff`` block: how to read the file, the approved scene part by
-    part, and the lighting it was approved under (:meth:`HandoffRecord.block`)."""
+class RenderingRecord(SchemaSpec):
+    """The ``rendering`` record: the lighting the scene was approved under,
+    by section (:meth:`HandoffRecord.rendering_record`) -- the reference
+    viewer's recipe (:attr:`HandoffRecord.RENDERING_POLICY`) with the
+    export's choices laid over it, the settings the file's content uses."""
 
     TYPED = True
 
     version: int = _field(
-        help="The block's schema version (HandoffRecord.VERSION).", required=True
+        help="The record's schema version (SceneRecords.RENDERING.version).",
+        required=True,
+        example=1,
+    )
+    renderer: Dict[str, Any] = _field(
+        help=f"The tone mapping: {_SETTINGS}.", default_factory=dict
+    )
+    environment: Dict[str, Any] = _field(
+        help=f"The ambient and reflected light: {_SETTINGS}.", default_factory=dict
+    )
+    key_light: Dict[str, Any] = _field(
+        help=f"The one directional light: {_SETTINGS}.",
+        key="keyLight",
+        default_factory=dict,
+    )
+    lightmapped_materials: Dict[str, Any] = _field(
+        help=(
+            f"How a lightmapped surface is lit: {_SETTINGS}; absent in a file "
+            "without lightmaps."
+        ),
+        key="lightmappedMaterials",
+        default_factory=dict,
+    )
+
+
+@dataclass
+class HandoffBlock(SchemaSpec):
+    """The ``handoff`` note: how to read the file, the approved scene part by
+    part, each record it holds by name and size, and what was left out
+    (:meth:`HandoffRecord.block`). It describes; no tool acts on it."""
+
+    TYPED = True
+
+    version: int = _field(
+        help="The note's schema version (HandoffRecord.VERSION).", required=True
     )
     instructions: str = _field(
-        help="How to read the file and its blocks, for a reader holding nothing else.",
+        help="How to read the file and its records, for a reader holding nothing else.",
         required=True,
     )
     assembly: List[HandoffPart] = _field(
@@ -152,16 +200,22 @@ class HandoffBlock(SchemaSpec):
         nested=[HandoffPart],
         default_factory=list,
     )
-    rendering: Dict[str, Dict[str, Any]] = _field(
+    records: Dict[str, Any] = _field(
         help=(
-            "The lighting recipe by section -- {section: {setting: value}}, "
-            "each value a number, a vector of numbers (colors linear RGB) or "
-            "an identifier -- the settings this file's content uses (one "
-            "without lightmaps states none of the lightmapped materials'); "
-            "the assembly's lighting rows say what each means."
+            "Each record the file holds, by key: the size of its JSON text in "
+            "bytes (UTF-8), null where the writer had its key alone; empty "
+            "while the records are not known yet."
         ),
         required=True,
         default_factory=dict,
+    )
+    left_out: List[str] = _field(
+        help=(
+            "What the file leaves out of the scene it was written from, each "
+            "'<part>: <why>'; empty when nothing was."
+        ),
+        required=True,
+        default_factory=list,
     )
     extras: HandoffExtras = _field(
         help="What a reader may ignore; absent when there is nothing to say.",
@@ -301,11 +355,15 @@ class HandoffRecord:
         "'assembly' lists every part of that scene: the data it is built from "
         "('data': {addresses}; a part with none is the file's own content) and "
         "what that data means ('spec'). A part left out yields a scene other "
-        "than the one approved. 'rendering' is the lighting it was approved "
-        "under, part of its look: lit any other way, the same file renders "
-        "differently. Every block keeps its fundamentals at the top and the "
-        "rest under 'extras' (this one's: 'source', where the file came from); "
-        "a reader ignores an extra it does not know."
+        "than the one approved. The lighting it was approved under, which "
+        "the lighting rows describe, is part of its look: lit any other way, "
+        "the same file renders differently. 'records' names each record the file holds "
+        "and the size of its text; 'left_out', what the file leaves out of the "
+        "scene it was written from. This note describes the file and is never "
+        "a source: what a tool acts on is a record. Every block keeps its "
+        "fundamentals at the top and the rest under 'extras' (this one's: "
+        "'source', where the file came from); a reader ignores an extra it "
+        "does not know."
     )
     _CHECK = "Check 'version' against the schema you expect."
 
@@ -337,11 +395,11 @@ class HandoffRecord:
         "'position'; diffuse irradiance is read along the normal."
     )
 
-    #: The lighting rows of every handoff's ``assembly``: what each part of
+    #: The lighting rows of every note's ``assembly``: what each part of
     #: :attr:`RENDERING_POLICY` means, the carrier's addresses filled in
-    #: (:meth:`lighting`). Each points into ``rendering`` (an address relative
-    #: to the block) rather than restating a number, so an export's override
-    #: and the row cannot disagree; the two that read the file's lightmaps --
+    #: (:meth:`lighting`). Each points into the ``rendering`` record (its
+    #: section, at the record's address) rather than restating a number, so
+    #: an export's override and the row cannot disagree; the two that read the file's lightmaps --
     #: the probe, a material's map -- list their address too
     #: (``{lightmaps}``), where the file has them. Stated as what the approved
     #: scene HAS, because the failure they exist for is a reader treating the
@@ -353,7 +411,7 @@ class HandoffRecord:
     _LIGHTING_ROWS: Tuple[Dict[str, Any], ...] = (
         {
             "part": "environment",
-            "data": ["rendering.environment", "{lightmaps}"],
+            "data": ["{rendering}.environment", "{lightmaps}"],
             "spec": (
                 "The scene's only ambient and reflected light: a neutral studio "
                 "room ('fallback', three.js RoomEnvironment) at 'intensity', "
@@ -384,7 +442,7 @@ class HandoffRecord:
         },
         {
             "part": "key_light",
-            "data": ["rendering.keyLight"],
+            "data": ["{rendering}.keyLight"],
             "spec": (
                 "One white directional light ('type', 'color') at 'intensity', "
                 "shining from 'position' toward the origin. The approved scene "
@@ -405,7 +463,7 @@ class HandoffRecord:
         },
         {
             "part": "lightmapped_materials",
-            "data": ["rendering.lightmappedMaterials", "{lightmaps}"],
+            "data": ["{rendering}.lightmappedMaterials", "{lightmaps}"],
             "spec": "",
             "clauses": (
                 Clause(
@@ -450,7 +508,7 @@ class HandoffRecord:
         },
         {
             "part": "renderer",
-            "data": ["rendering.renderer"],
+            "data": ["{rendering}.renderer"],
             "spec": (
                 "ACES filmic tone mapping as three.js r169's (Stephen Hill's fit, "
                 "its input scaled by 'toneMappingExposure' / 0.6), output in sRGB."
@@ -488,14 +546,14 @@ class HandoffRecord:
             prefix=f"{_NODE}.",
             blocks=False,
             intro=(
-                "This block describes the file that carries it and the "
-                "approved scene that file rebuilds. The scene's records ride "
+                "This note, in the file's header, describes the file and the "
+                "approved scene it rebuilds. The scene's records ride "
                 f"as user properties on nodes named '{_NODE}', each value a "
                 "JSON string."
             ),
             addresses=(
-                f"an address beginning '{_NODE}.' is a record, one "
-                "beginning 'rendering.' a field of this block"
+                f"an address beginning '{_NODE}.' is a record, or a field of "
+                "one"
             ),
             rules=(
                 f"Per record, the node named exactly '{_NODE}' at the root of "
@@ -547,15 +605,15 @@ class HandoffRecord:
             prefix=f"{_NODE}.",
             blocks=True,
             intro=(
-                f"'extras.{SceneRecords.HANDOFF.key}' describes this glTF 2.0 "
-                "file and the approved scene it rebuilds. The scene's records "
-                f"ride in the extras of the node named '{_NODE}' at the root "
-                "of the file's hierarchy (a converter's 'RootNode' standing "
-                "for its children), each value a JSON string."
+                f"'asset.extras.{SceneRecords.HANDOFF.key}' describes this glTF "
+                "2.0 file and the approved scene it rebuilds. The scene's "
+                f"records ride in the extras of the node named '{_NODE}' at "
+                "the root of the file's hierarchy (a converter's 'RootNode' "
+                "standing for its children), each value a JSON string."
             ),
             addresses=(
                 f"an address beginning '{_NODE}.' is a record in that node's "
-                "extras, one beginning 'rendering.' a field of this block"
+                "extras, or a field of one"
             ),
             own=(
                 {
@@ -621,15 +679,15 @@ class HandoffRecord:
             prefix=f"{_NODE}.userProperties:",
             blocks=False,
             intro=(
-                "This block describes the file that carries it and the "
-                "approved scene that file rebuilds. The scene's records ride "
-                f"on the prim named '{_NODE}' under the stage's default prim, "
-                "each a string attribute 'userProperties:<key>' holding JSON "
-                "text."
+                "This note, in the root layer's metadata, describes the "
+                "package and the approved scene it rebuilds. The scene's "
+                f"records ride on the prim named '{_NODE}' under the stage's "
+                "default prim, each a string attribute 'userProperties:<key>' "
+                "holding JSON text."
             ),
             addresses=(
                 f"an address beginning '{_NODE}.userProperties:' is a record, "
-                "one beginning 'rendering.' a field of this block"
+                "or a field of one"
             ),
             rules=(
                 "Records name files by FILE NAME, never by folder: the package "
@@ -641,7 +699,10 @@ class HandoffRecord:
                 "metersPerUnit and upAxis; any other's lengths times its "
                 "'unit_scale' are meters, in the stage's axes; angles are in "
                 "degrees unless a field says radians, frames at the record's "
-                "'fps'."
+                "'fps'. The textures its materials name are inside the "
+                "package: an importer that writes a package's textures out "
+                "only when asked must be asked, or its materials name files "
+                "that are not there."
             ),
             own=(
                 {
@@ -727,6 +788,7 @@ class HandoffRecord:
                 "{probe}": probe,
                 "{intensity}": found.intensity.format(at=at),
                 "{lightmaps}": at if scope is not None and lightmaps in scope else None,
+                "{rendering}": found.address(SceneRecords.RENDERING.key),
             },
             scope,
         )
@@ -756,10 +818,12 @@ class HandoffRecord:
         if held is None:
             return _filled_rows(found.own, {}, None) + cls.lighting(carrier, None)
         scope = cls.payloads(held)
+        # The note never describes itself, and the lighting rows are the
+        # rendering record's.
         declared = {
             spec.key: spec
             for spec in SceneRecords.deliverable()
-            if spec is not SceneRecords.HANDOFF
+            if spec not in (SceneRecords.HANDOFF, SceneRecords.RENDERING)
         }
         rows = _filled_rows(found.own, {}, scope)
         for key, spec in declared.items():
@@ -785,7 +849,7 @@ class HandoffRecord:
             own["spec"] = f"{text} {own['spec']}"
             if found.address(key) not in own["data"]:
                 own["data"] = [*own["data"], found.address(key)]
-        for key in sorted(set(scope) - set(declared)):
+        for key in sorted(set(scope) - set(declared) - {SceneRecords.RENDERING.key}):
             rows.append(
                 {"part": key, "data": [found.address(key)], "spec": cls.UNDECLARED}
             )
@@ -834,28 +898,28 @@ class HandoffRecord:
         carrier: str,
         held: Union[None, Iterable[str], Mapping[str, Any]],
         source: Optional[Mapping[str, Any]] = None,
-        rendering: Optional[Mapping[str, Mapping[str, Any]]] = None,
+        left_out: Iterable[str] = (),
     ) -> Dict[str, Any]:
-        """*carrier*'s handoff block for a file holding *held*.
+        """*carrier*'s note for a file holding *held*.
 
         Parameters:
             carrier: A key of :attr:`CARRIERS`.
             held: The records the file carries, with their payloads where the
                 writer has them (:meth:`assembly`); ``None`` when they are not
-                known yet, which keeps the whole recipe for the step that knows
-                them to gate (:meth:`rendering_policy`).
+                known yet.
             source: Where the file came from -- ``{"application", "version",
                 "scene"}`` (:class:`HandoffSource`): its declared keys alone,
                 each value a string, empty entries dropped; one naming no
                 application leaves ``extras`` out.
-            rendering: The export's choices over the lighting recipe
-                (:meth:`rendering_policy`); ``None`` publishes it as it stands.
+            left_out: What the file leaves out of the scene it was written
+                from, each ``"<part>: <why>"``.
         """
         block: Dict[str, Any] = {
             "version": cls.VERSION,
             "instructions": cls.instructions(carrier),
             "assembly": cls.assembly(carrier, held),
-            "rendering": cls.rendering_policy(rendering, held),
+            "records": {} if held is None else cls.sizes(held),
+            "left_out": [str(item) for item in left_out],
         }
         # Where the file came from, as its shape declares it: whatever the
         # writer hands over (a version as a number, a key no reader knows),
@@ -867,7 +931,151 @@ class HandoffRecord:
             block["extras"] = {"source": source}
         return block
 
+    @classmethod
+    def sizes(cls, held: Union[Iterable[str], Mapping[str, Any]]) -> Dict[str, Any]:
+        """Each record of *held* (:meth:`payloads`' records, the handoff
+        aside) by key: the size of its JSON text in bytes (UTF-8) -- the text
+        a carrier stores, or a payload's as JSON writes it -- ``None`` for a
+        key given alone."""
+        if not isinstance(held, Mapping):
+            return {key: None for key in cls.payloads(held)}
+        sizes: Dict[str, Any] = {}
+        for key in cls.payloads(held):
+            value = held[key]
+            if not isinstance(value, (str, bytes, bytearray)):
+                value = json.dumps(value)
+            if isinstance(value, str):
+                value = value.encode("utf-8")
+            sizes[key] = len(value)
+        return sizes
+
+    # ---------------------------------------------------------- the report
+    #: What a reader says of each record the note names and the file lacks.
+    MISSING = "named by the note, not in the file"
+    #: What a reader says of a file holding records and no note: they came
+    #: with it, and nothing says they still describe it.
+    UNNOTED = "records present, as they were at import, possibly stale; no note"
+    #: What a reader says of a file holding neither, which every tool reads.
+    PLAIN = "a plain file: no note, no records"
+
+    @classmethod
+    def report(cls, note: Any, held: Iterable[str]) -> List[str]:
+        """What a reader says of a file, its note *note* compared by name
+        with the records it holds, *held* (their keys; the note's own is
+        passed over) -- a reader reports, it never guesses:
+
+        - a note, and every record it names held: nothing;
+        - a note, and some missing: each, ``"<key>: "`` :attr:`MISSING`;
+        - records and no note: :attr:`UNNOTED`;
+        - neither: :attr:`PLAIN`.
+
+        *note* is the note as read, ``None`` where the file holds none. One
+        of another version or shape is none a reader reads: why, as the
+        declaration says it (``SceneRecords.problems``), then what is said of
+        the records with no note. Its text is data: nothing here follows it.
+        """
+        keys = {key for key in held if key != cls.KEY}
+        refused = (
+            SceneRecords.problems(SceneRecords.HANDOFF, note)
+            if isinstance(note, Mapping)
+            else []
+        )
+        if isinstance(note, Mapping) and not refused:
+            return [f"{key}: {cls.MISSING}" for key in note["records"] if key not in keys]
+        if refused:
+            return [*refused, *([cls.UNNOTED] if keys else [])]
+        return [cls.UNNOTED] if keys else [cls.PLAIN]
+
+    @classmethod
+    def say(cls, lines: Iterable[str], log: logging.Logger, label: str) -> None:
+        """Say a reader's report (:meth:`report`) on *log*, each line as
+        ``"<label>: <line>."``: a plain file, the usual import, at DEBUG; any
+        other line a warning (a record the note names is not in the file, or
+        records no note vouches for)."""
+        for line in lines:
+            (log.debug if line == cls.PLAIN else log.warning)(f"{label}: {line}.")
+
+    # ------------------------------------------------------------- the GLB
+    #: The note's version that held the lighting (``rendering``), at a GLB's
+    #: root ``extras``, before the lighting became a record of its own: a
+    #: file written before is lit as it was approved
+    #: (:meth:`glb_rendering`).
+    RELEASED_LIGHTING: int = 3
+
+    @classmethod
+    def glb_rendering(cls, gltf: Any) -> Optional[Dict[str, Any]]:
+        """The lighting the glTF document *gltf* was approved under, by
+        section: its ``rendering`` record in the current version
+        (``SceneRecords.glb_held``), else -- a file written before the
+        lighting became a record -- its note's ``rendering``
+        (:attr:`RELEASED_LIGHTING`). ``None`` where it states neither. The
+        viewer's ``renderingOf`` is its twin."""
+        spec = SceneRecords.RENDERING
+        held = SceneRecords.glb_held(gltf).get(spec.key)
+        if isinstance(held, dict) and spec.is_current(held):
+            return {key: value for key, value in held.items() if key != "version"}
+        extras = gltf.get("extras") if isinstance(gltf, Mapping) else None
+        note = extras.get(cls.KEY) if isinstance(extras, Mapping) else None
+        if (
+            isinstance(note, Mapping)
+            and note.get("version") == cls.RELEASED_LIGHTING
+            and isinstance(note.get("rendering"), dict)
+        ):
+            return note["rendering"]
+        return None
+
+    @classmethod
+    def glb_note(cls, gltf: Any) -> Optional[Dict[str, Any]]:
+        """The note the glTF document *gltf* holds: ``asset.extras``' of
+        its name, else -- a file written before the note moved to the head
+        -- the root ``extras``'. ``None`` where it holds neither."""
+        if not isinstance(gltf, Mapping):
+            return None
+        for owner in (gltf.get("asset"), gltf):
+            extras = owner.get("extras") if isinstance(owner, Mapping) else None
+            note = extras.get(cls.KEY) if isinstance(extras, Mapping) else None
+            if isinstance(note, dict):
+                return note
+        return None
+
+    @classmethod
+    def put_glb_note(cls, gltf: Dict[str, Any], note: Mapping[str, Any]) -> None:
+        """Write *note* as the glTF document *gltf*'s ``asset.extras`` of its
+        name: the head of the file (a converter's JSON opens with ``asset``),
+        which every reader reads past. The one note it holds: the root
+        ``extras``' copy, where a file written before holds it, goes."""
+        asset = gltf.get("asset")
+        if not isinstance(asset, dict):
+            asset = gltf["asset"] = {"version": "2.0"}
+        if not isinstance(asset.get("extras"), dict):
+            asset["extras"] = {}
+        asset["extras"][cls.KEY] = copy.deepcopy(dict(note))
+        extras = gltf.get("extras")
+        if isinstance(extras, dict) and cls.KEY in extras:
+            del extras[cls.KEY]
+            if not extras:
+                del gltf["extras"]
+
     # ------------------------------------------------------------ rendering
+    @classmethod
+    def rendering_record(
+        cls,
+        overrides: Optional[Mapping[str, Mapping[str, Any]]] = None,
+        held: Union[None, Iterable[str], Mapping[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        """The ``rendering`` record (:class:`RenderingRecord`) of a file
+        holding *held*: :meth:`rendering_policy` with the export's
+        *overrides*, under the record's version.
+
+        Raises:
+            ValueError: an override names a section or field the policy does
+                not declare.
+        """
+        return {
+            "version": SceneRecords.RENDERING.version,
+            **cls.rendering_policy(overrides, held),
+        }
+
     @classmethod
     def rendering_policy(
         cls,

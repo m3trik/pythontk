@@ -366,18 +366,23 @@ class UsdDelivery(HelpMixin, _UsdDeliveryInternal):
             if stated != audio:
                 records[SceneRecords.AUDIO.key] = json.dumps(stated)
         # Last, from what the package then holds: the scene's carrier holds the
-        # FBX's handoff, and the package's states the package, its source and
-        # the export's lighting choices kept.
-        handoff = payloads.get(HandoffRecord.KEY)
-        if isinstance(handoff, Mapping):
-            extras = handoff.get("extras")
-            records[HandoffRecord.KEY] = json.dumps(
-                HandoffRecord.block(
-                    "usd",
-                    records,
-                    extras.get("source") if isinstance(extras, Mapping) else None,
-                    HandoffRecord.overrides(handoff.get("rendering")) or None,
-                )
+        # FBX's note, and the package's states the package -- its records by
+        # size, its source and what was left out kept, with each value the
+        # prim cannot name -- at the head of its root layer, the one note it
+        # holds.
+        stated = payloads.get(HandoffRecord.KEY)
+        records.pop(HandoffRecord.KEY, None)
+        note = None
+        if isinstance(stated, Mapping):
+            extras = stated.get("extras")
+            note = HandoffRecord.block(
+                "usd",
+                records,
+                extras.get("source") if isinstance(extras, Mapping) else None,
+                [
+                    *(stated.get("left_out") or ()),
+                    *(f"{key}: {cls.UNNAMED}" for key in unnamed),
+                ],
             )
 
         root_arc = f"{stem}.usda"
@@ -391,6 +396,10 @@ class UsdDelivery(HelpMixin, _UsdDeliveryInternal):
             root = Sdf.Layer.CreateNew(root_path)
             # The stage's own facts, which USD reads from the root layer alone.
             UsdUtils.CopyLayerMetadata(host, root, True)
+            if note is not None:
+                root.customLayerData = dict(
+                    root.customLayerData, **{HandoffRecord.KEY: json.dumps(note)}
+                )
             cls._cover_shots(root, payloads.get(SceneRecords.SHOTS.key))
             root.subLayerPaths.append("./" + layer_arc)
             carrier = cls._carrier_path(host)
@@ -439,6 +448,41 @@ class UsdDelivery(HelpMixin, _UsdDeliveryInternal):
                 ", ".join(unresolved),
             )
         return report
+
+    #: Why a value of the carrier is not in the package, as its note's
+    #: ``left_out`` says it: its name can name no USD property.
+    UNNAMED = "its name can name no USD property"
+
+    @classmethod
+    def note(cls, usd_path: str) -> Optional[Dict[str, Any]]:
+        """The note the stage at *usd_path* holds (``HandoffRecord``): its
+        root layer's ``customLayerData`` entry of the note's name, JSON text,
+        else -- a package written before the note moved to the head -- the
+        scene's carrier's record of that name (:meth:`records`). ``None``
+        where it holds neither.
+
+        Raises:
+            ValueError: *usd_path* is no stage pxr opens.
+        """
+        UsdLayers.resolve()
+        from pxr import Tf, Usd
+
+        try:
+            stage = Usd.Stage.Open(str(usd_path))
+        except Tf.ErrorException:
+            stage = None
+        if not stage:
+            raise ValueError(f"{usd_path} is not a USD stage that can be opened.")
+        text = stage.GetRootLayer().customLayerData.get(HandoffRecord.KEY)
+        if isinstance(text, str):
+            try:
+                found = json.loads(text)
+            except ValueError:
+                found = None
+            if isinstance(found, dict):
+                return found
+        held = cls.records(usd_path, keys=[HandoffRecord.KEY]).get(HandoffRecord.KEY)
+        return held if isinstance(held, dict) else None
 
     @staticmethod
     def _cover_shots(root: Any, animation: Any) -> None:
@@ -526,3 +570,15 @@ class UsdDelivery(HelpMixin, _UsdDeliveryInternal):
                 rows.append((name, root_level, key, payload))
         chosen = SceneStoreBase.reader_values(rows)
         return {key: payload for key, (payload, _own) in chosen.items()}
+
+    @classmethod
+    def report(cls, usd_path: str) -> List[str]:
+        """What a reader says of the stage at *usd_path*: its note
+        (:meth:`note`) compared by name with the records it holds
+        (:meth:`records`), ``HandoffRecord.report`` -- nothing where it holds
+        every record its note names. ``FbxMedia.report``'s twin.
+
+        Raises:
+            ValueError: *usd_path* is no stage pxr opens.
+        """
+        return HandoffRecord.report(cls.note(usd_path), cls.records(usd_path))
