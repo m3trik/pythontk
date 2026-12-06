@@ -76,6 +76,10 @@ class ExportContext:
             so nothing is dropped from a deliverable silently (the shots
             producer names the stale shots it did not declare).  One
             assembly's, like :attr:`records`.
+        left_out: What a record ships less than the scene holds by rule, by
+            record key, a sentence each (:meth:`leave_out`): the note's
+            ``left_out`` says it to a reader holding the file alone. Unlike
+            :attr:`notes`, no problem to report. One assembly's.
         scope: The export set, as the host spells its nodes -- the roots an
             export or a hand-off writes; ``None`` is the whole scene (an
             authoring publish, a raw export).  The producer of an
@@ -205,6 +209,7 @@ class ExportContext:
     rendering: Dict[str, Any] = field(default_factory=dict)
     records: Dict[str, Optional[Record]] = field(default_factory=dict)
     notes: List[str] = field(default_factory=list)
+    left_out: Dict[str, List[str]] = field(default_factory=dict)
     scope: Optional[Tuple[str, ...]] = None
     nodes: Optional[FrozenSet[str]] = None
     unit_scale: Optional[float] = None
@@ -244,6 +249,10 @@ class ExportContext:
     def note(self, text: str) -> None:
         """Record one sentence for the report."""
         self.notes.append(text)
+
+    def leave_out(self, spec: Union[RecordSpec, str], why: str) -> None:
+        """State what the record *spec* leaves out by rule (:attr:`left_out`)."""
+        self.left_out.setdefault(SceneRecords.resolve(spec).key, []).append(why)
 
     def record(
         self, spec: Union[RecordSpec, str], store=None, default: Any = None
@@ -390,6 +399,7 @@ class ExportSnapshot:
         ctx = ctx or ExportContext()
         ctx.records.clear()
         ctx.notes.clear()
+        ctx.left_out.clear()
         snapshot = cls(ctx)
         table = dict(zip(SceneRecords.check_producers(producers), producers.values()))
         wanted = None if only is None else {SceneRecords.resolve(k).key for k in only}
@@ -442,6 +452,9 @@ class ExportSnapshot:
                     ctx.records[record.spec.key] = record
         for note in ctx.notes:
             logger.warning(note)
+        for key, lines in ctx.left_out.items():
+            for line in lines:
+                logger.info("%s: %s.", key, line)
         if ctx.scope is not None or ctx.nodes is not None:
             snapshot._assemble_scene_wide(table, selected)
         for key, record in snapshot.produced.items():
@@ -723,8 +736,9 @@ class ExportSnapshot:
         """Write the ``rendering`` record -- the export's choices
         (:attr:`ExportContext.rendering`) over the recipe, as the records the
         write ships use it -- then the note from what the carrier then holds
-        (``HandoffRecord.block``): each record by size, and each the scene
-        held that the write ships none of, with why. A carrier holding no
+        (``HandoffRecord.block``): each record by size, each the scene
+        held that the write ships none of, with why, and what a producer left
+        out by rule (:attr:`ExportContext.left_out`). A carrier holding no
         other record has nothing to light or describe: neither is written,
         a stale copy of each cleared, and no carrier made to hold one. The
         payloads, not just the keys: each row states what its record calls
@@ -747,6 +761,9 @@ class ExportSnapshot:
                     f"{key}: {self.ctx.withheld.get(key) or self.EXCLUDED}"
                     for key in self.scene_wide
                     if key in self.ctx.withheld or key in self.ctx.excluded
+                ]
+                left_out += [
+                    f"{key}: {why}" for key, lines in self.ctx.left_out.items() for why in lines
                 ]
                 note = HandoffRecord.block(
                     "fbx",

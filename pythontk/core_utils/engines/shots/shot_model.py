@@ -26,6 +26,7 @@ import copy
 import json
 import logging
 import math
+import os
 from dataclasses import dataclass, field
 from typing import (
     Any,
@@ -504,6 +505,12 @@ class ShotBlock:
     @property
     def duration(self) -> float:
         return self.end - self.start
+
+    @staticmethod
+    def is_audio_entry(entry: Dict[str, Any]) -> bool:
+        """Whether a shot's behavior entry (``metadata["behaviors"]``) is an
+        audio clip: ``kind`` audio, or naming a ``source_path`` to load."""
+        return entry.get("kind") == "audio" or bool(entry.get("source_path"))
 
     def classify_objects(self) -> Dict[str, str]:
         """Return ``{obj_name: status_key}`` using stored metadata.
@@ -4535,6 +4542,48 @@ class ShotStore(_ShotStoreInternal):
             for name, start, end, shot in specs
             if shot.shot_id not in dropped
         ]
+
+    @classmethod
+    def without_narration(
+        cls,
+        sounds: Iterable[Dict[str, Any]],
+        ctx: ExportContext,
+        named: Callable[[str], str] = str.casefold,
+    ) -> List[Dict[str, Any]]:
+        """*sounds* (``AudioUtils.clip_cues``' entries) less the narration: the
+        clips a sheet's build placed on the active store's shots.
+
+        A step's line plays from the sheet's own file, so a delivery carrying
+        a copy would play it twice and keep the old words when the line is
+        rewritten. The scene keeps its clips, which the animation is timed
+        by. Both hosts' ``audio`` producers read their timeline through this.
+
+        Parameters:
+            sounds: Each ``{"sound": "<track>.<ext>", ...}``.
+            ctx: The export's context, told what was left out (the note's
+                ``left_out``).
+            named: The host's rule from a sheet's clip name to its track's.
+
+        Returns:
+            The sounds the delivery carries, in order.
+        """
+        store = cls.active()
+        lines = {
+            named(str(entry.get("name") or ""))
+            for shot in (store.shots if store is not None else ())
+            for entry in (shot.metadata or {}).get("behaviors") or ()
+            if isinstance(entry, dict) and entry.get("name") and shot.is_audio_entry(entry)
+        }
+        kept, left = [], []
+        for sound in sounds:
+            track = os.path.splitext(str(sound["sound"]))[0]
+            (left if named(track) in lines else kept).append(sound)
+        if left:
+            names = ", ".join(dict.fromkeys(str(sound["sound"]) for sound in left))
+            ctx.leave_out(
+                SceneRecords.AUDIO, f"the narration, which plays from the sheet's files ({names})"
+            )
+        return kept
 
     @classmethod
     def declared_range(cls, strategy: str = "name") -> Optional[Tuple[int, int]]:

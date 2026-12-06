@@ -679,6 +679,23 @@ class TestTheCommitStatesTheLighting(_Case):
             [f"lightmaps: {why}", "audio: excluded by the exporter's settings"],
         )
 
+    def test_what_a_producer_leaves_out_by_rule_is_in_the_note_and_no_problem(self):
+        """A producer that ships less than the scene holds by rule (narration,
+        which plays from the sheet's files) says so on the context: the note
+        names it for a reader holding the file alone, and no warning does,
+        since nothing is wrong. Added: 2026-12-06"""
+        cue = {"clip": "", "sound": "hit.wav", "time": 0.5, "offset": 0.0, "stop": 1.0}
+
+        def audio(ctx):
+            ctx.leave_out(SR.AUDIO, "the line plays elsewhere")
+            return SR.AUDIO.make({"cues": [cue]})
+
+        ctx = ExportContext()
+        for _ in range(2):  # one assembly's, like the notes
+            ExportSnapshot.assemble({SR.AUDIO: audio}, ctx).commit(_Store)
+            self.assertEqual(SR.HANDOFF.load(_Store)["left_out"], ["audio: the line plays elsewhere"])
+            self.assertEqual(ctx.notes, [])
+
     def test_a_write_holding_no_record_holds_neither(self):
         SR.RENDERING.save(_Store, ptk.HandoffRecord.rendering_record())
         SR.HANDOFF.write_text(_Store, json.dumps(ptk.HandoffRecord.block("fbx", [])))

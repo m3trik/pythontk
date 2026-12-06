@@ -268,7 +268,8 @@ A shot is its step: named by the step's ID, in sheet order, as long as the step 
 and every take its rows play). A take is what one trigger plays: a span inside its step's shot and one
 clip of an export. Its name starts with its step's ID (`A02`; `A01_1`, `A01_2` where a step has several)
 and, once used, never changes: a take added beside `A05` is `A05_2`. Another tool's delivery keeps its
-own take names: the check warns, never refuses.
+own take names: the check warns, never refuses. A step's narration times its shot and stays the sheet's:
+an export carries none of it, and what plays the step plays the sheet's file.
 
 **Clip says which take a row belongs to.** A `use` or `play` row plays it. A look (`highlight`, `show`,
 `hide`) with a Clip is keyed into that take; with none it belongs to its step. A row that moves nothing
