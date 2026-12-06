@@ -1312,23 +1312,30 @@ A GLB built here says what its FBX says, once. Every material is complete glTF -
 material the record does not name is read from the FBX's own material into the same terms. The
 rest of what the scene authored rides as the FBX's does: each record on the node named
 `data_export` at the root of the file's hierarchy, under its key, its JSON text at the top of the
-node's `extras` (where a stock importer, Blender's, brings it in as a custom property); the GLB's
-own `handoff` rides the root `extras`. Each is written only when the file has it:
+node's `extras` (where a stock importer brings it in as a custom property); the GLB's own note,
+`handoff`, rides `asset.extras`, at the head of the file. Each is written only when the file has
+it. The note, then the records on the node, each shown as its text parses:
 
 ```json
-{
-  "handoff": {
-    "version": 3,
-    "instructions": "<how to read this block>",
+"asset": {"extras": {"handoff": {
+    "version": 4,
+    "instructions": "<how to read this note>",
     "assembly": [{"part": "geometry", "data": [], "spec": "<the file's own content>"},
                  {"part": "materials", "data": [], "spec": "…"},
                  {"part": "lightmaps", "data": ["data_export.lightmaps"], "spec": "…"}, …,
-                 {"part": "environment", "data": ["rendering.environment", "data_export.lightmaps"],
+                 {"part": "environment",
+                  "data": ["data_export.rendering.environment", "data_export.lightmaps"],
                   "spec": "…"}, …],
-    "rendering": {"renderer": {…}, "environment": {…}, "keyLight": {…},
-                  "lightmappedMaterials": {…}},
+    "records": {"lightmaps": 1840, "rendering": 512, …},
+    "left_out": [],
     "extras": {"source": {"application": "maya", "version": "2025", "scene": "ROOM.ma"}}
-  },
+}}}
+```
+
+```json
+{
+  "rendering": {"version": 1, "renderer": {…}, "environment": {…}, "keyLight": {…},
+                "lightmappedMaterials": {…}},
   "lightmaps": {"version": 4,
                 "objects": [{"name": "<node>", "map": "<stem>_Lightmap.exr",
                              "scaleOffset": [1, 1, 0, 0], "hierarchy": ["<root>", …, "<node>"]}, …],
@@ -1359,8 +1366,8 @@ in the FBX and in the GLB alike. A record has one key in every file
 `animation`, `audio`, `lightmaps`, `shadows`, `articulation`, `render_effects`, `rendering`), its names resolved
 by each reader in the file's own scene -- none is bound to the file's indices, so no pass that
 renumbers the nodes follows one -- and a deliverable record a GLB states in its own terms
-(`materials`) rides none. A part with no address is the file's own content. A new carrier
-(USD) is one `HandoffRecord.CARRIERS` row.
+(`materials`) rides none. A part with no address is the file's own content. Each format is one
+`HandoffRecord.CARRIERS` row (FBX, GLB, USD).
 
 **`rendering` holds values; `assembly` says what they mean.** The recipe, the `rendering` record,
 is numbers and names a runtime switches on (`toneMappingExposure`, `probeIntensity`, `reflectionNormalization:

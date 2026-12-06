@@ -31,7 +31,10 @@ class AudioUtils(HelpMixin):
     SOURCE_EXTENSIONS = PLAYABLE_EXTENSIONS | {".mp3", ".ogg", ".m4a", ".flac"}
     #: The media type of a sound file of each of :attr:`SOURCE_EXTENSIONS`
     #: (IANA's names), stated where a container has no slot for a sound and
-    #: says what its bytes are (a GLB's bufferView: ``GlbMedia``).
+    #: says what its bytes are (a GLB's bufferView: ``GlbMedia``). Stated here,
+    #: not read from the standard library's ``mimetypes``, whose table the
+    #: platform's own registry extends and overrides, so a file would name
+    #: another type on another machine.
     MEDIA_TYPES = {
         ".wav": "audio/wav",
         ".aif": "audio/aiff",

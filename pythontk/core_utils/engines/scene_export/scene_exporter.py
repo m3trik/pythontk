@@ -1127,21 +1127,29 @@ class SceneExporterBase(LoggingMixin):
         payload = shots.decode(records.get(shots.key))
         if shots.is_current(payload):
             records[shots.key] = shots.encode(ptk.AnimationRecord.ranged(payload, takes))
-        for line in self._usd_omissions(records):
-            self.logger.warning(line)
+        omitted = self._usd_omissions(records)
+        for line in omitted:
+            self.logger.warning(f"USD: {line}.")
+        # A reader holding the file alone is told too: the note's left_out.
+        note_spec = ptk.SceneRecords.HANDOFF
+        note = note_spec.decode(records.get(note_spec.key)) if omitted else None
+        if isinstance(note, dict):
+            note["left_out"] = [*(note.get("left_out") or ()), *omitted]
+            records[note_spec.key] = note_spec.encode(note)
         return records
 
     @staticmethod
     def _usd_omissions(records: Dict[str, str]) -> List[str]:
         """What a USD delivery's *records* (:meth:`_usd_records`) state less
-        than the FBX of the same scene, a sentence each, said at the export.
-        An FBX's takes are its shots' timing, and a USD holds one timeline,
-        so a shot whose range the record does not state cannot be cut from
-        it (``animation``); an FBX's finishing pass draws the run's lights into
-        the probe, and a USD gets no such pass (``lightmaps``); an FBX's
-        render-effect curves ride its curve proxies, one take each, a
-        material's under the carrier node, which no layer holds
-        (``render_effects``)."""
+        than the FBX of the same scene, each ``"<record>: <why>"`` as the
+        note's ``left_out`` states it, and said at the export. An FBX's takes
+        are its shots' timing, and a USD holds one timeline, so a shot whose
+        range the record does not state cannot be cut from it
+        (``animation``); an FBX's finishing pass draws the run's lights into
+        the probe, and a USD gets no such pass (``lightmaps``); a material's
+        render-effect curves ride a proxy under the carrier node, which no
+        layer holds (``render_effects``; a node's ride its proxy, a child of
+        the node, in the layer)."""
 
         def held(spec) -> Dict[str, Any]:
             try:
@@ -1151,33 +1159,38 @@ class SceneExporterBase(LoggingMixin):
             return value if isinstance(value, dict) else {}
 
         said = []
-        animation = held(ptk.SceneRecords.SHOTS)
+        shots_spec = ptk.SceneRecords.SHOTS
+        animation = held(shots_spec)
         shots = animation.get("shots") or []
         unranged = [s for s in shots if not (isinstance(s, dict) and "start" in s)]
         if unranged:
-            why = (
-                "no take of its name is declared"
-                if ptk.AnimationRecord.rate(animation)
-                else "the record states no rate ('fps') to turn its takes' frames into seconds"
-            )
+            if not shots_spec.is_current(animation):
+                why = (
+                    f"the record is version {animation.get('version')}, and ranges join "
+                    f"version {shots_spec.version} alone"
+                )
+            elif ptk.AnimationRecord.rate(animation):
+                why = "no take of its name is declared"
+            else:
+                why = "the record states no rate ('fps') to turn its takes' frames into seconds"
             said.append(
-                f"USD: the animation record names {len(unranged)} shot(s) with no range ({why}) "
-                "and a USD holds one timeline, no takes: a reader of it cannot cut them (an "
-                "FBX's takes are their timing)."
+                f"{shots_spec.key}: {len(unranged)} shot(s) with no range ({why}); a USD holds "
+                "one timeline and no takes, so a reader of it cannot cut them (an FBX's takes "
+                "are their timing)"
             )
-        if held(ptk.SceneRecords.LIGHTMAPS).get("probe"):
+        lightmaps = ptk.SceneRecords.LIGHTMAPS
+        if held(lightmaps).get("probe"):
             said.append(
-                "USD: the lightmaps record's probe is the bake's own: an FBX's finishing pass draws "
-                "the run's lights into its probe, and a USD gets no such pass."
+                f"{lightmaps.key}: the probe is the bake's own; an FBX's finishing pass draws "
+                "the run's lights into its probe, and a USD gets no such pass"
             )
-        effects = held(ptk.SceneRecords.VISIBILITY)
-        curves = sum(len(effects.get(part) or []) for part in ("tracks", "materials"))
+        effects_spec = ptk.SceneRecords.VISIBILITY
+        curves = len(held(effects_spec).get("materials") or [])
         if curves:
             said.append(
-                f"USD: the render_effects record names {curves} curve(s), which an FBX carries on "
-                "its curve proxies, one take each; a USD holds one timeline and no material's "
-                "proxy (those stand under the carrier node, which no layer holds): a reader of it "
-                "cannot play them."
+                f"{effects_spec.key}: {curves} material curve(s) ride no proxy (a material's "
+                "proxy stands under the carrier node, which no layer holds), so a reader of it "
+                "cannot play them (an FBX carries each on its proxy, one take each)"
             )
         return said
 

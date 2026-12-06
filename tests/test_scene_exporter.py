@@ -12,6 +12,7 @@ import json
 import os
 import unittest
 
+from pythontk.core_utils.engines.scene_export.handoff_record import HandoffRecord
 from pythontk.core_utils.engines.scene_export.scene_exporter import (
     SceneExporterBase,
 )
@@ -1159,14 +1160,18 @@ class TestUsdRecords(unittest.TestCase):
         timeline), its probe was the bake's own (an FBX's finishing pass
         draws the run's lights into it), and its render effects named 7
         material curves the package held no proxy for. Each is said at the
-        export."""
+        export, and in the note's ``left_out``, so a reader holding the file
+        alone is told (2026-12-06, review): a node's curves ride its proxy in
+        the layer, so only a material's are counted."""
         exporter = self._exporter()
+        note = HandoffRecord.block("fbx", ["animation"], left_out=["lods: kept"])
         carriers = [
             (
                 "data_export",
                 True,
                 {
-                    "animation": '{"version": 3, "frame_rate": 30, "shots": [{"clip": "A"}, {"clip": "B"}]}',
+                    HandoffRecord.KEY: json.dumps(note),
+                    "animation": '{"version": 3, "fps": 30.0, "shots": [{"clip": "A"}, {"clip": "B"}]}',
                     "lightmaps": '{"version": 4, "probe": {"map": "room_Probe.exr"}}',
                     "render_effects": '{"version": 2, "tracks": [{"node": "Door"}], '
                     '"materials": [{"material": "led"}, {"material": "lamp"}]}',
@@ -1177,11 +1182,31 @@ class TestUsdRecords(unittest.TestCase):
         with self.assertLogs(exporter.logger, level="WARNING") as logs:
             records = exporter._usd_records(carriers)
         # carried as they are
-        self.assertEqual(sorted(records), ["animation", "audio", "lightmaps", "render_effects"])
+        self.assertEqual(
+            sorted(records),
+            sorted(["animation", "audio", "lightmaps", "render_effects", HandoffRecord.KEY]),
+        )
         self.assertEqual(len(logs.output), 3, logs.output)
         self.assertIn("2 shot(s)", logs.output[0])
+        self.assertIn("no take of its name", logs.output[0])
         self.assertIn("probe", logs.output[1])
-        self.assertIn("3 curve(s)", logs.output[2])
+        self.assertIn("2 material curve(s)", logs.output[2])
+        left_out = json.loads(records[HandoffRecord.KEY])["left_out"]
+        self.assertEqual(left_out[0], "lods: kept")
+        self.assertEqual(
+            [line.split(":")[0] for line in left_out[1:]],
+            ["animation", "lightmaps", "render_effects"],
+        )
+        for line, said in zip(left_out[1:], logs.output):
+            self.assertIn(line, said)
+
+    def test_a_nodes_curves_alone_are_no_omission(self):
+        """A node's render-effect curves ride its proxy, a child of the node,
+        in the layer: nothing is said of them. Added: 2026-12-06 (review)"""
+        exporter = self._exporter()
+        effects = '{"version": 2, "tracks": [{"node": "Door"}]}'
+        with self.assertNoLogs(exporter.logger, level="WARNING"):
+            exporter._usd_records([("data_export", True, {"render_effects": effects})])
 
     def test_each_shot_states_the_range_of_the_take_an_fbx_would_hold(self):
         """A USD holds one timeline and no takes, so its animation record
@@ -1235,11 +1260,14 @@ class TestUsdRecords(unittest.TestCase):
         version is no record a reader reads, so nothing is added to it."""
         exporter = self._exporter()
         text = '{"version": 2, "shots": [{"clip": "A"}], "fps": 30.0}'
-        with self.assertLogs(exporter.logger, level="WARNING"):
+        with self.assertLogs(exporter.logger, level="WARNING") as logs:
             records = exporter._usd_records(
                 [("data_export", True, {"animation": text})], [{"name": "A", "start": 0, "end": 30}]
             )
         self.assertEqual(records["animation"], text)
+        # Said for what it is: its take is declared, its version is the cause.
+        self.assertIn("version 2", logs.output[0])
+        self.assertNotIn("no take of its name", logs.output[0])
 
     def test_a_record_that_states_only_its_rate_is_carried_and_says_nothing(self):
         exporter = self._exporter()

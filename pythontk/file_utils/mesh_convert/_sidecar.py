@@ -329,14 +329,20 @@ class _Sidecar:
         file's note's), with this build's *rendering* laid over them, as the
         file's records use the recipe; none for a file holding neither that
         lighting nor another record it carries as it stands (a record it
-        states natively, its materials, lights nothing here alone). The note
+        states natively, its materials, lights nothing here alone): a file
+        holding records states the lighting its content uses, as the FBX
+        export states it (``ExportSnapshot``), which is how a host's own GLB
+        of a lightmapped scene gets the rules its lightmaps need. The note
         (``HandoffRecord.glb_note``), where the file holds one: restated in
         the current version (:meth:`HandoffRecord.block`), its source kept --
         its rows and each record's size, and among what was left out each
         record its source held (named by key alone, :meth:`_fbx_note`) that
         this file holds in no form (:attr:`NOT_CARRIED`). A pass that adds a record
         after the note is written calls this again, so the note never names
-        one the file lacks, nor omits one it has. Idempotent.
+        one the file lacks, nor omits one it has. A file written before the
+        carrier node held the records (:attr:`GlbEdit.records_to_node`) whose
+        note is restated holds them on the node from then on, where the
+        restated note's addresses name them. Idempotent.
 
         Returns:
             Whether it changed the file.
@@ -387,6 +393,8 @@ class _Sidecar:
             ):
                 HandoffRecord.put_glb_note(gltf, restated)
                 changed = True
+            if not edit.records_to_node:  # a released file: the note names the node
+                edit.records_to_node = changed = True
         if changed:
             edit.dirty = True
         return changed

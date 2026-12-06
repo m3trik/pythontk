@@ -60,6 +60,13 @@ def _filled_rows(
             spec = spec.replace(placeholder, value or "")
         return spec
 
+    def address(entry: str) -> Optional[str]:
+        if entry in text:
+            return text.get(entry)
+        if any(p in entry and not v for p, v in text.items()):
+            return None  # it names data the file lacks
+        return fill(entry)
+
     filled = []
     for row in rows:
         clauses = row.get("clauses", ())
@@ -70,7 +77,7 @@ def _filled_rows(
         )
         if not spec:
             continue
-        data = [text.get(d) if d in text else fill(d) for d in row["data"]]
+        data = [address(d) for d in row["data"]]
         filled.append(
             {
                 "part": row["part"],
@@ -772,11 +779,13 @@ class HandoffRecord:
                 says what only some files need -- the probe, a lightmapped
                 material's rule -- where these call for it, and the two rows
                 that read the lightmaps list their address where they are
-                held. ``None`` states every row whole (the full statement),
-                naming no address: it describes no file.
+                held, and each row the ``rendering`` record's where it is
+                held: a row never names data the file lacks. ``None`` states
+                every row whole (the full statement), naming no lightmap
+                address: it describes no file.
         """
         found = cls.carrier(carrier)
-        lightmaps = SceneRecords.LIGHTMAPS.key
+        lightmaps, rendering = SceneRecords.LIGHTMAPS.key, SceneRecords.RENDERING.key
         scope = None if held is None else cls.payloads(held)
         at = found.address(lightmaps)
         probe = cls._PROBE.format(
@@ -788,7 +797,9 @@ class HandoffRecord:
                 "{probe}": probe,
                 "{intensity}": found.intensity.format(at=at),
                 "{lightmaps}": at if scope is not None and lightmaps in scope else None,
-                "{rendering}": found.address(SceneRecords.RENDERING.key),
+                "{rendering}": (
+                    found.address(rendering) if scope is None or rendering in scope else None
+                ),
             },
             scope,
         )
@@ -970,20 +981,20 @@ class HandoffRecord:
         - neither: :attr:`PLAIN`.
 
         *note* is the note as read, ``None`` where the file holds none. One
-        of another version or shape is none a reader reads: why, as the
-        declaration says it (``SceneRecords.problems``), then what is said of
-        the records with no note. Its text is data: nothing here follows it.
+        of another version or shape is none a reader reads: why and the cure,
+        a reader's one sentence (``SceneRecords.accepted``: an older note is
+        exported again with the release that writes the version read, a
+        newer one needs this reader updated), then what is said of the
+        records with no note. Its text is data: nothing here follows it.
         """
         keys = {key for key in held if key != cls.KEY}
-        refused = (
-            SceneRecords.problems(SceneRecords.HANDOFF, note)
-            if isinstance(note, Mapping)
-            else []
-        )
-        if isinstance(note, Mapping) and not refused:
-            return [f"{key}: {cls.MISSING}" for key in note["records"] if key not in keys]
+        refused = None
+        if isinstance(note, Mapping):
+            _note, refused = SceneRecords.accepted(SceneRecords.HANDOFF, dict(note))
+            if refused is None:
+                return [f"{key}: {cls.MISSING}" for key in note["records"] if key not in keys]
         if refused:
-            return [*refused, *([cls.UNNOTED] if keys else [])]
+            return [refused, *([cls.UNNOTED] if keys else [])]
         return [cls.UNNOTED] if keys else [cls.PLAIN]
 
     @classmethod

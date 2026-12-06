@@ -3744,7 +3744,9 @@ class TestGlbHandoff(unittest.TestCase):
         self.assertEqual(
             block["extras"], {"source": {"application": "maya", "version": "2025"}}
         )
-        self.assertEqual(block["assembly"], HandoffRecord.assembly("glb", held))
+        # The lighting its records call for is the file's too, and named.
+        lit = {**held, SceneRecords.RENDERING.key: HandoffRecord.rendering_record(None, held)}
+        self.assertEqual(block["assembly"], HandoffRecord.assembly("glb", lit))
         self.assertEqual(
             self._parts(block)[:5],
             [
@@ -3794,10 +3796,17 @@ class TestGlbHandoff(unittest.TestCase):
             self.assertFalse(MeshConvert._finish_glb_handoff(edit), "idempotent")
             self.assertEqual(json.dumps(note[HandoffRecord.KEY], sort_keys=True), finished)
         block = MeshConvert.read_glb_handoff(glb)
+        with MeshConvert.open_glb(glb) as edit:
+            lighting = edit.gltf["extras"][SceneRecords.RENDERING.key]
         self.assertEqual(
             block["assembly"],
             HandoffRecord.assembly(
-                "glb", {lightmaps.key: held[lightmaps.key], shots.key: animation}
+                "glb",
+                {
+                    lightmaps.key: held[lightmaps.key],
+                    shots.key: animation,
+                    SceneRecords.RENDERING.key: lighting,
+                },
             ),
         )
         self.assertNotIn(shadows.key, self._parts(block))
@@ -3945,6 +3954,18 @@ class TestGlbHandoff(unittest.TestCase):
         held[spec.key] = rendering
         self.assertEqual(note["records"], HandoffRecord.sizes(held))
         self.assertEqual(note["assembly"], HandoffRecord.assembly("glb", held))
+        # The file as it is on disk is the one the note describes: its records
+        # on the carrier node the note's addresses name, none left at its root
+        # (2026-12-06, review: they stayed at the root, the note naming the node).
+        from pythontk.file_utils.mesh_convert.glb.edit import GlbEdit
+
+        raw = GlbEdit.read(glb, records=False).gltf
+        self.assertFalse(set(held) & set(raw.get("extras") or {}), raw.get("extras"))
+        self.assertTrue(SceneRecords.glb_load(copy.deepcopy(raw)))
+        self.assertEqual(
+            {d.split(".")[0] for row in note["assembly"] for d in row["data"] if "." in d},
+            {"data_export"},
+        )
         self.assertFalse(MeshConvert.finish_glb(glb, rendering=chosen), "idempotent")
 
     def test_a_handoff_record_of_another_version_is_refused_and_said(self):
@@ -3968,7 +3989,8 @@ class TestGlbHandoff(unittest.TestCase):
             any(
                 line.endswith(
                     f"the delivery's {HandoffRecord.KEY} record is version 2 and this reads version "
-                    f"{SceneRecords.HANDOFF.version} only: nothing of it is read; export the delivery again"
+                    f"{SceneRecords.HANDOFF.version} only: nothing of it is read; export the delivery "
+                    f"again with {SceneRecords.HANDOFF.since} or later"
                 )
                 for line in logs.output
             ),
@@ -4002,6 +4024,7 @@ class TestGlbHandoff(unittest.TestCase):
         """A raw export claims no approved scene, so nothing declares one."""
         out = _convert_prebuilt(self.tmp, self._converted_with({}))
         self.assertIsNone(MeshConvert.read_glb_handoff(out))
+
 
     def test_the_exports_lighting_choice_lays_over_the_fbxs(self):
         """``rendering=`` -- a preview's own rows -- wins where it speaks, and
@@ -4112,9 +4135,11 @@ class TestGlbHandoff(unittest.TestCase):
         with MeshConvert.open_glb(stated) as edit:
             MeshConvert.embed_glb_handoff(edit, HandoffRecord.block("glb", []))
         self.assertTrue(MeshConvert.finish_glb(stated))
+        held = {SceneRecords.SHADOWS.key: shadows}
+        lit = {**held, SceneRecords.RENDERING.key: HandoffRecord.rendering_record(None, held)}
         self.assertEqual(
             MeshConvert.read_glb_handoff(stated)["assembly"],
-            HandoffRecord.assembly("glb", {SceneRecords.SHADOWS.key: shadows}),
+            HandoffRecord.assembly("glb", lit),
         )
 
     def test_lifting_moves_only_our_blocks_under_their_current_key(self):

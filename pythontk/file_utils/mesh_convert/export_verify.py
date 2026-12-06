@@ -839,12 +839,19 @@ class ExportVerifier(_ExportVerifierInternal):
         (``HandoffRecord.glb_note``).
 
         Its notes WARN, except the extension prerequisite, which
-        :meth:`check_glb_extensions` states.
+        :meth:`check_glb_extensions` states. A GLB with no note is reported
+        as :meth:`check_fbx_note` reports an FBX (``HandoffRecord.report``):
+        records with no note WARN, a plain file is skipped.
         """
         if self.reader is None:
             return [Finding(SKIP, "glb_handoff", "no readable GLB")]
         if not HandoffRecord.glb_note(self.reader.gltf):
-            return [Finding(SKIP, "glb_handoff", "no embedded note")]
+            held = SceneRecords.glb_held(self.reader.gltf)
+            levels = {HandoffRecord.PLAIN: SKIP, HandoffRecord.UNNOTED: WARN}
+            return [
+                Finding(levels.get(line, FAIL), "glb_handoff", line)
+                for line in HandoffRecord.report(None, held)
+            ]
         result = MeshConvert.verify_glb(self.glb_path, described=self._packed_materials())
         rows = [
             Finding(FAIL, "glb_handoff", problem)

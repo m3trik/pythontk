@@ -2024,7 +2024,17 @@ class TestExportVerifier(_FixtureCase):
             return [(row.status, row.check, row.detail) for row in report.rows]
 
         glb = build_glb(self.path("asset.glb"))
-        self.assertEqual(rows(glb), [(SKIP, "glb_handoff", "no embedded note")])
+        self.assertEqual(rows(glb), [(SKIP, "glb_handoff", HandoffRecord.PLAIN)])
+        # Records and no note WARN, as the FBX's gate does (2026-12-06, review).
+        unnoted = build_glb(self.path("unnoted.glb"))
+        with MeshConvert.open_glb(unnoted) as edit:
+            SceneRecords.put_glb_block(
+                edit.gltf,
+                SceneRecords.SHADOWS,
+                {"version": SceneRecords.SHADOWS.version, "planes": []},
+            )
+            edit.dirty = True
+        self.assertEqual(rows(unnoted), [(WARN, "glb_handoff", HandoffRecord.UNNOTED)])
         with MeshConvert.open_glb(glb) as edit:
             MeshConvert.embed_glb_handoff(edit, HandoffRecord.block("glb", []))
         problem = "the note states no 'left_out'"
@@ -2580,7 +2590,8 @@ class TestFbxNoteGate(_FixtureCase):
         note = dict(HandoffRecord.block("fbx", {}), version=HandoffRecord.VERSION + 1)
         rows = self._rows({}, note)
         self.assertEqual([status for status, _ in rows], [FAIL])
-        self.assertIn(f"v{HandoffRecord.VERSION + 1}", rows[0][1])
+        self.assertIn(f"version {HandoffRecord.VERSION + 1}", rows[0][1])
+        self.assertIn("update pythontk to read it", rows[0][1])
 
 
 class TestExportFingerprint(_FixtureCase):

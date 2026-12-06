@@ -399,11 +399,13 @@ class TestPackage(unittest.TestCase):
 
         self._file("work", "textures", "wood.tga")
         layer = self._layer(texture="./textures/wood.tga")
-        # Refused before anything is staged: no scratch is left to say so of.
-        with mock.patch("pythontk.file_utils.usd.delivery.TempArtifacts") as staged:
+        # Refused before anything is staged: no scratch is left to say so of. A
+        # store that raises, so a write past the refusal fails here, never
+        # writing into a mock's name as a folder.
+        staging = AssertionError("staged before the refusal")
+        with mock.patch("pythontk.file_utils.usd.delivery.TempArtifacts", side_effect=staging):
             with self.assertRaises(ValueError) as refused:
                 ptk.UsdDelivery.package(layer, self.package, _texts(lods=LODS))
-        staged.assert_not_called()
         message = str(refused.exception)
         self.assertIn("textures/wood.tga", message)
         for taken in (".png", ".jpg", ".exr", ".wav"):

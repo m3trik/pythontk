@@ -319,6 +319,19 @@ class TestOutputPath(unittest.TestCase):
         resolved = self.resolve("*_v{n:03d}", "usd")
         self.assertEqual([os.path.basename(p) for p in resolved["paths"]], ["hero_v004.usdz"])
 
+    def test_a_series_holds_what_its_format_ships_then_what_it_shipped_before(self):
+        """The files a version series holds, the primary first: what the counter
+        finds taken and what a picker naming an export after a file lists."""
+        self.assertEqual(ExportProfile.series_extensions("fbx_glb"), (".fbx", ".glb"))
+        self.assertEqual(
+            ExportProfile.series_extensions("usd"), (".usdz", ".usd", ".usda", ".usdc")
+        )
+        self.assertEqual(ExportProfile.series_extensions("unknown"), (".fbx",))
+        every = ExportProfile.series_extensions()
+        for token in ExportProfile.OUTPUT_EXTENSIONS:
+            self.assertTrue(set(ExportProfile.series_extensions(token)) <= set(every))
+        self.assertEqual(len(every), len(set(every)))
+
     def test_without_a_counter_nothing_is_scanned_and_the_extension_is_the_format_s(
         self,
     ):

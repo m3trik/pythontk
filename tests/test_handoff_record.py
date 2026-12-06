@@ -501,10 +501,8 @@ class TestLighting(unittest.TestCase):
     def test_the_lightmaps_address_joins_the_rows_that_read_them(self):
         """The environment reads the probe there and a lightmapped material
         its map; the key light and the renderer read none."""
-        rows = {
-            r["part"]: r["data"]
-            for r in HandoffRecord.lighting("fbx", [SceneRecords.LIGHTMAPS.key])
-        }
+        held = [SceneRecords.LIGHTMAPS.key, SceneRecords.RENDERING.key]
+        rows = {r["part"]: r["data"] for r in HandoffRecord.lighting("fbx", held)}
         self.assertEqual(
             rows["environment"],
             ["data_export.rendering.environment", "data_export.lightmaps"],
@@ -522,14 +520,17 @@ class TestLighting(unittest.TestCase):
             with self.subTest(carrier=carrier):
                 held = {
                     r["part"]: r["data"]
-                    for r in HandoffRecord.assembly(carrier, [lightmaps])
+                    for r in HandoffRecord.assembly(
+                        carrier, [lightmaps, SceneRecords.RENDERING.key]
+                    )
                 }
                 self.assertEqual(
                     held["environment"],
                     ["data_export.rendering.environment", "data_export." + lightmaps],
                 )
                 bare = {
-                    r["part"]: r["data"] for r in HandoffRecord.assembly(carrier, [])
+                    r["part"]: r["data"]
+                    for r in HandoffRecord.assembly(carrier, [SceneRecords.RENDERING.key])
                 }
                 self.assertEqual(bare["environment"], ["data_export.rendering.environment"])
 
@@ -939,6 +940,29 @@ class TestTheNote(unittest.TestCase):
         )
         self.assertEqual(HandoffRecord.block("glb", None)["records"], {}, "not known yet")
 
+    def test_a_file_without_the_rendering_record_is_never_said_to_hold_it(self):
+        """A row never names data the file lacks: a file holding its
+        lightmaps and no ``rendering`` record names the lightmaps in the
+        lighting rows and no ``rendering`` address. Before (2026-12-06,
+        review) every lighting row named the record whatever the file held.
+        Added: 2026-12-06"""
+        for carrier in ("fbx", "glb", "usd"):
+            with self.subTest(carrier=carrier):
+                named = [
+                    d
+                    for row in HandoffRecord.block(carrier, ["lightmaps"])["assembly"]
+                    for d in row["data"]
+                ]
+                rendering = SceneRecords.RENDERING.key
+                self.assertFalse([d for d in named if rendering in d], named)
+                self.assertTrue([d for d in named if "lightmaps" in d], named)
+                lit = [
+                    d
+                    for row in HandoffRecord.block(carrier, ["lightmaps", rendering])["assembly"]
+                    for d in row["data"]
+                ]
+                self.assertTrue([d for d in lit if rendering in d], lit)
+
     def test_it_says_what_was_left_out(self):
         left = ["lightmaps: the build was asked for none"]
         block = HandoffRecord.block("glb", [], left_out=left)
@@ -974,14 +998,19 @@ class TestReport(unittest.TestCase):
                     [HandoffRecord.UNNOTED],
                 )
 
-    def test_a_note_of_another_version_is_said_and_read_as_none(self):
-        stale = dict(self.NOTE, version=HandoffRecord.VERSION + 1)
-        problems = SceneRecords.problems(SceneRecords.HANDOFF, stale)
-        self.assertTrue(problems)
-        self.assertEqual(
-            HandoffRecord.report(stale, ["audio"]), [*problems, HandoffRecord.UNNOTED]
-        )
-        self.assertEqual(HandoffRecord.report(stale, []), problems)
+    def test_a_note_of_another_version_is_said_with_its_cure_and_read_as_none(self):
+        """A reader's one sentence for a record it refuses
+        (``SceneRecords.accepted``): an older note names the release that
+        writes the version read, a newer one the reader to update. Before
+        (2026-12-06, review) a refused note was said with no cure."""
+        older = dict(self.NOTE, version=HandoffRecord.VERSION - 1)
+        said = HandoffRecord.report(older, ["audio"])
+        self.assertEqual(said[1:], [HandoffRecord.UNNOTED])
+        self.assertIn("export the delivery again with pythontk 0.30.0 or later", said[0])
+        newer = dict(self.NOTE, version=HandoffRecord.VERSION + 1)
+        said = HandoffRecord.report(newer, [])
+        self.assertEqual(len(said), 1)
+        self.assertIn("update pythontk to read it", said[0])
 
     def test_neither_is_a_plain_file(self):
         self.assertEqual(HandoffRecord.report(None, []), [HandoffRecord.PLAIN])

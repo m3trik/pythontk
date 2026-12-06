@@ -41,9 +41,9 @@ engine (``scene_records`` / ``scene_store`` / ``export_snapshot`` /
 Two scopes, because the carriers differ in what they must guarantee:
 :attr:`Scope.PRIVATE` records persist with the scene and never leave it;
 :attr:`Scope.DELIVERABLE` records ride every deliverable as user properties.
-The DCC picks the primitive that makes each guarantee structural (Maya: a
-``network`` node and a hidden transform; Blender: a scene ID property group
-and an Empty) -- this module never knows.
+The host picks the primitive that makes each guarantee structural (a hidden
+node of its own kind, or a property group its scene owns, beside a node the
+deliverable carries) -- this module never knows.
 
 Which deliverable carrier is the scene's: in a written file every node
 ``SceneStoreBase.is_carrier`` names is a carrier, and the scene's own is the
@@ -1783,6 +1783,7 @@ class SceneRecords:
             "each record it holds by name and size, and what was left out"
         ),
         kind=Kind.DERIVED,
+        since="pythontk 0.30.0",
         # The GLB build reads the FBX's to state the GLB's. No tool acts on
         # it: what one acts on is a record.
         consumers=("glb",),
@@ -2663,8 +2664,8 @@ class SceneRecords:
         """The glTF document *gltf* as a GLB file holds it: each record in
         its root ``extras`` moved, as its JSON text, onto the scene's carrier
         node (:meth:`glb_carrier`, made where none stands), the one node a
-        stock importer brings in with its properties (Blender's: string
-        custom properties, as from an FBX). *gltf* is left as it is; a
+        stock importer brings in with its properties (as string custom
+        properties, as from an FBX). *gltf* is left as it is; a
         document holding no record is returned as it is. ``GlbEdit.write``
         calls it, the one writer of a GLB."""
         extras = gltf.get("extras")

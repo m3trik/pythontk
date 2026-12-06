@@ -497,13 +497,13 @@ class ExportProfile:
                 template.format(**{cls.VERSION_TOKEN: 1})
             except (ValueError, KeyError, IndexError) as e:
                 counter_error, template = str(e), cls._plain_counter(template)
-            suffixes = cls._output_extensions(output_format)
+            suffixes = cls.series_extensions(output_format)
             n = (
                 FileUtils.next_version_number(
                     export_dir,
                     template + "{ext}",
                     ext=suffixes[0],
-                    extensions=suffixes[1:] + cls._EARLIER_EXTENSIONS.get(output_format, ()),
+                    extensions=suffixes[1:],
                 )
                 if export_dir
                 else 1
@@ -577,6 +577,24 @@ class ExportProfile:
     def _output_extensions(cls, output_format: str) -> Tuple[str, ...]:
         """The files *output_format* ships; an unknown token is FBX."""
         return cls.OUTPUT_EXTENSIONS.get(output_format) or cls.OUTPUT_EXTENSIONS["fbx"]
+
+    @classmethod
+    def series_extensions(cls, output_format: Optional[str] = None) -> Tuple[str, ...]:
+        """Every extension a version series of *output_format* holds: the files
+        it ships, the first its primary, then the forms its delivery had before.
+        What its counter finds taken, and what a file picker naming an export
+        after an existing file lists.
+
+        Parameters:
+            output_format: An :attr:`OUTPUT_EXTENSIONS` key (an unknown one is
+                FBX); ``None``: every format's.
+        """
+        formats = tuple(cls.OUTPUT_EXTENSIONS) if output_format is None else (output_format,)
+        found = []
+        for token in formats:
+            found += cls._output_extensions(token)
+            found += cls._EARLIER_EXTENSIONS.get(token, ())
+        return tuple(dict.fromkeys(found))
 
     @classmethod
     def _plain_counter(cls, template: str) -> str:

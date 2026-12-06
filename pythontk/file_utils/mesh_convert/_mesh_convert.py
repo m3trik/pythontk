@@ -494,8 +494,8 @@ class MeshConvert(HelpMixin):
                            -- the FBX's ``materials`` record states every
                            material.
             rendering:     The export's choices over the lighting recipe
-                           (``HandoffRecord.rendering_policy``), laid over what the FBX's
-                           handoff states -- a preview's own GLB rows.
+                           (``HandoffRecord.rendering_policy``), laid over the FBX's
+                           ``rendering`` record -- a preview's own GLB rows.
             data_export:   ``{channel key: value or None}`` overlaid on the
                            file's in-band channels (:meth:`overlay_data_export`)
                            BEFORE any pass reads them, so every pass builds from
