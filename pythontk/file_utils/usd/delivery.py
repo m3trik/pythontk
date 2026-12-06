@@ -105,9 +105,8 @@ class _UsdDeliveryInternal:
         Returns ``(copy, unresolved)``: a copy of the layer naming each file
         where it now rides (``None`` when every path holds inside the package
         as written, so the host's own file is packaged), and each path that is
-        no file on disk, left as written. Under USD 23.11 the copy loses the
-        empty entries of an asset array (its ``ModifyAssetPaths`` drops them,
-        and binds no flag to keep them).
+        no file on disk, left as written. An asset array's empty entries keep
+        their places (:meth:`_keep_empty_entries`).
 
         Raises:
             ValueError: The layer composes another layer file, whose own files
@@ -164,11 +163,14 @@ class _UsdDeliveryInternal:
             renamed.append(authored)
             return "./" + inside
 
+        arrays = cls._empty_entries(copy)
+
         def visit(each: Callable[[str], str]) -> None:
-            try:  # an asset array's empty entries keep their places (USD 24 and later)
+            try:
                 UsdUtils.ModifyAssetPaths(copy, each, keepEmptyPathsInArrays=True)
-            except TypeError:  # USD 23.11 binds no such flag, and drops them
+            except TypeError:  # USD 23.11 binds no such flag
                 UsdUtils.ModifyAssetPaths(copy, each)
+            cls._keep_empty_entries(copy, arrays)
 
         visit(survey)
         if composed:
@@ -179,6 +181,52 @@ class _UsdDeliveryInternal:
         if any(files and (not inside or os.path.isabs(authored)) for authored, (_, files, inside) in seen.items()):
             visit(place)
         return (copy if renamed else None), unresolved
+
+    @staticmethod
+    def _empty_entries(layer: Any) -> Dict[Tuple[str, Optional[float]], List[str]]:
+        """Each asset array *layer* holds with an empty entry, by its
+        attribute's path and time (``None``: its default), as its entries."""
+        from pxr import Sdf
+
+        found: Dict[Tuple[str, Optional[float]], List[str]] = {}
+
+        def visit(path: Any) -> None:
+            spec = layer.GetAttributeAtPath(path) if path.IsPropertyPath() else None
+            if not spec or spec.typeName != Sdf.ValueTypeNames.AssetArray:
+                return
+            values = [(None, spec.default)] if spec.HasDefaultValue() else []
+            values += [(t, layer.QueryTimeSample(path, t)) for t in layer.ListTimeSamplesForPath(path)]
+            for time, value in values:
+                if isinstance(value, Sdf.AssetPathArray):
+                    entries = [each.path for each in value]
+                    if "" in entries:
+                        found[(str(path), time)] = entries
+
+        layer.Traverse(Sdf.Path.absoluteRootPath, visit)
+        return found
+
+    @staticmethod
+    def _keep_empty_entries(
+        layer: Any, arrays: Mapping[Tuple[str, Optional[float]], Sequence[str]]
+    ) -> None:
+        """Put back in its place each empty entry of *arrays* (:meth:`_empty_entries`)
+        that ``UsdUtils.ModifyAssetPaths`` dropped from *layer*: an entry's
+        place is its meaning. USD 23.11's drops them, and so does 26.11's
+        with its flag to keep them set, where 26.05's keeps them."""
+        from pxr import Sdf
+
+        for (path, time), entries in arrays.items():
+            spec = layer.GetAttributeAtPath(path)
+            value = spec.default if time is None else layer.QueryTimeSample(path, time)
+            kept = [each.path for each in value] if isinstance(value, Sdf.AssetPathArray) else None
+            if kept is None or len(kept) != sum(1 for entry in entries if entry):
+                continue  # whole, or no longer the array it was
+            rest = iter(kept)
+            whole = Sdf.AssetPathArray(["" if not entry else next(rest) for entry in entries])
+            if time is None:
+                spec.default = whole
+            else:
+                layer.SetTimeSample(path, time, whole)
 
     #: What stands for a tile's number in the one path a tile set is named by.
     _UDIM = "<UDIM>"

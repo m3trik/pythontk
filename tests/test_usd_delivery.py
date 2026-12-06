@@ -364,21 +364,19 @@ class TestPackage(unittest.TestCase):
         self.assertEqual(report["unresolved"], ["./textures/skin.<UDIM>.png"])
 
     def test_an_asset_arrays_empty_entries_keep_their_places_in_the_packaged_copy(self):
+        """An entry's place is its meaning (the second map of a set), so the
+        copy keeps every one where it stood, on every USD: 23.11's
+        ModifyAssetPaths drops the empty ones, and so does 26.11's with its
+        flag to keep them set (CI, 2026-12-06), where 26.05's keeps them."""
         from pxr import Usd
-
-        from pxr import Sdf, UsdUtils
 
         far = self._file("elsewhere", "far.png").replace("\\", "/")
         layer = self._layer(files=["./textures/wood.png", "", far])
         ptk.UsdDelivery.package(layer, self.package)
         stage = Usd.Stage.Open(self.package)
-        kept = ["./textures/wood.png", "", "./textures/far.png"]
-        try:
-            UsdUtils.ModifyAssetPaths(Sdf.Layer.CreateAnonymous(), str, keepEmptyPathsInArrays=True)
-        except TypeError:  # USD 23.11 binds no such flag, and drops them (``_place_files`` says so)
-            kept.remove("")
         self.assertEqual(
-            [each.path for each in stage.GetPrimAtPath("/crate").GetAttribute("files").Get()], kept
+            [each.path for each in stage.GetPrimAtPath("/crate").GetAttribute("files").Get()],
+            ["./textures/wood.png", "", "./textures/far.png"],
         )
 
     def test_a_value_whose_name_is_no_usd_property_name_is_left_and_named(self):

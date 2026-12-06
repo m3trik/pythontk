@@ -133,6 +133,8 @@ class TestPayload(unittest.TestCase):
 
         from pythontk import ImgUtils, SceneRecords, TempArtifacts
 
+        _require_cv2()  # the encoders write through OpenCV
+
         artifacts = TempArtifacts("look_capture_probe_formats", policy="scoped")
         self.addCleanup(artifacts.cleanup)
         media = SceneRecords.GLB_MEDIA
