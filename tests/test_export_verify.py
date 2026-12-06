@@ -2297,6 +2297,29 @@ class TestFbxDependenciesGate(_FixtureCase):
         )
         self.assertEqual(self._gate(path).status, SKIP)
 
+    def test_a_cues_sound_is_held_to_the_file_as_a_map_is(self):
+        """The ``audio`` record's cues name their sounds by file name, and an
+        FBX carries a sound in an ``Audio`` object, not a ``Video``: the gate
+        reads both, so a cue with no sound in the file fails like a map's
+        absence. Added: 2026-12-06"""
+        from test_fbx_media import build_carrier_fbx
+
+        from pythontk.file_utils.mesh_convert.fbx_media import FbxMedia
+
+        cue = {"clip": "Open", "sound": "click.wav", "time": 0.0, "offset": 0.0, "stop": 0.5}
+        record = {"version": SceneRecords.AUDIO.version, "cues": [cue]}
+        path = build_carrier_fbx(
+            self.path("sounds.fbx"), {SceneRecords.AUDIO.key: record}, takes=["Open"]
+        )
+        row = self._gate(path)
+        self.assertEqual(row.status, FAIL, row.detail)
+        self.assertIn("click.wav", row.detail)
+        with open(self.path("click.wav"), "wb") as fh:
+            fh.write(b"RIFF....WAVE")
+        FbxMedia.embed(path, files=[self.path("click.wav")])
+        row = self._gate(path)
+        self.assertEqual(row.status, PASS, row.detail)
+
     def test_records_naming_nothing_and_no_fbx_skip(self):
         from test_fbx_media import build_carrier_fbx
 

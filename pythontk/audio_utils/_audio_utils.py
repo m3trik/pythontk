@@ -304,7 +304,9 @@ class AudioUtils(HelpMixin):
         to the microsecond.
 
         Weighed: FBX's own audio (``FbxAudio`` / ``FbxAudioLayer``, SDK 2017)
-        is written by neither DCC's exporter and read by no engine importer;
+        is how an FBX delivery places these cues and carries their sounds
+        (``FbxMedia``), but it exists in FBX alone and no engine importer
+        reads it, so the cues are stated once here and written to it;
         OpenTimelineIO models clips and markers on an editorial timeline, not
         sounds timed inside an animation clip, and no reader of the delivery
         reads it; glTF's ``KHR_audio_emitter`` places emitters on nodes and

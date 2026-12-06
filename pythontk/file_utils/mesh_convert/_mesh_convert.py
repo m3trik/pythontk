@@ -251,9 +251,8 @@ class MeshConvert(HelpMixin):
                 )
             if paths.get("audio"):
                 log.info(
-                    "FBX: its audio layer names %d sound(s) by a path beside the "
-                    "file, the absolute one removed (%s); the delivery's own audio "
-                    "is its audio record.",
+                    "FBX: its audio layers name %d sound(s) it does not carry by a "
+                    "path beside the file, the absolute one removed (%s).",
                     len(paths["audio"]),
                     ", ".join(paths["audio"]),
                 )

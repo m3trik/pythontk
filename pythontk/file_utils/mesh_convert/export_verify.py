@@ -1060,24 +1060,26 @@ class ExportVerifier(_ExportVerifierInternal):
         """Every file the FBX's records name by file name is inside it.
 
         ``lightmaps``' maps and reflection probe, ``shadows``' silhouette,
-        atlas and horizon maps, ``materials``' maps: the exporters embed each one
+        atlas and horizon maps, ``materials``' maps, the sounds ``audio``'s
+        cues play: the exporters embed each one
         (``FbxMedia.embed_dependencies``) and ship nothing beside the file, so
         a consumer resolves them from the FBX alone. One the file lacks is a
-        Unity import without its lightmap, and a GLB built from the file
-        without its lighting. The records as a reader applies them
+        Unity import without its lightmap, a cue that is silent, and a GLB
+        built from the file without its lighting. The records as a reader applies them
         (``FbxMedia.reader_records``): a referenced module's copy beside the
         scene's own, or naming nodes the file does not carry, binds nothing
         and names no file the FBX needs; an artist's property of a record's
         name on another node is none (``SceneStoreBase.reader_values``). Read
         off the parsed file: no media is held.
         """
+        from pythontk.audio_utils._audio_utils import AudioUtils
         from pythontk.file_utils.mesh_convert.fbx_media import FbxMedia
 
         name = "fbx_dependencies"
         if self.fbx is None:
             return [Finding(SKIP, name, "no readable FBX")]
         channels = []
-        for key in FbxMedia.DEPENDENCY_FIELDS:
+        for key in (*FbxMedia.DEPENDENCY_FIELDS, SceneRecords.AUDIO.key):
             for owner, value in self.fbx.user_properties(key, named=True, paths=True):
                 if not isinstance(value, (bytes, bytearray)):
                     continue  # a number: no record's text (bytes(n) is n zeros)
@@ -1088,6 +1090,8 @@ class ExportVerifier(_ExportVerifierInternal):
                 channels.append((owner, key, payload))
         read = FbxMedia.reader_records(channels, nodes=self.fbx.object_names("Model"))
         named = FbxMedia.named_files({key: [value] for key, value in read.items()})
+        audio = read.get(SceneRecords.AUDIO.key)
+        named += AudioUtils.cue_sounds(audio.get("cues") if isinstance(audio, dict) else None)
         if not named:
             return [Finding(SKIP, name, "the records name no file")]
         inside = {media.casefold() for media in self._embedded_names(self.fbx)}
@@ -1102,13 +1106,23 @@ class ExportVerifier(_ExportVerifierInternal):
 
     @staticmethod
     def _embedded_names(fbx: FbxFile) -> List[str]:
-        """The file names of the media *fbx* embeds: every ``Video`` whose
-        ``Content`` is not empty, named by its ``Filename``'s basename."""
+        """The file names of the media *fbx* embeds: every ``Video`` and
+        ``Audio`` whose ``Content`` is not empty, named by its ``Filename``'s
+        basename (an ``Audio``'s ``Path`` property)."""
         names: List[str] = []
         for record in fbx.iter_objects():
-            if record["name"] != "Video":
+            if record["name"] not in ("Video", "Audio"):
                 continue
             fields = {child["name"]: child["props"] for child in record["children"]}
+            if record["name"] == "Audio":
+                rows = {
+                    row["props"][0]: row["props"][4]
+                    for child in record["children"]
+                    if child["name"] == "Properties70"
+                    for row in child["children"]
+                    if len(row["props"]) >= 5
+                }
+                fields["Filename"] = [rows.get(b"Path") or rows.get(b"RelPath") or b""]
             content = (fields.get("Content") or [b""])[0]
             if isinstance(content, tuple):  # ("RAW", length): payloads not read
                 content = b"\0" * bool(content[-1])

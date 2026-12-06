@@ -1366,6 +1366,187 @@ class FitTakeWindowsTestCase(unittest.TestCase):
             self.assertEqual(FbxMedia.fit_take_windows(bad), {})
 
 
+class SoundsTestCase(unittest.TestCase):
+    """A sound rides an FBX in FBX's own form (2026-12-06, the user: "Inside,
+    FBX's own slot"): an ``Audio`` object per cue on an ``AudioLayer`` of its
+    take, as the FBX SDK writes a timeline's sounds -- the bytes once, in the
+    first clip of a sound, an empty ``Content`` in the rest, every ``Path``
+    alike. Measured in fresh instances: stock Maya places each cue at its
+    time, of a renamed file too; without the empty ``Content`` it loads only
+    the first; stock Blender ignores them, where a sound in an image's
+    ``Video`` slot became an empty image. Added: 2026-12-06"""
+
+    def setUp(self):
+        self.temp = TempArtifacts("test_fbx_sounds", policy="scoped")
+        self.dir = self.temp.dir_path()
+        self.path = os.path.join(self.dir, "shots.fbx")
+        self.sounds = []
+        for name in ("beep.wav", "door.ogg"):
+            self.sounds.append(os.path.join(self.dir, name))
+            with open(self.sounds[-1], "wb") as fh:
+                fh.write(b"the bytes of " + name.encode())
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    @staticmethod
+    def _cue(clip, sound, time, stop, offset=0.0):
+        return {"clip": clip, "sound": sound, "time": time, "offset": offset, "stop": stop}
+
+    def _build(self, *cues):
+        """Shots ``A`` (frames 0-60) and ``B`` (61-121) playing *cues*."""
+        moves = ("box", "Lcl Translation", "d|X")
+        return build_curve_fbx(
+            self.path,
+            {"A": {moves: frames(0, 60)}, "B": {moves: frames(61, 121)}},
+            poses={"box": {"Lcl Translation": (0, 0, 0)}},
+            records={"audio": {"version": 3, "cues": list(cues)}},
+        )
+
+    def _stated(self, path=None):
+        """``{take: [layer: [(sound, in s, out s, offset s, bytes held)]]}`` the
+        file's own audio states, and the clips wired to nothing under ``None``."""
+        fbx = FbxFile.load(path or self.path)
+        names, clips, stacks = {}, {}, {}
+        for record in fbx.section("Objects")["children"]:
+            uid, label = record["props"][0], bytes(record["props"][1]).split(b"\x00\x01")[0].decode()
+            if record["name"] == "AnimationStack":
+                stacks[uid] = label
+            elif record["name"] == "AudioLayer":
+                names[uid] = label
+            elif record["name"] == "Audio":
+                fields = {c["name"]: c for c in record["children"]}
+                rows = {bytes(r["props"][0]).decode(): r["props"][4] for r in fields["Properties70"]["children"]}
+                self.assertEqual(rows["Path"], rows["RelPath"])
+                held = fields["Content"]["props"]
+                seconds = [round(rows.get(k, 0) / 46186158000, 6) for k in ("ClipIn", "ClipOut", "Offset")]
+                clips[uid] = (bytes(rows["Path"]).decode(), *seconds, bool(held))
+        parents = {}
+        for row in fbx.section("Connections")["children"]:
+            parents.setdefault(row["props"][1], []).append(row["props"][2])
+        found = {}
+        for uid, clip in clips.items():
+            (layer,) = parents.get(uid) or [None]
+            if layer is None:
+                found.setdefault(None, []).append(clip)
+                continue
+            (stack,) = parents[layer]
+            found.setdefault(stacks[stack], {}).setdefault(names[layer], []).append(clip)
+        return {take: list(v.values()) if isinstance(v, dict) else v for take, v in found.items()}
+
+    def test_each_cue_is_a_clip_on_its_takes_audio_layer_the_bytes_once(self):
+        """Each at its time on the file's own timeline, its take's start plus
+        the cue's seconds."""
+        self._build(
+            self._cue("A", "beep.wav", 0.5, 1.0),
+            self._cue("B", "door.ogg", 0.0, 0.25, 0.1),
+            self._cue("B", "beep.wav", 1.0, 1.5),
+        )
+        report = FbxMedia.embed_dependencies(self.path, files=self.sounds)
+        self.assertEqual(report["embedded"], ["beep.wav", "door.ogg"])
+        start = round(61 / 30, 6)
+        self.assertEqual(
+            self._stated(),
+            {
+                "A": [[("beep.wav", 0.5, 1.0, 0.0, True)]],
+                "B": [
+                    [
+                        ("door.ogg", start, round(start + 0.25, 6), 0.1, True),
+                        ("beep.wav", round(start + 1.0, 6), round(start + 1.5, 6), 0.0, False),
+                    ]
+                ],
+            },
+        )
+        fbx = FbxFile.load(self.path)
+        kinds = [r["name"] for r in fbx.section("Objects")["children"]]
+        self.assertNotIn("Video", kinds, "a sound is no image")
+        counts = {
+            bytes(c["props"][0]).decode(): next(x for x in c["children"] if x["name"] == "Count")["props"][0]
+            for c in fbx.section("Definitions")["children"]
+            if c["name"] == "ObjectType"
+        }
+        self.assertEqual((counts["Audio"], counts["AudioLayer"]), (3, 2))
+        self.assertEqual(
+            {r["name"]: r["bytes"] for r in FbxMedia.embedded(self.path)},
+            {os.path.basename(p): os.path.getsize(p) for p in self.sounds},
+            "read back as media of the file",
+        )
+
+    def test_the_bytes_come_back_and_the_record_vouches_for_them(self):
+        self._build(self._cue("A", "Beep.wav", 0.0, 1.0))
+        FbxMedia.embed_dependencies(self.path, files=[("Beep.wav", self.sounds[0])])
+        inside = os.path.join(self.dir, "inside")
+        os.makedirs(inside)
+        written = FbxMedia.extract(self.path, inside, names=["beep.WAV"])
+        with open(written["beep.WAV"], "rb") as fh:
+            data = fh.read()
+        self.assertEqual(data, b"the bytes of beep.wav")
+        self.assertEqual(
+            FbxMedia.record(self.path, "audio")["media"], {"Beep.wav": hashlib.sha256(data).hexdigest()}
+        )
+
+    def test_cues_heard_at_once_lie_on_layers_of_their_own(self):
+        self._build(
+            self._cue("A", "beep.wav", 0.0, 1.0),
+            self._cue("A", "door.ogg", 0.5, 1.5),
+            self._cue("A", "beep.wav", 1.0, 2.0),
+        )
+        FbxMedia.embed_dependencies(self.path, files=self.sounds)
+        layers = self._stated()["A"]
+        self.assertEqual([[c[0] for c in layer] for layer in layers], [["beep.wav", "beep.wav"], ["door.ogg"]])
+
+    def test_a_sound_no_take_plays_rides_unplaced(self):
+        """A still write has no take: its sounds are inside all the same."""
+        self._build(self._cue("Elsewhere", "beep.wav", 0.0, 1.0))
+        FbxMedia.embed_dependencies(self.path, files=self.sounds[:1])
+        self.assertEqual(self._stated(), {None: [("beep.wav", 0.0, 0.0, 0.0, True)]})
+
+    def test_the_files_one_take_plays_the_cues_of_no_clip(self):
+        build_curve_fbx(
+            self.path,
+            {"Take 001": {("box", "Lcl Translation", "d|X"): frames(30, 60)}},
+            records={"audio": {"version": 3, "cues": [self._cue("", "beep.wav", 0.25, 0.5)]}},
+        )
+        FbxMedia.embed_dependencies(self.path, files=self.sounds[:1])
+        self.assertEqual(self._stated(), {"Take 001": [[("beep.wav", 1.25, 1.5, 0.0, True)]]})
+
+    def test_embedding_again_changes_nothing(self):
+        self._build(self._cue("A", "beep.wav", 0.5, 1.0), self._cue("B", "beep.wav", 0.0, 1.0))
+        FbxMedia.embed_dependencies(self.path, files=self.sounds[:1])
+        with open(self.path, "rb") as fh:
+            before = fh.read()
+        report = FbxMedia.embed_dependencies(self.path, files=self.sounds[:1])
+        self.assertEqual((report["embedded"], report["present"]), ([], ["beep.wav"]))
+        with open(self.path, "rb") as fh:
+            self.assertEqual(fh.read(), before)
+
+    def test_a_dropped_take_hands_its_sounds_bytes_to_the_take_that_still_plays_it(self):
+        self._build(self._cue("A", "beep.wav", 0.5, 1.0), self._cue("B", "beep.wav", 0.0, 1.0))
+        FbxMedia.embed_dependencies(self.path, files=self.sounds[:1])
+        out = os.path.join(self.dir, "b.fbx")
+        dropped = FbxMedia.drop_takes(self.path, out, names=["A"])
+        self.assertEqual((dropped["objects"]["AudioLayer"], dropped["objects"]["Audio"]), (1, 1))
+        start = round(61 / 30, 6)
+        self.assertEqual(self._stated(out), {"B": [[("beep.wav", start, round(start + 1, 6), 0.0, True)]]})
+        self.assertEqual([r["bytes"] for r in FbxMedia.embedded(out)], [os.path.getsize(self.sounds[0])])
+
+    def test_merged_takes_play_every_cue_at_its_own_time(self):
+        self._build(self._cue("A", "beep.wav", 0.5, 1.0), self._cue("B", "door.ogg", 0.0, 1.0))
+        FbxMedia.embed_dependencies(self.path, files=self.sounds)
+        out = os.path.join(self.dir, "merged.fbx")
+        merged = FbxMedia.merge_takes(self.path, out)
+        start = round(61 / 30, 6)
+        self.assertEqual(
+            self._stated(out),
+            {
+                merged["take"]: [
+                    [("beep.wav", 0.5, 1.0, 0.0, True)],
+                    [("door.ogg", start, round(start + 1, 6), 0.0, True)],
+                ]
+            },
+        )
+
+
 class HoldTakesTestCase(unittest.TestCase):
     """``FbxMedia.hold_takes``: every take of a written file is a clip its
     readers make. A shot that only fades, glows or speaks keys no node: its
@@ -2962,11 +3143,9 @@ class EmbedTestCase(unittest.TestCase):
             self.src, out, search_dirs=[self.maps], files=[("footstep.wav", take)]
         )
         self.assertIn("footstep.wav", report["embedded"])
-        payloads = {
-            f["RelativeFilename"].decode(): f["Content"]
-            for f in self._videos(out).values()
-        }
-        self.assertEqual(payloads["footstep.wav"], b"RIFF....WAVE take three")
+        got = FbxMedia.extract(out, self.dir, ["footstep.wav"])
+        with open(got["footstep.wav"], "rb") as fh:
+            self.assertEqual(fh.read(), b"RIFF....WAVE take three")
 
     # ---- the audio record's digests: what the pass embedded -------------
     # ``media`` is the SHA-256 of each audio file the FBX carries, by the
@@ -4258,6 +4437,58 @@ class StripMachinePathsTestCase(unittest.TestCase):
         self.assertIn(f'P: "RelPath", "KString", "XRefUrl", "", "{relative}"', stripped)
         self.assertNotIn("producer", stripped)
         self.assertEqual(report["audio"], ["beep.wav"])
+
+    def test_a_sound_the_file_carries_is_named_by_its_file_alone(self):
+        """The SDK embeds a sound's bytes in its first clip and gives each
+        further one an empty ``Content`` under the same ``Path``: every clip of
+        a carried sound is named by the bare file name, as a carried map is, so
+        no folder of the producer's rides and the clips still share a name.
+        Added: 2026-12-06"""
+        absolute, relative = "C:\\Users\\producer\\proj\\beep.wav", "..\\proj\\beep.wav"
+
+        def p(key, value):
+            return ("P", [key, b"KString", b"XRefUrl", b"", value.encode()], [])
+
+        def clip(uid, content):
+            rows = ("Properties70", [], [p(b"Path", absolute), p(b"RelPath", relative)])
+            return ("Audio", [uid, b"beep\x00\x01Audio", b"Clip"], [rows, ("Content", content, [])])
+
+        binary = _write_fbx(
+            os.path.join(self.temp.dir_path(), "carried.fbx"),
+            [("Objects", [], [clip(9001, [b"RIFF....WAVE"]), clip(9002, [])])],
+        )
+        report = FbxMedia.strip_machine_paths(binary)
+        rows = [
+            (bytes(row["props"][0]).decode(), bytes(row["props"][4]).decode())
+            for record in FbxFile.load(binary).iter_objects()
+            for child in record["children"]
+            for row in child["children"]
+        ]
+        self.assertEqual(rows, [("Path", "beep.wav"), ("RelPath", "beep.wav")] * 2)
+        self.assertEqual((report["media"], report["audio"]), (["beep.wav"], []))
+
+        def text_clip(uid, content):
+            return (
+                f'\tAudio: {uid}, "Audio::beep", "Clip" {{\n\t\tProperties70:  {{\n'
+                f'\t\t\tP: "Path", "KString", "XRefUrl", "", "{absolute}"\n'
+                f'\t\t\tP: "RelPath", "KString", "XRefUrl", "", "{relative}"\n'
+                f"\t\t}}\n{content}\t}}\n"
+            )
+
+        ascii_path = os.path.join(self.temp.dir_path(), "carried_ascii.fbx")
+        with open(ascii_path, "w", encoding="utf-8", newline="") as fh:
+            fh.write(
+                "; FBX 7.7.0 project file\nObjects:  {\n"
+                + text_clip(301, '\t\tContent: ,\n\t\t"UklGRg=="\n')
+                + text_clip(302, "\t\tContent: \n")
+                + "}\n"
+            )
+        report = FbxMedia.strip_machine_paths(ascii_path)
+        with open(ascii_path, encoding="utf-8", newline="") as fh:
+            stripped = fh.read()
+        self.assertNotIn("producer", stripped)
+        self.assertEqual(stripped.count('"XRefUrl", "", "beep.wav"'), 4)
+        self.assertEqual((report["media"], report["audio"]), (["beep.wav"], []))
 
     def test_a_file_that_is_no_fbx_is_refused(self):
         path = os.path.join(self.temp.dir_path(), "notes.txt")

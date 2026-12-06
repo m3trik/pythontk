@@ -128,6 +128,9 @@ class _FbxMediaInternal:
         b"AnimationCurveNode",
         b"AnimationCurve",
     )
+    #: The sounds it owns, owner first: a stack holds audio layers, a layer
+    #: the clips playing on it.
+    SOUND_CHAIN = (b"AnimationStack", b"AudioLayer", b"Audio")
 
     @staticmethod
     def _header_fmt(wide: bool) -> Tuple[str, int]:
@@ -277,6 +280,52 @@ class _FbxMediaInternal:
                 if content is not None and bytes(content.props[:1]) == b"R":
                     found.append((cls._video_file(obj), content))
         return found
+
+    @classmethod
+    def _sound_records(cls, roots: Iterable[_Record]) -> List[Tuple[str, _Record]]:
+        """``(basename, Content record)`` for every ``Audio`` object holding
+        its sound's bytes: a sound's first clip holds them, the rest an empty
+        ``Content`` (the FBX SDK's rule, :meth:`_add_sounds`)."""
+        found: List[Tuple[str, _Record]] = []
+        for root in roots:
+            for obj in root.children if root.name == b"Objects" else ():
+                if obj.name != b"Audio":
+                    continue
+                content = cls._audio_content(obj)
+                if content is not None and len(content.payload) > 5:
+                    found.append((FileDependencies.file_name(cls._audio_path(obj)), content))
+        return found
+
+    @staticmethod
+    def _audio_content(audio: _Record) -> Optional[_Record]:
+        """The ``Content`` field of an ``Audio`` record, or ``None``."""
+        return next((c for c in audio.children if c.name == b"Content"), None)
+
+    @classmethod
+    def _audio_rows(cls, audio: _Record) -> Dict[bytes, _Record]:
+        """``{b"Path" | b"RelPath": P record}`` of an ``Audio`` record."""
+        block = cls._find_properties(audio)
+        rows = {}
+        for row in block.children if block is not None else ():
+            head = cls._scalars(row)
+            if len(head) >= 5 and head[0] in cls._VIDEO_ROWS and isinstance(head[4], bytes):
+                rows[head[0]] = row
+        return rows
+
+    @classmethod
+    def _audio_path(cls, audio: _Record) -> str:
+        """The file an ``Audio`` record names, as it names it: its ``Path``,
+        else its ``RelPath``; ``""`` when it names none."""
+        rows = cls._audio_rows(audio)
+        texts = [cls._scalars(rows[key])[4].decode("utf-8", "replace") for key in cls._VIDEO_ROWS if key in rows]
+        return next((text for text in texts if text), "")
+
+    @classmethod
+    def _media_records(cls, roots: Iterable[_Record]) -> List[Tuple[str, _Record]]:
+        """``(basename, Content record)`` for every file the FBX embeds: its
+        images and what else its ``Video`` objects hold, then its sounds."""
+        roots = list(roots)
+        return cls._video_records(roots) + cls._sound_records(roots)
 
     @staticmethod
     def _video_file(video: _Record) -> str:
@@ -579,26 +628,31 @@ class _FbxMediaInternal:
         entries: Sequence[Tuple[str, str]],
         hlen: int,
     ) -> Dict[str, Any]:
-        """Append a :meth:`_media_record` per ``(name, path)`` in *entries*.
+        """Append a :meth:`_media_record` per ``(name, path)`` in *entries*,
+        a sound as FBX's own audio (:meth:`_add_sounds`).
 
         Each file goes in under *name* -- the spelling its record joins on,
         which a case-insensitive file system may have found under another. A
         name the file already embeds -- compared without case, as the file
         systems Unity extracts onto compare -- is reported ``present`` and
         left; so is a repeat in *entries*. The ``Definitions`` count each
-        added object, declaring the ``Video`` type when the file had none.
+        added object, declaring a type the file had none of.
 
         Raises:
             ValueError: The file has no ``Objects`` section.
             OSError: A file in *entries* cannot be read.
         """
+        from pythontk.audio_utils._audio_utils import AudioUtils
+
         report: Dict[str, Any] = {"embedded": [], "present": [], "bytes": 0}
         objects = sections.get(b"Objects")
         if objects is None:
             raise ValueError("FBX has no Objects section")
         roots = list(sections.values())
-        have = {name.casefold() for name, _record in cls._video_records(roots)}
+        have = {name.casefold() for name, _record in cls._media_records(roots)}
         taken = cls._taken_ids(roots, objects)
+        sounds: Dict[str, bytes] = {}
+        videos = 0
         for name, path in entries:
             if not name:
                 continue
@@ -607,14 +661,110 @@ class _FbxMediaInternal:
                 continue
             with open(path, "rb") as fh:
                 data = fh.read()
-            oid = cls._media_id(name, taken)
-            taken.add(oid)
             have.add(name.casefold())
-            objects.children.append(cls._media_record(oid, name, data, hlen))
             report["embedded"].append(name)
             report["bytes"] += len(data)
-        cls._shift_definitions(sections, {b"Video": len(report["embedded"])}, hlen)
+            if AudioUtils.is_supported_source_extension(name):
+                sounds[name] = data
+                continue
+            oid = cls._media_id(name, taken)
+            taken.add(oid)
+            objects.children.append(cls._media_record(oid, name, data, hlen))
+            videos += 1
+        cls._shift_definitions(sections, {b"Video": videos}, hlen)
+        if sounds:
+            cls._add_sounds(sections, sounds, hlen)
         return report
+
+    @classmethod
+    def _add_sounds(cls, sections: Dict[bytes, _Record], sounds: Mapping[str, bytes], hlen: int) -> None:
+        """Add *sounds* ``{file name: bytes}`` as FBX states a sound: an
+        ``Audio`` clip for each cue of the file's ``audio`` record that plays
+        it, on an ``AudioLayer`` of the cue's take, from ``ClipIn`` to
+        ``ClipOut`` on the file's timeline (the take's start plus the cue's
+        seconds), ``Offset`` into the sound.
+
+        The form the FBX SDK writes for a timeline's sounds (measured on Maya
+        2025's export, 2026-12-06): a sound's bytes are in its first clip's
+        ``Content`` and each further clip has an empty one under the same
+        ``Path``, so a sound is in the file once, and the SDK's reader gives
+        every clip the file it extracts. Without the empty ``Content`` it
+        loads the first clip alone. Cues heard at once lie on layers of their
+        own, since a track holds one sound at a time. A sound no take of the
+        file plays (a still write has none) is one clip on no layer.
+        """
+        roots = list(sections.values())
+        objects, connections = sections[b"Objects"], sections.get(b"Connections")
+        taken = cls._taken_ids(roots, objects)
+        records = {}
+        for record in objects.children:
+            if record.name == b"AnimationStack":
+                records[cls._scalars(record)[0]] = record
+        stacks: Dict[str, int] = {}
+        for uid, name in cls._stacks(sections).items():
+            stacks.setdefault(name, uid)
+        folded = {name.casefold(): name for name in stacks}
+        by_name = {name.casefold(): name for name in sounds}
+        applied = cls._applied_channel(roots, SceneRecords.AUDIO.key)
+        payload = applied[1] if applied is not None and SceneRecords.AUDIO.is_current(applied[1]) else {}
+        ticks = FbxFile.TICKS_PER_SECOND
+        plays: Dict[str, List[Tuple[int, int, int, str]]] = {}
+        for cue in payload.get("cues") or () if connections is not None else ():
+            sound = by_name.get(str(cue.get("sound") or "").casefold())
+            clip = str(cue.get("clip") or "")
+            take = clip if clip in stacks else folded.get(clip.casefold())
+            if not clip and len(stacks) == 1:
+                take = next(iter(stacks))
+            if sound is None or take is None:
+                continue
+            start = cls._named_times(records[stacks[take]]).get(b"LocalStart", 0)
+            times = [round(float(cue.get(key) or 0.0) * ticks) for key in ("time", "stop", "offset")]
+            plays.setdefault(take, []).append((start + times[0], start + times[1], times[2], sound))
+
+        s, long = cls._pack_string, cls._pack_long
+        added = {b"AudioLayer": 0, b"Audio": 0}
+        held: set = set()
+
+        def row(name: bytes, kind: bytes, label: bytes, value: bytes) -> _Record:
+            return cls._new_record(b"P", [s(name), s(kind), s(label), s(b""), value], (), hlen)
+
+        def add(kind: bytes, key: str, label: str, subclass: bytes, children: Sequence[_Record]) -> int:
+            uid = cls._media_id(f"{kind.decode()}:{key}", taken)
+            taken.add(uid)
+            text = label.encode("utf-8") + b"\x00\x01" + kind
+            record = cls._new_record(kind, [long(uid), s(text), s(subclass)], children, hlen)
+            record.tail = record.tail or b"\0" * (hlen + 1)
+            objects.children.append(record)
+            added[kind] += 1
+            return uid
+
+        def clip_of(sound: str, key: str, times: Sequence[Tuple[bytes, int]]) -> int:
+            path = s(sound.encode("utf-8"))
+            rows = [row(name, b"KString", b"XRefUrl", path) for name in cls._VIDEO_ROWS]
+            rows += [row(name, b"KTime", b"Time", long(value)) for name, value in times if value]
+            first = sound not in held
+            held.add(sound)
+            content = cls._new_record(b"Content", [cls._pack_raw(sounds[sound])] if first else [], (), hlen)
+            block = cls._new_record(b"Properties70", (), rows, hlen)
+            return add(b"Audio", key, os.path.splitext(sound)[0], b"Clip", [block, content])
+
+        for take in stacks:
+            lanes: List[Tuple[int, int]] = []  # (layer id, when its last clip ends)
+            for index, (start, stop, offset, sound) in enumerate(sorted(plays.get(take, ()))):
+                lane = next((i for i, (_uid, end) in enumerate(lanes) if end <= start), len(lanes))
+                if lane == len(lanes):
+                    label = f"{take} sounds" + (f" {lane + 1}" if lane else "")
+                    uid = add(b"AudioLayer", f"{take}:{lane}", label, b"", ())
+                    connections.children.append(cls._connection(uid, stacks[take], None, hlen))
+                    lanes.append((uid, stop))
+                lanes[lane] = (lanes[lane][0], stop)
+                times = [(b"ClipIn", start), (b"ClipOut", stop), (b"Offset", offset)]
+                uid = clip_of(sound, f"{take}:{index}:{sound}", times)
+                connections.children.append(cls._connection(uid, lanes[lane][0], None, hlen))
+        for sound in sounds:
+            if sound not in held:
+                clip_of(sound, sound, ())
+        cls._shift_definitions(sections, added, hlen)
 
     @classmethod
     def _models(
@@ -951,7 +1101,7 @@ class _FbxMediaInternal:
         kind_of: Dict[int, bytes] = {}
         id_of_record: Dict[int, int] = {}
         for record in objects.children:
-            if record.name not in cls.TAKE_CHAIN:
+            if record.name not in cls.TAKE_CHAIN and record.name not in cls.SOUND_CHAIN:
                 continue
             head = cls._scalars(record)
             if not head or not isinstance(head[0], int):
@@ -972,14 +1122,18 @@ class _FbxMediaInternal:
         # Owner-first, so every owner's verdict is settled before its
         # members are judged.
         dropped = set(stacks)
-        for level in range(1, len(cls.TAKE_CHAIN)):
-            owner, member = cls.TAKE_CHAIN[level - 1], cls.TAKE_CHAIN[level]
-            for oid, kind in kind_of.items():
-                if kind != member:
-                    continue
-                owners = [p for p in parents.get(oid, ()) if kind_of.get(p) == owner]
-                if owners and all(p in dropped for p in owners):
-                    dropped.add(oid)
+        for chain in (cls.TAKE_CHAIN, cls.SOUND_CHAIN):
+            for owner, member in zip(chain, chain[1:]):
+                for oid, kind in kind_of.items():
+                    if kind != member:
+                        continue
+                    owners = [p for p in parents.get(oid, ()) if kind_of.get(p) == owner]
+                    if owners and all(p in dropped for p in owners):
+                        dropped.add(oid)
+        cls._hand_on_sounds(
+            [r for r in objects.children if r.name == b"Audio"],
+            {uid for uid in dropped if kind_of[uid] == b"Audio"},
+        )
 
         removed: Dict[bytes, int] = {}
         survivors = []
@@ -1031,6 +1185,23 @@ class _FbxMediaInternal:
                 cls._shift_count(definitions, -total)
         report["objects"] = {k.decode(): v for k, v in removed.items()}
         return report
+
+    @classmethod
+    def _hand_on_sounds(cls, clips: Sequence[_Record], dropped: set) -> None:
+        """Give each sound's bytes to a clip that stays, where the clip holding
+        them is *dropped* (object ids): a sound is in the file once."""
+        empty: Dict[str, _Record] = {}
+        for clip in clips:
+            content = cls._audio_content(clip)
+            if content is not None and not content.payload and cls._scalars(clip)[0] not in dropped:
+                empty.setdefault(cls._audio_path(clip), content)
+        for clip in clips:
+            content = cls._audio_content(clip)
+            if content is None or not content.payload or cls._scalars(clip)[0] not in dropped:
+                continue
+            heir = empty.pop(cls._audio_path(clip), None)
+            if heir is not None:
+                heir.replaced, heir.prop_count = bytes(content.payload), 1
 
     @classmethod
     def _take_rows(
@@ -1512,10 +1683,11 @@ class FbxMedia(_FbxMediaInternal):
 
     @classmethod
     def embedded(cls, path: str) -> List[Dict[str, Any]]:
-        """Every embedded image: ``{"name", "format", "size", "bytes"}``.
+        """Every embedded file: ``{"name", "format", "size", "bytes"}``.
 
         ``format`` / ``size`` are ``None`` when Pillow cannot decode the
-        payload (a DDS cube map, say); ``bytes`` is always the embedded length.
+        payload (a sound, a DDS cube map); ``bytes`` is always the embedded
+        length.
         """
         with (
             open(path, "rb") as fh,
@@ -1527,7 +1699,7 @@ class FbxMedia(_FbxMediaInternal):
                 from PIL import Image
             except ImportError:  # the byte counts are still an answer
                 Image = None
-            for name, record in cls._video_records(roots):
+            for name, record in cls._media_records(roots):
                 data = cls._raw(record)
                 fmt = size = None
                 try:
@@ -1944,10 +2116,13 @@ class FbxMedia(_FbxMediaInternal):
         every material imports as authored. That is the form Unity's FBX
         importer hands back: measured on 2022.3 and 6000.3 (2026-10-05),
         ``ModelImporter.ExtractTextures`` writes a bare ``Video``'s bytes out
-        byte for byte under its file name -- EXR, HDR, 8- and 16-bit PNG and
-        WAV alike -- while a Texture bound to a known material slot rebinds
-        that slot. No form surfaces as a sub-asset of the model; extraction
-        is the only way Unity holds embedded media.
+        byte for byte under its file name -- EXR, HDR, 8- and 16-bit PNG
+        alike -- while a Texture bound to a known material slot rebinds that
+        slot. No form surfaces as a sub-asset of the model; extraction is the
+        only way Unity holds embedded media. A sound goes into FBX's own slot
+        for one, ``Audio``, placed where the file's ``audio`` record plays it
+        (:meth:`_add_sounds`): an image's slot made it an empty image in a
+        stock importer.
 
         A file name the FBX already embeds (a material's own map, or an
         earlier run) is left, compared without case, so embedding again
@@ -2969,8 +3144,10 @@ class FbxMedia(_FbxMediaInternal):
         the SDK's content-less second ``Video`` for a file it embedded once,
         and the ``Texture`` each is wired under -- names the bare file name,
         the spelling :meth:`embed_dependencies` writes and Unity extracts
-        under. A map the file does not carry keeps its path: it is how a
-        reader finds the file. A binary FBX is rewritten through its records,
+        under; so is each ``Audio`` clip of a sound the file carries. A map the
+        file does not carry keeps its path: it is how a reader finds the file.
+        A sound it does not carry is found by its ``RelPath``, so its absolute
+        ``Path`` is blanked. A binary FBX is rewritten through its records,
         an ASCII one (a Maya preset can write it) as text, line endings kept.
 
         Weighed: the writers' own path settings -- each governs how a host
@@ -2989,9 +3166,10 @@ class FbxMedia(_FbxMediaInternal):
 
         Returns:
             ``{"document", "media", "kept", "audio"}`` -- the header rows
-            blanked, the embedded maps' file names whose fields changed, the
+            blanked, the embedded files' names whose fields changed, the
             maps the file only references, whose absolute paths stay, and the
-            sounds whose absolute ``Path`` was blanked (each sorted). When
+            sounds it only references, whose absolute ``Path`` was blanked
+            (each sorted). When
             nothing changes the file is not written at all.
 
         Raises:
@@ -3073,17 +3251,8 @@ class FbxMedia(_FbxMediaInternal):
                         report["document"].add(head[0].decode("utf-8", "replace"))
                         changed = True
         objects = sections.get(b"Objects")
-        records: Dict[bytes, Dict[int, _Record]] = {b"Video": {}, b"Texture": {}}
+        records: Dict[bytes, Dict[int, _Record]] = {b"Video": {}, b"Texture": {}, b"Audio": {}}
         for record in objects.children if objects is not None else ():
-            if record.name == b"Audio":  # a Time Editor clip: Maya's import finds it by RelPath
-                for block in record.children:
-                    for row in block.children if block.name == b"Properties70" else ():
-                        head = cls._scalars(row)
-                        value = head[4] if len(head) >= 5 and head[0] == b"Path" else None
-                        if isinstance(value, bytes) and cls._is_absolute(value.decode("utf-8", "replace")):
-                            cls._replace_prop(row, 4, cls._pack_string(b""))
-                            report["audio"].add(FileDependencies.file_name(value.decode("utf-8", "replace")))
-                            changed = True
             if record.name in records:
                 head = cls._scalars(record)
                 if head and isinstance(head[0], int):
@@ -3141,6 +3310,22 @@ class FbxMedia(_FbxMediaInternal):
                     changed = True
             elif any(cls._is_absolute(text(record, index)) for record, index in found):
                 report["kept"].add(FileDependencies.file_name(files[oid]))
+        # A sound the file carries is named as its maps are; one it only names
+        # is a timeline clip a reader finds beside the file, by its RelPath.
+        clips = records[b"Audio"]
+        paths = {oid: cls._audio_path(clip) for oid, clip in clips.items()}
+        contents = {oid: cls._audio_content(clip) for oid, clip in clips.items()}
+        inside = cls._carried(paths, [oid for oid, c in contents.items() if c is not None and len(c.payload) > 5])
+        for oid, clip in clips.items():
+            rows = cls._audio_rows(clip)
+            if oid in inside:
+                if rename([(row, 4) for row in rows.values()], inside[oid]):
+                    report["media"].add(inside[oid])
+                    changed = True
+            elif b"Path" in rows and cls._is_absolute(text(rows[b"Path"], 4)):
+                report["audio"].add(FileDependencies.file_name(text(rows[b"Path"], 4)))
+                cls._replace_prop(rows[b"Path"], 4, cls._pack_string(b""))
+                changed = True
         connections = sections.get(b"Connections")
         for row in connections.children if connections is not None else ():
             link = cls._scalars(row)
@@ -3221,6 +3406,7 @@ class FbxMedia(_FbxMediaInternal):
                     current["file"] = values[0].group(1)
             elif field == "P" and len(values) >= 5 and values[0].group(1) in ("Path", "RelPath"):
                 current["fields"].append((index, 4))
+                current["file"] = current["file"] or values[4].group(1)
             elif field == "Content":
                 if any(m.group(1) for m in values):
                     current["content"] = True
@@ -3254,8 +3440,17 @@ class FbxMedia(_FbxMediaInternal):
             texture = objects["Texture"].get(parent)
             if child in carried and texture is not None and rename(texture, carried[child]):
                 report["media"].add(carried[child])
-        for clip in objects["Audio"].values():  # Maya's import finds a clip by its RelPath
-            for index, nth in clip["fields"]:
+        clips = objects["Audio"]
+        inside = cls._carried(
+            {oid: clip["file"] for oid, clip in clips.items()},
+            [oid for oid, clip in clips.items() if clip["content"]],
+        )
+        for oid, clip in clips.items():
+            if oid in inside:
+                if rename(clip, inside[oid]):
+                    report["media"].add(inside[oid])
+                continue
+            for index, nth in clip["fields"]:  # a reader finds it by its RelPath
                 values = quoted(index)
                 if values[0].group(1) == "Path" and cls._is_absolute(values[nth].group(1)):
                     report["audio"].add(FileDependencies.file_name(values[nth].group(1)))
@@ -3356,7 +3551,7 @@ class FbxMedia(_FbxMediaInternal):
             version, roots, footer_id, magic = cls._load(buf)
             sections = {record.name: record for record in roots}
             report["named"] = cls._dependency_names(roots)
-            inside = {name.casefold() for name, _r in cls._video_records(roots)}
+            inside = {name.casefold() for name, _r in cls._media_records(roots)}
             report["present"] = [n for n in report["named"] if n.casefold() in inside]
             located, report["missing"], twins = MaterialFamilies.locate(
                 [n for n in report["named"] if n.casefold() not in inside], dirs, walk_root
@@ -3420,7 +3615,7 @@ class FbxMedia(_FbxMediaInternal):
             return False
         files = {
             name: cls._raw(record)
-            for name, record in cls._video_records(roots)
+            for name, record in cls._media_records(roots)
             if os.path.splitext(name)[1].lower() in AudioUtils.SOURCE_EXTENSIONS
         }
         updated = AudioUtils.with_media(payload, files)
@@ -3489,7 +3684,7 @@ class FbxMedia(_FbxMediaInternal):
             if not wanted:
                 return written
             media: Dict[str, _Record] = {}
-            for name, record in cls._video_records(roots):
+            for name, record in cls._media_records(roots):
                 media.setdefault(name.casefold(), record)
             for name in wanted:
                 record = media.get(str(name).casefold())
@@ -4116,6 +4311,14 @@ class FbxMedia(_FbxMediaInternal):
                     },
                     hlen,
                 )
+
+            # A merged take's sounds play on in the kept one, at the times
+            # they state on the file's one timeline.
+            audio = {uid for uid, r in records.items() if r.name == b"AudioLayer"}
+            merged = {take["stack"] for take in chosen if take is not kept}
+            for link in [cls._scalars(row) for row in connections.children]:
+                if len(link) >= 3 and link[1] in audio and link[2] in merged:
+                    wire(link[1], kept["stack"])
 
             stacks = {
                 take["stack"]: take["name"]
