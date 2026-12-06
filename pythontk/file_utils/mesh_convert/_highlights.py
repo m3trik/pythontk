@@ -487,10 +487,18 @@ class _Highlights:
 
     def _fbx_geometry(self, fbx: str, store) -> str:
         """A GLB of *fbx*'s scene at rest (:meth:`_fbx_static_scene`), built
-        into *store* the way a GLB export builds one, less its lightmap pass:
-        the geometry the copies are drawn for, which the record's files do
-        not change."""
+        into *store* the way a GLB export builds one, less its lightmap pass
+        and its cues: the geometry the copies are drawn for, which the
+        record's files do not change."""
         source = self._mc._fbx_static_scene(fbx, store)
+        # No cue to play in it: the sound pass would warn that the sounds
+        # ride no bufferView of a file nobody receives (an FBX export runs
+        # this before its own pass embeds them).
+        overlay: Dict[str, Any] = {SceneRecords.AUDIO.key: None}
+        if source != fbx:
+            # A copy without its takes has no shots to cut: the clip pass
+            # would warn that the export was written with animation off.
+            overlay[SceneRecords.SHOTS.key] = None
         return self._mc.fbx_to_glb(
             source,
             os.path.join(store.dir_path(), "highlights.glb"),
@@ -498,9 +506,7 @@ class _Highlights:
             auto_install=False,
             prompt=False,
             lightmaps=False,
-            # A copy without its takes has no shots to cut: the clip pass
-            # would warn that the export was written with animation off.
-            data_export={SceneRecords.SHOTS.key: None} if source != fbx else None,
+            data_export=overlay,
         )
 
     def _wants_highlights(self, record: Any, lights: Optional[Sequence[Dict[str, Any]]]) -> bool:

@@ -13327,7 +13327,11 @@ class TestGlbHighlightProbes(unittest.TestCase):
             names = MeshConvert.embed_fbx_highlight_probes(fbx, lights=self.lights, search_dirs=[self.tmp])
         self.assertEqual(len(names), 5, "the lit probe, the environment and three copies")
         self.assertEqual(seen["src"], fbx, "a file without takes is read as written")
-        self.assertIsNone(seen["data_export"])
+        # No cue to play in a build of geometry: the sound pass, reading the
+        # audio record, warned on every FBX-only export with cues that the
+        # sounds ride no bufferView of a file that is never delivered, before
+        # the FBX had embedded them (2026-12-06, the test course's export).
+        self.assertEqual(seen["data_export"], {SceneRecords.AUDIO.key: None})
         # Geometry alone: the build runs no lightmap pass, so it encodes no
         # map and needs no host codec (2026-11-07).
         self.assertIs(seen["lightmaps"], False)
@@ -13415,8 +13419,11 @@ class TestGlbHighlightProbes(unittest.TestCase):
         for kind in FbxMedia.TAKE_CHAIN:
             self.assertNotIn(kind.decode(), seen["census"])
         self.assertEqual(seen["record"], record, "the record the build reads")
-        # No shot to cut in it: the clip pass is not told the scene declares some.
-        self.assertEqual(seen["data_export"], {SceneRecords.SHOTS.key: None})
+        # No shot to cut in it: the clip pass is not told the scene declares
+        # some; and no cue to play, as without takes.
+        self.assertEqual(
+            seen["data_export"], {SceneRecords.SHOTS.key: None, SceneRecords.AUDIO.key: None}
+        )
         self.assertFalse(os.path.exists(seen["src"]), "the copy is removed")
         self.assertEqual(FbxFile.load(fbx).take_names(), ["Take 001", "Shot_A", "Shot_B"])
 
