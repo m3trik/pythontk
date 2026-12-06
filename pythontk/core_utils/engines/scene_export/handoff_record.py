@@ -52,8 +52,10 @@ def _filled_rows(
     ``data`` entry that is a placeholder by its address -- left out where
     *text* gives none, so a row never names data the file lacks -- and a
     placeholder inside one by its text (``{rendering}.keyLight``). A clause
-    its placeholder leaves empty, and a row left with no text, are left out.
-    A module function so the class body can call it at definition."""
+    its placeholder leaves empty, and a row left with no text, are left out;
+    for a file (*held* given), so is a row whose every address names data it
+    lacks: it would describe what the file does not hold. A module function
+    so the class body can call it at definition."""
 
     def fill(spec: str) -> str:
         for placeholder, value in text.items():
@@ -78,6 +80,8 @@ def _filled_rows(
         if not spec:
             continue
         data = [address(d) for d in row["data"]]
+        if held is not None and row["data"] and not any(data):
+            continue  # nothing in the file for it to describe
         filled.append(
             {
                 "part": row["part"],
@@ -780,7 +784,8 @@ class HandoffRecord:
                 material's rule -- where these call for it, and the two rows
                 that read the lightmaps list their address where they are
                 held, and each row the ``rendering`` record's where it is
-                held: a row never names data the file lacks. ``None`` states
+                held: a row never names data the file lacks, and a row with
+                no address in the file is left out. ``None`` states
                 every row whole (the full statement), naming no lightmap
                 address: it describes no file.
         """

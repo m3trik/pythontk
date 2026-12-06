@@ -320,15 +320,15 @@ class TestAssembly(unittest.TestCase):
             ],
         )
         # The rendering record's rows are the lighting rows.
-        held = held[:-1]
+        records = held[:-1]
         fbx = HandoffRecord.assembly("fbx", reversed(held))
         glb = HandoffRecord.assembly("glb", held)
-        self.assertEqual(_parts(fbx), ["geometry", *held, *LIGHTING])
+        self.assertEqual(_parts(fbx), ["geometry", *records, *LIGHTING])
         # The GLB's own render_effects row (the transport the format forces
         # apart) and the record it carries itself are one part: one row.
         self.assertEqual(
             _parts(glb),
-            ["geometry", SceneRecords.MATERIALS.key, effects, *held[:-1], *LIGHTING],
+            ["geometry", SceneRecords.MATERIALS.key, effects, *records[:-1], *LIGHTING],
         )
         (row,) = [r for r in glb if r["part"] == effects]
         self.assertEqual(row["data"], [f"data_export.{effects}"])
@@ -389,7 +389,7 @@ class TestAssembly(unittest.TestCase):
         audio, materials = SceneRecords.AUDIO, SceneRecords.MATERIALS
         self.assertFalse(materials.glb_verbatim)
         self.assertTrue(audio.glb_verbatim)
-        held = [audio.key, materials.key]
+        held = [audio.key, materials.key, SceneRecords.RENDERING.key]
         self.assertEqual(
             _parts(HandoffRecord.assembly("glb", held)),
             ["geometry", materials.key, SceneRecords.VISIBILITY.key, audio.key, *UNLIT],
@@ -449,15 +449,16 @@ class TestAssembly(unittest.TestCase):
 
     def test_the_files_own_content_has_no_address(self):
         """The GLB's materials are complete glTF materials, its own content;
-        the FBX's, without a record, are only its own to go by."""
+        the FBX's, without a record, are only its own to go by. A file
+        holding no record is told no lighting: nothing in it states one."""
         glb = HandoffRecord.assembly("glb", [])
         self.assertEqual(
             _parts(glb),
-            ["geometry", SceneRecords.MATERIALS.key, SceneRecords.VISIBILITY.key, *UNLIT],
+            ["geometry", SceneRecords.MATERIALS.key, SceneRecords.VISIBILITY.key],
         )
         self.assertEqual([row["data"] for row in glb[:3]], [[], [], []])
         fbx = HandoffRecord.assembly("fbx", [])
-        self.assertEqual(_parts(fbx), ["geometry", *UNLIT])
+        self.assertEqual(_parts(fbx), ["geometry"])
         self.assertEqual(fbx[0]["data"], [])
 
     def test_a_record_no_declaration_knows_is_listed_not_lost(self):
@@ -547,6 +548,8 @@ class TestLighting(unittest.TestCase):
             "probe": {lightmaps: {"probe": {"map": "p"}}},
             "highlights": {lightmaps: {"probe": {"highlights": [{"map": "h"}]}}},
         }
+        # Each holds its rendering record, as every written file does.
+        cases = {name: dict(held, **{SceneRecords.RENDERING.key: {"version": 1}}) for name, held in cases.items()}
         for carrier in HandoffRecord.CARRIERS:
             seen = {
                 name: {
@@ -939,6 +942,18 @@ class TestTheNote(unittest.TestCase):
             },
         )
         self.assertEqual(HandoffRecord.block("glb", None)["records"], {}, "not known yet")
+
+    def test_a_lighting_row_with_nothing_in_the_file_to_point_at_is_not_said(self):
+        """A lighting row describes the data at its addresses: a file holding
+        none of them (no ``rendering`` record, no lightmaps) is told no such
+        row, where each was said with no address (2026-12-06, review). The
+        full statement keeps every row. Added: 2026-12-06"""
+        for carrier in HandoffRecord.CARRIERS:
+            with self.subTest(carrier=carrier):
+                self.assertEqual(HandoffRecord.lighting(carrier, [SceneRecords.AUDIO.key]), [])
+                lit = HandoffRecord.lighting(carrier, [SceneRecords.LIGHTMAPS.key])
+                self.assertTrue(lit and all(r["data"] for r in lit), lit)
+                self.assertTrue(all(r["data"] for r in HandoffRecord.lighting(carrier, None)))
 
     def test_a_file_without_the_rendering_record_is_never_said_to_hold_it(self):
         """A row never names data the file lacks: a file holding its

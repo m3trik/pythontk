@@ -76,8 +76,9 @@ class GlbEdit:
         #: root ``extras`` on the scene's carrier node, as a delivered GLB
         #: holds them (``SceneRecords.glb_dump``). ``False`` writes the
         #: document as it stands: a session read with ``records=False``, or a
-        #: file written before the node held them -- its handoff names them
-        #: in the root, and nothing moves a delivered file's records.
+        #: file written before the node held them -- its note names them in
+        #: the root, where they stay until a pass states the note again and
+        #: moves them to the node it then names.
         self.records_to_node = True
         #: Set by :meth:`replace_rest`. Forces the writer down the
         #: full-rewrite path: after a BIN repack the JSON usually SHRINKS,
@@ -555,8 +556,8 @@ class GlbEdit:
         as JSON text, are lifted into the document's root ``extras`` as
         objects (``SceneRecords.glb_load``), where every pass reads and edits
         them; :meth:`write` puts them back. A file written before the node
-        held them states them in its root and keeps them there
-        (:attr:`records_to_node`). *records* ``False`` reads the JSON chunk as
+        held them states them in its root and keeps them there until its note
+        is stated again (:attr:`records_to_node`). *records* ``False`` reads the JSON chunk as
         the file holds it, and writes it so (a reader showing the file
         itself).
 
