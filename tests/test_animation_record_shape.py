@@ -334,15 +334,16 @@ class TestWhereTheFileHoldsNoTakes(_ShotsCase):
         )
 
     def test_only_a_reader_of_a_usd_is_handed_the_ranges(self):
-        """An extension (``x-readers``): the generated Unity and web types,
-        whose files hold takes, carry neither."""
+        """An extension (``x-readers``): the readers of a USD, Unity's types
+        among them since its package reads one; the generated web types, whose
+        files hold takes, carry neither."""
         whole = AnimationShot.json_schema()["properties"]
-        self.assertEqual(whole["start"]["x-readers"], ["usd"])
-        self.assertEqual(whole["end"]["x-readers"], ["usd"])
-        for reader in ("unity", "glb"):
+        self.assertEqual(whole["start"]["x-readers"], ["usd", "unity"])
+        self.assertEqual(whole["end"]["x-readers"], ["usd", "unity"])
+        for reader, carried in (("unity", {"start", "end"}), ("glb", set())):
             with self.subTest(reader):
                 shot = AnimationRecord.json_schema(reader=reader)["$defs"]["AnimationShot"]
-                self.assertFalse({"start", "end"} & set(shot["properties"]))
+                self.assertEqual({"start", "end"} & set(shot["properties"]), carried)
 
     def test_the_ranges_name_the_stand_in_that_retires_them(self):
         from pythontk.core_utils.upstream_patches import OPENUSD_TAKES

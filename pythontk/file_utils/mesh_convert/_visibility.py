@@ -12,6 +12,7 @@ One job of :class:`MeshConvert`, composed in ``_mesh_convert.py``; it reaches
 the other passes through the facade it holds (``self._mc``).
 """
 
+import itertools
 import logging
 import math
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
@@ -99,7 +100,7 @@ class _Visibility:
         for name, first, last in clips:
             span = (last - first) / rate
             for target, channel, keys in framed:
-                cut = self._windowed([((t - first) / rate, v, i) for t, v, i in keys], span)
+                cut = self._needed(self._windowed([((t - first) / rate, v, i) for t, v, i in keys], span))
                 if cut:
                     out.append(
                         {
@@ -296,10 +297,7 @@ class _Visibility:
                     opacity = per_clip.get((node, "opacity")) if "opacity" in named else None
                     if not visibility and not opacity:
                         continue
-                    runs = GlbFades._both(
-                        GlbFades._stepped_runs(visibility) if visibility else [],
-                        GlbFades._positive_runs(opacity) if opacity else [],
-                    )
+                    runs = GlbFades._presence_runs(visibility, opacity)
                     if not runs or all(on for _t, on in runs):
                         continue  # present for the whole clip: the default
                     indices, status = SceneRecords.TRANSPORT.join(node, paths)
@@ -524,3 +522,29 @@ class _Visibility:
         if end is not None and out[-1][0] < end:
             out.append((float(end), cls._value_at(keys, end)[0], "linear"))
         return out
+
+    @classmethod
+    def _needed(cls, keys: List[Tuple[float, float, str]]) -> List[Tuple[float, float, str]]:
+        """*keys* less each one the segments around it say without it: on the
+        line between its neighbors, or a held value held again. A host samples
+        an eased segment each frame, its straight stretches with it. A jump (two
+        keys at one time) and both ends stay; every value the curve plays is kept
+        to the record's own places (:attr:`VISIBILITY_TRACK_DIGITS`)."""
+        from pythontk.file_utils.mesh_convert.glb.key_reduction import GlbKeyReduction
+
+        def kind(i: int) -> str:
+            return "jump" if keys[i + 1][0] == keys[i][0] else keys[i][2]
+
+        keep = {0, len(keys) - 1} if keys else set()
+        for how, run in itertools.groupby(range(len(keys) - 1), kind):
+            segments = list(run)
+            lo = segments[0]
+            span = keys[lo : segments[-1] + 2]
+            values = [(v,) for _t, v, _i in span]
+            if how == "linear":
+                tolerance = 10.0**-cls.VISIBILITY_TRACK_DIGITS
+                kept = GlbKeyReduction._keep_linear([t for t, _v, _i in span], values, False, tolerance)
+            else:
+                kept = GlbKeyReduction._keep_step(values) if how == "step" else range(len(span))
+            keep.update(lo + i for i in kept)
+        return [keys[i] for i in sorted(keep)]

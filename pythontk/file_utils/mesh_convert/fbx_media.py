@@ -100,6 +100,124 @@ class _Record:
         return self.props if self.replaced is None else self.replaced
 
 
+class _TakeCurves:
+    """The takes of one parsed FBX as curves to write: each take's base layer
+    and the one curve of a Model's property on it, found or added with the
+    objects and connections a reader reaches it by. :meth:`close` declares what
+    was added."""
+
+    def __init__(self, media: type, roots: List["_Record"], hlen: int) -> None:
+        self._media = media
+        self._hlen = hlen
+        self.sections = {record.name: record for record in roots}
+        self._objects = self.sections.get(b"Objects")
+        self._connections = self.sections.get(b"Connections")
+        #: Whether the file has the sections a curve is written into.
+        self.writable = self._objects is not None and self._connections is not None
+        self.records: Dict[int, _Record] = {}
+        self.stacks: Dict[str, int] = {}
+        self._layers: Dict[int, List[int]] = {}
+        self._curves: Dict[Tuple[int, int, str, str], int] = {}
+        self._added: Dict[bytes, int] = {}
+        if not self.writable:
+            return
+        for record in self._objects.children:
+            head = media._scalars(record)
+            if head and isinstance(head[0], int):
+                self.records[head[0]] = record
+        for uid, name in media._stacks(self.sections).items():
+            self.stacks.setdefault(name, uid)
+        owner: Dict[int, int] = {}
+        driven: Dict[int, List[Tuple[int, str]]] = {}
+        curves: List[Tuple[int, int, str]] = []
+        for row in (media._scalars(c) for c in self._connections.children):
+            if len(row) < 3 or row[1] not in self.records:
+                continue
+            kind = self.records[row[1]].name
+            prop = row[3].decode("utf-8", "replace") if len(row) > 3 and isinstance(row[3], bytes) else ""
+            if kind == b"AnimationLayer":
+                self._layers.setdefault(row[2], []).append(row[1])
+            elif kind == b"AnimationCurveNode":
+                if prop:
+                    driven.setdefault(row[1], []).append((row[2], prop))
+                elif row[0] == b"OO":
+                    owner[row[1]] = row[2]
+            elif kind == b"AnimationCurve":
+                curves.append((row[1], row[2], prop))
+        for curve, node, component in curves:
+            for target, prop in driven.get(node, ()):
+                if node in owner:
+                    self._curves.setdefault((owner[node], target, prop, component), curve)
+        self._taken = media._taken_ids(roots, self._objects)
+
+    def _add(self, kind: bytes, label: str, key: str, children: Sequence["_Record"] = ()) -> int:
+        media, s = self._media, self._media._pack_string
+        uid = media._media_id(f"{kind.decode()}:{key}", self._taken)
+        self._taken.add(uid)
+        text = label.encode("utf-8") + b"\x00\x01" + kind.replace(b"Animation", b"Anim")
+        record = media._new_record(kind, [media._pack_long(uid), s(text), s(b"")], children, self._hlen)
+        # The FBX SDK reads a layer as a block even when it is empty: one
+        # with no closing NULL drops the file's every take (measured in
+        # Unity 6000.3, 2026-12-06; Blender's writer special-cases it too).
+        record.tail = record.tail or b"\0" * (self._hlen + 1)
+        self._objects.children.append(record)
+        self.records[uid] = record
+        self._added[kind] = self._added.get(kind, 0) + 1
+        return uid
+
+    def _wire(self, child: int, parent: int, prop: Optional[str] = None) -> None:
+        self._connections.children.append(self._media._connection(child, parent, prop, self._hlen))
+
+    def stack(self, take: str) -> "_Record":
+        """*take*'s stack, added where the file has none."""
+        if take not in self.stacks:
+            self.stacks[take] = self._add(b"AnimationStack", take, take)
+        return self.records[self.stacks[take]]
+
+    def _base_layer(self, take: str) -> int:
+        """*take*'s first layer, the one both DCCs key, added to a stack with none."""
+        stack = self.stacks[take]
+        if not self._layers.get(stack):
+            self._layers[stack] = [self._add(b"AnimationLayer", "BaseLayer", take)]
+            self._wire(self._layers[stack][0], stack)
+        return self._layers[stack][0]
+
+    def find(self, take: str, model: int, prop: str, component: str) -> Optional["_Record"]:
+        """The curve of *model*'s *prop* ``component`` in *take*; ``None`` when
+        its base layer has none."""
+        layers = self._layers.get(self.stacks.get(take, 0)) or (0,)
+        return self.records.get(self._curves.get((layers[0], model, prop, component), 0))
+
+    def curve(
+        self, take: str, model: int, prop: str, component: str, label: str, rest: Mapping[str, float]
+    ) -> "_Record":
+        """:meth:`find`'s curve, added where the take has none: a curve node
+        named *label* declaring each component of *rest* at its value there."""
+        found = self.find(take, model, prop, component)
+        if found is not None:
+            return found
+        media, hlen = self._media, self._hlen
+        s = media._pack_string
+        layer = self._base_layer(take)
+        real = lambda value: b"D" + struct.pack("<d", float(value))  # noqa: E731
+        number = [s(b"Number"), s(b""), s(b"A")]
+        rows = [media._new_record(b"P", [s(c.encode()), *number, real(v)], (), hlen) for c, v in rest.items()]
+        key = f"{take}:{model}:{prop}"
+        node = self._add(b"AnimationCurveNode", label, key, [media._new_record(b"Properties70", (), rows, hlen)])
+        default = media._new_record(b"Default", [real(rest[component])], (), hlen)
+        version = media._new_record(b"KeyVer", [media._pack_int(4009)], (), hlen)
+        curve = self._add(b"AnimationCurve", "", f"{key}:{component}", [default, version])
+        self._wire(node, layer)
+        self._wire(node, model, prop)
+        self._wire(curve, node, component)
+        self._curves[(layer, model, prop, component)] = curve
+        return self.records[curve]
+
+    def close(self) -> None:
+        """Declare what was added in the file's ``Definitions``."""
+        self._media._shift_definitions(self.sections, self._added, self._hlen)
+
+
 class _FbxMediaInternal:
     """Parse and re-serialize helpers for :class:`FbxMedia`."""
 
@@ -1510,9 +1628,8 @@ class _FbxMediaInternal:
         """Hold the parsed file's carrier over each take of *windows* (ticks) --
         :meth:`FbxMedia.hold_takes` on its records -- adding a take it lacks.
         ``False``, nothing changed, when it has no carrier."""
-        sections = {record.name: record for record in roots}
-        objects, connections = sections.get(b"Objects"), sections.get(b"Connections")
-        if objects is None or connections is None:
+        takes = _TakeCurves(cls, roots, hlen)
+        if not takes.writable:
             return False
         parents = cls._model_parents(roots)
         carriers = [
@@ -1526,8 +1643,6 @@ class _FbxMediaInternal:
             (c for c in carriers if SceneStoreBase.is_scene_carrier(c[0], c[2] not in parents)),
             carriers[0],
         )
-        s, long = cls._pack_string, cls._pack_long
-        real = lambda value: b"D" + struct.pack("<d", value)  # noqa: E731
         block = cls._find_properties(carrier)
         rest = next(
             (
@@ -1537,98 +1652,55 @@ class _FbxMediaInternal:
             ),
             [0.0, 0.0, 0.0],
         )
-        records = {
-            head[0]: record
-            for record in objects.children
-            for head in (cls._scalars(record),)
-            if head and isinstance(head[0], int)
-        }
-        # Each take's layers, and the curve of a hold an earlier run wrote.
-        stacks: Dict[str, int] = {}
-        for uid, name in cls._stacks(sections).items():
-            stacks.setdefault(name, uid)
-        layers: Dict[int, List[int]] = {}
-        nodes, owner, curves = set(), {}, {}
-        for row in (cls._scalars(c) for c in connections.children):
-            if len(row) < 3 or row[1] not in records:
-                continue
-            kind = records[row[1]].name
-            if kind == b"AnimationLayer":
-                layers.setdefault(row[2], []).append(row[1])
-            elif kind == b"AnimationCurveNode":
-                if row[2] == carrier_id and row[3:4] == [b"Lcl Translation"]:
-                    nodes.add(row[1])
-                elif row[0] == b"OO":
-                    owner[row[1]] = row[2]
-            elif kind == b"AnimationCurve" and row[3:4] == [b"d|X"]:
-                curves[row[2]] = row[1]
-        holds = {owner[node]: curves[node] for node in nodes if node in owner and node in curves}
-
-        taken = cls._taken_ids(roots, objects)
-        added: Dict[bytes, int] = {}
-
-        def add(kind: bytes, label: str, name: str, children: Sequence[_Record] = ()) -> int:
-            uid = cls._media_id(f"hold:{kind.decode()}:{name}", taken)
-            taken.add(uid)
-            text = label.encode("utf-8") + b"\x00\x01" + kind.replace(b"Animation", b"Anim")
-            record = cls._new_record(kind, [long(uid), s(text), s(b"")], children, hlen)
-            # The FBX SDK reads a layer as a block even when it is empty: one
-            # with no closing NULL drops the file's every take (measured in
-            # Unity 6000.3, 2026-12-06; Blender's writer special-cases it too).
-            record.tail = record.tail or b"\0" * (hlen + 1)
-            objects.children.append(record)
-            records[uid] = record
-            added[kind] = added.get(kind, 0) + 1
-            return uid
-
-        def wire(child: int, parent: int, prop: Optional[str] = None) -> None:
-            connections.children.append(cls._connection(child, parent, prop, hlen))
-
         for name, (lo, hi) in windows.items():
-            stack = stacks.get(name)
-            if stack is None:
-                stack = stacks[name] = add(b"AnimationStack", name, name)
+            stack = takes.stack(name)
             times = {
                 b"LocalStart": lo,
                 b"LocalStop": hi,
                 b"ReferenceStart": lo,
                 b"ReferenceStop": hi,
             }
-            if cls._named_times(records[stack]) != times:
-                cls._set_times(records[stack], times, hlen)
-            cls._declare_take(sections, name, lo, hi, hlen)
-            if not layers.get(stack):
-                layers[stack] = [add(b"AnimationLayer", "BaseLayer", name)]
-                wire(layers[stack][0], stack)
-            layer = layers[stack][0]
-            curve = holds.get(layer)
-            if curve is None:
-                number = [s(b"Number"), s(b""), s(b"A")]
-                components = [
-                    cls._new_record(b"P", [s(axis), *number, real(value)], (), hlen)
-                    for axis, value in zip((b"d|X", b"d|Y", b"d|Z"), rest)
-                ]
-                node = add(
-                    b"AnimationCurveNode", "T", name, [cls._new_record(b"Properties70", (), components, hlen)]
-                )
-                curve = add(
-                    b"AnimationCurve",
-                    "",
-                    name,
-                    [
-                        cls._new_record(b"Default", [real(rest[0])], (), hlen),
-                        cls._new_record(b"KeyVer", [cls._pack_int(4009)], (), hlen),
-                    ],
-                )
-                wire(node, layer)
-                wire(node, carrier_id, "Lcl Translation")
-                wire(curve, node, "d|X")
+            if cls._named_times(stack) != times:
+                cls._set_times(stack, times, hlen)
+            cls._declare_take(takes.sections, name, lo, hi, hlen)
+            curve = takes.curve(
+                name, carrier_id, "Lcl Translation", "d|X", "T", dict(zip(("d|X", "d|Y", "d|Z"), rest))
+            )
             # One attribute run for both keys: linear, no tangent of its own.
             cls._write_curve(
-                records[curve], [lo, hi], [rest[0]] * 2, [0x4], [(0.0, 0.0, 0.0, 0.0)], [2], hlen
+                curve, [lo, hi], [rest[0]] * 2, [FbxFile._LINEAR], [(0.0, 0.0, 0.0, 0.0)], [2], hlen
             )
-        cls._shift_definitions(sections, added, hlen)
+        takes.close()
         return True
+
+    @classmethod
+    def _model_paths(cls, roots: Iterable[_Record]) -> Tuple[List[int], List[str]]:
+        """Every Model's id and its path from the root (``"|grp|a:Box"``), in
+        file order: what a record's target is joined to
+        (``SceneRecords.TRANSPORT.join``)."""
+        roots = list(roots)
+        names: Dict[int, str] = {}
+        for name, record in cls._models(roots):
+            head = cls._scalars(record)
+            if head and isinstance(head[0], int):
+                names[head[0]] = name or ""
+        above: Dict[int, int] = {}
+        for root in roots:
+            if root.name != b"Connections":
+                continue
+            for row in map(cls._scalars, root.children):
+                if len(row) >= 3 and row[0] == b"OO" and row[1] in names and row[2] in names:
+                    above[row[1]] = row[2]
+
+        def path(uid: int) -> str:
+            steps, seen = [], set()
+            while uid in names and uid not in seen:  # cycle-safe
+                seen.add(uid)
+                steps.append(names[uid])
+                uid = above.get(uid, 0)
+            return "|" + "|".join(reversed(steps))
+
+        return list(names), [path(uid) for uid in names]
 
     @classmethod
     def _declare_take(
@@ -2647,6 +2719,138 @@ class FbxMedia(_FbxMediaInternal):
             part = cls._write_part(target, version, roots, footer_id, magic)
         cls._promote(part, target)
         return {"materials": stated}
+
+    @classmethod
+    def state_presence(cls, src: str, dst: Optional[str] = None) -> Dict[str, Any]:
+        """Write each object's presence, as the ``render_effects`` record states
+        it, onto its own ``Visibility``, take by take.
+
+        A reader that knows only FBX -- an engine's stock import, another
+        DCC's -- plays that one property, and nothing but it says when an
+        object is there: an opacity is a custom attribute, which it does not
+        play. So it says what the record does (``GlbFades._presence_runs``, the
+        rule a GLB's and a USD's presence is written by): shown from the
+        instant a fade starts rising until it reaches 0. A host's own curve
+        could not be trusted to: keyed at the opacity's own keys, a scene's
+        mirror of a fade in is off until the fade ENDS, and the object stayed
+        hidden through it in every importer (measured in Unity 6000.3,
+        2026-12-06); Blender's writer writes none at all.
+
+        A switch is written stepped, on whole frames, with a key at each end
+        of the take; in every take once one hides the object, so none plays
+        another's. An object no take hides gains nothing. A post-write pass:
+        the scene is not touched.
+
+        Parameters:
+            src: The FBX to read.
+            dst: Where to write; ``None`` rewrites *src* in place.
+
+        Returns:
+            ``{"models": [name, ...]}`` -- the objects whose ``Visibility``
+            changed. With none the file is not written at all.
+
+        Raises:
+            ValueError: *src* is not a binary FBX this writer can re-emit.
+        """
+        from pythontk.file_utils.mesh_convert._visibility import _Visibility
+        from pythontk.file_utils.mesh_convert.glb.fades import GlbFades
+
+        spec = SceneRecords.VISIBILITY
+        stated: Dict[str, None] = {}
+        with (
+            open(src, "rb") as fh,
+            mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ) as buf,
+        ):
+            version, roots, footer_id, magic = cls._load(buf)
+            record = cls.reader_records(cls._carrier_channels(roots, (spec.key,))).get(spec.key)
+            record, refusal = SceneRecords.accepted(spec, record)
+            if refusal:
+                logger.warning("FBX visibility not stated: %s", refusal)
+                return {"models": []}
+            runs: Dict[str, Dict[str, List[Tuple[float, int]]]] = {}
+            for clip, channels in _Visibility.record_curves(record).items():
+                for target in dict.fromkeys(t for t, c in channels if c in ("visibility", "opacity")):
+                    found = GlbFades._presence_runs(
+                        channels.get((target, "visibility")), channels.get((target, "opacity"))
+                    )
+                    runs.setdefault(target, {})[clip] = found
+            if not runs:
+                return {"models": []}
+            hlen = cls._header_fmt(version >= 7500)[1]
+            takes = _TakeCurves(cls, roots, hlen)
+            windows: Dict[str, Tuple[int, int]] = {}
+            for name, uid in takes.stacks.items():
+                times = cls._named_times(takes.records[uid])
+                lo, hi = times.get(b"LocalStart", 0), times.get(b"LocalStop", 0)
+                if hi > lo:
+                    windows[name] = (lo, hi)
+            _current, fps = cls._takes_settings(takes.sections)
+            ids, paths = cls._model_paths(roots)
+            prop, component = "Visibility", "d|Visibility"
+            for target, clips in runs.items():
+                if "" in clips and len(windows) == 1:  # a file with no shots: its one take
+                    clips = {next(iter(windows)): clips[""]}
+                clips = {clip: r for clip, r in clips.items() if clip in windows}
+                nodes, status = SceneRecords.TRANSPORT.join(target, paths)
+                if not nodes:
+                    if clips:
+                        logger.warning("FBX visibility: %s's presence plays on no one object (%s).", target, status)
+                    continue
+                hidden = any(not on for r in clips.values() for _t, on in r)
+                for index in nodes:
+                    for clip, found in clips.items():
+                        lo, hi = windows[clip]
+                        curve = takes.find(clip, ids[index], prop, component)
+                        if curve is None and not hidden:
+                            continue
+                        keys = cls._switch_keys(found, lo, hi, fps)
+                        if curve is not None and cls._says_switch(curve, keys):
+                            continue
+                        if curve is None:
+                            curve = takes.curve(clip, ids[index], prop, component, prop, {component: 1.0})
+                        cls._write_curve(
+                            curve,
+                            [t for t, _v in keys],
+                            [v for _t, v in keys],
+                            [FbxFile._CONSTANT],
+                            [(0.0, 0.0, 0.0, 0.0)],
+                            [len(keys)],
+                            hlen,
+                        )
+                        stated[paths[index].rsplit("|", 1)[-1]] = None
+            if not stated:
+                return {"models": []}
+            takes.close()
+            target_path = dst or src
+            part = cls._write_part(target_path, version, roots, footer_id, magic)
+        cls._promote(part, target_path)
+        return {"models": list(stated)}
+
+    @staticmethod
+    def _switch_keys(
+        runs: Sequence[Tuple[float, int]], lo: int, hi: int, fps: float
+    ) -> List[Tuple[int, float]]:
+        """*runs* (seconds from a take's start) as stepped ``(ticks, 0|1)`` keys
+        over ``lo..hi``, a key at each end. A record's seconds are rounded: a
+        time within a thousandth of a frame is that frame, to the tick."""
+        rate = FbxFile.TICKS_PER_SECOND
+        keys: Dict[int, float] = {}
+        for seconds, on in runs:
+            frames = seconds * fps
+            whole = round(frames)
+            at = round(whole * rate / fps) if abs(frames - whole) < 1e-3 else round(seconds * rate)
+            keys[min(max(lo + at, lo), hi)] = float(on)
+        keys.setdefault(hi, keys[max(keys)])
+        return sorted(keys.items())
+
+    @classmethod
+    def _says_switch(cls, curve: _Record, keys: Sequence[Tuple[int, float]]) -> bool:
+        """Whether *curve* already is the stepped *keys*."""
+        wanted = (b"KeyTime", b"KeyValueFloat", b"KeyAttrFlags")
+        arrays = {c.name: cls._decoded(c)[0] for c in curve.children if c.name in wanted}
+        times, values, flags = (list(arrays.get(name) or ()) for name in wanted)
+        held = FbxFile._INTERPOLATION | FbxFile._CONSTANT_NEXT
+        return list(zip(times, values)) == list(keys) and {f & held for f in flags} == {FbxFile._CONSTANT}
 
     @classmethod
     def _set_material_rows(

@@ -81,12 +81,12 @@ class AnimationShot(SchemaSpec):
             "(pythontk's upstream patch 'OpenUSD: no takes')."
         ),
         example=0.0,
-        readers=("usd",),
+        readers=("usd", "unity"),
     )
     end: float = _field(
         help="Where the take ends, in seconds on the scene's timeline; stated with 'start'.",
         example=4.0,
-        readers=("usd",),
+        readers=("usd", "unity"),
     )
 
 

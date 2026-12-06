@@ -353,11 +353,12 @@ class TestThePublishedForms(unittest.TestCase):
         self.assertIn(spec, SceneRecords.glb_records())
 
     def test_the_record_says_who_owns_the_cues(self):
-        """The source owns the delivered cues; what the engine's user adds in
-        its importer's Events tab is the engine's."""
+        """The source owns the delivered cues; a reader keeps what its own
+        user adds apart from them. Said of any reader: the format names none."""
         text = " ".join([SceneRecords.AUDIO.description, SceneRecords.AUDIO.assembly])
-        self.assertIn("source", text)
-        self.assertIn("Events tab", text)
+        self.assertIn("The cues are the source's", text)
+        self.assertIn("what its own user adds apart", text)
+        self.assertNotIn("Unity", SceneRecords.AUDIO.description)
 
 
 if __name__ == "__main__":

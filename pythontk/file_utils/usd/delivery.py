@@ -421,14 +421,7 @@ class _UsdDeliveryInternal:
                 for clip, (start, _end) in spans.items():
                     vis = by_target.get((target, "visibility"), {}).get(clip)
                     opa = by_target.get((target, "opacity"), {}).get(clip)
-                    runs = (
-                        GlbFades._both(
-                            GlbFades._stepped_runs(vis) if vis else [],
-                            GlbFades._positive_runs(opa) if opa else [],
-                        )
-                        if vis or opa
-                        else [(0.0, True)]
-                    )
+                    runs = GlbFades._presence_runs(vis, opa) or [(0.0, 1)]
                     for at, on in runs:
                         root.SetTimeSample(attr.path, round((start + max(0.0, at)) * rate, 6), "inherited" if on else "invisible")
                 stated["nodes"] += 1

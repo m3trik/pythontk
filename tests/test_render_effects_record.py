@@ -95,6 +95,28 @@ class TestRenderEffectsRecord(unittest.TestCase):
                                 "keys": [[0.0, 1.0, "linear"], [1.0, 0.0, "linear"]]}])
         self.assertEqual(MeshConvert.clip_effect_curves(host, [], fps=10.0), [])
 
+    def test_a_sampled_curve_states_only_the_keys_its_segments_need(self):
+        """A host samples an eased segment each frame, its flat stretches and
+        all, so a lamp dark through a take stated a key a frame. What the
+        segments say without a key is left out; a jump (two keys at one time),
+        a bend and both ends stay. Added: 2026-12-06"""
+        ramp = [[f, 0.0 if f < 20 else min((f - 20) / 10.0, 1.0), "linear"] for f in range(0, 41)]
+        jump = [[0, 0.5, "linear"], [5, 0.5, "linear"], [10, 0.5, "linear"], [10, 1.0, "linear"], [20, 1.0, "linear"]]
+        step = [[0, 1.0, "step"], [5, 1.0, "step"], [10, 0.0, "step"], [15, 0.0, "step"], [20, 0.0, "step"]]
+        eased = [[f, (f / 20.0) ** 2, "linear"] for f in range(0, 21)]
+
+        def cut(keys, first=0, last=20):
+            (curve,) = MeshConvert.clip_effect_curves(
+                [{"target": "LAMP", "channel": "emission", "keys": keys}],
+                [{"name": "A", "start": first, "end": last}], fps=10.0)
+            return curve["keys"]
+
+        self.assertEqual(cut(ramp), [[0.0, 0.0, "linear"], [2.0, 0.0, "linear"]])
+        self.assertEqual(cut(ramp, 10, 40), [[0.0, 0.0, "linear"], [1.0, 0.0, "linear"], [2.0, 1.0, "linear"], [3.0, 1.0, "linear"]])
+        self.assertEqual(cut(jump), [[0.0, 0.5, "linear"], [1.0, 0.5, "linear"], [1.0, 1.0, "linear"], [2.0, 1.0, "linear"]])
+        self.assertEqual(cut(step), [[0.0, 1.0, "step"], [1.0, 0.0, "step"], [2.0, 0.0, "step"]])
+        self.assertEqual(len(cut(eased)), 21, "a curve of bends keeps every key")
+
     def test_channel_names_are_the_transports(self):
         """A track's channels are the transport's node channels, a material's
         its material channels, and every one the GLB writes as a pointer has a

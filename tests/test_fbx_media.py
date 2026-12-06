@@ -1692,6 +1692,155 @@ class HoldTakesTestCase(unittest.TestCase):
             self.assertEqual(FbxMedia.hold_takes(self.path), {})
 
 
+class StatePresenceTestCase(unittest.TestCase):
+    """``FbxMedia.state_presence``: a written file's ``Visibility`` is the
+    presence its ``render_effects`` record states, so an importer that knows
+    only FBX shows an object through its fade and hides it once it is gone.
+
+    Both hosts' scenes key a stepped visibility beside an opacity's own keys,
+    on where that key's value is above 0: a fade in is 0 at its first key, so
+    its object stayed hidden until the fade's end -- in every importer, Unity's
+    included, which turns the property into each renderer's own switch
+    (measured in Unity 6000.3, 2026-12-06). Blender's writer writes no
+    visibility curve at all.
+    Added: 2026-12-06"""
+
+    #: Frames 25..48 hold the object's fade in, keyed as the hosts key it.
+    LATE = {("box", "Visibility", "d|Visibility"): [(25, 0.0), (29, 0.0), (39, 1.0), (48, 1.0)]}
+    MOVES = {("lid", "Lcl Translation", "d|X"): frames(1, 24)}
+    WINDOWS = {"Out": (1, 24), "In": (25, 48)}
+
+    def setUp(self):
+        self.temp = TempArtifacts("test_fbx_state_presence", policy="scoped")
+        self.path = os.path.join(self.temp.dir_path(), "fades.fbx")
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    @staticmethod
+    def _curve(clip, target, channel, *keys):
+        """A record's curve, its keys' times in FRAMES, rounded as a record's
+        seconds are."""
+        stated = [[round(f / 30, 6), v, i] for f, v, i in keys]
+        return {"clip": clip, "target": target, "channel": channel, "keys": stated}
+
+    def _build(self, curves, takes=None, windows=None, **kw):
+        record = {"version": SceneRecords.VISIBILITY.version, "tracks": [], "curves": curves}
+        build_curve_fbx(
+            self.path,
+            takes if takes is not None else {"Out": self.MOVES, "In": self.LATE},
+            windows=windows or self.WINDOWS,
+            records={"render_effects": record},
+            **kw,
+        )
+
+    def _shown(self):
+        """``{take: {model: [(frame, value), ...]}}`` of every Visibility."""
+        found = {}
+        for take, channels in FbxFile.load(self.path).take_keys(("Visibility",)).items():
+            for (model, _prop, component), keys in channels.items():
+                self.assertEqual(component, "d|Visibility")
+                self.assertEqual({k[2] for k in keys}, {"step"}, "a switch is never a ramp")
+                # Whole frames to the tick: an importer sampling at the frame
+                # meets the switch there, not a frame late.
+                self.assertEqual([k[0] % FRAME for k in keys], [0] * len(keys))
+                found.setdefault(take, {})[model] = [(k[0] // FRAME, k[1]) for k in keys]
+        return found
+
+    def _fade(self, target="box"):
+        return [
+            self._curve("Out", target, "opacity", (0, 1.0, "linear"), (4, 1.0, "linear"), (14, 0.0, "linear"), (23, 0.0, "linear")),
+            self._curve("In", target, "opacity", (0, 0.0, "linear"), (4, 0.0, "linear"), (14, 1.0, "linear"), (23, 1.0, "linear")),
+        ]
+
+    def test_a_fade_shows_its_object_from_its_first_rise_to_its_last_fall(self):
+        self._build(self._fade())
+        report = FbxMedia.state_presence(self.path)
+        self.assertEqual(report, {"models": ["box"]})
+        self.assertEqual(
+            self._shown(),
+            {
+                "Out": {"box": [(1, 1.0), (15, 0.0), (24, 0.0)]},
+                "In": {"box": [(25, 0.0), (29, 1.0), (48, 1.0)]},
+            },
+            "a take whose file keyed no visibility (Blender's) states it too",
+        )
+
+    def test_a_visibility_hides_what_its_opacity_shows(self):
+        blink = self._curve("In", "box", "visibility", (0, 1.0, "step"), (6, 0.0, "step"), (9, 1.0, "step"), (23, 1.0, "linear"))
+        self._build([*self._fade(), blink])
+        FbxMedia.state_presence(self.path)
+        self.assertEqual(
+            self._shown()["In"]["box"], [(25, 0.0), (29, 1.0), (31, 0.0), (34, 1.0), (48, 1.0)]
+        )
+
+    def test_an_object_never_hidden_gains_no_curve(self):
+        dims = self._curve("In", "lid", "opacity", (0, 1.0, "linear"), (23, 0.4, "linear"))
+        self._build([dims], takes={"Out": self.MOVES, "In": {("lid", "Lcl Translation", "d|X"): frames(25, 48)}})
+        with open(self.path, "rb") as handle:
+            before = handle.read()
+        self.assertEqual(FbxMedia.state_presence(self.path), {"models": []})
+        with open(self.path, "rb") as handle:
+            self.assertEqual(handle.read(), before)
+
+    def test_stating_it_again_changes_nothing(self):
+        self._build(self._fade())
+        self.assertEqual(FbxMedia.state_presence(self.path), {"models": ["box"]})
+        with open(self.path, "rb") as handle:
+            before = handle.read()
+        self.assertEqual(FbxMedia.state_presence(self.path), {"models": []})
+        with open(self.path, "rb") as handle:
+            self.assertEqual(handle.read(), before)
+
+    def test_a_file_with_no_shots_states_it_on_its_one_take(self):
+        fade = self._curve("", "grp|box", "opacity", (0, 0.0, "linear"), (4, 0.0, "linear"), (10, 1.0, "linear"), (23, 1.0, "linear"))
+        self._build(
+            [fade],
+            takes={"Take 001": {("other", "Lcl Translation", "d|X"): frames(1, 24)}},
+            windows={"Take 001": (1, 24)},
+            parents={"box": "grp"},
+            poses={"grp": {"Lcl Translation": (0, 0, 0)}},
+        )
+        self.assertEqual(FbxMedia.state_presence(self.path), {"models": ["box"]})
+        self.assertEqual(self._shown(), {"Take 001": {"box": [(1, 0.0), (5, 1.0), (24, 1.0)]}})
+
+    def test_a_fade_in_from_a_takes_first_frame_is_shown_for_all_of_it(self):
+        """The file's own curve still said hidden: it is stated over, not left."""
+        rise = self._curve("In", "box", "opacity", (0, 0.0, "linear"), (14, 1.0, "linear"), (23, 1.0, "linear"))
+        self._build([rise])
+        self.assertEqual(FbxMedia.state_presence(self.path), {"models": ["box"]})
+        self.assertEqual(self._shown()["In"]["box"], [(25, 1.0), (48, 1.0)])
+
+    def test_the_file_declares_every_object_it_gained(self):
+        self._build(self._fade())
+        FbxMedia.state_presence(self.path)
+        fbx = FbxFile.load(self.path)
+        counts = {
+            c["props"][0]: next(x for x in c["children"] if x["name"] == "Count")["props"][0]
+            for c in fbx.section("Definitions")["children"]
+            if c["name"] == "ObjectType"
+        }
+        held = {}
+        for record in fbx.section("Objects")["children"]:
+            held[record["name"].encode()] = held.get(record["name"].encode(), 0) + 1
+        self.assertEqual(counts, held)
+
+    def test_a_target_two_objects_answer_to_is_said_not_guessed(self):
+        self._build(
+            self._fade("Box"),
+            takes={"Out": self.MOVES, "In": {("a:Box", "Lcl Translation", "d|X"): frames(25, 48)}},
+            poses={"b:Box": {"Lcl Translation": (0, 0, 0)}},
+        )
+        with self.assertLogs("pythontk.file_utils.mesh_convert.fbx_media", "WARNING") as logs:
+            self.assertEqual(FbxMedia.state_presence(self.path), {"models": []})
+        self.assertIn("Box", logs.output[0])
+
+    def test_a_record_of_another_version_is_refused_with_its_reason(self):
+        build_curve_fbx(self.path, {"In": self.LATE}, records={"render_effects": {"version": 2, "tracks": []}})
+        with self.assertLogs("pythontk.file_utils.mesh_convert.fbx_media", "WARNING"):
+            self.assertEqual(FbxMedia.state_presence(self.path), {"models": []})
+
+
 class MergeTakesTestCase(unittest.TestCase):
     """``merge_takes``: the takes ``FbxFile.take_layout`` calls live, as ONE take.
 

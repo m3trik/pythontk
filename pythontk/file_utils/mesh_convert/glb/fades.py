@@ -396,6 +396,19 @@ class _GlbFadesInternal:
         return out
 
     @classmethod
+    def _presence_runs(
+        cls, visibility: Optional[Curve], opacity: Optional[Curve]
+    ) -> List[Tuple[float, int]]:
+        """When an object is shown in a clip, as stepped runs ``[(seconds,
+        0|1), ...]`` from its t=0: while its *visibility* is on and its
+        *opacity* above 0. The one rule each format's writer states presence
+        by; ``[]`` when the clip keys neither."""
+        return cls._both(
+            cls._stepped_runs(visibility) if visibility else [],
+            cls._positive_runs(opacity) if opacity else [],
+        )
+
+    @classmethod
     def _with_boundaries(cls, curve: Curve) -> List[Tuple[float, float]]:
         """:meth:`_linearized`, plus a key :data:`STEP_SECONDS` inside each
         segment that leaves or reaches 0, so a value that jumps there (the

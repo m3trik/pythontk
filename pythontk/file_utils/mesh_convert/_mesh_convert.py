@@ -196,14 +196,17 @@ class MeshConvert(HelpMixin):
            written onto its FBX material's legacy properties, so a stock
            reader sees the color the record states (an openPBR surface
            reaches the file as a gray placeholder);
-        6. :meth:`FbxMedia.drop_redundant_properties` -- each baked object's
+        6. :meth:`FbxMedia.state_presence` -- each object's ``Visibility``, the
+           one property every FBX reader plays, shows it while the
+           ``render_effects`` record does;
+        7. :meth:`FbxMedia.drop_redundant_properties` -- each baked object's
            ``lightmapInfo`` marker, which its ``lightmaps`` entry
            states whole, and the carrier's empty channels: the file states
            each thing once;
-        7. :meth:`_Sidecar._finish_fbx_handoff` -- the handoff stated again from the
+        8. :meth:`_Sidecar._finish_fbx_handoff` -- the handoff stated again from the
            records as the passes left them (the copies change what the
            lightmaps row says);
-        8. :meth:`FbxMedia.strip_machine_paths` -- the folders of the machine
+        9. :meth:`FbxMedia.strip_machine_paths` -- the folders of the machine
            that wrote the file leave it (the header's document URLs, each
            embedded map's source path), after every pass that adds media.
 
@@ -229,7 +232,7 @@ class MeshConvert(HelpMixin):
 
         Returns:
             ``{"instances", "host_lighting", "highlights", "dependencies",
-            "materials", "redundant", "handoff", "paths"}`` -- each pass's
+            "materials", "presence", "redundant", "handoff", "paths"}`` -- each pass's
             report (``highlights`` the copies' names, ``handoff`` whether it
             changed), ``None`` for a pass that failed; ``{"paths"}`` alone for
             an ASCII FBX, ``{}`` for a file that is no FBX.
@@ -306,6 +309,7 @@ class MeshConvert(HelpMixin):
                 ),
             ),
             ("materials", lambda: FbxMedia.state_materials(fbx)),
+            ("presence", lambda: FbxMedia.state_presence(fbx)),
             (
                 "redundant",
                 lambda: FbxMedia.drop_redundant_properties(
@@ -1941,6 +1945,7 @@ class MeshConvert(HelpMixin):
         pinned at both of its ends -- a key before the take gives way to the
         value the curve holds there -- so a take no key falls in still states
         the value it holds (a split take drops a held value it does not key).
+        A key its neighbors' segments say without it is left out.
 
         Parameters:
             curves: ``[{"target", "channel", "keys": [[frame, value,

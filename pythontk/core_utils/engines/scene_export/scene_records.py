@@ -1357,9 +1357,7 @@ class SceneRecords:
         description=(
             "the scene's sounds cut into cues per clip: each the sound (the "
             "delivered audio file's name), when it starts and stops in seconds "
-            "from the clip's start, and where in the sound it starts; the "
-            "cues are the source's, and what a Unity user adds in the model "
-            "importer's Events tab is Unity's"
+            "from the clip's start, and where in the sound it starts"
         ),
         # Read off the keyed tracks / sound strips an artist moves between one
         # push and the next, so every write refreshes it, a hand-off included
@@ -1382,9 +1380,9 @@ class SceneRecords:
             "start, starting 'offset' seconds into the sound; a sound also "
             "ends when the clip that started it stops playing. A sound that "
             "spans several clips has a cue in each, its offset carrying on "
-            "where the cut left it. The cues are the source's, rewritten at "
-            "every delivery like the keys they time; what a Unity user adds "
-            "in the model importer's Events tab is Unity's and stays. The "
+            "where the cut left it. The cues are the source's, written again "
+            "at every delivery like the keys they time, so a reader keeps "
+            "what its own user adds apart from them. The "
             "sound's file rides the file as media of its own, joined to "
             "'sound' by file name without regard to case; 'media', where the "
             "file states it, gives the SHA-256 of the bytes it carries by "
