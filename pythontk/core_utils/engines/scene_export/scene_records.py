@@ -435,7 +435,8 @@ class RecordSpec:
             own document).
         consumers: Names of the readers, for the docs and the cross-package
             gates (``"unity"``: the C# importers; ``"glb"``: the GLB appliers;
-            ``"verifier"``: the deliverable gates).
+            ``"verifier"``: the deliverable gates; ``"usd"``: a reader of a
+            USD delivery, ``UsdDelivery.records``).
         merge: :class:`Merge` -- what happens when another scene's copy of
             this record arrives beside the scene's own.  A deliverable is
             re-derived (the default); every private record declares one.
@@ -1345,9 +1346,13 @@ class SceneRecords:
         # are stale). Authored, a WebXR or Unity push shipped the last Scene
         # Exporter run's shots or none (measured 2026-10-21, both DCCs).
         kind=Kind.DERIVED,
-        consumers=("unity", "glb", "verifier"),
+        consumers=("unity", "glb", "verifier", "usd"),
         shape=("pythontk.core_utils.engines.shots.animation_record", "AnimationRecord"),
-        usd="the stage's own time samples; USD has no schema for shots",
+        usd=(
+            "the stage's own time samples on one timeline, each shot's range "
+            "stated in the record: OpenUSD has no takes yet (a stand-in, "
+            "pythontk's upstream patch 'OpenUSD: no takes')"
+        ),
         # Version 3 (2026-11-05): one take per shot, so the takes are the
         # timing and the record keeps only what a clip cannot hold -- v1's
         # 'start', 'end' and 'clip_mode' restated the takes -- and the frame
@@ -1370,7 +1375,9 @@ class SceneRecords:
             "stays in the scene). 'fps' is the scene's frame rate, for a "
             "reader of a format that holds none (a glTF, whose animations are "
             "in seconds); a reader of one that states its own (an FBX's time "
-            "mode) uses that. In a GLB the record rides as it stands, under "
+            "mode) uses that. A USD holds one timeline and no takes: its shots "
+            "play in turn on it, and its record states each shot's 'start' "
+            "and 'end' in seconds there. In a GLB the record rides as it stands, under "
             "its key in the root extras, and each take is the glTF animation "
             "of its name: the takes played in turn are the whole sequence."
         ),

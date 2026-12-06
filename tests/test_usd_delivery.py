@@ -191,6 +191,21 @@ class TestPackage(unittest.TestCase):
         # USD's own validator, the reference one for the format.
         self.assertEqual(self._validation_errors(stage), [])
 
+    def test_the_stages_range_covers_every_shots_range_the_record_states(self):
+        """A host samples only the frames that move (48 here); a take may run
+        past them, as an FBX's does, and an importer sets its timeline from
+        the stage's range."""
+        from pxr import Usd
+
+        animation = {
+            "version": ptk.SceneRecords.SHOTS.version,
+            "fps": 24.0,
+            "shots": [{"clip": "Intro", "start": 0.0, "end": 1.0}, {"clip": "Outro", "start": 1.0, "end": 2.5}],
+        }
+        ptk.UsdDelivery.package(self._layer(), self.package, _texts(animation=animation))
+        stage = Usd.Stage.Open(self.package)
+        self.assertEqual((stage.GetStartTimeCode(), stage.GetEndTimeCode()), (0.0, 60.0))
+
     def test_a_file_only_a_record_names_rides_inside(self):
         layer = self._layer()
         maps = os.path.join(self.out, "bake")

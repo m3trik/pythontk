@@ -391,6 +391,7 @@ class UsdDelivery(HelpMixin, _UsdDeliveryInternal):
             root = Sdf.Layer.CreateNew(root_path)
             # The stage's own facts, which USD reads from the root layer alone.
             UsdUtils.CopyLayerMetadata(host, root, True)
+            cls._cover_shots(root, payloads.get(SceneRecords.SHOTS.key))
             root.subLayerPaths.append("./" + layer_arc)
             carrier = cls._carrier_path(host)
             if records and carrier.count("/") > 1:  # its parent, an over of the host's prim
@@ -439,10 +440,41 @@ class UsdDelivery(HelpMixin, _UsdDeliveryInternal):
             )
         return report
 
+    @staticmethod
+    def _cover_shots(root: Any, animation: Any) -> None:
+        """Widen *root*'s time range over every shot's range the *animation*
+        record states (seconds: ``AnimationShot.start``), as an FBX's takes
+        span their declared frames: a host samples only the frames that move,
+        and an importer sets its timeline from this range. Nothing changes
+        where the record states no range."""
+        if not isinstance(animation, Mapping):
+            return
+
+        def seconds(value: Any) -> bool:
+            return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+        spans = [
+            (shot["start"], shot["end"])
+            for shot in animation.get("shots") or []
+            if isinstance(shot, Mapping) and seconds(shot.get("start")) and seconds(shot.get("end"))
+        ]
+        if not spans:
+            return
+        rate = root.timeCodesPerSecond
+        start = round(min(span[0] for span in spans) * rate, 6)
+        end = round(max(span[1] for span in spans) * rate, 6)
+        if root.HasStartTimeCode():
+            start = min(start, root.startTimeCode)
+        if root.HasEndTimeCode():
+            end = max(end, root.endTimeCode)
+        root.startTimeCode, root.endTimeCode = start, end
+
     @classmethod
     def records(cls, usd_path: str, keys: Optional[Iterable[str]] = None) -> Dict[str, Any]:
         """Every scene record the stage at *usd_path* carries, as a reader
-        applies it: what ``FbxMedia.records`` returns for the same scene's FBX.
+        applies it: what ``FbxMedia.records`` returns for the same scene's FBX,
+        the ``animation`` record adding each shot's range (a USD holds no
+        takes: ``AnimationShot.start``).
 
         Read off the stage's ``data_export`` carriers
         (``SceneStoreBase.is_carrier``): the scene's own, a root prim or a

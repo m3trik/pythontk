@@ -119,10 +119,12 @@ class TestRegistry(SceneRecordsCase):
 
     def test_the_shot_record_states_no_range_and_a_version_1_is_refused(self):
         """One take per shot (version 3, 2026-11-05; 2 is skipped): the takes are the
-        timing, so the record keeps what a clip cannot hold, and no reader
-        reads take ranges from it -- they are the store's at export time
-        (``ShotStore.declared_takes``) and the file's own after it. A version-1
-        record, which stated ranges, is no current record: its reader refuses
+        timing, so the record keeps what a clip cannot hold, and no reader of
+        a file with takes reads ranges from it -- they are the store's at
+        export time (``ShotStore.declared_takes``) and the file's own after
+        it. A USD, which holds no takes, states them, in seconds (the
+        stand-in ``OPENUSD_TAKES``, 2026-12-05). A version-1 record, which
+        stated ranges in frames, is no current record: its reader refuses
         it, and the cure is a re-export."""
         import pythontk
 
@@ -138,7 +140,8 @@ class TestRegistry(SceneRecordsCase):
             "pythontk.ShotStore.declared_takes",
         )
         self.assertIn("takes, one per shot", SR.SHOTS.assembly)
-        for retired in ("'start'", "'end'", "clip_mode", "zero_frame", "default_clip"):
+        self.assertIn("A USD holds one timeline and no takes", SR.SHOTS.assembly)
+        for retired in ("clip_mode", "zero_frame", "default_clip"):
             self.assertNotIn(retired, SR.SHOTS.assembly)
 
     def test_the_shot_record_is_version_3_and_2_is_refused(self):

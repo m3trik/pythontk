@@ -8,6 +8,7 @@ on a stub task manager: the progress stream, the per-check override decision
 and its dialog body, and the hooks a host plugs into.
 """
 
+import json
 import os
 import unittest
 
@@ -1181,6 +1182,82 @@ class TestUsdRecords(unittest.TestCase):
         self.assertIn("2 shot(s)", logs.output[0])
         self.assertIn("probe", logs.output[1])
         self.assertIn("3 curve(s)", logs.output[2])
+
+    def test_each_shot_states_the_range_of_the_take_an_fbx_would_hold(self):
+        """A USD holds one timeline and no takes, so its animation record
+        states each shot's range, in seconds, from the takes an FBX of the
+        scene splits (``FbxUtils.declared_takes``, frames); nothing is said
+        when every shot has one (the user's call, 2026-12-05)."""
+        exporter = self._exporter()
+        carriers = [
+            (
+                "data_export",
+                True,
+                {"animation": '{"version": 3, "shots": [{"clip": "A"}, {"clip": "B"}], "fps": 30.0}'},
+            )
+        ]
+        takes = [{"name": "A", "start": 0, "end": 30}, {"name": "B", "start": 30, "end": 75}]
+        with self.assertNoLogs(exporter.logger, level="WARNING"):
+            records = exporter._usd_records(carriers, takes)
+        self.assertEqual(
+            json.loads(records["animation"])["shots"],
+            [{"clip": "A", "start": 0.0, "end": 1.0}, {"clip": "B", "start": 1.0, "end": 2.5}],
+        )
+
+    def test_a_shot_no_take_names_states_no_range_and_is_said(self):
+        exporter = self._exporter()
+        carriers = [
+            (
+                "data_export",
+                True,
+                {"animation": '{"version": 3, "shots": [{"clip": "A"}, {"clip": "B"}], "fps": 30.0}'},
+            )
+        ]
+        with self.assertLogs(exporter.logger, level="WARNING") as logs:
+            records = exporter._usd_records(carriers, [{"name": "A", "start": 0, "end": 30}])
+        self.assertEqual(json.loads(records["animation"])["shots"][1], {"clip": "B"})
+        self.assertEqual(len(logs.output), 1, logs.output)
+        self.assertIn("1 shot(s)", logs.output[0])
+        self.assertIn("no take of its name", logs.output[0])
+
+    def test_a_record_with_no_rate_states_no_range_and_says_why(self):
+        exporter = self._exporter()
+        text = '{"version": 3, "shots": [{"clip": "A"}]}'
+        with self.assertLogs(exporter.logger, level="WARNING") as logs:
+            records = exporter._usd_records(
+                [("data_export", True, {"animation": text})], [{"name": "A", "start": 0, "end": 30}]
+            )
+        self.assertEqual(json.loads(records["animation"])["shots"], [{"clip": "A"}])
+        self.assertIn("states no rate", logs.output[0])
+
+    def test_a_record_of_another_version_is_carried_as_it_is(self):
+        """Ranges join the shape this release declares; a record of another
+        version is no record a reader reads, so nothing is added to it."""
+        exporter = self._exporter()
+        text = '{"version": 2, "shots": [{"clip": "A"}], "fps": 30.0}'
+        with self.assertLogs(exporter.logger, level="WARNING"):
+            records = exporter._usd_records(
+                [("data_export", True, {"animation": text})], [{"name": "A", "start": 0, "end": 30}]
+            )
+        self.assertEqual(records["animation"], text)
+
+    def test_a_record_that_states_only_its_rate_is_carried_and_says_nothing(self):
+        exporter = self._exporter()
+        with self.assertNoLogs(exporter.logger, level="WARNING"):
+            records = exporter._usd_records(
+                [("data_export", True, {"animation": '{"version": 3, "fps": 24.0}'})],
+                [{"name": "A", "start": 0, "end": 30}],
+            )
+        self.assertEqual(json.loads(records["animation"]), {"version": 3, "fps": 24.0})
+
+    def test_the_fbxs_own_record_gains_no_range(self):
+        """The ranges are a USD's alone: the carrier's text, which an FBX and a
+        GLB ship, is left as it was."""
+        exporter = self._exporter()
+        text = '{"version": 3, "shots": [{"clip": "A"}], "fps": 30.0}'
+        values = {"animation": text}
+        exporter._usd_records([("data_export", True, values)], [{"name": "A", "start": 0, "end": 30}])
+        self.assertEqual(values, {"animation": text})
 
     def test_records_a_usd_states_in_full_say_nothing(self):
         exporter = self._exporter()

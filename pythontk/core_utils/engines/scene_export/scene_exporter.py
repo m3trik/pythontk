@@ -1078,7 +1078,9 @@ class SceneExporterBase(LoggingMixin):
         return written_materials
 
     def _usd_records(
-        self, carriers: Iterable[Tuple[str, bool, Dict[str, Any]]]
+        self,
+        carriers: Iterable[Tuple[str, bool, Dict[str, Any]]],
+        takes: Iterable[Dict[str, Any]] = (),
     ) -> Optional[Dict[str, str]]:
         """The records a USD delivery states on its one ``data_export`` prim
         (``ptk.UsdDelivery.package``): each channel as a reader of the FBX
@@ -1086,14 +1088,20 @@ class SceneExporterBase(LoggingMixin):
         module's note never (``SceneStoreBase.reader_values``) -- so one read
         returns the same records from either file. An FBX ships every carrier
         as a node of its own; a USD prim cannot spell a module's name
-        (``NS:data_export``), and a delivery holds one node. A channel that is
+        (``NS:data_export``), and a delivery holds one node. The one record
+        that differs is ``animation``, which adds each shot's range. A channel that is
         a number (an FBX carries it as a property, a keyed one's curve as
-        animation) is left, and said once.
+        animation) is left, and said once. A USD holds one timeline and no
+        takes, so the ``animation`` record states each shot's range from
+        *takes* (``AnimationRecord.ranged``): a stand-in until OpenUSD states
+        takes (``pythontk.core_utils.upstream_patches.OPENUSD_TAKES``).
 
         Parameters:
             carriers: ``(name or path, whether it stands at the scene's root,
                 {channel: value})`` for each carrier the write ships, in the
                 store's order (the scene's own first).
+            takes: ``[{"name", "start", "end"}]`` in frames: the takes an FBX
+                of the scene splits (the hosts' ``FbxUtils.declared_takes``).
 
         Returns:
             ``{channel: JSON text}``; ``None`` when the write ships no carrier.
@@ -1115,6 +1123,10 @@ class SceneExporterBase(LoggingMixin):
                 "animation); its records are."
             )
         records = {key: text for key, (text, _own) in self.STORE.reader_values(rows).items()}
+        shots = ptk.SceneRecords.SHOTS
+        payload = shots.decode(records.get(shots.key))
+        if shots.is_current(payload):
+            records[shots.key] = shots.encode(ptk.AnimationRecord.ranged(payload, takes))
         for line in self._usd_omissions(records):
             self.logger.warning(line)
         return records
@@ -1123,8 +1135,9 @@ class SceneExporterBase(LoggingMixin):
     def _usd_omissions(records: Dict[str, str]) -> List[str]:
         """What a USD delivery's *records* (:meth:`_usd_records`) state less
         than the FBX of the same scene, a sentence each, said at the export.
-        An FBX's takes are its shots' timing, and a USD holds one timeline
-        (``animation``); an FBX's finishing pass draws the run's lights into
+        An FBX's takes are its shots' timing, and a USD holds one timeline,
+        so a shot whose range the record does not state cannot be cut from
+        it (``animation``); an FBX's finishing pass draws the run's lights into
         the probe, and a USD gets no such pass (``lightmaps``); an FBX's
         render-effect curves ride its curve proxies, one take each, a
         material's under the carrier node, which no layer holds
@@ -1138,11 +1151,19 @@ class SceneExporterBase(LoggingMixin):
             return value if isinstance(value, dict) else {}
 
         said = []
-        shots = held(ptk.SceneRecords.SHOTS).get("shots") or []
-        if shots:
+        animation = held(ptk.SceneRecords.SHOTS)
+        shots = animation.get("shots") or []
+        unranged = [s for s in shots if not (isinstance(s, dict) and "start" in s)]
+        if unranged:
+            why = (
+                "no take of its name is declared"
+                if ptk.AnimationRecord.rate(animation)
+                else "the record states no rate ('fps') to turn its takes' frames into seconds"
+            )
             said.append(
-                f"USD: the animation record names {len(shots)} shot(s) by clip and a USD holds one "
-                "timeline, no takes: a reader of it cannot cut them (an FBX's takes are their timing)."
+                f"USD: the animation record names {len(unranged)} shot(s) with no range ({why}) "
+                "and a USD holds one timeline, no takes: a reader of it cannot cut them (an "
+                "FBX's takes are their timing)."
             )
         if held(ptk.SceneRecords.LIGHTMAPS).get("probe"):
             said.append(

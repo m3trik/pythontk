@@ -64,10 +64,11 @@
       "x-readers": [
         "unity",
         "glb",
-        "verifier"
+        "verifier",
+        "usd"
       ],
       "x-in-frame": false,
-      "x-usd": "the stage's own time samples; USD has no schema for shots"
+      "x-usd": "the stage's own time samples on one timeline, each shot's range stated in the record: OpenUSD has no takes yet (a stand-in, pythontk's upstream patch 'OpenUSD: no takes')"
     },
     "audio": {
       "description": "the scene's sounds cut into cues per clip: each the sound (the delivered audio file's name), when it starts and stops in seconds from the clip's start, and where in the sound it starts; the cues are the source's, and what a Unity user adds in the model importer's Events tab is Unity's",
@@ -550,6 +551,20 @@
         "metadata": {
           "type": "object",
           "description": "What the shot's author wrote for it, every value JSON: the keys the scene's Shot Manifest writes from what its sheet says (ShotManifest.MANIFEST_METADATA and the sheet's pass-through columns); absent when it has none. The tools' own bookkeeping on a shot stays in the scene."
+        },
+        "start": {
+          "type": "number",
+          "description": "Where the take starts, in seconds on the scene's timeline (its frame over 'fps': frame 1 is 1/fps), stated only in a file that holds no takes: a USD, whose one timeline a reader cuts here, at the time code seconds times the stage's timeCodesPerSecond. Absent wherever the file's take is the timing. A stand-in until OpenUSD states takes (pythontk's upstream patch 'OpenUSD: no takes').",
+          "x-readers": [
+            "usd"
+          ]
+        },
+        "end": {
+          "type": "number",
+          "description": "Where the take ends, in seconds on the scene's timeline; stated with 'start'.",
+          "x-readers": [
+            "usd"
+          ]
         }
       },
       "required": [
@@ -1760,7 +1775,8 @@
           "x-readers": [
             "unity",
             "glb",
-            "verifier"
+            "verifier",
+            "usd"
           ]
         },
         "audio": {
