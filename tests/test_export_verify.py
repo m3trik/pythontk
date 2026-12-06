@@ -2560,6 +2560,15 @@ class TestFbxNoteGate(_FixtureCase):
             [(FAIL, f"audio: {HandoffRecord.MISSING}")],
         )
 
+    def test_a_record_this_reader_does_not_declare_is_held_by_name(self):
+        """A record a newer writer declared, which the note names and the
+        carrier holds, is held (``HandoffRecord.sought``)."""
+        channels = {SceneRecords.VISIBILITY.key: self.EFFECTS, "newer": {"version": 1}}
+        self.assertEqual(
+            self._rows(channels, HandoffRecord.block("fbx", channels)),
+            [(PASS, "every record the note names is held")],
+        )
+
     def test_records_with_no_note_warn_and_a_plain_file_skips(self):
         effects = SceneRecords.VISIBILITY.key
         self.assertEqual(

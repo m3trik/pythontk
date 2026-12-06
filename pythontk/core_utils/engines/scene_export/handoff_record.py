@@ -27,7 +27,7 @@ import dataclasses
 import json
 import logging
 from dataclasses import dataclass
-from typing import Any, Dict, Iterable, List, Mapping, Optional, Tuple, Union
+from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Tuple, Union
 
 from pythontk.core_utils.engines.scene_export.scene_records import (
     Clause,
@@ -987,11 +987,37 @@ class HandoffRecord:
         return [cls.UNNOTED] if keys else [cls.PLAIN]
 
     @classmethod
-    def say(cls, lines: Iterable[str], log: logging.Logger, label: str) -> None:
-        """Say a reader's report (:meth:`report`) on *log*, each line as
-        ``"<label>: <line>."``: a plain file, the usual import, at DEBUG; any
-        other line a warning (a record the note names is not in the file, or
-        records no note vouches for)."""
+    def sought(cls, note: Any) -> List[str]:
+        """The records a reader looks for in a file whose note is *note*:
+        each declared deliverable record (``SceneRecords.deliverable()``),
+        then each other the note names -- one a newer writer declared is held
+        where the file holds it, never said missing (:meth:`report`) for
+        being unknown to this reader."""
+        keys = [spec.key for spec in SceneRecords.deliverable()]
+        named = note.get("records") if isinstance(note, Mapping) else None
+        if isinstance(named, Mapping):
+            keys += [key for key in map(str, named) if key not in keys]
+        return keys
+
+    @classmethod
+    def say(
+        cls, read: Callable[[], Iterable[str]], log: logging.Logger, label: str
+    ) -> None:
+        """Say what a reader says of a file on *log*: *read* returns its
+        report (:meth:`report`, e.g. ``lambda: FbxMedia.report(path)``), each
+        line said as ``"<label>: <line>."`` -- a plain file, the usual import,
+        at DEBUG; any other line a warning (a record the note names is not in
+        the file, or records no note vouches for). A file no reader of ours
+        parses (``ValueError``: an ASCII FBX, no stage pxr opens) is said
+        nothing of, and any other failure as its note not read: a report
+        never stops the import that asked for it."""
+        try:
+            lines = list(read())
+        except ValueError:
+            return
+        except Exception as error:  # noqa: BLE001 - a report never stops an import
+            log.warning(f"{label}: its note was not read ({error}).")
+            return
         for line in lines:
             (log.debug if line == cls.PLAIN else log.warning)(f"{label}: {line}.")
 
@@ -1152,7 +1178,7 @@ class HandoffRecord:
         choose; a value of another kind is left out, so a block passes its
         settings, never a sentence, to another (``GlbPipeline``), and the C#
         constants unitytk compiles are generated from this
-        (``sync_scene_records.py``: ``HandoffRendering.g.cs``)."""
+        (``sync_scene_records.py``: ``RenderingPolicy.g.cs``)."""
 
         def kind(value: Any) -> Any:
             if isinstance(value, bool):

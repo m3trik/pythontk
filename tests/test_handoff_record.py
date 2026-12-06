@@ -987,17 +987,48 @@ class TestReport(unittest.TestCase):
         self.assertEqual(HandoffRecord.report(None, []), [HandoffRecord.PLAIN])
         self.assertEqual(HandoffRecord.report(None, [HandoffRecord.KEY]), [HandoffRecord.PLAIN])
 
+    def test_a_reader_seeks_each_declared_record_and_each_the_note_names(self):
+        """``sought``: a record a newer writer declared, which the note names,
+        is looked for where the file holds it -- never said missing for being
+        unknown to this reader."""
+        declared = [spec.key for spec in SceneRecords.deliverable()]
+        self.assertEqual(HandoffRecord.sought(None), declared)
+        self.assertEqual(HandoffRecord.sought(self.NOTE), declared)
+        note = dict(self.NOTE, records={"audio": 10, "newer": 4})
+        self.assertEqual(HandoffRecord.sought(note), [*declared, "newer"])
+
     def test_a_report_is_said_a_plain_file_at_debug_anything_else_a_warning(self):
         log = logging.getLogger("test_handoff_record.say")
         with self.assertLogs(log, "DEBUG") as said:
-            HandoffRecord.say([HandoffRecord.PLAIN], log, "FBX crate.fbx")
-            HandoffRecord.say(HandoffRecord.report(self.NOTE, ["audio"]), log, "USD crate.usdz")
+            HandoffRecord.say(lambda: [HandoffRecord.PLAIN], log, "FBX crate.fbx")
+            HandoffRecord.say(
+                lambda: HandoffRecord.report(self.NOTE, ["audio"]), log, "USD crate.usdz"
+            )
         self.assertEqual(
             said.output,
             [
                 f"DEBUG:{log.name}:FBX crate.fbx: {HandoffRecord.PLAIN}.",
                 f"WARNING:{log.name}:USD crate.usdz: lightmaps: {HandoffRecord.MISSING}.",
             ],
+        )
+
+    def test_a_report_never_stops_the_import(self):
+        """A file no reader of ours parses (``ValueError``: an ASCII FBX) is
+        said nothing of; any other failure, that its note was not read."""
+        log = logging.getLogger("test_handoff_record.say")
+
+        def unparsed():
+            raise ValueError("an ASCII FBX")
+
+        def locked():
+            raise OSError("locked")
+
+        with self.assertLogs(log, "DEBUG") as said:
+            HandoffRecord.say(unparsed, log, "FBX ascii.fbx")
+            HandoffRecord.say(locked, log, "FBX locked.fbx")
+        self.assertEqual(
+            said.output,
+            [f"WARNING:{log.name}:FBX locked.fbx: its note was not read (locked)."],
         )
 
 

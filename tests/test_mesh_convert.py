@@ -3881,6 +3881,72 @@ class TestGlbHandoff(unittest.TestCase):
             rendering = edit.gltf["extras"][SceneRecords.RENDERING.key]
         self.assertNotIn("lightmappedMaterials", rendering)
 
+    def test_a_file_lit_by_no_record_a_glb_carries_keeps_its_lighting(self):
+        """An FBX whose one record besides its lighting is one a GLB states
+        natively (its ``materials``) is lit in the GLB as it was approved:
+        its ``rendering`` record rides, the build's choice laid over it, and
+        is never named as left out. Added: 2026-12-06"""
+        materials, spec = SceneRecords.MATERIALS.key, SceneRecords.RENDERING
+        lighting = HandoffRecord.rendering_record(
+            {"renderer": {"toneMappingExposure": 1.4}}, [materials]
+        )
+        exported = {
+            spec.key: lighting,
+            HandoffRecord.KEY: HandoffRecord.block(
+                "fbx", [materials, spec.key], {"application": "maya"}
+            ),
+        }
+        out = _convert_prebuilt(
+            self.tmp,
+            self._converted_with(exported),
+            rendering={"keyLight": {"intensity": 0.4}},
+        )
+        block = MeshConvert.read_glb_handoff(out)
+        self.assertEqual(block["left_out"], [])
+        with MeshConvert.open_glb(out) as edit:
+            held = dict(edit.gltf["extras"])
+        self.assertEqual(sorted(held), [spec.key])
+        self.assertEqual(held[spec.key]["renderer"]["toneMappingExposure"], 1.4)
+        self.assertEqual(held[spec.key]["keyLight"]["intensity"], 0.4)
+        self.assertEqual(block["records"], HandoffRecord.sizes(held))
+
+    def test_a_released_file_finished_again_keeps_its_lighting(self):
+        """A GLB released while its note held the lighting
+        (:attr:`HandoffRecord.RELEASED_LIGHTING`) and its records sat at its
+        root, finished again: lit as it was approved -- its ``rendering``
+        record seeded from the note's, the build's choice laid over it --
+        and its note restated in the current version, at the head, its
+        source kept and no lighting of its own. Added: 2026-12-06"""
+        spec = SceneRecords.RENDERING
+        shadows = {"version": SceneRecords.SHADOWS.version, "planes": []}
+        held = {SceneRecords.SHADOWS.key: shadows}
+        released = {
+            "version": HandoffRecord.RELEASED_LIGHTING,
+            "instructions": "Read the scene by its rows.",
+            "assembly": [],
+            "rendering": HandoffRecord.rendering_policy(
+                {"renderer": {"toneMappingExposure": 1.4}}, held
+            ),
+            "extras": {"source": {"application": "maya", "version": "2025"}},
+        }
+        glb = self._glb({**held, HandoffRecord.KEY: released}, name="released.glb")
+        chosen = {"keyLight": {"intensity": 0.4}}
+        self.assertTrue(MeshConvert.finish_glb(glb, rendering=chosen))
+        with MeshConvert.open_glb(glb) as edit:
+            gltf = copy.deepcopy(edit.gltf)
+        rendering = gltf["extras"][spec.key]
+        self.assertEqual(rendering["renderer"]["toneMappingExposure"], 1.4)
+        self.assertEqual(rendering["keyLight"]["intensity"], 0.4)
+        note = gltf["asset"]["extras"][HandoffRecord.KEY]
+        self.assertNotIn(HandoffRecord.KEY, gltf["extras"], "one note, at the head")
+        self.assertEqual(note["version"], HandoffRecord.VERSION)
+        self.assertNotIn("rendering", note)
+        self.assertEqual(note["extras"], released["extras"])
+        held[spec.key] = rendering
+        self.assertEqual(note["records"], HandoffRecord.sizes(held))
+        self.assertEqual(note["assembly"], HandoffRecord.assembly("glb", held))
+        self.assertFalse(MeshConvert.finish_glb(glb, rendering=chosen), "idempotent")
+
     def test_a_handoff_record_of_another_version_is_refused_and_said(self):
         """The FBX's handoff record is read in the version and shape it
         declares (``glb_record``): a version-2 record -- its source at
@@ -4841,6 +4907,27 @@ class TestVerifyGlb(unittest.TestCase):
             edit.dirty = True
         report = MeshConvert.verify_glb(path)
         self.assertIn(HandoffRecord.UNNOTED, report["notes"])
+
+    def test_a_record_this_reader_does_not_declare_is_held_by_name(self):
+        """A record a newer writer declared, which the note names and the
+        scene's carrier holds, is held (``HandoffRecord.sought``): the report
+        compares names. Added: 2026-12-06"""
+        newer = json.dumps({"version": 1})
+        note = HandoffRecord.block("glb", [], {"application": "maya", "version": "2025"})
+        note["records"] = {"newer": len(newer)}
+        path = os.path.join(self.tmp, "newer.glb")
+        _write_glb_file(
+            path,
+            {
+                "asset": {"version": "2.0", "extras": {HandoffRecord.KEY: note}},
+                "scene": 0,
+                "scenes": [{"nodes": [0]}],
+                "nodes": [{"name": "data_export", "extras": {"newer": newer}}],
+                "materials": [{"name": "m"}],
+            },
+        )
+        report = MeshConvert.verify_glb(path)
+        self.assertNotIn(f"newer: {HandoffRecord.MISSING}", report["problems"])
 
     def test_a_records_text_on_the_node_no_reader_reads_fails_the_file(self):
         """Text that is no JSON object stays on the node (``glb_load``),

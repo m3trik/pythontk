@@ -323,14 +323,18 @@ class _Sidecar:
         """State the open GLB's ``rendering`` record and its note from the
         records the file holds now.
 
-        The ``rendering`` record: the export's choices (read back off the
-        record the file holds, :meth:`HandoffRecord.overrides`) with this
-        build's *rendering* laid over them, as the file's records use the
-        recipe; none for a file holding no other record. The note
-        (``HandoffRecord.glb_note``), where the file holds one: its rows
-        and each record's size, and among what was left out each record its
-        source held (named by key alone, :meth:`_fbx_note`) that this file
-        holds in no form (:attr:`NOT_CARRIED`). A pass that adds a record
+        The ``rendering`` record: the export's choices, read back off the
+        lighting the file was approved under (:meth:`HandoffRecord.overrides`
+        of :meth:`HandoffRecord.glb_rendering`: its record, else a released
+        file's note's), with this build's *rendering* laid over them, as the
+        file's records use the recipe; none for a file holding neither that
+        lighting nor another record it carries as it stands (a record it
+        states natively, its materials, lights nothing here alone). The note
+        (``HandoffRecord.glb_note``), where the file holds one: restated in
+        the current version (:meth:`HandoffRecord.block`), its source kept --
+        its rows and each record's size, and among what was left out each
+        record its source held (named by key alone, :meth:`_fbx_note`) that
+        this file holds in no form (:attr:`NOT_CARRIED`). A pass that adds a record
         after the note is written calls this again, so the note never names
         one the file lacks, nor omits one it has. Idempotent.
 
@@ -346,9 +350,10 @@ class _Sidecar:
             if each.key in extras and each is not spec
         }
         stated = extras.get(spec.key)
+        approved = HandoffRecord.glb_rendering(gltf)
         lighting = None
-        if held:
-            overrides = HandoffRecord.overrides(stated if isinstance(stated, Mapping) else None)
+        if held or approved is not None:
+            overrides = HandoffRecord.overrides(approved)
             for section, fields in (rendering or {}).items():
                 overrides.setdefault(section, {}).update(fields)
             lighting = HandoffRecord.rendering_record(overrides or None, held)
@@ -374,11 +379,8 @@ class _Sidecar:
                 line = f"{key}: {self.NOT_CARRIED}"
                 if size is None and verbatim and key not in held and line not in left_out:
                     left_out.append(line)
-            restated = dict(
-                note,
-                assembly=HandoffRecord.assembly("glb", held),
-                records=HandoffRecord.sizes(held),
-                left_out=left_out,
+            restated = HandoffRecord.block(
+                "glb", held, GlbEdit.extras_of(note).get("source"), left_out
             )
             if restated != note or note is not GlbEdit.extras_of(gltf.get("asset")).get(
                 HandoffRecord.KEY
@@ -505,7 +507,6 @@ class _Sidecar:
             report["problems"].append(message)
 
         with self._mc.open_glb(glb) as edit:
-            extras = GlbEdit.extras_of(edit.gltf)
             report["generator"] = (edit.gltf.get("asset") or {}).get("generator")
             report["lightmap"] = bool(
                 SceneRecords.glb_block(edit.gltf, SceneRecords.LIGHTMAPS)
@@ -597,8 +598,9 @@ class _Sidecar:
 
             handoff = HandoffRecord.glb_note(edit.gltf)
             # Each record where the file holds it: lifted into the root, or
-            # -- text no reader reads -- left on the node (glb_held).
-            held = SceneRecords.glb_held(edit.gltf)
+            # -- text no reader reads -- left on the node (glb_held); one the
+            # note names that this reader does not declare, by name (sought).
+            held = SceneRecords.glb_held(edit.gltf, HandoffRecord.sought(handoff))
             if not isinstance(handoff, dict):
                 report["handoff"] = None
                 fail(f"no asset.extras.{HandoffRecord.KEY}: nothing here declares itself")

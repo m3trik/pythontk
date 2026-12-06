@@ -522,6 +522,14 @@ class TestRecords(unittest.TestCase):
         layer.customLayerData = dict(layer.customLayerData, handoff=json.dumps(note))
         layer.Save()
         self.assertEqual(ptk.UsdDelivery.report(path), [f"audio: {ptk.HandoffRecord.MISSING}"])
+        # A record a newer writer declared, named by the note, is held by name.
+        newer = {"version": 1}
+        UsdLayers.author_records(path, "/delivery/data_export", _texts(newer=newer))
+        note = ptk.HandoffRecord.block("usd", {"lods": LODS, "newer": newer})
+        layer = Sdf.Layer.FindOrOpen(path)
+        layer.customLayerData = dict(layer.customLayerData, handoff=json.dumps(note))
+        layer.Save()
+        self.assertEqual(ptk.UsdDelivery.report(path), [])
 
     def test_a_file_that_is_no_stage_is_refused_by_name(self):
         path = os.path.join(self.out, "empty.usda")

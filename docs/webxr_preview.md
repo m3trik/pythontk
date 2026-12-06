@@ -63,7 +63,7 @@ format: a third-party glTF tool opens it and gets a sane, if plainer, result.
         v
   three.js viewer  (localhost => secure context => WebXR)
         |
-        |  reads `handoff.rendering` out of the GLB it just loaded
+        |  reads the `rendering` record out of the GLB it just loaded
         v
   the lighting the asset was signed off in
 ```
@@ -1206,7 +1206,7 @@ keep direct lighting dynamic, or vertex-bake the low-frequency term.
 - **Un-baked materials in the same asset are ordinary PBR surfaces** and take the full environment,
   diffuse and specular -- the room's own probe when the asset carries one.
 
-There is no page-local lighting mode: the deliverable's own `handoff.rendering` is the one rig, and
+There is no page-local lighting mode: the deliverable's own `rendering` record is the one rig, and
 this page is one of its readers. The earlier **Light** toggle (`bake only` / `bake + env`) existed
 to tell a flat bake from the viewer's lighting; with the environment's diffuse withheld from baked
 materials that question no longer arises, and a mode the export cannot express is a preview that
@@ -1451,9 +1451,9 @@ instead. Optimize Textures at **OFF** resizes nothing, in the GLB too: every map
 resolution, re-encoded to the container. A plain **Optimize** names no ceiling, so the GLB takes
 the web ceiling (`WEB_DELIVERY_MAX_SIZE`, 2048 px); *Optimize + Max N* caps at N.
 
-The lighting recipe takes no row: the export publishes the recipe's own in the GLB's
-`handoff.rendering` (and the FBX's handoff record, through its `ExportContext`), a host push
-publishes the same through the FBX's own handoff, and the page reads it from the GLB it loaded.
+The lighting recipe takes no row: the export publishes the recipe with its own choices as the
+`rendering` record (the FBX's and the GLB's, through its `ExportContext`), a host push publishes
+the same through the FBX's own record, and the page reads it from the GLB it loaded.
 
 The dependency runs one way. An export reads its own panel and the scene; nothing it needs to be
 configured or handed off comes from a preview run.

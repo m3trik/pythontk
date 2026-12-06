@@ -2597,28 +2597,31 @@ class SceneRecords:
         return index
 
     @classmethod
-    def glb_held(cls, gltf: Any) -> Dict[str, Any]:
+    def glb_held(cls, gltf: Any, keys: Optional[Iterable[str]] = None) -> Dict[str, Any]:
         """The records the glTF document *gltf* holds, as every reader reads
         them: each from the scene's carrier node (:meth:`glb_carrier`), its
         JSON text parsed, else from the root ``extras``, where a file
         released before the node held them states it. ``{key: record}``,
         each as found (a text that is no JSON object stays text): a reader
         holds a record to its version and shape (:meth:`accepted`).
-        The viewer's ``recordsOf`` is its twin."""
+        *keys*: the records to look for; every record a GLB carries
+        (:meth:`glb_records`) when ``None``. The viewer's ``recordsOf`` is
+        its twin."""
         if not isinstance(gltf, Mapping):
             return {}
+        keys = [spec.key for spec in cls.glb_records()] if keys is None else list(keys)
         extras = gltf.get("extras")
         held = {
-            spec.key: extras[spec.key]
-            for spec in cls.glb_records()
-            if isinstance(extras, Mapping) and spec.key in extras
+            key: extras[key]
+            for key in keys
+            if isinstance(extras, Mapping) and key in extras
         }
         index = cls.glb_carrier(gltf)
         node_extras = gltf["nodes"][index].get("extras") if index is not None else None
         if isinstance(node_extras, Mapping):
-            for spec in cls.glb_records():
-                if spec.key in node_extras:
-                    held[spec.key] = _record_text(node_extras[spec.key])
+            for key in keys:
+                if key in node_extras:
+                    held[key] = _record_text(node_extras[key])
         return held
 
     @classmethod

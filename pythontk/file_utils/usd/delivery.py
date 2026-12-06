@@ -575,10 +575,14 @@ class UsdDelivery(HelpMixin, _UsdDeliveryInternal):
     def report(cls, usd_path: str) -> List[str]:
         """What a reader says of the stage at *usd_path*: its note
         (:meth:`note`) compared by name with the records it holds
-        (:meth:`records`), ``HandoffRecord.report`` -- nothing where it holds
-        every record its note names. ``FbxMedia.report``'s twin.
+        (:meth:`records` of ``HandoffRecord.sought``),
+        ``HandoffRecord.report`` -- nothing where it holds every record its
+        note names. ``FbxMedia.report``'s twin.
 
         Raises:
             ValueError: *usd_path* is no stage pxr opens.
         """
-        return HandoffRecord.report(cls.note(usd_path), cls.records(usd_path))
+        note = cls.note(usd_path)
+        return HandoffRecord.report(
+            note, cls.records(usd_path, HandoffRecord.sought(note))
+        )

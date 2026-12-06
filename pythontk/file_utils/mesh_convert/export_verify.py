@@ -34,7 +34,6 @@ from pythontk.file_utils._file_utils import FileUtils
 from pythontk.file_utils.mesh_convert._mesh_convert import MeshConvert
 from pythontk.file_utils.mesh_convert.fbx_file import FbxFile
 from pythontk.file_utils.mesh_convert.fbx_media import FbxMedia
-from pythontk.file_utils.mesh_convert.glb.edit import GlbEdit
 from pythontk.file_utils.mesh_convert.glb.reader import GlbReader
 
 PASS, WARN, FAIL, SKIP = "PASS", "WARN", "FAIL", "SKIP"

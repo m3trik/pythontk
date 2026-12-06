@@ -1985,14 +1985,15 @@ class FbxMedia(_FbxMediaInternal):
     @classmethod
     def report(cls, path: str) -> List[str]:
         """What a reader says of the FBX at *path*: its note (:meth:`note`)
-        compared by name with the records it holds (:meth:`records`),
-        ``HandoffRecord.report`` -- nothing where it holds every record its
-        note names.
+        compared by name with the records it holds (:meth:`records` of
+        ``HandoffRecord.sought``), ``HandoffRecord.report`` -- nothing where
+        it holds every record its note names.
 
         Raises:
             ValueError: *path* is not a binary FBX this reader can parse.
         """
-        return HandoffRecord.report(cls.note(path), cls.records(path))
+        note = cls.note(path)
+        return HandoffRecord.report(note, cls.records(path, HandoffRecord.sought(note)))
 
     @classmethod
     def set_note(
