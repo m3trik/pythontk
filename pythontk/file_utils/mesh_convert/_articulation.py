@@ -3,7 +3,7 @@
 """Articulated rigs: carry the ``articulation`` record into the GLB.
 
 One layout, two containers: the GLB carries the ``articulation`` record as the
-FBX's carrier holds it, in its root ``extras`` (``RecordSpec.glb_verbatim``),
+FBX's carrier holds it, on its own ``data_export`` node (``RecordSpec.glb_verbatim``),
 and binds nothing -- no joint or grabbed part to a node index. A reader
 resolves each rig's joints by name in the file's own scene (one assignment
 over every node, the rule every record shares: ``_media.py``,
@@ -46,8 +46,8 @@ class _Articulation:
             record = self._mc.glb_record(gltf, SceneRecords.ARTICULATION)
             if not record:
                 return None
-            # The record as it stands, under its key in the root extras: one
-            # layout, two containers (``RecordSpec.glb_verbatim``).
+            # The record as it stands, under its key (the file's data_export
+            # node, GlbEdit.write): one layout, two containers.
             record = SceneRecords.put_glb_block(gltf, SceneRecords.ARTICULATION, record)
             edit.dirty = True
             for level, text in self.findings(gltf, record):
@@ -59,7 +59,7 @@ class _Articulation:
     ) -> List[Tuple[int, str]]:
         """``[(logging level, text)]``: what a reader of *gltf* cannot pose
         of its ``articulation`` record (*record*, else the one a viewer of
-        it reads: its root extras' copy), each said once, as every reader
+        it reads: the file's own), each said once, as every reader
         resolves the record:
 
         - a rig's joints resolved by name over every node as ONE assignment

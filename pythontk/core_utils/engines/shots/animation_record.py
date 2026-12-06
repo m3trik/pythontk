@@ -11,8 +11,8 @@ description and the metadata its author wrote for it
 and the scene's frame rate. The file carries one take per shot, named after
 it and spanning its range; the takes are the timing.
 
-One layout, two containers: a GLB carries this record as it stands, under its
-key in the root ``extras`` (``MeshConvert.apply_glb_animations``), each take
+One layout, two containers: a GLB carries this record as it stands, on its
+``data_export`` node as the FBX does (``MeshConvert.apply_glb_animations``), each take
 the glTF animation of its name -- so the rate rides it for the reader of a
 format that holds none (glTF is in seconds), and a reader of one that states
 its own (an FBX's time mode) uses that.

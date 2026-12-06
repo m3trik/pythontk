@@ -277,6 +277,21 @@ class Gltf2FbxTestCase(unittest.TestCase):
     def _models(self, fbx):
         return {self._name(m): m for m in self._objects(fbx, "Model")}
 
+    def test_a_delivered_glbs_carrier_is_no_object_of_the_fbx(self):
+        """A delivered GLB carries its records on a root-level ``data_export``
+        node (2026-12-05): that node is the file's carrier, no object of the
+        scene, so the FBX holds one carrier when it carries records -- the
+        one its ``materials`` record rides -- and none when it carries none,
+        never an empty one. Added: 2026-12-05"""
+        builder = scene_builder(animated=False)
+        record = {"version": 3, "cues": []}
+        builder.gltf["nodes"].append({"name": "data_export", "extras": {"audio": json.dumps(record)}})
+        builder.gltf["scenes"][0]["nodes"].append(len(builder.gltf["nodes"]) - 1)
+        for records, carriers in ((True, 1), (False, 0)):
+            _dst, fbx, _manifest, _report = self._convert(builder, records=records)
+            names = [self._name(m) for m in self._objects(fbx, "Model")]
+            self.assertEqual(names.count("data_export"), carriers, (records, names))
+
     def _parent(self, fbx, name):
         """The name of model *name*'s parent model, or None at the scene root."""
         models = self._models(fbx)

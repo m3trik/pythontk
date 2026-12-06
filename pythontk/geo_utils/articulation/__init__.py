@@ -19,7 +19,7 @@ importing this package loads none of its modules.
   edits, the pivots adjusted), host-free so mayatk and blendertk share it.
 - :mod:`~pythontk.geo_utils.articulation.record` -- :class:`ArticulationRecord`:
   the ``articulation`` record's payload in both containers (an FBX's carrier,
-  a GLB's root ``extras``), declared once (the ports' types are generated from
+  a GLB's, the same text), declared once (the ports' types are generated from
   it).
 - :mod:`~pythontk.geo_utils.articulation.conformance` --
   :class:`ArticulationConformance`: the golden cases every port of the model

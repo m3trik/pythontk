@@ -64,14 +64,14 @@ class TestIdentity(unittest.TestCase):
 
     def test_a_record_has_one_key_on_every_carrier(self):
         """One name per record across both files (2026-10-20): each carrier
-        addresses a record by its key after its own prefix -- the FBX's
-        ``data_export`` node, the GLB's root ``extras``."""
+        addresses a record by its key on the node both hold it on, named
+        ``data_export`` (the GLB's too since 2026-12-05)."""
         fbx, glb = HandoffRecord.CARRIERS["fbx"], HandoffRecord.CARRIERS["glb"]
         for spec in SceneRecords.deliverable():
             with self.subTest(record=spec.key):
                 self.assertEqual(fbx.address(spec.key), f"data_export.{spec.key}")
-                self.assertEqual(glb.address(spec.key), f"extras.{spec.key}")
-        self.assertEqual(glb.address(SceneRecords.LIGHTMAPS.key), "extras.lightmaps")
+                self.assertEqual(glb.address(spec.key), f"data_export.{spec.key}")
+        self.assertEqual(glb.address(SceneRecords.LIGHTMAPS.key), "data_export.lightmaps")
         self.assertEqual(fbx.address(SceneRecords.SHOTS.key), "data_export.animation")
 
 
@@ -314,10 +314,11 @@ class TestInstructions(unittest.TestCase):
             [address for row in HandoffRecord.assembly("usd", held) for address in row["data"]],
         )
 
-    def test_the_glb_names_its_own_block(self):
+    def test_the_glb_names_its_own_block_and_the_records_node(self):
         text = HandoffRecord.instructions("glb")
         self.assertIn(f"'extras.{HandoffRecord.KEY}'", text)
-        self.assertNotIn("data_export", text)
+        self.assertIn("the node named 'data_export'", text)
+        self.assertIn("each value a JSON string", text)
 
 
 class TestAssembly(unittest.TestCase):
@@ -352,7 +353,7 @@ class TestAssembly(unittest.TestCase):
             ["geometry", SceneRecords.MATERIALS.key, effects, *held[:-1], *LIGHTING],
         )
         (row,) = [r for r in glb if r["part"] == effects]
-        self.assertEqual(row["data"], [f"extras.{effects}"])
+        self.assertEqual(row["data"], [f"data_export.{effects}"])
         self.assertTrue(row["spec"].startswith(SceneRecords.VISIBILITY.assembly_for(None)))
         self.assertIn("KHR_animation_pointer", row["spec"])
 
@@ -369,7 +370,7 @@ class TestAssembly(unittest.TestCase):
             with self.subTest(record=spec.key):
                 self.assertEqual(fbx[spec.key]["data"], [f"data_export.{spec.key}"])
                 self.assertEqual(fbx[spec.key]["spec"], spec.assembly_for())
-                self.assertEqual(glb[spec.key]["data"], [f"extras.{spec.key}"])
+                self.assertEqual(glb[spec.key]["data"], [f"data_export.{spec.key}"])
                 self.assertTrue(spec.glb_verbatim, "the record itself")
                 self.assertEqual(glb[spec.key]["spec"], spec.assembly_for())
 
@@ -478,13 +479,13 @@ class TestAssembly(unittest.TestCase):
         self.assertEqual(fbx[0]["data"], [])
 
     def test_a_record_no_declaration_knows_is_listed_not_lost(self):
-        for carrier, prefix in (("fbx", "data_export."), ("glb", "extras.")):
+        for carrier in ("fbx", "glb"):
             with self.subTest(carrier=carrier):
                 rows = {
                     row["part"]: row
                     for row in HandoffRecord.assembly(carrier, ["future"])
                 }
-                self.assertEqual(rows["future"]["data"], [prefix + "future"])
+                self.assertEqual(rows["future"]["data"], ["data_export.future"])
                 self.assertEqual(rows["future"]["spec"], HandoffRecord.UNDECLARED)
 
     def test_the_block_never_describes_itself(self):
@@ -533,7 +534,7 @@ class TestLighting(unittest.TestCase):
 
     def test_an_assembly_reads_the_lightmaps_only_where_the_file_holds_them(self):
         lightmaps = SceneRecords.LIGHTMAPS.key
-        for carrier, prefix in (("fbx", "data_export."), ("glb", "extras.")):
+        for carrier in ("fbx", "glb"):
             with self.subTest(carrier=carrier):
                 held = {
                     r["part"]: r["data"]
@@ -541,7 +542,7 @@ class TestLighting(unittest.TestCase):
                 }
                 self.assertEqual(
                     held["environment"],
-                    ["rendering.environment", prefix + lightmaps],
+                    ["rendering.environment", "data_export." + lightmaps],
                 )
                 bare = {
                     r["part"]: r["data"] for r in HandoffRecord.assembly(carrier, [])
@@ -593,7 +594,7 @@ class TestLighting(unittest.TestCase):
         self.assertIn("data_export.lightmaps.probe", fbx["environment"])
         self.assertNotIn("extras.", " ".join(fbx.values()))
         self.assertNotIn("bufferView", " ".join(fbx.values()))
-        self.assertIn("extras.lightmaps.probe", glb["environment"])
+        self.assertIn("data_export.lightmaps.probe", glb["environment"])
         self.assertIn("the bufferView named by that file name", glb["environment"])
         self.assertNotIn("'bufferView'", glb["environment"], "no index binds it")
         for carrier in (fbx, glb):

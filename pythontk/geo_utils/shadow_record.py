@@ -5,7 +5,7 @@
 The one shape of :attr:`pythontk.SceneRecords.SHADOWS`, in both containers:
 what both DCCs' ``ShadowRig.export_record`` publishes on the ``data_export``
 carrier (one ``ShadowRig.plane_record`` per plane), and what a GLB carries as
-it stands in its root ``extras`` (one layout, two containers). Each plane is
+it stands on its own ``data_export`` node (one layout, two containers). Each plane is
 joined to its nodes and images by NAME in either; a GLB's images ride as
 media (:attr:`pythontk.SceneRecords.GLB_MEDIA`).
 

@@ -568,8 +568,14 @@ class _GltfToFbx(object):
                 )
 
     def _scene_order(self) -> Tuple[List[int], Dict[int, int]]:
-        """Nodes of the default scene, parents first, and each one's parent."""
+        """Nodes of the default scene, parents first, and each one's parent.
+        The file's own records carrier (``SceneRecords.glb_carrier``) is no
+        object of the scene: the FBX's is :meth:`_carrier`'s, never a
+        second."""
+        from pythontk.core_utils.engines.scene_export.scene_records import SceneRecords
+
         nodes = self.gltf.get("nodes") or []
+        carrier = SceneRecords.glb_carrier(self.gltf)
         scenes = self.gltf.get("scenes") or []
         if scenes:
             index = self.gltf.get("scene", 0)
@@ -586,7 +592,7 @@ class _GltfToFbx(object):
         stack = [(r, None) for r in reversed(roots)]
         while stack:
             i, p = stack.pop()
-            if i in seen or not 0 <= i < len(nodes):
+            if i in seen or i == carrier or not 0 <= i < len(nodes):
                 continue
             seen.add(i)
             order.append(i)

@@ -1757,7 +1757,7 @@ class TestExportVerifier(_FixtureCase):
         report = ExportVerifier(glb=glb, sidecar=None).run(["check_glb_shot_clips"])
         self.assertEqual(
             [(r.status, r.detail) for r in report.rows],
-            [(SKIP, f"no extras.{SceneRecords.SHOTS.key} record")],
+            [(SKIP, f"no data_export.{SceneRecords.SHOTS.key} record")],
         )
         report = ExportVerifier(glb=glb, fbx=self._rated_fbx(), sidecar=None).run(
             ["check_animation_rate"]

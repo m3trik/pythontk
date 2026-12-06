@@ -96,8 +96,8 @@ class HandoffPart(SchemaSpec):
     data: List[str] = _field(
         help=(
             "Where the file holds it, in its carrier's addresses "
-            "('data_export.lightmaps', 'extras.lightmaps', "
-            "'rendering.keyLight'); empty for the file's own content."
+            "('data_export.lightmaps', 'rendering.keyLight'); empty for "
+            "the file's own content."
         ),
         required=True,
         default_factory=list,
@@ -177,8 +177,8 @@ class HandoffCarrier:
         prefix: What the ``data`` address of a record in this carrier is its
             key after.
         blocks: Whether the carrier holds only the records a GLB carries
-            (:attr:`RecordSpec.glb_verbatim`), each in its root ``extras``
-            as itself -- its row the record's own assembly, as in the FBX --
+            (:attr:`RecordSpec.glb_verbatim`), each as itself on its
+            ``data_export`` node -- its row the record's own assembly, as in the FBX --
             and states no other; one key either way.
         intro: The instructions' opening: what the block describes and where
             the records ride.
@@ -461,8 +461,9 @@ class HandoffRecord:
     # ------------------------------------------------------------- carriers
     #: Each carrier's own account: how it addresses its data, what its reader
     #: must be told about it, the rows of its own content, and where it holds
-    #: the probe and the lightmaps. The FBX's records ride its ``data_export``
-    #: nodes; the GLB's blocks its root ``extras``. Before the carriers named
+    #: the probe and the lightmaps. Both carriers' records ride a
+    #: ``data_export`` node, one address each; the GLB's handoff its root
+    #: ``extras``. Before the carriers named
     #: their own, the FBX sent its reader after a GLB address an FBX cannot
     #: have, and a coworker's build dropped the lighting environment
     #: (reported 2026-10-14).
@@ -543,15 +544,18 @@ class HandoffRecord:
             intensity="1, the map applied as stored",
         ),
         "glb": HandoffCarrier(
-            prefix="extras.",
+            prefix=f"{_NODE}.",
             blocks=True,
             intro=(
                 f"'extras.{SceneRecords.HANDOFF.key}' describes this glTF 2.0 "
-                "file and the approved scene it rebuilds."
+                "file and the approved scene it rebuilds. The scene's records "
+                f"ride in the extras of the node named '{_NODE}' at the root "
+                "of the file's hierarchy (a converter's 'RootNode' standing "
+                "for its children), each value a JSON string."
             ),
             addresses=(
-                "an address beginning 'extras.' is in the file's root extras, "
-                "one beginning 'rendering.' a field of this block"
+                f"an address beginning '{_NODE}.' is a record in that node's "
+                "extras, one beginning 'rendering.' a field of this block"
             ),
             own=(
                 {

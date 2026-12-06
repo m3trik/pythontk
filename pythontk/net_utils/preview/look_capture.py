@@ -117,8 +117,8 @@ class LookCapture:
     @property
     def manifest(self) -> Dict[str, Any]:
         """The template's ``lightmaps`` record, as a GLB carries it
-        (``MeshConvert.glb_record``: its root extras, else a converted
-        carrier's, in the current version; one of another is refused, and
+        (``MeshConvert.glb_record``: the file's own, else a converter's
+        copy, in the current version; one of another is refused, and
         said here, once): read once, and handed to every draw that needs it
         (:meth:`relight`'s highlights)."""
         if self._manifest is None:

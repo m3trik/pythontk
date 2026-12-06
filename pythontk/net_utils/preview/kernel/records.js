@@ -3,16 +3,17 @@
   SceneRecords -- do not edit; run the script after changing a
   declaration.
 
-  The records a deliverable GLB carries in its root extras -- each one
-  as it stands, a block in this page's word (readBlock) -- with its key,
+  The records a deliverable GLB carries on its data_export node (CARRIER;
+  extras.js recordsOf reads them) -- each one as it stands, a block in
+  this page's word (readBlock) -- with its key,
   the schema version this page reads, and, where it is declared, its
   shape. A feature reads a block by these, never by a spelling of its own.
 */
 
 /**
- * A record a GLB carries in its root extras, as it stands.
+ * A record a GLB carries, as it stands.
  * @typedef {object} GlbRecord
- * @property {string} key Its key in the root extras: its record's own.
+ * @property {string} key Its key: its record's own.
  * @property {number} version Its schema version: the one this page reads.
  * @property {string} since The release whose writer writes that version ("<package> <version>"), named to a file of a past one; empty where none is declared.
  */
@@ -31,27 +32,36 @@ export const ARTICULATION = Object.freeze({ key: 'articulation', version: 2, sin
 export const VISIBILITY = Object.freeze({ key: 'render_effects', version: 2, since: '' });
 /** The `handoff` record. @type {Readonly<GlbRecord>} */
 export const HANDOFF = Object.freeze({ key: 'handoff', version: 3, since: '' });
+/** Every record a GLB carries on its data_export node (CARRIER), the
+ * handoff aside. @type {ReadonlyArray<Readonly<GlbRecord>>} */
+export const RECORDS = Object.freeze([SHOTS, AUDIO, LIGHTMAPS, SHADOWS, ARTICULATION, VISIBILITY]);
 /** Every record above, for a pass over all of them. @type {ReadonlyArray<Readonly<GlbRecord>>} */
 export const BLOCKS = Object.freeze([SHOTS, AUDIO, LIGHTMAPS, SHADOWS, ARTICULATION, VISIBILITY, HANDOFF]);
 /** Root-extras keys of blocks a GLB written before these carries, which
  * nothing reads (SceneRecords.RETIRED_BLOCKS): a file holding one is
  * re-exported. @type {ReadonlyArray<string>} */
 export const RETIRED_BLOCK_KEYS = Object.freeze(['animation_web', 'lightmap_web', 'shadow_web', 'articulation_web', 'scene_sidecar']);
+/** The node a GLB's records ride, each as JSON text in its extras: the
+ * one named `name` at the root of the file's hierarchy, a converter's
+ * root (`converterRoot`) standing for its children
+ * (SceneRecords.glb_carrier). A file written before holds them in its
+ * root extras. @type {Readonly<{name: string, converterRoot: string}>} */
+export const CARRIER = Object.freeze({ name: 'data_export', converterRoot: 'RootNode' });
 /**
- * The files the lightmaps record names -- its maps, its probe and the
- * probe's highlight copies -- and the shadows record names -- each plane's
- * horizon map, silhouette and atlas -- ride a GLB that carries the record,
- * each as the bufferView whose glTF `name` is the file's name (the audio
- * record's sounds ride none yet). A reader joins the record's name to that
- * view by file name, both lower-cased (str.lower, toLowerCase); two views
- * that join one name hold neither. The bufferView's `extras.mimeType` states
- * its bytes -- the file itself where a glTF reader reads its format, else a
- * web encoding of it: an HDR lightmap as 8-bit sRGB (`image/png`,
- * `image/webp`, `image/ktx2`) whose decoded linear texels times
- * `extras.scale` (a finite positive number) are the map. An HDR probe or
- * highlight copy rides as OpenEXR (`image/x-exr`: RGB, half float); a file
- * written before states Radiance RGBE (`image/vnd.radiance`), which a reader
- * still decodes. An FBX embeds each file itself, under the same name.
+ * The files the lightmaps record names (its maps, its probe and the probe's
+ * highlight copies), those the shadows record names (each plane's horizon
+ * map, silhouette and atlas) and the sounds the audio record's cues play
+ * ride a GLB that carries the record, each as the bufferView whose glTF
+ * `name` is the file's name. A reader joins the record's name to that view
+ * by file name, both lower-cased (str.lower, toLowerCase); two views that
+ * join one name hold neither. The bufferView's `extras.mimeType` states its
+ * bytes -- the file itself where a glTF reader reads its format, else a web
+ * encoding of it: an HDR lightmap as 8-bit sRGB (`image/png`, `image/webp`,
+ * `image/ktx2`) whose decoded linear texels times `extras.scale` (a finite
+ * positive number) are the map. An HDR probe or highlight copy rides as
+ * OpenEXR (`image/x-exr`: RGB, half float); a file written before states
+ * Radiance RGBE (`image/vnd.radiance`), which a reader still decodes. An FBX
+ * embeds each file itself, under the same name.
  * The fields are SceneRecords.GLB_MEDIA's, camel-cased.
  * @type {Readonly<{name: string, mimeType: string, scale: string, hdrWeb: ReadonlyArray<string>, exr: string, radiance: string}>}
  */
@@ -337,7 +347,7 @@ export const LIGHTMAP_UV_SET = 1;
  * of the scene.
  * @typedef {object} HandoffPart
  * @property {string} part The part: 'geometry', 'materials', a record's key, or a lighting setting's name.
- * @property {string[]} data Where the file holds it, in its carrier's addresses ('data_export.lightmaps', 'extras.lightmaps', 'rendering.keyLight'); empty for the file's own content.
+ * @property {string[]} data Where the file holds it, in its carrier's addresses ('data_export.lightmaps', 'rendering.keyLight'); empty for the file's own content.
  * @property {string} spec What the part makes of the approved scene, field by field.
  */
 

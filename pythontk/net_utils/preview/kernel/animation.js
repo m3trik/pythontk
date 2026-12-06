@@ -7,7 +7,7 @@ import { readExtras } from './scene.js';
 
 // A shot deliverable ships one clip per shot: the FBX's takes, one per shot,
 // each named after it and spanning its range, converted one glTF animation
-// each, every clip's own keyframe times rebased to zero. `extras.animation` is
+// each, every clip's own keyframe times rebased to zero. the `animation` record is
 // the scene's own `animation` record, carried as the FBX holds it
 // (MeshConvert.apply_glb_animations): its shots in timeline order -- every
 // one, whatever clips the file holds, each with its description and metadata
@@ -133,7 +133,7 @@ const POINTER_BINDINGS = [
 
 // The property the shim keys a highlight's glow on: 1 while the highlight is
 // above 0, else 0, stepped -- the spans the exporter states on the channel
-// (`extras.render_effects.active`), since glTF cannot animate a texture's
+// (the channel's `extras.render_effects.active`), since glTF cannot animate a texture's
 // presence. A plain number on the material so the mixer can drive it, and
 // restore it to 0 when no playing clip does.
 const GLOWING = 'renderEffectsGlowing';
@@ -599,7 +599,7 @@ export function shotLabel(seconds) {
 // description is the half of a shot record a reviewer watching the file
 // cannot otherwise see.
 //
-// Empty is null, not '': `extras.animation` omits the key on a shot with
+// Empty is null, not '': the `animation` record omits the key on a shot with
 // no note (MeshConvert.apply_glb_animations writes only truthy fields), and a
 // caller should not have to tell "no description" from "an empty one".
 export function shotDescription() {

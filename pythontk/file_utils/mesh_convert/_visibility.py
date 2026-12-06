@@ -190,7 +190,7 @@ class _Visibility:
 
         with self._mc.open_glb(glb) as edit:
             gltf = edit.gltf
-            record = self._mc._current_record(gltf, SceneRecords.VISIBILITY)
+            record = self._mc.glb_record(gltf, SceneRecords.VISIBILITY)
             if record is None or not curves:
                 return None
             animations = gltf.get("animations") or []
@@ -348,7 +348,7 @@ class _Visibility:
         from pythontk.file_utils.mesh_convert.glb.fades import GlbFades
 
         with self._mc.open_glb(glb) as edit:
-            record = self._mc._current_record(edit.gltf, SceneRecords.VISIBILITY)
+            record = self._mc.glb_record(edit.gltf, SceneRecords.VISIBILITY)
             if record is None or not curves:
                 return None
             return GlbFades.apply_curves(edit, record, curves, carriers)

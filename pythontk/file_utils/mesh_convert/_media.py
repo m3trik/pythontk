@@ -349,6 +349,110 @@ class _Media:
         edit.dirty = True
         return views[0]
 
+    def embed_sounds(
+        self,
+        edit: GlbEdit,
+        fbx: Optional[str] = None,
+        track_files: Optional[Callable[[List[str]], Iterable[Tuple[str, str]]]] = None,
+        scratch: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Carry each sound the open GLB's ``audio`` record's cues play as the
+        bufferView named by its file (:class:`GlbMedia`, its media type by
+        extension: ``AudioUtils.MEDIA_TYPES``), and state the record's
+        ``media`` from what the file then carries (:meth:`restate_sounds`),
+        as an FBX's and a USD's are: one record, the same in each container.
+        A sound already riding the file is carried; another is taken from
+        the FBX *fbx* embeds (a finished delivery's), else from the host's
+        *track_files* (``AudioUtils.track_files``: track ids in, ``(track id
+        + extension, path)`` out), extracted into *scratch*. A GLB with no
+        ``audio`` record is left as it is.
+
+        Returns:
+            ``{"carried": [sound, ...], "missing": [sound, ...]}``, each in
+            cue order: the sounds in the file, and those no source held.
+        """
+        from pythontk.audio_utils._audio_utils import AudioUtils
+        from pythontk.file_utils.mesh_convert.fbx_media import FbxMedia
+
+        report: Dict[str, Any] = {"carried": [], "missing": []}
+        audio = SceneRecords.glb_block(edit.gltf, SceneRecords.AUDIO)
+        if audio is None:
+            return report
+        names = AudioUtils.cue_sounds(audio.get("cues"))
+        if not names:
+            return report
+        riding = self.sounds_held(edit, names)
+        names = [name for name in names if name not in riding]
+        sources: Dict[str, str] = {}
+        if names and fbx and scratch:
+            try:
+                extracted = FbxMedia.extract(fbx, scratch, names)
+            except (ValueError, OSError) as error:
+                logger.debug("audio: %s embeds no sound readable here: %s", fbx, error)
+                extracted = {}
+            sources.update({name.casefold(): path for name, path in extracted.items()})
+        rest = [name for name in names if name.casefold() not in sources]
+        if rest and track_files is not None:
+            found, _ = AudioUtils.sound_files(rest, track_files)
+            sources.update({name.casefold(): path for name, path in found})
+        for name in names:
+            source = sources.get(name.casefold())
+            mime = AudioUtils.MEDIA_TYPES.get(os.path.splitext(name)[1].lower())
+            if source is None or mime is None:
+                report["missing"].append(name)
+                continue
+            with open(source, "rb") as fh:
+                data = fh.read()
+            if self.put(edit, name, data, mime, kind="Sound") is None:
+                report["missing"].append(name)
+        carried = self.restate_sounds(edit)
+        order = AudioUtils.cue_sounds(audio.get("cues"))
+        report["carried"] = [name for name in order if name in carried]
+        if report["missing"]:
+            logger.warning(
+                "audio: %d sound(s) a cue plays ride no bufferView (no file holds them, or "
+                "their type is none a delivery carries): %s.",
+                len(report["missing"]),
+                ", ".join(report["missing"]),
+            )
+        return report
+
+    @staticmethod
+    def sounds_held(edit: GlbEdit, names: Iterable[str]) -> Dict[str, bytes]:
+        """``{name: bytes}`` of each of *names* the open GLB carries: the one
+        bufferView named by it (:meth:`GlbMedia.view`)."""
+        held: Dict[str, bytes] = {}
+        views = edit.gltf.get("bufferViews") or []
+        for name in names:
+            index = SceneRecords.GLB_MEDIA.view(edit.gltf, name)
+            if index is None:
+                continue
+            spec = views[index]
+            start = int(spec.get("byteOffset", 0))
+            held[name] = bytes(edit.bin_data[start : start + int(spec["byteLength"])])
+        return held
+
+    def restate_sounds(self, edit: GlbEdit) -> Dict[str, bytes]:
+        """State the open GLB's ``audio`` record's ``media`` from the sounds
+        the file carries (``AudioUtils.with_media``): a digest for each one
+        riding it, none for a sound it does not carry -- a copy naming those
+        would vouch for bytes the file does not hold (a record lifted off a
+        native export's carrier, as the FBX's states them). Silent, and a
+        no-op on a file with no such record; the sounds carried, by name.
+        """
+        from pythontk.audio_utils._audio_utils import AudioUtils
+
+        audio = SceneRecords.glb_block(edit.gltf, SceneRecords.AUDIO)
+        if audio is None:
+            return {}
+        carried = self.sounds_held(edit, AudioUtils.cue_sounds(audio.get("cues")))
+        stated = AudioUtils.with_media(audio, carried)
+        if stated != audio:
+            audio.clear()
+            audio.update(stated)
+            edit.dirty = True
+        return carried
+
     def extract_fbx_files(
         self, gltf: dict, fbx: str, dst_dir: str, spec: Optional[RecordSpec] = None
     ) -> List[str]:
@@ -359,7 +463,7 @@ class _Media:
         path the FBX's own bytes are found on. A GLB built from a finished FBX
         names the drawn probe and its copies, which the FBX alone holds, and
         the shadow maps the export embedded. The record is read as the file
-        ships it (its root ``extras``), else off its carrier, in the current
+        ships it (its ``data_export`` node's), else off a converter's copy, in the current
         version (``MeshConvert.glb_record``), unsaid: the pass that applies
         it next says why it refuses one. An FBX this reader cannot parse (a
         stand-in, a text FBX) holds none."""
@@ -417,7 +521,7 @@ class _Media:
         unlit"``).
         """
         media = SceneRecords.GLB_MEDIA
-        where = f"extras.{spec.key}"
+        where = SceneRecords.glb_address(spec.key)
         views = gltf.get("bufferViews") or []
         problems: List[str] = []
         for name in sorted(checks):

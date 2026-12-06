@@ -12,8 +12,8 @@
   FBX -> glTF hop as behaviour: the expression is baked to keys at export and
   the maps are data no material references.
 
-  The file carries the `shadows` record as the DCC published it, in its root
-  `extras` -- one layout, two containers -- and every file the record names
+  The file carries the `shadows` record as the DCC published it, on its
+  data_export node -- one layout, two containers -- and every file the record names
   (each plane's horizon map, silhouette and atlas) as the bufferView named by
   that file (records.js GLB_MEDIA); `MeshConvert.apply_glb_shadows`
   (pythontk) writes both. This script is the runtime half:
@@ -100,11 +100,11 @@
   nothing of the file's material -- its alpha, an animation of it -- is read.
 
   Activate:  automatic -- PreviewServer.AUTO_SCRIPTS turns it on for any
-             deliverable whose root extras carry `shadows`;
+             deliverable that carries a `shadows` record;
              or bridge.push(scripts=["shadow_rig"]).
 */
 
-import { mediaOf, readBlock } from '../../kernel/extras.js';
+import { mediaOf, readBlock, recordsOf } from '../../kernel/extras.js';
 import { SHADOWS } from '../../kernel/records.js';
 import { indexNodes, resolveEntries, resolveIndexed } from '../../kernel/resolve.js';
 import { DEFAULT_FALLOFF_POWER, farPoint, placement, shadowFade, shadowModel } from './model.js';
@@ -692,12 +692,11 @@ void main() {
 
 /* ------------------------------------------------------------- the file --- */
 
-// The shadows record as the file carries it (the ROOT's extras, where the
-// conversion puts it and PreviewServer.AUTO_SCRIPTS looks), in the schema
-// this page reads.
+// The shadows record as the file carries it (recordsOf: its data_export
+// node, else a released file's root extras), in the schema this page reads.
 /** @returns {import('../../kernel/records.js').ShadowRecord | null} */
 function readRecord(parser) {
-  return readBlock(parser?.json?.extras, SHADOWS);
+  return readBlock(recordsOf(parser?.json), SHADOWS);
 }
 
 // The glTF node a plane's source or contact names, each name resolved alone

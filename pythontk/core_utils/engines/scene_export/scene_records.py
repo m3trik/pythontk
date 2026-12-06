@@ -274,6 +274,34 @@ def _declared(key: str, shape: Any, body: Dict[str, Any]) -> Dict[str, Any]:
     return body
 
 
+def _no_json_constant(name: str) -> Any:
+    raise ValueError(f"{name} is no JSON value")
+
+
+def _record_json(text: str) -> Any:
+    """*text* parsed as JSON (RFC 8259): ``NaN`` and ``Infinity``, which
+    Python's reader takes and the viewer's ``JSON.parse`` and every record's
+    writer (``RecordSpec.encode``) refuse, raise ``ValueError``."""
+    return json.loads(text, parse_constant=_no_json_constant)
+
+
+def _record_text(value: Any) -> Any:
+    """A record as a node holds it -- its JSON text, as an FBX's user
+    property or a GLB's node extras -- parsed; a value that is no text, or
+    text that is no JSON, as it is (a reader refuses it, saying why)."""
+    if isinstance(value, (bytes, bytearray)):
+        try:
+            value = bytes(value).decode("utf-8")
+        except UnicodeDecodeError:
+            return value
+    if isinstance(value, str):
+        try:
+            return _record_json(value)
+        except ValueError:
+            return value
+    return value
+
+
 def _whole(value: Any) -> Optional[int]:
     """*value* as the whole number a version is, or ``None``: an integer,
     or a float whose fractional part is zero (``3.0``: JSON Schema's own
@@ -480,8 +508,9 @@ class RecordSpec:
             (``m3trik/scripts/sync_scene_records.py``). ``None`` while the
             payload is described only in prose.
         glb_verbatim: Whether a GLB carries the record: ITSELF, as the FBX's
-            carrier holds it, under its key in the root ``extras``, in the
-            record's own version and shape, its names resolved by each reader
+            carrier holds it -- its JSON text under its key in the extras of
+            the GLB's own ``data_export`` node (``SceneRecords.glb_dump``) --
+            in the record's own version and shape, its names resolved by each reader
             in its own scene (one layout, two containers) -- the one way a
             GLB carries a record, none bound to the file's indices. False for
             a deliverable record a GLB does not carry: one the GLB states in
@@ -1128,7 +1157,9 @@ class GlbMedia:
     the ``lightmaps`` record's (its maps, its probe and the probe's copies)
     and the ``shadows`` record's (each plane's horizon map, silhouette and
     atlas: PNG, a format a glTF reader reads, so ``image/png`` with no
-    scale); the ``audio`` record's sounds ride none yet.
+    scale) and the ``audio`` record's (each sound a cue plays, as its file
+    is, its media type by extension: ``AudioUtils.MEDIA_TYPES``; glTF has
+    no slot for a sound).
 
     Weighed before it (CODE_STANDARD section 15): glTF's own
     ``images[].bufferView`` + ``mimeType`` embed image bytes, but an image is
@@ -1224,12 +1255,12 @@ class GlbMedia:
     def text(self) -> str:
         """The media transport in one phrase, for the generated references."""
         return (
-            "The files the lightmaps record names -- its maps, its probe and "
-            "the probe's highlight copies -- and the shadows record names -- "
-            "each plane's horizon map, silhouette and atlas -- ride a GLB "
-            "that carries the record, each "
-            f"as the bufferView whose glTF `{self.name}` is the file's name "
-            "(the audio record's sounds ride none yet). A reader joins the "
+            "The files the lightmaps record names (its maps, its probe and "
+            "the probe's highlight copies), those the shadows record names "
+            "(each plane's horizon map, silhouette and atlas) and the sounds "
+            "the audio record's cues play ride a GLB that carries the record, "
+            f"each as the bufferView whose glTF `{self.name}` is the file's "
+            "name. A reader joins the "
             "record's name to that view by file name, both lower-cased "
             "(str.lower, toLowerCase); two views that join one name hold "
             "neither. The bufferView's "
@@ -1377,8 +1408,8 @@ class SceneRecords:
             "in seconds); a reader of one that states its own (an FBX's time "
             "mode) uses that. A USD holds one timeline and no takes: its shots "
             "play in turn on it, and its record states each shot's 'start' "
-            "and 'end' in seconds there. In a GLB the record rides as it stands, under "
-            "its key in the root extras, and each take is the glTF animation "
+            "and 'end' in seconds there. In a GLB the record rides as it stands, "
+            "on the node 'data_export' as in the FBX, and each take is the glTF animation "
             "of its name: the takes played in turn are the whole sequence."
         ),
     )
@@ -1428,8 +1459,8 @@ class SceneRecords:
             "file states it, gives the SHA-256 of the bytes it carries by "
             "that name, and a same-named file found elsewhere stands in for "
             "it only when its bytes hash alike. In a GLB the record rides as "
-            "it stands, under its key in the root extras, each clip the glTF "
-            "animation of its name."
+            "it stands, on the node 'data_export' as in the FBX, each clip the "
+            "glTF animation of its name."
         ),
     )
     #: The payload's model is ``LightmapRecord``: the probe's box as ``{min,
@@ -2377,19 +2408,21 @@ class SceneRecords:
         block: Mapping[str, Any],
     ) -> Dict[str, Any]:
         """Write *block* -- *item*'s record as a GLB carries it
-        (:attr:`RecordSpec.glb_verbatim`) -- in the glTF document *gltf*: its
-        root ``extras``, under the record's key, the record's version stamped
+        (:attr:`RecordSpec.glb_verbatim`) -- in the open glTF document *gltf*:
+        its root ``extras``, under the record's key, where an edit session
+        holds every record (``GlbEdit.read`` lifts them there off the file's
+        ``data_export`` node and ``GlbEdit.write`` puts them back, each its
+        JSON text: :meth:`glb_load`, :meth:`glb_dump`), the record's version stamped
         (a writer's own wins) and pruned to its declared shape, as
         :meth:`RecordSpec.make` does a record. The one writer of every
         record a GLB carries; a reader reads it through
         ``MeshConvert.glb_record`` (which says why it refuses one) or, in
         silence, :meth:`glb_block`. Returns the block written.
 
-        A "block" is the GLB's word for a root-``extras`` entry, and every
-        one is now its record itself (no index-bound projection is left,
-        articulation v2): the name stays, as the viewer's ``readBlock`` /
-        ``BLOCKS`` and :attr:`RETIRED_BLOCKS` do, for the root-extras entry
-        it writes, and what it writes is the record.
+        A "block" is the GLB's word for a record as the document holds it,
+        and every one is its record itself (no index-bound projection is
+        left, articulation v2): the name stays, as the viewer's
+        ``readBlock`` / ``BLOCKS`` and :attr:`RETIRED_BLOCKS` do.
 
         Raises:
             ValueError: The block holds a number that is not finite, which
@@ -2401,8 +2434,8 @@ class SceneRecords:
         body.update(block)
         shape = cls.shape(spec)
         if shape is not None:
-            body = _declared(f"extras.{spec.key}", shape, body)
-        _finite_json(f"extras.{spec.key}", body)
+            body = _declared(cls.glb_address(spec.key), shape, body)
+        _finite_json(cls.glb_address(spec.key), body)
         extras = gltf.get("extras")
         if not isinstance(extras, dict):
             extras = gltf["extras"] = {}
@@ -2413,12 +2446,13 @@ class SceneRecords:
     def glb_block(
         cls, gltf: Any, item: Union[RecordSpec, str]
     ) -> Optional[Dict[str, Any]]:
-        """*item*'s record in the glTF document *gltf* -- its root ``extras``,
-        under the record's key -- in the current schema (the record's
-        version); ``None`` otherwise, and for a record a GLB does not carry
-        (:attr:`RecordSpec.glb_verbatim`). The block itself -- the record as
-        it stands under its key (a "block" is a root-``extras`` entry,
-        :meth:`put_glb_block`) -- so a pass that edits it edits the document.
+        """*item*'s record in the open glTF document *gltf* -- its root
+        ``extras``, under the record's key, where an edit session holds it
+        (:meth:`glb_load`) -- in the current schema (the record's version);
+        ``None`` otherwise, and for a record a GLB does not carry
+        (:attr:`RecordSpec.glb_verbatim`). The block itself (:meth:`put_glb_block`),
+        so a pass that edits it edits the document; a reader of a file as
+        it stands reads :meth:`glb_held`.
         Silent, its version alone held: a reader that says why it refuses a
         block takes it through :meth:`accepted`."""
         spec = cls.resolve(item)
@@ -2430,10 +2464,200 @@ class SceneRecords:
 
     @classmethod
     def glb_records(cls) -> List[RecordSpec]:
-        """The records a GLB carries in its root ``extras``, each as it stands
+        """The records a GLB carries, each as it stands
         (:attr:`RecordSpec.glb_verbatim`), in declaration order: the records
         themselves, the blocks :meth:`glb_block` reads."""
         return [s for s in cls.all() if s.glb_verbatim]
+
+    @staticmethod
+    def glb_address(text: str) -> str:
+        """*text* -- a record's key, or a finding that begins with it -- at
+        the place a GLB holds that record: ``data_export.<key>``, the extras
+        of the scene's carrier node (:meth:`glb_dump`), as the note's
+        addresses read (``HandoffRecord.CARRIERS["glb"]``)."""
+        from pythontk.core_utils.engines.scene_export.scene_store import (
+            SceneStoreBase,
+        )
+
+        return f"{SceneStoreBase.name(Scope.DELIVERABLE)}.{text}"
+
+    #: The node a converter roots a converted file's hierarchy under, the
+    #: source's root nodes its children (FBX2glTF's): it stands for them.
+    GLB_CONVERTER_ROOT = "RootNode"
+
+    @classmethod
+    def glb_root_level(cls, gltf: Mapping[str, Any]) -> Set[int]:
+        """The indices of the nodes at the root of the glTF document *gltf*'s
+        hierarchy: its scenes' roots (every node no node parents, for a file
+        stating no scene), a converter's root (:attr:`GLB_CONVERTER_ROOT`)
+        standing for its children -- the level the scene's own carrier sits
+        at (``SceneStoreBase.is_scene_carrier``)."""
+        nodes = gltf.get("nodes") or []
+        roots = [
+            i
+            for scene in gltf.get("scenes") or []
+            if isinstance(scene, Mapping)
+            for i in (scene.get("nodes") or [])
+            if isinstance(i, int)
+        ]
+        if not roots:
+            children = {
+                c
+                for node in nodes
+                if isinstance(node, Mapping)
+                for c in node.get("children") or []
+            }
+            roots = [i for i in range(len(nodes)) if i not in children]
+        level: Set[int] = set()
+        for i in roots:
+            node = nodes[i] if 0 <= i < len(nodes) else None
+            if isinstance(node, Mapping) and node.get("name") == cls.GLB_CONVERTER_ROOT:
+                level.update(c for c in node.get("children") or [] if isinstance(c, int))
+            else:
+                level.add(i)
+        return level
+
+    @classmethod
+    def glb_carrier(cls, gltf: Dict[str, Any], create: bool = False) -> Optional[int]:
+        """The index of the scene's own carrier in the glTF document *gltf*:
+        the node named as the deliverable carrier at the root of its
+        hierarchy (:meth:`glb_root_level`,
+        ``SceneStoreBase.is_scene_carrier``), the first in node order;
+        ``None`` where none stands. With *create*, one is made where none
+        stands: a node of that name and nothing else, at the root of the
+        document's scene (made too, for a document stating none, holding the
+        nodes it shows: every node no node parents)."""
+        from pythontk.core_utils.engines.scene_export.scene_store import (
+            SceneStoreBase,
+        )
+
+        nodes = gltf.get("nodes") or []
+        for i in sorted(cls.glb_root_level(gltf)):
+            node = nodes[i] if 0 <= i < len(nodes) else None
+            if isinstance(node, Mapping) and SceneStoreBase.is_scene_carrier(
+                str(node.get("name") or "").split("|")[-1]
+            ):
+                return i
+        if not create:
+            return None
+        if not isinstance(gltf.get("nodes"), list):
+            gltf["nodes"] = []
+        scenes = gltf.get("scenes")
+        if not isinstance(scenes, list) or not scenes:
+            children = {
+                child
+                for node in gltf["nodes"]
+                if isinstance(node, Mapping)
+                for child in node.get("children") or ()
+            }
+            roots = [i for i in range(len(gltf["nodes"])) if i not in children]
+            scenes = gltf["scenes"] = [{"nodes": roots} if roots else {}]
+            gltf["scene"] = 0
+        gltf["nodes"].append({"name": SceneStoreBase.name(Scope.DELIVERABLE)})
+        index = len(gltf["nodes"]) - 1
+        at = gltf.get("scene")
+        scene = scenes[at] if isinstance(at, int) and 0 <= at < len(scenes) else scenes[0]
+        scene.setdefault("nodes", []).append(index)
+        return index
+
+    @classmethod
+    def glb_held(cls, gltf: Any) -> Dict[str, Any]:
+        """The records the glTF document *gltf* holds, as every reader reads
+        them: each from the scene's carrier node (:meth:`glb_carrier`), its
+        JSON text parsed, else from the root ``extras``, where a file
+        released before the node held them states it. ``{key: record}``,
+        each as found (a text that is no JSON object stays text): a reader
+        holds a record to its version and shape (:meth:`accepted`).
+        The viewer's ``recordsOf`` is its twin."""
+        if not isinstance(gltf, Mapping):
+            return {}
+        extras = gltf.get("extras")
+        held = {
+            spec.key: extras[spec.key]
+            for spec in cls.glb_records()
+            if isinstance(extras, Mapping) and spec.key in extras
+        }
+        index = cls.glb_carrier(gltf)
+        node_extras = gltf["nodes"][index].get("extras") if index is not None else None
+        if isinstance(node_extras, Mapping):
+            for spec in cls.glb_records():
+                if spec.key in node_extras:
+                    held[spec.key] = _record_text(node_extras[spec.key])
+        return held
+
+    @classmethod
+    def glb_load(cls, gltf: Dict[str, Any]) -> List[str]:
+        """Lift each record the scene's carrier node holds as a JSON object
+        into *gltf*'s root ``extras``, in place, over a released copy there:
+        the open document every pass edits (:meth:`glb_block`,
+        :meth:`put_glb_block`) holds them so, and :meth:`glb_dump` puts them
+        back. A text that is no JSON object stays on the node, where the
+        reader refuses it and says why. ``GlbEdit.read`` calls it.
+
+        Returns:
+            The keys lifted, in declaration order.
+        """
+        index = cls.glb_carrier(gltf)
+        if index is None:
+            return []
+        node = gltf["nodes"][index]
+        extras = node.get("extras")
+        if not isinstance(extras, dict):
+            return []
+        lifted = {}
+        for spec in cls.glb_records():
+            if spec.key in extras:
+                record = _record_text(extras[spec.key])
+                if isinstance(record, dict):
+                    lifted[spec.key] = record
+                    del extras[spec.key]
+        if not extras:
+            del node["extras"]
+        if lifted:
+            if not isinstance(gltf.get("extras"), dict):
+                gltf["extras"] = {}
+            gltf["extras"].update(lifted)
+        return list(lifted)
+
+    @classmethod
+    def glb_dump(cls, gltf: Dict[str, Any]) -> Dict[str, Any]:
+        """The glTF document *gltf* as a GLB file holds it: each record in
+        its root ``extras`` moved, as its JSON text, onto the scene's carrier
+        node (:meth:`glb_carrier`, made where none stands), the one node a
+        stock importer brings in with its properties (Blender's: string
+        custom properties, as from an FBX). *gltf* is left as it is; a
+        document holding no record is returned as it is. ``GlbEdit.write``
+        calls it, the one writer of a GLB."""
+        extras = gltf.get("extras")
+        records = {
+            spec.key: extras[spec.key]
+            for spec in cls.glb_records()
+            if isinstance(extras, Mapping) and isinstance(extras.get(spec.key), Mapping)
+        }
+        if not records:
+            return gltf
+        doc = dict(gltf)
+        rest = {key: value for key, value in extras.items() if key not in records}
+        if rest:
+            doc["extras"] = rest
+        else:
+            del doc["extras"]
+        doc["nodes"] = list(gltf.get("nodes") or [])
+        if isinstance(gltf.get("scenes"), list):
+            doc["scenes"] = [
+                dict(scene, nodes=list(scene.get("nodes") or []))
+                if isinstance(scene, Mapping)
+                else scene
+                for scene in gltf["scenes"]
+            ]
+        index = cls.glb_carrier(doc, create=True)
+        node = dict(doc["nodes"][index])
+        node_extras = dict(node.get("extras") or {})
+        for key, record in records.items():
+            node_extras[key] = cls.resolve(key).encode(record)
+        node["extras"] = node_extras
+        doc["nodes"][index] = node
+        return doc
 
     @classmethod
     def problems(cls, item: Union[RecordSpec, str], payload: Any) -> List[str]:
@@ -2441,7 +2665,7 @@ class SceneRecords:
         version other than the declared one (:meth:`RecordSpec.is_current`),
         or what its declared shape refuses (``SchemaSpec.validate``); empty
         when a reader reads it. The same lines hold a GLB's copy, said where
-        the file holds it (``extras.`` before each)."""
+        the file holds it (:meth:`glb_address` before each)."""
         spec = cls.resolve(item)
         return cls._problems(spec.key, spec.version, cls.shape(spec), payload)
 
@@ -2516,7 +2740,7 @@ class SceneRecords:
             if not payload.strip():
                 return None, None
             try:
-                payload = json.loads(payload)
+                payload = _record_json(payload)
             except ValueError:
                 return None, f"{said} is not JSON: nothing of it is read; {again}"
         if payload is None:  # no record, or the text ``null``
@@ -2781,8 +3005,8 @@ class SceneRecords:
         Its root is what a file's ``data_export`` node holds: every
         deliverable record under its key, a ``$ref`` to its declared shape,
         with its version (``x-version``) and readers (``x-readers``).
-        ``$defs`` holds every shape, and ``GlbExtras`` the blocks a GLB's
-        root ``extras`` holds, by the same keys. ``x-frame``,
+        ``$defs`` holds every shape, and ``GlbExtras`` what a GLB holds of
+        them, by the same keys. ``x-frame``,
         ``x-transport`` and ``x-media`` state :attr:`FRAME`,
         :attr:`TRANSPORT` and :attr:`GLB_MEDIA`, each record's
         ``x-in-frame`` whether its version is in the frame (and
@@ -2844,7 +3068,10 @@ class SceneRecords:
         defs["GlbExtras"] = {
             "type": "object",
             "description": (
-                "A GLB's root extras: each record's block under the record's key."
+                "What a GLB holds, each under its record's key: each record "
+                "it carries as JSON text in the extras of its 'data_export' "
+                "node (the FBX's carrier, the same text), and the 'handoff' "
+                "block in its root extras."
             ),
             "properties": blocks,
         }

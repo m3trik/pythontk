@@ -1584,6 +1584,112 @@ class TestGlbEditSession(unittest.TestCase):
             f.write(rest)
         return path
 
+    def test_a_written_glb_holds_its_records_on_its_node_and_a_session_at_the_root(self):
+        """The file holds each record as JSON text on its ``data_export``
+        node, which a stock importer brings in (Blender's: a string custom
+        property, as from an FBX); an open session holds them in the root
+        ``extras``, where every pass reads them. A file written before, its
+        records in the root ``extras``, reads the same. Added: 2026-12-05"""
+        SR = SceneRecords
+        record = {"version": SR.ARTICULATION.version, "rigs": []}
+        path = self._write_glb(
+            {"asset": {"version": "2.0"}, "scenes": [{"nodes": [0]}], "scene": 0, "nodes": [{"name": "cube"}]}
+        )
+        with MeshConvert.open_glb(path) as edit:
+            SR.put_glb_block(edit.gltf, SR.ARTICULATION, {"rigs": []})
+            edit.dirty = True
+        raw = MeshConvert.GlbEdit.read(path, records=False).gltf
+        self.assertNotIn("extras", raw)
+        (carrier,) = [node for node in raw["nodes"] if node.get("name") == "data_export"]
+        self.assertEqual(json.loads(carrier["extras"][SR.ARTICULATION.key]), record)
+        self.assertEqual(MeshConvert.GlbEdit.read(path).gltf["extras"][SR.ARTICULATION.key], record)
+        released = self._write_glb(
+            {"asset": {"version": "2.0"}, "extras": {SR.ARTICULATION.key: record}}, name="released.glb"
+        )
+        self.assertEqual(SR.glb_held(MeshConvert.GlbEdit.read(released, records=False).gltf), {SR.ARTICULATION.key: record})
+        self.assertEqual(MeshConvert.GlbEdit.read(released).gltf["extras"][SR.ARTICULATION.key], record)
+
+    def test_a_file_written_before_keeps_its_layout_when_a_pass_writes_it(self):
+        """A GLB released before its records rode the node holds them in its
+        root ``extras``, and its handoff names them there: a pass that writes
+        it keeps them where they are, so the handoff still says where each
+        is -- nothing moves a delivered file's records. Added: 2026-12-05"""
+        record = {"version": SceneRecords.SHADOWS.version, "planes": []}
+        path = _write_glb_file(
+            os.path.join(self.tmp, "released.glb"),
+            {
+                "asset": {"version": "2.0"},
+                "scenes": [{"nodes": [0]}],
+                "scene": 0,
+                "nodes": [{"name": "box"}],
+                "extras": {SceneRecords.SHADOWS.key: record},
+            },
+        )
+        with MeshConvert.open_glb(path) as edit:
+            self.assertEqual(edit.gltf["extras"][SceneRecords.SHADOWS.key], record)
+            edit.gltf["asset"]["generator"] = "a pass"
+            edit.dirty = True
+        raw = MeshConvert.GlbEdit.read(path, records=False).gltf
+        self.assertEqual(raw["asset"]["generator"], "a pass")
+        self.assertEqual(raw["extras"], {SceneRecords.SHADOWS.key: record})
+        self.assertEqual([n["name"] for n in raw["nodes"]], ["box"])
+
+    def test_a_sound_the_fbx_embeds_rides_the_glb(self):
+        """The FBX a GLB is built from embeds the sounds its cues play
+        (``FbxMedia.embed``): each is taken from it, the host asked for none.
+        Added: 2026-12-05"""
+        sound = os.path.join(self.tmp, "beep_src.wav")
+        with open(sound, "wb") as fh:
+            fh.write(b"RIFF....WAVE beep")
+        fbx = build_stingray_fbx(os.path.join(self.tmp, "src.fbx"), {})
+        FbxMedia.embed(fbx, files=[("beep.wav", sound)])
+        audio = {
+            "version": SceneRecords.AUDIO.version,
+            "cues": [{"clip": "Take 001", "sound": "beep.wav", "time": 0.0, "offset": 0.0, "stop": 1.0}],
+        }
+        path = self._write_glb({"asset": {"version": "2.0"}, "extras": {SceneRecords.AUDIO.key: audio}})
+        report = MeshConvert.embed_glb_sounds(path, fbx=fbx)
+        self.assertEqual(report, {"carried": ["beep.wav"], "missing": []})
+        edit = MeshConvert.GlbEdit.read(path)
+        (view,) = [v for v in edit.gltf["bufferViews"] if v.get("name") == "beep.wav"]
+        start = view.get("byteOffset", 0)
+        self.assertEqual(bytes(edit.bin_data[start : start + view["byteLength"]]), b"RIFF....WAVE beep")
+
+    def test_the_sounds_the_cues_play_ride_inside_as_named_views(self):
+        """A GLB carries the sounds its ``audio`` record's cues play, as the
+        FBX and the USD of the scene do: each the bufferView named by its
+        file, its media type stated, the record's ``media`` their digests; a
+        sound no source holds is said. The user, 2026-12-05: "glb is
+        converted from fbx so it should carry all its data". Added:
+        2026-12-05"""
+        beep = os.path.join(self.tmp, "take_03.wav")
+        with open(beep, "wb") as fh:
+            fh.write(b"RIFF....WAVE")
+        audio = {
+            "version": SceneRecords.AUDIO.version,
+            "cues": [{"sound": "beep.wav", "time": 0.5}, {"sound": "lost.wav", "time": 1.0}],
+        }
+        path = self._write_glb({"asset": {"version": "2.0"}, "extras": {SceneRecords.AUDIO.key: audio}})
+        with self.assertLogs("pythontk", "WARNING") as logs:
+            report = MeshConvert.embed_glb_sounds(path, track_files=lambda ids: [("beep.wav", beep)])
+        self.assertEqual(report, {"carried": ["beep.wav"], "missing": ["lost.wav"]})
+        self.assertIn("lost.wav", "\n".join(logs.output))
+        edit = MeshConvert.GlbEdit.read(path)
+        (view,) = [v for v in edit.gltf["bufferViews"] if v.get("name") == "beep.wav"]
+        self.assertEqual(view["extras"], {"mimeType": "audio/wav"})
+        start = view.get("byteOffset", 0)
+        self.assertEqual(bytes(edit.bin_data[start : start + view["byteLength"]]), b"RIFF....WAVE")
+        self.assertEqual(
+            edit.gltf["extras"][SceneRecords.AUDIO.key]["media"],
+            {"beep.wav": hashlib.sha256(b"RIFF....WAVE").hexdigest()},
+        )
+        # Run again, nothing is added: the file holds each sound once.
+        MeshConvert.embed_glb_sounds(path, track_files=lambda ids: [("beep.wav", beep)])
+        self.assertEqual(
+            len([v for v in MeshConvert.GlbEdit.read(path).gltf["bufferViews"] if v.get("name") == "beep.wav"]),
+            1,
+        )
+
     def _png(self, name="map.png"):
         from PIL import Image
 
@@ -3648,14 +3754,14 @@ class TestGlbHandoff(unittest.TestCase):
             ],
         )
         rows = {row["part"]: row for row in block["assembly"]}
-        self.assertEqual(rows[shadows.key]["data"], [f"extras.{shadows.key}"])
+        self.assertEqual(rows[shadows.key]["data"], [f"data_export.{shadows.key}"])
         # Shadows v3 rides as the record itself: its row is the record's.
         self.assertEqual(
             rows[shadows.key]["spec"], shadows.assembly_for(held[shadows.key])
         )
         self.assertEqual(
             rows["environment"]["data"],
-            ["rendering.environment", f"extras.{lightmaps.key}"],
+            ["rendering.environment", f"data_export.{lightmaps.key}"],
         )
         # The same keys as the FBX's record, each in its place.
         fbx = HandoffRecord.block("fbx", list(held), source={"application": "maya"})
@@ -3735,7 +3841,7 @@ class TestGlbHandoff(unittest.TestCase):
 
     def test_a_handoff_record_of_another_version_is_refused_and_said(self):
         """The FBX's handoff record is read in the version and shape it
-        declares (``_current_record``): a version-2 record -- its source at
+        declares (``glb_record``): a version-2 record -- its source at
         its top, prose beside its numbers -- is no record this reader reads,
         never read through a branch for its shape. The GLB claims no approved
         scene, as a raw export's does, and the log says why: the cure is a
@@ -3832,8 +3938,9 @@ class TestGlbHandoff(unittest.TestCase):
         exporter wrote: its blocks move from the first scene's extras to the
         root's as objects -- a scene property of its own staying put -- the
         handoff its carrier's record implies is embedded and named against
-        them, and the records leave with their carrier. A second run finds
-        nothing to do. Added: 2026-10-20"""
+        them, and the records stay on their carrier, each its JSON text, the
+        FBX's handoff record leaving it. A second run finds nothing to do.
+        Added: 2026-10-20"""
         from pythontk import SceneRecords
 
         lightmaps = _lightmaps_record("box")
@@ -3864,8 +3971,14 @@ class TestGlbHandoff(unittest.TestCase):
             HandoffRecord.rendering_policy({"keyLight": {"intensity": 0.4}}, held),
         )
         self.assertEqual(handoff["assembly"], HandoffRecord.assembly("glb", held))
-        self.assertEqual([n.get("name") for n in gltf["nodes"]], ["box"])
-        self.assertEqual(gltf["scenes"][0]["nodes"], [0])
+        self.assertEqual([n.get("name") for n in gltf["nodes"]], ["box", "data_export"])
+        self.assertEqual(gltf["scenes"][0]["nodes"], [0, 1])
+        raw = MeshConvert.GlbEdit.read(glb, records=False).gltf
+        self.assertEqual(
+            {key: json.loads(text) for key, text in raw["nodes"][1]["extras"].items()},
+            held,
+        )
+        self.assertEqual(list(raw["extras"]), [HandoffRecord.KEY])
 
         self.assertFalse(MeshConvert.finish_glb(glb), "idempotent")
         with MeshConvert.open_glb(glb) as edit:
@@ -4243,10 +4356,10 @@ class TestFbxHandoff(unittest.TestCase):
         self.assertEqual(MeshConvert.strip_fbx_records(gltf), 0, "idempotent")
 
 
-class TestCurrentRecord(unittest.TestCase):
-    """``_current_record``: the one gate every pass that applies a record
-    reads it through -- the lightmaps, shadows, articulation and render
-    effects passes. A reader reads a record in the version and shape it
+class TestRecordGate(unittest.TestCase):
+    """``MeshConvert.glb_record``'s gate, which every pass that applies a
+    record reads it through -- the lightmaps, shadows, articulation and
+    render effects passes. A reader reads a record in the version and shape it
     declares alone (``SceneRecords.problems``): one of any other version, an
     older one too, or one its shape refuses, is refused and said, never read
     through a branch for its shape; the cure is a re-export.
@@ -4278,7 +4391,7 @@ class TestCurrentRecord(unittest.TestCase):
                 with self.subTest(record=spec.key):
                     payload = {"version": spec.version, "entries": []}
                     self.assertEqual(
-                        MeshConvert._current_record(
+                        MeshConvert.glb_record(
                             self._gltf(spec.key, payload), spec
                         ),
                         payload,
@@ -4294,7 +4407,7 @@ class TestCurrentRecord(unittest.TestCase):
                             payload["version"] = version
                         with self.assertLogs(self.LOGGER, level="WARNING") as logs:
                             self.assertIsNone(
-                                MeshConvert._current_record(
+                                MeshConvert.glb_record(
                                     self._gltf(spec.key, payload), spec
                                 )
                             )
@@ -4326,13 +4439,13 @@ class TestCurrentRecord(unittest.TestCase):
         spec = SceneRecords.VISIBILITY
         current = {"version": spec.version, "tracks": [{"node": "a", "channels": ["opacity"]}]}
         self.assertEqual(
-            MeshConvert._current_record(self._gltf(spec.key, current), spec),
+            MeshConvert.glb_record(self._gltf(spec.key, current), spec),
             current,
         )
         nameless = dict(current, tracks=[{"channels": ["opacity"]}] * 5)
         with self.assertLogs(self.LOGGER, level="WARNING") as logs:
             self.assertIsNone(
-                MeshConvert._current_record(self._gltf(spec.key, nameless), spec)
+                MeshConvert.glb_record(self._gltf(spec.key, nameless), spec)
             )
         said = logs.output[0]
         self.assertIn(
@@ -4352,7 +4465,7 @@ class TestCurrentRecord(unittest.TestCase):
     def test_a_file_carrying_none_has_none_and_says_nothing(self):
         with self.assertNoLogs(self.LOGGER, level="WARNING"):
             for spec in self.GATED:
-                self.assertIsNone(MeshConvert._current_record({"nodes": []}, spec))
+                self.assertIsNone(MeshConvert.glb_record({"nodes": []}, spec))
 
 
 class TestGlbRecord(unittest.TestCase):
@@ -4671,9 +4784,25 @@ class TestVerifyGlb(unittest.TestCase):
             any("'rendering'" in p for p in report["problems"]), report["problems"]
         )
 
+    def test_a_records_text_on_the_node_no_reader_reads_fails_the_file(self):
+        """Text that is no JSON object stays on the node (``glb_load``),
+        where every reader refuses it: the verifier fails the file at the
+        record's address, as it does a record of another version. Added:
+        2026-12-05"""
+        path = self._delivered()
+        edit = MeshConvert.GlbEdit.read(path, records=False)
+        carrier = SceneRecords.glb_carrier(edit.gltf, create=True)
+        edit.gltf["nodes"][carrier].setdefault("extras", {})[SceneRecords.SHOTS.key] = "{not json"
+        edit.dirty = True
+        MeshConvert.GlbEdit.write(edit)
+        report = MeshConvert.verify_glb(path)
+        self.assertFalse(report["ok"])
+        self.assertIn(f"data_export.{SceneRecords.SHOTS.key}: not an object", report["problems"])
+
     def test_every_block_is_held_to_its_declaration(self):
         """Each block of ours the file carries is held to its declaration as
-        the handoff is (``SceneRecords.problems``, said at ``extras.<key>``): one of another
+        the handoff is (``SceneRecords.problems``, said at
+        ``data_export.<key>``): one of another
         version, or one its declared shape refuses, is a problem -- a reader
         would otherwise skip it and call the file clean. Added: 2026-10-20"""
         lightmaps, articulation = SceneRecords.LIGHTMAPS, SceneRecords.ARTICULATION
@@ -4690,11 +4819,11 @@ class TestVerifyGlb(unittest.TestCase):
         report = MeshConvert.verify_glb(path)
         self.assertFalse(report["ok"])
         self.assertIn(
-            f"extras.{lightmaps.key}: v{stale} is not the "
+            f"data_export.{lightmaps.key}: v{stale} is not the "
             f"v{lightmaps.version} a reader reads",
             report["problems"],
         )
-        where = f"extras.{articulation.key}.rigs"
+        where = f"data_export.{articulation.key}.rigs"
         self.assertTrue(
             any(p.startswith(where) for p in report["problems"]), report["problems"]
         )
@@ -5359,7 +5488,7 @@ class TestGlbLightmapMedia(unittest.TestCase):
         self._hdr("room_Probe.exr", 0.75, shape=(16, 32))
         probe = {"map": "room_Probe.exr", "position": [0.0, 1.5, 0.0], "box": None}
         path, _bound = self._built(self._record(probe=probe))
-        where = f"extras.{SceneRecords.LIGHTMAPS.key}"
+        where = SceneRecords.glb_address(SceneRecords.LIGHTMAPS.key)
 
         def findings(change=None):
             with MeshConvert.open_glb(path) as edit:
@@ -8237,9 +8366,10 @@ class TestOptimizeGlbKtx2(unittest.TestCase):
 
 
 class TestTheGlbCarriesTheAudioRecord(unittest.TestCase):
-    """``extras.audio`` -- the FBX's ``audio`` record, carried into the GLB as
-    it stands (one layout, two containers; 2026-11-05): its cues per clip,
-    joined to the animations by name. The WebXR viewer plays no audio; the
+    """``data_export.audio`` -- the FBX's ``audio`` record, carried into the
+    GLB as it stands (one layout, two containers; 2026-11-05): its cues per
+    clip, joined to the animations by name, and the sounds they play as
+    named bufferViews (2026-12-05). The WebXR viewer plays no audio; the
     record rides for any reader of the delivery."""
 
     RECORD = {
@@ -8276,9 +8406,10 @@ class TestTheGlbCarriesTheAudioRecord(unittest.TestCase):
                 n.get("name") for n in edit.gltf.get("nodes") or []
             ]
 
-    def test_the_record_rides_as_it_stands_and_the_carrier_goes(self):
+    def test_the_record_rides_its_carrier_as_it_stands(self):
         """As it stands, less ``media``: the digests are of the sound files
-        the FBX embeds (``AudioRecord.media``), and a GLB embeds none."""
+        the FBX embeds (``AudioRecord.media``), and this GLB embeds none. The
+        record stays on its carrier, as the FBX's does."""
         carried = {k: v for k, v in self.RECORD.items() if k != "media"}
         for nested in (True, False):
             with self.subTest(nested=nested):
@@ -8287,7 +8418,7 @@ class TestTheGlbCarriesTheAudioRecord(unittest.TestCase):
                 extras, nodes = self._root(path)
                 self.assertEqual(extras.get(SceneRecords.AUDIO.key), carried)
                 self.assertNotIn("media", extras[SceneRecords.AUDIO.key])
-                self.assertNotIn("data_export", nodes)
+                self.assertEqual(nodes, ["box", "data_export"])
                 self.assertEqual(
                     SceneRecords.problems(SceneRecords.AUDIO, extras["audio"]), []
                 )
@@ -8303,8 +8434,8 @@ class TestTheGlbCarriesTheAudioRecord(unittest.TestCase):
 
 
 class TestApplyGlbAnimations(unittest.TestCase):
-    """``extras.animation`` -- the FBX's ``animation`` record, carried into
-    the GLB as it stands (one layout, two containers; 2026-11-05).
+    """``data_export.animation`` -- the FBX's ``animation`` record, carried
+    into the GLB as it stands (one layout, two containers; 2026-11-05).
 
     The fixtures are the converted shape of a per-shot FBX: one take per
     shot, named after it, each converted to one glTF animation whose sampler
@@ -8592,7 +8723,7 @@ class TestApplyGlbAnimations(unittest.TestCase):
         self.assertNotIn("animation", report)
         self.assertTrue(
             any(
-                f"extras.{SceneRecords.SHOTS.key}: v2 is not the v3" in failure
+                f"data_export.{SceneRecords.SHOTS.key}: v2 is not the v3" in failure
                 for failure in report["problems"]
             ),
             report["problems"],
@@ -8626,7 +8757,7 @@ class TestApplyGlbAnimations(unittest.TestCase):
     def test_verify_notes_animation_that_nothing_describes(self):
         report = MeshConvert.verify_glb(self._glb([("Take 001", 1, 30)]))
         self.assertNotIn("animation", report)
-        block = f"extras.{SceneRecords.SHOTS.key}"
+        block = f"data_export.{SceneRecords.SHOTS.key}"
         self.assertTrue(any(block in note for note in report["notes"]), report["notes"])
 
     def test_the_handoff_names_the_block(self):
@@ -8644,7 +8775,7 @@ class TestApplyGlbAnimations(unittest.TestCase):
                 edit, HandoffRecord.block("glb", [], {"application": "maya"})
             )
         handoff = MeshConvert.read_glb_handoff(path)
-        block = f"extras.{SceneRecords.SHOTS.key}"
+        block = f"data_export.{SceneRecords.SHOTS.key}"
         (row,) = [r for r in handoff["assembly"] if r["data"] == [block]]
         self.assertEqual(row["part"], SceneRecords.SHOTS.key)
         self.assertEqual(row["spec"], SceneRecords.SHOTS.assembly)
@@ -9991,10 +10122,10 @@ class TestFbxToGlbReport(unittest.TestCase):
         self.assertNotIn("sidecar", report, "no section is applied, none reported")
 
     def test_the_report_keeps_the_manifest_the_file_no_longer_carries(self):
-        """The GLB states its lightmaps once, the record as it stands in its
-        root extras: the carrier's copy leaves with the FBX's other records,
-        and the report keeps the record as the file ships it -- for the
-        scene's own record of the export."""
+        """The GLB states its lightmaps once, the record as it stands on its
+        carrier (the open file holding it in its root extras), and the report
+        keeps the record as the file ships it -- for the scene's own record
+        of the export."""
         report = {}
         out = self._convert(self._lit_glb(self._manifest("room")), report=report)
         self.assertEqual(
@@ -10010,7 +10141,8 @@ class TestFbxToGlbReport(unittest.TestCase):
                 MeshConvert.data_export_channel(edit.gltf, SceneRecords.LIGHTMAPS.key)
             )
             self.assertEqual(
-                [node.get("name") for node in edit.gltf["nodes"]], ["room"]
+                [node.get("name") for node in edit.gltf["nodes"]],
+                ["room", "data_export"],
             )
 
     def test_lightmap_report_counts_only_what_this_file_carries(self):
@@ -10315,8 +10447,7 @@ class TestDataExportOverlay(unittest.TestCase):
         )
         self.assertEqual(changed, ["render_effects"])
         self.assertEqual(
-            MeshConvert.data_export_channel(gltf, "render_effects"),
-            {"tracks": ["preview"]},
+            SceneRecords.glb_held(gltf)["render_effects"], {"tracks": ["preview"]}
         )
         self.assertNotIn("render_effects", gltf["nodes"][1]["extras"])
         self.assertNotIn(
@@ -10371,10 +10502,9 @@ class TestDataExportOverlay(unittest.TestCase):
             MeshConvert.data_export_channel(gltf, "animation"), {"from": "module"}
         )
         MeshConvert.overlay_data_export(gltf, {"lightmaps": {"from": "overlay"}})
-        self.assertEqual(
-            MeshConvert.data_export_channel(gltf, "lightmaps"), {"from": "overlay"}
-        )
-        self.assertIn("lightmaps", gltf["nodes"][3]["extras"])
+        self.assertEqual(SceneRecords.glb_held(gltf)["lightmaps"], {"from": "overlay"})
+        written = SceneRecords.glb_dump(gltf)["nodes"][3]["extras"]
+        self.assertEqual(json.loads(written["lightmaps"]), {"from": "overlay"})
         native = {  # a native glTF export: the scene's roots are the file's
             "nodes": [
                 {"name": "Module", "children": [1]},
@@ -10402,14 +10532,14 @@ class TestDataExportOverlay(unittest.TestCase):
         MeshConvert.overlay_data_export(modules, {"audio": {"from": "overlay"}})
         self.assertEqual(modules["nodes"][3]["name"], "data_export")
         self.assertEqual(modules["scenes"][0]["nodes"], [0, 2, 3])
-        self.assertEqual(MeshConvert.data_export_channel(modules, "audio"), {"from": "overlay"})
+        self.assertEqual(SceneRecords.glb_held(modules)["audio"], {"from": "overlay"})
 
     def test_the_root_level_is_the_scenes_roots_or_the_converters_children(self):
-        """``_Sidecar._root_level_nodes``: the scene roots, a converter's
+        """``SceneRecords.glb_root_level``: the scene roots, a converter's
         ``RootNode`` standing for its children; with no scene, every node no
         node parents; with several scenes, every scene's roots. Added:
         2026-11-08"""
-        level = MeshConvert._sidecar._root_level_nodes
+        level = SceneRecords.glb_root_level
         unscened = {
             "nodes": [
                 {"name": "Module", "children": [1]},
@@ -10443,7 +10573,8 @@ class TestDataExportOverlay(unittest.TestCase):
         self.assertIsNone(MeshConvert.data_export_channel(gltf, shots))
         MeshConvert.overlay_data_export(gltf, {shots: {"from": "overlay"}})
         self.assertNotIn(shots, gltf["nodes"][0]["extras"])
-        self.assertIn(shots, gltf["nodes"][1]["extras"])
+        self.assertEqual(gltf["extras"][shots], {"from": "overlay"})
+        self.assertIn(shots, SceneRecords.glb_dump(gltf)["nodes"][1]["extras"])
 
     def test_none_clears_a_channel_and_leaves_the_rest(self):
         gltf = {
@@ -10468,9 +10599,7 @@ class TestDataExportOverlay(unittest.TestCase):
         MeshConvert.overlay_data_export(gltf, {"render_effects": {"tracks": []}})
         self.assertEqual(gltf["nodes"][1]["name"], MeshConvert.DATA_EXPORT_NODE)
         self.assertEqual(gltf["scenes"][0]["nodes"], [0, 1])
-        self.assertEqual(
-            MeshConvert.data_export_channel(gltf, "render_effects"), {"tracks": []}
-        )
+        self.assertEqual(SceneRecords.glb_held(gltf)["render_effects"], {"tracks": []})
 
     def test_the_preview_channels_describe_one_effect_on_one_clip(self):
         keys = [(0, 0.0), (10, 1.0), (20, 0.0)]
@@ -13615,6 +13744,73 @@ class TestStrippedPathsReachTheGlb(unittest.TestCase):
             self.assertTrue(all("bufferView" in image for image in images), images)
 
 
+@unittest.skipUnless(_FBX2GLTF, "FBX2glTF is not installed; this test downloads nothing")
+class TestTheConversionCarriesTheSounds(unittest.TestCase):
+    """``fbx_to_glb`` carries the sounds the ``audio`` record's cues play
+    inside its own edit session: from the FBX where it embeds them, read
+    through a scratch folder that is gone when the conversion returns, else
+    from the host's ``track_files``; its report names what rode. Added:
+    2026-12-05"""
+
+    AUDIO = {
+        "version": SceneRecords.AUDIO.version,
+        "cues": [{"clip": "Take 001", "sound": "beep.wav", "time": 0.0, "offset": 0.0, "stop": 1.0}],
+    }
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="meshconvert_sounds_")
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.sound = os.path.join(self.tmp, "beep_src.wav")
+        with open(self.sound, "wb") as fh:
+            fh.write(b"RIFF....WAVE beep")
+        self.fbx = build_stingray_fbx(
+            os.path.join(self.tmp, "src.fbx"), {}, records={SceneRecords.AUDIO.key: self.AUDIO}
+        )
+
+    def _riding(self, glb):
+        edit = MeshConvert.GlbEdit.read(glb)
+        (view,) = [v for v in edit.gltf["bufferViews"] if v.get("name") == "beep.wav"]
+        start = view.get("byteOffset", 0)
+        media = edit.gltf["extras"][SceneRecords.AUDIO.key].get("media") or {}
+        return bytes(edit.bin_data[start : start + view["byteLength"]]), sorted(media)
+
+    def test_the_hosts_sound_rides_the_converted_glb(self):
+        asked = []
+
+        def track_files(ids):
+            asked.append(list(ids))
+            return [("beep.wav", self.sound)] if "beep" in ids else []
+
+        report = {}
+        glb = MeshConvert.fbx_to_glb(
+            self.fbx, auto_install=False, prompt=False, lightmaps=False,
+            track_files=track_files, report=report,
+        )
+        self.assertEqual(report["sounds"], {"carried": ["beep.wav"], "missing": []})
+        self.assertEqual(asked, [["beep"]])
+        self.assertEqual(self._riding(glb), (b"RIFF....WAVE beep", ["beep.wav"]))
+
+    def test_the_fbxs_own_sound_rides_and_its_scratch_is_gone(self):
+        FbxMedia.embed(self.fbx, files=[("beep.wav", self.sound)])
+        extract = FbxMedia.extract
+        scratch = []
+
+        def spy(path, dest, names=None):
+            if "beep.wav" in (names or ()):
+                scratch.append(dest)
+            return extract(path, dest, names)
+
+        report = {}
+        with patch.object(FbxMedia, "extract", side_effect=spy):
+            glb = MeshConvert.fbx_to_glb(
+                self.fbx, auto_install=False, prompt=False, lightmaps=False, report=report
+            )
+        self.assertEqual(report["sounds"], {"carried": ["beep.wav"], "missing": []})
+        self.assertEqual(self._riding(glb), (b"RIFF....WAVE beep", ["beep.wav"]))
+        self.assertEqual(len(scratch), 1)
+        self.assertFalse(os.path.exists(scratch[0]), scratch[0])
+
+
 class TestBakedLightsLeaveTheGlb(unittest.TestCase):
     """A lightmapped GLB ships no ``KHR_lights_punctual`` lights.
 
@@ -13668,6 +13864,8 @@ class TestBakedLightsLeaveTheGlb(unittest.TestCase):
         self.assertNotIn("KHR_lights_punctual", gltf.get("extensionsUsed") or [])
         for node in gltf["nodes"]:
             self.assertNotIn("KHR_lights_punctual", node.get("extensions") or {})
+        # The light's node stays; the record this file states in its root, as
+        # a file written before the node held them, stays there: no carrier.
         self.assertEqual([n["name"] for n in gltf["nodes"]], ["KEY", "ROOM"])
 
     def _animated(self):

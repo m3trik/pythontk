@@ -2152,7 +2152,7 @@ class TestPreviewViewerLive(unittest.TestCase):
     ):
         """A GLB whose material wears a BAKED map, built by the real applier.
 
-        Hand-writing `extras.lightmaps` would test the page against a
+        Hand-writing `data_export.lightmaps` would test the page against a
         fixture rather than against the pipeline, and the whole point of these
         assertions is that the two agree. So the record rides the
         `data_export` carrier exactly as an FBX delivers it and
@@ -3796,10 +3796,67 @@ class TestPreviewViewerLive(unittest.TestCase):
                 [views, names],
             )
 
+        # The records a file holds (recordsOf, SceneRecords.glb_held's twin):
+        # its scene carrier's -- at the scene's root, a converter's RootNode
+        # standing for its children, never a module's under a group -- each
+        # parsed from its text, else the root's of a file written before; a
+        # handoff on the node is no record, so the root's handoff stands.
+        records = ptk.SceneRecords.glb_records()
+        shot = {"version": ptk.SceneRecords.SHOTS.version, "shots": []}
+        lit = {"version": ptk.SceneRecords.LIGHTMAPS.version, "objects": []}
+        handoff = {"version": 3, "instructions": "Read me."}
+        docs = [
+            {  # converted: RootNode's child, beside a module's grouped carrier
+                "scenes": [{"nodes": [0]}],
+                "nodes": [
+                    {"name": "RootNode", "children": [1, 2]},
+                    {"name": "Module", "children": [3]},
+                    {"name": "data_export", "extras": {"animation": json.dumps(shot)}},
+                    {"name": "data_export", "extras": {"lightmaps": json.dumps(lit)}},
+                ],
+            },
+            {  # native: the node over a released root copy, its handoff no record
+                "scenes": [{"nodes": [0]}],
+                "nodes": [{"name": "data_export", "extras": {
+                    "animation": json.dumps(shot), "lightmaps": "not json", "handoff": "{}",
+                }}],
+                "extras": {"animation": {"version": 1}, "handoff": handoff},
+            },
+            {"nodes": [{"name": "box"}], "extras": {"lightmaps": lit}},  # released
+            {"nodes": [{"name": "NS:data_export", "extras": {"animation": json.dumps(shot)}}]},
+        ]
+        expected_records = [
+            {k: v for k, v in ptk.SceneRecords.glb_held(doc).items() if k in {s.key for s in records}}
+            for doc in docs
+        ]
+
+        def held(_server, page):
+            return page.evaluate(
+                """async ([docs, keys]) => {
+                  const m = await import(new URL('kernel/extras.js', document.baseURI).href);
+                  return docs.map((doc) => {
+                    const all = m.recordsOf(doc);
+                    return {
+                      records: Object.fromEntries(Object.entries(all).filter(([k]) => keys.includes(k))),
+                      handoff: all.handoff ?? null,
+                    };
+                  });
+                }""",
+                [docs, [s.key for s in records]],
+            )
+
         found = self._load(
             self._lightmapped_glb(),
-            then=lambda server, page: {**resolve(server, page), "media": media(server, page)},
+            then=lambda server, page: {
+                **resolve(server, page), "media": media(server, page), "held": held(server, page),
+            },
         )
+        self.assertEqual([h["records"] for h in found["held"]], expected_records)
+        self.assertEqual(
+            expected_records,
+            [{"animation": shot}, {"animation": shot, "lightmaps": "not json"}, {"lightmaps": lit}, {}],
+        )
+        self.assertEqual(found["held"][1]["handoff"], handoff)
         self.assertEqual(found["resolved"], expected)
         # The media join too: by file name on both sides, lower-cased, a tie
         # holding neither (GlbMedia.view).
@@ -5428,7 +5485,7 @@ class TestPreviewViewerLive(unittest.TestCase):
         The ramp is authored so the arithmetic is checkable: alpha rises 0 -> 1
         over frames 0-60 at 30fps, i.e. exactly ``clip_time / 2``.
 
-        *manifest=False* strips ``extras.animation`` after the fact, which
+        *manifest=False* strips ``data_export.animation`` after the fact, which
         is the proof that the fade is carried by the file's OWN animation
         channels and by nothing else. *mode* gives the material an authored
         ``alphaMode``; *legacy* rewrites the file as the build before
@@ -5994,7 +6051,7 @@ export default function probe(viewer) {
 
         The page plays the deliverable's KHR_animation_pointer channels -- the
         same bytes any extension-aware viewer plays -- by handing them to the
-        mixer as ordinary keyframe tracks. With `extras.animation` gone
+        mixer as ordinary keyframe tracks. With `data_export.animation` gone
         there is no side block to fall back on, so a fade that still plays can
         only have come from the animation itself.
         """

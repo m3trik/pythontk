@@ -29,6 +29,18 @@ class AudioUtils(HelpMixin):
 
     PLAYABLE_EXTENSIONS = {".wav", ".aif", ".aiff"}
     SOURCE_EXTENSIONS = PLAYABLE_EXTENSIONS | {".mp3", ".ogg", ".m4a", ".flac"}
+    #: The media type of a sound file of each of :attr:`SOURCE_EXTENSIONS`
+    #: (IANA's names), stated where a container has no slot for a sound and
+    #: says what its bytes are (a GLB's bufferView: ``GlbMedia``).
+    MEDIA_TYPES = {
+        ".wav": "audio/wav",
+        ".aif": "audio/aiff",
+        ".aiff": "audio/aiff",
+        ".mp3": "audio/mpeg",
+        ".ogg": "audio/ogg",
+        ".m4a": "audio/mp4",
+        ".flac": "audio/flac",
+    }
 
     @classmethod
     def resolve_ffmpeg(

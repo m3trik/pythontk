@@ -72,6 +72,13 @@ class GlbEdit:
         #: I/O at all -- which is the usual case for the alpha repair that
         #: runs after every single conversion.
         self.dirty = False
+        #: Whether :meth:`write` puts the records the session holds in the
+        #: root ``extras`` on the scene's carrier node, as a delivered GLB
+        #: holds them (``SceneRecords.glb_dump``). ``False`` writes the
+        #: document as it stands: a session read with ``records=False``, or a
+        #: file written before the node held them -- its handoff names them
+        #: in the root, and nothing moves a delivered file's records.
+        self.records_to_node = True
         #: Set by :meth:`replace_rest`. Forces the writer down the
         #: full-rewrite path: after a BIN repack the JSON usually SHRINKS,
         #: and the in-place fast path would write the new JSON while
@@ -541,8 +548,17 @@ class GlbEdit:
         return edit
 
     @classmethod
-    def read(cls, glb_path: str) -> "GlbEdit":
+    def read(cls, glb_path: str, records: bool = True) -> "GlbEdit":
         """Parse a GLB's container and JSON chunk into an open edit session.
+
+        The scene's records, which the file holds on its ``data_export`` node
+        as JSON text, are lifted into the document's root ``extras`` as
+        objects (``SceneRecords.glb_load``), where every pass reads and edits
+        them; :meth:`write` puts them back. A file written before the node
+        held them states them in its root and keeps them there
+        (:attr:`records_to_node`). *records* ``False`` reads the JSON chunk as
+        the file holds it, and writes it so (a reader showing the file
+        itself).
 
         The single owner of GLB container parsing for this class — the JSON
         chunk is what every repair here edits, and re-deriving the offsets per
@@ -581,8 +597,20 @@ class GlbEdit:
             if len(payload) < chunk0_len:
                 raise ValueError(f"Malformed GLB: truncated JSON chunk ({glb_path})")
             gltf = json.loads(payload.decode("utf-8"))
+        released = False
+        if records:
+            from pythontk.core_utils.engines.scene_export.scene_records import (
+                SceneRecords,
+            )
 
-        return cls(glb_path, version_bytes, gltf, chunk0_len)
+            root = gltf.get("extras")
+            stated = isinstance(root, dict) and any(
+                spec.key in root for spec in SceneRecords.glb_records()
+            )
+            released = not SceneRecords.glb_load(gltf) and stated
+        edit = cls(glb_path, version_bytes, gltf, chunk0_len)
+        edit.records_to_node = records and not released
+        return edit
 
     @staticmethod
     def write(edit: "GlbEdit") -> None:
@@ -609,9 +637,16 @@ class GlbEdit:
         write that fails part way (a full disk) leaves the GLB as it was,
         never truncated.
         """
+        from pythontk.core_utils.engines.scene_export.scene_records import (
+            SceneRecords,
+        )
         from pythontk.file_utils._file_utils import FileUtils
 
-        new_json = json.dumps(edit.gltf, separators=(",", ":")).encode("utf-8")
+        # The records on the scene's carrier node, as JSON text: the file's
+        # shape (``SceneRecords.glb_dump``), whatever the session edited --
+        # a file written before keeps its own (:attr:`records_to_node`).
+        doc = SceneRecords.glb_dump(edit.gltf) if edit.records_to_node else edit.gltf
+        new_json = json.dumps(doc, separators=(",", ":")).encode("utf-8")
 
         if len(new_json) <= edit.json_len and not edit.rest_dirty:
             new_json += b" " * (edit.json_len - len(new_json))

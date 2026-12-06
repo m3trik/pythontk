@@ -269,7 +269,7 @@ export const viewer = {
    */
   descriptionAt() { return shotDescription(); },
   /**
-   * Play a clip by name (the names `extras.animation` lists, which are the
+   * Play a clip by name (the names the `animation` record lists, which are the
    * DCC's shot names on a shot-split deliverable). Returns whether it matched.
    */
   playClip(name) {

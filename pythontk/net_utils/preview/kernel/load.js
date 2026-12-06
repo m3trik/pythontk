@@ -24,7 +24,7 @@ import { refreshMenus } from './menus.js';
 import { current, disposeModel, layout, loader, measureBounds, setModel } from './model.js';
 import { composite, setParts } from './parts.js';
 import { disposeProbe, loadProbe, releaseProbe, useProbe } from './probe.js';
-import { staleBlocks } from './extras.js';
+import { recordsOf, staleBlocks } from './extras.js';
 import { BLOCKS, HANDOFF } from './records.js';
 import { readExtras, readRenderingPolicy, scene } from './scene.js';
 import { glbJsonBytes, measureModel, setSpecs, showSpecs } from './specs.js';
@@ -156,7 +156,7 @@ export async function load(sources, version) {
   // (see measureModel). Local, not module state: a newer load can start while
   // this one awaits, and must not clear what this one found.
   const issues = [];
-  for (const part of loaded) issues.push(...staleBlocks(part.gltf.parser?.json?.extras, BLOCKS));
+  for (const part of loaded) issues.push(...staleBlocks(recordsOf(part.gltf.parser?.json), BLOCKS));
   // Before setupAnimation: the mixer binds a clip's tracks when its action is
   // created, so tracks added afterwards would never be played.
   const animated = { tracks: 0, materials: 0 };

@@ -18,7 +18,7 @@ captured -- once the highlight pass has drawn the bake's lights into it, the
 image without them beside it and complete copies of it for groups of
 receivers -- every length in meters, +Y up (the frame,
 ``SceneRecords.FRAME``). One layout, two containers: an FBX carries it on its
-``data_export`` carrier, a GLB as it stands in its root ``extras``
+``data_export`` carrier, a GLB as it stands on its own (the same text)
 (``RecordSpec.glb_verbatim``), the files it names riding each as media
 (``SceneRecords.GLB_MEDIA``).
 

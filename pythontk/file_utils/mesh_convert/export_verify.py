@@ -952,8 +952,8 @@ class ExportVerifier(_ExportVerifierInternal):
         """Every shot the GLB's ``animation`` record names plays the glTF
         animation of its clip's name -- the join every reader of the GLB
         makes (the record rides it as it stands). Read off the GLB alone, as
-        a viewer reads it: its root extras' copy (a converted carrier's is
-        none a viewer reads); a record a reader refuses FAILs with its cure,
+        a viewer reads it: its ``data_export`` node's copy (a converter's
+        nested copy is none a viewer reads); a record a reader refuses FAILs with its cure,
         its shots unread."""
         name = "glb_shot_clips"
         if self.reader is None:
@@ -969,7 +969,8 @@ class ExportVerifier(_ExportVerifierInternal):
         if refused:
             return [Finding(FAIL, name, refusal) for refusal in refused]
         if not isinstance(record, dict):
-            return [Finding(SKIP, name, f"no extras.{SceneRecords.SHOTS.key} record")]
+            where = SceneRecords.glb_address(SceneRecords.SHOTS.key)
+            return [Finding(SKIP, name, f"no {where} record")]
         shots = [
             str(s["clip"])
             for s in record.get("shots") or []
@@ -992,7 +993,7 @@ class ExportVerifier(_ExportVerifierInternal):
         ``GlobalSettings`` time mode): the record states it for a reader of a
         format that holds none (a GLB's), and a reader of the FBX uses the
         file's -- so the two must be one rate. Each record read -- the
-        sidecar's, the GLB's as a viewer reads it (its root extras' copy) --
+        sidecar's, the GLB's as a viewer reads it (its node's copy) --
         is held to it; one a reader refuses FAILs with its cure, its rate
         unread."""
         name = "animation_rate"

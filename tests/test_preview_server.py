@@ -759,7 +759,7 @@ class PreviewServerTestCase(unittest.TestCase):
         self.assertIn("published?.environment?.probeIntensity", page)
         self.assertEqual(policy["environment"]["source"], "probe")
         probe_rule = rows["environment"]
-        self.assertIn(f"extras.{SceneRecords.LIGHTMAPS.key}.probe", probe_rule)
+        self.assertIn(f"data_export.{SceneRecords.LIGHTMAPS.key}.probe", probe_rule)
         for term in (
             "bufferView",
             "box-projected",
@@ -794,18 +794,24 @@ class PreviewServerTestCase(unittest.TestCase):
         self.assertIn("function readRenderingPolicy(gltf)", page)
         self.assertIn("readExtras(gltf, HANDOFF)?.rendering", page)
         # ONE read for every block the page reads (handoff, lightmaps,
-        # animation, the rigs): the root extras, under the record's key, in
-        # the schema the page reads -- a block of another schema is read by no
-        # branch of its own, and the load says so once per block.
+        # animation, the rigs): the records the file holds -- its data_export
+        # node's, else the root extras of a file released before the node
+        # held them (recordsOf, SceneRecords.glb_held's twin) -- under the
+        # record's key, in the schema the page reads: a block of another
+        # schema is read by no branch of its own, and the load says so once
+        # per block.
         self.assertEqual(page.count("export function readBlock("), 1)
+        self.assertEqual(page.count("export function recordsOf("), 1)
         self.assertIn("value.version === block.version", page)
-        self.assertIn("staleBlocks(part.gltf.parser?.json?.extras, BLOCKS)", page)
+        self.assertIn("staleBlocks(recordsOf(part.gltf.parser?.json), BLOCKS)", page)
         self.assertIn("is not the v${block.version} this page reads -- ${cure}", page)
         # A past version's cure names the release that writes the one read (rule 6).
         self.assertIn("`export the delivery again${block.since ? ` with ${block.since} or later` : ''}`", page)
         # A block key a record was renamed from is said too, from the
         # declarations' own list (records.js), never a silent unlit load.
-        self.assertIn("import { GLB_MEDIA, RETIRED_BLOCK_KEYS } from './records.js';", page)
+        self.assertIn(
+            "import { CARRIER, GLB_MEDIA, RECORDS, RETIRED_BLOCK_KEYS } from './records.js';", page
+        )
         self.assertIn("is a retired block -- re-export the file", page)
         # The page's table of blocks is the declarations' own (records.js).
         for spec in (*SceneRecords.glb_records(), SceneRecords.HANDOFF):

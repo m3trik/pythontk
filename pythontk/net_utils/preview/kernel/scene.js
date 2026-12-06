@@ -7,7 +7,7 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
-import { readBlock } from './extras.js';
+import { readBlock, recordsOf } from './extras.js';
 import { HANDOFF } from './records.js';
 
 export const renderer = new THREE.WebGLRenderer({ antialias: true });
@@ -127,10 +127,10 @@ export const POLICY_FALLBACK = Object.freeze({
 });
 export let policy = { ...POLICY_FALLBACK };
 
-// One block of a loaded file (extras.js's readBlock): the root `extras`,
-// where every producer writes it. *block* is a records.js entry.
+// One block of a loaded file (extras.js's readBlock over recordsOf): its
+// data_export node's, else its root `extras`'. *block* is a records.js entry.
 export function readExtras(gltf, block) {
-  return readBlock(gltf.parser?.json?.extras, block);
+  return readBlock(recordsOf(gltf.parser?.json), block);
 }
 
 // Reads `extras.handoff.rendering`, written by MeshConvert.embed_glb_handoff.

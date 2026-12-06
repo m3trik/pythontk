@@ -749,9 +749,6 @@ class _Highlights:
         static = os.path.join(store.dir_path(), os.path.basename(fbx))
         return static if FbxMedia.drop_takes(fbx, static)["takes"] else fbx
 
-    #: The root FBX2glTF puts every converted scene under; not the scene's.
-    _CONVERTER_ROOT: str = "RootNode"
-
     def _highlight_receivers(
         self,
         gltf: Dict[str, Any],
@@ -796,7 +793,7 @@ class _Highlights:
                 str(nodes[i].get("name") or "")
                 for i in reversed(self._mc._media.node_lineage(parents, index))
             ]
-            if len(lineage) > 1 and lineage[0] == self._CONVERTER_ROOT:
+            if len(lineage) > 1 and lineage[0] == SceneRecords.GLB_CONVERTER_ROOT:
                 lineage = lineage[1:]
             out[votes.index(max(votes))].append({"name": lineage[-1], "hierarchy": lineage})
         return out

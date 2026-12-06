@@ -3,8 +3,8 @@
 """Lightmaps: carry a host DCC's committed bake into the GLB deliverable.
 
 One layout, two containers: the GLB carries the ``lightmaps`` record as the
-FBX's carrier holds it, in its root ``extras``, and every file the record
-names -- each object's map, the probe, the probe's highlight copies -- as the
+FBX's carrier holds it, on its own ``data_export`` node, and every file the
+record names -- each object's map, the probe, the probe's highlight copies -- as the
 bufferView named by that file (``SceneRecords.GLB_MEDIA``). Nothing is bound
 to a material and nothing is cloned: a reader resolves each entry to its node
 in the file's own scene by the one rule (``_Media.resolve_entries``)
@@ -143,7 +143,7 @@ class _Lightmaps:
         )
         # Where the record lights anything here, its probe and copies ride.
         if self.lit_nodes(gltf):
-            where = f"extras.{SceneRecords.LIGHTMAPS.key}"
+            where = SceneRecords.glb_address(SceneRecords.LIGHTMAPS.key)
             problems += [
                 f"{where} names {name}, which rides no bufferView"
                 for name in probes
@@ -276,8 +276,8 @@ class _Lightmaps:
             record = self._mc.glb_record(gltf, SceneRecords.LIGHTMAPS)
             if not record:
                 return []
-            # The record as it stands, under its key in the root extras: one
-            # layout, two containers (``RecordSpec.glb_verbatim``). Before
+            # The record as it stands, under its key (the file's data_export
+            # node, GlbEdit.write): one layout, two containers. Before
             # the files, which a pass that draws the probe renames on it.
             record = SceneRecords.put_glb_block(gltf, SceneRecords.LIGHTMAPS, record)
             edit.dirty = True
@@ -504,7 +504,7 @@ class _Lightmaps:
                 drawn = None
             if drawn:
                 # The record names the drawn files from now on (as the FBX's
-                # does once its own pass ran): in place, the root extras' own.
+                # does once its own pass ran): in place, the file's own.
                 record["probe"] = drawn["record"]["probe"]
                 files = list(drawn["files"])
         if not files:

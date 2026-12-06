@@ -27,6 +27,7 @@ from typing import (
     Any,
     Callable,
     Dict,
+    Iterable,
     List,
     Mapping,
     Optional,
@@ -298,6 +299,7 @@ class _Fbx2Gltf:
         hdr_codec: Any = None,
         lights: Optional[Sequence[Mapping[str, Any]]] = None,
         strip_lights: bool = True,
+        track_files: Optional[Callable[[List[str]], Iterable[Tuple[str, str]]]] = None,
     ) -> str:
         src_abs = os.path.abspath(src)
         if not os.path.isfile(src_abs):
@@ -871,9 +873,8 @@ class _Fbx2Gltf:
                             a.get("name") for a in edit.gltf.get("animations") or []
                         }
                         logger.info(
-                            "Animation: the %s record in extras.%s: %d shot(s), "
+                            "Animation: the %s record: %d shot(s), "
                             "%d with a clip of their name, at %s fps.",
-                            SceneRecords.SHOTS.key,
                             SceneRecords.SHOTS.key,
                             len(shots),
                             len(shots & clips),
@@ -896,10 +897,31 @@ class _Fbx2Gltf:
                     if carried:
                         edit.dirty = True
                         logger.info(
-                            "Records: %s carried into the root extras as the "
-                            "FBX holds them.",
+                            "Records: %s carried into the GLB as the FBX "
+                            "holds them.",
                             ", ".join(carried),
                         )
+                # The sounds the carried audio record's cues play, as the FBX
+                # embeds them, else as the host resolves them: each the
+                # bufferView named by its file, the record's digests restated
+                # from what rode -- one record, the same in each container.
+                store = TempArtifacts("glb_sounds", policy="scoped")
+                try:
+                    sounds = self._mc._media.embed_sounds(
+                        edit, src_abs, track_files, store.dir_path()
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("GLB sounds skipped: %s", exc)
+                else:
+                    if report is not None:
+                        report["sounds"] = sounds
+                    if sounds["carried"]:
+                        logger.info(
+                            "Sounds: %d the cues play, in the file.",
+                            len(sounds["carried"]),
+                        )
+                finally:
+                    store.cleanup(force=True)
                 # The LOD groups in MSFT_lod, after every pass that binds by
                 # name in the node tree (lightmaps, articulation, fades, the
                 # manifest, the record carry): it takes the lower levels out of

@@ -3,7 +3,7 @@
 """The ``lightmaps`` record's declared shape, held to its producers.
 
 :class:`LightmapRecord` (the record on a deliverable's ``data_export``
-carrier, and, from version 3, a GLB's ``extras.lightmaps`` as it stands) is a
+carrier, and, from version 3, a GLB's ``data_export.lightmaps`` as it stands) is a
 typed :class:`~pythontk.SchemaSpec` declaration: the types another language
 reads a file through are generated from it. :class:`TestTheGlbCarriesTheRecordShape`
 holds the record a GLB carries as it stands to the same shape. Each must admit exactly what every

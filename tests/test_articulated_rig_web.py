@@ -596,7 +596,7 @@ class TestApplyGlbArticulation(unittest.TestCase):
                 edit, ptk.HandoffRecord.block("glb", [], {"application": "maya"})
             )
         report = MeshConvert.verify_glb(path)
-        where = f"extras.{ptk.SceneRecords.ARTICULATION.key}: "
+        where = f"data_export.{ptk.SceneRecords.ARTICULATION.key}: "
         notes = [n for n in report["notes"] if n.startswith(where)]
         said = "\n".join(notes)
         self.assertEqual(len(notes), 3, report["notes"])
@@ -619,7 +619,7 @@ class TestApplyGlbArticulation(unittest.TestCase):
                 edit, ptk.HandoffRecord.block("glb", [], {"application": "maya"})
             )
         report = MeshConvert.verify_glb(path)
-        where = f"extras.{ptk.SceneRecords.ARTICULATION.key}: "
+        where = f"data_export.{ptk.SceneRecords.ARTICULATION.key}: "
         self.assertEqual([n for n in report["notes"] if n.startswith(where)], [])
 
     def test_the_handoff_names_the_record(self):
@@ -636,7 +636,7 @@ class TestApplyGlbArticulation(unittest.TestCase):
             )
         handoff = MeshConvert.read_glb_handoff(path)
         record = ptk.SceneRecords.ARTICULATION
-        (row,) = [r for r in handoff["assembly"] if r["data"] == [f"extras.{record.key}"]]
+        (row,) = [r for r in handoff["assembly"] if r["data"] == [f"data_export.{record.key}"]]
         self.assertEqual(row["part"], record.key)
         self.assertEqual(row["spec"], record.assembly_for(carried))
 

@@ -7,7 +7,7 @@ Every FBX, GLB and USD a scene exports states each fact once, in the terms of th
 ## The rule
 
 - **One statement per fact,** in the terms of the open standard that states it whole: glTF 2.0 for what a delivery carries, UsdLux for a light (glTF's one light extension has no area light, exposure or color temperature). Where no standard states a fact whole, one record of ours, declared in pythontk.
-- **Each container in its own native form:** written from the statement where that form is the statement's own standard (UsdLux in a USD, glTF materials in a GLB), by the host's own exporter where it is another (an FBX light). Records of ours ride the FBX's user properties (the node `data_export`), the GLB's root `extras` and a USD delivery's `data_export` prim, defined in the root layer of its one `.usdz` package over the host's layer; a bare USD layer carries none.
+- **Each container in its own native form:** written from the statement where that form is the statement's own standard (UsdLux in a USD, glTF materials in a GLB), by the host's own exporter where it is another (an FBX light). Records of ours ride the FBX's user properties and the GLB's node extras (the node `data_export` in each) and a USD delivery's `data_export` prim, defined in the root layer of its one `.usdz` package over the host's layer; a bare USD layer carries none.
 - **One frame.** A record whose version is in the frame (`x-in-frame` in the schema) states its values in meters, right-handed with +Y up and +Z forward, angles in radians, rotations as a unit quaternion (x, y, z, w), times in seconds and colors in linear Rec.709 (glTF 2.0's frame). Any other states its units in its assembly and what departs in its *Frame* cell (`x-outside-frame`), and moves into the frame at its next version. A statement in a standard's terms keeps that standard's units (UsdLux: nits, stops, kelvin, degrees); a writer into a container with units of its own (a USD stage's `metersPerUnit`) converts at the writer.
 - **One version a reader reads.** A record or block of another version is refused, with a warning, and the file is re-exported; no reader keeps a branch for an older shape.
 
@@ -19,7 +19,7 @@ Every FBX, GLB and USD a scene exports states each fact once, in the terms of th
 | materials | literal glTF (the `materials` record) | the record | the GLB's own materials | UsdPreviewSurface networks, written from the record (`UsdMaterials`) |
 | LODs | the `lods` record names the levels | an LOD group (`FbxLODGroup`) | `MSFT_lod` | the variant set `LOD` |
 | units, up axis | the frame | `UnitScaleFactor`, reconciled at import | glTF's own | `metersPerUnit` and `upAxis`, stated |
-| every other record | the record, in the frame from its next version | a `data_export` user property | a root `extras` key | a `userProperties:` attribute of the prim `data_export` |
+| every other record | the record, in the frame from its next version | a `data_export` user property | a JSON string in the extras of the node `data_export` | a `userProperties:` attribute of the prim `data_export` |
 
 The table is the end state; until each host's exports are built to it, a host's GLB may write its own lights, and a host's USD its lights at its own conversion.
 
@@ -28,22 +28,22 @@ The table is the end state; until each host's exports are built to it, a host's 
 ## The records
 
 - **One shape per block.** `version`, its fundamentals, and anything else under `extras`; a reader ignores an extra it does not know.
-- **One key per record, in every file.** The FBX holds a record as a JSON string user property on a node named `data_export`; the GLB holds the record itself -- the same version and shape, its names resolved in the GLB's own scene -- as an object in the root `extras`, under the same key; a USD delivery holds the same JSON text as the attribute `userProperties:<key>` of the prim `data_export`, the `animation` record adding each shot's range (a USD holds no takes).
+- **One key per record, in every file.** The FBX holds a record as a JSON string user property on a node named `data_export`; the GLB holds the record itself -- the same version and shape, its names resolved in the GLB's own scene -- as the same JSON string in the extras of its node `data_export`, under the same key; a USD delivery holds the same JSON text as the attribute `userProperties:<key>` of the prim `data_export`, the `animation` record adding each shot's range (a USD holds no takes).
 - **One transport.** An animated value rides, in an FBX, on a curve proxy per take: a transform named `<target>__<channel>`, the target by its leaf name (no path, no namespace: a reader joins a record's node or material to its curve by that leaf), carrying the `curveProxy` user property, whose `scale.x` holds the curve -- a child of the node for a node channel (visibility, opacity, highlight), of the export's carrier node for a material channel (emission, tint_r, tint_g, tint_b). A node channel plays on its proxy's parent wherever the file carries the proxy; only a track with no proxy joins a node by name, the exact name first, then the one node of its leaf, a tie never guessed; visibility steps. In a GLB it rides on the property itself, per clip, through `KHR_animation_pointer` channels, presence as a stepped scale of the node. A record animating anything else states its own carrier in its assembly.
-- **One media transport.** The files the lightmaps record names -- its maps, its probe and the probe's highlight copies -- and the shadows record names -- each plane's horizon map, silhouette and atlas -- ride a GLB that carries the record, each as the bufferView whose glTF `name` is the file's name (the audio record's sounds ride none yet). A reader joins the record's name to that view by file name, both lower-cased (str.lower, toLowerCase); two views that join one name hold neither. The bufferView's `extras.mimeType` states its bytes -- the file itself where a glTF reader reads its format, else a web encoding of it: an HDR lightmap as 8-bit sRGB (`image/png`, `image/webp`, `image/ktx2`) whose decoded linear texels times `extras.scale` (a finite positive number) are the map. An HDR probe or highlight copy rides as OpenEXR (`image/x-exr`: RGB, half float); a file written before states Radiance RGBE (`image/vnd.radiance`), which a reader still decodes. An FBX embeds each file itself, under the same name.
+- **One media transport.** The files the lightmaps record names (its maps, its probe and the probe's highlight copies), those the shadows record names (each plane's horizon map, silhouette and atlas) and the sounds the audio record's cues play ride a GLB that carries the record, each as the bufferView whose glTF `name` is the file's name. A reader joins the record's name to that view by file name, both lower-cased (str.lower, toLowerCase); two views that join one name hold neither. The bufferView's `extras.mimeType` states its bytes -- the file itself where a glTF reader reads its format, else a web encoding of it: an HDR lightmap as 8-bit sRGB (`image/png`, `image/webp`, `image/ktx2`) whose decoded linear texels times `extras.scale` (a finite positive number) are the map. An HDR probe or highlight copy rides as OpenEXR (`image/x-exr`: RGB, half float); a file written before states Radiance RGBE (`image/vnd.radiance`), which a reader still decodes. An FBX embeds each file itself, under the same name.
 - **Extensions name their readers.** A field only some readers use is optional and names them ("Read only by ..."; `x-readers` in the schema); every other reader ignores it, and its generated types leave it out.
 - **One published schema.** `scene_records.schema.json`, beside this file, states all of it as JSON Schema (draft 2020-12).
 
 | Record | In the FBX | In the GLB | In the USD | Frame | Read by | Holds |
 |---|---|---|---|---|---|---|
 | [`materials`](#materials) | `data_export.materials` v2 | -- | `data_export.userProperties:materials` v2; UsdPreviewSurface networks, written from the record (`UsdMaterials`) | from v3 | unity, glb | every material as glTF 2.0 states it, literally: a glTF document of the file's materials, textures, images (by file name) and samplers -- metal and roughness packed into one image, KHR_texture_transform, KHR_materials_unlit and KHR_materials_emissive_strength |
-| [`animation`](#animation) | `data_export.animation` v3 | `extras.animation` v3 | `data_export.userProperties:animation` v3; the stage's own time samples on one timeline, each shot's range stated in the record: OpenUSD has no takes yet (a stand-in, pythontk's upstream patch 'OpenUSD: no takes') | from v4 | unity, glb, verifier, usd | shot definitions -- per shot its clip name, the name of the file's take for it, and what a clip cannot hold: its description and its metadata -- and the scene's frame rate (a scene that animates and declares no shot states the rate alone); the clip name is the join key to the imported animation clip |
-| [`audio`](#audio) | `data_export.audio` v3 | `extras.audio` v3 | `data_export.userProperties:audio` v3; UsdMedia's SpatialAudio is the door when a consumer reads it | from v4 | unity, glb | the scene's sounds cut into cues per clip: each the sound (the delivered audio file's name), when it starts and stops in seconds from the clip's start, and where in the sound it starts; the cues are the source's, and what a Unity user adds in the model importer's Events tab is Unity's |
-| [`lightmaps`](#lightmaps) | `data_export.lightmaps` v4 | `extras.lightmaps` v4 | `data_export.userProperties:lightmaps` v4 | yes | unity, glb | per-object baked-lightmap records: map file name, scaleOffset, and the object's scene hierarchy (which tells apart objects that share a name); and the bake's reflection probe, when it captured one -- its HDR's file name, capture point and projection box -- with the bake's lights drawn in, the image without them, and copies of it for groups of receivers |
-| [`shadows`](#shadows) | `data_export.shadows` v4 | `extras.shadows` v4 | `data_export.userProperties:shadows` v4 | yes | unity, glb | shadow planes: per plane its node name, the source and contact it follows, its horizon map, the projection model's constants and its fade's terms, and its projected silhouette (an extension) |
+| [`animation`](#animation) | `data_export.animation` v3 | `data_export.animation` v3 | `data_export.userProperties:animation` v3; the stage's own time samples on one timeline, each shot's range stated in the record: OpenUSD has no takes yet (a stand-in, pythontk's upstream patch 'OpenUSD: no takes') | from v4 | unity, glb, verifier, usd | shot definitions -- per shot its clip name, the name of the file's take for it, and what a clip cannot hold: its description and its metadata -- and the scene's frame rate (a scene that animates and declares no shot states the rate alone); the clip name is the join key to the imported animation clip |
+| [`audio`](#audio) | `data_export.audio` v3 | `data_export.audio` v3 | `data_export.userProperties:audio` v3; UsdMedia's SpatialAudio is the door when a consumer reads it | from v4 | unity, glb | the scene's sounds cut into cues per clip: each the sound (the delivered audio file's name), when it starts and stops in seconds from the clip's start, and where in the sound it starts; the cues are the source's, and what a Unity user adds in the model importer's Events tab is Unity's |
+| [`lightmaps`](#lightmaps) | `data_export.lightmaps` v4 | `data_export.lightmaps` v4 | `data_export.userProperties:lightmaps` v4 | yes | unity, glb | per-object baked-lightmap records: map file name, scaleOffset, and the object's scene hierarchy (which tells apart objects that share a name); and the bake's reflection probe, when it captured one -- its HDR's file name, capture point and projection box -- with the bake's lights drawn in, the image without them, and copies of it for groups of receivers |
+| [`shadows`](#shadows) | `data_export.shadows` v4 | `data_export.shadows` v4 | `data_export.userProperties:shadows` v4 | yes | unity, glb | shadow planes: per plane its node name, the source and contact it follows, its horizon map, the projection model's constants and its fade's terms, and its projected silhouette (an extension) |
 | [`lods`](#lods) | `data_export.lods` v1 | -- | `data_export.userProperties:lods` v1; the variant set `LOD` | from v2 | unity | LOD groups: per group its node name, its level nodes (LOD0, the most detailed, first) and each level's switch height, a fraction of the screen's height, the last the cull |
-| [`articulation`](#articulation) | `data_export.articulation` v2 | `extras.articulation` v2 | `data_export.userProperties:articulation` v2; UsdPhysics joints (in its degrees, converted at the writer) are the door when a consumer reads it | from v3; until then its channels' rotations and their limits, in degrees | unity, glb | articulated rigs: per rig its joints (node name, parent joint, rest translate and rotation, the anchor frame its channels turn and slide in, rotate order, channels with limits and grab weights) and the parts a hand grabs, each with the joint it rides -- in meters |
-| [`render_effects`](#render_effects) | `data_export.render_effects` v2 | `extras.render_effects` v2 | `data_export.userProperties:render_effects` v2 | from v3 | unity, glb, verifier | which nodes carry an animated render effect -- 'visibility', 'opacity', 'highlight' with its color stops 'highlight_color' and 'highlight_color_dim' -- and which materials an animated 'emission'; each curve rides the file's animated-value transport, per clip |
+| [`articulation`](#articulation) | `data_export.articulation` v2 | `data_export.articulation` v2 | `data_export.userProperties:articulation` v2; UsdPhysics joints (in its degrees, converted at the writer) are the door when a consumer reads it | from v3; until then its channels' rotations and their limits, in degrees | unity, glb | articulated rigs: per rig its joints (node name, parent joint, rest translate and rotation, the anchor frame its channels turn and slide in, rotate order, channels with limits and grab weights) and the parts a hand grabs, each with the joint it rides -- in meters |
+| [`render_effects`](#render_effects) | `data_export.render_effects` v2 | `data_export.render_effects` v2 | `data_export.userProperties:render_effects` v2 | from v3 | unity, glb, verifier | which nodes carry an animated render effect -- 'visibility', 'opacity', 'highlight' with its color stops 'highlight_color' and 'highlight_color_dim' -- and which materials an animated 'emission'; each curve rides the file's animated-value transport, per clip |
 | [`handoff`](#handoff) | `data_export.handoff` v3 | `extras.handoff` v3 | `data_export.userProperties:handoff` v3 | from v4 | glb, unity | the standalone-reader contract: the approved scene part by part and the lighting it was approved under |
 
 ## materials
@@ -268,7 +268,7 @@ Shot definitions -- per shot its clip name, the name of the file's take for it, 
 
 ### In the FBX: `data_export.animation`, version 3
 
-The animation is the file's takes, one per shot, each named after its shot and spanning its range on the timeline; a file with no shots carries one take of the whole timeline, and a record with no shots stating its rate (none when nothing is animated). Each shot joins its take by 'clip', the take's name: 'description' says what it shows and 'metadata' is the key/value data its author wrote for it (the Shot Manifest's keys; the tools' bookkeeping stays in the scene). 'fps' is the scene's frame rate, for a reader of a format that holds none (a glTF, whose animations are in seconds); a reader of one that states its own (an FBX's time mode) uses that. A USD holds one timeline and no takes: its shots play in turn on it, and its record states each shot's 'start' and 'end' in seconds there. In a GLB the record rides as it stands, under its key in the root extras, and each take is the glTF animation of its name: the takes played in turn are the whole sequence.
+The animation is the file's takes, one per shot, each named after its shot and spanning its range on the timeline; a file with no shots carries one take of the whole timeline, and a record with no shots stating its rate (none when nothing is animated). Each shot joins its take by 'clip', the take's name: 'description' says what it shows and 'metadata' is the key/value data its author wrote for it (the Shot Manifest's keys; the tools' bookkeeping stays in the scene). 'fps' is the scene's frame rate, for a reader of a format that holds none (a glTF, whose animations are in seconds); a reader of one that states its own (an FBX's time mode) uses that. A USD holds one timeline and no takes: its shots play in turn on it, and its record states each shot's 'start' and 'end' in seconds there. In a GLB the record rides as it stands, on the node 'data_export' as in the FBX, and each take is the glTF animation of its name: the takes played in turn are the whole sequence.
 
 #### AnimationRecord
 
@@ -292,9 +292,9 @@ One take of a shot, by name, and what a clip cannot hold: a shot's own takes eac
 | `start` | no | Where the take starts, in seconds on the scene's timeline (its frame over 'fps': frame 1 is 1/fps), stated only in a file that holds no takes: a USD, whose one timeline a reader cuts here, at the time code seconds times the stage's timeCodesPerSecond. Absent wherever the file's take is the timing. A stand-in until OpenUSD states takes (pythontk's upstream patch 'OpenUSD: no takes'). Read only by usd. | `0.0` |
 | `end` | no | Where the take ends, in seconds on the scene's timeline; stated with 'start'. Read only by usd. | `4.0` |
 
-### In the GLB: `extras.animation`, version 3
+### In the GLB: `data_export.animation`, version 3
 
-The record itself, as the FBX carries it: the same version and shape, its names resolved in the GLB's own scene.
+The record itself, as the FBX carries it: the same version and shape, its names resolved in the GLB's own scene, its JSON text in the extras of the node `data_export`.
 
 ## audio
 
@@ -302,7 +302,7 @@ The scene's sounds cut into cues per clip: each the sound (the delivered audio f
 
 ### In the FBX: `data_export.audio`, version 3
 
-Each cue plays its 'sound' in its 'clip' -- the file's take of that name, or the file's one take when 'clip' is empty (a file with no shots) -- from 'time' to 'stop', seconds from the clip's start, starting 'offset' seconds into the sound; a sound also ends when the clip that started it stops playing. A sound that spans several clips has a cue in each, its offset carrying on where the cut left it. The cues are the source's, rewritten at every delivery like the keys they time; what a Unity user adds in the model importer's Events tab is Unity's and stays. The sound's file rides the file as media of its own, joined to 'sound' by file name without regard to case; 'media', where the file states it, gives the SHA-256 of the bytes it carries by that name, and a same-named file found elsewhere stands in for it only when its bytes hash alike. In a GLB the record rides as it stands, under its key in the root extras, each clip the glTF animation of its name.
+Each cue plays its 'sound' in its 'clip' -- the file's take of that name, or the file's one take when 'clip' is empty (a file with no shots) -- from 'time' to 'stop', seconds from the clip's start, starting 'offset' seconds into the sound; a sound also ends when the clip that started it stops playing. A sound that spans several clips has a cue in each, its offset carrying on where the cut left it. The cues are the source's, rewritten at every delivery like the keys they time; what a Unity user adds in the model importer's Events tab is Unity's and stays. The sound's file rides the file as media of its own, joined to 'sound' by file name without regard to case; 'media', where the file states it, gives the SHA-256 of the bytes it carries by that name, and a same-named file found elsewhere stands in for it only when its bytes hash alike. In a GLB the record rides as it stands, on the node 'data_export' as in the FBX, each clip the glTF animation of its name.
 
 #### AudioRecord
 
@@ -326,9 +326,9 @@ One cue: a sound that plays in one clip, from a time of that clip to its stop.
 | `offset` | yes | Where in the sound it starts, in seconds from the sound's start: 0 for a sound heard from its beginning, more for one that began before its clip (a sound a cut between shots divides) or that its author trimmed at the head. | `0.0` |
 | `stop` | yes | When the sound stops, in seconds from the start of its clip: its end on the timeline, or the end of its clip when it runs past it. No later than the clip's end, and after 'time'. | `1.2` |
 
-### In the GLB: `extras.audio`, version 3
+### In the GLB: `data_export.audio`, version 3
 
-The record itself, as the FBX carries it: the same version and shape, its names resolved in the GLB's own scene.
+The record itself, as the FBX carries it: the same version and shape, its names resolved in the GLB's own scene, its JSON text in the extras of the node `data_export`.
 
 ## lightmaps
 
@@ -404,9 +404,9 @@ A mesh node, named as an ``objects`` entry names its object.
 | `name` | yes | The node's name as the file spells it, namespace included. |  |
 | `hierarchy` | yes | Its path from the scene root: each name from the root down, its own last. | `[]` |
 
-### In the GLB: `extras.lightmaps`, version 4
+### In the GLB: `data_export.lightmaps`, version 4
 
-The record itself, as the FBX carries it: the same version and shape, its names resolved in the GLB's own scene.
+The record itself, as the FBX carries it: the same version and shape, its names resolved in the GLB's own scene, its JSON text in the extras of the node `data_export`.
 
 ## shadows
 
@@ -488,9 +488,9 @@ Where a plane's silhouette sits in the shared silhouette atlas.
 | `texture` | yes | The atlas image's file name. |  |
 | `rect` | yes | The plane's tile in the atlas, [scale_u, scale_v, offset_u, offset_v] (uv' = uv * scale + offset), origin bottom-left: the bounds the quad's UVs already address. |  |
 
-### In the GLB: `extras.shadows`, version 4
+### In the GLB: `data_export.shadows`, version 4
 
-The record itself, as the FBX carries it: the same version and shape, its names resolved in the GLB's own scene.
+The record itself, as the FBX carries it: the same version and shape, its names resolved in the GLB's own scene, its JSON text in the extras of the node `data_export`.
 
 ## lods
 
@@ -589,9 +589,9 @@ A part a hand grabs, and the joint it rides.
 | `node` | yes | The part's node name; a runtime resolves it under its joint's node. |  |
 | `joint` | yes | The index of the joint the part rides. |  |
 
-### In the GLB: `extras.articulation`, version 2
+### In the GLB: `data_export.articulation`, version 2
 
-The record itself, as the FBX carries it: the same version and shape, its names resolved in the GLB's own scene.
+The record itself, as the FBX carries it: the same version and shape, its names resolved in the GLB's own scene, its JSON text in the extras of the node `data_export`.
 
 ## render_effects
 
@@ -645,9 +645,9 @@ One named state of a material's emission: the tint and the weight a runtime sets
 | `tint` | yes | The color the material's emission color (or map) is multiplied by in this state, linear RGB; white keeps the material's own. | `[0.0, 1.0, 0.0]` |
 | `weight` | yes | The emission's weight in this state, 0..1 (0: off). | `1.0` |
 
-### In the GLB: `extras.render_effects`, version 2
+### In the GLB: `data_export.render_effects`, version 2
 
-The record itself, as the FBX carries it: the same version and shape, its names resolved in the GLB's own scene.
+The record itself, as the FBX carries it: the same version and shape, its names resolved in the GLB's own scene, its JSON text in the extras of the node `data_export`.
 
 ## handoff
 
@@ -674,7 +674,7 @@ One part of the approved scene: where the file holds it and what it makes of the
 | Key | Required | Description | Example |
 |---|---|---|---|
 | `part` | yes | The part: 'geometry', 'materials', a record's key, or a lighting setting's name. |  |
-| `data` | yes | Where the file holds it, in its carrier's addresses ('data_export.lightmaps', 'extras.lightmaps', 'rendering.keyLight'); empty for the file's own content. | `[]` |
+| `data` | yes | Where the file holds it, in its carrier's addresses ('data_export.lightmaps', 'rendering.keyLight'); empty for the file's own content. | `[]` |
 | `spec` | yes | What the part makes of the approved scene, field by field. |  |
 
 ##### HandoffExtras
@@ -697,4 +697,4 @@ Where the file came from: provenance, never identity.
 
 ### In the GLB: `extras.handoff`, version 3
 
-The same shape, its addresses the GLB's (`extras.<key>`).
+The same shape, and the same addresses: a record's `data_export.<key>`, in the extras of the GLB's node `data_export`.

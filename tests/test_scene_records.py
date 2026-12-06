@@ -613,7 +613,7 @@ class TestContracts(SceneRecordsCase):
         self.assertIs(SR.glb_block(gltf, spec), written)
         (line,) = logs.output
         self.assertIn(
-            f"extras.{spec.key}: left out what its shape does not declare "
+            f"data_export.{spec.key}: left out what its shape does not declare "
             "(encoding, rigs[].stray).",
             line,
         )
@@ -623,6 +623,115 @@ class TestContracts(SceneRecordsCase):
         )
         self.assertEqual(older["version"], spec.version - 1)
         self.assertIsNone(SR.glb_block(gltf, spec))
+
+    def test_a_glb_file_holds_its_records_on_its_data_export_node_as_json_text(self):
+        """``glb_dump``: the records an open document holds in its root
+        ``extras`` ride the file's scene carrier node, each its JSON text --
+        the one node a stock importer brings in with its properties, as from
+        an FBX (the user, 2026-12-05) -- made at the scene's root where none
+        stands; the root keeps what is no record, and the document is left
+        as it is. ``glb_held`` reads it back, ``glb_load`` lifts it for an
+        edit session. Added: 2026-12-05"""
+        block = {"version": SR.ARTICULATION.version, "rigs": []}
+        gltf = {
+            "scenes": [{"nodes": [0]}],
+            "scene": 0,
+            "nodes": [{"name": "cube"}],
+            "extras": {SR.ARTICULATION.key: block, "author": "someone"},
+        }
+        before = json.dumps(gltf)
+        doc = SR.glb_dump(gltf)
+        self.assertEqual(json.dumps(gltf), before)
+        self.assertEqual(doc["extras"], {"author": "someone"})
+        self.assertEqual(doc["scenes"][0]["nodes"], [0, 1])
+        carrier = doc["nodes"][1]
+        self.assertEqual(carrier["name"], "data_export")
+        text = carrier["extras"][SR.ARTICULATION.key]
+        self.assertIsInstance(text, str)
+        self.assertEqual(json.loads(text), block)
+        self.assertEqual(SR.glb_held(doc), {SR.ARTICULATION.key: block})
+        SR.glb_load(doc)
+        self.assertEqual(doc["extras"][SR.ARTICULATION.key], block)
+        self.assertNotIn("extras", doc["nodes"][1])
+        # Written again, the same node: never a second.
+        self.assertEqual(len(SR.glb_dump(doc)["nodes"]), 2)
+        plain = {"nodes": [], "extras": {"author": "someone"}}
+        self.assertIs(SR.glb_dump(plain), plain)
+
+    def test_a_glbs_carrier_is_the_root_level_one(self):
+        """The scene's own carrier stands at the root of the hierarchy, a
+        converter's root (FBX2glTF's ``RootNode``) standing for its
+        children; one under a module's group is that module's. Added:
+        2026-12-05"""
+        converted = {
+            "scenes": [{"nodes": [0]}],
+            "nodes": [
+                {"name": "RootNode", "children": [1, 2]},
+                {"name": "Module", "children": [3]},
+                {"name": "data_export"},
+                {"name": "data_export"},
+            ],
+        }
+        self.assertEqual(SR.glb_carrier(converted), 2)
+        grouped = {
+            "scenes": [{"nodes": [0]}],
+            "nodes": [{"name": "Module", "children": [1]}, {"name": "data_export"}],
+        }
+        self.assertIsNone(SR.glb_carrier(grouped))
+        self.assertEqual(SR.glb_carrier(grouped, create=True), 2)
+        self.assertEqual(grouped["scenes"][0]["nodes"], [0, 2])
+
+    def test_a_document_stating_no_scene_keeps_its_nodes_when_a_carrier_is_made(self):
+        """A document stating no scene shows every node no node parents; the
+        scene made for its carrier holds them too, or the write would hide
+        the geometry. Added: 2026-12-05"""
+        block = {"version": SR.ARTICULATION.version, "rigs": []}
+        gltf = {
+            "nodes": [{"name": "cube", "mesh": 0, "children": [1]}, {"name": "lid"}],
+            "extras": {SR.ARTICULATION.key: block},
+        }
+        doc = SR.glb_dump(gltf)
+        self.assertEqual(doc["scenes"], [{"nodes": [0, 2]}])
+        self.assertEqual(doc["scene"], 0)
+        self.assertNotIn("scenes", gltf)
+
+    def test_a_number_json_does_not_state_is_no_record(self):
+        """NaN and Infinity are no JSON (RFC 8259; the viewer's JSON.parse
+        refuses them): a record's text holding one stays on the node, where
+        every reader refuses it, and the file is written as it stands.
+        Added: 2026-12-05"""
+        text = '{"version": %d, "planes": [], "scale": NaN}' % SR.SHADOWS.version
+        gltf = {"nodes": [{"name": "data_export", "extras": {SR.SHADOWS.key: text}}]}
+        self.assertEqual(SR.glb_held(gltf), {SR.SHADOWS.key: text})
+        self.assertEqual(SR.glb_load(gltf), [])
+        self.assertNotIn("extras", gltf)
+        self.assertEqual(gltf["nodes"][0]["extras"], {SR.SHADOWS.key: text})
+        self.assertIs(SR.glb_dump(gltf), gltf)
+        record, refusal = SR.accepted(SR.SHADOWS, text)
+        self.assertIsNone(record)
+        self.assertIn("is not JSON", refusal)
+
+    def test_a_glbs_node_wins_over_a_released_root_copy(self):
+        """A reader reads the node, then the root, where a file written
+        before the node held them states each; text that is no JSON object
+        stays on the node, where the reader refuses it and says why. Added:
+        2026-12-05"""
+        new = {"version": SR.SHADOWS.version, "planes": []}
+        old = {"version": SR.SHADOWS.version - 1, "planes": []}
+        gltf = {
+            "nodes": [
+                {
+                    "name": "data_export",
+                    "extras": {SR.SHADOWS.key: json.dumps(new), SR.LIGHTMAPS.key: "not json"},
+                }
+            ],
+            "extras": {SR.SHADOWS.key: old},
+        }
+        self.assertEqual(SR.glb_held(gltf), {SR.SHADOWS.key: new, SR.LIGHTMAPS.key: "not json"})
+        SR.glb_load(gltf)
+        self.assertEqual(gltf["extras"][SR.SHADOWS.key], new)
+        self.assertEqual(gltf["nodes"][0]["extras"], {SR.LIGHTMAPS.key: "not json"})
+        self.assertEqual(SR.glb_held({"extras": {SR.SHADOWS.key: old}}), {SR.SHADOWS.key: old})
 
     def test_put_glb_block_refuses_a_number_that_is_not_finite(self):
         """As ``RecordSpec.encode`` does: the GLB's JSON chunk is read by
@@ -3830,7 +3939,7 @@ class TestGlbMedia(unittest.TestCase):
             "`name`",
             "lower-cased (str.lower, toLowerCase)",
             "hold neither",
-            "the audio record's sounds ride none yet",
+            "the sounds the audio record's cues play",
             "`extras.mimeType`",
             "`extras.scale`",
             "`image/x-exr`",

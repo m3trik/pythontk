@@ -78,7 +78,9 @@ class _SceneDescription:
         # Read per request rather than held: the parsed JSON of a production
         # GLB is tens of megabytes of Python objects, for a server that lives
         # as long as the DCC; the read is the JSON chunk only.
-        gltf = self.without_payloads(GlbEdit.read(str(server.root / asset)).gltf)
+        gltf = self.without_payloads(
+            GlbEdit.read(str(server.root / asset), records=False).gltf
+        )
         if section is not None:
             return {**head, **self.section(gltf, section, start)}
         sizes = {key: self.json_size(value) for key, value in gltf.items()}
