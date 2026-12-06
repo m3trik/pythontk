@@ -2,8 +2,9 @@
 # coding=utf-8
 """``HandoffRecord``: how a deliverable states itself, declared once for every carrier.
 
-The block rides every carrier under the same keys -- ``version``,
-``instructions``, ``assembly``, ``rendering`` and ``extras`` -- and names the
+The note rides every carrier under the same keys -- ``version``,
+``instructions``, ``assembly``, ``records``, ``left_out`` and ``extras`` -- and
+names the
 approved scene's parts alike on each, each record by its one key, so an FBX
 and the GLB built from it line up row by row, the address alone differing. A
 carrier's writer says only which records its file holds
@@ -12,6 +13,7 @@ carrier's writer says only which records its file holds
 
 import copy
 import json
+import logging
 import unittest
 
 from pythontk import HandoffBlock, HandoffCarrier, HandoffRecord, SceneRecords
@@ -33,10 +35,10 @@ class TestIdentity(unittest.TestCase):
         self.assertEqual(HandoffRecord.KEY, SceneRecords.HANDOFF.key)
         self.assertEqual(HandoffRecord.KEY, "handoff")
         self.assertEqual(HandoffRecord.VERSION, SceneRecords.HANDOFF.version)
-        self.assertEqual(HandoffRecord.VERSION, 3)
+        self.assertEqual(HandoffRecord.VERSION, 4)
 
     def test_each_carrier_is_declared_once(self):
-        self.assertEqual(set(HandoffRecord.CARRIERS), {"fbx", "glb"})
+        self.assertEqual(set(HandoffRecord.CARRIERS), {"fbx", "glb", "usd"})
         for name, carrier in HandoffRecord.CARRIERS.items():
             with self.subTest(carrier=name):
                 self.assertIsInstance(carrier, HandoffCarrier)
@@ -45,6 +47,7 @@ class TestIdentity(unittest.TestCase):
             HandoffRecord.carrier("usdz")
         self.assertFalse(HandoffRecord.CARRIERS["fbx"].blocks, "the records themselves")
         self.assertTrue(HandoffRecord.CARRIERS["glb"].blocks, "each record's block")
+        self.assertFalse(HandoffRecord.CARRIERS["usd"].blocks, "the records themselves, as JSON text")
 
     def test_no_carrier_states_the_probes_highlight_copies(self):
         """Lightmaps v3 (2026-11-07): the copies are the lightmaps row's on
@@ -63,22 +66,22 @@ class TestIdentity(unittest.TestCase):
 
     def test_a_record_has_one_key_on_every_carrier(self):
         """One name per record across both files (2026-10-20): each carrier
-        addresses a record by its key after its own prefix -- the FBX's
-        ``data_export`` node, the GLB's root ``extras``."""
+        addresses a record by its key on the node both hold it on, named
+        ``data_export`` (the GLB's too since 2026-12-05)."""
         fbx, glb = HandoffRecord.CARRIERS["fbx"], HandoffRecord.CARRIERS["glb"]
         for spec in SceneRecords.deliverable():
             with self.subTest(record=spec.key):
                 self.assertEqual(fbx.address(spec.key), f"data_export.{spec.key}")
-                self.assertEqual(glb.address(spec.key), f"extras.{spec.key}")
-        self.assertEqual(glb.address(SceneRecords.LIGHTMAPS.key), "extras.lightmaps")
+                self.assertEqual(glb.address(spec.key), f"data_export.{spec.key}")
+        self.assertEqual(glb.address(SceneRecords.LIGHTMAPS.key), "data_export.lightmaps")
         self.assertEqual(fbx.address(SceneRecords.SHOTS.key), "data_export.animation")
 
 
 class TestBlock(unittest.TestCase):
     def test_the_fundamentals_at_the_top_and_the_rest_under_extras(self):
-        """Version 3: what a reader must read at the top, ``extras`` holding
-        only where the file came from -- empty entries dropped, and no
-        ``extras`` at all for no source."""
+        """What a reader must read at the top, ``extras`` holding only where
+        the file came from -- empty entries dropped, and no ``extras`` at all
+        for no source."""
         for carrier in HandoffRecord.CARRIERS:
             with self.subTest(carrier=carrier):
                 block = HandoffRecord.block(
@@ -86,46 +89,25 @@ class TestBlock(unittest.TestCase):
                 )
                 self.assertEqual(
                     set(block),
-                    {"version", "instructions", "assembly", "rendering", "extras"},
+                    {"version", "instructions", "assembly", "records", "left_out", "extras"},
                 )
                 self.assertEqual(block["version"], HandoffRecord.VERSION)
                 self.assertEqual(block["extras"], {"source": {"application": "maya"}})
                 self.assertEqual(
                     block["instructions"], HandoffRecord.instructions(carrier)
                 )
-                # The recipe as a file holding no record uses it.
-                self.assertEqual(
-                    block["rendering"], HandoffRecord.rendering_policy(None, [])
-                )
                 self.assertNotIn("extras", HandoffRecord.block(carrier, []))
 
-    def test_the_block_carries_the_exports_lighting_choices(self):
-        chosen = {"lightmappedMaterials": {"envMapIntensity": 0.5}}
-        held = [SceneRecords.LIGHTMAPS.key]
-        block = HandoffRecord.block("glb", held, rendering=chosen)
-        self.assertEqual(
-            block["rendering"], HandoffRecord.rendering_policy(chosen, held)
-        )
-        self.assertEqual(
-            block["rendering"]["lightmappedMaterials"]["envMapIntensity"], 0.5
-        )
-
     def test_a_block_whose_records_are_not_known_yet_keeps_them_whole(self):
-        """``held`` ``None``: the records are not known yet -- a GLB's handoff is
-        written before its passes add their blocks. The block names no record
-        row, states the lighting rows whole and keeps the export's whole
-        recipe, so the step that knows the blocks
-        (``MeshConvert._finish_glb_handoff``) gates them: a lightmap-only
-        choice gated out first could never be read back. Added: 2026-10-20"""
-        chosen = {"lightmappedMaterials": {"envMapIntensity": 0.5}}
+        """``held`` ``None``: the records are not known yet -- a GLB's note is
+        written before its passes add their records. The note names no record
+        row and states the lighting rows whole, for the step that knows the
+        records (``MeshConvert._finish_glb_handoff``) to name them.
+        Added: 2026-10-20"""
         for carrier in HandoffRecord.CARRIERS:
             with self.subTest(carrier=carrier):
-                first = HandoffRecord.block(
-                    carrier, None, {"application": "maya"}, chosen
-                )
-                self.assertEqual(
-                    first["rendering"], HandoffRecord.rendering_policy(chosen)
-                )
+                first = HandoffRecord.block(carrier, None, {"application": "maya"})
+                self.assertEqual(first["records"], {})
                 # Each of the carrier's own rows whole: its spec with every
                 # clause, and only the keys a row is written with.
                 own = [
@@ -140,12 +122,6 @@ class TestBlock(unittest.TestCase):
                     first["assembly"], own + HandoffRecord.lighting(carrier, None)
                 )
                 self.assertEqual(_parts(first["assembly"])[len(own) :], LIGHTING)
-        first = HandoffRecord.block("glb", None, {"application": "maya"}, chosen)
-        lit = {SceneRecords.LIGHTMAPS.key: {"carrier": "occlusion", "materials": {}}}
-        final = HandoffRecord.rendering_policy(
-            HandoffRecord.overrides(first["rendering"]) or None, lit
-        )
-        self.assertEqual(final["lightmappedMaterials"]["envMapIntensity"], 0.5)
 
     def test_the_block_is_json(self):
         block = HandoffRecord.block(
@@ -283,10 +259,41 @@ class TestInstructions(unittest.TestCase):
                 self.assertIn(field, row)
         self.assertNotIn("restoring the bake's range", text + row)
 
-    def test_the_glb_names_its_own_block(self):
+    def test_the_usd_names_its_prim_and_its_packages_files(self):
+        """A USD delivery carried the FBX's block until 2026-12-05: it sent a
+        reader after user properties on nodes and media embedded as an FBX's
+        Video objects, which a package has neither of (the reader the FBX's
+        GLB address once sent away dropped the environment, 2026-10-14)."""
+        text = HandoffRecord.instructions("usd")
+        for said in (
+            "the prim named 'data_export'",
+            "'userProperties:<key>'",
+            "the package holds",
+            "FILE NAME",
+            "without regard to case",
+            "metersPerUnit",
+        ):
+            with self.subTest(said=said):
+                self.assertIn(said, text)
+        for unsaid in ("Video", "embeds", "user properties on nodes", "extras."):
+            with self.subTest(unsaid=unsaid):
+                self.assertNotIn(unsaid, text)
+        rows = {r["part"]: r["spec"] for r in HandoffRecord.lighting("usd")}
+        self.assertIn("data_export.userProperties:lightmaps.probe", rows["environment"])
+        self.assertIn("both in meters", rows["environment"])
+        self.assertIn("the package holds", rows["environment"])
+        self.assertIn("1, the map applied as stored", rows["lightmapped_materials"])
+        held = {SceneRecords.LIGHTMAPS.key: {"objects": {}}}
+        self.assertIn(
+            "data_export.userProperties:lightmaps",
+            [address for row in HandoffRecord.assembly("usd", held) for address in row["data"]],
+        )
+
+    def test_the_glb_names_its_own_block_and_the_records_node(self):
         text = HandoffRecord.instructions("glb")
-        self.assertIn(f"'extras.{HandoffRecord.KEY}'", text)
-        self.assertNotIn("data_export", text)
+        self.assertIn(f"'asset.extras.{HandoffRecord.KEY}'", text)
+        self.assertIn("the node named 'data_export'", text)
+        self.assertIn("each value a JSON string", text)
 
 
 class TestAssembly(unittest.TestCase):
@@ -309,19 +316,22 @@ class TestAssembly(unittest.TestCase):
                 SceneRecords.SHADOWS.key,
                 SceneRecords.ARTICULATION.key,
                 effects,
+                SceneRecords.RENDERING.key,
             ],
         )
+        # The rendering record's rows are the lighting rows.
+        records = held[:-1]
         fbx = HandoffRecord.assembly("fbx", reversed(held))
         glb = HandoffRecord.assembly("glb", held)
-        self.assertEqual(_parts(fbx), ["geometry", *held, *LIGHTING])
+        self.assertEqual(_parts(fbx), ["geometry", *records, *LIGHTING])
         # The GLB's own render_effects row (the transport the format forces
         # apart) and the record it carries itself are one part: one row.
         self.assertEqual(
             _parts(glb),
-            ["geometry", SceneRecords.MATERIALS.key, effects, *held[:-1], *LIGHTING],
+            ["geometry", SceneRecords.MATERIALS.key, effects, *records[:-1], *LIGHTING],
         )
         (row,) = [r for r in glb if r["part"] == effects]
-        self.assertEqual(row["data"], [f"extras.{effects}"])
+        self.assertEqual(row["data"], [f"data_export.{effects}"])
         self.assertTrue(row["spec"].startswith(SceneRecords.VISIBILITY.assembly_for(None)))
         self.assertIn("KHR_animation_pointer", row["spec"])
 
@@ -338,7 +348,7 @@ class TestAssembly(unittest.TestCase):
             with self.subTest(record=spec.key):
                 self.assertEqual(fbx[spec.key]["data"], [f"data_export.{spec.key}"])
                 self.assertEqual(fbx[spec.key]["spec"], spec.assembly_for())
-                self.assertEqual(glb[spec.key]["data"], [f"extras.{spec.key}"])
+                self.assertEqual(glb[spec.key]["data"], [f"data_export.{spec.key}"])
                 self.assertTrue(spec.glb_verbatim, "the record itself")
                 self.assertEqual(glb[spec.key]["spec"], spec.assembly_for())
 
@@ -379,7 +389,7 @@ class TestAssembly(unittest.TestCase):
         audio, materials = SceneRecords.AUDIO, SceneRecords.MATERIALS
         self.assertFalse(materials.glb_verbatim)
         self.assertTrue(audio.glb_verbatim)
-        held = [audio.key, materials.key]
+        held = [audio.key, materials.key, SceneRecords.RENDERING.key]
         self.assertEqual(
             _parts(HandoffRecord.assembly("glb", held)),
             ["geometry", materials.key, SceneRecords.VISIBILITY.key, audio.key, *UNLIT],
@@ -394,7 +404,7 @@ class TestAssembly(unittest.TestCase):
         the block: every record the carrier holds -- another tool's included,
         listed rather than lost -- and none it lacks; a keyable float or the
         handoff itself is no record. Each row says what its data means, and
-        every rendering address points at a field the block publishes."""
+        every lighting address points at a section of the rendering record."""
         channels = {
             SceneRecords.LIGHTMAPS.key: "{}",
             SceneRecords.VISIBILITY.key: "{}",
@@ -408,7 +418,9 @@ class TestAssembly(unittest.TestCase):
             {
                 row["data"][0]
                 for row in block["assembly"]
-                if row["data"] and row["data"][0].startswith("data_export.")
+                if row["data"]
+                and row["data"][0].startswith("data_export.")
+                and row["part"] not in LIGHTING
             }
         )
         self.assertEqual(
@@ -430,30 +442,33 @@ class TestAssembly(unittest.TestCase):
             with self.subTest(part=row["part"]):
                 self.assertTrue(row["spec"].strip())
                 for address in row["data"]:
-                    if address.startswith("rendering."):
-                        self.assertIn(address.split(".", 1)[1], block["rendering"])
+                    if address.startswith("data_export.rendering."):
+                        self.assertIn(
+                            address.split(".", 2)[2], HandoffRecord.RENDERING_POLICY
+                        )
 
     def test_the_files_own_content_has_no_address(self):
         """The GLB's materials are complete glTF materials, its own content;
-        the FBX's, without a record, are only its own to go by."""
+        the FBX's, without a record, are only its own to go by. A file
+        holding no record is told no lighting: nothing in it states one."""
         glb = HandoffRecord.assembly("glb", [])
         self.assertEqual(
             _parts(glb),
-            ["geometry", SceneRecords.MATERIALS.key, SceneRecords.VISIBILITY.key, *UNLIT],
+            ["geometry", SceneRecords.MATERIALS.key, SceneRecords.VISIBILITY.key],
         )
         self.assertEqual([row["data"] for row in glb[:3]], [[], [], []])
         fbx = HandoffRecord.assembly("fbx", [])
-        self.assertEqual(_parts(fbx), ["geometry", *UNLIT])
+        self.assertEqual(_parts(fbx), ["geometry"])
         self.assertEqual(fbx[0]["data"], [])
 
     def test_a_record_no_declaration_knows_is_listed_not_lost(self):
-        for carrier, prefix in (("fbx", "data_export."), ("glb", "extras.")):
+        for carrier in ("fbx", "glb"):
             with self.subTest(carrier=carrier):
                 rows = {
                     row["part"]: row
                     for row in HandoffRecord.assembly(carrier, ["future"])
                 }
-                self.assertEqual(rows["future"]["data"], [prefix + "future"])
+                self.assertEqual(rows["future"]["data"], ["data_export.future"])
                 self.assertEqual(rows["future"]["spec"], HandoffRecord.UNDECLARED)
 
     def test_the_block_never_describes_itself(self):
@@ -474,48 +489,51 @@ class TestLighting(unittest.TestCase):
 
     def test_every_row_points_into_rendering(self):
         policy = HandoffRecord.rendering_policy()
-        for carrier in HandoffRecord.CARRIERS:
-            rows = HandoffRecord.lighting(carrier)
-            with self.subTest(carrier=carrier):
+        for name, carrier in HandoffRecord.CARRIERS.items():
+            rows = HandoffRecord.lighting(name)
+            at = carrier.address(SceneRecords.RENDERING.key) + "."
+            with self.subTest(carrier=name):
                 self.assertEqual(_parts(rows), LIGHTING)
                 for row in rows:
                     (address,) = row["data"]
-                    self.assertTrue(address.startswith("rendering."), address)
-                    self.assertIn(address.split(".", 1)[1], policy)
+                    self.assertTrue(address.startswith(at), address)
+                    self.assertIn(address[len(at) :], policy)
 
     def test_the_lightmaps_address_joins_the_rows_that_read_them(self):
         """The environment reads the probe there and a lightmapped material
         its map; the key light and the renderer read none."""
-        rows = {
-            r["part"]: r["data"]
-            for r in HandoffRecord.lighting("fbx", [SceneRecords.LIGHTMAPS.key])
-        }
+        held = [SceneRecords.LIGHTMAPS.key, SceneRecords.RENDERING.key]
+        rows = {r["part"]: r["data"] for r in HandoffRecord.lighting("fbx", held)}
         self.assertEqual(
-            rows["environment"], ["rendering.environment", "data_export.lightmaps"]
+            rows["environment"],
+            ["data_export.rendering.environment", "data_export.lightmaps"],
         )
         self.assertEqual(
             rows["lightmapped_materials"],
-            ["rendering.lightmappedMaterials", "data_export.lightmaps"],
+            ["data_export.rendering.lightmappedMaterials", "data_export.lightmaps"],
         )
-        self.assertEqual(rows["key_light"], ["rendering.keyLight"])
-        self.assertEqual(rows["renderer"], ["rendering.renderer"])
+        self.assertEqual(rows["key_light"], ["data_export.rendering.keyLight"])
+        self.assertEqual(rows["renderer"], ["data_export.rendering.renderer"])
 
     def test_an_assembly_reads_the_lightmaps_only_where_the_file_holds_them(self):
         lightmaps = SceneRecords.LIGHTMAPS.key
-        for carrier, prefix in (("fbx", "data_export."), ("glb", "extras.")):
+        for carrier in ("fbx", "glb"):
             with self.subTest(carrier=carrier):
                 held = {
                     r["part"]: r["data"]
-                    for r in HandoffRecord.assembly(carrier, [lightmaps])
+                    for r in HandoffRecord.assembly(
+                        carrier, [lightmaps, SceneRecords.RENDERING.key]
+                    )
                 }
                 self.assertEqual(
                     held["environment"],
-                    ["rendering.environment", prefix + lightmaps],
+                    ["data_export.rendering.environment", "data_export." + lightmaps],
                 )
                 bare = {
-                    r["part"]: r["data"] for r in HandoffRecord.assembly(carrier, [])
+                    r["part"]: r["data"]
+                    for r in HandoffRecord.assembly(carrier, [SceneRecords.RENDERING.key])
                 }
-                self.assertEqual(bare["environment"], ["rendering.environment"])
+                self.assertEqual(bare["environment"], ["data_export.rendering.environment"])
 
     def test_a_file_is_told_only_what_its_records_use(self):
         """No lightmaps: no lightmapped-material rule, no probe, no key-light
@@ -530,6 +548,8 @@ class TestLighting(unittest.TestCase):
             "probe": {lightmaps: {"probe": {"map": "p"}}},
             "highlights": {lightmaps: {"probe": {"highlights": [{"map": "h"}]}}},
         }
+        # Each holds its rendering record, as every written file does.
+        cases = {name: dict(held, **{SceneRecords.RENDERING.key: {"version": 1}}) for name, held in cases.items()}
         for carrier in HandoffRecord.CARRIERS:
             seen = {
                 name: {
@@ -562,7 +582,7 @@ class TestLighting(unittest.TestCase):
         self.assertIn("data_export.lightmaps.probe", fbx["environment"])
         self.assertNotIn("extras.", " ".join(fbx.values()))
         self.assertNotIn("bufferView", " ".join(fbx.values()))
-        self.assertIn("extras.lightmaps.probe", glb["environment"])
+        self.assertIn("data_export.lightmaps.probe", glb["environment"])
         self.assertIn("the bufferView named by that file name", glb["environment"])
         self.assertNotIn("'bufferView'", glb["environment"], "no index binds it")
         for carrier in (fbx, glb):
@@ -799,10 +819,10 @@ class TestRendering(unittest.TestCase):
             {"keyLight": {"intensity": 0.5}},
             "a real choice is kept",
         )
-        published = HandoffRecord.block(
-            "glb", [], rendering=HandoffRecord.overrides(released) or None
+        published = HandoffRecord.rendering_record(
+            HandoffRecord.overrides(released) or None, []
         )
-        self.assertEqual(published["rendering"]["keyLight"]["color"], [1.0, 1.0, 1.0])
+        self.assertEqual(published["keyLight"]["color"], [1.0, 1.0, 1.0])
 
     def test_overrides_are_the_settings_that_differ_from_the_policy(self):
         """What an export chose, read back so a block built from another
@@ -821,6 +841,238 @@ class TestRendering(unittest.TestCase):
                 "lightmappedMaterials": {"envMapIntensity": 0.5},
                 "keyLight": {"intensity": 0.4},
             },
+        )
+
+
+class TestTheRenderingRecord(unittest.TestCase):
+    """The lighting a scene was approved under is a record of its own,
+    ``rendering``, on the ``data_export`` node of every container: a fact a
+    tool acts on (the web viewer, an engine's importers) is a record, and the note
+    only describes it (the delivered file's shape, rule 2). Added: 2026-12-05"""
+
+    def test_it_is_declared_as_every_record_is(self):
+        spec = SceneRecords.RENDERING
+        self.assertEqual(spec.key, "rendering")
+        self.assertIs(SceneRecords.resolve("rendering"), spec)
+        self.assertIn(spec, SceneRecords.deliverable())
+        self.assertIn(spec, SceneRecords.glb_records(), "it rides a GLB as it stands")
+        self.assertEqual(
+            set(spec.consumers),
+            set(SceneRecords.LIGHTMAPS.consumers),
+            "read wherever the lightmaps are",
+        )
+        record = HandoffRecord.rendering_record()
+        self.assertEqual(record, {"version": spec.version, **HandoffRecord.RENDERING_POLICY})
+        self.assertEqual(SceneRecords.problems(spec, record), [])
+        self.assertTrue(SceneRecords.problems(spec, {**record, "version": spec.version + 1}))
+
+    def test_it_states_the_exports_choices_and_only_what_its_file_uses(self):
+        chosen = {"keyLight": {"intensity": 0.5}}
+        record = HandoffRecord.rendering_record(chosen, {})
+        self.assertEqual(record["keyLight"]["intensity"], 0.5)
+        self.assertNotIn("lightmappedMaterials", record, "no lightmap, no lightmapped material")
+        self.assertEqual(HandoffRecord.overrides(record), chosen)
+        lit = {SceneRecords.LIGHTMAPS.key: {"objects": []}}
+        self.assertIn("lightmappedMaterials", HandoffRecord.rendering_record(None, lit))
+        self.assertEqual(json.loads(json.dumps(record)), record)
+
+    def test_the_lighting_rows_point_into_it(self):
+        """Each lighting row's data is the record's section, at the record's
+        address in that carrier."""
+        sections = {
+            "environment": "environment",
+            "key_light": "keyLight",
+            "lightmapped_materials": "lightmappedMaterials",
+            "renderer": "renderer",
+        }
+        for name, carrier in HandoffRecord.CARRIERS.items():
+            at = carrier.address(SceneRecords.RENDERING.key)
+            for row in HandoffRecord.lighting(name):
+                with self.subTest(carrier=name, part=row["part"]):
+                    self.assertEqual(row["data"][0], f"{at}.{sections[row['part']]}")
+        self.assertEqual(
+            HandoffRecord.CARRIERS["fbx"].address("rendering"), "data_export.rendering"
+        )
+
+    def test_it_has_no_row_but_the_lighting_rows(self):
+        held = {
+            SceneRecords.RENDERING.key: HandoffRecord.rendering_record(),
+            SceneRecords.LIGHTMAPS.key: {"objects": []},
+        }
+        for carrier in HandoffRecord.CARRIERS:
+            with self.subTest(carrier=carrier):
+                parts = _parts(HandoffRecord.assembly(carrier, held))
+                self.assertNotIn(SceneRecords.RENDERING.key, parts)
+                self.assertEqual(parts[-len(LIGHTING) :], LIGHTING)
+
+
+class TestTheNote(unittest.TestCase):
+    """Version 4 (2026-12-05): the note describes the file and holds no fact
+    a tool acts on -- the lighting is the ``rendering`` record -- and lists
+    each record the file holds by name and size, and what was left out. It
+    rides the head of each format (an FBX's header, a GLB's ``asset``, a USD
+    root layer's metadata), written last by one writer. Added: 2026-12-05"""
+
+    def test_it_describes_and_acts_on_nothing(self):
+        self.assertEqual(HandoffRecord.VERSION, 4)
+        for carrier in HandoffRecord.CARRIERS:
+            with self.subTest(carrier=carrier):
+                block = HandoffRecord.block(carrier, [], {"application": "maya"})
+                self.assertEqual(
+                    set(block),
+                    {"version", "instructions", "assembly", "records", "left_out", "extras"},
+                )
+                self.assertEqual(block["left_out"], [])
+                self.assertEqual(SceneRecords.problems(SceneRecords.HANDOFF, block), [])
+
+    def test_it_lists_each_record_by_name_and_size(self):
+        text = json.dumps({"version": 3, "cues": []})
+        rendering = HandoffRecord.rendering_record()
+        held = {
+            SceneRecords.AUDIO.key: text,
+            SceneRecords.RENDERING.key: rendering,
+            HandoffRecord.KEY: "{}",
+        }
+        block = HandoffRecord.block("fbx", held)
+        self.assertEqual(
+            block["records"],
+            {
+                SceneRecords.AUDIO.key: len(text.encode("utf-8")),
+                SceneRecords.RENDERING.key: len(json.dumps(rendering).encode("utf-8")),
+            },
+        )
+        self.assertEqual(HandoffRecord.block("glb", None)["records"], {}, "not known yet")
+
+    def test_a_lighting_row_with_nothing_in_the_file_to_point_at_is_not_said(self):
+        """A lighting row describes the data at its addresses: a file holding
+        none of them (no ``rendering`` record, no lightmaps) is told no such
+        row, where each was said with no address (2026-12-06, review). The
+        full statement keeps every row. Added: 2026-12-06"""
+        for carrier in HandoffRecord.CARRIERS:
+            with self.subTest(carrier=carrier):
+                self.assertEqual(HandoffRecord.lighting(carrier, [SceneRecords.AUDIO.key]), [])
+                lit = HandoffRecord.lighting(carrier, [SceneRecords.LIGHTMAPS.key])
+                self.assertTrue(lit and all(r["data"] for r in lit), lit)
+                self.assertTrue(all(r["data"] for r in HandoffRecord.lighting(carrier, None)))
+
+    def test_a_file_without_the_rendering_record_is_never_said_to_hold_it(self):
+        """A row never names data the file lacks: a file holding its
+        lightmaps and no ``rendering`` record names the lightmaps in the
+        lighting rows and no ``rendering`` address. Before (2026-12-06,
+        review) every lighting row named the record whatever the file held.
+        Added: 2026-12-06"""
+        for carrier in ("fbx", "glb", "usd"):
+            with self.subTest(carrier=carrier):
+                named = [
+                    d
+                    for row in HandoffRecord.block(carrier, ["lightmaps"])["assembly"]
+                    for d in row["data"]
+                ]
+                rendering = SceneRecords.RENDERING.key
+                self.assertFalse([d for d in named if rendering in d], named)
+                self.assertTrue([d for d in named if "lightmaps" in d], named)
+                lit = [
+                    d
+                    for row in HandoffRecord.block(carrier, ["lightmaps", rendering])["assembly"]
+                    for d in row["data"]
+                ]
+                self.assertTrue([d for d in lit if rendering in d], lit)
+
+    def test_it_says_what_was_left_out(self):
+        left = ["lightmaps: the build was asked for none"]
+        block = HandoffRecord.block("glb", [], left_out=left)
+        self.assertEqual(block["left_out"], left)
+        self.assertEqual(SceneRecords.problems(SceneRecords.HANDOFF, block), [])
+
+
+class TestReport(unittest.TestCase):
+    """``HandoffRecord.report``: a reader's four reports, its note compared
+    by name with the records the file holds. Added: 2026-12-06"""
+
+    NOTE = HandoffRecord.block("fbx", {"lightmaps": {"version": 1}, "audio": {"version": 1}})
+
+    def test_a_note_and_all_it_names_says_nothing(self):
+        self.assertEqual(HandoffRecord.report(self.NOTE, ["audio", "lightmaps"]), [])
+        self.assertEqual(
+            HandoffRecord.report(self.NOTE, ["audio", "lightmaps", HandoffRecord.KEY]),
+            [],
+            "the note's own key is no record",
+        )
+
+    def test_a_note_and_some_missing_names_each(self):
+        self.assertEqual(
+            HandoffRecord.report(self.NOTE, ["audio"]),
+            [f"lightmaps: {HandoffRecord.MISSING}"],
+        )
+
+    def test_records_and_no_note_may_describe_another_file(self):
+        for note in (None, ["not", "a", "note"]):
+            with self.subTest(note=note):
+                self.assertEqual(
+                    HandoffRecord.report(note, ["audio", HandoffRecord.KEY]),
+                    [HandoffRecord.UNNOTED],
+                )
+
+    def test_a_note_of_another_version_is_said_with_its_cure_and_read_as_none(self):
+        """A reader's one sentence for a record it refuses
+        (``SceneRecords.accepted``): an older note names the release that
+        writes the version read, a newer one the reader to update. Before
+        (2026-12-06, review) a refused note was said with no cure."""
+        older = dict(self.NOTE, version=HandoffRecord.VERSION - 1)
+        said = HandoffRecord.report(older, ["audio"])
+        self.assertEqual(said[1:], [HandoffRecord.UNNOTED])
+        self.assertIn("export the delivery again with pythontk 0.30.0 or later", said[0])
+        newer = dict(self.NOTE, version=HandoffRecord.VERSION + 1)
+        said = HandoffRecord.report(newer, [])
+        self.assertEqual(len(said), 1)
+        self.assertIn("update pythontk to read it", said[0])
+
+    def test_neither_is_a_plain_file(self):
+        self.assertEqual(HandoffRecord.report(None, []), [HandoffRecord.PLAIN])
+        self.assertEqual(HandoffRecord.report(None, [HandoffRecord.KEY]), [HandoffRecord.PLAIN])
+
+    def test_a_reader_seeks_each_declared_record_and_each_the_note_names(self):
+        """``sought``: a record a newer writer declared, which the note names,
+        is looked for where the file holds it -- never said missing for being
+        unknown to this reader."""
+        declared = [spec.key for spec in SceneRecords.deliverable()]
+        self.assertEqual(HandoffRecord.sought(None), declared)
+        self.assertEqual(HandoffRecord.sought(self.NOTE), declared)
+        note = dict(self.NOTE, records={"audio": 10, "newer": 4})
+        self.assertEqual(HandoffRecord.sought(note), [*declared, "newer"])
+
+    def test_a_report_is_said_a_plain_file_at_debug_anything_else_a_warning(self):
+        log = logging.getLogger("test_handoff_record.say")
+        with self.assertLogs(log, "DEBUG") as said:
+            HandoffRecord.say(lambda: [HandoffRecord.PLAIN], log, "FBX crate.fbx")
+            HandoffRecord.say(
+                lambda: HandoffRecord.report(self.NOTE, ["audio"]), log, "USD crate.usdz"
+            )
+        self.assertEqual(
+            said.output,
+            [
+                f"DEBUG:{log.name}:FBX crate.fbx: {HandoffRecord.PLAIN}.",
+                f"WARNING:{log.name}:USD crate.usdz: lightmaps: {HandoffRecord.MISSING}.",
+            ],
+        )
+
+    def test_a_report_never_stops_the_import(self):
+        """A file no reader of ours parses (``ValueError``: an ASCII FBX) is
+        said nothing of; any other failure, that its note was not read."""
+        log = logging.getLogger("test_handoff_record.say")
+
+        def unparsed():
+            raise ValueError("an ASCII FBX")
+
+        def locked():
+            raise OSError("locked")
+
+        with self.assertLogs(log, "DEBUG") as said:
+            HandoffRecord.say(unparsed, log, "FBX ascii.fbx")
+            HandoffRecord.say(locked, log, "FBX locked.fbx")
+        self.assertEqual(
+            said.output,
+            [f"WARNING:{log.name}:FBX locked.fbx: its note was not read (locked)."],
         )
 
 

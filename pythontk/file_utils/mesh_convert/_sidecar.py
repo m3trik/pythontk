@@ -2,9 +2,10 @@
 # coding=utf-8
 """A GLB's account of itself, and the ``data_export`` channels it is read from.
 
-A GLB states itself as every deliverable does: ``extras.handoff``, built by
-``HandoffRecord`` (the contract's one declaration) from the FBX's own ``handoff``
-record and named against the blocks the file carries. The ``data_export``
+A GLB states itself as every deliverable does: a note at its head
+(``asset.extras.handoff``), built by ``HandoffRecord`` (the contract's one
+declaration) from the FBX's own note and named against the records the file
+carries. The ``data_export``
 channels are the scene records a DCC publishes as FBX user properties, which
 the conversion reads and then drops (:meth:`strip_fbx_records`).
 :meth:`verify_glb` checks a delivered GLB against what it says of itself.
@@ -73,9 +74,9 @@ class _Sidecar:
     def _handoff_of(
         self, given: Optional[Mapping[str, Any]]
     ) -> Optional[Dict[str, Any]]:
-        """*given* as a GLB handoff block: a block as it is, an envelope from
-        a host that predates the block as the block its source and lighting
-        choices make; ``None`` for nothing."""
+        """*given* as a GLB note: a note as it is, an envelope from a host
+        that predates the note as the note its source makes; ``None`` for
+        nothing."""
         if not isinstance(given, Mapping):
             return None
         if given.get("version") == HandoffRecord.VERSION and "instructions" in given:
@@ -86,29 +87,40 @@ class _Sidecar:
             and nested.get("version") == HandoffRecord.VERSION
         ):
             return copy.deepcopy(dict(nested))
-        rendering = nested.get("rendering") if isinstance(nested, Mapping) else None
-        return HandoffRecord.block(
-            "glb", None, given.get("source"), HandoffRecord.overrides(rendering) or None
-        )
+        return HandoffRecord.block("glb", None, given.get("source"))
 
-    def _fbx_handoff(
-        self, gltf: dict, rendering: Optional[Mapping[str, Mapping[str, Any]]] = None
-    ) -> Optional[Dict[str, Any]]:
-        """The GLB handoff block the FBX's own ``handoff`` record implies, read
-        off the converted file's carrier in the version and shape it declares
-        (:meth:`_current_record`): its source, and each lighting value it
-        chose, with *rendering* laid over them -- the file's blocks not known
-        yet, so the whole recipe (:meth:`_finish_glb_handoff` gates it).
-        ``None`` for a file with no record -- a raw export claims no approved
-        scene -- or one of another version or shape, which is said."""
-        record = self._mc._current_record(gltf, SceneRecords.HANDOFF)
-        if record is None:
+    def _fbx_note(self, gltf: dict, fbx: Optional[str] = None) -> Optional[Dict[str, Any]]:
+        """The GLB note the FBX's own note implies: read off the converted
+        file's carrier in the version and shape it declares
+        (:meth:`glb_record`), where the export's commit writes it, else --
+        an FBX finished before it was converted -- off the head of *fbx*
+        (``FbxMedia.note``). Its source and ``left_out`` kept, and each record
+        the FBX holds named by key alone, its size not known yet:
+        :meth:`_finish_glb_handoff` states the GLB's, and names among what
+        was left out each this file holds in no form. ``None`` for a file
+        with no note -- a raw export claims no approved scene -- or one of
+        another version or shape, which is said."""
+        note = self.glb_record(gltf, SceneRecords.HANDOFF)
+        if note is None and fbx:
+            from pythontk.file_utils.mesh_convert.fbx_media import FbxMedia
+
+            try:
+                found = FbxMedia.note(fbx)
+            except (OSError, ValueError):  # no binary FBX: no head to read
+                found = None
+            if found is not None:
+                note, refusal = SceneRecords.accepted(SceneRecords.HANDOFF, found)
+                self._say(refusal)
+        if not isinstance(note, Mapping):
             return None
-        source = GlbEdit.extras_of(record).get("source")
-        overrides = HandoffRecord.overrides(record.get("rendering"))
-        for section, fields in (rendering or {}).items():
-            overrides.setdefault(section, {}).update(fields)
-        return HandoffRecord.block("glb", None, source, overrides or None)
+        block = HandoffRecord.block(
+            "glb",
+            None,
+            GlbEdit.extras_of(note).get("source"),
+            note.get("left_out") or (),
+        )
+        block["records"] = {key: None for key in note.get("records") or {}}
+        return block
 
     def strip_fbx_records(self, gltf: dict) -> int:
         def ours(key: str, carrier: bool) -> bool:
@@ -157,10 +169,14 @@ class _Sidecar:
                     if not extras:
                         del item["extras"]
                     notes += 1
+        # The scene's own carrier stays while the session holds records: the
+        # file holds them there (GlbEdit.write: SceneRecords.glb_dump).
+        home = SceneRecords.glb_carrier(gltf) if SceneRecords.glb_held(gltf) else None
         bare = {
             index
             for index, node in enumerate(gltf.get("nodes") or [])
-            if SceneStoreBase.is_carrier(node.get("name"))
+            if index != home
+            and SceneStoreBase.is_carrier(node.get("name"))
             and not any(k in node for k in ("mesh", "camera", "skin", "children"))
         }
         if bare:
@@ -184,12 +200,15 @@ class _Sidecar:
         with self._mc.open_glb(glb) as edit:
             changed = self._mc._lift_scene_blocks(edit.gltf)
             changed = bool(self._carry_glb_records(edit.gltf)) or changed
-            handoff = self._fbx_handoff(edit.gltf, rendering)
-            if handoff:
-                self._mc.embed_glb_handoff(edit, handoff)
+            # The audio record's digests name only the sounds the file carries
+            # (a native export's carrier states the FBX's).
+            self._mc._media.restate_sounds(edit)
+            changed = edit.dirty or changed
+            note = self._fbx_note(edit.gltf)
+            if note:
+                self._mc._write_glb_handoff(edit, note)
                 changed = True
-            elif changed:
-                self._mc._finish_glb_handoff(edit)
+            changed = self._mc._finish_glb_handoff(edit, rendering) or changed
             stripped = bool(self._mc.strip_fbx_records(edit.gltf))
             if stripped:
                 self._mc._compact_bin(edit)  # what a bare carrier's samplers read
@@ -235,78 +254,150 @@ class _Sidecar:
         self._mc._finish_glb_handoff(edit)
 
     def _write_glb_handoff(self, edit: "GlbEdit", handoff: Mapping[str, Any]) -> None:
-        """Write *handoff* as the open GLB's ``extras.handoff`` and stamp this
-        pipeline in ``asset.generator``, the blocks it names left to the step
-        that knows them (:meth:`_finish_glb_handoff`): what a build still
-        adding blocks writes first. Gated then, a lighting choice that only a
-        later block calls for -- a lightmapped material's -- would be gone
-        before that block exists."""
-        extras = edit.gltf.setdefault("extras", {})
-        extras[HandoffRecord.KEY] = copy.deepcopy(dict(handoff))
+        """Write *handoff* as the open GLB's note (``HandoffRecord.
+        put_glb_note``: ``asset.extras.handoff``) and stamp this pipeline in
+        ``asset.generator``, the records it names left to the step that
+        knows them (:meth:`_finish_glb_handoff`): what a build still adding
+        records writes first."""
+        HandoffRecord.put_glb_note(edit.gltf, handoff)
         self._stamp_asset_generator(edit, GlbEdit.extras_of(handoff).get("source"))
         edit.dirty = True
 
     def _finish_fbx_handoff(self, fbx: str) -> bool:
-        """State the FBX's handoff again from the records it carries now --
-        the twin of :meth:`_finish_glb_handoff`, the last pass of
+        """State the FBX's note again from the records it carries now, at
+        the head of the file (``FbxMedia.set_note``) -- the twin of
+        :meth:`_finish_glb_handoff`, the last pass of
         :meth:`finish_fbx_deliverable`.
 
-        The block is written at the commit, from the records the scene
-        published; a pass after the write can change one (the highlight
-        copies add the probe's ``highlights``), and the row that record calls
-        for with it (:meth:`RecordSpec.assembly_for`). Restated from the
-        file's records as a reader applies them, its ``extras.source`` and the
-        export's lighting choices (:meth:`HandoffRecord.overrides`) kept.
+        The commit writes the note on the scene's carrier, from the records
+        the scene published, where the GLB build reads it; a pass after the
+        write can change a record (the highlight copies add the probe's
+        ``highlights``), and the row that record calls for with it
+        (:meth:`RecordSpec.assembly_for`). Restated from the file's records
+        as a reader applies them -- the ``rendering`` record gated by them
+        again, the export's choices (:meth:`HandoffRecord.overrides`) kept --
+        its ``extras.source`` and ``left_out`` kept.
 
         Returns:
-            Whether the handoff changed; ``False`` for a file carrying none.
+            Whether the file changed; ``False`` for a file holding no note.
         """
         from pythontk.file_utils.mesh_convert.fbx_media import FbxMedia
 
-        held = FbxMedia.records(fbx)
-        stated = held.pop(HandoffRecord.KEY, None)
+        stated = FbxMedia.note(fbx)
         if not isinstance(stated, Mapping):
             return False
-        block = HandoffRecord.block(
+        held = FbxMedia.records(fbx)
+        moved = held.pop(HandoffRecord.KEY, None) is not None
+        spec = SceneRecords.RENDERING
+        lighting = held.get(spec.key)
+        others = {key: value for key, value in held.items() if key != spec.key}
+        changed = False
+        if isinstance(lighting, Mapping) and others:
+            restated = HandoffRecord.rendering_record(
+                HandoffRecord.overrides(lighting) or None, others
+            )
+            if restated != lighting:
+                FbxMedia.set_record(fbx, spec.key, restated)
+                held[spec.key] = restated
+                changed = True
+        note = HandoffRecord.block(
             "fbx",
             held,
             GlbEdit.extras_of(stated).get("source"),
-            HandoffRecord.overrides(stated.get("rendering")) or None,
+            stated.get("left_out") or (),
         )
-        if block == stated:
-            return False
-        FbxMedia.set_record(fbx, HandoffRecord.KEY, block)
-        return True
+        if note == stated and not moved:
+            return changed
+        where = FbxMedia.set_note(fbx, note)
+        return changed or note != stated or where == "header"
 
-    def _finish_glb_handoff(self, edit: "GlbEdit") -> bool:
-        """Make the open GLB's handoff name exactly the root-``extras`` blocks
-        the file carries (``HandoffRecord.assembly``).
+    #: Why a record the source's note names is not in the GLB built from it,
+    #: as the GLB's note says it (``left_out``).
+    NOT_CARRIED = "not carried by this conversion"
 
-        A pass that adds a block after the handoff is written calls this
-        again, so the block never names one the file lacks, nor omits one it
-        has. Idempotent.
+    def _finish_glb_handoff(
+        self,
+        edit: "GlbEdit",
+        rendering: Optional[Mapping[str, Mapping[str, Any]]] = None,
+    ) -> bool:
+        """State the open GLB's ``rendering`` record and its note from the
+        records the file holds now.
+
+        The ``rendering`` record: the export's choices, read back off the
+        lighting the file was approved under (:meth:`HandoffRecord.overrides`
+        of :meth:`HandoffRecord.glb_rendering`: its record, else a released
+        file's note's), with this build's *rendering* laid over them, as the
+        file's records use the recipe; none for a file holding neither that
+        lighting nor another record it carries as it stands (a record it
+        states natively, its materials, lights nothing here alone): a file
+        holding records states the lighting its content uses, as the FBX
+        export states it (``ExportSnapshot``), which is how a host's own GLB
+        of a lightmapped scene gets the rules its lightmaps need. The note
+        (``HandoffRecord.glb_note``), where the file holds one: restated in
+        the current version (:meth:`HandoffRecord.block`), its source kept --
+        its rows and each record's size, and among what was left out each
+        record its source held (named by key alone, :meth:`_fbx_note`) that
+        this file holds in no form (:attr:`NOT_CARRIED`). A pass that adds a record
+        after the note is written calls this again, so the note never names
+        one the file lacks, nor omits one it has. A file written before the
+        carrier node held the records (:attr:`GlbEdit.records_to_node`) whose
+        note is restated holds them on the node from then on, where the
+        restated note's addresses name them. Idempotent.
 
         Returns:
-            Whether the file carries a handoff to finish.
+            Whether it changed the file.
         """
-        extras = edit.gltf.get("extras")
-        block = extras.get(HandoffRecord.KEY) if isinstance(extras, dict) else None
-        if not isinstance(block, dict):
-            return False
-        # Each block itself, so its row states what the block calls for and
-        # the lighting recipe what the blocks use -- the export's own choices
-        # read back off what was published.
+        gltf = edit.gltf
+        spec = SceneRecords.RENDERING
+        extras = gltf.get("extras") if isinstance(gltf.get("extras"), dict) else {}
         held = {
-            spec.key: extras[spec.key]
-            for spec in SceneRecords.glb_records()
-            if spec.key in extras
+            each.key: extras[each.key]
+            for each in SceneRecords.glb_records()
+            if each.key in extras and each is not spec
         }
-        block["assembly"] = HandoffRecord.assembly("glb", held)
-        block["rendering"] = HandoffRecord.rendering_policy(
-            HandoffRecord.overrides(block.get("rendering")) or None, held
-        )
-        edit.dirty = True
-        return True
+        stated = extras.get(spec.key)
+        approved = HandoffRecord.glb_rendering(gltf)
+        lighting = None
+        if held or approved is not None:
+            overrides = HandoffRecord.overrides(approved)
+            for section, fields in (rendering or {}).items():
+                overrides.setdefault(section, {}).update(fields)
+            lighting = HandoffRecord.rendering_record(overrides or None, held)
+        changed = False
+        if lighting is not None and lighting != stated:
+            SceneRecords.put_glb_block(gltf, spec, lighting)
+            changed = True
+        elif lighting is None and spec.key in extras:
+            del extras[spec.key]
+            if not extras:
+                del gltf["extras"]
+            changed = True
+        if lighting is not None:
+            held[spec.key] = gltf["extras"][spec.key]
+        note = HandoffRecord.glb_note(gltf)
+        if isinstance(note, dict):
+            left_out = list(note.get("left_out") or ())
+            for key, size in (note.get("records") or {}).items():
+                try:
+                    verbatim = SceneRecords.resolve(key).glb_verbatim
+                except KeyError:  # a record this reader does not declare
+                    continue
+                line = f"{key}: {self.NOT_CARRIED}"
+                if size is None and verbatim and key not in held and line not in left_out:
+                    left_out.append(line)
+            restated = HandoffRecord.block(
+                "glb", held, GlbEdit.extras_of(note).get("source"), left_out
+            )
+            if restated != note or note is not GlbEdit.extras_of(gltf.get("asset")).get(
+                HandoffRecord.KEY
+            ):
+                HandoffRecord.put_glb_note(gltf, restated)
+                changed = True
+            if not edit.records_to_node:  # a released file: the note names the node
+                edit.records_to_node = changed = True
+        if changed:
+            edit.dirty = True
+        return changed
 
     def _warn_destructive_orms(
         self, edit: "GlbEdit", described: Iterable[str] = ()
@@ -398,8 +489,7 @@ class _Sidecar:
 
     def read_glb_handoff(self, glb: GlbTarget) -> Optional[Dict[str, Any]]:
         with self._mc.open_glb(glb) as edit:
-            block = GlbEdit.extras_of(edit.gltf).get(HandoffRecord.KEY)
-        return block if isinstance(block, dict) else None
+            return HandoffRecord.glb_note(edit.gltf)
 
     @staticmethod
     def _requirement_note(required: Sequence[str]) -> str:
@@ -425,7 +515,6 @@ class _Sidecar:
             report["problems"].append(message)
 
         with self._mc.open_glb(glb) as edit:
-            extras = GlbEdit.extras_of(edit.gltf)
             report["generator"] = (edit.gltf.get("asset") or {}).get("generator")
             report["lightmap"] = bool(
                 SceneRecords.glb_block(edit.gltf, SceneRecords.LIGHTMAPS)
@@ -476,7 +565,7 @@ class _Sidecar:
                 # looking for shot names here found none.
                 report["notes"].append(
                     f"{len(edit.gltf['animations'])} animation(s) with no "
-                    f"extras.{SceneRecords.SHOTS.key}: clip identity is names only"
+                    f"{SceneRecords.glb_address(SceneRecords.SHOTS.key)}: clip identity is names only"
                 )
 
             hollow = [
@@ -515,10 +604,15 @@ class _Sidecar:
                     + " (no diffuse response; black under a lightmap)"
                 )
 
-            handoff = extras.get(HandoffRecord.KEY)
+            handoff = HandoffRecord.glb_note(edit.gltf)
+            # Each record where the file holds it: lifted into the root, or
+            # -- text no reader reads -- left on the node (glb_held); one the
+            # note names that this reader does not declare, by name (sought).
+            held = SceneRecords.glb_held(edit.gltf, HandoffRecord.sought(handoff))
             if not isinstance(handoff, dict):
                 report["handoff"] = None
-                fail("no extras.handoff: nothing here declares itself")
+                fail(f"no asset.extras.{HandoffRecord.KEY}: nothing here declares itself")
+                report["notes"].extend(HandoffRecord.report(None, held))
                 return report
 
             version = handoff.get("version")
@@ -526,16 +620,24 @@ class _Sidecar:
                 "version": version,
                 "source": GlbEdit.extras_of(handoff).get("source"),
             }
-            # The handoff and every block of ours: in the version read and
-            # the shape declared -- a reader would otherwise skip what another
+            # The note and every block of ours: in the version read and the
+            # shape declared -- a reader would otherwise skip what another
             # schema says and report a clean bill on a file it only partly
-            # understood.
-            for problem in SceneRecords.problems(SceneRecords.HANDOFF, handoff):
-                fail(f"extras.{problem}")
+            # understood. The note is said where it sits: at the head, or at
+            # the root of a file written before it moved there.
+            head = GlbEdit.extras_of(edit.gltf.get("asset") or {})
+            where = "asset.extras" if HandoffRecord.KEY in head else "extras"
+            refused = SceneRecords.problems(SceneRecords.HANDOFF, handoff)
+            for problem in refused:
+                fail(f"{where}.{problem}")
+            # What the note names and the file lacks: a reader reports it.
+            if not refused:
+                for problem in HandoffRecord.report(handoff, held):
+                    fail(problem)
             for spec in SceneRecords.glb_records():
-                if spec.key in extras:
-                    for problem in SceneRecords.problems(spec, extras[spec.key]):
-                        fail(f"extras.{problem}")
+                if spec.key in held:
+                    for problem in SceneRecords.problems(spec, held[spec.key]):
+                        fail(SceneRecords.glb_address(problem))
             # The files the record names, as the media transport carries them
             # (SceneRecords.GLB_MEDIA): a reader decodes each by what its view
             # states, so a view stating something else is unreadable.
@@ -547,7 +649,7 @@ class _Sidecar:
             # What a reader of the rigs cannot pose (an ambiguous joint, a
             # rig not wholly in the file, a part not grabbable): notes, as
             # the build said them -- the file is readable, those rigs inert.
-            where = f"extras.{SceneRecords.ARTICULATION.key}"
+            where = SceneRecords.glb_address(SceneRecords.ARTICULATION.key)
             report["notes"].extend(
                 f"{where}: {text}"
                 for _level, text in self._mc._articulation.findings(edit.gltf)
@@ -557,8 +659,10 @@ class _Sidecar:
     #: The fields a record states about the FBX container itself, by record
     #: key, which its GLB copy leaves out (:meth:`_carry_glb_records`): the
     #: ``audio`` record's ``media`` digests the sound files the FBX embeds
-    #: (``AudioRecord.media``), and a GLB embeds none -- a copy naming them
-    #: would vouch for bytes the file does not carry.
+    #: (``AudioRecord.media``), which the GLB holds only once its sounds
+    #: pass puts them in (``MeshConvert.embed_glb_sounds``), stating it again
+    #: from the bytes carried: until then a copy naming them would vouch for
+    #: bytes the file does not carry.
     GLB_CONTAINER_FIELDS = {SceneRecords.AUDIO.key: ("media",)}
 
     def _carry_glb_records(self, gltf: dict, skip: Iterable[str] = ()) -> List[str]:
@@ -568,7 +672,7 @@ class _Sidecar:
         pass has already put it there (:meth:`apply_glb_animations` carries
         ``animation`` with its takes renamed), less the fields that describe
         the FBX container (:attr:`GLB_CONTAINER_FIELDS`). Read in the version
-        and shape it declares (:meth:`_current_record`: another is refused,
+        and shape it declares (:meth:`glb_record`: another is refused,
         said -- once in a conversion, where a pass that applies the record
         has said it already, :meth:`said_once`), so the GLB never states what
         the FBX's record did not.
@@ -588,7 +692,7 @@ class _Sidecar:
                 continue
             if isinstance(extras, dict) and spec.key in extras:
                 continue
-            record = self._current_record(gltf, spec)
+            record = self.glb_record(gltf, spec)
             if not isinstance(record, dict):
                 continue
             carried_record = {
@@ -601,22 +705,11 @@ class _Sidecar:
             carried.append(spec.key)
         return carried
 
-    def _current_record(self, gltf: dict, spec: RecordSpec) -> Optional[Dict[str, Any]]:
-        """*spec*'s record on *gltf*'s carrier in the version and shape it
-        declares; ``None`` when the file carries none, and -- warned -- when
-        it carries one a reader refuses (``SceneRecords.accepted``, the one
-        sentence): a reader refuses rather than guesses what another schema's
-        fields mean. Every pass that applies a record off the carrier alone
-        reads it here; :meth:`glb_record` reads the root ``extras`` first."""
-        record, refusal = self._carrier_accepted(gltf, spec)
-        self._say(refusal)
-        return record
-
     @staticmethod
     @contextlib.contextmanager
     def said_once() -> Iterator[None]:
         """Within it -- one conversion -- each refusal a record read says
-        (:meth:`glb_record`, :meth:`_current_record`) is said once, however
+        (:meth:`glb_record`) is said once, however
         many passes read that record: the ``animation`` record is read by the
         prune, the manifest and the record carry, ``render_effects`` by the
         gate, the fades and the carry. Outside one, every read says its own.
@@ -726,7 +819,7 @@ class _Sidecar:
         precedence lives, so a writer can put a channel back where it was read.
 
         The scene's own carrier (``data_export``, no namespace, at the
-        file's root: :meth:`_root_level_nodes`) wins over a module's
+        file's root: ``SceneRecords.glb_root_level``) wins over a module's
         (``NS:data_export``, or a ``data_export`` under a group), which an
         assembly export carries beside it in whatever order the writer put
         them; a module's is read only where the scene's carries no such
@@ -738,7 +831,7 @@ class _Sidecar:
         deliverables of one export read the same record.
         """
         rows = []
-        root_level = self._root_level_nodes(gltf)
+        root_level = SceneRecords.glb_root_level(gltf)
         for index, node in enumerate(gltf.get("nodes", []) or []):
             extras = GlbEdit.extras_of(node)
             # TWO on-disk shapes: FBX2glTF nests user properties under
@@ -759,40 +852,6 @@ class _Sidecar:
                     break
         chosen = SceneStoreBase.reader_values(rows).get(key)
         return chosen[0] if chosen else None
-
-    #: The node FBX2glTF roots a converted file's hierarchy under: the FBX's
-    #: root nodes are its children.
-    CONVERTER_ROOT = "RootNode"
-
-    @classmethod
-    def _root_level_nodes(cls, gltf: dict) -> set:
-        """The indices of the nodes at the root of the file's hierarchy: the
-        scene roots (every node no node parents, for a file stating no scene),
-        a converter's ``RootNode`` standing for its children -- the level the
-        scene's own carrier sits at (``SceneStoreBase.is_scene_carrier``)."""
-        nodes = gltf.get("nodes") or []
-        roots = [
-            i
-            for scene in gltf.get("scenes") or []
-            for i in (scene.get("nodes") or [])
-            if isinstance(i, int)
-        ]
-        if not roots:
-            children = {
-                c
-                for node in nodes
-                if isinstance(node, dict)
-                for c in node.get("children") or []
-            }
-            roots = [i for i in range(len(nodes)) if i not in children]
-        level = set()
-        for i in roots:
-            node = nodes[i] if 0 <= i < len(nodes) else None
-            if isinstance(node, dict) and node.get("name") == cls.CONVERTER_ROOT:
-                level.update(c for c in node.get("children") or [] if isinstance(c, int))
-            else:
-                level.add(i)
-        return level
 
     @staticmethod
     def _write_data_export(node: dict, key: str, value: Any) -> None:
@@ -831,38 +890,25 @@ class _Sidecar:
 
     def overlay_data_export(self, gltf: dict, channels: Dict[str, Any]) -> List[str]:
         changed = set()
-        nodes = gltf.get("nodes") or []
+        root = gltf.get("extras")
         for key in channels or {}:
             if self._drop_data_export_channel(gltf, key):
+                changed.add(key)
+            # An open session holds a record in the root extras (GlbEdit.read
+            # lifts it there): the overlay replaces that copy too.
+            if isinstance(root, dict) and root.pop(key, None) is not None:
                 changed.add(key)
 
         written = {k: v for k, v in (channels or {}).items() if v is not None}
         if written:
             # The scene's own carrier (the root-level ``data_export``), never a
             # module's that happened to hold a channel; made at the root when
-            # the file has none.
-            root_level = self._root_level_nodes(gltf)
-            carrier = next(
-                (
-                    node
-                    for index, node in enumerate(nodes)
-                    if isinstance(node, dict)
-                    and SceneStoreBase.is_scene_carrier(
-                        str(node.get("name") or "").split("|")[-1], index in root_level
-                    )
-                ),
-                None,
-            )
-            if carrier is None:
-                # A selection export ships no carrier when the scene has none;
-                # the overlay still has to land where the readers look.
-                carrier = {"name": self._mc.DATA_EXPORT_NODE}
-                gltf.setdefault("nodes", []).append(carrier)
-                scenes = gltf.get("scenes") or []
-                index = gltf.get("scene", 0)
-                if isinstance(index, int) and 0 <= index < len(scenes):
-                    scenes[index].setdefault("nodes", []).append(len(gltf["nodes"]) - 1)
+            # the file has none (a selection export ships none).
+            carrier = gltf["nodes"][SceneRecords.glb_carrier(gltf, create=True)]
             for key, value in written.items():
                 self._write_data_export(carrier, key, value)
                 changed.add(key)
+            # The session holds each record in the root extras, where every
+            # pass reads it; GlbEdit.write puts it back on the node.
+            SceneRecords.glb_load(gltf)
         return sorted(changed)

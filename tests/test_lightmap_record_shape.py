@@ -3,7 +3,7 @@
 """The ``lightmaps`` record's declared shape, held to its producers.
 
 :class:`LightmapRecord` (the record on a deliverable's ``data_export``
-carrier, and, from version 3, a GLB's ``extras.lightmaps`` as it stands) is a
+carrier, and, from version 3, a GLB's ``data_export.lightmaps`` as it stands) is a
 typed :class:`~pythontk.SchemaSpec` declaration: the types another language
 reads a file through are generated from it. :class:`TestTheGlbCarriesTheRecordShape`
 holds the record a GLB carries as it stands to the same shape. Each must admit exactly what every
@@ -61,9 +61,9 @@ OBJECT_PROBE = {
 #: The environment-only map and a highlight copy as
 #: ``MeshConvert.embed_fbx_highlight_probes`` names them on the FBX record's
 #: probe.
-FBX_ENVIRONMENT = "room_Probe_Environment.hdr"
+FBX_ENVIRONMENT = "room_Probe_Environment.exr"
 FBX_HIGHLIGHT = {
-    "map": "room_Probe_Highlight1.hdr",
+    "map": "room_Probe_Highlight1.exr",
     "objects": [{"name": "TABLE", "hierarchy": ["ROOM", "TABLE"]}],
 }
 #: Names a nested C# record type must not take: sync_scene_records drops the
@@ -103,7 +103,7 @@ def _scratch(case):
 
 
 def _require_cv2():
-    """Skip without ``cv2``: the probe's highlight copies are Radiance bytes
+    """Skip without ``cv2``: the probe's highlight copies are OpenEXR bytes
     cv2 writes, an optional dependency CI does not install."""
     try:
         import cv2  # noqa: F401
@@ -114,11 +114,11 @@ def _require_cv2():
 # ------------------------------------------------- a room the real pass reads
 class _Codec:
     """A host's HDR codec (``hdr_codec``), as one without cv2 hands it: a lightmap
-    as a PNG and the scalar restoring its range, the probe as Radiance bytes
-    whose header states its size -- the size its copies are drawn at."""
+    as a PNG and the scalar restoring its range, the probe as marked bytes
+    (a pass that draws the bake's lights reads the probe's own file, not
+    these)."""
 
     SCALAR = 2.5
-    WIDTH, HEIGHT = 64, 32
 
     @classmethod
     def encode_hdr_for_web(cls, path, percentile=None):
@@ -129,9 +129,8 @@ class _Codec:
         return buf.getvalue(), cls.SCALAR
 
     @classmethod
-    def encode_hdr_radiance(cls, path):
-        header = f"#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y {cls.HEIGHT} +X {cls.WIDTH}\n"
-        return header.encode("ascii") + bytes(cls.WIDTH * cls.HEIGHT * 4)
+    def encode_hdr_exr(cls, path):
+        return bytes((0x76, 0x2F, 0x31, 0x01)) + b"host-encoded"
 
 
 #: The room a bake lit, quad by quad -- ``(node, material, corners)``, each
@@ -521,7 +520,7 @@ class TestTheGlbCarriesTheRecordShape(unittest.TestCase):
         glb, _record = _lit_room(self.tmp, lights=[HANGING], probe_pixels=True)
         carried = _glb_block(glb)
         self.assertTrue(carried["probe"].get("highlights"), "the pass drew no copy")
-        self.assertEqual(carried["probe"]["environment"], "room_Probe_Environment.hdr")
+        self.assertEqual(carried["probe"]["environment"], "room_Probe_Environment.exr")
         self.assertEqual(_verdict(LightmapRecord, carried), ([], []))
 
 if __name__ == "__main__":

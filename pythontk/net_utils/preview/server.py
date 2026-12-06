@@ -246,7 +246,7 @@ class PreviewServer(LoggingMixin):
     }
 
     #: Packaged scripts a deliverable turns on by itself: registered name ->
-    #: the root-extras key whose presence in a published GLB activates it.
+    #: the key of the record whose presence in a published GLB activates it.
     #: The default set is otherwise empty (the page must not pay for a seam
     #: nobody asked to use), but a script that exists to read a manifest the
     #: conversion wrote is not optional in any useful sense -- the shadow rigs
@@ -754,7 +754,7 @@ class PreviewServer(LoggingMixin):
         return version
 
     def _activate_auto_scripts(self, src: Path) -> List[str]:
-        """Activate each :attr:`AUTO_SCRIPTS` entry whose extras key *src* carries.
+        """Activate each :attr:`AUTO_SCRIPTS` entry whose record *src* carries.
 
         Only a ``.glb`` is probed, and only its JSON chunk (the converter's
         lazy session never reads the geometry). Anything that is not a

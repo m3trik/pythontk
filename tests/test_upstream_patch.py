@@ -225,5 +225,80 @@ class UpstreamPatchTest(BaseTestCase):
         self.assertIs(ptk.UpstreamPatch, UpstreamPatch)
 
 
+class PythontksOwnPatchesTest(BaseTestCase):
+    """``pythontk.core_utils.upstream_patches``: each still needed wherever
+    its target is here -- the sweep, which the release that ships the fix
+    upstream fails, naming the patch to delete."""
+
+    def test_each_is_still_needed_where_its_target_is_here(self):
+        from pythontk.core_utils import upstream_patches
+
+        swept = 0
+        for name in upstream_patches.__all__:
+            patch = getattr(upstream_patches, name)
+            if not patch.available:
+                continue
+            swept += 1
+            with self.subTest(patch.name):
+                self.assertTrue(
+                    patch.still_needed(),
+                    f"{patch.name}: upstream ships it now -- DELETE the stand-in: {patch.reason}",
+                )
+        if not swept:
+            self.skipTest("no patch's target is here (no USD library)")
+
+    def test_a_stand_in_replaces_nothing(self):
+        """A gap upstream, not a defect: ours fills it until upstream does, so
+        nothing of upstream's is swapped."""
+        from pythontk.core_utils.upstream_patches import OPENUSD_TAKES
+
+        with OPENUSD_TAKES.applied() as active:
+            self.assertFalse(active)
+
+    def test_the_takes_probe_flags_a_name_openusd_did_not_hold_before(self):
+        """What OpenUSD holds today names value clips (which compose into the
+        one timeline), one joint animation a skeleton binds at a time, and
+        names that only share a word; anything else named for a take, a clip,
+        a shot, a sequence, a timeline, a stack or an animation is what the
+        probe reports."""
+        from pythontk.core_utils.upstream_patches import _take_candidates
+
+        self.assertEqual(
+            _take_candidates(
+                {
+                    "UsdClipsAPI",
+                    "UsdSkelAnimation",
+                    "skel:animationSource",
+                    "clips",
+                    "clipSets",
+                    "clippingRange",
+                    "UsdGeomMesh",
+                }
+            ),
+            set(),
+        )
+        self.assertEqual(
+            _take_candidates(
+                {"UsdAnimTakeAPI", "UsdGeomMesh", "timelineRanges", "anim:stacks"}
+            ),
+            {"UsdAnimTakeAPI", "timelineRanges", "anim:stacks"},
+        )
+
+    def test_the_takes_probe_reads_openusds_schemas_and_their_properties(self):
+        """A probe that read nothing would say the gap is still there forever:
+        it must see the forms it knows, a schema's properties included."""
+        try:
+            import pxr  # noqa: F401
+        except ImportError:
+            self.skipTest("no USD library")
+        from pythontk.core_utils.upstream_patches import _openusd_names
+
+        names = _openusd_names()
+        self.assertLessEqual(
+            {"UsdClipsAPI", "UsdSkelAnimation", "skel:animationSource", "clips"},
+            names,
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -385,7 +385,7 @@ function fileBreakdown(gltf, specs) {
     ])).map(viewOf),
     ...(json.skins || []).map((skin) => viewOf(skin.inverseBindMatrices)),
   ]);
-  // The bake's reflection probe rides a view of its own (Radiance bytes),
+  // The bake's reflection probe rides a view of its own (OpenEXR bytes),
   // named by its file in the lightmaps record rather than an image.
   const probe = bytesOf([specs.probe?.bufferView]);
   const total = specs.file.bytes;

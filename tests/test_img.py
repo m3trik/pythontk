@@ -1980,9 +1980,114 @@ class Cv2PathIoTest(unittest.TestCase):
         path = self._exr(self._folder("maps"))  # staged while TEMP is ASCII
         self._temp_named_like_the_folder()
         self.assertTrue(ImgUtils.encode_hdr_radiance(path).startswith(b"#?"))
+        self.assertTrue(ImgUtils.encode_hdr_exr(path).startswith(self.EXR_MAGIC))
         png, scalar = ImgUtils.encode_hdr_for_web(path)
         self.assertTrue(png.startswith(b"\x89PNG"))
         self.assertAlmostEqual(scalar, 0.25, places=3)
+
+    #: The four bytes every OpenEXR file starts with (its magic number).
+    EXR_MAGIC = bytes((0x76, 0x2F, 0x31, 0x01))
+
+    @staticmethod
+    def _exr_attributes(raw):
+        """An OpenEXR file's header attributes, ``{name: (type, value bytes)}``
+        (the file layout: magic, version, then name\\0 type\\0 size value until
+        an empty name)."""
+        import struct
+
+        found, at = {}, 8
+        while raw[at]:
+            end = raw.index(b"\0", at)
+            name = raw[at:end].decode("ascii")
+            at = end + 1
+            end = raw.index(b"\0", at)
+            kind = raw[at:end].decode("ascii")
+            (size,) = struct.unpack_from("<i", raw, end + 1)
+            at = end + 5
+            found[name] = (kind, raw[at : at + size])
+            at += size
+        return found
+
+    def test_exr_pixels_keep_their_channels_and_range(self):
+        """The delivery's one HDR flavor (2026-12-05): RGB, half float,
+        scanlines, ZIP -- what every OpenEXR reader takes, a ``.usdz`` package
+        included. The in-memory encoder takes RGB (cv2 writes BGR): a red
+        highlight of 40 decodes red at 40, exactly (a half holds it), and the
+        path form, which reads BGR, agrees."""
+        rgb = np.zeros((4, 8, 3), np.float32)
+        rgb[..., 0] = 40.0
+        rgb[..., 2] = 0.5
+        raw = ImgUtils.encode_hdr_exr_pixels(rgb)
+        self.assertTrue(raw.startswith(self.EXR_MAGIC))
+        with ImgUtils.cv2_temp():
+            bgr = cv2.imdecode(np.frombuffer(raw, np.uint8), cv2.IMREAD_UNCHANGED | cv2.IMREAD_ANYDEPTH)
+        self.assertEqual(bgr.shape, (4, 8, 3))
+        np.testing.assert_array_equal(bgr[..., 2], 40.0)  # red
+        np.testing.assert_array_equal(bgr[..., 0], 0.5)  # blue
+        header = self._exr_attributes(raw)
+        kind, channels = header["channels"]
+        self.assertEqual(kind, "chlist")
+        # Each channel: its name, then pixel type 1 (HALF) as a 32-bit int.
+        names, at = [], 0
+        while channels[at]:
+            end = channels.index(b"\0", at)
+            names.append(channels[at:end].decode("ascii"))
+            self.assertEqual(channels[end + 1 : end + 5], b"\x01\0\0\0", "half float")
+            at = end + 17
+        self.assertEqual(names, ["B", "G", "R"], "RGB, no alpha")
+        staged = os.path.join(self._folder("maps"), "staged.exr")
+        with open(staged, "wb") as fh:
+            fh.write(raw)
+        self.assertEqual(ImgUtils.get_image_mode(staged), "RGB;16F")
+        self.assertEqual(header["compression"], ("compression", b"\x03"), "ZIP")
+        self.assertNotIn("tiles", header, "scanlines")
+        path = os.path.join(self._folder("maps"), "red.exr")
+        self.assertTrue(ImgUtils.cv2_write(path, rgb[..., ::-1]))
+        self.assertEqual(ImgUtils.encode_hdr_exr(path), raw)
+
+    def test_exr_pixels_hold_a_value_within_a_half_floats_step(self):
+        """A half float's 10-bit mantissa: a value comes back within half a
+        step, 2^-11 of itself (RGBE held it within 2^-8 of the texel's
+        brightest channel) -- and a dim channel beside a bright one keeps its
+        own precision, which RGBE's shared exponent never did."""
+        rng = np.random.default_rng(7)
+        rgb = (rng.random((16, 32, 3), np.float32) * 30.0 + 0.01).astype(np.float32)
+        rgb[0, 0] = (25.0, 0.001, 0.0005)
+        raw = ImgUtils.encode_hdr_exr_pixels(rgb)
+        with ImgUtils.cv2_temp():
+            back = cv2.imdecode(np.frombuffer(raw, np.uint8), cv2.IMREAD_UNCHANGED | cv2.IMREAD_ANYDEPTH)
+        back, want = np.asarray(back, np.float64)[..., ::-1], rgb.astype(np.float64)
+        self.assertLessEqual(float((np.abs(back - want) / want).max()), 2.0**-11)
+
+    def test_exr_pixels_drop_what_is_no_radiance_and_hold_what_a_half_cannot(self):
+        """Alpha is dropped; inf, NaN and a negative -- no radiance -- come
+        back 0; a value past the largest half float (65504), which OpenEXR
+        would write as infinity, is held there; a gray image is its value in
+        every channel."""
+        img = np.full((4, 8, 4), 0.5, np.float32)
+        img[1, 0, :3] = np.inf
+        img[1, 1, :3] = np.nan
+        img[1, 2, :3] = -3.0
+        img[2, 0, :3] = 1.0e6
+        raw = ImgUtils.encode_hdr_exr_pixels(img[..., :3])
+        with ImgUtils.cv2_temp():
+            out = cv2.imdecode(np.frombuffer(raw, np.uint8), cv2.IMREAD_UNCHANGED | cv2.IMREAD_ANYDEPTH)
+        self.assertEqual(out.shape, (4, 8, 3))
+        self.assertEqual(out[1, :3].tolist(), [[0.0, 0.0, 0.0]] * 3)
+        self.assertEqual(out[2, 0].tolist(), [ImgUtils.HALF_FLOAT_MAX] * 3)
+        self.assertTrue(np.isfinite(out).all())
+        path = os.path.join(self._folder("maps"), "rgba.exr")
+        self.assertTrue(ImgUtils.cv2_write(path, img))
+        with ImgUtils.cv2_temp():
+            from_file = cv2.imdecode(
+                np.frombuffer(ImgUtils.encode_hdr_exr(path), np.uint8),
+                cv2.IMREAD_UNCHANGED | cv2.IMREAD_ANYDEPTH,
+            )
+        self.assertEqual(from_file.shape, (4, 8, 3), "alpha is dropped")
+        gray = ImgUtils.encode_hdr_exr_pixels(np.full((4, 8), 0.25, np.float32))
+        with ImgUtils.cv2_temp():
+            out = cv2.imdecode(np.frombuffer(gray, np.uint8), cv2.IMREAD_UNCHANGED | cv2.IMREAD_ANYDEPTH)
+        np.testing.assert_array_equal(out, np.full((4, 8, 3), 0.25, np.float32))
 
     def test_radiance_pixels_keep_their_channels_and_range(self):
         """The in-memory encoder takes RGB (cv2 writes BGR): a red highlight of
@@ -2061,6 +2166,7 @@ class Cv2PathIoTest(unittest.TestCase):
         self.assertTrue(png.startswith(b"\x89PNG"))
         self.assertAlmostEqual(scalar, 0.25, places=3)
         self.assertTrue(ImgUtils.encode_hdr_radiance(path).startswith(b"#?"))
+        self.assertTrue(ImgUtils.encode_hdr_exr(path).startswith(self.EXR_MAGIC))
 
     def test_the_photogrammetry_tools_read_and_write_the_folder(self):
         from pythontk import ExposureEqualizer, ImageCurator

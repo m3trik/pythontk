@@ -490,3 +490,49 @@ class _ImgColorSpaceInternal:
         if not ok:
             raise ValueError("Radiance HDR encode failed")
         return buf.tobytes()
+
+    @classmethod
+    def encode_hdr_exr(cls, path):
+        """Body of :meth:`ImgUtils.encode_hdr_exr`."""
+        try:
+            import cv2
+        except ImportError as e:
+            raise ImportError("OpenCV (cv2) is required to encode HDR images.") from e
+
+        img = cls.cv2_read(path, cv2.IMREAD_UNCHANGED | cv2.IMREAD_ANYDEPTH)
+        if img is None:
+            raise ValueError(f"Unreadable image: {path}")
+        arr = np.asarray(img, dtype=np.float32)
+        if arr.ndim == 2:
+            arr = arr[:, :, None].repeat(3, axis=2)
+        # cv2 reads BGR; the pixels' form takes RGB.
+        return cls.encode_hdr_exr_pixels(arr[:, :, 2::-1])
+
+    @classmethod
+    def encode_hdr_exr_pixels(cls, rgb):
+        """Body of :meth:`ImgUtils.encode_hdr_exr_pixels`."""
+        try:
+            import cv2
+        except ImportError as e:
+            raise ImportError("OpenCV (cv2) is required to encode HDR images.") from e
+
+        arr = np.asarray(rgb, dtype=np.float32)
+        if arr.ndim == 2:
+            arr = arr[:, :, None].repeat(3, axis=2)
+        bgr = np.ascontiguousarray(arr[:, :, 2::-1])
+        # A firefly's inf or NaN is no radiance, nor is a negative; past the
+        # largest half float a value would be written as infinity.
+        bgr = np.nan_to_num(bgr, nan=0.0, posinf=0.0, neginf=0.0)
+        np.clip(bgr, 0.0, cls.HALF_FLOAT_MAX, out=bgr)
+        flags = [cv2.IMWRITE_EXR_TYPE, cv2.IMWRITE_EXR_TYPE_HALF]
+        # ZIP is said where the cv2 can be told (4.5.2 on); an older one
+        # writes it unasked, as OpenEXR's own default.
+        zip_flag = getattr(cv2, "IMWRITE_EXR_COMPRESSION", None)
+        if zip_flag is not None:
+            flags += [zip_flag, cv2.IMWRITE_EXR_COMPRESSION_ZIP]
+        # cv2's EXR codec stages through the temp folder too: see cv2_temp.
+        with cls.cv2_temp():
+            ok, buf = cv2.imencode(".exr", bgr, flags)
+        if not ok:
+            raise ValueError("OpenEXR encode failed")
+        return buf.tobytes()

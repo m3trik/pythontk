@@ -34,6 +34,12 @@ upstream lands the fix that test fails, names the patch, and the patch is
 deleted -- rather than being carried for years because nobody could prove it was
 safe to drop.
 
+A patch that declares no replacement is a **stand-in**: a gap upstream (a form
+a standard does not have yet) that our own code fills. Nothing is swapped; its
+target is the upstream attribute its probe asks, its reason names the code to
+delete, and the probe answers whether the gap is still there, so the same
+sweep retires it.
+
 Scope: one attribute, swapped for the duration of a ``with`` block. Nothing here
 installs anything permanently, because a process-wide patch applied at import
 time is how a workaround becomes a haunting: it changes behavior for callers
@@ -60,10 +66,13 @@ class UpstreamPatch:
         name: A short identifier, unique across the process (``"io_scene_fbx:
             sibling armatures"``). Used in errors and in the sweep test's output.
         target: ``"module.path:Attribute"`` or ``"module.path:Class.attribute"``.
-            Resolved on use, never at declaration.
-        reason: What upstream does wrong, in terms of upstream's own code. This
-            is the finding; write it for whoever has to decide, a year from now,
-            whether the patch is still earning its place.
+            Resolved on use, never at declaration. A stand-in's (no
+            replacement) is the attribute its probe asks.
+        reason: What upstream does wrong, in terms of upstream's own code (a
+            stand-in's: what upstream lacks, and the code of ours to delete
+            when it has it). This is the finding; write it for whoever has to
+            decide, a year from now, whether the patch is still earning its
+            place.
         tracker: The upstream issue/PR, when one exists.
 
     Example::
@@ -239,14 +248,15 @@ class UpstreamPatch:
 
     # ------------------------------------------------------------------ retiring
     def still_needed(self) -> bool:
-        """Whether the defect is still present in this host.
+        """Whether the defect (a stand-in's gap) is still present in this host.
 
         Raises when no probe was declared: a patch nobody can retire is the
         failure mode this class exists to prevent, so it fails loudly at the one
         moment someone is asking.
 
         Returns:
-            What the probe answered: True while the defect reproduces.
+            What the probe answered: True while the defect reproduces (or the
+            gap is still there).
 
         Raises:
             RuntimeError: No probe was declared, or the target does not resolve

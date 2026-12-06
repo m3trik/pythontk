@@ -1,10 +1,68 @@
-// Reading the deliverable's blocks: each a JSON object in the glTF's root
-// `extras`, under its record's key, in the schema this page reads -- both
-// from records.js, generated from pythontk's declarations. Pure -- no
-// three.js, no page -- so a feature imports it without the stage, which
-// builds the renderer as it loads.
+// Reading the deliverable's blocks: each record the glTF holds, under its
+// key, in the schema this page reads -- both from records.js, generated
+// from pythontk's declarations. Pure -- no three.js, no page -- so a
+// feature imports it without the stage, which builds the renderer as it
+// loads.
 
-import { GLB_MEDIA, RETIRED_BLOCK_KEYS } from './records.js';
+import { CARRIER, GLB_MEDIA, RECORDS, RETIRED_BLOCK_KEYS } from './records.js';
+
+// The records the carrier node holds: a handoff there is no record of the file.
+const KEYS = new Set(RECORDS.map((block) => block.key));
+
+// The nodes at the root of *json*'s hierarchy (pythontk
+// SceneRecords.glb_root_level): its scenes' roots (every node no node
+// parents, for a file stating no scene), a converter's root standing for its
+// children.
+function rootLevel(json) {
+  const nodes = Array.isArray(json.nodes) ? json.nodes : [];
+  let roots = (Array.isArray(json.scenes) ? json.scenes : []).flatMap((scene) =>
+    (Array.isArray(scene?.nodes) ? scene.nodes : []).filter(Number.isInteger),
+  );
+  if (!roots.length) {
+    const children = new Set(nodes.flatMap((node) => (Array.isArray(node?.children) ? node.children : [])));
+    roots = nodes.map((_, index) => index).filter((index) => !children.has(index));
+  }
+  return roots.flatMap((index) =>
+    nodes[index]?.name === CARRIER.converterRoot
+      ? (nodes[index].children || []).filter(Number.isInteger)
+      : [index],
+  );
+}
+
+// *value* as a node holds a record -- its JSON text -- parsed; anything
+// else as it is.
+function parsed(value) {
+  if (typeof value !== 'string') return value;
+  try {
+    return JSON.parse(value);
+  } catch {
+    return value;
+  }
+}
+
+const HELD = new WeakMap();
+
+// The records the glTF *json* holds, as every reader reads them (pythontk
+// SceneRecords.glb_held): each from the scene's carrier node (CARRIER, the
+// first at the root of the hierarchy), its JSON text parsed, else from the
+// root `extras`, where a file written before the node held them states it
+// -- every root entry kept, a retired block's included (staleBlocks). Read
+// once per document.
+export function recordsOf(json) {
+  if (!json || typeof json !== 'object') return {};
+  if (HELD.has(json)) return HELD.get(json);
+  const held = { ...(json.extras && typeof json.extras === 'object' ? json.extras : {}) };
+  const nodes = Array.isArray(json.nodes) ? json.nodes : [];
+  const carrier = rootLevel(json)
+    .sort((a, b) => a - b)
+    .map((index) => nodes[index])
+    .find((node) => String(node?.name ?? '').split('|').pop() === CARRIER.name);
+  for (const [key, value] of Object.entries(carrier?.extras ?? {})) {
+    if (KEYS.has(key)) held[key] = parsed(value);
+  }
+  HELD.set(json, held);
+  return held;
+}
 
 // A name as a media join compares it (GlbMedia.fold): its file name, no
 // folder, lower-cased.
@@ -36,10 +94,10 @@ export function mediaOf(json, name, tie = {}) {
   };
 }
 
-// *block*'s object in the root *extras*, or null when the file carries none
-// or carries another schema: a file written before the current one is
+// *block*'s object in *extras* (recordsOf: the records a file holds), or
+// null when the file carries none or carries another schema: a file written before the current one is
 // re-exported, never read through a branch for its shape. *block* is a
-// records.js entry (`{key, version}`). A block is a root-extras entry, and
+// records.js entry (`{key, version}`). A block is an entry of recordsOf, and
 // every one a GLB carries is its record as it stands (pythontk
 // `SceneRecords.glb_block`, the same word): what this returns is the record.
 export function readBlock(extras, block) {
@@ -56,7 +114,7 @@ export function unfound(block, name) {
   };
 }
 
-// The load issues for *blocks* the root *extras* carries in another schema,
+// The load issues for *blocks* *extras* (recordsOf) carries in another schema,
 // and for each *retired* block key it still carries (a file published before
 // its record was renamed): readBlock passes over each, and an asset that
 // renders as though it carried nothing says why, once per block, rather than

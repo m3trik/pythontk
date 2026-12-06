@@ -24,7 +24,7 @@ a material only while its animated alpha is below 1 and hides its renderer at
 0 (the record's contract); the presence gate (``MeshConvert.apply_glb_visibility``)
 states the hiding for every glTF viewer. A highlight keeps an emissive MAP in
 the file: glTF cannot animate a texture's presence, so the channel states the
-spans its highlight is above 0 (``extras.render_effects.active``), over which
+spans its highlight is above 0 (the channel's ``extras.render_effects.active``), over which
 the contract has a reader set the map aside -- the glow is then the
 highlight -- and at rest the map is back.
 

@@ -8,7 +8,7 @@ the next run of the same scene can be compared against it -- the check a code
 move that must not change any output needs. It holds what a reader of the file
 depends on (hierarchy, transforms, mesh and vertex counts, materials, skins,
 takes and their key spans, the records an export writes as extras and user
-properties) and leaves out what legitimately differs run over run: generator
+properties, and the note at the file's head) and leaves out what legitimately differs run over run: generator
 strings, buffer packing, and the text inside a record (a path, a date), which
 reads as ``"text"`` while the record's fields, counts and numbers are kept.
 
@@ -23,8 +23,10 @@ import json
 import os
 from typing import Any, Dict, List, Optional
 
+from pythontk.core_utils.engines.scene_export.handoff_record import HandoffRecord
 from pythontk.file_utils._file_utils import FileUtils
 from pythontk.file_utils.mesh_convert.fbx_file import FbxFile
+from pythontk.file_utils.mesh_convert.fbx_media import FbxMedia
 from pythontk.file_utils.mesh_convert.glb.reader import GlbReader
 
 
@@ -58,8 +60,8 @@ class ExportFingerprint:
 
     @classmethod
     def of_glb(cls, path: str) -> Dict[str, Any]:
-        """A GLB's nodes (by name path), meshes, materials, skins, animations
-        and extras names."""
+        """A GLB's nodes (by name path), meshes, materials, skins, animations,
+        extras names and its note (:meth:`_note`)."""
         gltf = GlbReader.load(path).gltf
         nodes = gltf.get("nodes") or []
         node_keys = cls._node_keys(nodes)
@@ -79,6 +81,7 @@ class ExportFingerprint:
             "format": "glb",
             "extensions_used": sorted(gltf.get("extensionsUsed") or []),
             "extras": cls._shape(gltf.get("extras") or {}),
+            "note": cls._note(HandoffRecord.glb_note(gltf)),
             "images": sorted(i.get("mimeType") or "?" for i in gltf.get("images") or []),
             "nodes": {},
             "meshes": {},
@@ -167,8 +170,10 @@ class ExportFingerprint:
     @classmethod
     def of_fbx(cls, path: str) -> Dict[str, Any]:
         """An FBX's object census, models with their local transforms,
-        geometry sizes, materials, takes with each curve's key span, and user
-        properties (a record stored as JSON text read as its shape)."""
+        geometry sizes, materials, takes with each curve's key span, user
+        properties (a record stored as JSON text read as its shape) and its
+        note (:meth:`_note`; ``None`` where the note's reader cannot parse
+        the file, which no writer's FBX is)."""
         fbx = FbxFile.load(path, raw_payloads=False, span_arrays=("KeyTime",))
         fingerprint: Dict[str, Any] = {
             "format": "fbx",
@@ -178,7 +183,12 @@ class ExportFingerprint:
             "materials": {},
             "takes": {},
             "user_properties": {},
+            "note": None,
         }
+        try:
+            fingerprint["note"] = cls._note(FbxMedia.note(path))
+        except ValueError:  # no FBX footer (a hand-built file): no note read
+            pass
         models: List[Any] = []
         geometry: List[Any] = []
         for record in fbx.iter_objects():
@@ -375,6 +385,19 @@ class ExportFingerprint:
                 return "text"
             return cls._shape(parsed) if isinstance(parsed, (dict, list)) else "text"
         return type(value).__name__
+
+    @classmethod
+    def _note(cls, note: Any) -> Any:
+        """A file's note (``HandoffRecord``), which rides at its head on no
+        node, as a baseline holds it: its shape (:meth:`_shape`), each record
+        it names by key alone, a size by kind (``"size"``: it moves with the
+        text inside the record). ``None`` where the file holds none."""
+        if not isinstance(note, dict):
+            return None
+        shaped = cls._shape(note)
+        if isinstance(note.get("records"), dict):
+            shaped["records"] = {str(key): "size" for key in sorted(note["records"])}
+        return shaped
 
     @staticmethod
     def _is_number(value: Any) -> bool:

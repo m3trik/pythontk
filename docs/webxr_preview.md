@@ -63,7 +63,7 @@ format: a third-party glTF tool opens it and gets a sane, if plainer, result.
         v
   three.js viewer  (localhost => secure context => WebXR)
         |
-        |  reads `handoff.rendering` out of the GLB it just loaded
+        |  reads the `rendering` record out of the GLB it just loaded
         v
   the lighting the asset was signed off in
 ```
@@ -636,12 +636,13 @@ only the page.
 Nothing in it is a re-description. It is two sources that are already the truth:
 
 - **the published GLB's own JSON chunk, verbatim** -- materials, textures, samplers, extensions,
-  extras (`handoff`, `lightmaps` ...), nodes, meshes -- but for a base64 `data:` URI in
+  extras (the note, `lightmaps` ...), nodes, meshes -- but for a base64 `data:` URI in
   `buffers` / `images`, cut to its media type and size (bytes, not structure: one embedded texture
   would be megabytes in a single item);
-- **the lighting recipe** the viewer renders it with (`rendering`): the asset's own
-  `extras.handoff.rendering`, found where the viewer's `readExtras` looks (the root `extras`,
-  in the current `HandoffRecord.VERSION` only) -- or, for an asset that publishes none, `HandoffRecord.RENDERING_POLICY`, the viewer's own fallback. `renderingSource` says which
+- **the lighting recipe** the viewer renders it with (`rendering`): the asset's own `rendering`
+  record, found where the viewer's `renderingOf` looks (`HandoffRecord.glb_rendering`: the record in
+  its current version, else the note of a file written before the lighting became a record,
+  `HandoffRecord.RELEASED_LIGHTING`) -- or, for an asset that publishes none, `HandoffRecord.RENDERING_POLICY`, the viewer's own fallback. `renderingSource` says which
   (`"asset"` / `"viewer default"`), and `viewer.three` names the three.js release the served page
   imports. The recipe is where most "renders differently" answers are: a lightmapped material takes
   no environment diffuse and no key light, only reflections normalized by its bake -- an engine that
@@ -831,7 +832,7 @@ survives a push; it holds still in a headset; View ▸ Turntable, `t`),
 **`inspect`** (the profiler: frame time against the display's budget, CPU and GPU time, draw calls,
 estimated GPU memory, the file's composition and the load's phases -- the numbers a GLB's size does
 not tell you; see *Inspect -- what the preview costs*) and **`shadow_rig`** (the runtime half of the DCC shadow
-rigs: reads the `shadows` record the file carries as the DCC published it -- root `extras.shadows`,
+rigs: reads the `shadows` record the file carries as the DCC published it -- `data_export.shadows`,
 each map it names riding as the bufferView named by its file, both written by
 `MeshConvert.apply_glb_shadows` during the conversion -- resolves each plane, its source and its
 contact by name, by the rule the `lightmaps` record is resolved by (`kernel/resolve.js`), gives
@@ -846,7 +847,7 @@ silhouette is color -- the atlas, else the plane's material's own map, else the 
 image -- sRGB, sampled as glTF's default sampler (repeat); the contract is
 `mayatk/docs/shadow_rig_morphing.md`),
 **`articulated_rig`** (the runtime half of the DCC articulated rigs: reads the `articulation`
-record the GLB carries as it stands in `extras.articulation` (`MeshConvert.apply_glb_articulation`;
+record the GLB carries as it stands in `data_export.articulation` (`MeshConvert.apply_glb_articulation`;
 glTF's frame: meters, so no unit is measured), resolves each rig's joints by name over every node
 as one assignment and each grabbed part by name under its joint's node (`kernel/resolve.js`, the
 rule every record's reader shares: exactly, else the name after the last `:`; a joint two nodes
@@ -865,7 +866,7 @@ from there. **`playblast`** records the clip the transport is on to a movie file
 below). `shadow_rig`, `articulated_rig` and `playblast` are **on by themselves**:
 `PreviewServer.AUTO_SCRIPTS` maps each to the extras key it reads -- the record's own key
 (`SceneRecords.SHADOWS.key` ...), never spelled there -- and `publish()` activates it —
-appended to whatever the push named — for any GLB whose root extras carry that key (`shadows`,
+appended to whatever the push named — for any GLB carrying that record (`shadows`,
 `articulation` and `animation` respectively; the JSON chunk is probed, never the geometry).
 Opt out by removing the registry entry or with `remove_script(name)` after the
 push. A script the push activates is registered before the model it came with loads: the
@@ -886,7 +887,7 @@ code standard's holon is (`m3trik/docs/CODE_STANDARD.md` section 0):
 | Adapters | three.js-bound modules: the kernel, and each feature's entry module |
 | Parts and kernel | `kernel/` is the viewer, one part per module (the stage, the model, lightmaps and the reflection probe, specs, animation and the indicator lights' glow, the headset's rig, surfaces, grab, start and locomotion, the session, the menubar and the windows its items open, the Environment menu, the parts and the clip captions, the API, the load, the poll, the controls); `features/<name>` are the plug-ins -- a file, or a folder once a feature has a model of its own |
 | Seams | features activated through the manifest (`PreviewServer.SCRIPTS`, `add_script`); the kernel's events |
-| Contracts | `kernel/records.js`, generated by `m3trik/scripts/sync_scene_records.py` from `ptk.SceneRecords`: every record a GLB carries in its root `extras` -- each as it stands, a "block" in the page's word (its key, the record's, and the version the page reads) -- and the JSDoc typedefs of each declared record shape (`ArticulationRecord` ...) |
+| Contracts | `kernel/records.js`, generated by `m3trik/scripts/sync_scene_records.py` from `ptk.SceneRecords`: every record a GLB carries on its `data_export` node -- each as it stands, a "block" in the page's word (its key, the record's, and the version the page reads) -- and the JSDoc typedefs of each declared record shape (`ArticulationRecord` ...) |
 | Proof | `m3trik/scripts/check_js_types.py` (`tsc --checkJs` over `jsconfig.json` at the repo root), `check_layers.py` (features over the kernel, peers of each other, by their imports), the Playwright suites, and the golden cases every model port is held to (`ptk.Conformance`) |
 
 **Served as laid out.** The server copies the page as `index.html`, the kernel to `kernel/`, and
@@ -958,7 +959,7 @@ a slide in centimeters off the record's meters), the joints' values, **Reset** t
 to animation**, and **Joint axes**. A grabbed or slid rig holds its pose while the clip plays on,
 until **Return to animation** or the next Play. What a reader cannot pose -- an ambiguous joint, a
 rig only partly in the file, a part not grabbable -- the build says as it carries the record, and
-`MeshConvert.verify_glb` notes under `extras.articulation`.
+`MeshConvert.verify_glb` notes under `data_export.articulation`.
 
 ## Does WebXR use OpenGL?
 
@@ -1040,7 +1041,7 @@ glTF 2.0 has **no lightmap slot**, and the deliverable binds none: one layout, t
 2. **Carry.** Maya's FBX exporter writes that record as an FBX user property; `FBX2glTF
    --user-properties` transcribes it into node `extras`. So the record arrives *inside the GLB*
    and the deliverable feeds its own build -- callers pass nothing. The build carries it **as it
-   stands** into the root `extras` (`extras.lightmaps`, the record's own version and shape: each
+   stands** (`data_export.lightmaps`, the record's own version and shape: each
    object's `name`, `map`, `scaleOffset` and `hierarchy`; the probe and its highlight copies;
    the lights), and every file it names rides the GLB as the **bufferView named by that file**
    (`SceneRecords.GLB_MEDIA`: joined by file name, lower-cased; the view's `extras.mimeType`
@@ -1052,8 +1053,10 @@ glTF 2.0 has **no lightmap slot**, and the deliverable binds none: one layout, t
    view states that divisor as `extras.scale`: decoded linear texels times it are the map. A
    WebP delivery re-encodes it as lossless WebP (`image/webp`) where that is smaller, and a KTX2
    delivery UASTC + sRGB (`image/ktx2`) at power-of-two edges, else lossless WebP -- as each does
-   an image lightmap, never resampled, never lossy. The probe and its copies ride as Radiance
-   (`image/vnd.radiance`).
+   an image lightmap, never resampled, never lossy. The probe and its copies ride as OpenEXR
+   (`image/x-exr`: RGB, half float, ZIP -- the format of the delivery's other HDR files, and the
+   one HDR image a `.usdz` package takes); a file written before states Radiance
+   (`image/vnd.radiance`), which the page still decodes.
 4. **Bind.** The viewer (`kernel/lightmaps.js`) resolves each `objects` entry to its node in the
    file's own scene by the rule every reader follows (`kernel/resolve.js`, the twin of
    `_Media.resolve_entries`: exact name, then namespace-tolerant, same-named
@@ -1178,7 +1181,7 @@ keep direct lighting dynamic, or vertex-bake the low-frequency term.
   has no diffuse, so a baked metal shows only what it reflects -- and an object the bake left out
   is lit by nothing of the room. mayatk's lightmap bake therefore also captures the room it lit as
   an HDR from one point (`LightmapBaker.bake_probe`), and the GLB carries it
-  (`extras.lightmaps.probe`: its file riding as the Radiance bufferView of its name, its capture
+  (`data_export.lightmaps.probe`: its file riding as the OpenEXR bufferView of its name, its capture
   point and the room's box in meters, +Y up, as the record states every length). The page (`kernel/probe.js`) prefilters it as the environment, reads it in the
   model's own axes, box-projects reflections onto the room, and plays it as captured, at
   `environment.probeIntensity` 1; its reflections play whole. The studio is freed while the probe
@@ -1203,7 +1206,7 @@ keep direct lighting dynamic, or vertex-bake the low-frequency term.
 - **Un-baked materials in the same asset are ordinary PBR surfaces** and take the full environment,
   diffuse and specular -- the room's own probe when the asset carries one.
 
-There is no page-local lighting mode: the deliverable's own `handoff.rendering` is the one rig, and
+There is no page-local lighting mode: the deliverable's own `rendering` record is the one rig, and
 this page is one of its readers. The earlier **Light** toggle (`bake only` / `bake + env`) existed
 to tell a flat bake from the viewer's lighting; with the environment's diffuse withheld from baked
 materials that question no longer arises, and a mode the export cannot express is a preview that
@@ -1273,8 +1276,8 @@ that one commitment rather than re-baking.
 Sampling cost is one extra texture fetch on UV2 and one multiply — cheaper than the analytic lights
 it replaces.
 
-**The reflection probe is a few MB, paid once.** A desktop probe is a 1024 × 512 Radiance image,
-~1.5 MB of the GLB (a mobile one half as wide). The load decodes it (CPU) and prefilters it (GPU)
+**The reflection probe is a few MB, paid once.** A desktop probe is a 1024 × 512 OpenEXR image,
+about 1.3 MB of the GLB as measured on a real bake (a mobile one half as wide, 0.3 MB). The load decodes it (CPU) and prefilters it (GPU)
 -- Inspect's Load section times both -- into one 768 × 1024 half-float map, 6.3 MB of GPU memory,
 which takes the studio's place: the studio's own 6.3 MB is freed while the probe lights the model,
 and the prefilter's scratch target, as large again, is freed with the generator that made it.
@@ -1307,27 +1310,36 @@ bake's own occlusion — nothing authored is lost, and which one wins is a param
 A GLB built here says what its FBX says, once. Every material is complete glTF -- the FBX's
 `materials` record states each one (factors, maps, alpha mode, unlit), the build applies it, and a
 material the record does not name is read from the FBX's own material into the same terms. The
-rest of what the scene authored rides in the root `extras`: each record as the FBX's carrier holds
-it, under its key, plus the GLB's own `handoff`, each written only when the file has it:
+rest of what the scene authored rides as the FBX's does: each record on the node named
+`data_export` at the root of the file's hierarchy, under its key, its JSON text at the top of the
+node's `extras` (where a stock importer brings it in as a custom property); the GLB's own note,
+`handoff`, rides `asset.extras`, at the head of the file. Each is written only when the file has
+it. The note, then the records on the node, each shown as its text parses:
+
+```json
+"asset": {"extras": {"handoff": {
+    "version": 4,
+    "instructions": "<how to read this note>",
+    "assembly": [{"part": "geometry", "data": [], "spec": "<the file's own content>"},
+                 {"part": "materials", "data": [], "spec": "…"},
+                 {"part": "lightmaps", "data": ["data_export.lightmaps"], "spec": "…"}, …,
+                 {"part": "environment",
+                  "data": ["data_export.rendering.environment", "data_export.lightmaps"],
+                  "spec": "…"}, …],
+    "records": {"lightmaps": 1840, "rendering": 512, …},
+    "left_out": [],
+    "extras": {"source": {"application": "maya", "version": "2025", "scene": "ROOM.ma"}}
+}}}
+```
 
 ```json
 {
-  "handoff": {
-    "version": 3,
-    "instructions": "<how to read this block>",
-    "assembly": [{"part": "geometry", "data": [], "spec": "<the file's own content>"},
-                 {"part": "materials", "data": [], "spec": "…"},
-                 {"part": "lightmaps", "data": ["extras.lightmaps"], "spec": "…"}, …,
-                 {"part": "environment", "data": ["rendering.environment", "extras.lightmaps"],
-                  "spec": "…"}, …],
-    "rendering": {"renderer": {…}, "environment": {…}, "keyLight": {…},
-                  "lightmappedMaterials": {…}},
-    "extras": {"source": {"application": "maya", "version": "2025", "scene": "ROOM.ma"}}
-  },
+  "rendering": {"version": 1, "renderer": {…}, "environment": {…}, "keyLight": {…},
+                "lightmappedMaterials": {…}},
   "lightmaps": {"version": 4,
                 "objects": [{"name": "<node>", "map": "<stem>_Lightmap.exr",
                              "scaleOffset": [1, 1, 0, 0], "hierarchy": ["<root>", …, "<node>"]}, …],
-                "probe": {"map": "<stem>_Lights.hdr", "environment": "<stem>_Environment.hdr",
+                "probe": {"map": "<stem>_Lights.exr", "environment": "<stem>_Environment.exr",
                           "position": […], "box": {"min": […], "max": […]},
                           "highlights": […]}},
   "animation": {…}, "shadows": {…}, "articulation": {…}
@@ -1342,42 +1354,44 @@ generated from the declarations the readers enforce.
 `extras` -- glTF's own convention, so a reader ignores an extra it does not know and adding one
 never needs a new version.
 
-**One declaration, every carrier.** The handoff is declared once (`ptk.HandoffRecord`): its instructions,
-the approved scene part by part, and the lighting it was approved under. The FBX's `handoff`
-record and the GLB's block are both `HandoffRecord.block(carrier, …)` -- the same keys and the same
-parts (`geometry`, `materials`, then each record by its key -- `lightmaps`, `animation`, … --
-then the lighting), each `data` the address the carrier holds it at: `data_export.lightmaps` in
-the FBX, `extras.lightmaps` in the GLB. A record has one key in every file
+**One declaration, every carrier.** The note is declared once (`ptk.HandoffRecord`): its
+instructions, the approved scene part by part, each record the file holds by name and size, and
+what was left out and why. It describes and changes nothing, and sits at the head of every file:
+the FBX header's `SceneInfo` property `handoff`, the GLB's `asset.extras.handoff`, the USD root
+layer's `customLayerData.handoff`. Each is `HandoffRecord.block(carrier, …)` -- the same keys and
+the same parts (`geometry`, `materials`, then each record by its key -- `lightmaps`, `animation`,
+… -- then the lighting), each `data` the address the carrier holds it at: `data_export.lightmaps`
+in the FBX and in the GLB alike. A record has one key in every file
 (`ptk.SceneRecords`); a GLB carries each record as it stands (`RecordSpec.glb_verbatim`:
-`animation`, `audio`, `lightmaps`, `shadows`, `articulation`, `render_effects`), its names resolved
+`animation`, `audio`, `lightmaps`, `shadows`, `articulation`, `render_effects`, `rendering`), its names resolved
 by each reader in the file's own scene -- none is bound to the file's indices, so no pass that
 renumbers the nodes follows one -- and a deliverable record a GLB states in its own terms
-(`materials`) rides none. A part with no address is the file's own content. A new carrier
-(USD) is one `HandoffRecord.CARRIERS` row.
+(`materials`) rides none. A part with no address is the file's own content. Each format is one
+`HandoffRecord.CARRIERS` row (FBX, GLB, USD).
 
-**`rendering` holds values; `assembly` says what they mean.** The recipe is numbers and names a
-runtime switches on (`toneMappingExposure`, `probeIntensity`, `reflectionNormalization:
+**`rendering` holds values; `assembly` says what they mean.** The recipe, the `rendering` record,
+is numbers and names a runtime switches on (`toneMappingExposure`, `probeIntensity`, `reflectionNormalization:
 "lightmapLuma"`; every colour linear RGB), the same on every carrier; each lighting row's `spec`
 carries the formula or the rule, in the carrier's addresses (`HandoffRecord.lighting`).
 
 **One statement of each thing.** Nothing a file states elsewhere is restated: a lightmap binds
 no material slot -- the record names each object's map, read through its second UV set, and the
 file holds the map as the bufferView of its name, its bytes stated by that view
-(`SceneRecords.GLB_MEDIA`); a probe image's size and format are its own Radiance header's. The FBX's own account of itself does not ride into the GLB: once every
-pass has read them, the carrier's channels, each baked object's `lightmapInfo` marker and the
-converter's own `fromFBX` notes leave the nodes and materials;
-the `animation` record itself rides on as `extras.animation`, verbatim (one layout, two containers), and so do
-`audio` and `render_effects`
-(`MeshConvert.strip_fbx_records`); an `extras` left empty goes, and a carrier left empty leaves
-the scene graph; the FBX deliverable likewise drops the markers its `lightmaps` entries repeat
+(`SceneRecords.GLB_MEDIA`); a probe image's size and format are its own OpenEXR header's. The FBX's own account of itself does not ride into the GLB: once every
+pass has read them, the records a GLB states in its own terms (`materials`; the FBX's note, which its own replaces), each baked
+object's `lightmapInfo` marker and the converter's own `fromFBX` notes leave the nodes and
+materials; the records it carries as they stand (`animation`, `audio`, `render_effects` ...) stay
+on the carrier, verbatim (one layout, two containers)
+(`MeshConvert.strip_fbx_records`); an `extras` left empty goes, and a carrier left holding no
+record leaves the scene graph; the FBX deliverable likewise drops the markers its `lightmaps` entries repeat
 (`FbxMedia.drop_redundant_properties`). The lightmap record states every length in meters, +Y up,
 the GLB's own frame (`ptk.LightmapRecord`), so no reader multiplies a unit back in.
 
 **Every producer, one result.** The FBX route's build finishes its GLB this way; a host's own
 exporter (blendertk's native glTF export) finishes the file it wrote with the same pass
-(`MeshConvert.finish_glb`), so a block always lands in the root `extras`, as an object.
+(`MeshConvert.finish_glb`), so a record always lands on the carrier, as its JSON text.
 
-`handoff.instructions` is the reading contract *as data in the artifact* rather than prose in a doc
+The note's `instructions` is the reading contract *as data in the artifact* rather than prose in a doc
 the recipient was never given -- a rule that only exists in documentation is not part of the
 hand-off. It and `assembly` are declarative about the file and the scene it rebuilds and never name
 an action outside the file, so an agent can read them as untrusted content safely.
@@ -1397,7 +1411,7 @@ for part in handoff["assembly"]:                          # the approved scene, 
 (geometry, complete materials, embedded textures, per-instance atlas transforms as standard
 `KHR_texture_transform`), the `extras` blocks it carries, and an embedded statement of how to read
 them and how the approved scene was lit. Every viewer-specific behavior degrades rather than
-breaks: a reader that ignores `extras.lightmaps` shows the scene as authored, without its bake
+breaks: a reader that ignores `data_export.lightmaps` shows the scene as authored, without its bake
 (the maps ride as media no material samples, `SceneRecords.GLB_MEDIA`).
 `ptk.MeshConvert.verify_glb` checks a file against what it says of itself, from the file alone.
 
@@ -1444,9 +1458,9 @@ instead. Optimize Textures at **OFF** resizes nothing, in the GLB too: every map
 resolution, re-encoded to the container. A plain **Optimize** names no ceiling, so the GLB takes
 the web ceiling (`WEB_DELIVERY_MAX_SIZE`, 2048 px); *Optimize + Max N* caps at N.
 
-The lighting recipe takes no row: the export publishes the recipe's own in the GLB's
-`handoff.rendering` (and the FBX's handoff record, through its `ExportContext`), a host push
-publishes the same through the FBX's own handoff, and the page reads it from the GLB it loaded.
+The lighting recipe takes no row: the export publishes the recipe with its own choices as the
+`rendering` record (the FBX's and the GLB's, through its `ExportContext`), a host push publishes
+the same through the FBX's own record, and the page reads it from the GLB it loaded.
 
 The dependency runs one way. An export reads its own panel and the scene; nothing it needs to be
 configured or handed off comes from a preview run.
@@ -1482,7 +1496,7 @@ record (`animation`) names takes the file has no clips for — that warning is t
 
 A deliverable that ships clips grows a picker and a transport. A shot deliverable carries one
 clip per shot -- its take, named after it, in the takes' timeline order -- and no whole-timeline
-clip. `extras.animation` is the scene's `animation` record itself, as the FBX carries it (one
+clip. `data_export.animation` is the scene's `animation` record itself, as the FBX carries it (one
 layout, two containers): each shot by its clip name with its description and metadata, in timeline
 order, and the scene's frame rate (`fps`), which glTF cannot hold. The page joins each shot to the
 animation of its clip's NAME, and builds `FULL SEQUENCE` from them: the shots' clips played in
@@ -1609,7 +1623,7 @@ Details worth knowing:
   shot, so the movie says the same thing the transport readout did. No frame number: a shot is
   named, and need not start at any frame.
 - **Burn-in: shot description** draws the note the DCC's Shots panel carries for that shot
-  (`extras.animation`'s `description`) on the line above the name — the half of a shot record a
+  (`data_export.animation`'s `description`) on the line above the name — the half of a shot record a
   reviewer watching the movie cannot otherwise see. It follows the playhead across the sequence, and
   a shot that states no description records without one rather than holding a blank line open for
   it. The two burn-ins are independent: with only the description ticked the note lands alone on

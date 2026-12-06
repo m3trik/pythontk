@@ -366,14 +366,20 @@ class ExportProfile:
         "fbx": (".fbx",),
         "glb": (".glb",),
         "fbx_glb": (".fbx", ".glb"),
-        "usd": (".usd",),
+        # One package, its records and its media inside (``ptk.UsdDelivery``).
+        "usd": (".usdz",),
     }
+
+    #: The forms a format's delivery had before, which its version counter
+    #: still finds taken: a USD delivery was a bare layer before it was a
+    #: package, and a folder's series goes on from the layers it holds.
+    _EARLIER_EXTENSIONS: Dict[str, Tuple[str, ...]] = {"usd": (".usd", ".usda", ".usdc")}
 
     @staticmethod
     def strip_deliverable_extension(name: Optional[str]) -> str:
         """*name* trimmed, without a trailing deliverable extension -- a whitelist
         strip (the carrier vocabulary), so a dotted version token survives and
-        "asset.fbx" typed into a USD export lands as "asset.usd"."""
+        "asset.fbx" typed into a USD export lands as "asset.usdz"."""
         from pythontk.core_utils.handoff.app_handoff import CARRIER_BY_EXTENSION
 
         return StrUtils.strip_suffix((name or "").strip(), tuple(CARRIER_BY_EXTENSION))
@@ -470,7 +476,7 @@ class ExportProfile:
 
         Returns:
             ``resolve_name_pattern``'s dict plus ``"stem"`` (the final name),
-            ``"path"`` (``.usd`` for USD, else ``.fbx`` -- a GLB-only run names
+            ``"path"`` (``.usdz`` for USD, else ``.fbx`` -- a GLB-only run names
             its temp FBX after it), ``"paths"`` (every file *output_format*
             ships), ``"n"`` (the counter's value; None without one) and
             ``"counter_error"`` (why a counter spec was dropped, else None).
@@ -491,7 +497,7 @@ class ExportProfile:
                 template.format(**{cls.VERSION_TOKEN: 1})
             except (ValueError, KeyError, IndexError) as e:
                 counter_error, template = str(e), cls._plain_counter(template)
-            suffixes = cls._output_extensions(output_format)
+            suffixes = cls.series_extensions(output_format)
             n = (
                 FileUtils.next_version_number(
                     export_dir,
@@ -504,7 +510,7 @@ class ExportProfile:
             )
             stem = template.format(**{cls.VERSION_TOKEN: n})
         folder = export_dir or ""
-        primary = ".usd" if output_format == "usd" else ".fbx"
+        primary = cls.OUTPUT_EXTENSIONS["usd"][0] if output_format == "usd" else ".fbx"
         return {
             **result,
             "template": template,
@@ -571,6 +577,24 @@ class ExportProfile:
     def _output_extensions(cls, output_format: str) -> Tuple[str, ...]:
         """The files *output_format* ships; an unknown token is FBX."""
         return cls.OUTPUT_EXTENSIONS.get(output_format) or cls.OUTPUT_EXTENSIONS["fbx"]
+
+    @classmethod
+    def series_extensions(cls, output_format: Optional[str] = None) -> Tuple[str, ...]:
+        """Every extension a version series of *output_format* holds: the files
+        it ships, the first its primary, then the forms its delivery had before.
+        What its counter finds taken, and what a file picker naming an export
+        after an existing file lists.
+
+        Parameters:
+            output_format: An :attr:`OUTPUT_EXTENSIONS` key (an unknown one is
+                FBX); ``None``: every format's.
+        """
+        formats = tuple(cls.OUTPUT_EXTENSIONS) if output_format is None else (output_format,)
+        found = []
+        for token in formats:
+            found += cls._output_extensions(token)
+            found += cls._EARLIER_EXTENSIONS.get(token, ())
+        return tuple(dict.fromkeys(found))
 
     @classmethod
     def _plain_counter(cls, template: str) -> str:
@@ -1122,7 +1146,7 @@ class ExportRun:
     resumes a subset of tasks never re-derives them from that subset.
     """
 
-    #: The file the run writes (``.fbx``, or ``.usd``); a GLB-only run names
+    #: The file the run writes (``.fbx``, or ``.usdz``); a GLB-only run names
     #: its temp FBX after it. Empty until an exporter resolves one, which is
     #: what a manager driven directly reads.
     export_path: str = ""
@@ -1176,8 +1200,8 @@ class ExportRun:
     verify_deliverables: bool = False
     #: The Exclude Rig Helpers row: the written FBX -- and so the GLB built
     #: from it -- drops the apparatus of the rig it baked (the DCC's census,
-    #: removed by ``FbxMedia.drop_apparatus``). FBX only: a USD layer is
-    #: written as the scene samples.
+    #: removed by ``FbxMedia.drop_apparatus``). FBX only: a USD is written
+    #: as the scene samples.
     drop_rig_apparatus: bool = False
     #: The Exclude Audio row: no deliverable carries the scene's audio -- its
     #: ``audio`` record (:attr:`excluded_records`), so none of the sounds the
@@ -1274,7 +1298,7 @@ class ExportRun:
 
     @property
     def usd(self) -> bool:
-        """The deliverable is a USD layer."""
+        """The deliverable is a USD package (``.usdz``)."""
         return self.output_format == "usd"
 
     @property

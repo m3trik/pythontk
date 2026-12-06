@@ -27,7 +27,7 @@ from __future__ import annotations
 import logging
 import os
 import zipfile
-from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple, Union
 
 logger = logging.getLogger(__name__)
 
@@ -171,6 +171,26 @@ class UsdzPackager(_UsdzPackagerInternal):
     )
 
     @classmethod
+    def check_types(cls, names: Iterable[str]) -> None:
+        """Refuse each of *names* (file names or paths) a ``.usdz`` does not
+        take: a file of a type its container does not list. :meth:`package`
+        asks this of its entries; a caller that stages work first asks here.
+
+        Raises:
+            ValueError: Naming each such file, and the types a package takes.
+        """
+        refused = [
+            name
+            for name in names
+            if os.path.splitext(name)[1].lower() not in cls._ASSET_EXTENSIONS
+        ]
+        if refused:
+            raise ValueError(
+                f"A .usdz package does not take {', '.join(refused)}: its files "
+                f"are {' '.join(cls._ASSET_EXTENSIONS)}. Convert each to one of them."
+            )
+
+    @classmethod
     def package(
         cls,
         files: Sequence[Union[str, Tuple[str, str]]],
@@ -194,7 +214,9 @@ class UsdzPackager(_UsdzPackagerInternal):
             The written ``.usdz`` path.
 
         Raises:
-            ValueError: No files, duplicate arcnames, or no USD layer to lead.
+            ValueError: No files, duplicate arcnames, no USD layer to lead, or
+                a file of a type a package does not take (named, with the
+                types it does take); nothing is written.
             FileNotFoundError: A source file is missing.
         """
         entries: List[Tuple[str, str]] = []
@@ -230,37 +252,40 @@ class UsdzPackager(_UsdzPackagerInternal):
         entries.remove(lead)
         entries.insert(0, lead)
 
-        for _, arc in entries:
-            if os.path.splitext(arc)[1].lower() not in cls._ASSET_EXTENSIONS:
-                logger.warning(
-                    "USDZ entry %r is not a spec-listed asset type "
-                    "(packaged anyway; some viewers may ignore it).",
-                    arc,
-                )
+        # Media ride inside a delivery, and only the types its container
+        # lists: a package some readers would open without one of its files
+        # is not written at all.
+        cls.check_types(arc for _, arc in entries)
 
         output_path = os.path.abspath(os.path.expandvars(str(output_path)))
         if not output_path.lower().endswith(".usdz"):
             output_path += ".usdz"
         os.makedirs(os.path.dirname(output_path), exist_ok=True)
 
-        with zipfile.ZipFile(output_path, "w", compression=zipfile.ZIP_STORED) as zf:
-            for src, arc in entries:
-                info = zipfile.ZipInfo.from_file(src, arcname=arc)
-                info.compress_type = zipfile.ZIP_STORED
-                # Zero-pad the local header's extra field so the entry's DATA
-                # begins on a 64-byte boundary: data offset = header offset
-                # + 30-byte fixed header + filename + extra. A 1-3 byte pad
-                # can't form a well-formed (id, size) extra chunk, so bump it
-                # by one full alignment — readers that parse chunks then see
-                # zeroed (0, 0) chunks, which every known reader skips.
-                header_offset = zf.fp.tell()
-                name_len = len(info.filename.encode("utf-8"))
-                pad = -(header_offset + 30 + name_len) % _USDZ_ALIGNMENT
-                if 0 < pad < 4:
-                    pad += _USDZ_ALIGNMENT
-                info.extra = b"\x00" * pad
-                with open(src, "rb") as fh:
-                    zf.writestr(info, fh.read())
+        def write(part: str) -> None:
+            with zipfile.ZipFile(part, "w", compression=zipfile.ZIP_STORED) as zf:
+                for src, arc in entries:
+                    info = zipfile.ZipInfo.from_file(src, arcname=arc)
+                    info.compress_type = zipfile.ZIP_STORED
+                    # Zero-pad the local header's extra field so the entry's DATA
+                    # begins on a 64-byte boundary: data offset = header offset
+                    # + 30-byte fixed header + filename + extra. A 1-3 byte pad
+                    # can't form a well-formed (id, size) extra chunk, so bump it
+                    # by one full alignment — readers that parse chunks then see
+                    # zeroed (0, 0) chunks, which every known reader skips.
+                    header_offset = zf.fp.tell()
+                    name_len = len(info.filename.encode("utf-8"))
+                    pad = -(header_offset + 30 + name_len) % _USDZ_ALIGNMENT
+                    if 0 < pad < 4:
+                        pad += _USDZ_ALIGNMENT
+                    info.extra = b"\x00" * pad
+                    with open(src, "rb") as fh:
+                        zf.writestr(info, fh.read())
+
+        # Whole or not at all: a reader meets the package there was, or this one.
+        from pythontk.file_utils._file_utils import FileUtils
+
+        FileUtils.atomic_write(output_path, write)
         logger.info(f"Packaged USDZ: {output_path} ({len(entries)} entries)")
         return output_path
 
@@ -286,7 +311,9 @@ class UsdzPackager(_UsdzPackagerInternal):
             The written ``.usdz`` path.
 
         Raises:
-            ValueError: *layer_path* is not a text (``usda``) layer.
+            ValueError: *layer_path* is not a text (``usda``) layer, or a file
+                it names is of a type a package does not take
+                (:meth:`package`).
         """
         import re
         from pythontk.file_utils.temp_artifacts import TempArtifacts
@@ -811,6 +838,10 @@ class UsdMeshWriter:
         The layer is authored to a temp file with in-package ``textures/<name>``
         references, then packaged (layer first, textures under ``textures/``).
         The no-DCC publish path: OBJ in, AR-ready USDZ out, zero dependencies.
+
+        Raises:
+            ValueError: A texture is of a type a package does not take
+                (``UsdzPackager.package``); nothing is written.
         """
         from pythontk.file_utils.temp_artifacts import TempArtifacts
 

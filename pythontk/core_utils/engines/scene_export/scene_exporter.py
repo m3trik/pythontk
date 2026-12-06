@@ -50,6 +50,7 @@ panel is the one caller).
 """
 
 import html
+import json
 import logging
 import os
 import re
@@ -957,16 +958,9 @@ class SceneExporterBase(LoggingMixin):
         """State a written USD layer's LOD groups (*plan*: ``LodChain.variant_plan``)
         as variant sets ``LOD`` through *author* (``UsdLayers.author_lod_variants``,
         over the host's own USD), and say what came of it -- the one
-        report every host's exporter gives. A ``.usdz`` is packaged already
-        (and AR Quick Look reads no LOD): said, left as is. Returns the groups
-        stated, by prim path."""
+        report every host's exporter gives. Returns the groups stated, by prim
+        path."""
         if not plan:
-            return []
-        if str(written).lower().endswith(".usdz"):
-            self.logger.info(
-                f"USD: {len(plan)} LOD group(s) ship as plain prims in the .usdz "
-                "(a packaged layer; AR Quick Look reads no LOD)."
-            )
             return []
         stated = author(written, plan)
         if stated:
@@ -997,24 +991,19 @@ class SceneExporterBase(LoggingMixin):
         delivery finds a name (``ptk.MaterialFamilies.locate``). *read_inputs*
         returns the host's ``(statements, search folders, walk root)``, called
         inside the step's guard; *uv_sets* is the UV primvar each ``texCoord``
-        reads. Nothing here fails the export: the deliverable has shipped, so a
-        failure, or a map that cannot be copied, is said and left. A
-        ``.usdz`` is packaged already: said, left as the host wrote it.
+        reads. Nothing here fails the export: the layer is written, so a
+        failure, or a map that cannot be copied, is said and left, the layer
+        keeping the materials its host wrote.
         Returns ``{material name: Material prim path}``."""
         snapshot = getattr(self.task_manager, "_scene_snapshot", None)
         record = snapshot.record("materials") if snapshot is not None else None
         if not record or not record.get("materials"):
             return {}
-        if str(written).lower().endswith(".usdz"):
-            self.logger.info(
-                "USD: the .usdz keeps the materials its host wrote (a packaged layer)."
-            )
-            return {}
         if not os.path.isfile(str(written)):
             return {}
         try:
             return self._write_usd_materials(written, record, tuple(uv_sets), read_inputs)
-        except Exception as error:  # noqa: BLE001 -- the deliverable already shipped
+        except Exception as error:  # noqa: BLE001 -- the layer is written; it keeps its host's
             self.logger.warning(f"USD: the materials record was not written into the layer: {error}")
             self.logger.debug("USD materials step failed.", exc_info=True)
             return {}
@@ -1087,6 +1076,123 @@ class SceneExporterBase(LoggingMixin):
                 + f", so the layer names them as the record does: {', '.join(map(str, missing))}."
             )
         return written_materials
+
+    def _usd_records(
+        self,
+        carriers: Iterable[Tuple[str, bool, Dict[str, Any]]],
+        takes: Iterable[Dict[str, Any]] = (),
+    ) -> Optional[Dict[str, str]]:
+        """The records a USD delivery states on its one ``data_export`` prim
+        (``ptk.UsdDelivery.package``): each channel as a reader of the FBX
+        applies it -- the scene's own carrier's, else the first module's, a
+        module's note never (``SceneStoreBase.reader_values``) -- so one read
+        returns the same records from either file. An FBX ships every carrier
+        as a node of its own; a USD prim cannot spell a module's name
+        (``NS:data_export``), and a delivery holds one node. The one record
+        that differs is ``animation``, which adds each shot's range. A channel that is
+        a number (an FBX carries it as a property, a keyed one's curve as
+        animation) is left, and said once. A USD holds one timeline and no
+        takes, so the ``animation`` record states each shot's range from
+        *takes* (``AnimationRecord.ranged``): a stand-in until OpenUSD states
+        takes (``pythontk.core_utils.upstream_patches.OPENUSD_TAKES``).
+
+        Parameters:
+            carriers: ``(name or path, whether it stands at the scene's root,
+                {channel: value})`` for each carrier the write ships, in the
+                store's order (the scene's own first).
+            takes: ``[{"name", "start", "end"}]`` in frames: the takes an FBX
+                of the scene splits (the hosts' ``FbxUtils.declared_takes``).
+
+        Returns:
+            ``{channel: JSON text}``; ``None`` when the write ships no carrier.
+        """
+        rows, numeric, shipped = [], 0, False
+        for name, root_level, values in carriers:
+            shipped = True
+            for channel, value in values.items():
+                if not isinstance(value, str):
+                    numeric += 1
+                elif value:
+                    rows.append((name, root_level, channel, value))
+        if not shipped:
+            return None
+        if numeric:
+            self.logger.warning(
+                f"USD: {numeric} numeric channel(s) of '{self.STORE.name(ptk.Scope.DELIVERABLE)}' "
+                "are not carried (an FBX carries each as a property, a keyed one's curve as "
+                "animation); its records are."
+            )
+        records = {key: text for key, (text, _own) in self.STORE.reader_values(rows).items()}
+        shots = ptk.SceneRecords.SHOTS
+        payload = shots.decode(records.get(shots.key))
+        if shots.is_current(payload):
+            records[shots.key] = shots.encode(ptk.AnimationRecord.ranged(payload, takes))
+        omitted = self._usd_omissions(records)
+        for line in omitted:
+            self.logger.warning(f"USD: {line}.")
+        # A reader holding the file alone is told too: the note's left_out.
+        note_spec = ptk.SceneRecords.HANDOFF
+        note = note_spec.decode(records.get(note_spec.key)) if omitted else None
+        if isinstance(note, dict):
+            note["left_out"] = [*(note.get("left_out") or ()), *omitted]
+            records[note_spec.key] = note_spec.encode(note)
+        return records
+
+    @staticmethod
+    def _usd_omissions(records: Dict[str, str]) -> List[str]:
+        """What a USD delivery's *records* (:meth:`_usd_records`) state less
+        than the FBX of the same scene, each ``"<record>: <why>"`` as the
+        note's ``left_out`` states it, and said at the export. An FBX's takes
+        are its shots' timing, and a USD holds one timeline, so a shot whose
+        range the record does not state cannot be cut from it
+        (``animation``); an FBX's finishing pass draws the run's lights into
+        the probe, and a USD gets no such pass (``lightmaps``); a material's
+        render-effect curves ride a proxy under the carrier node, which no
+        layer holds (``render_effects``; a node's ride its proxy, a child of
+        the node, in the layer)."""
+
+        def held(spec) -> Dict[str, Any]:
+            try:
+                value = json.loads(records.get(spec.key) or "null")
+            except ValueError:
+                return {}
+            return value if isinstance(value, dict) else {}
+
+        said = []
+        shots_spec = ptk.SceneRecords.SHOTS
+        animation = held(shots_spec)
+        shots = animation.get("shots") or []
+        unranged = [s for s in shots if not (isinstance(s, dict) and "start" in s)]
+        if unranged:
+            if not shots_spec.is_current(animation):
+                why = (
+                    f"the record is version {animation.get('version')}, and ranges join "
+                    f"version {shots_spec.version} alone"
+                )
+            elif ptk.AnimationRecord.rate(animation):
+                why = "no take of its name is declared"
+            else:
+                why = "the record states no rate ('fps') to turn its takes' frames into seconds"
+            said.append(
+                f"{shots_spec.key}: {len(unranged)} shot(s) with no range ({why}); a USD holds "
+                "one timeline and no takes, so a reader of it cannot cut them (an FBX's takes "
+                "are their timing)"
+            )
+        lightmaps = ptk.SceneRecords.LIGHTMAPS
+        if held(lightmaps).get("probe"):
+            said.append(
+                f"{lightmaps.key}: the probe is the bake's own; an FBX's finishing pass draws "
+                "the run's lights into its probe, and a USD gets no such pass"
+            )
+        effects_spec = ptk.SceneRecords.VISIBILITY
+        curves = len(held(effects_spec).get("materials") or [])
+        if curves:
+            said.append(
+                f"{effects_spec.key}: {curves} material curve(s) ride no proxy (a material's "
+                "proxy stands under the carrier node, which no layer holds), so a reader of it "
+                "cannot play them (an FBX carries each on its proxy, one take each)"
+            )
+        return said
 
     def _glb_created(self, path: str) -> None:
         """Say the run's GLB landed at *path*, and keep it for the run's last
@@ -1162,6 +1268,8 @@ class SceneExporterBase(LoggingMixin):
         extensions = {
             ext for exts in ptk.ExportProfile.OUTPUT_EXTENSIONS.values() for ext in exts
         }
+        # The exports that wrote those logs shipped a USD as a bare layer.
+        extensions.add(".usd")
         names = os.listdir(folder)
         shipped = {
             os.path.splitext(n)[0].casefold()

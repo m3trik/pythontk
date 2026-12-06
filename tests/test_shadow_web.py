@@ -896,7 +896,7 @@ class TestApplyGlbShadows(unittest.TestCase):
                 edit, ptk.HandoffRecord.block("glb", [], {"application": "maya"})
             )
         handoff = MeshConvert.read_glb_handoff(path)
-        block = f"extras.{ptk.SceneRecords.SHADOWS.key}"
+        block = f"data_export.{ptk.SceneRecords.SHADOWS.key}"
         record = ptk.SceneRecords.SHADOWS
         (row,) = [r for r in handoff["assembly"] if r["data"] == [block]]
         self.assertEqual(row["part"], record.key)
@@ -915,7 +915,7 @@ class TestApplyGlbShadows(unittest.TestCase):
             MeshConvert.embed_glb_handoff(
                 edit, ptk.HandoffRecord.block("glb", [], {"application": "maya"})
             )
-        where = f"extras.{ptk.SceneRecords.SHADOWS.key}"
+        where = f"data_export.{ptk.SceneRecords.SHADOWS.key}"
         clean = MeshConvert.verify_glb(path)
         self.assertEqual([p for p in clean["problems"] if where in p], [])
         self.assertEqual([n for n in clean["notes"] if where in n], [])

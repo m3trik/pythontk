@@ -33,7 +33,7 @@ from pythontk.core_utils.engines.scene_export.scene_store import SceneStoreBase
 from pythontk.file_utils._file_utils import FileUtils
 from pythontk.file_utils.mesh_convert._mesh_convert import MeshConvert
 from pythontk.file_utils.mesh_convert.fbx_file import FbxFile
-from pythontk.file_utils.mesh_convert.glb.edit import GlbEdit
+from pythontk.file_utils.mesh_convert.fbx_media import FbxMedia
 from pythontk.file_utils.mesh_convert.glb.reader import GlbReader
 
 PASS, WARN, FAIL, SKIP = "PASS", "WARN", "FAIL", "SKIP"
@@ -835,16 +835,23 @@ class ExportVerifier(_ExportVerifierInternal):
         return rows
 
     def check_glb_handoff(self) -> List[Finding]:
-        """Delegate to :meth:`MeshConvert.verify_glb` when a handoff rides.
+        """Delegate to :meth:`MeshConvert.verify_glb` when a note rides
+        (``HandoffRecord.glb_note``).
 
         Its notes WARN, except the extension prerequisite, which
-        :meth:`check_glb_extensions` states.
+        :meth:`check_glb_extensions` states. A GLB with no note is reported
+        as :meth:`check_fbx_note` reports an FBX (``HandoffRecord.report``):
+        records with no note WARN, a plain file is skipped.
         """
         if self.reader is None:
             return [Finding(SKIP, "glb_handoff", "no readable GLB")]
-        extras = GlbEdit.extras_of(self.reader.gltf)
-        if not extras.get(HandoffRecord.KEY):
-            return [Finding(SKIP, "glb_handoff", "no embedded handoff")]
+        if not HandoffRecord.glb_note(self.reader.gltf):
+            held = SceneRecords.glb_held(self.reader.gltf)
+            levels = {HandoffRecord.PLAIN: SKIP, HandoffRecord.UNNOTED: WARN}
+            return [
+                Finding(levels.get(line, FAIL), "glb_handoff", line)
+                for line in HandoffRecord.report(None, held)
+            ]
         result = MeshConvert.verify_glb(self.glb_path, described=self._packed_materials())
         rows = [
             Finding(FAIL, "glb_handoff", problem)
@@ -861,7 +868,7 @@ class ExportVerifier(_ExportVerifierInternal):
             if note != stated
         )
         if not rows:
-            rows.append(Finding(PASS, "glb_handoff", "handoff verified"))
+            rows.append(Finding(PASS, "glb_handoff", "note verified"))
         return rows
 
     def _packed_materials(self) -> Optional[List[str]]:
@@ -952,8 +959,8 @@ class ExportVerifier(_ExportVerifierInternal):
         """Every shot the GLB's ``animation`` record names plays the glTF
         animation of its clip's name -- the join every reader of the GLB
         makes (the record rides it as it stands). Read off the GLB alone, as
-        a viewer reads it: its root extras' copy (a converted carrier's is
-        none a viewer reads); a record a reader refuses FAILs with its cure,
+        a viewer reads it: its ``data_export`` node's copy (a converter's
+        nested copy is none a viewer reads); a record a reader refuses FAILs with its cure,
         its shots unread."""
         name = "glb_shot_clips"
         if self.reader is None:
@@ -969,7 +976,8 @@ class ExportVerifier(_ExportVerifierInternal):
         if refused:
             return [Finding(FAIL, name, refusal) for refusal in refused]
         if not isinstance(record, dict):
-            return [Finding(SKIP, name, f"no extras.{SceneRecords.SHOTS.key} record")]
+            where = SceneRecords.glb_address(SceneRecords.SHOTS.key)
+            return [Finding(SKIP, name, f"no {where} record")]
         shots = [
             str(s["clip"])
             for s in record.get("shots") or []
@@ -992,7 +1000,7 @@ class ExportVerifier(_ExportVerifierInternal):
         ``GlobalSettings`` time mode): the record states it for a reader of a
         format that holds none (a GLB's), and a reader of the FBX uses the
         file's -- so the two must be one rate. Each record read -- the
-        sidecar's, the GLB's as a viewer reads it (its root extras' copy) --
+        sidecar's, the GLB's as a viewer reads it (its node's copy) --
         is held to it; one a reader refuses FAILs with its cure, its rate
         unread."""
         name = "animation_rate"
@@ -1240,6 +1248,25 @@ class ExportVerifier(_ExportVerifierInternal):
         if not read:
             return [Finding(SKIP, name, "the FBX carries no record")]
         return [Finding(PASS, name, f"{read} record(s) in their declared version and shape")]
+
+    def check_fbx_note(self) -> List[Finding]:
+        """The FBX's note, against the records it holds (``FbxMedia.report``):
+        a note of another version or shape FAILs, as does each record it
+        names and the file lacks; records with no note WARN (a stock export
+        of an imported scene: nothing says they still describe it); a plain
+        file -- no note, no record -- is skipped, every tool reading it as it
+        is."""
+        name = "fbx_note"
+        if self.fbx is None:
+            return [Finding(SKIP, name, "no readable FBX")]
+        try:
+            said = FbxMedia.report(self.fbx_path)
+        except (OSError, ValueError) as error:
+            return [Finding(SKIP, name, f"no readable FBX: {error}")]
+        if not said:
+            return [Finding(PASS, name, "every record the note names is held")]
+        levels = {HandoffRecord.PLAIN: SKIP, HandoffRecord.UNNOTED: WARN}
+        return [Finding(levels.get(line, FAIL), name, line) for line in said]
 
     def check_fbx_render_effects(self) -> List[Finding]:
         """The ``render_effects`` record names exactly the curves the FBX

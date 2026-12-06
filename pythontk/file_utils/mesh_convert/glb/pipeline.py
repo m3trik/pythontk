@@ -53,7 +53,7 @@ import os
 import shutil
 import time
 from contextlib import contextmanager
-from typing import Any, Callable, Dict, Iterator, Mapping, Optional, Sequence
+from typing import Any, Callable, Dict, Iterable, Iterator, List, Mapping, Optional, Sequence, Tuple
 
 from pythontk.core_utils.logging_mixin import LoggingMixin
 from pythontk.file_utils.temp_artifacts import TempArtifacts
@@ -107,6 +107,7 @@ class GlbPipeline(LoggingMixin):
         logger: Any = None,
         hdr_codec: Any = None,
         lights: Optional[Sequence[Mapping[str, Any]]] = None,
+        track_files: Optional[Callable[[List[str]], Iterable[Tuple[str, str]]]] = None,
     ) -> Dict[str, Any]:
         """Build the GLB for *src* and report what each stage did.
 
@@ -162,6 +163,11 @@ class GlbPipeline(LoggingMixin):
                 :meth:`MeshConvert.fbx_to_glb` (:meth:`MeshConvert.drawn_lights`
                 takes them): drawn into the probe the FBX's record names.
                 ``None`` draws none.
+            track_files: The host's resolver of the ``audio`` record's sounds
+                (``AudioUtils.track_files``: track ids in, ``(track id +
+                extension, path)`` out), for a sound *src* does not embed
+                (``MeshConvert.fbx_to_glb``); ``None`` carries only those it
+                embeds.
 
         Returns:
             ``{"glb", "src", "scratch", "downsized", "materials",
@@ -178,7 +184,7 @@ class GlbPipeline(LoggingMixin):
             (:meth:`MeshConvert.lightmap_report`), the lightmap manifest
             corrected to what the GLB ships (``None`` without one: the scene's
             own record of the export keeps it; the GLB states its lightmaps
-            once, in ``extras.lightmaps``), the key-reduction summary
+            once, in ``data_export.lightmaps``), the key-reduction summary
             (``None`` without a tolerance), the texture-pass summary, the
             in-band channel keys a *data_export* overlay replaced (``[]`` when
             none landed), the files the FBX embeds for its records that the
@@ -319,6 +325,7 @@ class GlbPipeline(LoggingMixin):
                 data_export=data_export,
                 lightmap_dirs=lightmap_dirs,
                 shadow_dirs=shadow_dirs,
+                track_files=track_files,
                 report=conversion,
                 hdr_codec=hdr_codec,
                 lights=lights,

@@ -8,9 +8,11 @@ on a stub task manager: the progress stream, the per-check override decision
 and its dialog body, and the hooks a host plugs into.
 """
 
+import json
 import os
 import unittest
 
+from pythontk.core_utils.engines.scene_export.handoff_record import HandoffRecord
 from pythontk.core_utils.engines.scene_export.scene_exporter import (
     SceneExporterBase,
 )
@@ -1097,6 +1099,210 @@ class TestUsdMaterials(unittest.TestCase):
         exporter = self._exporter()
         with self.assertLogs(exporter.logger, level="WARNING"):
             self.assertEqual(exporter._state_usd_materials(path, ("st",), read_inputs), {})
+
+
+class TestUsdRecords(unittest.TestCase):
+    """The records a USD delivery states on its one ``data_export`` prim: what
+    a reader applies from the carriers an FBX ships as nodes of their own."""
+
+    def _exporter(self):
+        from pythontk.core_utils.engines.scene_export.scene_store import SceneStoreBase
+
+        class _Bound(_Exporter):
+            STORE = SceneStoreBase
+
+        return _Bound()
+
+    def test_a_write_that_ships_no_carrier_states_no_node(self):
+        self.assertIsNone(self._exporter()._usd_records([]))
+
+    def test_each_channel_is_the_scenes_own_else_the_first_modules(self):
+        carriers = [
+            ("|data_export", True, {"audio": '{"a": 1}', "handoff": '{"own": true}', "lods": ""}),
+            ("|KIT:data_export", True, {"audio": '{"a": 2}', "lightmaps": '{"m": 1}'}),
+            ("|room|data_export", True, {"lightmaps": '{"m": 2}', "shadows": '{"s": 1}'}),
+        ]
+        self.assertEqual(
+            self._exporter()._usd_records(carriers),
+            {
+                "audio": '{"a": 1}',
+                "handoff": '{"own": true}',
+                "lightmaps": '{"m": 1}',
+                "shadows": '{"s": 1}',
+            },
+        )
+
+    def test_a_modules_note_never_describes_the_file(self):
+        carriers = [("|KIT:data_export", True, {"handoff": '{"module": true}', "audio": '{"a": 2}'})]
+        self.assertEqual(self._exporter()._usd_records(carriers), {"audio": '{"a": 2}'})
+
+    def test_a_carrier_under_a_parent_is_a_modules_by_its_place(self):
+        """A host that names every carrier alike (no namespaces) tells the
+        scene's own by where it stands."""
+        carriers = [
+            ("data_export", False, {"audio": '{"a": 2}'}),
+            ("data_export", True, {"audio": '{"a": 1}'}),
+        ]
+        self.assertEqual(self._exporter()._usd_records(carriers), {"audio": '{"a": 1}'})
+
+    def test_a_channel_that_is_a_number_is_left_and_said_once(self):
+        exporter = self._exporter()
+        carriers = [("data_export", True, {"audio": "{}", "weight_a": 0.5, "track": 2})]
+        with self.assertLogs(exporter.logger, level="WARNING") as logs:
+            records = exporter._usd_records(carriers)
+        self.assertEqual(records, {"audio": "{}"})
+        self.assertEqual(len(logs.output), 1, logs.output)
+        self.assertIn("2 numeric channel(s) of 'data_export'", logs.output[0])
+
+    def test_what_a_usd_states_less_than_the_fbx_is_said(self):
+        """Measured 2026-12-05 on a delivered course: its USD named 30 shots
+        with no range (an FBX's takes are their timing; a USD holds one
+        timeline), its probe was the bake's own (an FBX's finishing pass
+        draws the run's lights into it), and its render effects named 7
+        material curves the package held no proxy for. Each is said at the
+        export, and in the note's ``left_out``, so a reader holding the file
+        alone is told (2026-12-06, review): a node's curves ride its proxy in
+        the layer, so only a material's are counted."""
+        exporter = self._exporter()
+        note = HandoffRecord.block("fbx", ["animation"], left_out=["lods: kept"])
+        carriers = [
+            (
+                "data_export",
+                True,
+                {
+                    HandoffRecord.KEY: json.dumps(note),
+                    "animation": '{"version": 3, "fps": 30.0, "shots": [{"clip": "A"}, {"clip": "B"}]}',
+                    "lightmaps": '{"version": 4, "probe": {"map": "room_Probe.exr"}}',
+                    "render_effects": '{"version": 2, "tracks": [{"node": "Door"}], '
+                    '"materials": [{"material": "led"}, {"material": "lamp"}]}',
+                    "audio": "{}",
+                },
+            )
+        ]
+        with self.assertLogs(exporter.logger, level="WARNING") as logs:
+            records = exporter._usd_records(carriers)
+        # carried as they are
+        self.assertEqual(
+            sorted(records),
+            sorted(["animation", "audio", "lightmaps", "render_effects", HandoffRecord.KEY]),
+        )
+        self.assertEqual(len(logs.output), 3, logs.output)
+        self.assertIn("2 shot(s)", logs.output[0])
+        self.assertIn("no take of its name", logs.output[0])
+        self.assertIn("probe", logs.output[1])
+        self.assertIn("2 material curve(s)", logs.output[2])
+        left_out = json.loads(records[HandoffRecord.KEY])["left_out"]
+        self.assertEqual(left_out[0], "lods: kept")
+        self.assertEqual(
+            [line.split(":")[0] for line in left_out[1:]],
+            ["animation", "lightmaps", "render_effects"],
+        )
+        for line, said in zip(left_out[1:], logs.output):
+            self.assertIn(line, said)
+
+    def test_a_nodes_curves_alone_are_no_omission(self):
+        """A node's render-effect curves ride its proxy, a child of the node,
+        in the layer: nothing is said of them. Added: 2026-12-06 (review)"""
+        exporter = self._exporter()
+        effects = '{"version": 2, "tracks": [{"node": "Door"}]}'
+        with self.assertNoLogs(exporter.logger, level="WARNING"):
+            exporter._usd_records([("data_export", True, {"render_effects": effects})])
+
+    def test_each_shot_states_the_range_of_the_take_an_fbx_would_hold(self):
+        """A USD holds one timeline and no takes, so its animation record
+        states each shot's range, in seconds, from the takes an FBX of the
+        scene splits (``FbxUtils.declared_takes``, frames); nothing is said
+        when every shot has one (the user's call, 2026-12-05)."""
+        exporter = self._exporter()
+        carriers = [
+            (
+                "data_export",
+                True,
+                {"animation": '{"version": 3, "shots": [{"clip": "A"}, {"clip": "B"}], "fps": 30.0}'},
+            )
+        ]
+        takes = [{"name": "A", "start": 0, "end": 30}, {"name": "B", "start": 30, "end": 75}]
+        with self.assertNoLogs(exporter.logger, level="WARNING"):
+            records = exporter._usd_records(carriers, takes)
+        self.assertEqual(
+            json.loads(records["animation"])["shots"],
+            [{"clip": "A", "start": 0.0, "end": 1.0}, {"clip": "B", "start": 1.0, "end": 2.5}],
+        )
+
+    def test_a_shot_no_take_names_states_no_range_and_is_said(self):
+        exporter = self._exporter()
+        carriers = [
+            (
+                "data_export",
+                True,
+                {"animation": '{"version": 3, "shots": [{"clip": "A"}, {"clip": "B"}], "fps": 30.0}'},
+            )
+        ]
+        with self.assertLogs(exporter.logger, level="WARNING") as logs:
+            records = exporter._usd_records(carriers, [{"name": "A", "start": 0, "end": 30}])
+        self.assertEqual(json.loads(records["animation"])["shots"][1], {"clip": "B"})
+        self.assertEqual(len(logs.output), 1, logs.output)
+        self.assertIn("1 shot(s)", logs.output[0])
+        self.assertIn("no take of its name", logs.output[0])
+
+    def test_a_record_with_no_rate_states_no_range_and_says_why(self):
+        exporter = self._exporter()
+        text = '{"version": 3, "shots": [{"clip": "A"}]}'
+        with self.assertLogs(exporter.logger, level="WARNING") as logs:
+            records = exporter._usd_records(
+                [("data_export", True, {"animation": text})], [{"name": "A", "start": 0, "end": 30}]
+            )
+        self.assertEqual(json.loads(records["animation"])["shots"], [{"clip": "A"}])
+        self.assertIn("states no rate", logs.output[0])
+
+    def test_a_record_of_another_version_is_carried_as_it_is(self):
+        """Ranges join the shape this release declares; a record of another
+        version is no record a reader reads, so nothing is added to it."""
+        exporter = self._exporter()
+        text = '{"version": 2, "shots": [{"clip": "A"}], "fps": 30.0}'
+        with self.assertLogs(exporter.logger, level="WARNING") as logs:
+            records = exporter._usd_records(
+                [("data_export", True, {"animation": text})], [{"name": "A", "start": 0, "end": 30}]
+            )
+        self.assertEqual(records["animation"], text)
+        # Said for what it is: its take is declared, its version is the cause.
+        self.assertIn("version 2", logs.output[0])
+        self.assertNotIn("no take of its name", logs.output[0])
+
+    def test_a_record_that_states_only_its_rate_is_carried_and_says_nothing(self):
+        exporter = self._exporter()
+        with self.assertNoLogs(exporter.logger, level="WARNING"):
+            records = exporter._usd_records(
+                [("data_export", True, {"animation": '{"version": 3, "fps": 24.0}'})],
+                [{"name": "A", "start": 0, "end": 30}],
+            )
+        self.assertEqual(json.loads(records["animation"]), {"version": 3, "fps": 24.0})
+
+    def test_the_fbxs_own_record_gains_no_range(self):
+        """The ranges are a USD's alone: the carrier's text, which an FBX and a
+        GLB ship, is left as it was."""
+        exporter = self._exporter()
+        text = '{"version": 3, "shots": [{"clip": "A"}], "fps": 30.0}'
+        values = {"animation": text}
+        exporter._usd_records([("data_export", True, values)], [{"name": "A", "start": 0, "end": 30}])
+        self.assertEqual(values, {"animation": text})
+
+    def test_records_a_usd_states_in_full_say_nothing(self):
+        exporter = self._exporter()
+        carriers = [
+            (
+                "data_export",
+                True,
+                {
+                    "animation": '{"version": 3, "frame_rate": 30, "shots": []}',
+                    "lightmaps": '{"version": 4, "objects": {}}',
+                    "audio": "not json",
+                },
+            )
+        ]
+        with self.assertNoLogs(exporter.logger, level="WARNING"):
+            exporter._usd_records(carriers)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

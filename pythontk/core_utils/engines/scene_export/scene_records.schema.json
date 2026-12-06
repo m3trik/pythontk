@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "SceneRecords",
-  "description": "What a deliverable's data_export node holds: each record's JSON under its key. A record whose x-in-frame is true states its values in meters, right-handed with +Y up and +Z forward, angles in radians, rotations as a unit quaternion (x, y, z, w), times in seconds and colors in linear Rec.709 (glTF 2.0's frame); any other states its units in its assembly. An animated value rides, in an FBX, on a curve proxy per take: a transform named `<target>__<channel>`, the target by its leaf name (no path, no namespace: a reader joins a record's node or material to its curve by that leaf), carrying the `curveProxy` user property, whose `scale.x` holds the curve -- a child of the node for a node channel (visibility, opacity, highlight), of the export's carrier node for a material channel (emission, tint_r, tint_g, tint_b). A node channel plays on its proxy's parent wherever the file carries the proxy; only a track with no proxy joins a node by name, the exact name first, then the one node of its leaf, a tie never guessed; visibility steps. In a GLB it rides on the property itself, per clip, through `KHR_animation_pointer` channels, presence as a stepped scale of the node. A record animating anything else states its own carrier in its assembly. The files the lightmaps record names -- its maps, its probe and the probe's highlight copies -- and the shadows record names -- each plane's horizon map, silhouette and atlas -- ride a GLB that carries the record, each as the bufferView whose glTF `name` is the file's name (the audio record's sounds ride none yet). A reader joins the record's name to that view by file name, both lower-cased (str.lower, toLowerCase); two views that join one name hold neither. The bufferView's `extras.mimeType` states its bytes -- the file itself where a glTF reader reads its format, else a web encoding of it: an HDR lightmap as 8-bit sRGB (`image/png`, `image/webp`, `image/ktx2`) whose decoded linear texels times `extras.scale` (a finite positive number) are the map, an HDR probe or highlight copy as Radiance RGBE (`image/vnd.radiance`). An FBX embeds each file itself, under the same name. A field naming its readers (x-readers) is an optional extension the others ignore.",
+  "description": "What a deliverable's data_export node holds: each record's JSON under its key. A record whose x-in-frame is true states its values in meters, right-handed with +Y up and +Z forward, angles in radians, rotations as a unit quaternion (x, y, z, w), times in seconds and colors in linear Rec.709 (glTF 2.0's frame); any other states its units in its assembly. An animated value rides, in an FBX, on a curve proxy per take: a transform named `<target>__<channel>`, the target by its leaf name (no path, no namespace: a reader joins a record's node or material to its curve by that leaf), carrying the `curveProxy` user property, whose `scale.x` holds the curve -- a child of the node for a node channel (visibility, opacity, highlight), of the export's carrier node for a material channel (emission, tint_r, tint_g, tint_b). A node channel plays on its proxy's parent wherever the file carries the proxy; only a track with no proxy joins a node by name, the exact name first, then the one node of its leaf, a tie never guessed; visibility steps. In a GLB it rides on the property itself, per clip, through `KHR_animation_pointer` channels, presence as a stepped scale of the node. A record animating anything else states its own carrier in its assembly. The files the lightmaps record names (its maps, its probe and the probe's highlight copies), those the shadows record names (each plane's horizon map, silhouette and atlas) and the sounds the audio record's cues play ride a GLB that carries the record, each as the bufferView whose glTF `name` is the file's name. A reader joins the record's name to that view by file name, both lower-cased (str.lower, toLowerCase); two views that join one name hold neither. The bufferView's `extras.mimeType` states its bytes -- the file itself where a glTF reader reads its format, else a web encoding of it: an HDR lightmap as 8-bit sRGB (`image/png`, `image/webp`, `image/ktx2`) whose decoded linear texels times `extras.scale` (a finite positive number) are the map. An HDR probe or highlight copy rides as OpenEXR (`image/x-exr`: RGB, half float); a file written before states Radiance RGBE (`image/vnd.radiance`), which a reader still decodes. An FBX embeds each file itself, under the same name. A field naming its readers (x-readers) is an optional extension the others ignore.",
   "x-frame": {
     "length": "meter",
     "up": "+Y",
@@ -41,6 +41,7 @@
       "image/webp",
       "image/ktx2"
     ],
+    "exr": "image/x-exr",
     "radiance": "image/vnd.radiance"
   },
   "type": "object",
@@ -63,10 +64,11 @@
       "x-readers": [
         "unity",
         "glb",
-        "verifier"
+        "verifier",
+        "usd"
       ],
       "x-in-frame": false,
-      "x-usd": "not carried: USD has no schema for shots and nothing reads them there; the animation is the stage's own time samples"
+      "x-usd": "the stage's own time samples on one timeline, each shot's range stated in the record: OpenUSD has no takes yet (a stand-in, pythontk's upstream patch 'OpenUSD: no takes')"
     },
     "audio": {
       "description": "the scene's sounds cut into cues per clip: each the sound (the delivered audio file's name), when it starts and stops in seconds from the clip's start, and where in the sound it starts; the cues are the source's, and what a Unity user adds in the model importer's Events tab is Unity's",
@@ -77,7 +79,7 @@
         "glb"
       ],
       "x-in-frame": false,
-      "x-usd": "not carried; UsdMedia's SpatialAudio is the door when a consumer reads it"
+      "x-usd": "UsdMedia's SpatialAudio is the door when a consumer reads it"
     },
     "lightmaps": {
       "description": "per-object baked-lightmap records: map file name, scaleOffset, and the object's scene hierarchy (which tells apart objects that share a name); and the bake's reflection probe, when it captured one -- its HDR's file name, capture point and projection box -- with the bake's lights drawn in, the image without them, and copies of it for groups of receivers",
@@ -87,8 +89,7 @@
         "unity",
         "glb"
       ],
-      "x-in-frame": true,
-      "x-usd": "not carried: USD has no schema for it and nothing reads it there"
+      "x-in-frame": true
     },
     "shadows": {
       "description": "shadow planes: per plane its node name, the source and contact it follows, its horizon map, the projection model's constants and its fade's terms, and its projected silhouette (an extension)",
@@ -98,8 +99,7 @@
         "unity",
         "glb"
       ],
-      "x-in-frame": true,
-      "x-usd": "not carried: USD has no schema for it and nothing reads it there"
+      "x-in-frame": true
     },
     "lods": {
       "description": "LOD groups: per group its node name, its level nodes (LOD0, the most detailed, first) and each level's switch height, a fraction of the screen's height, the last the cull",
@@ -109,7 +109,7 @@
         "unity"
       ],
       "x-in-frame": false,
-      "x-usd": "not carried: its levels ride the variant set `LOD`"
+      "x-usd": "the variant set `LOD`"
     },
     "articulation": {
       "description": "articulated rigs: per rig its joints (node name, parent joint, rest translate and rotation, the anchor frame its channels turn and slide in, rotate order, channels with limits and grab weights) and the parts a hand grabs, each with the joint it rides -- in meters",
@@ -121,7 +121,7 @@
       ],
       "x-in-frame": false,
       "x-outside-frame": "its channels' rotations and their limits, in degrees",
-      "x-usd": "not carried; UsdPhysics joints (in its degrees, converted at the writer) are the door when a consumer reads it"
+      "x-usd": "UsdPhysics joints (in its degrees, converted at the writer) are the door when a consumer reads it"
     },
     "render_effects": {
       "description": "which nodes carry an animated render effect -- 'visibility', 'opacity', 'highlight' with its color stops 'highlight_color' and 'highlight_color_dim' -- and which materials an animated 'emission'; each curve rides the file's animated-value transport, per clip",
@@ -132,19 +132,26 @@
         "glb",
         "verifier"
       ],
-      "x-in-frame": false,
-      "x-usd": "not carried: USD has no schema for it and nothing reads it there"
+      "x-in-frame": false
     },
-    "handoff": {
-      "description": "the standalone-reader contract: the approved scene part by part and the lighting it was approved under",
-      "$ref": "#/$defs/HandoffBlock",
-      "x-version": 3,
+    "rendering": {
+      "description": "the lighting the scene was approved under, by section: the reference viewer's recipe with the export's choices over it",
+      "$ref": "#/$defs/RenderingRecord",
+      "x-version": 1,
       "x-readers": [
         "glb",
         "unity"
       ],
-      "x-in-frame": false,
-      "x-usd": "not carried: USD has no schema for it and nothing reads it there"
+      "x-in-frame": false
+    },
+    "handoff": {
+      "description": "the note: what the file is, the approved scene part by part, each record it holds by name and size, and what was left out",
+      "$ref": "#/$defs/HandoffBlock",
+      "x-version": 4,
+      "x-readers": [
+        "glb"
+      ],
+      "x-in-frame": false
     }
   },
   "$defs": {
@@ -553,6 +560,20 @@
         "metadata": {
           "type": "object",
           "description": "What the shot's author wrote for it, every value JSON: the keys the scene's Shot Manifest writes from what its sheet says (ShotManifest.MANIFEST_METADATA and the sheet's pass-through columns); absent when it has none. The tools' own bookkeeping on a shot stays in the scene."
+        },
+        "start": {
+          "type": "number",
+          "description": "Where the take starts, in seconds on the scene's timeline (its frame over 'fps': frame 1 is 1/fps), stated only in a file that holds no takes: a USD, whose one timeline a reader cuts here, at the time code seconds times the stage's timeCodesPerSecond. Absent wherever the file's take is the timing. A stand-in until OpenUSD states takes (pythontk's upstream patch 'OpenUSD: no takes').",
+          "x-readers": [
+            "usd"
+          ]
+        },
+        "end": {
+          "type": "number",
+          "description": "Where the take ends, in seconds on the scene's timeline; stated with 'start'.",
+          "x-readers": [
+            "usd"
+          ]
         }
       },
       "required": [
@@ -1657,6 +1678,35 @@
         "tracks"
       ]
     },
+    "RenderingRecord": {
+      "type": "object",
+      "description": "The ``rendering`` record: the lighting the scene was approved under, by section (:meth:`HandoffRecord.rendering_record`) -- the reference viewer's recipe (:attr:`HandoffRecord.RENDERING_POLICY`) with the export's choices laid over it, the settings the file's content uses.",
+      "properties": {
+        "version": {
+          "type": "integer",
+          "description": "The record's schema version (SceneRecords.RENDERING.version)."
+        },
+        "renderer": {
+          "type": "object",
+          "description": "The tone mapping: {setting: value}, each value a number, a vector of numbers (colors linear RGB) or an identifier; the note's lighting rows say what each means."
+        },
+        "environment": {
+          "type": "object",
+          "description": "The ambient and reflected light: {setting: value}, each value a number, a vector of numbers (colors linear RGB) or an identifier; the note's lighting rows say what each means."
+        },
+        "keyLight": {
+          "type": "object",
+          "description": "The one directional light: {setting: value}, each value a number, a vector of numbers (colors linear RGB) or an identifier; the note's lighting rows say what each means."
+        },
+        "lightmappedMaterials": {
+          "type": "object",
+          "description": "How a lightmapped surface is lit: {setting: value}, each value a number, a vector of numbers (colors linear RGB) or an identifier; the note's lighting rows say what each means; absent in a file without lightmaps."
+        }
+      },
+      "required": [
+        "version"
+      ]
+    },
     "HandoffPart": {
       "type": "object",
       "description": "One part of the approved scene: where the file holds it and what it makes of the scene.",
@@ -1670,7 +1720,7 @@
           "items": {
             "type": "string"
           },
-          "description": "Where the file holds it, in its carrier's addresses ('data_export.lightmaps', 'extras.lightmaps', 'rendering.keyLight'); empty for the file's own content."
+          "description": "Where the file holds it, in its carrier's addresses ('data_export.lightmaps', 'data_export.rendering.keyLight'); empty for the file's own content."
         },
         "spec": {
           "type": "string",
@@ -1716,15 +1766,15 @@
     },
     "HandoffBlock": {
       "type": "object",
-      "description": "The ``handoff`` block: how to read the file, the approved scene part by part, and the lighting it was approved under (:meth:`HandoffRecord.block`).",
+      "description": "The ``handoff`` note: how to read the file, the approved scene part by part, each record it holds by name and size, and what was left out (:meth:`HandoffRecord.block`). It describes; no tool acts on it.",
       "properties": {
         "version": {
           "type": "integer",
-          "description": "The block's schema version (HandoffRecord.VERSION)."
+          "description": "The note's schema version (HandoffRecord.VERSION)."
         },
         "instructions": {
           "type": "string",
-          "description": "How to read the file and its blocks, for a reader holding nothing else."
+          "description": "How to read the file and its records, for a reader holding nothing else."
         },
         "assembly": {
           "type": "array",
@@ -1733,12 +1783,16 @@
           },
           "description": "The approved scene, part by part, then the lighting."
         },
-        "rendering": {
+        "records": {
           "type": "object",
-          "additionalProperties": {
-            "type": "object"
+          "description": "Each record the file holds, by key: the size of its JSON text in bytes (UTF-8), null where the writer had its key alone; empty while the records are not known yet."
+        },
+        "left_out": {
+          "type": "array",
+          "items": {
+            "type": "string"
           },
-          "description": "The lighting recipe by section -- {section: {setting: value}}, each value a number, a vector of numbers (colors linear RGB) or an identifier -- the settings this file's content uses (one without lightmaps states none of the lightmapped materials'); the assembly's lighting rows say what each means."
+          "description": "What the file leaves out of the scene it was written from, each '<part>: <why>'; empty when nothing was."
         },
         "extras": {
           "$ref": "#/$defs/HandoffExtras",
@@ -1749,12 +1803,13 @@
         "version",
         "instructions",
         "assembly",
-        "rendering"
+        "records",
+        "left_out"
       ]
     },
     "GlbExtras": {
       "type": "object",
-      "description": "A GLB's root extras: each record's block under the record's key.",
+      "description": "What a GLB holds, each under its record's key: each record it carries as JSON text in the extras of its 'data_export' node (the FBX's carrier, the same text), and its note ('handoff') in the extras of its 'asset'.",
       "properties": {
         "animation": {
           "description": "shot definitions -- per shot its clip name, the name of the file's take for it, and what a clip cannot hold: its description and its metadata -- and the scene's frame rate (a scene that animates and declares no shot states the rate alone); the clip name is the join key to the imported animation clip",
@@ -1763,7 +1818,8 @@
           "x-readers": [
             "unity",
             "glb",
-            "verifier"
+            "verifier",
+            "usd"
           ]
         },
         "audio": {
@@ -1812,13 +1868,21 @@
             "verifier"
           ]
         },
-        "handoff": {
-          "description": "the standalone-reader contract: the approved scene part by part and the lighting it was approved under",
-          "$ref": "#/$defs/HandoffBlock",
-          "x-version": 3,
+        "rendering": {
+          "description": "the lighting the scene was approved under, by section: the reference viewer's recipe with the export's choices over it",
+          "$ref": "#/$defs/RenderingRecord",
+          "x-version": 1,
           "x-readers": [
             "glb",
             "unity"
+          ]
+        },
+        "handoff": {
+          "description": "the note: what the file is, the approved scene part by part, each record it holds by name and size, and what was left out",
+          "$ref": "#/$defs/HandoffBlock",
+          "x-version": 4,
+          "x-readers": [
+            "glb"
           ]
         }
       }

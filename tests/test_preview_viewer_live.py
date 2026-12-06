@@ -33,6 +33,7 @@ import struct
 import subprocess
 import sys
 import threading
+import types
 import unittest
 import unittest.mock
 
@@ -2147,10 +2148,11 @@ class TestPreviewViewerLive(unittest.TestCase):
         highlights=None,
         occlusion=False,
         exposure=None,
+        radiance=False,
     ):
         """A GLB whose material wears a BAKED map, built by the real applier.
 
-        Hand-writing `extras.lightmaps` would test the page against a
+        Hand-writing `data_export.lightmaps` would test the page against a
         fixture rather than against the pipeline, and the whole point of these
         assertions is that the two agree. So the record rides the
         `data_export` carrier exactly as an FBX delivers it and
@@ -2182,7 +2184,10 @@ class TestPreviewViewerLive(unittest.TestCase):
         name, for the nodes it lists): ``[{"image": float (h, w, 3) RGB layer,
         "materials": [names]}]`` -- each copy the probe box-filtered to the
         layer's size plus the layer (``_Highlights._complete_copy``), for the
-        nodes wearing those materials.
+        nodes wearing those materials. *radiance* ships the probe and its
+        copies as a file written before 2026-12-05 states them: Radiance RGBE
+        (``GLB_MEDIA.radiance``), which the page still decodes; otherwise
+        OpenEXR, as the export writes them now.
         """
         import cv2
         import numpy as np
@@ -2277,21 +2282,31 @@ class TestPreviewViewerLive(unittest.TestCase):
         if exposure is not None:
             rendering["renderer"] = {"toneMappingExposure": exposure}
         if rendering:
-            gltf["extras"] = {
-                ptk.HandoffRecord.KEY: {
-                    "version": ptk.HandoffRecord.VERSION,
-                    "rendering": rendering,
-                }
-            }
+            spec = ptk.SceneRecords.RENDERING
+            gltf["extras"] = {spec.key: dict(rendering, version=spec.version)}
         path = self._write(gltf, uvs=True)
-        bound = ptk.MeshConvert.apply_glb_lightmaps(path, search_dirs=[exr_dir])
+        media = ptk.SceneRecords.GLB_MEDIA
+        encode, stated = ptk.ImgUtils.encode_hdr_exr_pixels, media.exr
+        codec = None
+        if radiance:
+            # The pass as it encoded a probe before: Radiance bytes.
+            encode, stated = ptk.ImgUtils.encode_hdr_radiance_pixels, media.radiance
+            codec = types.SimpleNamespace(
+                encode_hdr_for_web=ptk.ImgUtils.encode_hdr_for_web,
+                encode_hdr_exr=ptk.ImgUtils.encode_hdr_radiance,
+            )
+        bound = ptk.MeshConvert.apply_glb_lightmaps(path, search_dirs=[exr_dir], hdr_codec=codec)
         # A fixture that silently bound nothing would make every assertion
         # below vacuous, and they would all still pass.
         self.assertTrue(bound, "the fixture itself must carry a bound lightmap")
+        if radiance and probe is not None:
+            with ptk.MeshConvert.open_glb(path) as edit:
+                view = edit.gltf["bufferViews"][media.view(edit.gltf, "room_Probe.exr")]
+                view["extras"] = media.extras(stated)
+                edit.dirty = True
         if highlights:
             from pythontk.file_utils.mesh_convert._highlights import _Highlights
 
-            media = ptk.SceneRecords.GLB_MEDIA
             raw = np.asarray(probe["image"], dtype=np.float32)
             with ptk.MeshConvert.open_glb(path) as edit:
                 copies = []
@@ -2299,12 +2314,10 @@ class TestPreviewViewerLive(unittest.TestCase):
                     image = _Highlights._complete_copy(
                         raw, np.asarray(layer["image"], dtype=np.float32)
                     )
-                    name = f"room_Probe_Highlight{n}.hdr"
-                    (view,) = ptk.MeshConvert._append_bin_views(
-                        edit, [ptk.ImgUtils.encode_hdr_radiance_pixels(image)]
-                    )
+                    name = f"room_Probe_Highlight{n}.exr"
+                    (view,) = ptk.MeshConvert._append_bin_views(edit, [encode(image)])
                     edit.gltf["bufferViews"][view].update(
-                        {media.name: name, "extras": media.extras(media.radiance)}
+                        {media.name: name, "extras": media.extras(stated)}
                     )
                     worn = set(layer["materials"])
                     objects = [
@@ -3779,10 +3792,67 @@ class TestPreviewViewerLive(unittest.TestCase):
                 [views, names],
             )
 
+        # The records a file holds (recordsOf, SceneRecords.glb_held's twin):
+        # its scene carrier's -- at the scene's root, a converter's RootNode
+        # standing for its children, never a module's under a group -- each
+        # parsed from its text, else the root's of a file written before; a
+        # handoff on the node is no record, so the root's handoff stands.
+        records = ptk.SceneRecords.glb_records()
+        shot = {"version": ptk.SceneRecords.SHOTS.version, "shots": []}
+        lit = {"version": ptk.SceneRecords.LIGHTMAPS.version, "objects": []}
+        handoff = {"version": 3, "instructions": "Read me."}
+        docs = [
+            {  # converted: RootNode's child, beside a module's grouped carrier
+                "scenes": [{"nodes": [0]}],
+                "nodes": [
+                    {"name": "RootNode", "children": [1, 2]},
+                    {"name": "Module", "children": [3]},
+                    {"name": "data_export", "extras": {"animation": json.dumps(shot)}},
+                    {"name": "data_export", "extras": {"lightmaps": json.dumps(lit)}},
+                ],
+            },
+            {  # native: the node over a released root copy, its handoff no record
+                "scenes": [{"nodes": [0]}],
+                "nodes": [{"name": "data_export", "extras": {
+                    "animation": json.dumps(shot), "lightmaps": "not json", "handoff": "{}",
+                }}],
+                "extras": {"animation": {"version": 1}, "handoff": handoff},
+            },
+            {"nodes": [{"name": "box"}], "extras": {"lightmaps": lit}},  # released
+            {"nodes": [{"name": "NS:data_export", "extras": {"animation": json.dumps(shot)}}]},
+        ]
+        expected_records = [
+            {k: v for k, v in ptk.SceneRecords.glb_held(doc).items() if k in {s.key for s in records}}
+            for doc in docs
+        ]
+
+        def held(_server, page):
+            return page.evaluate(
+                """async ([docs, keys]) => {
+                  const m = await import(new URL('kernel/extras.js', document.baseURI).href);
+                  return docs.map((doc) => {
+                    const all = m.recordsOf(doc);
+                    return {
+                      records: Object.fromEntries(Object.entries(all).filter(([k]) => keys.includes(k))),
+                      handoff: all.handoff ?? null,
+                    };
+                  });
+                }""",
+                [docs, [s.key for s in records]],
+            )
+
         found = self._load(
             self._lightmapped_glb(),
-            then=lambda server, page: {**resolve(server, page), "media": media(server, page)},
+            then=lambda server, page: {
+                **resolve(server, page), "media": media(server, page), "held": held(server, page),
+            },
         )
+        self.assertEqual([h["records"] for h in found["held"]], expected_records)
+        self.assertEqual(
+            expected_records,
+            [{"animation": shot}, {"animation": shot, "lightmaps": "not json"}, {"lightmaps": lit}, {}],
+        )
+        self.assertEqual(found["held"][1]["handoff"], handoff)
         self.assertEqual(found["resolved"], expected)
         # The media join too: by file name on both sides, lower-cased, a tie
         # holding neither (GlbMedia.view).
@@ -4297,6 +4367,59 @@ class TestPreviewViewerLive(unittest.TestCase):
         self.assertGreater(
             b - r, 40, f"the distant probe was projected anyway: {[r, g, b]}"
         )
+
+    #: The fixture's face read from in front of it and *rise* above (or, negative,
+    #: below) its normal, in the model's own axes: a mirror seen from below
+    #: shows what is above it. The face is turned to its own axes first
+    #: (``__sampleFacing`` along +Z), where the probe's axes are the world's.
+    SLANT_JS = """(rise) => {
+      window.__sampleFacing([0, 0, 1], [1, 0, 0], true);
+      const { camera } = window.__api;
+      const centre = camera.position.clone();
+      centre.z -= 1;
+      camera.position.set(centre.x, centre.y + rise, centre.z + 1);
+      camera.lookAt(centre);
+      camera.updateMatrixWorld();
+      return window.__sampleRGB();
+    }"""
+
+    def test_a_probe_is_read_the_right_way_up_from_either_encoding(self):
+        """The probe rides as OpenEXR (2026-12-05), which three.js' EXRLoader
+        hands rows bottom-up where its RGBELoader handed Radiance top-down: the
+        page turns an OpenEXR's rows (``decodeProbe``), so a metal seen from
+        below reflects the probe's sky and one seen from above its floor --
+        and a file written before, whose view states Radiance, reads the same.
+        A flip swaps the two, which no probe test's level or side cap shows."""
+        import numpy as np
+
+        image = np.empty((32, 64, 3), dtype=np.float32)
+        image[:16] = (0.05, 0.05, 2.0)  # the top rows: +Y, the sky, blue
+        image[16:] = (2.0, 0.05, 0.05)  # the floor, red
+        room = {"image": image, "position": [0.0, 0.0, 0.0], "box": None}
+        pbr = {"metallicFactor": 1.0, "roughnessFactor": 0.3}
+
+        def read(server, page):
+            return {
+                "below": page.evaluate(self.SLANT_JS, -1),
+                "above": page.evaluate(self.SLANT_JS, 1),
+            }
+
+        for radiance in (False, True):
+            with self.subTest(radiance=radiance):
+                glb = self._lightmapped_glb(
+                    bake_value=self.BAKE_VALUE,
+                    pbr=pbr,
+                    probe=room,
+                    exposure=self.PROBE_EXPOSURE,
+                    radiance=radiance,
+                )
+                found = self._load(glb, then=read)
+                self.assertEqual(found["console_errors"], [])
+                self.assertTrue(found["specs"]["lightmaps"]["probe"], "the probe is not up")
+                r, g, b = found["below"]
+                self.assertGreater(b - r, 40, f"seen from below, the metal does not reflect the sky (blue): {[r, g, b]}")
+                r, g, b = found["above"]
+                self.assertGreater(r - b, 40, f"seen from above, the metal does not reflect the floor (red): {[r, g, b]}")
 
     def test_a_probe_the_page_cannot_read_is_reported_and_the_studio_stays(self):
         """Damaged bytes in the probe's view: the load says so, and the model
@@ -5358,7 +5481,7 @@ class TestPreviewViewerLive(unittest.TestCase):
         The ramp is authored so the arithmetic is checkable: alpha rises 0 -> 1
         over frames 0-60 at 30fps, i.e. exactly ``clip_time / 2``.
 
-        *manifest=False* strips ``extras.animation`` after the fact, which
+        *manifest=False* strips ``data_export.animation`` after the fact, which
         is the proof that the fade is carried by the file's OWN animation
         channels and by nothing else. *mode* gives the material an authored
         ``alphaMode``; *legacy* rewrites the file as the build before
@@ -5924,7 +6047,7 @@ export default function probe(viewer) {
 
         The page plays the deliverable's KHR_animation_pointer channels -- the
         same bytes any extension-aware viewer plays -- by handing them to the
-        mixer as ordinary keyframe tracks. With `extras.animation` gone
+        mixer as ordinary keyframe tracks. With `data_export.animation` gone
         there is no side block to fall back on, so a fade that still plays can
         only have come from the animation itself.
         """

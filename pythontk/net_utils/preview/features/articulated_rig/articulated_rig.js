@@ -7,7 +7,7 @@
   node animation, so a clip plays with no help; what does NOT survive is the
   rig -- which channels each joint turns on, about which anchor, their limits,
   which parts a hand grabs. The GLB carries that as the `articulation` record
-  itself, in its root extras (`MeshConvert.apply_glb_articulation`, pythontk:
+  itself, on its data_export node (`MeshConvert.apply_glb_articulation`, pythontk:
   one layout, two containers), in glTF's frame (metres). This script is the
   runtime half:
 
@@ -43,11 +43,11 @@
   for a script that imports the model from here.
 
   Activate:  automatic -- PreviewServer.AUTO_SCRIPTS turns it on for any
-             deliverable whose root extras carry `articulation`;
+             deliverable that carries an `articulation` record;
              or bridge.push(scripts=["articulated_rig"]).
 */
 
-import { readBlock } from '../../kernel/extras.js';
+import { readBlock, recordsOf } from '../../kernel/extras.js';
 import { norm, qmul } from '../../kernel/math.js';
 import { ARTICULATION } from '../../kernel/records.js';
 import { indexNodes, resolveIndexed } from '../../kernel/resolve.js';
@@ -60,11 +60,11 @@ const PANEL_INTERVAL = 0.1;
 
 /* -------------------------------------------------------------- the file --- */
 
-// The articulation record (the ROOT's extras, where the conversion carries it
-// and PreviewServer.AUTO_SCRIPTS looks).
+// The articulation record, where the file holds it (recordsOf: its
+// data_export node, else a released file's root extras).
 /** @returns {import('../../kernel/records.js').ArticulationRecord | null} */
 function readRecord(parser) {
-  return readBlock(parser?.json?.extras, ARTICULATION);
+  return readBlock(recordsOf(parser?.json), ARTICULATION);
 }
 
 // The one node a resolution names, or null (absent, or a tie).

@@ -119,10 +119,12 @@ class TestRegistry(SceneRecordsCase):
 
     def test_the_shot_record_states_no_range_and_a_version_1_is_refused(self):
         """One take per shot (version 3, 2026-11-05; 2 is skipped): the takes are the
-        timing, so the record keeps what a clip cannot hold, and no reader
-        reads take ranges from it -- they are the store's at export time
-        (``ShotStore.declared_takes``) and the file's own after it. A version-1
-        record, which stated ranges, is no current record: its reader refuses
+        timing, so the record keeps what a clip cannot hold, and no reader of
+        a file with takes reads ranges from it -- they are the store's at
+        export time (``ShotStore.declared_takes``) and the file's own after
+        it. A USD, which holds no takes, states them, in seconds (the
+        stand-in ``OPENUSD_TAKES``, 2026-12-05). A version-1 record, which
+        stated ranges in frames, is no current record: its reader refuses
         it, and the cure is a re-export."""
         import pythontk
 
@@ -138,7 +140,8 @@ class TestRegistry(SceneRecordsCase):
             "pythontk.ShotStore.declared_takes",
         )
         self.assertIn("takes, one per shot", SR.SHOTS.assembly)
-        for retired in ("'start'", "'end'", "clip_mode", "zero_frame", "default_clip"):
+        self.assertIn("A USD holds one timeline and no takes", SR.SHOTS.assembly)
+        for retired in ("clip_mode", "zero_frame", "default_clip"):
             self.assertNotIn(retired, SR.SHOTS.assembly)
 
     def test_the_shot_record_is_version_3_and_2_is_refused(self):
@@ -423,15 +426,32 @@ class TestContracts(SceneRecordsCase):
     def test_a_glb_carries_a_records_block_under_the_records_key(self):
         """One name per record in every file (2026-10-20): the block a GLB
         carries is the record's, under its key -- ``render_effects`` among them
-        since its v2 (2026-11-05), the record itself."""
+        since its v2 (2026-11-05), the record itself, and ``rendering``, the
+        lighting the scene was approved under, since 2026-12-05."""
         records = SR.glb_records()
         self.assertEqual(
             [s.key for s in records],
-            ["animation", "audio", "lightmaps", "shadows", "articulation", "render_effects"],
+            [
+                "animation",
+                "audio",
+                "lightmaps",
+                "shadows",
+                "articulation",
+                "render_effects",
+                "rendering",
+            ],
         )
         self.assertEqual(
             records,
-            [SR.SHOTS, SR.AUDIO, SR.LIGHTMAPS, SR.SHADOWS, SR.ARTICULATION, SR.VISIBILITY],
+            [
+                SR.SHOTS,
+                SR.AUDIO,
+                SR.LIGHTMAPS,
+                SR.SHADOWS,
+                SR.ARTICULATION,
+                SR.VISIBILITY,
+                SR.RENDERING,
+            ],
         )
         self.assertTrue(all(s.scope is Scope.DELIVERABLE for s in records))
         # Each as it stands (``glb_verbatim``): the one way a GLB carries one.
@@ -610,7 +630,7 @@ class TestContracts(SceneRecordsCase):
         self.assertIs(SR.glb_block(gltf, spec), written)
         (line,) = logs.output
         self.assertIn(
-            f"extras.{spec.key}: left out what its shape does not declare "
+            f"data_export.{spec.key}: left out what its shape does not declare "
             "(encoding, rigs[].stray).",
             line,
         )
@@ -620,6 +640,115 @@ class TestContracts(SceneRecordsCase):
         )
         self.assertEqual(older["version"], spec.version - 1)
         self.assertIsNone(SR.glb_block(gltf, spec))
+
+    def test_a_glb_file_holds_its_records_on_its_data_export_node_as_json_text(self):
+        """``glb_dump``: the records an open document holds in its root
+        ``extras`` ride the file's scene carrier node, each its JSON text --
+        the one node a stock importer brings in with its properties, as from
+        an FBX (the user, 2026-12-05) -- made at the scene's root where none
+        stands; the root keeps what is no record, and the document is left
+        as it is. ``glb_held`` reads it back, ``glb_load`` lifts it for an
+        edit session. Added: 2026-12-05"""
+        block = {"version": SR.ARTICULATION.version, "rigs": []}
+        gltf = {
+            "scenes": [{"nodes": [0]}],
+            "scene": 0,
+            "nodes": [{"name": "cube"}],
+            "extras": {SR.ARTICULATION.key: block, "author": "someone"},
+        }
+        before = json.dumps(gltf)
+        doc = SR.glb_dump(gltf)
+        self.assertEqual(json.dumps(gltf), before)
+        self.assertEqual(doc["extras"], {"author": "someone"})
+        self.assertEqual(doc["scenes"][0]["nodes"], [0, 1])
+        carrier = doc["nodes"][1]
+        self.assertEqual(carrier["name"], "data_export")
+        text = carrier["extras"][SR.ARTICULATION.key]
+        self.assertIsInstance(text, str)
+        self.assertEqual(json.loads(text), block)
+        self.assertEqual(SR.glb_held(doc), {SR.ARTICULATION.key: block})
+        SR.glb_load(doc)
+        self.assertEqual(doc["extras"][SR.ARTICULATION.key], block)
+        self.assertNotIn("extras", doc["nodes"][1])
+        # Written again, the same node: never a second.
+        self.assertEqual(len(SR.glb_dump(doc)["nodes"]), 2)
+        plain = {"nodes": [], "extras": {"author": "someone"}}
+        self.assertIs(SR.glb_dump(plain), plain)
+
+    def test_a_glbs_carrier_is_the_root_level_one(self):
+        """The scene's own carrier stands at the root of the hierarchy, a
+        converter's root (FBX2glTF's ``RootNode``) standing for its
+        children; one under a module's group is that module's. Added:
+        2026-12-05"""
+        converted = {
+            "scenes": [{"nodes": [0]}],
+            "nodes": [
+                {"name": "RootNode", "children": [1, 2]},
+                {"name": "Module", "children": [3]},
+                {"name": "data_export"},
+                {"name": "data_export"},
+            ],
+        }
+        self.assertEqual(SR.glb_carrier(converted), 2)
+        grouped = {
+            "scenes": [{"nodes": [0]}],
+            "nodes": [{"name": "Module", "children": [1]}, {"name": "data_export"}],
+        }
+        self.assertIsNone(SR.glb_carrier(grouped))
+        self.assertEqual(SR.glb_carrier(grouped, create=True), 2)
+        self.assertEqual(grouped["scenes"][0]["nodes"], [0, 2])
+
+    def test_a_document_stating_no_scene_keeps_its_nodes_when_a_carrier_is_made(self):
+        """A document stating no scene shows every node no node parents; the
+        scene made for its carrier holds them too, or the write would hide
+        the geometry. Added: 2026-12-05"""
+        block = {"version": SR.ARTICULATION.version, "rigs": []}
+        gltf = {
+            "nodes": [{"name": "cube", "mesh": 0, "children": [1]}, {"name": "lid"}],
+            "extras": {SR.ARTICULATION.key: block},
+        }
+        doc = SR.glb_dump(gltf)
+        self.assertEqual(doc["scenes"], [{"nodes": [0, 2]}])
+        self.assertEqual(doc["scene"], 0)
+        self.assertNotIn("scenes", gltf)
+
+    def test_a_number_json_does_not_state_is_no_record(self):
+        """NaN and Infinity are no JSON (RFC 8259; the viewer's JSON.parse
+        refuses them): a record's text holding one stays on the node, where
+        every reader refuses it, and the file is written as it stands.
+        Added: 2026-12-05"""
+        text = '{"version": %d, "planes": [], "scale": NaN}' % SR.SHADOWS.version
+        gltf = {"nodes": [{"name": "data_export", "extras": {SR.SHADOWS.key: text}}]}
+        self.assertEqual(SR.glb_held(gltf), {SR.SHADOWS.key: text})
+        self.assertEqual(SR.glb_load(gltf), [])
+        self.assertNotIn("extras", gltf)
+        self.assertEqual(gltf["nodes"][0]["extras"], {SR.SHADOWS.key: text})
+        self.assertIs(SR.glb_dump(gltf), gltf)
+        record, refusal = SR.accepted(SR.SHADOWS, text)
+        self.assertIsNone(record)
+        self.assertIn("is not JSON", refusal)
+
+    def test_a_glbs_node_wins_over_a_released_root_copy(self):
+        """A reader reads the node, then the root, where a file written
+        before the node held them states each; text that is no JSON object
+        stays on the node, where the reader refuses it and says why. Added:
+        2026-12-05"""
+        new = {"version": SR.SHADOWS.version, "planes": []}
+        old = {"version": SR.SHADOWS.version - 1, "planes": []}
+        gltf = {
+            "nodes": [
+                {
+                    "name": "data_export",
+                    "extras": {SR.SHADOWS.key: json.dumps(new), SR.LIGHTMAPS.key: "not json"},
+                }
+            ],
+            "extras": {SR.SHADOWS.key: old},
+        }
+        self.assertEqual(SR.glb_held(gltf), {SR.SHADOWS.key: new, SR.LIGHTMAPS.key: "not json"})
+        SR.glb_load(gltf)
+        self.assertEqual(gltf["extras"][SR.SHADOWS.key], new)
+        self.assertEqual(gltf["nodes"][0]["extras"], {SR.LIGHTMAPS.key: "not json"})
+        self.assertEqual(SR.glb_held({"extras": {SR.SHADOWS.key: old}}), {SR.SHADOWS.key: old})
 
     def test_put_glb_block_refuses_a_number_that_is_not_finite(self):
         """As ``RecordSpec.encode`` does: the GLB's JSON chunk is read by
@@ -1158,8 +1287,8 @@ class TestMigrate(SceneRecordsCase):
         self.assertIsNone(DictStore.read(Scope.DELIVERABLE, "lightmap_metadata"))
 
     def test_an_export_commit_migrates_first(self):
-        """The writes and the handoff see current keys alone: a scene written
-        before the rename ships no record twice, nor a handoff naming a key no
+        """The writes and the note see current keys alone: a scene written
+        before the rename ships no record twice, nor a note naming a key no
         reader reads."""
         self._stored(
             Scope.DELIVERABLE, "visibility_tracks", {"version": 1, "tracks": [1]}
@@ -1169,7 +1298,7 @@ class TestMigrate(SceneRecordsCase):
         self.assertEqual(SR.VISIBILITY.load(DictStore)["tracks"], [1])
         self.assertEqual(
             _records(SR.HANDOFF.load(DictStore)),
-            ["data_export.animation", "data_export.render_effects"],
+            ["animation", "render_effects", "rendering"],
         )
 
     def test_a_failed_migration_costs_the_export_nothing(self):
@@ -1331,15 +1460,9 @@ class TestLeftoverCarriers(unittest.TestCase):
 # -- the handoff --------------------------------------------------------------------
 
 
-def _records(block):
-    """The ``data_export`` records an FBX handoff block names, by address."""
-    return sorted(
-        {
-            row["data"][0]
-            for row in block["assembly"]
-            if row["data"] and row["data"][0].startswith("data_export.")
-        }
-    )
+def _records(note):
+    """The records an FBX's note names (its ``records``), by key."""
+    return sorted(note["records"])
 
 
 class TestHandoff(SceneRecordsCase):
@@ -1504,10 +1627,10 @@ class TestTransientRecords(SceneRecordsCase):
         self.assertEqual(snap.scene_wide, {"materials": None})
         snap.commit(DictStore)
         self.assertIsNotNone(SR.MATERIALS.load(DictStore), "the write carries it")
-        self.assertIn("data_export.materials", _records(SR.HANDOFF.load(DictStore)))
+        self.assertIn("materials", _records(SR.HANDOFF.load(DictStore)))
         snap.restore_scene_wide(DictStore)
         self.assertIsNone(SR.MATERIALS.load(DictStore), "the scene never holds it")
-        self.assertNotIn("data_export.materials", _records(SR.HANDOFF.load(DictStore)))
+        self.assertNotIn("materials", _records(SR.HANDOFF.load(DictStore)))
         self.assertIsNotNone(SR.SHOTS.load(DictStore), "the scene's own records stay")
 
     def test_a_carrier_the_write_alone_needed_is_discarded(self):
@@ -1645,7 +1768,7 @@ class TestSnapshot(SceneRecordsCase):
         )
         self.assertIsNone(snap.record(SR.LIGHTMAPS))
 
-    def test_commit_writes_once_clears_the_empty_and_stamps_the_handoff(self):
+    def test_commit_writes_once_clears_the_empty_and_states_the_note(self):
         SR.LIGHTMAPS.save(DictStore, {"objects": [1]})  # stale, about to be cleared
         snap = ExportSnapshot.assemble(
             PRODUCERS, ExportContext(source={"application": "test"})
@@ -1655,34 +1778,26 @@ class TestSnapshot(SceneRecordsCase):
             SR.LIGHTMAPS.load(DictStore), "a producer with nothing to say clears"
         )
         self.assertEqual(SR.SHOTS.load(DictStore)["shots"][0]["clip"], "A")
-        handoff = SR.HANDOFF.load(DictStore)
-        self.assertEqual(
-            _records(handoff),
-            ["data_export.animation", "data_export.render_effects"],
-        )
-        self.assertEqual(handoff["extras"]["source"], {"application": "test"})
+        note = SR.HANDOFF.load(DictStore)
+        self.assertEqual(_records(note), ["animation", "render_effects", "rendering"])
+        self.assertEqual(note["extras"]["source"], {"application": "test"})
         self.assertIsNone(written[SR.LIGHTMAPS.key])
         self.assertIn("handoff", written)
 
-    def test_the_handoff_publishes_the_exports_lighting_choices(self):
+    def test_the_rendering_record_publishes_the_exports_lighting_choices(self):
         """What the export decided about the lighting recipe (a baked-reflection
-        level) is an input: the stamped handoff carries it,
-        merged the way the GLB's envelope merges it -- as the file's records
-        use the recipe (a lightmapped material's level, where it carries
-        lightmaps). Added: 2026-09-21"""
+        level) is an input: the ``rendering`` record carries it over the
+        recipe, as the file's records use it (a lightmapped material's level,
+        where it carries lightmaps), and reads it back as the export's
+        choice. Added: 2026-09-21"""
         rendering = {"lightmappedMaterials": {"envMapIntensity": 0.5}}
         producers = {**PRODUCERS, SR.LIGHTMAPS: _scoped_lightmaps}
         ExportSnapshot.assemble(producers, ExportContext(rendering=rendering)).commit(
             DictStore
         )
-        published = SR.HANDOFF.load(DictStore)["rendering"]
-        self.assertEqual(
-            published,
-            HandoffRecord.rendering_policy(
-                rendering, DictStore.channels(Scope.DELIVERABLE)
-            ),
-        )
+        published = SR.RENDERING.load(DictStore)
         self.assertEqual(published["lightmappedMaterials"]["envMapIntensity"], 0.5)
+        self.assertEqual(HandoffRecord.overrides(published), rendering)
 
     def test_the_same_context_produces_the_same_records_twice(self):
         """Re-running an assembly is harmless by construction -- the defect the
@@ -1903,7 +2018,7 @@ class TestSnapshot(SceneRecordsCase):
     def test_publish_is_the_one_call_authoring_time_commit(self):
         """A tool republishing its own record hands payloads (or records, or a
         falsy value to clear) and gets the same commit an export makes -- the
-        handoff restamped included."""
+        note stated again included."""
         snap = ExportSnapshot.publish(
             DictStore,
             {
@@ -1916,13 +2031,13 @@ class TestSnapshot(SceneRecordsCase):
         self.assertEqual(SR.SHADOWS.load(DictStore)["version"], SR.SHADOWS.version)
         self.assertEqual(
             _records(SR.HANDOFF.load(DictStore)),
-            ["data_export.lightmaps", "data_export.shadows"],
+            ["lightmaps", "rendering", "shadows"],
         )
         ExportSnapshot.publish(DictStore, {SR.LIGHTMAPS: None})
         self.assertIsNone(SR.LIGHTMAPS.load(DictStore))
         self.assertEqual(
             _records(SR.HANDOFF.load(DictStore)),
-            ["data_export.shadows"],
+            ["rendering", "shadows"],
         )
 
     def test_channels_and_summary(self):
@@ -3614,20 +3729,26 @@ class TestPublishedContract(SceneRecordsCase):
         with self.assertRaises(ValueError):
             RecordSpec("x", Scope.DELIVERABLE, 1, owner="Test", description="x", in_frame=True, outside_frame="degrees")
 
-    def test_every_deliverable_says_what_a_usd_export_carries(self):
-        """A USD export states a fact in USD's own schemas or not at all: each
-        deliverable declares which (``usd``), and the reference renders it as
-        its USD column. Added: 2026-12-05"""
+    def test_a_deliverable_names_what_states_it_in_usds_own_terms(self):
+        """A USD delivery carries every record on its ``data_export`` prim, as
+        an FBX does. ``usd`` names what states the fact in USD's own schemas
+        beside the record, or the schema that is the door for a consumer
+        (``""`` where USD has none), and the reference renders it in its USD
+        column. Added: 2026-12-05"""
         props = SR.json_schema()["properties"]
         for spec in SR.deliverable():
             with self.subTest(record=spec.key):
-                self.assertTrue(spec.usd)
-                self.assertEqual(props[spec.key]["x-usd"], spec.usd)
+                self.assertNotIn("not carried", spec.usd)
+                if spec.usd:
+                    self.assertEqual(props[spec.key]["x-usd"], spec.usd)
+                else:
+                    self.assertNotIn("x-usd", props[spec.key])
         self.assertIn("UsdPreviewSurface", SR.MATERIALS.usd)
         self.assertIn("variant set", SR.LODS.usd)
-        for spec in (SR.LIGHTMAPS, SR.SHADOWS, SR.HANDOFF, SR.VISIBILITY, SR.SHOTS):
-            with self.subTest(not_carried=spec.key):
-                self.assertTrue(spec.usd.startswith("not carried"))
+        self.assertIn("time samples", SR.SHOTS.usd)
+        for spec in (SR.LIGHTMAPS, SR.SHADOWS, SR.HANDOFF, SR.VISIBILITY):
+            with self.subTest(the_record_alone=spec.key):
+                self.assertEqual(spec.usd, "")
         self.assertIn("UsdPhysics", SR.ARTICULATION.usd)
         self.assertIn("UsdMedia", SR.AUDIO.usd)
 
@@ -3794,13 +3915,18 @@ class TestGlbMedia(unittest.TestCase):
         """``mimeType`` always; ``scale`` only for an 8-bit web encoding of
         an HDR map, whose decoded linear texels times it are the map."""
         media = SR.GLB_MEDIA
+        self.assertEqual(media.extras(media.exr), {"mimeType": "image/x-exr"})
         self.assertEqual(media.extras(media.radiance), {"mimeType": "image/vnd.radiance"})
         self.assertEqual(
             media.extras("image/png", scale=3.25), {"mimeType": "image/png", "scale": 3.25}
         )
         self.assertEqual(media.hdr_web, ("image/png", "image/webp", "image/ktx2"))
-        with self.assertRaises(ValueError):
-            media.extras("image/vnd.radiance", scale=2.0)
+        # A probe rides as OpenEXR; a file written before 2026-12-05 states
+        # Radiance, which a reader still decodes. Neither is scaled.
+        self.assertEqual(media.hdr_probe, ("image/x-exr", "image/vnd.radiance"))
+        for mime in media.hdr_probe:
+            with self.assertRaises(ValueError):
+                media.extras(mime, scale=2.0)
 
     def test_a_scale_is_a_finite_positive_number(self):
         """glTF JSON holds no NaN or infinity, and no map is scaled by zero or
@@ -3816,9 +3942,10 @@ class TestGlbMedia(unittest.TestCase):
             "`name`",
             "lower-cased (str.lower, toLowerCase)",
             "hold neither",
-            "the audio record's sounds ride none yet",
+            "the sounds the audio record's cues play",
             "`extras.mimeType`",
             "`extras.scale`",
+            "`image/x-exr`",
             "`image/vnd.radiance`",
             "`image/png`",
             "`image/ktx2`",

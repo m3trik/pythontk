@@ -50,10 +50,9 @@
 // reads the probe.
 
 import * as THREE from 'three';
-import { RGBELoader } from 'three/addons/loaders/RGBELoader.js';
 import { mediaOf, unfound } from './extras.js';
 import { materialsOf } from './model.js';
-import { LIGHTMAPS } from './records.js';
+import { GLB_MEDIA, LIGHTMAPS } from './records.js';
 import { onBeforeDraw, policy, prefilter, readExtras, renderer } from './scene.js';
 
 // Both edits land in three.js 0.169's `envmap_physical_pars_fragment` chunk, on
@@ -293,7 +292,7 @@ export function releaseProbe() {
 // Load the deliverable's probe, if it carries one, as the environment for the
 // model (`gltf.scene`). Resolves to the loaded probe or null; `issues` collects
 // why one the file names did not load (see measureModel). Async -- the
-// Radiance bytes come out of the file's own buffer -- so the caller must
+// image's bytes come out of the file's own buffer -- so the caller must
 // recheck that its load is still the current one before the probe goes up
 // (see load.js). The decode and the prefilter are timed apart: the first is
 // the CPU's, the second the GPU's, and a headset pays both inside the load.
@@ -339,7 +338,7 @@ export async function loadProbe(gltf, issues = []) {
   let parsed;
   try {
     const bytes = await gltf.parser.getDependency('bufferView', media.view);
-    parsed = new RGBELoader().setDataType(type).parse(bytes);
+    parsed = await decodeProbe(bytes, media.mimeType, type);
   } catch (error) {
     issues.push({ level: 'warning', text: `reflection probe not loaded: ${error.message || error}` });
     return null;
@@ -348,7 +347,7 @@ export async function loadProbe(gltf, issues = []) {
   for (const layer of layers) {
     try {
       const bytes = await gltf.parser.getDependency('bufferView', layer.media.view);
-      decoded.push({ index: layer.index, image: new RGBELoader().setDataType(THREE.FloatType).parse(bytes) });
+      decoded.push({ index: layer.index, image: await decodeProbe(bytes, layer.media.mimeType, THREE.FloatType) });
     } catch (error) {
       issues.push({ level: 'warning', text: `probe highlight copy not loaded: ${error.message || error}` });
     }
@@ -385,6 +384,35 @@ export async function loadProbe(gltf, issues = []) {
   };
 }
 
+// A probe's or a copy's bytes as an equirect's pixels, RGBA, rows top-down,
+// decoded by what its view states (records.js GLB_MEDIA): OpenEXR, or the
+// Radiance of a file written before the probe rode as OpenEXR. EXRLoader hands
+// its rows bottom-up (its own textures are not flipped) where RGBELoader hands
+// them top-down, so an OpenEXR's rows are turned here and both read alike.
+// Each decoder is fetched by the first probe that states its format: a page
+// whose file carries no probe pays for neither.
+async function decodeProbe(bytes, mimeType, type) {
+  if (mimeType === GLB_MEDIA.radiance) {
+    const { RGBELoader } = await import('three/addons/loaders/RGBELoader.js');
+    return new RGBELoader().setDataType(type).parse(bytes);
+  }
+  if (mimeType !== GLB_MEDIA.exr) {
+    throw new Error(`its view states ${mimeType}, not ${GLB_MEDIA.exr}`);
+  }
+  const { EXRLoader } = await import('three/addons/loaders/EXRLoader.js');
+  const image = new EXRLoader().setDataType(type).parse(bytes);
+  if (image.format !== THREE.RGBAFormat) throw new Error('its OpenEXR holds no RGB channels');
+  const row = image.width * 4;
+  const { data } = image;
+  const held = data.slice(0, row);
+  for (let top = 0, bottom = image.height - 1; top < bottom; top += 1, bottom -= 1) {
+    held.set(data.subarray(top * row, (top + 1) * row));
+    data.copyWithin(top * row, bottom * row, (bottom + 1) * row);
+    data.set(held, bottom * row);
+  }
+  return image;
+}
+
 // An equirect's pixels (rows top-down, RGBA) prefiltered as the environment.
 // 32-bit floats go up as half floats where the GPU cannot filter them
 // (OES_texture_float_linear, absent on many phone GPUs): sampled linearly
@@ -403,8 +431,8 @@ export function prefilterEquirect(data, width, height, type) {
   equirect.minFilter = THREE.LinearFilter;
   equirect.magFilter = THREE.LinearFilter;
   equirect.generateMipmaps = false;
-  // Radiance rows run top-down; three.js' equirect reads its first row as the
-  // nadir, as RGBELoader's own textures are flipped for.
+  // The rows run top-down (decodeProbe); three.js' equirect reads its first
+  // row as the nadir, as RGBELoader's own textures are flipped for.
   equirect.flipY = true;
   equirect.needsUpdate = true;
   const prefiltered = prefilter((pmrem) => pmrem.fromEquirectangular(equirect));

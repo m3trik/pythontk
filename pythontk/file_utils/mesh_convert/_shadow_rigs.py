@@ -3,8 +3,8 @@
 """Shadow rigs: carry the ``shadows`` record and the files it names into the GLB.
 
 One layout, two containers: the GLB carries the ``shadows`` record as the
-FBX's carrier holds it, in its root ``extras``, and every file the record
-names -- each plane's horizon map, its silhouette and the silhouette atlas --
+FBX's carrier holds it, on its own ``data_export`` node, and every file the
+record names -- each plane's horizon map, its silhouette and the silhouette atlas --
 as the bufferView named by that file (``SceneRecords.GLB_MEDIA``), through
 the media part every record shares (``_media.py``). Nothing is bound to a material or a node
 and no glTF image or sampler is made: a reader resolves each plane, its
@@ -97,8 +97,8 @@ class _ShadowRigs:
             record = self._mc.glb_record(gltf, SceneRecords.SHADOWS)
             if not record:
                 return None
-            # The record as it stands, under its key in the root extras: one
-            # layout, two containers (``RecordSpec.glb_verbatim``).
+            # The record as it stands, under its key (the file's data_export
+            # node, GlbEdit.write): one layout, two containers.
             record = SceneRecords.put_glb_block(gltf, SceneRecords.SHADOWS, record)
             edit.dirty = True
             planes = [p for p in record.get("planes") or [] if isinstance(p, dict)]

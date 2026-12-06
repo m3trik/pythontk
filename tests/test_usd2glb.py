@@ -505,16 +505,17 @@ class TestStage(unittest.TestCase):
         gltf, _ = _read_glb(ptk.MeshConvert.usd_to_glb(path, os.path.join(self.out, "hidden.glb")))
         self.assertFalse(gltf.get("meshes"))
 
-    def test_a_packages_maps_are_read_out_of_the_package(self):
-        """A ``.usdz`` holds its maps inside it: no file on disk to open."""
+    def _card_package(self, name):
+        """``(package, map bytes)``: a ``.usdz`` of one card wearing one map,
+        which the package alone holds."""
         from pxr import Sdf, Usd, UsdGeom, UsdShade, UsdUtils
 
-        folder = os.path.join(self.out, "pkg")
+        folder = os.path.join(self.out, f"{name}_pkg")
         os.makedirs(os.path.join(folder, "textures"))
         teal = _png((0, 128, 128, 255))
         with open(os.path.join(folder, "textures", "teal.png"), "wb") as fh:
             fh.write(teal)
-        path = os.path.join(folder, "card.usda")
+        path = os.path.join(folder, f"{name}.usda")
         stage = Usd.Stage.CreateNew(path)
         UsdGeom.SetStageUpAxis(stage, UsdGeom.Tokens.y)
         UsdGeom.SetStageMetersPerUnit(stage, 1.0)
@@ -541,15 +542,38 @@ class TestStage(unittest.TestCase):
             UsdShade.Material(stage.GetPrimAtPath("/root/mtl/teal"))
         )
         stage.GetRootLayer().Save()
-        package = os.path.join(self.out, "card.usdz")
+        del stage
+        package = os.path.join(self.out, f"{name}.usdz")
         self.assertTrue(UsdUtils.CreateNewUsdzPackage(path, package))
         shutil.rmtree(folder)  # the package alone holds the map now
+        return package, teal
 
-        gltf, blob = _read_glb(ptk.MeshConvert.usd_to_glb(package, os.path.join(self.out, "card.glb")))
+    def _one_image(self, glb):
+        """The bytes of the one image *glb* holds."""
+        gltf, blob = _read_glb(glb)
         (image,) = gltf["images"]
         view = gltf["bufferViews"][image["bufferView"]]
         start = view.get("byteOffset", 0)
-        self.assertEqual(bytes(blob[start : start + view["byteLength"]]), teal)
+        return bytes(blob[start : start + view["byteLength"]])
+
+    def test_a_packages_maps_are_read_out_of_the_package(self):
+        """A ``.usdz`` holds its maps inside it: no file on disk to open."""
+        package, teal = self._card_package("card")
+        self.assertEqual(self._one_image(ptk.MeshConvert.usd_to_glb(package, os.path.join(self.out, "card.glb"))), teal)
+
+    def test_a_packages_maps_are_read_where_the_library_opens_no_asset(self):
+        """USD 23.11's Python resolver binds no ``OpenAsset``: the map is read
+        straight out of the package (2026-12-05: a host on that library wrote
+        every packaged map blank)."""
+        from unittest import mock
+
+        from pxr import Ar
+
+        package, teal = self._card_package("card_old")
+        bare = type("Resolver", (), {})()  # the resolver as that library binds it
+        with mock.patch.object(Ar, "GetResolver", return_value=bare):
+            glb = ptk.MeshConvert.usd_to_glb(package, os.path.join(self.out, "card_old.glb"))
+        self.assertEqual(self._one_image(glb), teal)
 
     def test_a_scope_holding_nothing_drawn_is_no_node(self):
         self.assertNotIn("mtl", {n.get("name") for n in self.gltf["nodes"]})  # the materials' scope
@@ -737,10 +761,11 @@ class TestMetallicRoughness(unittest.TestCase):
             fh.write(_png(rgba))
         return path
 
-    def _look(self, name, **wiring):
+    def _look(self, name, package=False, **wiring):
         """The GLB of one triangle wearing a UsdPreviewSurface whose inputs are
-        *wiring*'s: each ``(map, output)`` read through a texture, or a constant."""
-        from pxr import Sdf, Usd, UsdGeom, UsdShade
+        *wiring*'s: each ``(map, output)`` read through a texture, or a constant.
+        *package* converts the stage's ``.usdz``, which alone holds the maps."""
+        from pxr import Sdf, Usd, UsdGeom, UsdShade, UsdUtils
 
         path = os.path.join(self.out, f"{name}.usda")
         stage = Usd.Stage.CreateNew(path)
@@ -777,6 +802,13 @@ class TestMetallicRoughness(unittest.TestCase):
         material.CreateSurfaceOutput().ConnectToSource(surface.ConnectableAPI(), "surface")
         UsdShade.MaterialBindingAPI.Apply(mesh.GetPrim()).Bind(material)
         stage.GetRootLayer().Save()
+        if package:
+            del stage, material, surface, reader, mesh
+            layer, path = path, os.path.join(self.out, f"{name}.usdz")
+            self.assertTrue(UsdUtils.CreateNewUsdzPackage(layer, path))
+            for loose in os.listdir(self.out):
+                if loose.endswith(".png"):
+                    os.remove(os.path.join(self.out, loose))  # the package alone holds the maps now
         return ptk.MeshConvert.usd_to_glb(path, os.path.join(self.out, f"{name}.glb"))
 
     def _rendered(self, glb):
@@ -802,6 +834,16 @@ class TestMetallicRoughness(unittest.TestCase):
         rough = self._map("rough.png", (64, 0, 255, 255))  # read through r
         metal = self._map("metal.png", (192, 0, 0, 255))  # read through r
         glb = self._look("separate", roughness=(rough, "r"), metallic=(metal, "r"))
+        roughness, metallic = self._rendered(glb)
+        self.assertAlmostEqual(roughness, 64 / 255.0, delta=1.5 / 255.0)
+        self.assertAlmostEqual(metallic, 192 / 255.0, delta=1.5 / 255.0)
+
+    def test_separate_maps_inside_a_package_are_packed_too(self):
+        """A delivery package holds its maps inside it: the pack reads them
+        there (2026-12-05: none was a file, so both maps were left out)."""
+        self._map("rough.png", (64, 0, 255, 255))
+        self._map("metal.png", (192, 0, 0, 255))
+        glb = self._look("packaged", package=True, roughness=("./rough.png", "r"), metallic=("./metal.png", "r"))
         roughness, metallic = self._rendered(glb)
         self.assertAlmostEqual(roughness, 64 / 255.0, delta=1.5 / 255.0)
         self.assertAlmostEqual(metallic, 192 / 255.0, delta=1.5 / 255.0)

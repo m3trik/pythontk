@@ -4,7 +4,7 @@
 
 The file's clips are its takes -- one per shot, named after it, as the FBX
 carries them -- so this carries the FBX's ``animation`` record into the GLB as
-it stands (``extras.animation``: one layout, two containers), each shot's
+it stands (``data_export.animation``: one layout, two containers), each shot's
 take the animation of its clip's name; places each clip on the timeline for
 the passes that key it (the take it came from, measured off the FBX); and
 compacts, reduces and prunes the samplers.
@@ -94,8 +94,8 @@ class _Animation:
         """The clip names *gltf*'s ``animation`` record declares, in its order:
         the takes the file is meant to carry, one per shot. Empty when it
         carries none, or -- warned, re-export to cure -- a record of another
-        version (``MeshConvert._current_record``)."""
-        record = self._mc._current_record(gltf, SceneRecords.SHOTS)
+        version (``MeshConvert.glb_record``)."""
+        record = self._mc.glb_record(gltf, SceneRecords.SHOTS)
         return [
             str(s["clip"])
             for s in (record or {}).get("shots") or ()
@@ -200,8 +200,8 @@ class _Animation:
         a take for every write) or one the converter lost the motion of is no
         shot to keep. Silent on a record of another version; the manifest
         pass warns of it."""
-        record = self._mc.data_export_channel(gltf, SceneRecords.SHOTS.key)
-        if not isinstance(record, dict) or record.get("version") != SceneRecords.SHOTS.version:
+        record = self._mc.glb_record(gltf, SceneRecords.SHOTS, say=False)
+        if not isinstance(record, dict):
             return []
         clips = {
             str(s["clip"]).casefold()
@@ -576,12 +576,16 @@ class _Animation:
         with self._mc.open_glb(glb) as edit:
             gltf = edit.gltf
             animations = gltf.get("animations") or []
-            # The record as the FBX carries it, read in the schema it declares
-            # (another version is refused, warned: re-export) -- and carried
-            # as it stands: nothing of it is bound to this file.
-            record = self._mc._current_record(gltf, SceneRecords.SHOTS)
+            # The record where the open file holds it (the root, a native
+            # export's lifted there; else a converter's carrier), read in the
+            # schema it declares (another version is refused, warned:
+            # re-export) -- and carried as it stands: nothing of it is bound
+            # to this file.
+            record = self._mc.glb_record(gltf, SceneRecords.SHOTS)
             if not isinstance(record, dict):
                 return None
+            extras = gltf.get("extras")
+            held = isinstance(extras, dict) and extras.get(SceneRecords.SHOTS.key) is record
             shots = [
                 s
                 for s in (record.get("shots") or [])
@@ -635,7 +639,10 @@ class _Animation:
                     len(by_clip),
                 )
 
-            edit.dirty = True
+            # A file already holding the record, its takes named, is left
+            # unwritten: the pass changes nothing there.
+            if renamed or not held:
+                edit.dirty = True
             return SceneRecords.put_glb_block(
                 gltf, SceneRecords.SHOTS, copy.deepcopy(record)
             )

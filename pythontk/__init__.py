@@ -5,7 +5,7 @@ import os as _os
 from pythontk.core_utils.module_resolver import bootstrap_package
 
 __package__ = "pythontk"
-__version__ = "0.29.0"
+__version__ = "0.30.0"
 
 """Expose toolkit utilities with explicit resolver include maps for clarity."""
 
@@ -94,6 +94,9 @@ DEFAULT_INCLUDE = {
     "file_utils.usd.materials": ["UsdMaterials"],
     # Each light of an exported layer made the light its statement states.
     "file_utils.usd.lights": ["UsdLightPass"],
+    # A USD delivery as one .usdz package: the scene's records on data_export
+    # in a root layer over the host's layer, every file either names inside.
+    "file_utils.usd.delivery": ["UsdDelivery"],
     "file_utils.temp_artifacts": ["TempArtifacts", "CachedArtifact", "ScratchTwins"],
     # Batch-rename executor (dry-run + one-record report) shared by the file
     # tenant here and the mayatk / blendertk scene-naming engines.

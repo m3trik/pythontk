@@ -1,0 +1,636 @@
+# !/usr/bin/python
+# coding=utf-8
+"""A USD delivery as one ``.usdz`` package.
+
+A delivered USD is the layer its host's exporter wrote, the scene's records
+and every file either names, in one file::
+
+    <stem>.usdz
+        <stem>.usda    the root layer, text: the stage's own metadata, the
+                       host's layer as its one sublayer, and the prim
+                       ``data_export`` under the default prim, each scene
+                       record a ``custom string userProperties:<key>`` holding
+                       the JSON text an FBX holds as that node's user property
+        <stem>.usdc    the host's layer, as its exporter wrote it (a copy of
+                       it where it names a file outside its folder, naming
+                       that file where it rides)
+        textures/      the files the layer names, at the paths it names them
+                       by (a tile set's ``<UDIM>`` path, each of its files),
+                       and each file only a record names
+        audio/         the sounds the ``audio`` record's cues play
+
+The records are written here, over the host's layer, and not by the host: each
+host's exporter writes a node's own values by a mechanism of its own, where
+this is one pass for every host, and the layer a host writes stays the bare
+layer it is everywhere else. USD reads a stage's metadata (default prim, up
+axis, units, time codes) from its root layer alone, so the root layer restates
+the host layer's.
+
+Media ride inside (the delivered file's rule): a file of a type a ``.usdz``
+does not take stops the write before anything is staged, named with the types
+it does take (``UsdzPackager.check_types``); nothing is converted or renamed
+silently. A file outside the layer's folder is brought in under ``textures/``
+(a sound under ``audio/``), numbered where a file of the layer's folder holds
+that path, and the packaged copy of the layer names it there; the host's own
+file is never edited.
+
+USD's own packager is not the writer (``UsdUtils.CreateNewUsdzPackage``,
+measured on USD 26.05): it takes a layer and no further file, where a record
+names files the layer does not (a lightmap, a cue's sound); it packs a file of
+a type the container does not list; and it names a file outside the layer's
+folder by a numbered folder of its own (``0/wood.png``). The archive is
+written by the one writer every ``.usdz`` here has, ``UsdzPackager.package``.
+
+Over the interpreter's own ``pxr`` (:class:`UsdLayers`): the calls keep to the
+API USD 23.11 and 26 share.
+"""
+
+import json
+import logging
+import os
+import re
+from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
+
+from pythontk.audio_utils._audio_utils import AudioUtils
+from pythontk.core_utils.engines.scene_export.handoff_record import HandoffRecord
+from pythontk.core_utils.engines.scene_export.material_record import MaterialFamilies
+from pythontk.core_utils.engines.scene_export.scene_records import SceneRecords, Scope
+from pythontk.core_utils.engines.scene_export.scene_store import SceneStoreBase
+from pythontk.core_utils.help_mixin import HelpMixin
+from pythontk.file_utils.mesh_convert.fbx_media import FbxMedia
+from pythontk.file_utils.temp_artifacts import TempArtifacts
+from pythontk.file_utils.usd._usd import USD_EXTENSIONS, UsdzPackager
+from pythontk.file_utils.usd.layers import UsdLayers
+
+
+class _UsdDeliveryInternal:
+    """The package's parts, each gathered apart from the write."""
+
+    @staticmethod
+    def _open(usd_path: str):
+        """The layer at *usd_path* as it is on disk now (a layer this session
+        already holds is read again: its writer just replaced the file)."""
+        from pxr import Sdf, Tf
+
+        try:
+            layer = Sdf.Layer.Find(usd_path)
+            if layer is not None:
+                layer.Reload(True)  # forced: an unforced reload trusts the file's time stamp
+            else:
+                layer = Sdf.Layer.FindOrOpen(usd_path)
+        except Tf.ErrorException:
+            layer = None
+        if layer is None:
+            raise ValueError(f"{usd_path} is not a USD layer that can be opened.")
+        return layer
+
+    @staticmethod
+    def _carrier_path(host: Any) -> str:
+        """Where the scene's own carrier stands in a stage over *host*: a
+        child of the default prim, the one root a delivery's prims stand
+        under and all a referencing stage receives; a root prim where the
+        layer names none."""
+        name = SceneStoreBase.name(Scope.DELIVERABLE)
+        default = str(host.defaultPrim or "").strip("/")
+        return f"/{default}/{name}" if default else f"/{name}"
+
+    @classmethod
+    def _place_files(cls, host: Any, folder: str, entries: Dict[str, str]):
+        """Give each file *host* names its place in the package, in *entries*
+        (``{path inside: source}``): a file in the layer's folder at the path
+        the layer names it by, any other under ``textures/`` or ``audio/``.
+
+        A path that names a tile set (``<UDIM>``) places each of its files.
+
+        Returns ``(copy, unresolved)``: a copy of the layer naming each file
+        where it now rides (``None`` when every path holds inside the package
+        as written, so the host's own file is packaged), and each path that is
+        no file on disk, left as written. An asset array's empty entries keep
+        their places (:meth:`_keep_empty_entries`).
+
+        Raises:
+            ValueError: The layer composes another layer file, whose own files
+                this pass would not follow.
+        """
+        from pxr import Sdf, UsdUtils
+
+        copy = Sdf.Layer.CreateAnonymous()
+        copy.TransferContent(host)  # the host's layer is read, never edited
+        seen: Dict[str, Tuple[str, Dict[str, str], str]] = {}
+        brought: Dict[str, str] = {}
+        renamed: List[str] = []
+        composed: List[str] = []
+        unresolved: List[str] = []
+
+        def survey(authored: str) -> str:
+            """Every file in the layer's folder takes its own path first, so
+            one brought in is numbered around them whichever the layer names
+            first; the layer is left as it is."""
+            if not authored or authored in seen:
+                return authored
+            source = os.path.normpath(
+                authored if os.path.isabs(authored) else os.path.join(folder, authored)
+            )
+            files = cls._tiles(source)
+            try:
+                inside = os.path.relpath(source, folder).replace("\\", "/")
+            except ValueError:  # another drive
+                inside = "../"
+            inside = "" if inside.startswith("../") else inside
+            if not files:
+                unresolved.append(authored)
+            elif os.path.splitext(source)[1].lower() in USD_EXTENSIONS:
+                composed.append(authored)
+                files = {}
+            seen[authored] = source, files, inside
+            if inside:
+                for tile, file in files.items():
+                    entries.setdefault(inside.replace(cls._UDIM, tile), file)
+            return authored
+
+        def place(authored: str) -> str:
+            source, files, inside = seen.get(authored) or ("", {}, "")
+            if not files:
+                return authored
+            if not inside:
+                if source not in brought:
+                    brought[source] = cls._arcname(os.path.basename(source), entries, files)
+                    for tile, file in files.items():
+                        entries[brought[source].replace(cls._UDIM, tile)] = file
+                inside = brought[source]
+            elif not os.path.isabs(authored):
+                return authored
+            renamed.append(authored)
+            return "./" + inside
+
+        arrays = cls._empty_entries(copy)
+
+        def visit(each: Callable[[str], str]) -> None:
+            try:
+                UsdUtils.ModifyAssetPaths(copy, each, keepEmptyPathsInArrays=True)
+            except TypeError:  # USD 23.11 binds no such flag
+                UsdUtils.ModifyAssetPaths(copy, each)
+            cls._keep_empty_entries(copy, arrays)
+
+        visit(survey)
+        if composed:
+            raise ValueError(
+                f"{host.realPath} composes {', '.join(sorted(set(composed)))}: a delivery "
+                "packages one layer and the files it names. Flatten the stage first."
+            )
+        if any(files and (not inside or os.path.isabs(authored)) for authored, (_, files, inside) in seen.items()):
+            visit(place)
+        return (copy if renamed else None), unresolved
+
+    @staticmethod
+    def _empty_entries(layer: Any) -> Dict[Tuple[str, Optional[float]], List[str]]:
+        """Each asset array *layer* holds with an empty entry, by its
+        attribute's path and time (``None``: its default), as its entries."""
+        from pxr import Sdf
+
+        found: Dict[Tuple[str, Optional[float]], List[str]] = {}
+
+        def visit(path: Any) -> None:
+            spec = layer.GetAttributeAtPath(path) if path.IsPropertyPath() else None
+            if not spec or spec.typeName != Sdf.ValueTypeNames.AssetArray:
+                return
+            values = [(None, spec.default)] if spec.HasDefaultValue() else []
+            values += [(t, layer.QueryTimeSample(path, t)) for t in layer.ListTimeSamplesForPath(path)]
+            for time, value in values:
+                if isinstance(value, Sdf.AssetPathArray):
+                    entries = [each.path for each in value]
+                    if "" in entries:
+                        found[(str(path), time)] = entries
+
+        layer.Traverse(Sdf.Path.absoluteRootPath, visit)
+        return found
+
+    @staticmethod
+    def _keep_empty_entries(
+        layer: Any, arrays: Mapping[Tuple[str, Optional[float]], Sequence[str]]
+    ) -> None:
+        """Put back in its place each empty entry of *arrays* (:meth:`_empty_entries`)
+        that ``UsdUtils.ModifyAssetPaths`` dropped from *layer*: an entry's
+        place is its meaning. USD 23.11's drops them, and so does 26.11's
+        with its flag to keep them set, where 26.05's keeps them."""
+        from pxr import Sdf
+
+        for (path, time), entries in arrays.items():
+            spec = layer.GetAttributeAtPath(path)
+            value = spec.default if time is None else layer.QueryTimeSample(path, time)
+            kept = [each.path for each in value] if isinstance(value, Sdf.AssetPathArray) else None
+            if kept is None or len(kept) != sum(1 for entry in entries if entry):
+                continue  # whole, or no longer the array it was
+            rest = iter(kept)
+            whole = Sdf.AssetPathArray(["" if not entry else next(rest) for entry in entries])
+            if time is None:
+                spec.default = whole
+            else:
+                layer.SetTimeSample(path, time, whole)
+
+    #: What stands for a tile's number in the one path a tile set is named by.
+    _UDIM = "<UDIM>"
+
+    @classmethod
+    def _tiles(cls, source: str) -> Dict[str, str]:
+        """The file(s) the path *source* names, each by what stands for
+        ``<UDIM>`` in it: the one file under ``""``, a tile set's by their
+        four digits; ``{}`` where none is on disk."""
+        folder, name = os.path.split(source)
+        if cls._UDIM not in name:
+            return {"": source} if os.path.isfile(source) else {}
+        tile = re.compile(re.escape(name).replace(re.escape(cls._UDIM), r"(\d{4})"), re.IGNORECASE)
+        try:
+            names = sorted(os.listdir(folder))
+        except OSError:
+            return {}
+        return {
+            found.group(1): os.path.join(folder, each)
+            for each in names
+            for found in [tile.fullmatch(each)]
+            if found
+        }
+
+    @classmethod
+    def _arcname(cls, name: str, entries: Mapping[str, Any], tiles: Iterable[str] = ("",)) -> str:
+        """*name*'s path inside the package, by its type: a sound under
+        ``audio/``, any other file under ``textures/``; numbered where another
+        file holds that path, or any of a tile set's (*tiles*: what stands
+        for ``<UDIM>`` in each of its files)."""
+        folder = (
+            UsdDelivery.AUDIO
+            if os.path.splitext(name)[1].lower() in AudioUtils.SOURCE_EXTENSIONS
+            else UsdDelivery.TEXTURES
+        )
+        stem, ext = os.path.splitext(name)
+        tiles = list(tiles)
+        arc, number = f"{folder}/{name}", 1
+        while any(arc.replace(cls._UDIM, tile) in entries for tile in tiles):
+            arc, number = f"{folder}/{stem}_{number}{ext}", number + 1
+        return arc
+
+    @staticmethod
+    def _payloads(records: Mapping[str, str]) -> Dict[str, Any]:
+        """Each of *records* that is JSON text, decoded."""
+        payloads: Dict[str, Any] = {}
+        for key, text in records.items():
+            try:
+                payloads[key] = json.loads(text)
+            except (TypeError, ValueError):
+                continue
+        return payloads
+
+    @staticmethod
+    def _named(item: Any) -> Tuple[str, str]:
+        """``(file name, path)`` of one of ``files``: a pair, or a path that
+        rides under its own file name."""
+        if isinstance(item, (tuple, list)):
+            return str(item[0]), str(item[1])
+        return os.path.basename(str(item)), str(item)
+
+
+class UsdDelivery(HelpMixin, _UsdDeliveryInternal):
+    """A USD delivery: written as one ``.usdz`` package (:meth:`package`) and
+    its scene records read back (:meth:`records`); the module docstring draws
+    the package."""
+
+    #: Where a file the layer does not place itself rides inside the package.
+    TEXTURES, AUDIO = "textures", "audio"
+
+    @classmethod
+    def package(
+        cls,
+        layer_path: str,
+        output_path: str,
+        records: Optional[Mapping[str, str]] = None,
+        *,
+        search_dirs: Sequence[str] = (),
+        walk_root: str = "",
+        files: Iterable[Any] = (),
+        track_files: Optional[Callable[[List[str]], Iterable[Tuple[str, str]]]] = None,
+        logger: Any = None,
+    ) -> Dict[str, Any]:
+        """Package the layer at *layer_path* as the delivery at *output_path*:
+        a root layer holding *records* over the layer, every file the layer or
+        a record names inside (the module docstring draws it). Written whole
+        or not at all; a package already there is replaced.
+
+        A record's files are named by FILE NAME and resolved as an FBX
+        delivery resolves them (``FbxMedia.embed_dependencies``): a file the
+        package already holds under that name, else a pack the write made or
+        the first of *search_dirs* holding it, then the layer's own folder and
+        its ``textures``, then the one file of that name under *walk_root*.
+        The ``audio`` record's ``media`` is then stated from the sounds that
+        went in, as the FBX's is.
+
+        Parameters:
+            layer_path: The layer the host's exporter wrote (``.usd``,
+                ``.usda`` or ``.usdc``), with the files it names. Read only.
+            output_path: The ``.usdz`` to write (``.usdz`` appended if missing).
+            records: ``{record key: JSON text}``, each as a reader of the
+                scene's FBX applies it: what that file holds as the user
+                properties of ``data_export``. ``None`` or empty writes no
+                such prim.
+            search_dirs: Folders to resolve a record's file names against, in
+                priority order.
+            walk_root: The folder a name those miss is searched for under,
+                recursively; ``""`` for none.
+            files: Further files to carry: a path (under its own file name) or
+                a ``(name, path)`` pair.
+            track_files: The host's resolver of the ``audio`` record's sounds
+                (track ids in, ``(track id + extension, path)`` out, a track
+                with no file left out); ``None`` carries no sound.
+            logger: Where the outcome goes; this module's logger otherwise.
+
+        Returns:
+            ``{"path", "records", "named", "packaged", "missing",
+            "unresolved"}``: the package written, the record keys on its node,
+            the file names the records give, each path inside the package in
+            order, the named files and sounds found nowhere, and the paths the
+            layer names that are no file on disk.
+
+        Raises:
+            ValueError: *layer_path* is no layer pxr opens, or composes another
+                layer file; or a file is of a type a ``.usdz`` does not take.
+            FileNotFoundError: A file of *files* is missing.
+        """
+        UsdLayers.resolve()
+        from pxr import Sdf, UsdUtils
+
+        log = logger or logging.getLogger(__name__)
+        layer_path = os.path.abspath(str(layer_path))
+        output_path = os.path.abspath(str(output_path))
+        if not output_path.lower().endswith(".usdz"):
+            output_path += ".usdz"
+        stem = os.path.splitext(os.path.basename(output_path))[0]
+        folder = os.path.dirname(layer_path)
+        records = {key: text for key, text in (records or {}).items() if text}
+        unnamed = [key for key in records if not UsdLayers.record_property(key)]
+        if unnamed:
+            for key in unnamed:
+                del records[key]
+            log.warning(
+                "USD delivery: %d value(s) of %s are left out, their names being no USD property name: %s.",
+                len(unnamed),
+                SceneStoreBase.name(Scope.DELIVERABLE),
+                ", ".join(map(repr, unnamed)),
+            )
+        host = cls._open(layer_path)
+
+        entries: Dict[str, str] = {}
+        relocated, unresolved = cls._place_files(host, folder, entries)
+
+        # The files only a record names, and the sounds its cues play.
+        payloads = cls._payloads(records)
+        named = FbxMedia.named_files({key: [value] for key, value in payloads.items()})
+        inside = {os.path.basename(arc).casefold() for arc in entries}
+        walk_root = walk_root if walk_root and os.path.isdir(walk_root) else ""
+        dirs = [d for d in search_dirs if d] + [folder, os.path.join(folder, cls.TEXTURES)]
+        located, missing, twins = MaterialFamilies.locate(
+            [name for name in named if name.casefold() not in inside], dirs, walk_root
+        )
+        carried = list(located.items())
+        audio = payloads.get(SceneRecords.AUDIO.key)
+        if isinstance(audio, Mapping):
+            audio, refusal = SceneRecords.accepted(SceneRecords.AUDIO, audio, shape=False)
+            if refusal:
+                log.warning("USD delivery: %s", refusal)
+        if isinstance(audio, Mapping) and track_files is not None:
+            found, silent = AudioUtils.sound_files(AudioUtils.cue_sounds(audio.get("cues")), track_files)
+            carried += found
+            missing += silent
+        carried += [cls._named(item) for item in files]
+        for name, source in carried:
+            if name.casefold() not in inside:
+                inside.add(name.casefold())
+                entries[cls._arcname(name, entries)] = source
+        if isinstance(audio, Mapping):
+            sounds = {}
+            for arc, source in entries.items():
+                if os.path.splitext(arc)[1].lower() in AudioUtils.SOURCE_EXTENSIONS:
+                    with open(source, "rb") as fh:
+                        sounds[os.path.basename(arc)] = fh.read()
+            stated = AudioUtils.with_media(audio, sounds)
+            if stated != audio:
+                records[SceneRecords.AUDIO.key] = json.dumps(stated)
+        # Last, from what the package then holds: the scene's carrier holds the
+        # FBX's note, and the package's states the package -- its records by
+        # size, its source and what was left out kept, with each value the
+        # prim cannot name -- at the head of its root layer, the one note it
+        # holds.
+        stated = payloads.get(HandoffRecord.KEY)
+        records.pop(HandoffRecord.KEY, None)
+        note = None
+        if isinstance(stated, Mapping):
+            extras = stated.get("extras")
+            note = HandoffRecord.block(
+                "usd",
+                records,
+                extras.get("source") if isinstance(extras, Mapping) else None,
+                [
+                    *(stated.get("left_out") or ()),
+                    *(f"{key}: {cls.UNNAMED}" for key in unnamed),
+                ],
+            )
+
+        root_arc = f"{stem}.usda"
+        layer_arc = os.path.basename(layer_path)
+        if layer_arc.casefold() == root_arc.casefold():
+            layer_arc = f"{stem}_layer{os.path.splitext(layer_arc)[1]}"
+        UsdzPackager.check_types(entries)  # refused before anything is staged
+        with TempArtifacts("ptk_usd_delivery", policy="scoped") as store:
+            scratch = store.dir_path()
+            root_path = os.path.join(scratch, root_arc)
+            root = Sdf.Layer.CreateNew(root_path)
+            # The stage's own facts, which USD reads from the root layer alone.
+            UsdUtils.CopyLayerMetadata(host, root, True)
+            if note is not None:
+                root.customLayerData = dict(
+                    root.customLayerData, **{HandoffRecord.KEY: json.dumps(note)}
+                )
+            cls._cover_shots(root, payloads.get(SceneRecords.SHOTS.key))
+            root.subLayerPaths.append("./" + layer_arc)
+            carrier = cls._carrier_path(host)
+            if records and carrier.count("/") > 1:  # its parent, an over of the host's prim
+                Sdf.CreatePrimInLayer(root, Sdf.Path(carrier).GetParentPath())
+            root.Save()
+            if records:
+                UsdLayers.author_records(root_path, carrier, records)
+            layer_source = layer_path
+            if relocated is not None:
+                layer_source = os.path.join(scratch, "layer" + os.path.splitext(layer_path)[1])
+                relocated.Export(layer_source)
+            packed = [(root_path, root_arc), (layer_source, layer_arc)]
+            packed += [(source, arc) for arc, source in entries.items()]
+            UsdzPackager.package(packed, output_path, default_layer=root_arc)
+            del root  # the scratch folder goes with its layer released
+
+        report = {
+            "path": output_path,
+            "records": list(records),
+            "named": named,
+            "packaged": [arc for _source, arc in packed],
+            "missing": missing,
+            "unresolved": unresolved,
+        }
+        log.info(
+            "USD delivery: %s, %d record(s) on %s, %d file(s) inside.",
+            output_path,
+            len(records),
+            carrier if records else "no node",
+            len(entries),
+        )
+        if missing:
+            where = f"{walk_root} or any of its subfolders" if walk_root else f"the {len(dirs)} folder(s) searched"
+            log.warning(
+                "USD delivery: not found in %s, so the package ships without: %s.",
+                where,
+                ", ".join(
+                    f"{n} ({twins[n]} same-named files, none guessed)" if n in twins else n for n in missing
+                ),
+            )
+        if unresolved:
+            log.warning(
+                "USD delivery: the layer names %d path(s) that are no file on disk, left as written: %s.",
+                len(unresolved),
+                ", ".join(unresolved),
+            )
+        return report
+
+    #: Why a value of the carrier is not in the package, as its note's
+    #: ``left_out`` says it: its name can name no USD property.
+    UNNAMED = "its name can name no USD property"
+
+    @classmethod
+    def note(cls, usd_path: str) -> Optional[Dict[str, Any]]:
+        """The note the stage at *usd_path* holds (``HandoffRecord``): its
+        root layer's ``customLayerData`` entry of the note's name, JSON text,
+        else -- a package written before the note moved to the head -- the
+        scene's carrier's record of that name (:meth:`records`). ``None``
+        where it holds neither.
+
+        Raises:
+            ValueError: *usd_path* is no stage pxr opens.
+        """
+        UsdLayers.resolve()
+        from pxr import Tf, Usd
+
+        try:
+            stage = Usd.Stage.Open(str(usd_path))
+        except Tf.ErrorException:
+            stage = None
+        if not stage:
+            raise ValueError(f"{usd_path} is not a USD stage that can be opened.")
+        text = stage.GetRootLayer().customLayerData.get(HandoffRecord.KEY)
+        if isinstance(text, str):
+            try:
+                found = json.loads(text)
+            except ValueError:
+                found = None
+            if isinstance(found, dict):
+                return found
+        held = cls.records(usd_path, keys=[HandoffRecord.KEY]).get(HandoffRecord.KEY)
+        return held if isinstance(held, dict) else None
+
+    @staticmethod
+    def _cover_shots(root: Any, animation: Any) -> None:
+        """Widen *root*'s time range over every shot's range the *animation*
+        record states (seconds: ``AnimationShot.start``), as an FBX's takes
+        span their declared frames: a host samples only the frames that move,
+        and an importer sets its timeline from this range. Nothing changes
+        where the record states no range."""
+        if not isinstance(animation, Mapping):
+            return
+
+        def seconds(value: Any) -> bool:
+            return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+        spans = [
+            (shot["start"], shot["end"])
+            for shot in animation.get("shots") or []
+            if isinstance(shot, Mapping) and seconds(shot.get("start")) and seconds(shot.get("end"))
+        ]
+        if not spans:
+            return
+        rate = root.timeCodesPerSecond
+        start = round(min(span[0] for span in spans) * rate, 6)
+        end = round(max(span[1] for span in spans) * rate, 6)
+        if root.HasStartTimeCode():
+            start = min(start, root.startTimeCode)
+        if root.HasEndTimeCode():
+            end = max(end, root.endTimeCode)
+        root.startTimeCode, root.endTimeCode = start, end
+
+    @classmethod
+    def records(cls, usd_path: str, keys: Optional[Iterable[str]] = None) -> Dict[str, Any]:
+        """Every scene record the stage at *usd_path* carries, as a reader
+        applies it: what ``FbxMedia.records`` returns for the same scene's FBX,
+        the ``animation`` record adding each shot's range (a USD holds no
+        takes: ``AnimationShot.start``).
+
+        Read off the stage's ``data_export`` carriers
+        (``SceneStoreBase.is_carrier``): the scene's own, a root prim or a
+        child of the default prim (the one root a delivery's prims stand
+        under), else the first other in the stage's order, by the one
+        precedence (``SceneStoreBase.reader_values``). A value that is not
+        JSON text is no record, and a prim that is no carrier is not read.
+
+        Parameters:
+            usd_path: A layer or a ``.usdz`` package.
+            keys: The records to read; every declared deliverable record
+                (``SceneRecords.deliverable()``) when ``None``.
+
+        Returns:
+            ``{key: payload}`` for each of *keys* a carrier holds.
+
+        Raises:
+            ValueError: *usd_path* is no stage pxr opens.
+        """
+        UsdLayers.resolve()
+        from pxr import Tf, Usd
+
+        if keys is None:
+            keys = [spec.key for spec in SceneRecords.deliverable()]
+        wanted = {UsdLayers.record_property(key): key for key in keys}
+        try:
+            stage = Usd.Stage.Open(str(usd_path))
+        except Tf.ErrorException:
+            stage = None
+        if not stage:
+            raise ValueError(f"{usd_path} is not a USD stage that can be opened.")
+        default = stage.GetDefaultPrim()
+        rows = []
+        for prim in stage.Traverse():
+            if not SceneStoreBase.is_carrier(prim.GetName()):
+                continue
+            parent = prim.GetParent()
+            root_level = parent.IsPseudoRoot() or (bool(default) and parent == default)
+            name = prim.GetName() if root_level else f"{parent.GetName()}|{prim.GetName()}"
+            for attr in prim.GetAuthoredPropertiesInNamespace(UsdLayers.RECORD_NAMESPACE):
+                key = wanted.get(attr.GetName())
+                value = attr.Get() if key and hasattr(attr, "Get") else None
+                if not isinstance(value, str) or not value.strip():
+                    continue
+                try:
+                    payload = json.loads(value)
+                except ValueError:
+                    continue
+                rows.append((name, root_level, key, payload))
+        chosen = SceneStoreBase.reader_values(rows)
+        return {key: payload for key, (payload, _own) in chosen.items()}
+
+    @classmethod
+    def report(cls, usd_path: str) -> List[str]:
+        """What a reader says of the stage at *usd_path*: its note
+        (:meth:`note`) compared by name with the records it holds
+        (:meth:`records` of ``HandoffRecord.sought``),
+        ``HandoffRecord.report`` -- nothing where it holds every record its
+        note names. ``FbxMedia.report``'s twin.
+
+        Raises:
+            ValueError: *usd_path* is no stage pxr opens.
+        """
+        note = cls.note(usd_path)
+        return HandoffRecord.report(
+            note, cls.records(usd_path, HandoffRecord.sought(note))
+        )

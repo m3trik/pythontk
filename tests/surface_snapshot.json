@@ -485,6 +485,20 @@
   {
     "kind": "function",
     "module": "pythontk.img_utils._img_utils",
+    "name": "encode_hdr_exr",
+    "qualname": "ImgUtils.encode_hdr_exr",
+    "tier": "bare"
+  },
+  {
+    "kind": "function",
+    "module": "pythontk.img_utils._img_utils",
+    "name": "encode_hdr_exr_pixels",
+    "qualname": "ImgUtils.encode_hdr_exr_pixels",
+    "tier": "bare"
+  },
+  {
+    "kind": "function",
+    "module": "pythontk.img_utils._img_utils",
     "name": "encode_hdr_for_web",
     "qualname": "ImgUtils.encode_hdr_for_web",
     "tier": "bare"
@@ -4862,6 +4876,13 @@
     "module": "pythontk.file_utils.usd.asset",
     "name": "UsdAsset",
     "qualname": "UsdAsset",
+    "tier": "root"
+  },
+  {
+    "kind": "class",
+    "module": "pythontk.file_utils.usd.delivery",
+    "name": "UsdDelivery",
+    "qualname": "UsdDelivery",
     "tier": "root"
   },
   {

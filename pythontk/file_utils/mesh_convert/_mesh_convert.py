@@ -456,6 +456,7 @@ class MeshConvert(HelpMixin):
         hdr_codec: Any = None,
         lights: Optional[Sequence[Mapping[str, Any]]] = None,
         strip_lights: bool = True,
+        track_files: Optional[Callable[[List[str]], Iterable[Tuple[str, str]]]] = None,
     ) -> str:
         """Convert an FBX file to a binary glTF 2.0 (GLB) file.
 
@@ -483,18 +484,18 @@ class MeshConvert(HelpMixin):
                            embedded-media extraction goes to a temp store
                            removed when the call returns, unless these name
                            ``--fbx-temp-dir`` themselves.
-            sidecar:       A handoff block (``HandoffRecord.block("glb", ...)``) to embed in
-                           place of the one the FBX's own ``handoff`` record
-                           implies; ``None`` -- every export -- reads it off
-                           the file, so the GLB says what its FBX says, and a
-                           file with no record gets none. An envelope (an
-                           older host's ``{"source", "handoff", "sections"}``)
-                           gives its handoff; its sections are no longer read
+            sidecar:       A note (``HandoffRecord.block("glb", ...)``) to embed in
+                           place of the one the FBX's own note implies;
+                           ``None`` -- every export -- reads it off the file,
+                           so the GLB says what its FBX says, and a file with
+                           no note gets none. An envelope (an older host's
+                           ``{"source", "handoff", "sections"}``) gives its
+                           note; its sections are no longer read
                            -- the FBX's ``materials`` record states every
                            material.
             rendering:     The export's choices over the lighting recipe
-                           (``HandoffRecord.rendering_policy``), laid over what the FBX's
-                           handoff states -- a preview's own GLB rows.
+                           (``HandoffRecord.rendering_policy``), laid over the FBX's
+                           ``rendering`` record -- a preview's own GLB rows.
             data_export:   ``{channel key: value or None}`` overlaid on the
                            file's in-band channels (:meth:`overlay_data_export`)
                            BEFORE any pass reads them, so every pass builds from
@@ -532,6 +533,14 @@ class MeshConvert(HelpMixin):
                            :class:`GlbPipeline`'s build). ``False`` keeps the
                            converter's lights, for a general conversion that
                            is no delivery.
+            track_files:   The host's resolver of the sounds the ``audio``
+                           record's cues play (``AudioUtils.track_files``:
+                           track ids in, ``(track id + extension, path)``
+                           out), for one the FBX does not embed; ``None``
+                           carries only those it embeds. Each rides the GLB as
+                           the bufferView named by its file, the record's
+                           digests restated from what rode
+                           (:meth:`embed_glb_sounds`).
             shadow_dirs:   Directories to find the shadow rigs' maps in
                            (:meth:`apply_glb_shadows`) where the FBX does not
                            embed them -- the horizon data maps, the
@@ -554,7 +563,8 @@ class MeshConvert(HelpMixin):
                            GLB does not carry, :meth:`strip_glb_baked_lights`:
                            the caller names them, :attr:`LIGHTS_LEFT_OUT`;
                            without a report this call does; empty with
-                           *strip_lights* off) and
+                           *strip_lights* off), ``"sounds"`` (what
+                           :meth:`embed_glb_sounds` returns) and
                            ``"timings"`` -- seconds spent in ``"fbx2gltf"``
                            (staging the input, the converter, placing its
                            GLB) and in ``"passes"`` (the edit session every
@@ -591,6 +601,7 @@ class MeshConvert(HelpMixin):
             hdr_codec=hdr_codec,
             lights=lights,
             strip_lights=strip_lights,
+            track_files=track_files,
         )
 
     @classmethod
@@ -817,9 +828,9 @@ class MeshConvert(HelpMixin):
         ``data_export`` carrier and each baked object's ``lightmapInfo``
         marker. The build consumes them -- the materials stated, the
         lightmaps bound, the clips joined -- and states each in glTF's own
-        terms (the materials, ``extras.handoff`` and its sibling blocks), so
-        what remains is a repeat, and a record of another file: the handoff
-        it held describes the FBX. Run last, once every pass has read them.
+        terms (the materials, its note and the records), so what remains is
+        a repeat, and a record of another file: the note it held describes
+        the FBX. Run last, once every pass has read them.
 
         Removes every record of a carrier node and the marker from every
         other node, and the converter's own notes with them -- what a host
@@ -830,7 +841,8 @@ class MeshConvert(HelpMixin):
         ``fromFBX.userProperties`` as the converter wrote it, as does another
         program's extras. An extras object left empty goes, and so does a
         carrier node that holds no content (no mesh, camera, skin or child)
-        (:meth:`_remove_glb_nodes`).
+        (:meth:`_remove_glb_nodes`), but the scene's own where the document
+        holds records: the file holds them on it (``SceneRecords.glb_dump``).
 
         Returns:
             How many of the file's objects changed -- nodes, a removed one
@@ -870,8 +882,8 @@ class MeshConvert(HelpMixin):
     @classmethod
     def embed_glb_handoff(cls, edit: "GlbEdit", handoff: Mapping[str, Any]) -> None:
         """Write *handoff* (``HandoffRecord.block("glb", ...)``) as the open GLB's
-        ``extras.handoff``, name the root-``extras`` blocks the file carries
-        in it (:meth:`_finish_glb_handoff`), and stamp this pipeline in
+        note, at its head (``asset.extras.handoff``), name the records the file
+        carries in it (:meth:`_finish_glb_handoff`), and stamp this pipeline in
         ``asset.generator``.
 
         Parameters:
@@ -882,7 +894,9 @@ class MeshConvert(HelpMixin):
 
     @classmethod
     def read_glb_handoff(cls, glb: GlbTarget) -> Optional[Dict[str, Any]]:
-        """The handoff block a GLB carries (``extras.handoff``), or ``None``.
+        """The note a GLB carries (``HandoffRecord.glb_note``: at its head,
+        ``asset.extras.handoff``, else at the root of a file written before),
+        or ``None``.
 
         What a downstream tool (or a test) calls to get the file's account of
         itself back out with no side files. Reads only the JSON chunk; the
@@ -917,7 +931,7 @@ class MeshConvert(HelpMixin):
             A report dict, always carrying ``ok`` (bool), ``problems`` (the
             findings that made ``ok`` False) and ``notes`` (observations that
             did not), plus what was inspected: ``handoff`` (``version`` and
-            ``source`` of ``extras.handoff``, or ``None``), ``orm`` (per
+            ``source`` of its note, ``HandoffRecord.glb_note``, or ``None``), ``orm`` (per
             :meth:`suspect_orm_materials`, when it found a destructive
             packing), ``animation`` (clip counts, rate and default clip, when
             the file carries that block), ``extensions`` (``required`` /
@@ -966,10 +980,13 @@ class MeshConvert(HelpMixin):
         """The record *item* a parsed glTF document carries, where a reader
         reads it, else ``None`` -- the one read of a record in a glTF document.
 
-        Its root ``extras``' copy first, under the record's key (a record a
-        GLB carries as it stands, ``RecordSpec.glb_verbatim``: the record as
-        the file ships it), else -- with *carrier* -- its carrier's (before
-        the carry, the :meth:`data_export_channel` precedence). Each copy is
+        The document's own copy first -- its root ``extras``, under the
+        record's key, where an edit session holds the file's (``GlbEdit.read``
+        lifts each off its ``data_export`` node: a record a GLB carries as it
+        stands, ``RecordSpec.glb_verbatim``) -- else -- with *carrier* -- its
+        carrier's (a converter's, before the carry, the
+        :meth:`data_export_channel` precedence). Every pass that applies a
+        record reads it here. Each copy is
         held by ``SceneRecords.accepted``: another version, text that is not
         JSON or (with *shape*) a shape the declaration refuses is refused,
         and said once -- the carrier's refusal where it holds a copy, else the
@@ -1043,14 +1060,14 @@ class MeshConvert(HelpMixin):
         return cls._sidecar._write_glb_handoff(edit, handoff)
 
     @classmethod
-    def _finish_glb_handoff(cls, edit: "GlbEdit") -> bool:
-        return cls._sidecar._finish_glb_handoff(edit)
+    def _finish_glb_handoff(
+        cls,
+        edit: "GlbEdit",
+        rendering: Optional[Mapping[str, Mapping[str, Any]]] = None,
+    ) -> bool:
+        return cls._sidecar._finish_glb_handoff(edit, rendering)
 
     _requirement_note = staticmethod(_Sidecar._requirement_note)
-
-    @classmethod
-    def _current_record(cls, gltf: dict, spec: RecordSpec) -> Optional[Dict[str, Any]]:
-        return cls._sidecar._current_record(gltf, spec)
 
     @classmethod
     def _carry_glb_records(cls, gltf: dict, skip: Iterable[str] = ()) -> List[str]:
@@ -1079,7 +1096,7 @@ class MeshConvert(HelpMixin):
         meant to be exported, a name mismatch this cannot tell apart from a
         scope boundary). Resolved by every reader's rule
         (``_Media.resolve_entries``), over the record the file carries:
-        its root ``extras``' once carried, its carrier's before.
+        the file's own once carried, the converter's copy before.
         """
         return cls._lightmaps.lightmap_manifest_coverage(glb)
 
@@ -1110,8 +1127,8 @@ class MeshConvert(HelpMixin):
         (``_Media.resolve_entries``: by name and hierarchy,
         namespace-tolerant, a tie left out) whose map the file carries as the
         bufferView of its name (``SceneRecords.GLB_MEDIA``): what a reader
-        binds. The record read is the root ``extras``' (the record as the file
-        ships it), else its carrier's, in the current schema only.
+        binds. The record read is the file's own (:meth:`glb_record`), else
+        the converter's copy, in the current schema only.
 
         Parameters:
             gltf: A parsed glTF document.
@@ -1147,6 +1164,30 @@ class MeshConvert(HelpMixin):
         return cls._lightmaps.strip_glb_baked_lights(glb)
 
     @classmethod
+    def embed_glb_sounds(
+        cls,
+        glb: GlbTarget,
+        fbx: Optional[str] = None,
+        track_files: Optional[Callable[[List[str]], Iterable[Tuple[str, str]]]] = None,
+    ) -> Dict[str, Any]:
+        """Carry the sounds a GLB's ``audio`` record's cues play inside it,
+        each as the bufferView named by its file (``SceneRecords.GLB_MEDIA``),
+        and state the record's ``media`` from the bytes carried, as the FBX
+        and the USD of the same scene do (``_Media.embed_sounds``). Each is
+        taken from the FBX *fbx* embeds, else from the host's *track_files*
+        (``AudioUtils.track_files``). A GLB with no such record is left as it
+        is.
+
+        Returns:
+            ``{"carried": [...], "missing": [...]}``: the sounds now in the
+            file, and those no source held (warned).
+        """
+        from pythontk.file_utils.temp_artifacts import TempArtifacts
+
+        with TempArtifacts("glb_sounds", policy="scoped") as store, cls.open_glb(glb) as edit:
+            return cls._media.embed_sounds(edit, fbx, track_files, store.dir_path())
+
+    @classmethod
     def apply_glb_lightmaps(
         cls,
         glb: GlbTarget,
@@ -1161,14 +1202,14 @@ class MeshConvert(HelpMixin):
         The GLB consumer half of the scene-state contract: the bake commits to
         the *scene* (per-shape markers -> the ``lightmaps`` record on the FBX
         ``data_export`` carrier), and this reads that record back **out of the
-        GLB itself** (:meth:`_current_record`; a native export's record, lifted
-        into the root ``extras`` by :meth:`finish_glb`, is read there). One
-        layout, two containers: the record rides the root ``extras`` as it
-        stands, and every file it names rides as the bufferView named by that
-        file (``SceneRecords.GLB_MEDIA``) -- each map an entry of this file
+        GLB itself** (:meth:`glb_record`; a native export's, gathered by
+        :meth:`finish_glb`, is read there). One layout, two containers: the
+        record rides the ``data_export`` node as it stands, and every file it
+        names rides as the bufferView named by that file
+        (``SceneRecords.GLB_MEDIA``) -- each map an entry of this file
         reads, in the web encoding (:meth:`ImgUtils.encode_hdr_for_web`: 8-bit
         sRGB PNG whose decoded texels times ``extras.scale`` are the map), the
-        probe and its highlight copies as Radiance. No material is bound and
+        probe and its highlight copies as OpenEXR. No material is bound and
         none is cloned: a reader resolves each entry to its node and binds the
         map on its second UV set (the WebXR viewer, on a material copy of its
         own made at load).
@@ -1206,7 +1247,7 @@ class MeshConvert(HelpMixin):
             hdr_codec: What encodes the float images: an object with
                 :class:`ImgUtils`' two HDR encoders --
                 ``encode_hdr_for_web(path, percentile) -> (png_bytes, scale)``
-                for each lightmap and ``encode_hdr_radiance(path) -> bytes``
+                for each lightmap and ``encode_hdr_exr(path) -> bytes``
                 for the probe. ``None`` is :class:`ImgUtils`, whose only
                 float-image codec is cv2; a host whose Python has none
                 (Blender's) hands its own image writer
@@ -1366,7 +1407,7 @@ class MeshConvert(HelpMixin):
         a COMPLETE copy, the probe with the lights drawn where box projection
         shows them true for that group, used in the probe's place at its own
         size, under :attr:`HIGHLIGHT_COPY_NAME` (:meth:`highlight_probe_layers`;
-        the module). Each goes inside the FBX as its Radiance bytes, under its
+        the module). Each goes inside the FBX as its OpenEXR bytes, under its
         file name, and the record names them: ``probe.map``,
         ``probe.environment`` and ``probe.highlights: [{"map", "objects":
         [{"name", "hierarchy"}]}]``. An engine binds a renderer, not a
@@ -1469,7 +1510,7 @@ class MeshConvert(HelpMixin):
         plane its node, source and contact names, its horizon map, the
         projection model's constants, its fade's terms and its projected
         silhouette (an extension) -- and the GLB carries that record as it
-        stands, in its root ``extras`` under its key (``RecordSpec.
+        stands, on its ``data_export`` node under its key (``RecordSpec.
         glb_verbatim``), and every file it names -- each plane's
         ``horizon.texture``, ``silhouette.texture`` and
         ``silhouette.atlas.texture`` -- as the bufferView named by that file
@@ -1491,11 +1532,11 @@ class MeshConvert(HelpMixin):
         that embedded a plane's map for its material) -- else looked for in
         *search_dirs*, then the GLB's own folder; one found nowhere is warned
         once, naming its planes, which draw without it. A record of another
-        schema, or one the current shape refuses (in the root extras or on
-        the carrier), is refused and said: re-export.
+        schema, or one the current shape refuses (the file's or the
+        converter's copy), is refused and said: re-export.
 
         Idempotent: a file already riding is its view (a second pass adds
-        nothing); the record in the root extras is the one read on a rerun.
+        nothing); the record the file holds is the one read on a rerun.
 
         Parameters:
             glb: ``.glb`` path (modified in place) or an open :class:`GlbEdit`.
@@ -1512,8 +1553,9 @@ class MeshConvert(HelpMixin):
 
     @classmethod
     def apply_glb_articulation(cls, glb: GlbTarget) -> Optional[Dict[str, Any]]:
-        """Carry the ``articulation`` record into ``extras.articulation``: the
-        scene's articulated rigs, as the FBX's carrier holds them.
+        """Carry the ``articulation`` record into the GLB as it stands
+        (``data_export.articulation``): the scene's articulated rigs, as the
+        FBX's carrier holds them.
 
         The GLB half of the articulated-rig contract. The DCC's
         ``ArticulatedRig`` publishes the ``articulation`` record on the
@@ -1729,8 +1771,8 @@ class MeshConvert(HelpMixin):
     @classmethod
     def apply_glb_animations(cls, glb: GlbTarget) -> Optional[Dict[str, Any]]:
         """Carry the FBX's ``animation`` record into the GLB as it stands:
-        ``extras.animation``, the record's own version and shape (one layout,
-        two containers; 2026-11-05).
+        ``data_export.animation``, the record's own version and shape (one
+        layout, two containers; 2026-11-05).
 
         The GLB consumer half of the shots contract. The FBX carries one
         take per shot, named after it and spanning its range (a scene with no

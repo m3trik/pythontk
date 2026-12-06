@@ -117,8 +117,8 @@ class LookCapture:
     @property
     def manifest(self) -> Dict[str, Any]:
         """The template's ``lightmaps`` record, as a GLB carries it
-        (``MeshConvert.glb_record``: its root extras, else a converted
-        carrier's, in the current version; one of another is refused, and
+        (``MeshConvert.glb_record``: the file's own, else a converter's
+        copy, in the current version; one of another is refused, and
         said here, once): read once, and handed to every draw that needs it
         (:meth:`relight`'s highlights)."""
         if self._manifest is None:
@@ -433,9 +433,13 @@ class LookCapture:
         spec = (edit.gltf.get("bufferViews") or [])[view]
         start = int(spec.get("byteOffset", 0))
         raw = bytes(edit.bin_data[start : start + int(spec["byteLength"])])
-        image = cv2.imdecode(
-            np.frombuffer(raw, np.uint8), cv2.IMREAD_UNCHANGED | cv2.IMREAD_ANYDEPTH
-        )
+        from pythontk.img_utils._img_utils import ImgUtils
+
+        # cv2's OpenEXR and Radiance codecs stage through the temp folder.
+        with ImgUtils.cv2_temp():
+            image = cv2.imdecode(
+                np.frombuffer(raw, np.uint8), cv2.IMREAD_UNCHANGED | cv2.IMREAD_ANYDEPTH
+            )
         if image is None:
             return None
         return np.ascontiguousarray(image[..., 2::-1], np.float32)

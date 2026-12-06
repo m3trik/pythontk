@@ -15,7 +15,7 @@ import {
 } from './scene.js';
 
 // glTF 2.0 has no lightmap slot, and the deliverable binds none: it carries
-// the `lightmaps` record as it stands in its root extras -- each baked
+// the `lightmaps` record as it stands (extras.js recordsOf) -- each baked
 // object's map, read through its second UV set at its scale-offset -- and
 // every map as the bufferView named by its file (records.js GLB_MEDIA), in a
 // web encoding: 8-bit sRGB whose decoded texels times the view's

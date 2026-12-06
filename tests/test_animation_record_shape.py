@@ -257,9 +257,66 @@ class TestTheRecordIsWhatTheStorePublishes(_ShotsCase):
         )
 
     def test_every_declared_key_is_one_the_store_writes(self):
+        """Every key but a USD's ranges, which the writer of a file that
+        holds no takes states (:class:`TestWhereTheFileHoldsNoTakes`)."""
         payload = self._produced(_store())
         self.assertEqual(set(payload), _declared(AnimationRecord))
-        self.assertEqual(set().union(*payload["shots"]), _declared(AnimationShot))
+        self.assertEqual(
+            set().union(*payload["shots"]) | {"start", "end"}, _declared(AnimationShot)
+        )
+
+
+class TestWhereTheFileHoldsNoTakes(_ShotsCase):
+    """A USD holds one timeline and no takes: OpenUSD has no form for them
+    yet (AOUSD forum, 2026-05-28: "There isn't something concrete like this
+    yet"). So its record states each shot's range, in seconds on the scene's
+    timeline, where an FBX's take of that name holds it -- a stand-in,
+    declared as ``OPENUSD_TAKES``, for the day OpenUSD states takes (the
+    user's call, 2026-12-05)."""
+
+    def test_each_shot_states_its_takes_range_in_seconds(self):
+        (record,) = _store().export_records(ExportContext())
+        ranged = AnimationRecord.ranged(record.payload, ShotStore.declared_takes())
+        _assert_exact(self, AnimationRecord, ranged)
+        self.assertEqual(
+            [
+                (s["clip"], round(s["start"] * FPS, 9), round(s["end"] * FPS, 9))
+                for s in ranged["shots"]
+            ],
+            [("A01_1", 1, 40), ("A01_2", 41, 80), ("Hold", 81, 100)],
+        )
+        self.assertNotIn("start", record.payload["shots"][0], "the payload handed in changed")
+
+    def test_a_take_joins_its_shot_by_clip_ignoring_case_and_one_no_take_names_states_none(self):
+        payload = {"version": 3, "shots": [{"clip": "Intro"}, {"clip": "Gone"}], "fps": 24.0}
+        ranged = AnimationRecord.ranged(payload, [{"name": "intro", "start": 0, "end": 48}])
+        self.assertEqual(
+            ranged["shots"], [{"clip": "Intro", "start": 0.0, "end": 2.0}, {"clip": "Gone"}]
+        )
+
+    def test_a_record_with_no_rate_is_handed_back_as_it_is(self):
+        payload = {"version": 3, "shots": [{"clip": "Intro"}]}
+        self.assertIs(
+            AnimationRecord.ranged(payload, [{"name": "Intro", "start": 0, "end": 48}]), payload
+        )
+
+    def test_only_a_reader_of_a_usd_is_handed_the_ranges(self):
+        """An extension (``x-readers``): the generated Unity and web types,
+        whose files hold takes, carry neither."""
+        whole = AnimationShot.json_schema()["properties"]
+        self.assertEqual(whole["start"]["x-readers"], ["usd"])
+        self.assertEqual(whole["end"]["x-readers"], ["usd"])
+        for reader in ("unity", "glb"):
+            with self.subTest(reader):
+                shot = AnimationRecord.json_schema(reader=reader)["$defs"]["AnimationShot"]
+                self.assertFalse({"start", "end"} & set(shot["properties"]))
+
+    def test_the_ranges_name_the_stand_in_that_retires_them(self):
+        from pythontk.core_utils.upstream_patches import OPENUSD_TAKES
+
+        self.assertIn(
+            OPENUSD_TAKES.name, AnimationShot.json_schema()["properties"]["start"]["description"]
+        )
 
 
 # ============================================================================
@@ -401,12 +458,12 @@ class TestWhatNoProducerWritesIsRefused(unittest.TestCase):
         """Record v2 retires every frame field: the takes are the timing, and
         no reader needs a frame number. A payload still carrying one is an
         unknown key, warned. (``fps`` is no frame number: the rate glTF
-        cannot hold.)"""
+        cannot hold; ``start`` and ``end`` are back in v3 as seconds, stated
+        only by a file that holds no takes, and a v1 record is refused by its
+        version before its shape is read.)"""
         for spec, payload, path in (
             (AnimationRecord, self.RECORD, ["clip_mode"]),
             (AnimationRecord, self.RECORD, ["default_clip"]),
-            (AnimationRecord, self.RECORD, ["shots", 0, "start"]),
-            (AnimationRecord, self.RECORD, ["shots", 0, "end"]),
             (AnimationRecord, self.RECORD, ["shots", 0, "start_frame"]),
         ):
             with self.subTest(spec=spec.__name__, key=".".join(map(str, path))):

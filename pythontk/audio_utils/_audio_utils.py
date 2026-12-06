@@ -29,6 +29,21 @@ class AudioUtils(HelpMixin):
 
     PLAYABLE_EXTENSIONS = {".wav", ".aif", ".aiff"}
     SOURCE_EXTENSIONS = PLAYABLE_EXTENSIONS | {".mp3", ".ogg", ".m4a", ".flac"}
+    #: The media type of a sound file of each of :attr:`SOURCE_EXTENSIONS`
+    #: (IANA's names), stated where a container has no slot for a sound and
+    #: says what its bytes are (a GLB's bufferView: ``GlbMedia``). Stated here,
+    #: not read from the standard library's ``mimetypes``, whose table the
+    #: platform's own registry extends and overrides, so a file would name
+    #: another type on another machine.
+    MEDIA_TYPES = {
+        ".wav": "audio/wav",
+        ".aif": "audio/aiff",
+        ".aiff": "audio/aiff",
+        ".mp3": "audio/mpeg",
+        ".ogg": "audio/ogg",
+        ".m4a": "audio/mp4",
+        ".flac": "audio/flac",
+    }
 
     @classmethod
     def resolve_ffmpeg(
@@ -402,6 +417,71 @@ class AudioUtils(HelpMixin):
             if len(found) == 1:
                 media[sound] = hashlib.sha256(found[0]).hexdigest()
         return media
+
+    @classmethod
+    def with_media(
+        cls, record: Mapping[str, Any], files: Mapping[str, bytes]
+    ) -> Dict[str, Any]:
+        """*record* (an ``audio`` record) with its ``media`` stated from
+        *files*, the audio a delivery carries (:meth:`media_digests`): what a
+        delivery's writer puts back once it knows what went in. One with no
+        digest to state carries no ``media``.
+
+        Parameters:
+            record: The record, left as it is.
+            files: ``{file name: bytes}`` -- what the delivery carries.
+
+        Returns:
+            A copy of *record*, equal to it where nothing changed.
+        """
+        cues = record.get("cues")
+        media = cls.media_digests(cues if isinstance(cues, list) else [], files)
+        stated = {key: value for key, value in record.items() if key != "media"}
+        if media:
+            stated["media"] = media
+        return stated
+
+    @staticmethod
+    def cue_sounds(cues: Any) -> List[str]:
+        """The sounds *cues* (an ``audio`` record's) play, by the file names
+        they are delivered under: in cue order, each name once. Anything but
+        a list of cues names none."""
+        names: List[str] = []
+        for cue in cues if isinstance(cues, list) else ():
+            if not isinstance(cue, Mapping):
+                continue
+            name = str(cue.get("sound") or "").strip()
+            if name and name not in names:
+                names.append(name)
+        return names
+
+    @staticmethod
+    def sound_files(
+        names: Iterable[str],
+        track_files: Callable[[List[str]], Iterable[Tuple[str, str]]],
+    ) -> Tuple[List[Tuple[str, str]], List[str]]:
+        """Each sound of *names* (:meth:`cue_sounds`) as the file a delivery
+        carries it from, resolved by the host.
+
+        A cue's sound is the file name its host delivers a track under -- the
+        track's id with its file's extension -- so each name's stem is asked of
+        *track_files*, and the file goes in under the cue's own spelling, the
+        reader's join key.
+
+        Parameters:
+            names: The sounds, as the cues spell them.
+            track_files: The host's resolver: track ids in, ``(track id +
+                extension, path)`` out, a track with no file left out.
+
+        Returns:
+            ``([(sound, path), ...], [sounds no file answers])``, each in
+            *names*' order.
+        """
+        names = list(names)
+        stems = list(dict.fromkeys(os.path.splitext(n)[0] for n in names))
+        sources = {name.casefold(): source for name, source in track_files(stems)}
+        found = [(n, sources[n.casefold()]) for n in names if n.casefold() in sources]
+        return found, [n for n in names if n.casefold() not in sources]
 
     @classmethod
     def build_composite_wav(

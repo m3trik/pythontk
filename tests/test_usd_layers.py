@@ -9,6 +9,7 @@ The pxr paths skip where no ``pxr`` imports, and fail instead under CI, which
 installs the extra (``test_ci_runs_the_pxr_paths``).
 """
 
+import json
 import os
 import shutil
 import unittest
@@ -254,6 +255,84 @@ class TestSkinningMethods(unittest.TestCase):
             )
         finally:
             shutil.rmtree(out, ignore_errors=True)
+
+
+@unittest.skipUnless(_HAVE, "pxr is not importable (pythontk[usd])")
+class TestAuthorRecords(unittest.TestCase):
+    """Records written on a prim, one JSON text each in ``userProperties:<key>``:
+    what an FBX holds as the node's user properties. (The read that applies
+    them is the delivery's: ``test_usd_delivery``.)"""
+
+    LODS = {"version": 1, "groups": [{"name": "crate", "levels": ["crate_LOD0"]}]}
+
+    def setUp(self):
+        self.out = _out_dir("records")
+        self.addCleanup(shutil.rmtree, self.out, ignore_errors=True)
+
+    def _layer(self, *prims):
+        """A layer whose default prim ``/delivery`` holds *prims* (paths under it)."""
+        from pxr import Usd, UsdGeom
+
+        path = os.path.join(self.out, "delivery.usda")
+        stage = Usd.Stage.CreateNew(path)
+        stage.SetDefaultPrim(UsdGeom.Xform.Define(stage, "/delivery").GetPrim())
+        for prim in prims:
+            UsdGeom.Xform.Define(stage, "/delivery/" + prim)
+        stage.GetRootLayer().Save()
+        return path
+
+    @staticmethod
+    def _held(path, prim="/delivery/data_export"):
+        """``{attribute name: (value, type name)}`` of *prim*'s records, by USD's own API."""
+        from pxr import Usd
+
+        stage = Usd.Stage.Open(path)  # held: a prim dies with its stage
+        return {
+            attr.GetName(): (attr.Get(), str(attr.GetTypeName()))
+            for attr in stage.GetPrimAtPath(prim).GetAuthoredPropertiesInNamespace(
+                UsdLayers.RECORD_NAMESPACE
+            )
+        }
+
+    def test_each_record_is_the_plain_string_an_fbx_holds(self):
+        path = self._layer("data_export", "crate")
+        texts = {"lods": json.dumps(self.LODS), "audio": json.dumps({"version": 3})}
+        written = UsdLayers.author_records(path, "/delivery/data_export", texts)
+        self.assertEqual(sorted(written), ["audio", "lods"])
+        self.assertEqual(
+            self._held(path),
+            {f"userProperties:{key}": (text, "string") for key, text in texts.items()},
+        )
+
+    def test_a_prim_the_layer_lacks_is_made_under_its_parent(self):
+        from pxr import Usd
+
+        path = self._layer("crate")
+        UsdLayers.author_records(path, "/delivery/data_export", {"lods": json.dumps(self.LODS)})
+        stage = Usd.Stage.Open(path)
+        self.assertEqual(str(stage.GetPrimAtPath("/delivery/data_export").GetTypeName()), "Xform")
+        self.assertEqual(list(self._held(path)), ["userProperties:lods"])
+        with self.assertRaises(ValueError) as refused:
+            UsdLayers.author_records(path, "/nowhere/data_export", {"lods": "{}"})
+        self.assertIn("/nowhere", str(refused.exception))
+
+    def test_a_record_written_again_replaces_its_text(self):
+        path = self._layer("data_export")
+        UsdLayers.author_records(path, "/delivery/data_export", {"lods": json.dumps(self.LODS)})
+        newer = json.dumps(dict(self.LODS, groups=[]))
+        UsdLayers.author_records(path, "/delivery/data_export", {"lods": newer})
+        self.assertEqual(self._held(path), {"userProperties:lods": (newer, "string")})
+
+    def test_a_key_that_can_name_no_property_is_refused_before_anything_is_written(self):
+        path = self._layer("data_export")
+        for key in ("my note", "a.b", "1x", "a-b"):
+            with self.subTest(key=key):
+                self.assertEqual(UsdLayers.record_property(key), "")
+                with self.assertRaises(ValueError) as refused:
+                    UsdLayers.author_records(path, "/delivery/data_export", {"lods": "{}", key: "{}"})
+                self.assertIn(repr(key), str(refused.exception))
+                self.assertEqual(self._held(path), {})
+        self.assertEqual(UsdLayers.record_property("lods"), "userProperties:lods")
 
 
 @unittest.skipUnless(_HAVE, "pxr is not importable (pythontk[usd])")

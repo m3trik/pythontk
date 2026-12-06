@@ -623,5 +623,72 @@ class TestWriterUnits(_Case):
         self.assertEqual(ExportContext().unit(scene), 0.01)
 
 
+class TestTheCommitStatesTheLighting(_Case):
+    """The commit writes the ``rendering`` record -- the lighting the scene
+    was approved under, the export's choices over the recipe, gated by the
+    records the write ships -- and the note naming each record it holds by
+    size and each the write left out of the scene and why. A write holding no
+    record holds neither, a stale copy of each cleared. Added: 2026-12-05"""
+
+    CHOSEN = {"lightmappedMaterials": {"envMapIntensity": 0.5}}
+
+    def _commit(self, ctx, store=_Store):
+        snap = ExportSnapshot.assemble(
+            {SR.LIGHTMAPS: lambda ctx: SR.LIGHTMAPS.make(_lightmaps("wall"))}, ctx
+        )
+        snap.commit(store)
+        return snap
+
+    def test_the_rendering_record_is_the_exports_choices_over_the_recipe(self):
+        snap = self._commit(ExportContext(rendering=self.CHOSEN))
+        held = {SR.LIGHTMAPS.key: SR.LIGHTMAPS.load(_Store)}
+        expected = ptk.HandoffRecord.rendering_record(self.CHOSEN, held)
+        self.assertEqual(SR.RENDERING.load(_Store), expected)
+        self.assertEqual(expected["lightmappedMaterials"]["envMapIntensity"], 0.5)
+        self.assertEqual(snap.written[SR.RENDERING.key], SR.RENDERING.read_text(_Store))
+
+    def test_the_note_names_each_record_by_size(self):
+        self._commit(ExportContext(source={"application": "maya"}))
+        note = SR.HANDOFF.load(_Store)
+        self.assertEqual(note["version"], ptk.HandoffRecord.VERSION)
+        self.assertEqual(
+            note["records"],
+            {
+                key: len(SR.resolve(key).read_text(_Store).encode("utf-8"))
+                for key in (SR.LIGHTMAPS.key, SR.RENDERING.key)
+            },
+        )
+        self.assertEqual(note["left_out"], [])
+        self.assertEqual(note["extras"], {"source": {"application": "maya"}})
+        self.assertNotIn("rendering", note)
+
+    def test_the_note_names_what_the_write_left_out_and_why(self):
+        why = "Lightmaps not published: wall ('UV2' at index 2). Move it."
+        SR.LIGHTMAPS.save(_Store, _lightmaps("wall"))
+        SR.SHOTS.save(_Store, {"fps": 24.0, "shots": []})
+        cue = {"clip": "", "sound": "hit.wav", "time": 0.5, "offset": 0.0, "stop": 1.0}
+        SR.AUDIO.save(_Store, {"version": SR.AUDIO.version, "cues": [cue]})
+        ctx = ExportContext(
+            mode=ExportContext.HANDOFF,
+            withheld={SR.LIGHTMAPS.key: why},
+            excluded=frozenset({SR.AUDIO.key}),
+        )
+        ExportSnapshot.assemble({}, ctx).commit(_Store)
+        self.assertEqual(
+            SR.HANDOFF.load(_Store)["left_out"],
+            [f"lightmaps: {why}", "audio: excluded by the exporter's settings"],
+        )
+
+    def test_a_write_holding_no_record_holds_neither(self):
+        SR.RENDERING.save(_Store, ptk.HandoffRecord.rendering_record())
+        SR.HANDOFF.write_text(_Store, json.dumps(ptk.HandoffRecord.block("fbx", [])))
+        snap = ExportSnapshot.assemble({}, ExportContext(rendering=self.CHOSEN))
+        snap.commit(_Store)
+        self.assertIsNone(SR.RENDERING.read_text(_Store))
+        self.assertIsNone(SR.HANDOFF.read_text(_Store))
+        self.assertIsNone(snap.written[SR.RENDERING.key])
+        self.assertIsNone(snap.written[SR.HANDOFF.key])
+
+
 if __name__ == "__main__":
     unittest.main()
