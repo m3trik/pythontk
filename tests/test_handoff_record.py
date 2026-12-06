@@ -36,7 +36,7 @@ class TestIdentity(unittest.TestCase):
         self.assertEqual(HandoffRecord.VERSION, 3)
 
     def test_each_carrier_is_declared_once(self):
-        self.assertEqual(set(HandoffRecord.CARRIERS), {"fbx", "glb"})
+        self.assertEqual(set(HandoffRecord.CARRIERS), {"fbx", "glb", "usd"})
         for name, carrier in HandoffRecord.CARRIERS.items():
             with self.subTest(carrier=name):
                 self.assertIsInstance(carrier, HandoffCarrier)
@@ -45,6 +45,7 @@ class TestIdentity(unittest.TestCase):
             HandoffRecord.carrier("usdz")
         self.assertFalse(HandoffRecord.CARRIERS["fbx"].blocks, "the records themselves")
         self.assertTrue(HandoffRecord.CARRIERS["glb"].blocks, "each record's block")
+        self.assertFalse(HandoffRecord.CARRIERS["usd"].blocks, "the records themselves, as JSON text")
 
     def test_no_carrier_states_the_probes_highlight_copies(self):
         """Lightmaps v3 (2026-11-07): the copies are the lightmaps row's on
@@ -282,6 +283,36 @@ class TestInstructions(unittest.TestCase):
             with self.subTest(field=field):
                 self.assertIn(field, row)
         self.assertNotIn("restoring the bake's range", text + row)
+
+    def test_the_usd_names_its_prim_and_its_packages_files(self):
+        """A USD delivery carried the FBX's block until 2026-12-05: it sent a
+        reader after user properties on nodes and media embedded as an FBX's
+        Video objects, which a package has neither of (the reader the FBX's
+        GLB address once sent away dropped the environment, 2026-10-14)."""
+        text = HandoffRecord.instructions("usd")
+        for said in (
+            "the prim named 'data_export'",
+            "'userProperties:<key>'",
+            "the package holds",
+            "FILE NAME",
+            "without regard to case",
+            "metersPerUnit",
+        ):
+            with self.subTest(said=said):
+                self.assertIn(said, text)
+        for unsaid in ("Video", "embeds", "user properties on nodes", "extras."):
+            with self.subTest(unsaid=unsaid):
+                self.assertNotIn(unsaid, text)
+        rows = {r["part"]: r["spec"] for r in HandoffRecord.lighting("usd")}
+        self.assertIn("data_export.userProperties:lightmaps.probe", rows["environment"])
+        self.assertIn("both in meters", rows["environment"])
+        self.assertIn("the package holds", rows["environment"])
+        self.assertIn("1, the map applied as stored", rows["lightmapped_materials"])
+        held = {SceneRecords.LIGHTMAPS.key: {"objects": {}}}
+        self.assertIn(
+            "data_export.userProperties:lightmaps",
+            [address for row in HandoffRecord.assembly("usd", held) for address in row["data"]],
+        )
 
     def test_the_glb_names_its_own_block(self):
         text = HandoffRecord.instructions("glb")

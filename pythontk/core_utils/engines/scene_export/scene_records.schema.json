@@ -67,7 +67,7 @@
         "verifier"
       ],
       "x-in-frame": false,
-      "x-usd": "not carried: USD has no schema for shots and nothing reads them there; the animation is the stage's own time samples"
+      "x-usd": "the stage's own time samples; USD has no schema for shots"
     },
     "audio": {
       "description": "the scene's sounds cut into cues per clip: each the sound (the delivered audio file's name), when it starts and stops in seconds from the clip's start, and where in the sound it starts; the cues are the source's, and what a Unity user adds in the model importer's Events tab is Unity's",
@@ -78,7 +78,7 @@
         "glb"
       ],
       "x-in-frame": false,
-      "x-usd": "not carried; UsdMedia's SpatialAudio is the door when a consumer reads it"
+      "x-usd": "UsdMedia's SpatialAudio is the door when a consumer reads it"
     },
     "lightmaps": {
       "description": "per-object baked-lightmap records: map file name, scaleOffset, and the object's scene hierarchy (which tells apart objects that share a name); and the bake's reflection probe, when it captured one -- its HDR's file name, capture point and projection box -- with the bake's lights drawn in, the image without them, and copies of it for groups of receivers",
@@ -88,8 +88,7 @@
         "unity",
         "glb"
       ],
-      "x-in-frame": true,
-      "x-usd": "not carried: USD has no schema for it and nothing reads it there"
+      "x-in-frame": true
     },
     "shadows": {
       "description": "shadow planes: per plane its node name, the source and contact it follows, its horizon map, the projection model's constants and its fade's terms, and its projected silhouette (an extension)",
@@ -99,8 +98,7 @@
         "unity",
         "glb"
       ],
-      "x-in-frame": true,
-      "x-usd": "not carried: USD has no schema for it and nothing reads it there"
+      "x-in-frame": true
     },
     "lods": {
       "description": "LOD groups: per group its node name, its level nodes (LOD0, the most detailed, first) and each level's switch height, a fraction of the screen's height, the last the cull",
@@ -110,7 +108,7 @@
         "unity"
       ],
       "x-in-frame": false,
-      "x-usd": "not carried: its levels ride the variant set `LOD`"
+      "x-usd": "the variant set `LOD`"
     },
     "articulation": {
       "description": "articulated rigs: per rig its joints (node name, parent joint, rest translate and rotation, the anchor frame its channels turn and slide in, rotate order, channels with limits and grab weights) and the parts a hand grabs, each with the joint it rides -- in meters",
@@ -122,7 +120,7 @@
       ],
       "x-in-frame": false,
       "x-outside-frame": "its channels' rotations and their limits, in degrees",
-      "x-usd": "not carried; UsdPhysics joints (in its degrees, converted at the writer) are the door when a consumer reads it"
+      "x-usd": "UsdPhysics joints (in its degrees, converted at the writer) are the door when a consumer reads it"
     },
     "render_effects": {
       "description": "which nodes carry an animated render effect -- 'visibility', 'opacity', 'highlight' with its color stops 'highlight_color' and 'highlight_color_dim' -- and which materials an animated 'emission'; each curve rides the file's animated-value transport, per clip",
@@ -133,8 +131,7 @@
         "glb",
         "verifier"
       ],
-      "x-in-frame": false,
-      "x-usd": "not carried: USD has no schema for it and nothing reads it there"
+      "x-in-frame": false
     },
     "handoff": {
       "description": "the standalone-reader contract: the approved scene part by part and the lighting it was approved under",
@@ -144,8 +141,7 @@
         "glb",
         "unity"
       ],
-      "x-in-frame": false,
-      "x-usd": "not carried: USD has no schema for it and nothing reads it there"
+      "x-in-frame": false
     }
   },
   "$defs": {

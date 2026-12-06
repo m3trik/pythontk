@@ -118,6 +118,7 @@ order = [
     "net_utils/preview/features/*",
     "net_utils/preview/kernel",
     "net_utils/preview",
+    "file_utils/usd/delivery",
     "file_utils/mesh_convert",
     "file_utils/usd/lights",
     "core_utils/engines",

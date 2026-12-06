@@ -4880,6 +4880,13 @@
   },
   {
     "kind": "class",
+    "module": "pythontk.file_utils.usd.delivery",
+    "name": "UsdDelivery",
+    "qualname": "UsdDelivery",
+    "tier": "root"
+  },
+  {
+    "kind": "class",
     "module": "pythontk.file_utils.usd._usd",
     "name": "UsdFile",
     "qualname": "UsdFile",

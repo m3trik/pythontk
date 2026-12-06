@@ -3614,20 +3614,26 @@ class TestPublishedContract(SceneRecordsCase):
         with self.assertRaises(ValueError):
             RecordSpec("x", Scope.DELIVERABLE, 1, owner="Test", description="x", in_frame=True, outside_frame="degrees")
 
-    def test_every_deliverable_says_what_a_usd_export_carries(self):
-        """A USD export states a fact in USD's own schemas or not at all: each
-        deliverable declares which (``usd``), and the reference renders it as
-        its USD column. Added: 2026-12-05"""
+    def test_a_deliverable_names_what_states_it_in_usds_own_terms(self):
+        """A USD delivery carries every record on its ``data_export`` prim, as
+        an FBX does. ``usd`` names what states the fact in USD's own schemas
+        beside the record, or the schema that is the door for a consumer
+        (``""`` where USD has none), and the reference renders it in its USD
+        column. Added: 2026-12-05"""
         props = SR.json_schema()["properties"]
         for spec in SR.deliverable():
             with self.subTest(record=spec.key):
-                self.assertTrue(spec.usd)
-                self.assertEqual(props[spec.key]["x-usd"], spec.usd)
+                self.assertNotIn("not carried", spec.usd)
+                if spec.usd:
+                    self.assertEqual(props[spec.key]["x-usd"], spec.usd)
+                else:
+                    self.assertNotIn("x-usd", props[spec.key])
         self.assertIn("UsdPreviewSurface", SR.MATERIALS.usd)
         self.assertIn("variant set", SR.LODS.usd)
-        for spec in (SR.LIGHTMAPS, SR.SHADOWS, SR.HANDOFF, SR.VISIBILITY, SR.SHOTS):
-            with self.subTest(not_carried=spec.key):
-                self.assertTrue(spec.usd.startswith("not carried"))
+        self.assertIn("time samples", SR.SHOTS.usd)
+        for spec in (SR.LIGHTMAPS, SR.SHADOWS, SR.HANDOFF, SR.VISIBILITY):
+            with self.subTest(the_record_alone=spec.key):
+                self.assertEqual(spec.usd, "")
         self.assertIn("UsdPhysics", SR.ARTICULATION.usd)
         self.assertIn("UsdMedia", SR.AUDIO.usd)
 

@@ -10,8 +10,9 @@ declares none of its own and importing it loads nothing:
             textured mesh as a ``.usda`` text layer, the OBJ converters): no
             ``pxr``, so they run on any interpreter
     layers -- ``UsdLayers``: work on written layers that needs ``pxr`` (LOD
-              variant sets, skinning methods), over the interpreter's own USD:
-              a host's, or the optional ``pythontk[usd]`` extra
+              variant sets, skinning methods, records on a prim), over the
+              interpreter's own USD: a host's, or the optional
+              ``pythontk[usd]`` extra
     asset -- ``UsdAsset``: a CAD import's record written as one layered USD
              asset (interface, payload, look, geometry), over ``layers``
     materials -- ``UsdMaterials``: glTF materials (the ``materials`` record) as
@@ -19,4 +20,8 @@ declares none of its own and importing it loads nothing:
     lights -- ``UsdLightPass``: each light of an exported layer made the light
               its statement states (``LightStatement``), in the stage's units;
               ``light_readers.json`` is the evidence for its convention
+    delivery -- ``UsdDelivery``: a delivery as one ``.usdz`` package (the
+                scene's records on ``data_export`` in a root layer over the
+                host's layer, every file either names inside), and its
+                records read back
 """

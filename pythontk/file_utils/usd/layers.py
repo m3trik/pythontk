@@ -22,7 +22,7 @@ need one installed).
 import hashlib
 import os
 import re
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 from pythontk.core_utils.help_mixin import HelpMixin
 from pythontk.file_utils.lod_chain import LodChain
@@ -154,9 +154,14 @@ class UsdLayers(HelpMixin, _UsdLayersInternal):
     """Operations on USD layers on disk, over the interpreter's own ``pxr``.
 
     LOD groups as variant sets (:meth:`author_lod_variants`, and back with
-    :meth:`expand_lod_variants`) and the skinning method a layer states
-    (:meth:`skinning_methods`); :meth:`available` says whether ``pxr`` imports.
+    :meth:`expand_lod_variants`), the skinning method a layer states
+    (:meth:`skinning_methods`) and records written on a prim
+    (:meth:`author_records`); :meth:`available` says whether ``pxr`` imports.
     """
+
+    #: The namespace USD exporters write a node's own custom values in: where a
+    #: record rides a prim, as ``userProperties:<key>``.
+    RECORD_NAMESPACE = "userProperties"
 
     # ------------------------------------------------------------ gating
     @classmethod
@@ -375,3 +380,82 @@ class UsdLayers(HelpMixin, _UsdLayersInternal):
             if attr and attr.HasAuthoredValue():
                 out[str(prim.GetPath())] = str(attr.Get())
         return out
+
+    # ------------------------------------------------------------ records
+    @classmethod
+    def record_property(cls, key: str) -> str:
+        """The property a prim holds the record *key* as
+        (``userProperties:<key>``); ``""`` where *key* can name no USD
+        property (a space, a dot, a dash, a leading digit)."""
+        cls.resolve()
+        from pxr import Sdf
+
+        name = f"{cls.RECORD_NAMESPACE}:{key}"
+        return name if Sdf.Path.IsValidNamespacedIdentifier(name) else ""
+
+    @classmethod
+    def author_records(
+        cls, usd_path: str, prim_path: str, records: Mapping[str, str]
+    ) -> List[str]:
+        """Write each of *records* on the prim at *prim_path* of the layer at
+        *usd_path*, in place: a string attribute ``userProperties:<key>``
+        holding the record's JSON text, the text an FBX holds as the node's
+        user property of that name. A record the prim already holds is
+        replaced. A prim the layer lacks is made, an ``Xform`` under its
+        parent.
+
+        Parameters:
+            usd_path: The layer to edit (not a ``.usdz``: pxr cannot save into
+                a package).
+            prim_path: The carrier's prim, ``/delivery/data_export``.
+            records: ``{record key: JSON text}``.
+
+        Returns:
+            The keys written, in *records*' order.
+
+        Raises:
+            ValueError: *usd_path* is no layer pxr opens, the layer holds no
+                prim above *prim_path* to make the carrier under, or a key can
+                name no USD property (:meth:`record_property`); nothing is
+                written.
+        """
+        cls.resolve()
+        from pxr import Sdf
+
+        unnamed = [key for key in records if not cls.record_property(key)]
+        if unnamed:
+            raise ValueError(
+                f"{', '.join(map(repr, unnamed))} can name no USD property: a record's "
+                "key is letters, digits and underscores, no digit first."
+            )
+        layer = Sdf.Layer.Find(str(usd_path))
+        if layer is not None:
+            layer.Reload(True)  # forced: an unforced reload trusts the file's time stamp
+        else:
+            layer = Sdf.Layer.FindOrOpen(str(usd_path))
+        if layer is None:
+            raise ValueError(f"{usd_path} is not a USD layer that can be opened.")
+        path = Sdf.Path(str(prim_path))
+        spec = layer.GetPrimAtPath(path)
+        if spec is None:
+            parent = path.GetParentPath()
+            if parent != Sdf.Path.absoluteRootPath and layer.GetPrimAtPath(parent) is None:
+                raise ValueError(
+                    f"{usd_path} holds no prim {parent} to write {path.name} under."
+                )
+            spec = Sdf.CreatePrimInLayer(layer, path)
+            spec.specifier = Sdf.SpecifierDef
+            spec.typeName = "Xform"
+        written = []
+        for key, text in records.items():
+            name = cls.record_property(key)
+            attr = spec.attributes.get(name)
+            if attr is None or attr.typeName != Sdf.ValueTypeNames.String:
+                if attr is not None:
+                    spec.RemoveProperty(attr)
+                attr = Sdf.AttributeSpec(spec, name, Sdf.ValueTypeNames.String)
+                attr.custom = True
+            attr.default = str(text)
+            written.append(key)
+        layer.Save()
+        return written

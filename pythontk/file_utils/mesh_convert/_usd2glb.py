@@ -31,6 +31,7 @@ host to run, and the materials translated twice); NVIDIA's asset converter
 needs Kit.
 """
 
+import hashlib
 import logging
 import os
 from typing import Any, Dict, List, Optional, Sequence, Tuple
@@ -165,21 +166,65 @@ class _UsdToGlb:
             last = count
         return kept
 
-    @staticmethod
-    def _asset_bytes(path: str) -> Optional[bytes]:
+    @classmethod
+    def _asset_bytes(cls, path: str) -> Optional[bytes]:
         """The bytes of the asset at resolved *path*, or None: a file, else as
         USD's resolver opens it (a map inside a package,
-        ``pkg.usdz[textures/map.png]``, is no file on disk)."""
+        ``pkg.usdz[textures/map.png]``, is no file on disk), or read out of
+        the package where the library binds no ``OpenAsset`` (USD 23.11)."""
         try:
             if os.path.isfile(path):
                 with open(path, "rb") as fh:
                     return fh.read()
             from pxr import Ar
 
-            asset = Ar.GetResolver().OpenAsset(Ar.ResolvedPath(path))
+            opened = getattr(Ar.GetResolver(), "OpenAsset", None)
+            if opened is None:
+                return cls._packaged_bytes(path)
+            asset = opened(Ar.ResolvedPath(path))
             return bytes(asset.GetBuffer()) if asset else None
         except Exception:  # noqa: BLE001 -- unreadable is said by the caller, by name
             return None
+
+    @staticmethod
+    def _packaged_bytes(path: str) -> Optional[bytes]:
+        """What a package holds at *path* (``pkg.usdz[inner]``, a package in a
+        package as USD nests them), read as the zip archive a ``.usdz`` is;
+        None for a path into no package."""
+        import io
+        import zipfile
+
+        from pxr import Ar
+
+        if not Ar.IsPackageRelativePath(path):
+            return None
+        source, inner = Ar.SplitPackageRelativePathOuter(path)
+        while True:
+            with zipfile.ZipFile(source) as package:
+                if not Ar.IsPackageRelativePath(inner):
+                    return package.read(inner)
+                nested, inner = Ar.SplitPackageRelativePathOuter(inner)
+                source = io.BytesIO(package.read(nested))
+
+    @classmethod
+    def _asset_file(cls, path: str, work: str) -> Optional[str]:
+        """A file holding the asset at resolved *path*, for a reader that
+        opens files, or None: the path's own, else a copy under *work* of what
+        :meth:`_asset_bytes` reads (a package's map), under the map's own name."""
+        if os.path.isfile(path):
+            return path
+        raw = cls._asset_bytes(path)
+        if raw is None:
+            return None
+        inner = path[:-1].rsplit("[", 1)[-1] if path.endswith("]") else path
+        # One folder per asset: two packages' maps of one name are two files.
+        folder = os.path.join(work, "assets", hashlib.sha1(path.encode("utf-8")).hexdigest()[:12])
+        copy = os.path.join(folder, os.path.basename(inner))
+        if not os.path.isfile(copy):
+            os.makedirs(folder, exist_ok=True)
+            with open(copy, "wb") as fh:
+                fh.write(raw)
+        return copy
 
     @classmethod
     def _folded(cls, prim, children, read: Optional[Dict[str, Dict[str, None]]] = None) -> Any:
@@ -280,19 +325,21 @@ class _UsdToGlb:
         return parts
 
 
-    @staticmethod
-    def _packer(folder: str):
+    @classmethod
+    def _packer(cls, folder: str):
         """``UsdMaterials.read_material``'s *pack*: the maps packed into one
-        image in *folder* (``MaterialFamilies.pack_metallic_roughness``), or
-        None -- said -- when one cannot be read (a map inside a package is no
-        file)."""
+        image in *folder* (``MaterialFamilies.pack_metallic_roughness``), a
+        package's maps copied out for it (:meth:`_asset_file`), or None --
+        said -- when one cannot be read."""
         from pythontk.core_utils.engines.scene_export.material_record import MaterialFamilies
 
         def pack(*maps: Optional[str], name: Optional[str] = None, reads=None) -> Optional[str]:
             # Named by maps AND reads: two looks reading one map two ways are two packs.
             name = name or MaterialFamilies.packed_name(*maps, unique=True, reads=reads)
+            # One that cannot be read keeps its own path: the pack names it.
+            files = [m and (cls._asset_file(m, folder) or m) for m in maps]
             try:
-                return MaterialFamilies.pack_metallic_roughness(*maps, output_dir=folder, name=name, reads=reads)
+                return MaterialFamilies.pack_metallic_roughness(*files, output_dir=folder, name=name, reads=reads)
             except OSError as error:
                 logger.warning(f"usd_to_glb: {error}")
                 return None
@@ -541,8 +588,9 @@ class _UsdToGlb:
             if extension in mime:
                 raw = cls._asset_bytes(path)
                 image["mimeType"] = mime[extension]
-            elif os.path.isfile(path):
-                raw = _Images._reencode_as_png(path)
+            else:
+                file = cls._asset_file(path, work)
+                raw = _Images._reencode_as_png(file) if file else None
                 image["mimeType"] = "image/png"
             if raw is None:
                 logger.warning(f"usd_to_glb: the map {path} was not found or could not be read; written blank.")

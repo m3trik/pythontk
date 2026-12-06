@@ -183,6 +183,27 @@ class TestUsdzPackager(UsdTestCase):
         with self.assertRaises(ValueError):
             UsdzPackager.package([layer, (layer, "model.usda")], self.path("dup.usdz"))
 
+    def test_a_file_of_a_type_a_package_does_not_take_stops_the_write(self):
+        """Media ride inside a delivery, and only the types its container
+        lists: every such file is named at once, with the types a package
+        takes, and the package there was stays. Added: 2026-12-05"""
+        out = UsdzPackager.package([self._layer()], self.path("held.usdz"))
+        before = open(out, "rb").read()
+        tga, hdr = self.path("wood.tga"), self.path("sky.hdr")
+        for path in (tga, hdr):
+            with open(path, "wb") as fh:
+                fh.write(b"\x00")
+        with self.assertRaises(ValueError) as refused:
+            UsdzPackager.package(
+                [self._layer(), (tga, "textures/wood.tga"), hdr, self._png("ok.png")], out
+            )
+        message = str(refused.exception)
+        for named in ("textures/wood.tga", "sky.hdr", ".png", ".exr", ".wav"):
+            self.assertIn(named, message)
+        self.assertNotIn("ok.png", message)
+        self.assertEqual(open(out, "rb").read(), before)
+        self.assertFalse([n for n in os.listdir(self.tmp) if n.endswith(".part")])
+
     def test_explicit_default_layer_wins(self):
         a = self._layer("a.usda")
         b = self._layer("b.usda")

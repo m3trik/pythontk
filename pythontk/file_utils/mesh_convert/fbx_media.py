@@ -1735,15 +1735,9 @@ class FbxMedia(_FbxMediaInternal):
         if refusal:
             logger.warning("%s: %s", os.path.basename(path), refusal)
             return []
-        names: List[str] = []
-        cues = payload.get("cues")
-        for cue in cues if isinstance(cues, list) else ():
-            if not isinstance(cue, Mapping):
-                continue
-            name = str(cue.get("sound") or "").strip()
-            if name and name not in names:
-                names.append(name)
-        return names
+        from pythontk.audio_utils._audio_utils import AudioUtils
+
+        return AudioUtils.cue_sounds(payload.get("cues"))
 
     @classmethod
     def audio_files(
@@ -1771,11 +1765,9 @@ class FbxMedia(_FbxMediaInternal):
         Returns:
             ``[(sound, path), ...]`` in cue order.
         """
-        names = cls.audio_sounds(path)
-        stems = list(dict.fromkeys(os.path.splitext(n)[0] for n in names))
-        sources = {name.casefold(): source for name, source in track_files(stems)}
-        found = [(n, sources[n.casefold()]) for n in names if n.casefold() in sources]
-        missing = [n for n in names if n.casefold() not in sources]
+        from pythontk.audio_utils._audio_utils import AudioUtils
+
+        found, missing = AudioUtils.sound_files(cls.audio_sounds(path), track_files)
         if missing:
             (log or logger).warning(
                 "FBX dependencies: no audio file for sound(s) %s; the "
@@ -3139,16 +3131,12 @@ class FbxMedia(_FbxMediaInternal):
         prop, payload = found
         if not SceneRecords.AUDIO.is_current(payload):
             return False
-        cues = payload.get("cues")
         files = {
             name: cls._raw(record)
             for name, record in cls._video_records(roots)
             if os.path.splitext(name)[1].lower() in AudioUtils.SOURCE_EXTENSIONS
         }
-        media = AudioUtils.media_digests(cues if isinstance(cues, list) else [], files)
-        updated = {k: v for k, v in payload.items() if k != "media"}
-        if media:
-            updated["media"] = media
+        updated = AudioUtils.with_media(payload, files)
         if updated == payload:
             return False
         cls._replace_prop(prop, 4, cls._pack_string(json.dumps(updated).encode("utf-8")))

@@ -609,6 +609,64 @@ class HandoffRecord:
                 "linear texels times its bufferView's extras.scale)"
             ),
         ),
+        # A USD delivery (``UsdDelivery.package``): a package whose root layer
+        # holds the records on one prim, over the layer its host wrote, every
+        # file either names inside. Restated for the package by that one
+        # writer, from the FBX's block on the scene's carrier.
+        "usd": HandoffCarrier(
+            prefix=f"{_NODE}.userProperties:",
+            blocks=False,
+            intro=(
+                "This block describes the file that carries it and the "
+                "approved scene that file rebuilds. The scene's records ride "
+                f"on the prim named '{_NODE}' under the stage's default prim, "
+                "each a string attribute 'userProperties:<key>' holding JSON "
+                "text."
+            ),
+            addresses=(
+                f"an address beginning '{_NODE}.userProperties:' is a record, "
+                "one beginning 'rendering.' a field of this block"
+            ),
+            rules=(
+                "Records name files by FILE NAME, never by folder: the package "
+                "holds each as a file of that name, the name the join token, "
+                "matched without regard to case, or, where the package holds "
+                "no copy, to one provided with it. A record in glTF 2.0's "
+                "frame (meters, +Y up, right-handed: its schema's x-in-frame) "
+                "states every length so, whatever the stage's own "
+                "metersPerUnit and upAxis; any other's lengths times its "
+                "'unit_scale' are meters, in the stage's axes; angles are in "
+                "degrees unless a field says radians, frames at the record's "
+                "'fps'."
+            ),
+            own=(
+                {
+                    "part": "geometry",
+                    "data": [],
+                    "spec": (
+                        "The stage's hierarchy and meshes, in its own units "
+                        "(metersPerUnit) and axes (upAxis), and the textures "
+                        "its package holds, as approved. Each material is as "
+                        "the 'materials' part states it, the stage's "
+                        "UsdPreviewSurface networks written from it; a file "
+                        "without that record has only its own materials to go by."
+                    ),
+                },
+            ),
+            probe=(
+                "'map' names a linear HDR image (OpenEXR; once the bake's "
+                "lights are drawn in, 'environment' names the image as "
+                "captured beside it) by FILE NAME, which the package holds as "
+                "a file no material uses"
+            ),
+            probe_axes="glTF 2.0's frame (+Y up), whatever the stage's own axes",
+            probe_units=(
+                "meters, in that frame: each converts into a receiving engine "
+                "as a point of glTF's frame does (the box's corners re-sorted "
+                "per axis after)"
+            ),
+            intensity="1, the map applied as stored",
+        ),
     }
 
     # ---------------------------------------------------------------- build

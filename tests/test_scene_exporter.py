@@ -1098,5 +1098,106 @@ class TestUsdMaterials(unittest.TestCase):
         with self.assertLogs(exporter.logger, level="WARNING"):
             self.assertEqual(exporter._state_usd_materials(path, ("st",), read_inputs), {})
 
+
+class TestUsdRecords(unittest.TestCase):
+    """The records a USD delivery states on its one ``data_export`` prim: what
+    a reader applies from the carriers an FBX ships as nodes of their own."""
+
+    def _exporter(self):
+        from pythontk.core_utils.engines.scene_export.scene_store import SceneStoreBase
+
+        class _Bound(_Exporter):
+            STORE = SceneStoreBase
+
+        return _Bound()
+
+    def test_a_write_that_ships_no_carrier_states_no_node(self):
+        self.assertIsNone(self._exporter()._usd_records([]))
+
+    def test_each_channel_is_the_scenes_own_else_the_first_modules(self):
+        carriers = [
+            ("|data_export", True, {"audio": '{"a": 1}', "handoff": '{"own": true}', "lods": ""}),
+            ("|KIT:data_export", True, {"audio": '{"a": 2}', "lightmaps": '{"m": 1}'}),
+            ("|room|data_export", True, {"lightmaps": '{"m": 2}', "shadows": '{"s": 1}'}),
+        ]
+        self.assertEqual(
+            self._exporter()._usd_records(carriers),
+            {
+                "audio": '{"a": 1}',
+                "handoff": '{"own": true}',
+                "lightmaps": '{"m": 1}',
+                "shadows": '{"s": 1}',
+            },
+        )
+
+    def test_a_modules_note_never_describes_the_file(self):
+        carriers = [("|KIT:data_export", True, {"handoff": '{"module": true}', "audio": '{"a": 2}'})]
+        self.assertEqual(self._exporter()._usd_records(carriers), {"audio": '{"a": 2}'})
+
+    def test_a_carrier_under_a_parent_is_a_modules_by_its_place(self):
+        """A host that names every carrier alike (no namespaces) tells the
+        scene's own by where it stands."""
+        carriers = [
+            ("data_export", False, {"audio": '{"a": 2}'}),
+            ("data_export", True, {"audio": '{"a": 1}'}),
+        ]
+        self.assertEqual(self._exporter()._usd_records(carriers), {"audio": '{"a": 1}'})
+
+    def test_a_channel_that_is_a_number_is_left_and_said_once(self):
+        exporter = self._exporter()
+        carriers = [("data_export", True, {"audio": "{}", "weight_a": 0.5, "track": 2})]
+        with self.assertLogs(exporter.logger, level="WARNING") as logs:
+            records = exporter._usd_records(carriers)
+        self.assertEqual(records, {"audio": "{}"})
+        self.assertEqual(len(logs.output), 1, logs.output)
+        self.assertIn("2 numeric channel(s) of 'data_export'", logs.output[0])
+
+    def test_what_a_usd_states_less_than_the_fbx_is_said(self):
+        """Measured 2026-12-05 on a delivered course: its USD named 30 shots
+        with no range (an FBX's takes are their timing; a USD holds one
+        timeline), its probe was the bake's own (an FBX's finishing pass
+        draws the run's lights into it), and its render effects named 7
+        material curves the package held no proxy for. Each is said at the
+        export."""
+        exporter = self._exporter()
+        carriers = [
+            (
+                "data_export",
+                True,
+                {
+                    "animation": '{"version": 3, "frame_rate": 30, "shots": [{"clip": "A"}, {"clip": "B"}]}',
+                    "lightmaps": '{"version": 4, "probe": {"map": "room_Probe.exr"}}',
+                    "render_effects": '{"version": 2, "tracks": [{"node": "Door"}], '
+                    '"materials": [{"material": "led"}, {"material": "lamp"}]}',
+                    "audio": "{}",
+                },
+            )
+        ]
+        with self.assertLogs(exporter.logger, level="WARNING") as logs:
+            records = exporter._usd_records(carriers)
+        # carried as they are
+        self.assertEqual(sorted(records), ["animation", "audio", "lightmaps", "render_effects"])
+        self.assertEqual(len(logs.output), 3, logs.output)
+        self.assertIn("2 shot(s)", logs.output[0])
+        self.assertIn("probe", logs.output[1])
+        self.assertIn("3 curve(s)", logs.output[2])
+
+    def test_records_a_usd_states_in_full_say_nothing(self):
+        exporter = self._exporter()
+        carriers = [
+            (
+                "data_export",
+                True,
+                {
+                    "animation": '{"version": 3, "frame_rate": 30, "shots": []}',
+                    "lightmaps": '{"version": 4, "objects": {}}',
+                    "audio": "not json",
+                },
+            )
+        ]
+        with self.assertNoLogs(exporter.logger, level="WARNING"):
+            exporter._usd_records(carriers)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
