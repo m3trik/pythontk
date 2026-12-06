@@ -1325,6 +1325,162 @@ class _FbxMediaInternal:
         )
 
     @classmethod
+    def _plays_records(cls, roots: Sequence[_Record]) -> bool:
+        """Whether a record the file carries plays on a take: a cue of
+        ``audio``, a curve of ``render_effects``."""
+        plays = {SceneRecords.AUDIO.key: "cues", SceneRecords.VISIBILITY.key: "curves"}
+        found = cls._applied_channels(roots, tuple(plays))
+        return any(isinstance(hit[1], dict) and hit[1].get(plays[key]) for key, hit in found.items())
+
+    @classmethod
+    def _hold(
+        cls, roots: List[_Record], windows: Mapping[str, Tuple[int, int]], hlen: int
+    ) -> bool:
+        """Hold the parsed file's carrier over each take of *windows* (ticks) --
+        :meth:`FbxMedia.hold_takes` on its records -- adding a take it lacks.
+        ``False``, nothing changed, when it has no carrier."""
+        sections = {record.name: record for record in roots}
+        objects, connections = sections.get(b"Objects"), sections.get(b"Connections")
+        if objects is None or connections is None:
+            return False
+        parents = cls._model_parents(roots)
+        carriers = [
+            (name, record, cls._scalars(record)[0])
+            for name, record in cls._models(roots)
+            if SceneStoreBase.is_carrier(name)
+        ]
+        if not carriers:
+            return False
+        _name, carrier, carrier_id = next(
+            (c for c in carriers if SceneStoreBase.is_scene_carrier(c[0], c[2] not in parents)),
+            carriers[0],
+        )
+        s, long = cls._pack_string, cls._pack_long
+        real = lambda value: b"D" + struct.pack("<d", value)  # noqa: E731
+        block = cls._find_properties(carrier)
+        rest = next(
+            (
+                [float(v) for v in cls._decoded(prop)[4:7]]
+                for prop in (block.children if block is not None else ())
+                if cls._scalars(prop)[:1] == [b"Lcl Translation"]
+            ),
+            [0.0, 0.0, 0.0],
+        )
+        records = {
+            head[0]: record
+            for record in objects.children
+            for head in (cls._scalars(record),)
+            if head and isinstance(head[0], int)
+        }
+        # Each take's layers, and the curve of a hold an earlier run wrote.
+        stacks: Dict[str, int] = {}
+        for uid, name in cls._stacks(sections).items():
+            stacks.setdefault(name, uid)
+        layers: Dict[int, List[int]] = {}
+        nodes, owner, curves = set(), {}, {}
+        for row in (cls._scalars(c) for c in connections.children):
+            if len(row) < 3 or row[1] not in records:
+                continue
+            kind = records[row[1]].name
+            if kind == b"AnimationLayer":
+                layers.setdefault(row[2], []).append(row[1])
+            elif kind == b"AnimationCurveNode":
+                if row[2] == carrier_id and row[3:4] == [b"Lcl Translation"]:
+                    nodes.add(row[1])
+                elif row[0] == b"OO":
+                    owner[row[1]] = row[2]
+            elif kind == b"AnimationCurve" and row[3:4] == [b"d|X"]:
+                curves[row[2]] = row[1]
+        holds = {owner[node]: curves[node] for node in nodes if node in owner and node in curves}
+
+        taken = cls._taken_ids(roots, objects)
+        added: Dict[bytes, int] = {}
+
+        def add(kind: bytes, label: str, name: str, children: Sequence[_Record] = ()) -> int:
+            uid = cls._media_id(f"hold:{kind.decode()}:{name}", taken)
+            taken.add(uid)
+            text = label.encode("utf-8") + b"\x00\x01" + kind.replace(b"Animation", b"Anim")
+            record = cls._new_record(kind, [long(uid), s(text), s(b"")], children, hlen)
+            # The FBX SDK reads a layer as a block even when it is empty: one
+            # with no closing NULL drops the file's every take (measured in
+            # Unity 6000.3, 2026-12-06; Blender's writer special-cases it too).
+            record.tail = record.tail or b"\0" * (hlen + 1)
+            objects.children.append(record)
+            records[uid] = record
+            added[kind] = added.get(kind, 0) + 1
+            return uid
+
+        def wire(child: int, parent: int, prop: Optional[str] = None) -> None:
+            connections.children.append(cls._connection(child, parent, prop, hlen))
+
+        for name, (lo, hi) in windows.items():
+            stack = stacks.get(name)
+            if stack is None:
+                stack = stacks[name] = add(b"AnimationStack", name, name)
+            times = {
+                b"LocalStart": lo,
+                b"LocalStop": hi,
+                b"ReferenceStart": lo,
+                b"ReferenceStop": hi,
+            }
+            if cls._named_times(records[stack]) != times:
+                cls._set_times(records[stack], times, hlen)
+            cls._declare_take(sections, name, lo, hi, hlen)
+            if not layers.get(stack):
+                layers[stack] = [add(b"AnimationLayer", "BaseLayer", name)]
+                wire(layers[stack][0], stack)
+            layer = layers[stack][0]
+            curve = holds.get(layer)
+            if curve is None:
+                number = [s(b"Number"), s(b""), s(b"A")]
+                components = [
+                    cls._new_record(b"P", [s(axis), *number, real(value)], (), hlen)
+                    for axis, value in zip((b"d|X", b"d|Y", b"d|Z"), rest)
+                ]
+                node = add(
+                    b"AnimationCurveNode", "T", name, [cls._new_record(b"Properties70", (), components, hlen)]
+                )
+                curve = add(
+                    b"AnimationCurve",
+                    "",
+                    name,
+                    [
+                        cls._new_record(b"Default", [real(rest[0])], (), hlen),
+                        cls._new_record(b"KeyVer", [cls._pack_int(4009)], (), hlen),
+                    ],
+                )
+                wire(node, layer)
+                wire(node, carrier_id, "Lcl Translation")
+                wire(curve, node, "d|X")
+            # One attribute run for both keys: linear, no tangent of its own.
+            cls._write_curve(
+                records[curve], [lo, hi], [rest[0]] * 2, [0x4], [(0.0, 0.0, 0.0, 0.0)], [2], hlen
+            )
+        cls._shift_definitions(sections, added, hlen)
+        return True
+
+    @classmethod
+    def _declare_take(
+        cls, sections: Mapping[bytes, _Record], name: str, lo: int, hi: int, hlen: int
+    ) -> None:
+        """Declare the take *name* over ``lo..hi`` (ticks) in the ``Takes``
+        section, its entry added where the file has none."""
+        takes = sections.get(b"Takes")
+        if takes is None:
+            return
+        entry = cls._take_entry(sections, name)
+        span = [cls._pack_long(lo), cls._pack_long(hi)]
+        fields = {b"LocalTime": span, b"ReferenceTime": span}
+        if entry is None:
+            text = name.encode("utf-8")
+            entry = cls._new_record(b"Take", [cls._pack_string(text)], [], hlen)
+            if not takes.children and not takes.tail:
+                takes.tail = b"\0" * (hlen + 1)  # it gains a child here
+            takes.children.append(entry)
+            fields = {b"FileName": [cls._pack_string(text.replace(b" ", b"_") + b".tak")], **fields}
+        cls._set_entry_fields(entry, fields, hlen)
+
+    @classmethod
     def _named_times(cls, record: _Record) -> Dict[bytes, int]:
         """``{name: KTime}`` of a stack's ``Properties70``."""
         found: Dict[bytes, int] = {}
@@ -3593,6 +3749,107 @@ class FbxMedia(_FbxMediaInternal):
             return {}
         return windows
 
+    #: The channels every importer of a take reads as motion: what one of them
+    #: holds, an engine plays as a clip.
+    TRANSFORM_CHANNELS = ("Lcl Translation", "Lcl Rotation", "Lcl Scaling")
+
+    @classmethod
+    def hold_takes(
+        cls,
+        path: str,
+        takes: Optional[Mapping[str, Tuple[float, float]]] = None,
+        *,
+        shotless: bool = False,
+        logger: Any = None,
+    ) -> Dict[str, Tuple[float, float]]:
+        """Make each take of the written FBX at *path* a clip every reader
+        makes, in place: the ``data_export`` carrier holds still over its window.
+
+        A shot that only fades, glows or speaks moves no node. What it plays is
+        in the file's records -- ``render_effects``' curves, ``audio``'s cues,
+        in seconds from the take's start -- and they need a clip to play on.
+        Measured in Unity 6000.3 (2026-12-06): a file whose takes key only
+        custom attributes, or nothing, imports with no clip at all, and one
+        constant transform curve makes every take arrive, its length its
+        window's. Blender's writer leaves out a take that moves nothing; a GLB
+        has had its still clips held since the takes became its clips
+        (``MeshConvert``'s take spans). So a take no transform curve plays
+        across its window is held: one curve on the carrier's translation, at
+        its rest, a key at each end -- on the carrier because nothing is drawn
+        there and no one moves it. Where one take needs it every take has it:
+        a channel one take animates and another does not plays its rest there
+        (``ExportVerifier``'s ``check_fbx_take_channels``).
+
+        Weighed: keying the carrier in the scene for the write (a suspend /
+        restore of the artist's scene, and Blender's writer drops a constant
+        curve); and asking each importer to build the clips from the record
+        (every reader of the file but ours would still find none).
+
+        Never raises: the file is already written, and a take left as it was
+        is the file as its writer left it, warned. A file with no carrier
+        carries no record to play and is left alone.
+
+        Parameters:
+            path: The FBX just written.
+            takes: ``{take: (start, end)}`` in SECONDS: the window each is to
+                play. A take the file lacks is added; one declaring another
+                window declares this one. ``None`` takes the file's own.
+            shotless: *takes* is the one take of a scene with no shots, which
+                is held only where a record plays on it: a prop with nothing
+                to play keeps no clip.
+            logger: Where the outcome goes; this module's logger otherwise.
+
+        Returns:
+            ``{take: (start, end)}`` in seconds of the takes held; ``{}`` when
+            none needed it.
+        """
+        log = logger or logging.getLogger(__name__)
+        if not os.path.isfile(path or ""):
+            return {}
+        rate = FbxFile.TICKS_PER_SECOND
+
+        def ticks(spans: Mapping[str, Tuple[float, float]]) -> Dict[str, Tuple[int, int]]:
+            return {str(n): (round(s * rate), round(e * rate)) for n, (s, e) in spans.items()}
+
+        try:
+            fbx = FbxFile.load(path, raw_payloads=False, span_arrays=("KeyTime",))
+            present = fbx.take_names()
+            declared = ticks(fbx.take_windows())
+            windows = {name: declared[name] for name in present if name in declared}
+            windows.update(ticks(takes or {}))
+            windows = {name: span for name, span in windows.items() if span[1] > span[0]}
+            curves = fbx.take_curves()
+
+            def plays(name: str) -> bool:
+                lo, hi = windows[name]
+                return declared.get(name) == (lo, hi) and any(
+                    prop in cls.TRANSFORM_CHANNELS and first is not None and first <= lo + 1 and last >= hi - 1
+                    for (_target, prop, _channel), (first, last, _count) in curves.get(name, {}).items()
+                )
+
+            if all(name in present and plays(name) for name in windows):
+                return {}
+            with (
+                open(path, "rb") as fh,
+                mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ) as buf,
+            ):
+                version, roots, footer_id, magic = cls._load(buf)
+                if shotless and not cls._plays_records(roots):
+                    return {}
+                if not cls._hold(roots, windows, cls._header_fmt(version >= 7500)[1]):
+                    return {}
+                part = cls._write_part(path, version, roots, footer_id, magic)
+            cls._promote(part, path)
+        except Exception:  # noqa: BLE001 - the write already happened
+            log.warning(
+                "The FBX's takes could not be held: a take that moves nothing "
+                "may import as no clip.",
+                exc_info=True,
+            )
+            return {}
+        log.debug(f"Held {', '.join(windows)} over {'its window' if len(windows) == 1 else 'their windows'}.")
+        return {name: (lo / rate, hi / rate) for name, (lo, hi) in windows.items()}
+
     #: The name :meth:`merge_takes` gives the one take it leaves: the take an
     #: unsplit export carries, so an importer meets the plain one-take file
     #: the merge has made of it (Blender names each action ``<object>|Take
@@ -4164,18 +4421,15 @@ class FbxMedia(_FbxMediaInternal):
         Content (a Model class outside :attr:`INERT_MODEL_CLASSES`); every
         influence of a skin that stays -- one deforming content geometry, or a
         curve whose own Model is not being dropped (its sub-deformer would
-        dangle); a carrier of in-band data (a scene-record channel, the curve
-        proxy marker), whose loss would silently cost the deliverable its
+        dangle); a carrier of in-band data (a scene-record channel), whose loss would silently cost the deliverable its
         records; and a Model wired to an object this writer does not own.
         """
         from pythontk.core_utils.engines.scene_export.scene_records import SceneRecords
-        from pythontk.file_utils.mesh_convert._mesh_convert import MeshConvert
 
         kinds, classes, names = graph["kinds"], graph["classes"], graph["names"]
         owners = graph["owners"]
         leaves = {str(path).rsplit(separator, 1)[-1] for path in section}
         channels = {spec.key.encode("utf-8") for spec in SceneRecords.all()}
-        channels.add(MeshConvert.CURVE_PROXY_MARKER.encode("utf-8"))
         partners = set(cls.OWNED_OBJECTS) | {b"Model"}
 
         protected = set()

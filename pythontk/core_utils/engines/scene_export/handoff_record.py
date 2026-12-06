@@ -640,9 +640,9 @@ class HandoffRecord:
                     "data": [],
                     "spec": "Every material complete in glTF 2.0's own terms, as approved.",
                 },
-                # The keyed render effects in glTF's own animation terms: the
-                # one part of the shared layout the format forces apart (an
-                # FBX keys them on proxy nodes, its 'render_effects' row says).
+                # The keyed render effects in glTF's own animation terms, beside
+                # the record that states them: the one part of the shared
+                # layout the format adds to.
                 {
                     "part": SceneRecords.VISIBILITY.key,
                     "data": [],

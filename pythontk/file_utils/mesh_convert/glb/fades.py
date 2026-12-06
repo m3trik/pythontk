@@ -15,9 +15,8 @@ ONE pass, a TABLE of channels. Each :class:`PointerChannel` row says which
 ``render_effects`` channel it plays, whether its target is a NODE (every
 material under the node's subtree) or a MATERIAL (every material of that
 name), which material property it targets and how a curve's sample composes
-with the material's own value. The curves are the file's own -- each take's
-curve proxy, read off the FBX (``MeshConvert.render_effect_curves``) -- never
-the record, which only names what carries what (``render_effects`` v2).
+with the material's own value. The curves are the ``render_effects``
+record's own (version 3), per take (``MeshConvert.record_curves``).
 
 Opaque at rest: no channel changes a material's ``alphaMode``. A reader blends
 a material only while its animated alpha is below 1 and hides its renderer at
@@ -52,7 +51,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
 
 from pythontk.core_utils.color import ColorStops
 from pythontk.core_utils.engines.scene_export.scene_records import SceneRecords
-from pythontk.file_utils.mesh_convert.glb.edit import GlbEdit, _SamplerBatch
+from pythontk.file_utils.mesh_convert.glb.edit import _SamplerBatch
 
 __all__ = ["GlbFades", "PointerChannel", "CHANNELS"]
 
@@ -88,9 +87,6 @@ Stops = Tuple[Rgb, ...]
 #: segment after the key, ``"step"`` or ``"linear"`` (``"smooth"`` reads as
 #: linear: the reader samples a cubic segment at the file's rate).
 Curve = Sequence[Sequence[Any]]
-#: ``{(target, channel): [node path, ...]}``: the nodes a node channel's curve
-#: proxies sit under -- the nodes their curves play on (``GlbFades.carriers``).
-Carriers = Dict[Tuple[str, str], List[str]]
 
 
 def _mapped(material: Optional[Dict[str, Any]]) -> bool:
@@ -562,22 +558,6 @@ class _GlbFadesInternal:
             paths.append("|" + "|".join(reversed(steps)))
         return paths
 
-    @classmethod
-    def _resolve(
-        cls,
-        name: str,
-        channels: Sequence[str],
-        carriers: Carriers,
-        paths: Sequence[str],
-    ) -> Tuple[List[int], str]:
-        """The nodes a record's track *name* plays its *channels* on, by the
-        transport's rule (``SceneRecords.TRANSPORT.join``): its proxies'
-        parent wherever the file carried a proxy, else its name."""
-        leaf = SceneRecords.TRANSPORT.target_name(name)
-        wanted = {path for channel in channels for path in carriers.get((leaf, channel), ())}
-        carried = [index for index, path in enumerate(paths) if path in wanted]
-        return SceneRecords.TRANSPORT.join(name, paths, carried)
-
     @staticmethod
     def _existing_pointers(animations: Sequence[Dict[str, Any]]) -> Set[Tuple[str, str]]:
         """``(clip, pointer)`` for every pointer target a clip already animates."""
@@ -723,54 +703,26 @@ class GlbFades(_GlbFadesInternal):
     STEP_SECONDS = STEP_SECONDS
 
     @classmethod
-    def carriers(cls, gltf: Dict[str, Any]) -> Carriers:
-        """``{(target, channel): [node path, ...]}``: where each node channel's
-        curve proxy sits in *gltf* -- its parent, the node its curve plays on
-        (``SceneRecords.TRANSPORT.join``). A proxy is a node marked
-        ``SceneRecords.TRANSPORT.marker``, never a name alone. Read it BEFORE
-        the proxies are stripped (``MeshConvert.strip_glb_curve_proxies``)
-        and hand it to the passes after: the paths name the parents, which
-        the strip leaves where they are."""
-        transport = SceneRecords.TRANSPORT
-        nodes = gltf.get("nodes") or []
-        parents = cls._parents(gltf)
-        paths = cls._paths(gltf)
-        carriers: Carriers = {}
-        for index, node in enumerate(nodes):
-            if index not in parents or not GlbEdit.user_property(node, transport.marker):
-                continue
-            parsed = transport.parse(str((node or {}).get("name") or ""))
-            if parsed is None or parsed[1] not in transport.node_channels:
-                continue
-            found = carriers.setdefault(parsed, [])
-            if paths[parents[index]] not in found:
-                found.append(paths[parents[index]])
-        return carriers
-
-    @classmethod
     def apply_curves(
         cls,
         edit: Any,
         record: Dict[str, Any],
         curves: Dict[str, Dict[Tuple[str, str], Curve]],
-        carriers: Optional[Carriers] = None,
     ) -> Optional[Dict[str, Any]]:
         """Write every pointer channel the *record* names, per clip, from *curves*.
 
         Parameters:
             edit: An open ``GlbEdit``.
-            record: The ``render_effects`` record (v2): its ``tracks`` name the
-                node channels each node carries (and the highlight's colour
-                stops), its ``materials`` the material channels.
+            record: The ``render_effects`` record, as
+                ``_Visibility.channels_view`` plans it: its ``tracks`` name
+                the node channels each node carries (and the highlight's
+                color stops), its ``materials`` the material channels.
             curves: ``{clip name: {(target, channel): curve}}`` -- each curve
                 ``[(seconds, value, interpolation), ...]`` from the clip's t=0
-                (``MeshConvert.render_effect_curves``). A clip of another name,
-                and a curve the record does not name, write nothing.
-            carriers: Where each node channel's proxy sat (:meth:`carriers`,
-                read before the proxies were stripped); ``None`` reads them
-                off *edit* itself. A node channel plays on its proxy's
-                parent; a track with no proxy joins by name, a tie never
-                guessed (``SceneRecords.TRANSPORT.join``).
+                (``MeshConvert.record_curves``), each target named as the
+                record names it. A clip of another name writes nothing. A
+                node channel joins its node by name, a tie never guessed
+                (``SceneRecords.TRANSPORT.join``).
 
         Returns:
             ``{"nodes", "materials", "channels", "by_channel"}``, or ``None``
@@ -788,8 +740,6 @@ class GlbFades(_GlbFadesInternal):
         tied: List[str] = []
         planned: List[Tuple[str, str, PointerChannel, Dict[str, Any], Stops]] = []
         paths = cls._paths(gltf)
-        if carriers is None:
-            carriers = cls.carriers(gltf)
         wanted: List[Tuple[str, str, Dict[str, Any]]] = []
         for track in record.get("tracks") or ():
             if isinstance(track, dict) and track.get("node"):
@@ -808,10 +758,6 @@ class GlbFades(_GlbFadesInternal):
             spec = CHANNELS.get(entry["channel"])
             if spec is None or spec.target != kind:
                 continue
-            # The record names its target as the delivery (a material) or
-            # the host (a node) does; a curve is keyed by the transport's
-            # name for it, as its proxy is named.
-            joined = SceneRecords.TRANSPORT.target_name(target)
             tinted = (
                 kind == "material"
                 and spec.name == "emission"
@@ -824,8 +770,8 @@ class GlbFades(_GlbFadesInternal):
                         (
                             clip,
                             (
-                                (by_target or {}).get((joined, "emission")),
-                                [(by_target or {}).get((joined, c)) for c in TINT_CHANNELS],
+                                (by_target or {}).get((target, "emission")),
+                                [(by_target or {}).get((target, c)) for c in TINT_CHANNELS],
                             ),
                         )
                         for clip, by_target in curves.items()
@@ -836,7 +782,7 @@ class GlbFades(_GlbFadesInternal):
                 per_clip = {
                     clip: keys
                     for clip, keys in (
-                        (clip, (by_target or {}).get((joined, spec.name)))
+                        (clip, (by_target or {}).get((target, spec.name)))
                         for clip, by_target in curves.items()
                     )
                     if keys and clip in clips
@@ -845,7 +791,7 @@ class GlbFades(_GlbFadesInternal):
                 continue
             roots: List[int] = []
             if kind == "node":
-                roots, status = cls._resolve(target, (spec.name,), carriers, paths)
+                roots, status = SceneRecords.TRANSPORT.join(target, paths)
                 if not roots:
                     (tied if status == "ambiguous" else missing).append(f"{target}.{spec.name}")
                     continue
@@ -880,10 +826,9 @@ class GlbFades(_GlbFadesInternal):
             )
         if tied:
             logger.warning(
-                "Pointer channels: %d curve(s) name a node several nodes share, "
-                "and no curve proxy says which (%s) -- never guessed, they play "
-                "nowhere here. Give each node its own name, or re-export so "
-                "each curve rides its node's proxy.",
+                "Pointer channels: %d curve(s) name a node several nodes share "
+                "(%s) -- never guessed, they play nowhere here. Give each node "
+                "its own name.",
                 len(tied),
                 ", ".join(sorted(tied)),
             )

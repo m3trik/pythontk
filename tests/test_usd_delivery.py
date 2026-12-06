@@ -241,7 +241,10 @@ class TestPackage(unittest.TestCase):
         beep = self._file("sounds", "take_03.wav", data=b"RIFF....WAVE")
         audio = {
             "version": ptk.SceneRecords.AUDIO.version,
-            "cues": [{"sound": "beep.wav", "time": 0.5}, {"sound": "lost.wav", "time": 1.0}],
+            "cues": [
+                {"clip": "", "sound": "beep.wav", "time": 0.5, "offset": 0.0, "stop": 1.0},
+                {"clip": "", "sound": "lost.wav", "time": 1.0, "offset": 0.0, "stop": 1.5},
+            ],
         }
         asked = []
 
@@ -265,6 +268,60 @@ class TestPackage(unittest.TestCase):
         read = ptk.UsdDelivery.records(self.package)["audio"]
         self.assertEqual(read["media"], {"beep.wav": hashlib.sha256(b"RIFF....WAVE").hexdigest()})
         self.assertEqual(read["cues"], audio["cues"])
+
+    def test_the_timed_records_play_on_the_stages_own_clock(self):
+        """What counts from a take's start is stated in USD's own terms on the
+        package's root layer: a cue as a ``SpatialAudio`` prim (its file the
+        package's copy, its start and end in time codes), a node's presence as
+        ``visibility`` samples, a material's emission as its surface's
+        ``inputs:emissiveColor`` samples -- a step held until just before its
+        jump. ``""`` is the file's one take, at the stage's start. Added: 2026-12-06"""
+        from pxr import Gf, Usd
+
+        layer = self._layer()
+        beep = self._file("sounds", "beep.wav", data=b"RIFF....WAVE")
+        audio = {
+            "version": ptk.SceneRecords.AUDIO.version,
+            "cues": [{"clip": "", "sound": "beep.wav", "time": 0.5, "offset": 0.25, "stop": 1.5}],
+        }
+        effects = ptk.MeshConvert.build_visibility_tracks(
+            [{"node": "box"}],
+            materials=[{"material": "wood", "emission_color": [1.0, 0.5, 0.0], "emission_strength": 2.0}],
+            curves=[
+                {"clip": "", "target": "box", "channel": "visibility",
+                 "keys": [[0.0, 1.0, "step"], [1.0, 0.0, "step"], [2.0, 0.0, "step"]]},
+                {"clip": "", "target": "wood", "channel": "emission",
+                 "keys": [[0.0, 0.0, "step"], [0.5, 1.0, "step"], [2.0, 1.0, "step"]]},
+            ],
+        )
+        report = ptk.UsdDelivery.package(
+            layer,
+            self.package,
+            _texts(audio=audio, render_effects=effects),
+            track_files=lambda ids: [("beep.wav", beep)],
+        )
+        self.assertEqual(report["timed"], {"cues": 1, "nodes": 1, "materials": 1, "unplaced": 0})
+        stage = Usd.Stage.Open(self.package)
+        cue = stage.GetPrimAtPath("/crate/Audio").GetChildren()
+        self.assertEqual([p.GetTypeName() for p in cue], ["SpatialAudio"])
+        cue = cue[0]
+        self.assertEqual(cue.GetAttribute("filePath").Get().path, "./audio/beep.wav")
+        self.assertEqual(cue.GetAttribute("auralMode").Get(), "nonSpatial")
+        # 24 time codes a second; the stage starts at 1 (1/24 s).
+        self.assertAlmostEqual(cue.GetAttribute("startTime").Get().GetValue(), 1 + 12, places=4)
+        self.assertAlmostEqual(cue.GetAttribute("endTime").Get().GetValue(), 1 + 36, places=4)
+        self.assertAlmostEqual(cue.GetAttribute("mediaOffset").Get(), 0.25)
+        visibility = stage.GetPrimAtPath("/crate/box").GetAttribute("visibility")
+        self.assertEqual(visibility.Get(1), "inherited")
+        self.assertEqual(visibility.Get(24), "inherited")
+        self.assertEqual(visibility.Get(25), "invisible")
+        emissive = stage.GetPrimAtPath("/crate/mtl/wood/surface").GetAttribute("inputs:emissiveColor")
+        self.assertEqual(emissive.Get(1), Gf.Vec3f(0, 0, 0))
+        self.assertEqual(emissive.Get(12.9), Gf.Vec3f(0, 0, 0), "a step holds until its jump")
+        self.assertEqual(emissive.Get(13), Gf.Vec3f(2.0, 1.0, 0.0))
+        # The host's layer is untouched: the statement is the package's.
+        host = Usd.Stage.Open(layer)
+        self.assertFalse(host.GetPrimAtPath("/crate/box").GetAttribute("visibility").GetNumTimeSamples())
 
     def test_the_note_at_the_head_describes_the_package_its_source_kept(self):
         """The scene's carrier holds the FBX's note; the package states its

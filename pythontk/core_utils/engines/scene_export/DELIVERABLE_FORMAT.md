@@ -30,7 +30,7 @@ The table is the end state; until each host's exports are built to it, a host's 
 
 - **One shape per block.** `version`, its fundamentals, and anything else under `extras`; a reader ignores an extra it does not know.
 - **One key per record, in every file.** The FBX holds a record as a JSON string user property on a node named `data_export`; the GLB holds the record itself -- the same version and shape, its names resolved in the GLB's own scene -- as the same JSON string in the extras of its node `data_export`, under the same key; a USD delivery holds the same JSON text as the attribute `userProperties:<key>` of the prim `data_export`, the `animation` record adding each shot's range (a USD holds no takes).
-- **One transport.** An animated value rides, in an FBX, on a curve proxy per take: a transform named `<target>__<channel>`, the target by its leaf name (no path, no namespace: a reader joins a record's node or material to its curve by that leaf), carrying the `curveProxy` user property, whose `scale.x` holds the curve -- a child of the node for a node channel (visibility, opacity, highlight), of the export's carrier node for a material channel (emission, tint_r, tint_g, tint_b). A node channel plays on its proxy's parent wherever the file carries the proxy; only a track with no proxy joins a node by name, the exact name first, then the one node of its leaf, a tie never guessed; visibility steps. In a GLB it rides on the property itself, per clip, through `KHR_animation_pointer` channels, presence as a stepped scale of the node. A record animating anything else states its own carrier in its assembly.
+- **One transport.** A render effect's curve animates a node's channel (visibility, opacity, highlight) or a material's (emission, tint_r, tint_g, tint_b), stated in the record per take; its target joins a node or a material by name, the exact name first, then the one of its leaf, a tie never guessed; visibility steps. In a GLB each curve also plays on the property itself, per clip, through `KHR_animation_pointer` channels, presence as a stepped scale of the node.
 - **One media transport.** The files the lightmaps record names (its maps, its probe and the probe's highlight copies), those the shadows record names (each plane's horizon map, silhouette and atlas) and the sounds the audio record's cues play ride a GLB that carries the record, each as the bufferView whose glTF `name` is the file's name. A reader joins the record's name to that view by file name, both lower-cased (str.lower, toLowerCase); two views that join one name hold neither. The bufferView's `extras.mimeType` states its bytes -- the file itself where a glTF reader reads its format, else a web encoding of it: an HDR lightmap as 8-bit sRGB (`image/png`, `image/webp`, `image/ktx2`) whose decoded linear texels times `extras.scale` (a finite positive number) are the map. An HDR probe or highlight copy rides as OpenEXR (`image/x-exr`: RGB, half float); a file written before states Radiance RGBE (`image/vnd.radiance`), which a reader still decodes. An FBX embeds each file itself, under the same name.
 - **Extensions name their readers.** A field only some readers use is optional and names them ("Read only by ..."; `x-readers` in the schema); every other reader ignores it, and its generated types leave it out.
 - **One published schema.** `scene_records.schema.json`, beside this file, states all of it as JSON Schema (draft 2020-12).
@@ -39,12 +39,12 @@ The table is the end state; until each host's exports are built to it, a host's 
 |---|---|---|---|---|---|---|
 | [`materials`](#materials) | `data_export.materials` v2 | -- | `data_export.userProperties:materials` v2; UsdPreviewSurface networks, written from the record (`UsdMaterials`) | from v3 | unity, glb | every material as glTF 2.0 states it, literally: a glTF document of the file's materials, textures, images (by file name) and samplers -- metal and roughness packed into one image, KHR_texture_transform, KHR_materials_unlit and KHR_materials_emissive_strength |
 | [`animation`](#animation) | `data_export.animation` v3 | `data_export.animation` v3 | `data_export.userProperties:animation` v3; the stage's own time samples on one timeline, each shot's range stated in the record: OpenUSD has no takes yet (a stand-in, pythontk's upstream patch 'OpenUSD: no takes') | from v4 | unity, glb, verifier, usd | shot definitions -- per shot its clip name, the name of the file's take for it, and what a clip cannot hold: its description and its metadata -- and the scene's frame rate (a scene that animates and declares no shot states the rate alone); the clip name is the join key to the imported animation clip |
-| [`audio`](#audio) | `data_export.audio` v3 | `data_export.audio` v3 | `data_export.userProperties:audio` v3; UsdMedia's SpatialAudio is the door when a consumer reads it | from v4 | unity, glb | the scene's sounds cut into cues per clip: each the sound (the delivered audio file's name), when it starts and stops in seconds from the clip's start, and where in the sound it starts; the cues are the source's, and what a Unity user adds in the model importer's Events tab is Unity's |
+| [`audio`](#audio) | `data_export.audio` v3 | `data_export.audio` v3 | `data_export.userProperties:audio` v3; a UsdMedia SpatialAudio prim per cue, written from the record: 'startTime' and 'endTime' the take's start plus the cue's 'time' and 'stop' in timecodes, 'mediaOffset' its 'offset', 'onceFromStartToEnd' | from v4 | unity, glb, usd | the scene's sounds cut into cues per clip: each the sound (the delivered audio file's name), when it starts and stops in seconds from the clip's start, and where in the sound it starts; the cues are the source's, and what a Unity user adds in the model importer's Events tab is Unity's |
 | [`lightmaps`](#lightmaps) | `data_export.lightmaps` v4 | `data_export.lightmaps` v4 | `data_export.userProperties:lightmaps` v4 | yes | unity, glb | per-object baked-lightmap records: map file name, scaleOffset, and the object's scene hierarchy (which tells apart objects that share a name); and the bake's reflection probe, when it captured one -- its HDR's file name, capture point and projection box -- with the bake's lights drawn in, the image without them, and copies of it for groups of receivers |
 | [`shadows`](#shadows) | `data_export.shadows` v4 | `data_export.shadows` v4 | `data_export.userProperties:shadows` v4 | yes | unity, glb | shadow planes: per plane its node name, the source and contact it follows, its horizon map, the projection model's constants and its fade's terms, and its projected silhouette (an extension) |
 | [`lods`](#lods) | `data_export.lods` v1 | -- | `data_export.userProperties:lods` v1; the variant set `LOD` | from v2 | unity | LOD groups: per group its node name, its level nodes (LOD0, the most detailed, first) and each level's switch height, a fraction of the screen's height, the last the cull |
 | [`articulation`](#articulation) | `data_export.articulation` v2 | `data_export.articulation` v2 | `data_export.userProperties:articulation` v2; UsdPhysics joints (in its degrees, converted at the writer) are the door when a consumer reads it | from v3; until then its channels' rotations and their limits, in degrees | unity, glb | articulated rigs: per rig its joints (node name, parent joint, rest translate and rotation, the anchor frame its channels turn and slide in, rotate order, channels with limits and grab weights) and the parts a hand grabs, each with the joint it rides -- in meters |
-| [`render_effects`](#render_effects) | `data_export.render_effects` v2 | `data_export.render_effects` v2 | `data_export.userProperties:render_effects` v2 | from v3 | unity, glb, verifier | which nodes carry an animated render effect -- 'visibility', 'opacity', 'highlight' with its color stops 'highlight_color' and 'highlight_color_dim' -- and which materials an animated 'emission'; each curve rides the file's animated-value transport, per clip |
+| [`render_effects`](#render_effects) | `data_export.render_effects` v3 | `data_export.render_effects` v3 | `data_export.userProperties:render_effects` v3; time samples within each shot's range, written from the record: each node's 'visibility' (its presence: visibility on and opacity above 0) and each material's surface 'inputs:emissiveColor' (its color times strength, weight and tint); 'opacity' and 'highlight' blends are the record's alone | from v4 | unity, glb, verifier, usd | each animated render effect's curve per take -- a node's 'visibility', 'opacity' and 'highlight', a material's 'emission' and tint -- and the settings they scale: a highlight's color stops 'highlight_color' and 'highlight_color_dim', a material's emission color, strength, tint and named states |
 | [`rendering`](#rendering) | `data_export.rendering` v1 | `data_export.rendering` v1 | `data_export.userProperties:rendering` v1 | from v2 | glb, unity | the lighting the scene was approved under, by section: the reference viewer's recipe with the export's choices over it |
 | [`handoff`](#handoff) | header `SceneInfo.handoff` v4 | `asset.extras.handoff` v4 | root layer `customLayerData.handoff` v4 | from v5 | glb | the note: what the file is, the approved scene part by part, each record it holds by name and size, and what was left out |
 
@@ -597,41 +597,40 @@ The record itself, as the FBX carries it: the same version and shape, its names 
 
 ## render_effects
 
-Which nodes carry an animated render effect -- 'visibility', 'opacity', 'highlight' with its color stops 'highlight_color' and 'highlight_color_dim' -- and which materials an animated 'emission'; each curve rides the file's animated-value transport, per clip.
+Each animated render effect's curve per take -- a node's 'visibility', 'opacity' and 'highlight', a material's 'emission' and tint -- and the settings they scale: a highlight's color stops 'highlight_color' and 'highlight_color_dim', a material's emission color, strength, tint and named states.
 
-### In the FBX: `data_export.render_effects`, version 2
+### In the FBX: `data_export.render_effects`, version 3
 
-Render effects over time, per 'tracks' entry on the subtree under its 'node' and per 'materials' entry on every material of that name, each channel it names a curve the file carries on its animated-value transport, in each clip it plays in (a clip with no curve for it holds the rest value). 'visibility' shows the subtree at 1 and hides it at 0, stepped. 'opacity' is its materials' alpha: a material keeps its authored alpha mode (opaque, sorted, shadowed, writing depth) while its opacity is 1, is blended only while its opacity is below 1, and its renderer is hidden at 0. 'highlight' is a glow, blended from 'highlight_color_dim' (default black) at 0 to 'highlight_color' (default white) at 1: while it is above 0 the material's emission is the glow added to its uniform emission, and a mapped emission is set aside for those moments only -- at rest the map is back. 'emission' is a material's emission weight, 0 to 1, scaling 'emission_color' times 'emission_strength' (the material's own where absent), its map kept. In an FBX each curve is the '<target>__<channel>' proxy's scale.x: transport, not content.
+Render effects over time: each 'curves' entry animates its 'channel' of its 'target' in the take its 'clip' names (the file's take of that name; '' a file's one take), keyed in seconds from the take's start, the time of the take that is playing, each key's word the segment after it ('step' holds the value, 'linear' meets the next key), two keys at one time a jump. A channel no curve of a take states holds its rest value there. 'visibility' shows the subtree under the node at 1 and hides it at 0 (rest 1). 'opacity' is the subtree's materials' alpha (rest 1): a material keeps its authored alpha mode (opaque, sorted, shadowed, writing depth) while its opacity is 1, is blended only while its opacity is below 1, and its renderer is hidden at 0. 'highlight' is a glow (rest 0), blended from the node's 'highlight_color_dim' (default black) at 0 to its 'highlight_color' (default white) at 1: while it is above 0 the material's emission is the glow added to its uniform emission, and a mapped emission is set aside for those moments only -- at rest the map is back. 'emission' is a material's emission weight, 0 to 1, scaling 'emission_color' times 'emission_strength' (the material's own where absent), its map kept; 'tint_r', 'tint_g' and 'tint_b' multiply its emission color (rest: the entry's 'tint', else white). A target joins a node or a material by name: the exact name first, then the one of its leaf (after the last ':'), a tie never guessed. Each channel follows the takes in play, a take a player holds at its last pose among them: where takes blend, a continuous channel blends by their weights and 'visibility' follows the heavier; where no take in play states it, it is at rest. In a GLB the record rides as it stands, on the node 'data_export' as in the FBX, its curves also written as the clips' own KHR_animation_pointer channels and, for 'visibility', KHR_node_visibility beside a stepped scale: for other tools, never read back.
 
 #### RenderEffectsRecord
 
-The ``render_effects`` record's payload: which nodes and materials carry an animated effect, and the colors their curves scale.
+The ``render_effects`` record's payload: each channel's curve per take, and the settings those curves scale.
 
 | Key | Required | Description | Example |
 |---|---|---|---|
-| `version` | yes | The record's schema version (SceneRecords.VISIBILITY.version). | `2` |
-| `tracks` | yes | One per node that carries an animated effect. | see *RenderEffectsTrack* below (list) |
-| `materials` | no | One per material whose emission is animated; absent when none is. | see *RenderEffectsMaterial* below (list) |
+| `version` | yes | The record's schema version (SceneRecords.VISIBILITY.version). | `3` |
+| `tracks` | yes | One per node whose effects have settings (a highlight's color stops). | see *RenderEffectsTrack* below (list) |
+| `materials` | no | One per material whose emission has settings; absent when none has. | see *RenderEffectsMaterial* below (list) |
+| `curves` | no | Each channel's curve, take by take in the order of the takes: a channel no take in play states is at rest (visibility 1, opacity 1, highlight 0, emission and tint the material's own). | see *RenderEffectsCurve* below (list) |
 
 ##### RenderEffectsTrack
 
-One node's effects: which channels its subtree carries, and the highlight's color stops.
+One node's effect settings: the highlight's color stops. A node whose curves need no setting has no entry.
 
 | Key | Required | Description | Example |
 |---|---|---|---|
-| `node` | yes | The node's name as its host names it: the join key to its curves (by the leaf after the last ':'). The node a curve plays on is its proxy's parent wherever the file carries the proxy; only a track with no proxy joins a node by this name, the exact name first, then the one node of its leaf, a tie never guessed. | `"SIGN"` |
-| `channels` | yes | The channels the node carries, each a curve on the transport: 'visibility' (stepped: shown at 1, hidden at 0), 'opacity' (the subtree's materials' alpha, 0..1) and 'highlight' (an added glow, 0..1). | `["opacity", "highlight"]` |
+| `node` | yes | The node's name as its host names it, as its curves' 'target' names it: a reader joins a node by it, the exact name first, then the one node of its leaf (after the last ':'), a tie never guessed. | `"SIGN"` |
 | `highlight_color` | no | The highlight's color at 1.0, linear RGB; absent for the default (white). | `[0.1, 0.4, 1.0]` |
 | `highlight_color_dim` | no | The highlight's color at 0.0, linear RGB; absent for the default (black). | `[0.0, 0.0, 0.0]` |
 
 ##### RenderEffectsMaterial
 
-One material whose emission is animated: the channels name it, each curve rides the transport (a weight 0..1; a tint channel 0 or more).
+One material's emission settings: what its curves (a weight 0..1; a tint channel 0 or more) and its named states scale.
 
 | Key | Required | Description | Example |
 |---|---|---|---|
 | `material` | yes | The material's name, as the delivered material is named (the 'materials' record's entry); where an import drops the namespace, the name after the last ':' joins. | `"screen_mat"` |
-| `channels` | yes | The material's animated channels: 'emission', its emission's weight 0..1; 'tint_r', 'tint_g', 'tint_b', the tint its emission color is multiplied by (the three together, linear RGB). | `["emission"]` |
 | `states` | no | The emission's named states (a tint and a weight each), for a runtime that switches them by name; absent when it has none. | see *RenderEffectsState* below (list) |
 | `emission_color` | no | The emission's color at weight 1, linear RGB; absent: the material's own emissive color. | `[1.0, 0.5, 0.0]` |
 | `emission_strength` | no | The emission's strength at weight 1 (a multiplier of the color, above 1 for a glow brighter than white); absent: the material's own. | `4.0` |
@@ -647,7 +646,18 @@ One named state of a material's emission: the tint and the weight a runtime sets
 | `tint` | yes | The color the material's emission color (or map) is multiplied by in this state, linear RGB; white keeps the material's own. | `[0.0, 1.0, 0.0]` |
 | `weight` | yes | The emission's weight in this state, 0..1 (0: off). | `1.0` |
 
-### In the GLB: `data_export.render_effects`, version 2
+##### RenderEffectsCurve
+
+One channel's curve in one take: its keys in seconds from the take's start, pinned at both of the take's ends.
+
+| Key | Required | Description | Example |
+|---|---|---|---|
+| `clip` | yes | The take that plays it, as an audio cue names its clip: the file's take of that name, matched ignoring case; '' in a file with no shots, whose one take is the clip. | `"A01"` |
+| `target` | yes | What it animates: a node, as its host names it, for a node channel; a material, as the delivered material is named, for a material channel. Joined by name: the exact name first, then the one of its leaf (after the last ':'), a tie never guessed. | `"DOOR"` |
+| `channel` | yes | The channel: a node's 'visibility' (shown at 1, hidden at 0), 'opacity' (its subtree's materials' alpha, 0..1) or 'highlight' (an added glow, 0..1); a material's 'emission' (its emission's weight, 0..1) or 'tint_r', 'tint_g', 'tint_b' (the tint its emission color is multiplied by, linear RGB). | `"opacity"` |
+| `keys` | yes | [seconds from the take's start, value, interpolation] per key, in time order from 0: the interpolation, 'step' or 'linear', is the segment's after the key (the value held, or met linearly at the next key); two keys at one time are a jump. The first key is at 0 and the last at the take's end. | `[[0.0, 1.0, "linear"], [0.5, 0.0, "step"], [2.0, 0.0, "line…` |
+
+### In the GLB: `data_export.render_effects`, version 3
 
 The record itself, as the FBX carries it: the same version and shape, its names resolved in the GLB's own scene, its JSON text in the extras of the node `data_export`.
 

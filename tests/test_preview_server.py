@@ -2679,89 +2679,25 @@ class PreviewDelivererTestCase(unittest.TestCase):
         self.assertIsNone(self.converted[-1].get("data_export"))
         self.assertEqual(result["data_export"], [])
 
-    def test_an_animation_off_push_states_the_scenes_effect_curves(self):
-        """Bug: a push with Include Animation off (the default) played no
-        render effect once the curves rode the takes alone. Fixed: 2026-11-05
-        -- the push asks the host for the scene's curves (``_effect_curves``,
-        in frames) and states them, in seconds from the range's start, in the
-        build's preview overlay. A push that exports animation carries them in
-        its takes and asks nothing; a caller's own effect overlay (the Render
-        Effects panel's Preview) is its own statement and stands as given."""
-
-        class _Effects(_StubPreviewBridge):
-            asked = 0
-
-            def _effect_curves(self, objects):
-                type(self).asked += 1
-                return {
-                    "curves": [
-                        {"target": "HL", "channel": "highlight", "keys": [[12, 0.0, "linear"], [24, 1.0, "linear"]]}
-                    ],
-                    "start": 0,
-                    "fps": 24.0,
-                }
-
-        bridge = _Effects()
+    def test_a_push_states_only_the_callers_overlay(self):
+        """A push with Include Animation off (the default) adds nothing to
+        its build: the write states the take it plays in its own records (a
+        host hand-off's ``plays_still_take``), and the build makes it the
+        file's one clip (``_Visibility.record_clips``). A caller's overlay
+        (the Render Effects panel's Preview) goes as given. Since 2026-12-06:
+        before, the push stated the scene's curves in an overlay of its own,
+        which carried no sound."""
+        bridge = _StubPreviewBridge()
         with unittest.mock.patch.object(bridge, "send", return_value={}) as send:
             bridge.push(objects=["a"])
-            stated = send.call_args.kwargs["data_export"]
-            (curve,) = stated[MeshConvert.EFFECT_PREVIEW_KEY]["curves"]
-            self.assertEqual(curve["target"], "HL")
-            self.assertEqual(curve["keys"], [[0.5, 0.0, "linear"], [1.0, 1.0, "linear"]])
-            self.assertEqual(set(stated), {MeshConvert.EFFECT_PREVIEW_KEY}, "the record is the file's")
-
-            bridge.push(objects=["a"], INCLUDE_ANIMATION=True)
             self.assertIsNone(send.call_args.kwargs["data_export"])
-            self.assertEqual(_Effects.asked, 1, "an animated push carries them in its takes")
-
             panel = MeshConvert.effect_preview_channels(["HL"], "opacity", [(0, 0.0), (10, 1.0)])
             bridge.push(objects=["a"], data_export=panel)
             self.assertIs(send.call_args.kwargs["data_export"], panel)
-            self.assertEqual(_Effects.asked, 1, "the panel's preview is its own statement")
-
-            other = {SceneRecords.SHOTS.key: None}
-            bridge.push(objects=["a"], data_export=other)
-            merged = send.call_args.kwargs["data_export"]
-            self.assertIn(MeshConvert.EFFECT_PREVIEW_KEY, merged)
-            self.assertIn(SceneRecords.SHOTS.key, merged)
-            self.assertEqual(other, {SceneRecords.SHOTS.key: None}, "the caller's dict is not edited")
-
-        quiet = _StubPreviewBridge()
-        with unittest.mock.patch.object(quiet, "send", return_value={}) as send:
-            quiet.push(objects=["a"])
-        self.assertIsNone(send.call_args.kwargs["data_export"], "no effect keyed, no overlay")
-
-    def test_an_animation_off_push_of_shots_states_one_clip_per_take(self):
-        """Bug: an animation-off push of a scene with declared shots gave the
-        page one clip where HEAD gave one per declared take (the picker's
-        shots, their sequence). Fixed: 2026-11-07 -- the host names the takes
-        an animated write of the push would split (``_declared_takes``, in
-        frames) and the overlay states one clip per take, named as it, its
-        curves in seconds from the take's start."""
-
-        class _Shots(_StubPreviewBridge):
-            def _effect_curves(self, objects):
-                return {
-                    "curves": [
-                        {"target": "HL", "channel": "opacity", "keys": [[1, 0.0, "linear"], [49, 1.0, "linear"]]}
-                    ],
-                    "start": 1,
-                    "fps": 24.0,
-                }
-
-            def _declared_takes(self):
-                return [{"name": "ShotA", "start": 1, "end": 25}, {"name": "ShotB", "start": 25, "end": 49}]
-
-        bridge = _Shots()
-        with unittest.mock.patch.object(bridge, "send", return_value={}) as send:
-            bridge.push(objects=["a"])
-        stated = send.call_args.kwargs["data_export"][MeshConvert.EFFECT_PREVIEW_KEY]
-        self.assertEqual([c["name"] for c in stated["clips"]], ["ShotA", "ShotB"])
-        (a,) = stated["clips"][0]["curves"]
-        (b,) = stated["clips"][1]["curves"]
-        self.assertEqual(a["keys"], [[0.0, 0.0, "linear"], [1.0, 0.5, "linear"]])
-        self.assertEqual(b["keys"], [[0.0, 0.5, "linear"], [1.0, 1.0, "linear"]])
-        self.assertEqual(_StubPreviewBridge()._declared_takes(), [], "no host, no take")
+        self.assertFalse(
+            hasattr(bridge, "_effect_curves") or hasattr(bridge, "_declared_takes"),
+            "the bridge asks its host for no curve: the write states them",
+        )
 
     def test_push_names_the_overlay_as_a_request_knob_not_an_export_param(self):
         bridge = _StubPreviewBridge()

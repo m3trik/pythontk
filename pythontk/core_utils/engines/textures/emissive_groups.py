@@ -7,10 +7,8 @@ material made for the group -- one per material and group, named
 ``<base>_<group>`` -- sharing the base's maps, its emission keyed by the
 group's weight (0..1) so the viewport shows what ships. In the delivery each
 copy is a plain material (the ``materials`` record) and each animated one a
-``render_effects`` material entry whose ``emission`` curve rides the
-animated-value transport (``ptk.SceneRecords.TRANSPORT``: a
-``<material>__emission`` proxy under the export's carrier node, its
-``scale.x`` the weight). Costs, by decision: one submesh per material and
+``render_effects`` material entry, its weight the ``emission`` curve that
+record states take by take (0..1). Costs, by decision: one submesh per material and
 group, face-level regions, no face in two groups (a face wears one material).
 
 State lives on the materials themselves: a copy is tagged with its group, its
@@ -19,24 +17,23 @@ copy's emission divided by that strength: keyed, the animation owns it.
 
 A tint multiplies a copy's emission colour (white: none), and a state is a
 named tint and weight (an indicator's off, green, amber, red...): emission is
-colour x tint x weight x strength. A keyed tint rides the transport as the
-``tint_r``, ``tint_g`` and ``tint_b`` channels; the states and the tint the
+colour x tint x weight x strength. A keyed tint is stated as the
+``tint_r``, ``tint_g`` and ``tint_b`` curves; the states and the tint the
 delivered material shows ride its ``render_effects`` entry.
 
 In step with its base: a changed base value or map reaches its copies when
 the tool syncs them -- :meth:`EmissiveGroupsModel.sync`, run by the panel's
 Sync, never implicitly: no other operation changes a copy to match its base.
 It runs as a check, changing nothing, in :meth:`EmissiveGroupsModel.validate`
-(the panel's Check) and before an export, where the stager says each copy out
-of step and ships it as it stands (:meth:`stage_export_proxies`: never a
-swap at export).
+(the panel's Check) and before an export, where
+:meth:`EmissiveGroupsModel.render_effect_materials` says each copy out of
+step and it ships as it stands: never a swap at export.
 
-Named as the delivery names it: a copy's ``render_effects`` entry names the
-material as the FBX and the GLB carry it, namespace included (measured
-2026-11-07 on a real export: a copy imported under ``ns`` ships as
-``ns:<copy>``), and its proxy and curve go by the transport's name for it
-(``ptk.SceneRecords.TRANSPORT.target_name``: the leaf), which every reader
-joins on. A shader whose scalar only gates its emission (OpenPBR's luminance,
+Named as the delivery names it: a copy's ``render_effects`` entry and its
+curves name the material as the FBX and the GLB carry it, namespace included
+(measured 2026-11-07 on a real export: a copy imported under ``ns`` ships as
+``ns:<copy>``); a reader joins the name to its material exactly, else by the
+one leaf it matches. A shader whose scalar only gates its emission (OpenPBR's luminance,
 in nits) is stated at its family's published weight
 (:meth:`EmissiveGroupsHost.published_strength`), as the ``materials`` record
 states its base.
@@ -226,24 +223,6 @@ class EmissiveGroupsHost(Protocol):
     def scale_emission(self, material: str, factor: float) -> None:
         """Scale *material*'s emission value and keys by *factor*."""
 
-    # Export --------------------------------------------------------------
-
-    def stage_emission_proxy(
-        self, material: str, name: str, factor: float, tint: Optional[int] = None
-    ) -> Optional[Any]:
-        """Stage the transport proxy *name* under the export's carrier node:
-        a marked transform whose curve channel carries *material*'s emission
-        keys times *factor* -- with *tint* (0, 1, 2), that channel of its
-        tint's keys instead (its colour's over :meth:`emission_color`'s, times
-        *factor*). ``None`` when *name* is taken."""
-
-    def emission_proxies(self) -> List[str]:
-        """The names of the proxies :meth:`stage_emission_proxy` staged."""
-
-    def remove_emission_proxies(self, names: Optional[Iterable[str]] = None) -> List[str]:
-        """Delete the staged proxies named *names* (``None``: every one), and
-        forget them wherever the host's writer keeps its staged nodes."""
-
     def undo_step(self, label: str) -> ContextManager[Any]:
         """One undo step named *label* around an operation."""
 
@@ -391,18 +370,6 @@ class PureEmissiveGroupsHost:
 
     def scale_emission(self, material: str, factor: float) -> None:
         self._refuse(f"scale {material!r}'s emission")
-
-    def stage_emission_proxy(
-        self, material: str, name: str, factor: float, tint: Optional[int] = None
-    ) -> Optional[Any]:
-        self._refuse(f"stage {name!r}")
-        return None
-
-    def emission_proxies(self) -> List[str]:
-        return []
-
-    def remove_emission_proxies(self, names: Optional[Iterable[str]] = None) -> List[str]:
-        return []
 
     def undo_step(self, label: str) -> ContextManager[Any]:
         return contextlib.nullcontext()
@@ -1379,38 +1346,39 @@ class EmissiveGroupsModel(_EmissiveGroupsModelInternal, ptk.LoggingMixin, ptk.He
     def render_effect_materials(cls, ctx=None) -> List[dict]:
         """Each copy a runtime plays -- keyed, or holding named states it
         switches -- as a ``render_effects`` material entry:
-        ``{"material", "channels", "emission_color", "emission_strength",
-        "tint"?, "states"?}`` -- the channels its keys animate (none for
-        states alone; ``emission``,
-        its weight; ``tint_r/g/b``, its tint, where its colour is not black),
-        the tint it shows now and its named states (a tintable copy's, where
-        it has them), the colour its weight scales (white over a map, which
-        glTF multiplies) and its base's strength as the delivery
-        states it (:meth:`EmissiveGroupsHost.published_strength`: the
-        ``materials`` record's emission weight -- 1 for a scalar that only
-        gates, OpenPBR's nits), so weight 1 is the base's own glow. The copy
-        is named as the delivery names it, namespace included; its curve is
-        keyed by the transport's name for it
-        (``ptk.SceneRecords.TRANSPORT.target_name``). Pure: it reads the
-        copies and writes nothing.
+        ``{"material", "emission_color", "emission_strength", "tint"?,
+        "states"?}`` -- the tint it shows now and its named states (a
+        tintable copy's, where it has them), the colour its weight scales
+        (white over a map, which glTF multiplies) and its base's strength as
+        the delivery states it (:meth:`EmissiveGroupsHost.published_strength`:
+        the ``materials`` record's emission weight -- 1 for a scalar that only
+        gates, OpenPBR's nits), so weight 1 is the base's own glow. Its keys
+        are the record's curves (:meth:`weight_curves`, :meth:`tint_curves`).
+        The copy is named as the delivery names it, namespace included, its
+        curves too. It writes nothing: a
+        copy out of step with its base is said (a warning, the export's
+        check) and ships as it stands, never swapped at export.
 
         A scoped write names the copies a face of a mesh it ships wears, and
         no other (the record is export-scoped: a push of one prop names its
         own groups); a write with no scope names every copy some face wears. A
         copy no face wears at all (its object deleted) is no material of any
-        file. The stager stages exactly these (:meth:`stage_export_proxies`,
-        :meth:`scope_export_proxies`), so the record and the proxies agree.
+        file. :meth:`weight_curves` and :meth:`tint_curves` state the same
+        copies, so the entries and the curves agree.
 
         Parameters:
             ctx: The write's ``ptk.ExportContext`` (its ``ships``); ``None``:
                 no scope.
         """
+        animated = cls._animated(ctx)
+        if animated:
+            for line in cls.sync(check_only=True):
+                cls.logger.warning(f"{line} It exports as it stands; Sync puts it in step.")
         entries = []
-        for copy, strength in cls._animated(ctx):
+        for copy, strength in animated:
             colour = cls.HOST.emission_color(copy)
             entry = {
                 "material": copy,
-                "channels": cls._channels_of(copy),
                 "emission_color": [float(c) for c in (colour or (1.0, 1.0, 1.0))[:3]],
                 "emission_strength": float(cls.HOST.published_strength(copy, strength)),
             }
@@ -1428,25 +1396,13 @@ class EmissiveGroupsModel(_EmissiveGroupsModelInternal, ptk.LoggingMixin, ptk.He
         return entries
 
     @classmethod
-    def _channels_of(cls, copy: str) -> List[str]:
-        """The channels *copy*'s keys animate: ``emission`` (its weight) and
-        the tint channels (``ptk.SceneRecords.TRANSPORT.tint_channels``) its
-        colour does not leave black."""
-        channels = ["emission"] if cls.HOST.emission_keys(copy) else []
-        if cls.HOST.emission_tint_keys(copy):
-            colour = cls.HOST.emission_color(copy) or (1.0, 1.0, 1.0)
-            tints = ptk.SceneRecords.TRANSPORT.tint_channels
-            channels += [name for name, c in zip(tints, colour) if float(c) > 0.0]
-        return channels
-
-    @classmethod
     def weight_curves(cls, keys_of: Callable[[str], Sequence[Sequence[Any]]], ctx=None) -> List[dict]:
-        """Each animated copy's weight curve as its ``<copy>__emission`` proxy
-        carries it (:meth:`stage_export_proxies`), in the scene's frames:
-        ``{"target": copy leaf, "channel": "emission", "keys": [[frame,
-        weight, interpolation?], ...]}`` -- the curves a write with no take
-        states for its build (the hosts' ``RenderEffects.effect_curves``,
-        ``ptk.MeshConvert.effect_preview_curves``). Pure: it reads the copies.
+        """Each animated copy's weight curve, in the scene's frames:
+        ``{"target": copy, "channel": "emission", "keys": [[frame,
+        weight, interpolation?], ...]}`` -- what the ``render_effects``
+        record's curves state once cut per take (the hosts'
+        ``RenderEffects.effect_curves``, ``ptk.MeshConvert.clip_effect_curves``).
+        Pure: it reads the copies.
 
         Parameters:
             keys_of: The host's reader of a copy's emission keys, ``[frame,
@@ -1466,7 +1422,7 @@ class EmissiveGroupsModel(_EmissiveGroupsModelInternal, ptk.LoggingMixin, ptk.He
             if keys:
                 curves.append(
                     {
-                        "target": ptk.SceneRecords.TRANSPORT.target_name(copy),
+                        "target": copy,
                         "channel": "emission",
                         "keys": keys,
                     }
@@ -1475,9 +1431,9 @@ class EmissiveGroupsModel(_EmissiveGroupsModelInternal, ptk.LoggingMixin, ptk.He
 
     @classmethod
     def tint_curves(cls, keys_of: Callable[[Any], Sequence[Sequence[Any]]], ctx=None) -> List[dict]:
-        """Each animated copy's tint curves as its ``<copy>__tint_r/g/b``
-        proxies carry them (:meth:`stage_export_proxies`), in the scene's
-        frames -- :meth:`weight_curves`' twin, for the same writes.
+        """Each animated copy's tint curves, ``tint_r``, ``tint_g`` and
+        ``tint_b`` (a channel its colour leaves black states nothing), in the
+        scene's frames -- :meth:`weight_curves`' twin, for the same writes.
 
         Parameters:
             keys_of: The host's reader of a channel's keys (as
@@ -1498,7 +1454,7 @@ class EmissiveGroupsModel(_EmissiveGroupsModelInternal, ptk.LoggingMixin, ptk.He
                 keys = cls._scaled(keys_of(plug), float(scale)) if float(scale) > 0.0 else []
                 if keys:
                     curves.append(
-                        {"target": ptk.SceneRecords.TRANSPORT.target_name(copy), "channel": name, "keys": keys}
+                        {"target": copy, "channel": name, "keys": keys}
                     )
         return curves
 
@@ -1510,77 +1466,6 @@ class EmissiveGroupsModel(_EmissiveGroupsModelInternal, ptk.LoggingMixin, ptk.He
             for k in keys or ()
             if len(k) >= 2
         ]
-
-    @classmethod
-    def stage_export_proxies(cls, ctx=None) -> List[Any]:
-        """Stage each animated copy's weight on its ``<copy>__emission`` proxy
-        (``ptk.SceneRecords.TRANSPORT``), and a keyed tint on its
-        ``<copy>__tint_r/g/b`` ones, for an FBX write -- staged by the
-        ``render_effects`` stager, which hands it the write's context. The
-        weight curve is the copy's emission over its strength, 0..1; a tint
-        curve its colour's channel over the base colour's.
-        Copies out of step with their base are said (a warning, the export's
-        check) and ship as they stand: never a swap at export. Stale proxies
-        are cleaned first.
-
-        Parameters:
-            ctx: The write's ``ptk.ExportContext``: only the copies it ships
-                are staged (:meth:`render_effect_materials`). ``None`` -- a
-                writer that stages before it knows its scope -- stages every
-                one, narrowed once the scope is known
-                (:meth:`scope_export_proxies`).
-
-        Returns:
-            The staged proxies (the host's handles).
-        """
-        cls.HOST.remove_emission_proxies()
-        for line in cls.sync(check_only=True):
-            cls.logger.warning(f"{line} It exports as it stands; Sync puts it in step.")
-        staged = []
-        for copy, strength in cls._animated(ctx):
-            for channel in cls._channels_of(copy):
-                name = ptk.SceneRecords.TRANSPORT.proxy_name(copy, channel)
-                if channel == "emission":
-                    proxy = cls.HOST.stage_emission_proxy(copy, name, 1.0 / strength)
-                else:
-                    tint = ptk.SceneRecords.TRANSPORT.tint_channels.index(channel)
-                    proxy = cls.HOST.stage_emission_proxy(copy, name, 1.0, tint)
-                if proxy is None:
-                    what = "weight" if channel == "emission" else "tint"
-                    cls.logger.warning(
-                        f"Curve-proxy name {name!r} is taken by another object: "
-                        f"{copy}'s {what} animation does not ship this export."
-                    )
-                    continue
-                staged.append(proxy)
-        return staged
-
-    @classmethod
-    def scope_export_proxies(cls, ctx) -> List[str]:
-        """Narrow what is staged to the write's scope, once it is known: the
-        proxy of every copy the write does not ship goes. A writer that stages
-        before it publishes its scoped records (a Scene Exporter, a hand-off
-        that stages in its bracket) hands its scope over here through
-        ``FbxUtils.publish``. Nothing goes for a write with no scope.
-
-        Returns:
-            The proxies removed.
-        """
-        if ctx is None or getattr(ctx, "nodes", None) is None:
-            return []
-        target_name = ptk.SceneRecords.TRANSPORT.target_name
-        keep = {target_name(copy) for copy, _strength in cls._animated(ctx)}
-        drop = [
-            name
-            for name in cls.HOST.emission_proxies()
-            if (ptk.SceneRecords.TRANSPORT.parse(name) or ("", ""))[0] not in keep
-        ]
-        return cls.HOST.remove_emission_proxies(drop) if drop else []
-
-    @classmethod
-    def remove_export_proxies(cls) -> List[str]:
-        """Delete every staged weight proxy (the stager's finish). Idempotent."""
-        return cls.HOST.remove_emission_proxies()
 
     # ------------------------------------------------------------------
     # The old tool's groups

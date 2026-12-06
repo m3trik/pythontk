@@ -115,13 +115,13 @@ class _Animation:
 
         Every take a shot names (:meth:`_shot_takes`) -- FBX2glTF writes
         none for a take that holds still, glTF forbidding an empty clip --
-        and every clip a build's overlay states
-        (``MeshConvert.take_preview_curves``: an animation-off push names the
-        takes an animated one would split): one empty clip per name in
+        and every clip a record's curves play in that the file lacks
+        (``_Visibility.record_clips``: a write with no animation carries
+        none): one empty clip per name in
         *names* the file lacks, each placed among the clips it has in
         *names*' order (after the clip of the name before it), so the page
         lists the takes in take order. ``None`` gives a clip-less file the one
-        clip a file with no shots carries, for a preview's curves.
+        clip a file with no shots carries, for a record's curves.
         :meth:`_hold_take_spans` holds a clip to its take's end;
         :meth:`prune_glb_animations` drops one that stays hollow.
 
@@ -168,8 +168,8 @@ class _Animation:
     def take_clip_spans(self, fbx: Any, bake_fps: Optional[float] = None) -> Dict[str, float]:
         """``{take: seconds}`` each take's clip must span from its t=0, in take
         order: from where FBX2glTF puts the clip's t=0 -- the take's first key
-        over all its curves, floored to the bake grid (*bake_fps*), as
-        ``MeshConvert.render_effect_curves`` places its curves; the window's
+        over all its curves, floored to the bake grid (*bake_fps*), where the
+        record's curves are shifted to (``_Fbx2Gltf._clip_offsets``); the window's
         start for a take that keys nothing -- to the end of the window the
         take declares (``FbxFile.take_windows``, the span
         ``FbxMedia.fit_take_windows`` writes). ``{}`` for a file that declares

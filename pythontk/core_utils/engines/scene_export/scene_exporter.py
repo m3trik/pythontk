@@ -1146,10 +1146,7 @@ class SceneExporterBase(LoggingMixin):
         are its shots' timing, and a USD holds one timeline, so a shot whose
         range the record does not state cannot be cut from it
         (``animation``); an FBX's finishing pass draws the run's lights into
-        the probe, and a USD gets no such pass (``lightmaps``); a material's
-        render-effect curves ride a proxy under the carrier node, which no
-        layer holds (``render_effects``; a node's ride its proxy, a child of
-        the node, in the layer)."""
+        the probe, and a USD gets no such pass (``lightmaps``)."""
 
         def held(spec) -> Dict[str, Any]:
             try:
@@ -1183,14 +1180,6 @@ class SceneExporterBase(LoggingMixin):
             said.append(
                 f"{lightmaps.key}: the probe is the bake's own; an FBX's finishing pass draws "
                 "the run's lights into its probe, and a USD gets no such pass"
-            )
-        effects_spec = ptk.SceneRecords.VISIBILITY
-        curves = len(held(effects_spec).get("materials") or [])
-        if curves:
-            said.append(
-                f"{effects_spec.key}: {curves} material curve(s) ride no proxy (a material's "
-                "proxy stands under the carrier node, which no layer holds), so a reader of it "
-                "cannot play them (an FBX carries each on its proxy, one take each)"
             )
         return said
 

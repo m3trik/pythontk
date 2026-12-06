@@ -33,13 +33,13 @@ format: a third-party glTF tool opens it and gets a sane, if plainer, result.
   Maya / Blender selection            (scope: selected / visible / all)
         |
         |  MayaExportMixin / BlenderExportMixin._export_fbx  (the hand-off mixin's
-        |  FBX write, inside the export bracket: the visibility and render-effects
-        |  producers refresh the data_export carrier, viewport material bindings are
-        |  suspended and one curve proxy per keyed channel is staged for the write,
-        |  then everything is put back): the carrier states every material and
-        |  the handoff, as the Scene Exporter's FBX does.
+        |  FBX write, inside the export bracket: the producers refresh the
+        |  data_export carrier, the render effects' curves among them, viewport
+        |  material bindings are suspended for the write and put back after): the
+        |  carrier states every material and the handoff, as the Scene Exporter's
+        |  FBX does.
         v
-  FBX   (payload: geometry + embedded textures + the carrier + the curve proxies)
+  FBX   (payload: geometry + embedded textures + the carrier)
         |
         |  GlbPipeline.build  --  the SAME build TaskManager.create_glb runs for the
         |  Scene Exporter's GLB deliverable; the two callers hand it dials only:
@@ -49,7 +49,7 @@ format: a third-party glTF tool opens it and gets a sane, if plainer, result.
         |               roughness/metallic map as white); then alpha repair, image
         |               dedupe, materials record, handoff, dead-texture sweep, lightmaps (the host's
         |               live map folders),
-        |               shadow rigs, curve-proxy strip, clips, visibility gates, fades,
+        |               shadow rigs, clips, visibility gates, fades,
         |               skin + tangent repairs, animation manifest -- one edit
         |               session, and a report back
         |    reduce     MeshConvert.reduce_glb_animations when a key tolerance is
@@ -701,17 +701,11 @@ the channels the overlay replaced under `data_export` (`[]` when none landed -- 
 source, or a bridge that predates the knob and swept it into the export bag), and the panel reads
 that before telling anyone the page shows the effect.
 
-A push with animation off (the default) states the scene's own effects the same way. Such an FBX
-has no take, so its curve proxies carry no curve; the push asks the host for the curves they would
-carry (`RenderEffects.effect_curves`, in frames) and `MeshConvert.effect_preview_curves` states
-them under the overlay's preview key, in seconds from the frame an animated write opens its clip on
-(Maya: the first key the push ships; Blender: the start of the bake range). The record is the
-file's, untouched, so the colors are the scene's; the effects play on the file's one clip. A scene
-with shots gets one clip per take an animated push would split (`PreviewBridge._declared_takes`),
-named as the take, each curve in seconds from its shot's start and pinned to both of its ends, so
-the page offers the shots, their sequence and their descriptions as it does for an animated push. A
-push with animation on carries them in its takes, and a panel's own effect overlay stands as given
-(`PreviewBridge._with_scene_effects`).
+A push with animation off (the default) plays the scene's own effects too: they are the
+`render_effects` record's curves, per take and in seconds, and such an FBX carries the record as an
+animated one does. It has no take, so the build makes each clip the record's curves name, held to
+its window: the file's one clip, or, in a scene with shots, one per shot, so the page offers the
+shots, their sequence and their descriptions as it does for an animated push.
 
 The three stages have three failure policies, and they are the exporters' policies: the downsize is
 a speed win the texture ceiling re-applies anyway, so its failure is a warning; a failed conversion

@@ -356,7 +356,6 @@ class MeshConvert(HelpMixin):
     TIMEOUT_SECONDS_PER_NODE_FRAME = _Fbx2Gltf.TIMEOUT_SECONDS_PER_NODE_FRAME
     CONVERSION_BAKE_FPS = _Fbx2Gltf.CONVERSION_BAKE_FPS
     AUTO_TIMEOUT = _Fbx2Gltf.AUTO_TIMEOUT
-    CURVE_PROXY_MARKER = _Fbx2Gltf.CURVE_PROXY_MARKER
 
     @classmethod
     def conversion_timeout(cls, src: str, fbx: Optional["FbxFile"] = None) -> float:
@@ -603,31 +602,6 @@ class MeshConvert(HelpMixin):
             strip_lights=strip_lights,
             track_files=track_files,
         )
-
-    @classmethod
-    def strip_glb_curve_proxies(cls, glb: GlbTarget) -> List[str]:
-        """Remove every curve-proxy node (and its channels) from a GLB.
-
-        The proxy is an FBX-side transport artifact: Unity flattens animated
-        custom properties onto the root Animator with empty paths, so the DCC
-        stages a child transform per keyed channel whose ``scale.x`` carries
-        the curve, and the Unity importer rebinds and deletes it. FBX2glTF
-        carries that child through as a node with a ``scale`` channel --
-        measured: ``hlCube__highlight`` arrived with its 0->1 scale intact --
-        which in the GLB is a stray animated node under the object. The GLB
-        plays the curve on the property itself (the presence gate, the
-        ``KHR_animation_pointer`` channels, both built from the FBX's own
-        curves), so the node is removed here, BEFORE any pass counts its
-        channel as content -- with the samplers and accessors only it read,
-        whose span would otherwise outlast the clip it no longer plays in.
-
-        Nodes are identified by the :attr:`CURVE_PROXY_MARKER` user property,
-        never by name, so an artist's own ``foo__bar`` transform is safe.
-
-        Returns:
-            The removed node names, in file order.
-        """
-        return cls._fbx2gltf.strip_glb_curve_proxies(glb)
 
     @classmethod
     def prune_glb_unused_skins(cls, glb: GlbTarget) -> Dict[str, int]:
@@ -1817,7 +1791,6 @@ class MeshConvert(HelpMixin):
     # ------------------------ _visibility.py: render effects, curves, previews
 
     VISIBILITY_TRACK_DIGITS = _Visibility.VISIBILITY_TRACK_DIGITS
-    EFFECT_PREVIEW_KEY = _Visibility.EFFECT_PREVIEW_KEY
     EFFECT_STEP_SECONDS = _Visibility.EFFECT_STEP_SECONDS
 
     @classmethod
@@ -1836,13 +1809,10 @@ class MeshConvert(HelpMixin):
         *keys* on *channel*, the scene's own effects are replaced rather than
         merged (an object's existing fade would otherwise play over the
         highlight being judged), and the shot record is cleared, the effect
-        being nobody's shot. The record names the channel; the curve, which
-        no FBX of the scene carries, rides the overlay for this build alone
-        (:attr:`EFFECT_PREVIEW_KEY`, in seconds: :meth:`take_preview_curves`
-        reads it and takes it off the file), on every clip of the file from
-        its start, or on one clip in a file that has none. The passes then
-        build exactly what they would from the curve proxies had the keys
-        been authored.
+        being nobody's shot. The ``render_effects`` record states the curve
+        itself, on the file's one take (clip ``""``: its one clip, made in a
+        file that has none), so the passes build exactly what they would had
+        the keys been authored.
 
         Parameters:
             nodes: The GLB node names (the DCC's leaf names), deduplicated.
@@ -1854,8 +1824,7 @@ class MeshConvert(HelpMixin):
             fps: The rate *keys* are quoted in.
 
         Returns:
-            ``{render_effects: record, animation: None, EFFECT_PREVIEW_KEY:
-            curves}``.
+            ``{render_effects: record, shots: None}``.
 
         Raises:
             KeyError: For a channel no node carries as a pointer row.
@@ -1866,106 +1835,31 @@ class MeshConvert(HelpMixin):
         )
 
     @classmethod
-    def effect_preview_curves(
-        cls,
-        curves: Sequence[Dict[str, Any]],
-        start: float,
-        fps: float,
-        clips: Optional[Sequence[Dict[str, Any]]] = None,
-    ) -> Dict[str, Any]:
-        """The :meth:`overlay_data_export` channel stating a scene's OWN
-        render-effect curves for one build of a file that carries none.
-
-        What a push exported with animation off states: such a file has no
-        take, so its proxies carry no curve (:meth:`render_effect_curves`),
-        and its effects would play nowhere. Its record is the file's and stays as it
-        is (it names the channels and their colors); only the curves ride
-        the overlay (:attr:`EFFECT_PREVIEW_KEY`), in seconds from the
-        exported range's *start* -- the frame an animated write of the same
-        scene puts at its clip's t=0 -- and play on the file's one clip
-        exactly as a panel's preview does (:meth:`take_preview_curves`).
-        A scene with shots states *clips* instead: one per take an animated
-        write would split, named as that take (the shot's clip), each curve
-        in seconds from the take's start and pinned at both of its ends, so
-        each clip spans its shot and the page offers the shots.
+    def record_curves(
+        cls, record: Optional[Dict[str, Any]], offsets: Optional[Dict[str, float]] = None
+    ) -> Dict[str, Dict[Tuple[str, str], List[List[Any]]]]:
+        """A ``render_effects`` record's curves, take by take, as the GLB
+        passes take them.
 
         Parameters:
-            curves: ``[{"target", "channel", "keys": [[frame, value,
-                interpolation?], ...]}]`` -- the curves the scene's curve
-                proxies would carry (``RenderEffects.effect_curves``), each
-                key its segment's interpolation (``"step"`` / ``"linear"``,
-                the default; a cubic segment sampled at each frame).
-            start: The frame the clip's t=0 stands for; a key before it gives
-                way to the value the curve holds there.
-            fps: The rate the frames are quoted in.
-            clips: ``[{"name", "start", "end"}]`` frames, in timeline order
-                -- the takes an animated write splits; ``None`` or empty
-                states the one clip.
+            record: The record's payload (``FbxMedia.record``,
+                :meth:`glb_record`); ``None`` states none.
+            offsets: ``{take: seconds}`` each take's curves shift by, where a
+                file's clip puts its t=0 before the take's start (FBX2glTF
+                opens a clip on its first key floored to its grid).
 
         Returns:
-            ``{EFFECT_PREVIEW_KEY: {"curves": [...]}}``, or with *clips*
-            ``{EFFECT_PREVIEW_KEY: {"clips": [{"name", "curves"}]}}``; ``{}``
-            when no curve has a key.
-
-        Raises:
-            ValueError: For no rate.
+            ``{take: {(target leaf, channel): [[seconds, value,
+            interpolation], ...]}}``, ``""`` a file's one take; ``{}`` for no
+            curve.
         """
-        return cls._visibility.effect_preview_curves(curves, start, fps, clips)
-
-    @classmethod
-    def take_preview_curves(
-        cls, gltf: Dict[str, Any]
-    ) -> Dict[str, Dict[Tuple[str, str], List[List[Any]]]]:
-        """The curves a preview overlay states for this build, taken off the
-        file (:attr:`EFFECT_PREVIEW_KEY`), as :meth:`render_effect_curves`
-        shapes them -- on every clip of *gltf*, one synthesized for them in a
-        file that has none; an overlay stating clips, each on its clip, made
-        where the file lacks it. ``{}`` when it states none.
-
-        Parameters:
-            gltf: The parsed glTF, edited in place (the key leaves the
-                carrier; a clip may be added).
-        """
-        return cls._visibility.take_preview_curves(gltf)
-
-    @classmethod
-    def render_effect_curves(
-        cls, fbx: Any, bake_fps: Optional[float] = None
-    ) -> Dict[str, Dict[Tuple[str, str], List[List[Any]]]]:
-        """Every render-effect curve an FBX carries, take by take.
-
-        The animated-value transport's FBX half (``SceneRecords.TRANSPORT``): a
-        curve proxy -- a Model marked ``curveProxy`` and named
-        ``<target>__<channel>`` -- carries its curve in its ``scale.x``, in each
-        take it plays in. Read off the file itself (``FbxFile.take_keys``),
-        because FBX2glTF does not carry them (measured 2026-11-05 on Maya 2025
-        and Blender 5.1 exports, FBX2glTF 0.13.1: every proxy resampled on its
-        1/30 s grid, a step become a 1/30 s ramp, a sub-frame key and a take's
-        last key lost, a channel held at the node's static value dropped).
-
-        Times are seconds from the clip's t=0, where FBX2glTF puts it: the
-        take's first key over all its curves, floored to its bake grid
-        (*bake_fps*, :attr:`CONVERSION_BAKE_FPS` by default). Each key keeps
-        its segment's interpolation -- ``"step"`` or ``"linear"``; a cubic
-        segment arrives as the curve's own values at each of the file's frames
-        inside it, linear between.
-
-        Parameters:
-            fbx: An FBX path or a loaded :class:`FbxFile`.
-            bake_fps: The converter's bake rate (its ``--anim-framerate``).
-
-        Returns:
-            ``{take: {(target, channel): [[seconds, value, interpolation],
-            ...]}}``; ``{}`` for a file carrying no proxy.
-        """
-        return cls._visibility.render_effect_curves(fbx, bake_fps)
+        return cls._visibility.record_curves(record, offsets)
 
     @classmethod
     def apply_glb_visibility(
         cls,
         glb: GlbTarget,
         curves: Optional[Dict[str, Any]] = None,
-        carriers: Optional[Dict[Tuple[str, str], List[str]]] = None,
     ) -> Optional[Dict[str, Any]]:
         """Realize presence as STEP ``scale`` channels every glTF viewer plays.
 
@@ -1989,15 +1883,9 @@ class MeshConvert(HelpMixin):
 
         Parameters:
             glb: ``.glb`` path (modified in place) or an open :class:`GlbEdit`.
-            curves: The file's curves, per clip (:meth:`render_effect_curves`
-                of the FBX it was converted from, or a preview's
-                :meth:`take_preview_curves`); ``None`` writes nothing -- the
-                record names channels and holds no curve.
-            carriers: Where each node channel's curve proxy sat in the GLB
-                (``GlbFades.carriers``, read before
-                :meth:`strip_glb_curve_proxies`); ``None`` reads them off the
-                GLB itself. A curve plays on its proxy's parent; a track with
-                no proxy joins a node by name -- exact, then a unique leaf --
+            curves: The curves, per clip (:meth:`record_curves`, shifted to
+                each clip's t=0); ``None`` reads the record's as they stand. A
+                curve joins its node by name -- exact, then a unique leaf --
                 and a tie is warned, never guessed
                 (``SceneRecords.TRANSPORT.join``).
 
@@ -2006,37 +1894,80 @@ class MeshConvert(HelpMixin):
             written, or ``None`` when there was nothing to write (a record of
             another version is refused, warned: re-export).
         """
-        return cls._visibility.apply_glb_visibility(glb, curves, carriers)
+        return cls._visibility.apply_glb_visibility(glb, curves)
 
     @classmethod
     def build_visibility_tracks(
         cls,
         tracks: Sequence[Dict[str, Any]],
         materials: Optional[Sequence[Dict[str, Any]]] = None,
+        curves: Optional[Sequence[Dict[str, Any]]] = None,
     ) -> Optional[Dict[str, Any]]:
-        """The versioned ``render_effects`` record of *tracks* and *materials*.
+        """The versioned ``render_effects`` record of *tracks*, *materials*
+        and *curves*.
 
         The one place that record is built. Both DCC packages publish through
         it rather than shaping the dict themselves, so what every reader reads
         cannot fork between the toolkit that wrote it and the one that did
-        not. A track is ``{"node", "channels", "highlight_color"?,
-        "highlight_color_dim"?}``, a material entry ``{"material",
-        "channels", "emission_color"?, "emission_strength"?}``
-        (``RenderEffectsRecord``); the curves ride the transport, never the
-        record. Every float is rounded to :attr:`VISIBILITY_TRACK_DIGITS`
-        places.
+        not. A track is a node's settings, ``{"node", "highlight_color"?,
+        "highlight_color_dim"?}``; a material entry a material's,
+        ``{"material", "emission_color"?, "emission_strength"?, "tint"?,
+        "states"?}``; a curve ``{"clip", "target", "channel", "keys"}``, one
+        per channel per take (:meth:`clip_effect_curves`)
+        (``RenderEffectsRecord``). Every float is rounded to
+        :attr:`VISIBILITY_TRACK_DIGITS` places.
 
         Returns ``None`` when there is nothing to publish, which is the
         producers' signal to CLEAR the channel rather than stamp an empty one.
         """
-        return cls._visibility.build_visibility_tracks(tracks, materials)
+        return cls._visibility.build_visibility_tracks(tracks, materials, curves)
+
+    @classmethod
+    def clip_effect_curves(
+        cls,
+        curves: Sequence[Dict[str, Any]],
+        takes: Sequence[Dict[str, Any]],
+        fps: float,
+        window: Optional[Tuple[float, float]] = None,
+    ) -> List[Dict[str, Any]]:
+        """Cut each effect curve on the timeline into the curves of the takes
+        that play it: the ``render_effects`` record's ``curves``
+        (``SceneRecords.VISIBILITY``), one rule for every DCC's producer, as
+        :meth:`AudioUtils.clip_cues <pythontk.AudioUtils.clip_cues>` cuts
+        sounds into cues.
+
+        A take is one the file declares: one per shot (*takes*), or, in a
+        file with no shots, its one take (``clip: ""``) over *window*. Each
+        curve is stated in every take, in seconds from the take's start and
+        pinned at both of its ends -- a key before the take gives way to the
+        value the curve holds there -- so a take no key falls in still states
+        the value it holds (a split take drops a held value it does not key).
+
+        Parameters:
+            curves: ``[{"target", "channel", "keys": [[frame, value,
+                interpolation?], ...]}]`` -- the scene's curves as its host
+                reads them (``RenderEffects.effect_curves``), each key its
+                segment's interpolation (``"step"`` / ``"linear"``, the
+                default; a cubic segment sampled at each frame).
+            takes: ``{"name", "start", "end"}`` entries, timeline frames.
+            fps: The scene's frame rate.
+            window: For a file with no usable take, the ``(start, end)``
+                frames its one take declares; None, and it has no take.
+
+        Returns:
+            ``[{"clip", "target", "channel", "keys"}]``, take by take in
+            *takes*' order, each key ``[seconds, value, interpolation]``.
+
+        Raises:
+            ValueError: *fps* is not above 0.
+        """
+        return cls._visibility.clip_effect_curves(curves, takes, fps, window)
 
     @classmethod
     def apply_glb_fades(
         cls,
         glb: GlbTarget,
         curves: Optional[Dict[str, Any]] = None,
-        carriers: Optional[Dict[Tuple[str, str], List[str]]] = None,
     ) -> Optional[Dict[str, Any]]:
         """Realize animated material values as ``KHR_animation_pointer`` channels.
 
@@ -2053,13 +1984,12 @@ class MeshConvert(HelpMixin):
         Parameters:
             glb: ``.glb`` path (modified in place) or an open :class:`GlbEdit`.
             curves: As :meth:`apply_glb_visibility`.
-            carriers: As :meth:`apply_glb_visibility`.
 
         Returns:
             ``{"nodes", "materials", "channels", "by_channel"}``, or ``None``
             when there was nothing to write.
         """
-        return cls._visibility.apply_glb_fades(glb, curves, carriers)
+        return cls._visibility.apply_glb_fades(glb, curves)
 
     # ----------------------- _materials.py: checks and the normal-scale writer
 

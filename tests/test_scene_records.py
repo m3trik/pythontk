@@ -3690,7 +3690,9 @@ class TestPublishedContract(SceneRecordsCase):
         self.assertEqual(doc["x-frame"]["length"], "meter")
         self.assertEqual(doc["x-frame"]["up"], "+Y")
         self.assertEqual(doc["x-frame"]["time"], "second")
-        self.assertEqual(doc["x-transport"]["marker"], "curveProxy")
+        self.assertEqual(doc["x-transport"]["glb"], "KHR_animation_pointer")
+        self.assertIn("emission", doc["x-transport"]["material_channels"])
+        self.assertNotIn("marker", doc["x-transport"], "no curve rides a proxy: the record states it")
         json.dumps(doc)
 
     def test_the_frame_states_radians_and_linear_rec709_color(self):
@@ -3746,11 +3748,16 @@ class TestPublishedContract(SceneRecordsCase):
         self.assertIn("UsdPreviewSurface", SR.MATERIALS.usd)
         self.assertIn("variant set", SR.LODS.usd)
         self.assertIn("time samples", SR.SHOTS.usd)
-        for spec in (SR.LIGHTMAPS, SR.SHADOWS, SR.HANDOFF, SR.VISIBILITY):
+        for spec in (SR.LIGHTMAPS, SR.SHADOWS, SR.HANDOFF):
             with self.subTest(the_record_alone=spec.key):
                 self.assertEqual(spec.usd, "")
         self.assertIn("UsdPhysics", SR.ARTICULATION.usd)
-        self.assertIn("UsdMedia", SR.AUDIO.usd)
+        # Timed data is written in USD's own terms FROM its record, never read
+        # back (2026-12-06): a cue as a SpatialAudio prim, a curve as time
+        # samples.
+        self.assertIn("SpatialAudio", SR.AUDIO.usd)
+        self.assertNotIn("when a consumer reads it", SR.AUDIO.usd)
+        self.assertIn("time samples", SR.VISIBILITY.usd)
 
     def test_the_handoff_is_a_glb_extras_property(self):
         extras = SR.json_schema()["$defs"]["GlbExtras"]["properties"]
@@ -3843,11 +3850,6 @@ class TestPublishedContract(SceneRecordsCase):
         Two.__name__ = "One"
         with self.assertRaises(ValueError):
             self._contract_of({"a": One, "b": Two})
-
-    def test_the_producers_and_the_converter_mark_proxies_by_the_declared_transport(self):
-        from pythontk.file_utils.mesh_convert._mesh_convert import MeshConvert
-
-        self.assertEqual(MeshConvert.CURVE_PROXY_MARKER, SR.TRANSPORT.marker)
 
     def test_the_viewer_reads_pointer_channels_by_the_declared_transport(self):
         """The viewer's ``kernel/animation.js`` cannot import the declaration,

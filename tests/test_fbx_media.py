@@ -622,6 +622,7 @@ def build_curve_fbx(
     parents=None,
     axes=None,
     windows=None,
+    records=None,
 ) -> str:
     """An FBX whose takes animate real curves, written by :class:`FbxWriter`.
 
@@ -647,7 +648,8 @@ def build_curve_fbx(
     ``{property: int}`` declares the axis system (``UpAxis``, ``UpAxisSign``
     ...). 30 fps (``TimeMode`` 6). Each take declares its key extent as its
     window, unless *windows* ``{take: (first frame, last frame)}`` declares
-    another (Maya's writer declares the playback range).
+    another (Maya's writer declares the playback range). *records* ``{key:
+    payload}`` ride a ``data_export`` carrier at the root.
     """
     from pythontk.file_utils.mesh_convert._fbx_writer import FbxNode, FbxWriter
 
@@ -687,6 +689,14 @@ def build_curve_fbx(
             for prop in user:
                 value = user[prop].get(model, 0) if isinstance(user, dict) else 0
                 declared.p(prop, "Number", "", "A+U", float(value))
+    if records is not None:
+        models["data_export"] = next(uid)
+        record = obj("Model", models["data_export"], "data_export", "Model")
+        record.props[2] = "Null"
+        declared = record.add("Properties70")
+        declared.p("Lcl Translation", "Lcl Translation", "", "A", 1.5, 0.0, 0.0)
+        for key, payload in records.items():
+            declared.p(key, "KString", "", "U", json.dumps(payload))
     for model, oid in models.items():
         link(oid, models[parents[model]] if model in (parents or {}) else 0)
 
@@ -1354,6 +1364,151 @@ class FitTakeWindowsTestCase(unittest.TestCase):
             handle.write("; FBX 7.4.0 project file\n")
         with self.assertLogs("pythontk.file_utils.mesh_convert.fbx_media", "WARNING"):
             self.assertEqual(FbxMedia.fit_take_windows(bad), {})
+
+
+class HoldTakesTestCase(unittest.TestCase):
+    """``FbxMedia.hold_takes``: every take of a written file is a clip its
+    readers make. A shot that only fades, glows or speaks keys no node: its
+    curves are in the ``render_effects`` record, its sounds in ``audio``, so
+    its take holds no curve an importer reads. Measured in Unity 6000.3
+    (2026-12-06): a file whose takes key only custom attributes, or nothing,
+    imported with no clip at all -- nothing to play the record on -- and one
+    constant transform curve was enough for every take to arrive, its length
+    its window's. Blender's writer writes no take for such a file.
+    Added: 2026-12-06"""
+
+    MOVES = {("box", "Lcl Translation", "d|X"): frames(1, 24)}
+    FADES = {("box", "opacity", "d|opacity"): frames(25, 48)}
+
+    def setUp(self):
+        self.temp = TempArtifacts("test_fbx_hold_takes", policy="scoped")
+        self.path = os.path.join(self.temp.dir_path(), "shots.fbx")
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def _bytes(self):
+        with open(self.path, "rb") as handle:
+            return handle.read()
+
+    def _holds(self):
+        """``{take: (first frame, last frame, keys)}`` of the carrier's hold."""
+        spans = FbxFile.load(self.path, span_arrays=("KeyTime",)).take_curves()
+        found = {}
+        for take, curves in spans.items():
+            for (target, prop, channel), (first, last, count) in curves.items():
+                if target == "data_export":
+                    self.assertEqual((prop, channel), ("Lcl Translation", "d|X"))
+                    found[take] = (round(first / FRAME, 6), round(last / FRAME, 6), count)
+        return found
+
+    def _windows(self):
+        fbx = FbxFile.load(self.path)
+        return {t: tuple(round(x * 30, 4) for x in w) for t, w in fbx.take_windows().items()}
+
+    def test_a_take_that_moves_nothing_is_held_and_so_is_every_take_beside_it(self):
+        build_curve_fbx(self.path, {"Moves": self.MOVES, "Fades": self.FADES}, user=("opacity",), records={})
+        before = FbxFile.load(self.path, span_arrays=("KeyTime",)).take_curves()
+        held = FbxMedia.hold_takes(self.path)
+        self.assertEqual(
+            {t: tuple(round(x * 30, 4) for x in w) for t, w in held.items()},
+            {"Moves": (1.0, 24.0), "Fades": (25.0, 48.0)},
+        )
+        self.assertEqual(
+            self._holds(),
+            {"Moves": (1.0, 24.0, 2), "Fades": (25.0, 48.0, 2)},
+            "one channel set for every take, a key at each end of its window",
+        )
+        after = FbxFile.load(self.path, span_arrays=("KeyTime",)).take_curves()
+        for take, curves in before.items():
+            self.assertEqual({k: v for k, v in after[take].items() if k in curves}, curves, take)
+        self.assertEqual(self._windows(), {"Moves": (1.0, 24.0), "Fades": (25.0, 48.0)})
+
+    def test_the_hold_is_the_carriers_own_rest(self):
+        """The carrier stands where the scene put it: the hold moves nothing."""
+        build_curve_fbx(self.path, {"Fades": self.FADES}, user=("opacity",), records={})
+        FbxMedia.hold_takes(self.path)
+        fbx = FbxFile.load(self.path, decode_arrays=FbxFile.CURVE_ARRAYS)
+        values = [
+            [round(v, 6) for v in next(c for c in o["children"] if c["name"] == "KeyValueFloat")["props"][0]]
+            for o in fbx.section("Objects")["children"]
+            if o["name"] == "AnimationCurve"
+        ]
+        self.assertIn([1.5, 1.5], values)
+
+    def test_a_take_the_file_lacks_is_added_over_its_window(self):
+        build_curve_fbx(self.path, {}, poses={"box": {"Lcl Translation": (0, 0, 0)}}, records={})
+        FbxMedia.hold_takes(self.path, {"Fades": (25 / 30, 48 / 30), "Still": (49 / 30, 72 / 30)})
+        self.assertEqual(FbxFile.load(self.path).take_names(), ["Fades", "Still"])
+        self.assertEqual(self._windows(), {"Fades": (25.0, 48.0), "Still": (49.0, 72.0)})
+        self.assertEqual(self._holds(), {"Fades": (25.0, 48.0, 2), "Still": (49.0, 72.0, 2)})
+        fbx = FbxFile.load(self.path)
+        counts = {
+            c["props"][0]: next(x for x in c["children"] if x["name"] == "Count")["props"][0]
+            for c in fbx.section("Definitions")["children"]
+            if c["name"] == "ObjectType"
+        }
+        held = {}
+        for record in fbx.section("Objects")["children"]:
+            held[record["name"].encode()] = held.get(record["name"].encode(), 0) + 1
+        self.assertEqual(counts, held, "every type declared as often as it is there")
+        # An empty layer is still a block to the FBX SDK: without its closing
+        # NULL, Unity imported none of the file's takes (measured).
+        with open(self.path, "rb") as handle:
+            _version, roots, _footer, _magic = FbxMedia._load(handle.read())
+        objects = next(r for r in roots if r.name == b"Objects")
+        layers = [r for r in objects.children if r.name == b"AnimationLayer"]
+        self.assertEqual([bool(r.tail) for r in layers], [True, True])
+
+    def test_a_take_asked_to_play_longer_declares_and_holds_the_longer_window(self):
+        """A shotless take is as long as its keys, and a material's glow keys
+        no node: the window that covers it is the writer's to state."""
+        build_curve_fbx(self.path, {"Take 001": self.MOVES}, records={})
+        FbxMedia.hold_takes(self.path, {"Take 001": (1 / 30, 90 / 30)})
+        self.assertEqual(self._windows(), {"Take 001": (1.0, 90.0)})
+        self.assertEqual(self._holds(), {"Take 001": (1.0, 90.0, 2)})
+        FbxMedia.hold_takes(self.path, {"Take 001": (1 / 30, 120 / 30)})
+        self.assertEqual(self._holds(), {"Take 001": (1.0, 120.0, 2)}, "the hold it has, longer")
+
+    def test_a_file_whose_every_take_moves_or_that_has_no_carrier_is_left_alone(self):
+        moving = {"A": self.MOVES, "B": {("box", "Lcl Rotation", "d|Y"): frames(25, 48)}}
+        for takes, records in ((moving, {}), ({"Fades": self.FADES}, None)):
+            with self.subTest(takes=sorted(takes)):
+                build_curve_fbx(self.path, takes, user=("opacity",), records=records)
+                before = self._bytes()
+                self.assertEqual(FbxMedia.hold_takes(self.path), {})
+                self.assertEqual(self._bytes(), before)
+
+    def test_holding_again_changes_nothing(self):
+        build_curve_fbx(self.path, {"Fades": self.FADES}, user=("opacity",), records={})
+        self.assertTrue(FbxMedia.hold_takes(self.path))
+        before = self._bytes()
+        self.assertEqual(FbxMedia.hold_takes(self.path), {})
+        self.assertEqual(self._bytes(), before)
+
+    def test_a_file_with_no_shots_is_held_only_where_a_record_plays_on_its_take(self):
+        """A prop with nothing to play keeps no clip."""
+        audio = SceneRecords.AUDIO.version
+        cue = {"version": audio, "cues": [{"clip": "", "sound": "beep.wav", "start": 0.0}]}
+        curve = {"clip": "", "target": "lampMat", "channel": "emission", "keys": [[0.0, 1.0, "linear"]]}
+        window = {"Scene": (1 / 30, 60 / 30)}
+        for records, held in (
+            ({}, False),
+            ({"audio": {"version": audio, "cues": []}}, False),
+            ({"audio": cue}, True),
+            ({"render_effects": {"version": 3, "tracks": [], "curves": [curve]}}, True),
+        ):
+            with self.subTest(records=sorted(records)):
+                build_curve_fbx(self.path, {}, poses={"box": {"Lcl Translation": (0, 0, 0)}}, records=records)
+                self.assertEqual(bool(FbxMedia.hold_takes(self.path, window, shotless=True)), held)
+                self.assertEqual(FbxFile.load(self.path).take_names(), ["Scene"] if held else [])
+
+    def test_a_file_it_cannot_read_is_left_alone(self):
+        self.assertEqual(FbxMedia.hold_takes(os.path.join(self.temp.dir_path(), "gone.fbx")), {})
+        with open(self.path, "w") as handle:
+            handle.write("; FBX 7.4.0 project file\n")
+        with self.assertLogs("pythontk.file_utils.mesh_convert.fbx_media", "WARNING"):
+            self.assertEqual(FbxMedia.hold_takes(self.path), {})
 
 
 class MergeTakesTestCase(unittest.TestCase):
@@ -2122,6 +2277,8 @@ def build_carrier_fbx(
     others=None,
     parents=None,
     scene_info=None,
+    materials=(),
+    takes=(),
 ) -> str:
     """An FBX shaped like a Scene Exporter's: a mesh, a ``data_export`` carrier
     holding *channels* ``{record key: payload}`` as user properties, and the
@@ -2132,7 +2289,8 @@ def build_carrier_fbx(
     *parents* ``{carrier name: group name}`` wires one of them under a group
     Model of that name (a grouped module's own ``data_export``). *scene_info*
     ``{name: text}`` writes the header's ``SceneInfo`` rows, as every writer
-    does (Maya's, Blender's)."""
+    does (Maya's, Blender's). *materials* and *takes* name the file's
+    ``Material`` and ``AnimationStack`` objects (their names alone)."""
 
     def carrier(uid, name, held):
         props = [
@@ -2150,6 +2308,8 @@ def build_carrier_fbx(
         ("Model", [1001, b"Crate\x00\x01Model", b"Mesh"], []),
         *extra,
         carrier(1002, "data_export", channels),
+        *(("Material", [4001 + i, name.encode() + b"\x00\x01Material", b""], []) for i, name in enumerate(materials)),
+        *(("AnimationStack", [5001 + i, name.encode() + b"\x00\x01AnimStack", b""], []) for i, name in enumerate(takes)),
     ]
     groups = {}
     for i, group in enumerate(dict.fromkeys((parents or {}).values())):

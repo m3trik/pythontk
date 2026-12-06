@@ -959,45 +959,30 @@ class Frame:
 
 @dataclass(frozen=True)
 class Transport:
-    """How a value animated over time rides a file, one way for every record
-    (:attr:`SceneRecords.TRANSPORT`).
+    """The channels a ``render_effects`` curve animates, and how a curve's
+    target joins a file's node or material (:attr:`SceneRecords.TRANSPORT`).
 
-    An FBX importer may flatten every animated custom property onto the root,
-    so objects sharing a property's name collapse into one curve, while a
-    transform's own animation keeps its node. So in an FBX a curve rides a
-    transform of its own, a curve proxy, named
-    ``<target><separator><channel>`` and carrying the :attr:`marker` user
-    property, its :attr:`curve` holding the values, in each take the clip
-    plays; a reader rebinds it and drops the node. Its target is a NODE (the
-    proxy a child of that node, for :attr:`node_channels`) or a MATERIAL (the
-    proxy a child of the export's carrier node, for
-    :attr:`material_channels`). A node channel's node is the proxy's PARENT
-    wherever the file carries the proxy; only a target with no proxy is
-    joined by name (:meth:`join`). A GLB states the same curve per clip on the
-    property itself, through :attr:`glb` -- the presence channels
-    (:attr:`stepped`) as a stepped ``scale`` of the node, which glTF can
-    play.
-
-    A record that animates anything else states its own carrier in its
-    assembly.
+    The record states each curve itself, per take (version 3); a file carries
+    nothing beside it. A curve's target is a NODE (:attr:`node_channels`) or a
+    MATERIAL (:attr:`material_channels`), joined by name (:meth:`join`). A
+    GLB also plays each curve per clip on the property itself, through
+    :attr:`glb` -- the presence channels (:attr:`stepped`) as a stepped
+    ``scale`` of the node, which glTF can play.
     """
 
-    marker: str = "curveProxy"
-    separator: str = "__"
-    curve: str = "scale.x"
     glb: str = "KHR_animation_pointer"
-    #: The channels a node's proxy carries (``render_effects``' tracks).
+    #: A node's channels (``render_effects``' tracks).
     node_channels: Tuple[str, ...] = ("visibility", "opacity", "highlight")
-    #: The channels a material's proxy carries (``render_effects``' materials):
-    #: the emission's weight, and the three channels of the tint its emission
-    #: color is multiplied by.
+    #: A material's channels (``render_effects``' materials): the emission's
+    #: weight, and the three channels of the tint its emission color is
+    #: multiplied by.
     material_channels: Tuple[str, ...] = ("emission", "tint_r", "tint_g", "tint_b")
     #: The channels read as steps (on at 1, off at 0), every key a cut.
     stepped: Tuple[str, ...] = ("visibility",)
 
     @property
     def channels(self) -> Tuple[str, ...]:
-        """Every channel that rides the transport, node channels first."""
+        """Every channel a curve animates, node channels first."""
         return self.node_channels + self.material_channels
 
     @property
@@ -1008,48 +993,32 @@ class Transport:
 
     @staticmethod
     def target_name(name: str) -> str:
-        """*name* -- a node or material as a record or a host names it -- as
-        the transport names a curve's target: its leaf, with no DAG path and
-        no namespace (``|grp|ns:Box`` -> ``Box``). A proxy is named by it
-        (:meth:`proxy_name`) and a curve is keyed by it (:meth:`parse`), so a
-        reader joins a record's target to its CURVE by it: a record names a
-        material as the delivery does, namespace included, and a node as its
-        host does. The leaf names a curve, never a node: two nodes may share
-        it (``a:Box``, ``b:Box``), and the node a curve plays on is its
-        proxy's parent (:meth:`join`)."""
+        """*name* -- a node or material as a record or a host names it -- by
+        its leaf, with no DAG path and no namespace (``|grp|ns:Box`` ->
+        ``Box``): how a reader keys a curve's target. The leaf names a curve,
+        never a node: two nodes may share it (``a:Box``, ``b:Box``), and the
+        node a curve plays on is the one :meth:`join` finds."""
         return str(name).split("|")[-1].split(":")[-1]
 
-    def join(
-        self,
-        name: str,
-        paths: Sequence[str],
-        carriers: Iterable[int] = (),
-    ) -> Tuple[List[int], str]:
-        """The node a record's track *name* plays on, among a file's nodes.
+    def join(self, name: str, paths: Sequence[str]) -> Tuple[List[int], str]:
+        """The node a record's target *name* plays on, among a file's nodes.
 
-        The one rule every reader and producer of a node channel shares: the
-        node is the PARENT of the track's curve proxy (``<leaf>__<channel>``,
-        :meth:`proxy_name`) wherever the file carries one -- *carriers*, the
-        indices of the nodes such a proxy sits under. Several carriers (two
-        proxies of one name) narrow to those the name states exactly, else to
-        those of its leaf. Only a track with no proxy falls back to its name,
-        by the one ladder every reader binds a name by (:meth:`NodeNames.resolve`:
-        exact, then the one name its leaf matches), a DAG path in the name
-        narrowing the nodes it names. Nodes sharing one name are one name
-        (glTF names are not unique: every one plays it); a tie between names
-        is never guessed: it is ``"ambiguous"``, which a reader says.
+        The one rule every reader of a node channel shares, the ladder every
+        reader binds a name by (:meth:`NodeNames.resolve`: exact, then the one
+        name its leaf matches), a DAG path in the name narrowing the nodes it
+        names. Nodes sharing one name are one name (glTF names are not
+        unique: every one plays it); a tie between names is never guessed: it
+        is ``"ambiguous"``, which a reader says.
 
         Parameters:
-            name: The track's node as the record names it (a host's name: a
-                leaf, a namespaced name or a DAG path).
+            name: The target as the record names it (a host's name: a leaf, a
+                namespaced name or a DAG path).
             paths: Every node of the file, by index, as its path from the root
                 (``"|grp|a:Box"``); a node's name alone is a one-step path.
-            carriers: The indices of the nodes a proxy of the track's sits
-                under.
 
         Returns:
-            ``(indices, status)``: *status* is ``"proxy"``, ``"exact"``,
-            ``"leaf"``, ``"ambiguous"`` or ``"absent"`` (no node).
+            ``(indices, status)``: *status* is ``"exact"``, ``"leaf"``,
+            ``"ambiguous"`` or ``"absent"`` (no node).
         """
         steps = [step for step in str(name or "").split("|") if step]
         if not steps:
@@ -1062,16 +1031,6 @@ class Transport:
         def named(index: int) -> str:
             return str(paths[index] or "").split("|")[-1]
 
-        carried = sorted({i for i in carriers if 0 <= i < len(paths)})
-        if carried:
-            if len(carried) == 1:
-                return carried, "proxy"
-            narrowed = [i for i in carried if exact(i)] or [
-                i for i in carried if self.target_name(paths[i]) == self.target_name(steps[-1])
-            ]
-            if narrowed and len({named(i) for i in narrowed}) == 1:
-                return narrowed, "proxy"
-            return [], "ambiguous"
         by_name: Dict[str, List[int]] = {}
         for index in range(len(paths)):
             if paths[index]:
@@ -1086,51 +1045,18 @@ class Transport:
             nodes = [i for i in nodes if exact(i)] or nodes
         return sorted(nodes), status
 
-    def proxy_name(self, target: str, channel: str) -> str:
-        """The proxy carrying *target*'s *channel*: ``<target>__<channel>``,
-        the target by :meth:`target_name` -- a child of the node it animates
-        for a node channel (its node is its proxy's parent, :meth:`join`), of
-        the export's carrier node for a material channel.
-
-        Raises:
-            ValueError: A channel the transport does not carry.
-        """
-        if channel not in self.channels:
-            raise ValueError(
-                f"{channel!r} is no transport channel; expected one of "
-                f"{', '.join(self.channels)}."
-            )
-        return f"{self.target_name(target)}{self.separator}{channel}"
-
-    def parse(self, name: str) -> Optional[Tuple[str, str]]:
-        """``(target, channel)`` a proxy named *name* carries, or ``None``
-        for a name no channel ends; the target by :meth:`target_name`."""
-        leaf = self.target_name(name)
-        target, sep, channel = leaf.rpartition(self.separator)
-        if not sep or not target or channel not in self.channels:
-            return None
-        return target, channel
-
     @property
     def text(self) -> str:
-        """The transport in one phrase, for the generated references."""
+        """The channels and the join in one phrase, for the generated references."""
         return (
-            f"An animated value rides, in an FBX, on a curve proxy per take: a "
-            f"transform named `<target>{self.separator}<channel>`, the target by "
-            f"its leaf name (no path, no namespace: a reader joins a record's node "
-            f"or material to its curve by that leaf), carrying the "
-            f"`{self.marker}` user property, whose `{self.curve}` holds the "
-            f"curve -- a child of the node for a node channel "
-            f"({', '.join(self.node_channels)}), of the export's carrier node "
-            f"for a material channel ({', '.join(self.material_channels)}). "
-            f"A node channel plays on its proxy's parent wherever the file "
-            f"carries the proxy; only a track with no proxy joins a node by "
-            f"name, the exact name first, then the one node of its leaf, a "
-            f"tie never guessed; "
-            f"{', '.join(self.stepped)} steps. In a GLB it rides on the property "
-            f"itself, per clip, through `{self.glb}` channels, presence as a "
-            f"stepped scale of the node. A record animating anything else "
-            f"states its own carrier in its assembly"
+            f"A render effect's curve animates a node's channel "
+            f"({', '.join(self.node_channels)}) or a material's "
+            f"({', '.join(self.material_channels)}), stated in the record per take; "
+            f"its target joins a node or a material by name, the exact name "
+            f"first, then the one of its leaf, a tie never guessed; "
+            f"{', '.join(self.stepped)} steps. In a GLB each curve also plays on "
+            f"the property itself, per clip, through `{self.glb}` channels, "
+            f"presence as a stepped scale of the node"
         )
 
 
@@ -1440,10 +1366,15 @@ class SceneRecords:
         # (a Unity-bridge FBX shipped the last export's events otherwise).
         kind=Kind.DERIVED,
         after=("animation",),
-        consumers=("unity", "glb"),
+        consumers=("unity", "glb", "usd"),
         shape=("pythontk.audio_utils.audio_record", "AudioRecord"),
         glb_verbatim=True,
-        usd="UsdMedia's SpatialAudio is the door when a consumer reads it",
+        usd=(
+            "a UsdMedia SpatialAudio prim per cue, written from the record: "
+            "'startTime' and 'endTime' the take's start plus the cue's 'time' "
+            "and 'stop' in timecodes, 'mediaOffset' its 'offset', "
+            "'onceFromStartToEnd'"
+        ),
         assembly=(
             "Each cue plays its 'sound' in its 'clip' -- the file's take of "
             "that name, or the file's one take when 'clip' is empty (a file "
@@ -1670,19 +1601,16 @@ class SceneRecords:
             "is the rest pose, and the takes play the joints' own keys."
         ),
     )
-    #: Version 2 (2026-11-05): the record names which nodes and materials
-    #: carry which animated channels and the colors their curves scale; the
-    #: curves themselves ride the transport (:attr:`TRANSPORT`), in the takes,
-    #: so they scope to clips by construction. v1's ramps (frames at the
-    #: record's 'fps', placed on a whole-timeline clip origin) are refused:
-    #: re-export. One layout, two containers: a GLB carries the record as it
-    #: stands, its curves as the clips' own pointer channels. (No file ever
-    #: carried another version under this key or 'visibility_tracks', so the
-    #: number is the next one.)
+    #: Version 3 (2026-12-06): the curves ride the record, one per channel
+    #: per take, in seconds from the take's start -- the same text in every
+    #: format, played by the take's clock; each format's own form (a GLB's
+    #: pointer channels, a USD's time samples) is written from it for tools
+    #: that are not ours. v2 (curves on FBX curve proxies) and v1 (ramps in
+    #: frames) are refused: re-export.
     VISIBILITY = RecordSpec(
         "render_effects",
         Scope.DELIVERABLE,
-        2,
+        3,
         owner="Render Effects",
         renamed_from=("visibility_tracks",),
         shape=(
@@ -1690,38 +1618,60 @@ class SceneRecords:
             "RenderEffectsRecord",
         ),
         description=(
-            "which nodes carry an animated render effect -- 'visibility', "
-            "'opacity', 'highlight' with its color stops 'highlight_color' and "
-            "'highlight_color_dim' -- and which materials an animated "
-            "'emission'; each curve rides the file's animated-value transport, "
-            "per clip"
+            "each animated render effect's curve per take -- a node's "
+            "'visibility', 'opacity' and 'highlight', a material's 'emission' "
+            "and tint -- and the settings they scale: a highlight's color "
+            "stops 'highlight_color' and 'highlight_color_dim', a material's "
+            "emission color, strength, tint and named states"
         ),
         kind=Kind.DERIVED,
         after=("animation",),
-        consumers=("unity", "glb", "verifier"),
+        consumers=("unity", "glb", "verifier", "usd"),
         # Narrowed by its producer alone (no ``nodes``): a material entry
         # names no node a reader could narrow it by.
         export_scoped=True,
         glb_verbatim=True,
+        usd=(
+            "time samples within each shot's range, written from the record: "
+            "each node's 'visibility' (its presence: visibility on and "
+            "opacity above 0) and each material's surface "
+            "'inputs:emissiveColor' (its color times strength, weight and "
+            "tint); 'opacity' and 'highlight' blends are the record's alone"
+        ),
         assembly=(
-            "Render effects over time, per 'tracks' entry on the subtree under "
-            "its 'node' and per 'materials' entry on every material of that "
-            "name, each channel it names a curve the file carries on its "
-            "animated-value transport, in each clip it plays in (a clip with "
-            "no curve for it holds the rest value). 'visibility' shows the "
-            "subtree at 1 and hides it at 0, stepped. 'opacity' is its "
-            "materials' alpha: a material keeps its authored alpha mode "
-            "(opaque, sorted, shadowed, writing depth) while its opacity is 1, "
-            "is blended only while its opacity is below 1, and its renderer is "
-            "hidden at 0. 'highlight' is a glow, blended from "
-            "'highlight_color_dim' (default black) at 0 to 'highlight_color' "
-            "(default white) at 1: while it is above 0 the material's emission "
-            "is the glow added to its uniform emission, and a mapped emission "
-            "is set aside for those moments only -- at rest the map is back. "
-            "'emission' is a material's emission weight, 0 to 1, scaling "
-            "'emission_color' times 'emission_strength' (the material's own "
-            "where absent), its map kept. In an FBX each curve is the "
-            "'<target>__<channel>' proxy's scale.x: transport, not content."
+            "Render effects over time: each 'curves' entry animates its "
+            "'channel' of its 'target' in the take its 'clip' names (the "
+            "file's take of that name; '' a file's one take), keyed in seconds "
+            "from the take's start, the time of the take that is playing, each "
+            "key's word the segment after it ('step' holds the value, "
+            "'linear' meets the next key), two keys at one time a jump. A "
+            "channel no curve of a take states holds its rest value there. "
+            "'visibility' shows the subtree under the node at 1 and hides it "
+            "at 0 (rest 1). 'opacity' is the subtree's materials' alpha (rest "
+            "1): a material keeps its authored alpha mode (opaque, sorted, "
+            "shadowed, writing depth) while its opacity is 1, is blended only "
+            "while its opacity is below 1, and its renderer is hidden at 0. "
+            "'highlight' is a glow (rest 0), blended from the node's "
+            "'highlight_color_dim' (default black) at 0 to its "
+            "'highlight_color' (default white) at 1: while it is above 0 the "
+            "material's emission is the glow added to its uniform emission, "
+            "and a mapped emission is set aside for those moments only -- at "
+            "rest the map is back. 'emission' is a material's emission weight, "
+            "0 to 1, scaling 'emission_color' times 'emission_strength' (the "
+            "material's own where absent), its map kept; 'tint_r', 'tint_g' "
+            "and 'tint_b' multiply its emission color (rest: the entry's "
+            "'tint', else white). A target joins a node or a material by name: "
+            "the exact name first, then the one of its leaf (after the last "
+            "':'), a tie never guessed. Each channel follows the takes in "
+            "play, a take a player holds at its last pose among them: where "
+            "takes blend, a continuous channel blends by their weights and "
+            "'visibility' follows the heavier; where no take in play states "
+            "it, it is at rest. "
+            "In a GLB the record rides as it stands, on the node "
+            "'data_export' as in the FBX, its curves also written as the "
+            "clips' own KHR_animation_pointer channels and, for "
+            "'visibility', KHR_node_visibility beside a stepped scale: for "
+            "other tools, never read back."
         ),
     )
     #: The lighting the scene was approved under, by section (``renderer``,

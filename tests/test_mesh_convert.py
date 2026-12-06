@@ -701,7 +701,8 @@ class TestFbxToGlb(unittest.TestCase):
         """The budget's census and the render effects' curves each parsed the
         input for the same curves -- 8 s apiece on a 133 MB Maya assembly
         (2026-10-04 review). One parse serves both: the effect reader is
-        handed it (a file with no curve proxy parses no further)."""
+        handed it, and so are the takes' clip offsets the record's curves
+        shift by (``_Fbx2Gltf._clip_offsets``)."""
         from test_export_verify import build_take_fbx
 
         src = build_take_fbx(
@@ -724,15 +725,19 @@ class TestFbxToGlb(unittest.TestCase):
             loads.append(args[0])
             return real_load(*args, **kwargs)
 
-        def read(fbx, bake_fps=None):
-            stamped.append((type(fbx), bake_fps))
-            return {}
+        from pythontk.file_utils.mesh_convert._fbx2gltf import _Fbx2Gltf
+
+        real_offsets = _Fbx2Gltf._clip_offsets
+
+        def read(self, fbx, rate):
+            stamped.append((type(fbx), rate))
+            return real_offsets(self, fbx, rate)
 
         with (
             patch.object(MeshConvert, "resolve_binary", return_value=self.fake_bin),
             patch("subprocess.run", side_effect=_run),
             patch.object(FbxFile, "load", side_effect=counted),
-            patch.object(MeshConvert, "render_effect_curves", side_effect=read),
+            patch.object(_Fbx2Gltf, "_clip_offsets", read),
         ):
             MeshConvert.fbx_to_glb(src, auto_install=False)
 
@@ -4566,12 +4571,12 @@ class TestRecordGate(unittest.TestCase):
         """In its version, a record its declared shape refuses is no record a
         reader reads either: the first problems are said, and how many more."""
         spec = SceneRecords.VISIBILITY
-        current = {"version": spec.version, "tracks": [{"node": "a", "channels": ["opacity"]}]}
+        current = {"version": spec.version, "tracks": [{"node": "a"}]}
         self.assertEqual(
             MeshConvert.glb_record(self._gltf(spec.key, current), spec),
             current,
         )
-        nameless = dict(current, tracks=[{"channels": ["opacity"]}] * 5)
+        nameless = dict(current, tracks=[{"highlight_color": [0.0, 0.0, 1.0]}] * 5)
         with self.assertLogs(self.LOGGER, level="WARNING") as logs:
             self.assertIsNone(
                 MeshConvert.glb_record(self._gltf(spec.key, nameless), spec)
@@ -4607,7 +4612,7 @@ class TestGlbRecord(unittest.TestCase):
     SPEC = SceneRecords.VISIBILITY
 
     def _record(self, node="a", **changes):
-        record = {"version": self.SPEC.version, "tracks": [{"node": node, "channels": ["opacity"]}]}
+        record = {"version": self.SPEC.version, "tracks": [{"node": node}]}
         record.update(changes)
         return record
 
@@ -4688,7 +4693,7 @@ class TestGlbRecord(unittest.TestCase):
         )
 
     def test_shape_false_holds_the_version_alone(self):
-        nameless = self._record(tracks=[{"channels": ["opacity"]}])
+        nameless = self._record(tracks=[{"highlight_color": [0.0, 0.0, 1.0]}])
         gltf = self._gltf(root=nameless)
         record, heard = self._read(gltf)
         self.assertIsNone(record)
@@ -8963,18 +8968,15 @@ class TestApplyGlbAnimations(unittest.TestCase):
 
 
 class TestGlbRenderEffects(unittest.TestCase):
-    """The ``render_effects`` record (v2) over the file's own curves.
+    """The ``render_effects`` record (v3): its curves, per take, played as
+    the GLB's channels.
 
-    The record names which nodes and materials carry which channels; each
-    curve rides the transport (``SceneRecords.TRANSPORT``): a curve proxy per
-    take in the FBX, read off the file (``MeshConvert.render_effect_curves``),
-    and per clip in the GLB. Measured 2026-11-05 on real Maya 2025 and Blender
-    5.1 exports: FBX2glTF 0.13.1 resamples every proxy on its 1/30 s grid
-    (steps become 1/30 s ramps, a sub-frame key and a take's last key are
-    lost) and drops a take's channel held at the node's static value, so the
-    pass never reads the converter's proxy channels. Curves here are injected
-    in that reader's shape: ``{clip: {(target, channel): [[t, value,
-    interpolation], ...]}}``, seconds from the clip's start.
+    Each curve becomes a channel of its take's clip: presence a STEP scale
+    and ``KHR_node_visibility``'s flag, a material value a
+    ``KHR_animation_pointer`` channel. The record's entries hold settings;
+    the curves say what plays. Curves here are given in the writers' shape
+    (``MeshConvert.record_curves``): ``{clip: {(target, channel): [[t,
+    value, interpolation], ...]}}``, seconds from the clip's start.
     """
 
     def setUp(self):
@@ -9062,9 +9064,10 @@ class TestGlbRenderEffects(unittest.TestCase):
         )
 
     @staticmethod
-    def _decoded(path, clip):
+    def _decoded(path, clip, flags=False):
         """``[(target, path, times, values, interpolation, extras)]`` of one
-        clip's channels (the fixture's stub left out); *target* is the node's
+        clip's channels (the fixture's stub left out, and each gate's
+        ``KHR_node_visibility`` flag unless *flags*); *target* is the node's
         name, or the pointer for a pointer channel."""
         with MeshConvert.open_glb(path) as edit:
             gltf, blob = edit.gltf, edit.bin_data
@@ -9076,7 +9079,10 @@ class TestGlbRenderEffects(unittest.TestCase):
                 view = views[accessor["bufferView"]]
                 start = view.get("byteOffset", 0)
                 raw = bytes(blob[start : start + view["byteLength"]])
-                flat = struct.unpack(f"<{len(raw) // 4}f", raw)
+                if accessor["componentType"] == 5121:  # UNSIGNED_BYTE
+                    flat = list(raw[: accessor["count"] * per])
+                else:
+                    flat = struct.unpack(f"<{len(raw) // 4}f", raw)
                 return [list(flat[i : i + per]) for i in range(0, len(flat), per)]
 
             out = []
@@ -9090,6 +9096,8 @@ class TestGlbRenderEffects(unittest.TestCase):
                     target = channel["target"]
                     if target["path"] == "pointer":
                         label = target["extensions"]["KHR_animation_pointer"]["pointer"]
+                        if label.endswith("/extensions/KHR_node_visibility/visible") and not flags:
+                            continue
                     else:
                         label = gltf["nodes"][target["node"]]["name"]
                     out.append(
@@ -9128,7 +9136,7 @@ class TestGlbRenderEffects(unittest.TestCase):
     def test_the_record_rides_the_glb_as_it_stands(self):
         """One layout, two containers: the GLB's root extras carry the record
         the FBX's carrier holds, unchanged."""
-        record = self._record([{"node": "BOX", "channels": ["visibility"]}])
+        record = self._record([{"node": "BOX"}])
         path = self._glb(record)
         with MeshConvert.open_glb(path) as edit:
             self.assertIn(SceneRecords.VISIBILITY.key, MeshConvert._carry_glb_records(edit.gltf))
@@ -9136,7 +9144,7 @@ class TestGlbRenderEffects(unittest.TestCase):
 
     # -------------------------------------------------------------- visibility
     def test_visibility_steps_from_its_curve_in_each_clip(self):
-        path = self._glb(self._record([{"node": "BOX", "channels": ["visibility"]}]))
+        path = self._glb(self._record([{"node": "BOX"}]))
         curves = {
             "ShotA": {("BOX", "visibility"): [[0.0, 1.0, "step"], [0.4, 0.0, "step"]]},
             "ShotB": {("BOX", "visibility"): [[0.0, 0.0, "step"], [0.25, 1.0, "step"]]},
@@ -9146,25 +9154,36 @@ class TestGlbRenderEffects(unittest.TestCase):
         self.assertEqual((label, kind, interp), ("BOX", "scale", "STEP"))
         self.assertEqual([round(t, 5) for t in times], [0.0, 0.4, 1.0])
         self.assertEqual([v[0] for v in values], [1.0, 0.0, 0.0])
+        # The same steps as KHR_node_visibility's flag, which a viewer that
+        # reads it plays without the scale: bytes, STEP, the node declaring it.
+        flag = [c for c in self._decoded(path, "ShotA", flags=True) if c[1] == "pointer"]
+        ((pointer, _k, flag_times, flag_values, flag_interp, _x),) = flag
+        self.assertEqual(pointer, "/nodes/1/extensions/KHR_node_visibility/visible")
+        self.assertEqual((flag_times, flag_interp), (times, "STEP"))
+        self.assertEqual(flag_values, [[1], [0], [0]])
+        gltf = self._gltf(path)
+        self.assertEqual(gltf["nodes"][1]["extensions"], {"KHR_node_visibility": {"visible": True}})
+        self.assertLessEqual({"KHR_node_visibility", EXTENSION_POINTER}, set(gltf["extensionsUsed"]))
+        self.assertNotIn("KHR_node_visibility", gltf.get("extensionsRequired") or [])
         ((_l, _k, times, values, _i, _x),) = self._decoded(path, "ShotB")
         self.assertEqual([round(t, 5) for t in times], [0.0, 0.25, 1.0])
         self.assertEqual([v[0] for v in values], [0.0, 1.0, 1.0])
 
     def test_a_clip_with_no_curve_for_a_node_costs_no_channel(self):
-        path = self._glb(self._record([{"node": "BOX", "channels": ["visibility"]}]))
+        path = self._glb(self._record([{"node": "BOX"}]))
         curves = {"ShotA": {("BOX", "visibility"): [[0.0, 1.0, "step"], [0.4, 0.0, "step"]]}}
         MeshConvert.apply_glb_visibility(path, curves=curves)
         self.assertEqual(self._decoded(path, "ShotB"), [])
 
     def test_a_curve_held_visible_through_a_clip_costs_no_channel(self):
-        path = self._glb(self._record([{"node": "BOX", "channels": ["visibility"]}]))
+        path = self._glb(self._record([{"node": "BOX"}]))
         curves = {"ShotA": {("BOX", "visibility"): [[0.0, 1.0, "step"], [1.0, 1.0, "step"]]}}
         self.assertIsNone(MeshConvert.apply_glb_visibility(path, curves=curves))
 
     def test_a_fade_hides_its_node_only_where_its_alpha_is_zero(self):
         """Opacity at 0 hides the renderer: the node is absent before a fade-in
         starts and after a fade-out ends, and present across both ramps."""
-        path = self._glb(self._record([{"node": "BOX", "channels": ["opacity"]}]))
+        path = self._glb(self._record([{"node": "BOX"}]))
         curves = {
             "ShotA": {
                 ("BOX", "opacity"): [
@@ -9187,7 +9206,7 @@ class TestGlbRenderEffects(unittest.TestCase):
     def test_a_fade_rides_the_alpha_lane_and_leaves_the_material_opaque(self):
         """Opaque at rest: the GLB keeps the material's authored alpha mode,
         and a reader blends it only while its alpha is below 1."""
-        path = self._glb(self._record([{"node": "BOX", "channels": ["opacity"]}]))
+        path = self._glb(self._record([{"node": "BOX"}]))
         curves = {"ShotA": {("BOX", "opacity"): [[0.0, 1.0, "linear"], [0.5, 0.0, "linear"]]}}
         summary = MeshConvert.apply_glb_fades(path, curves=curves)
         self.assertEqual(summary["by_channel"], {"opacity": 1})
@@ -9209,8 +9228,8 @@ class TestGlbRenderEffects(unittest.TestCase):
         path = self._glb(
             self._record(
                 [
-                    {"node": "BOX", "channels": ["opacity"]},
-                    {"node": "SIGN", "channels": ["highlight"]},
+                    {"node": "BOX"},
+                    {"node": "SIGN"},
                 ]
             )
         )
@@ -9237,7 +9256,7 @@ class TestGlbRenderEffects(unittest.TestCase):
         )
 
     def test_a_held_full_alpha_writes_nothing(self):
-        path = self._glb(self._record([{"node": "BOX", "channels": ["opacity"]}]))
+        path = self._glb(self._record([{"node": "BOX"}]))
         curves = {"ShotA": {("BOX", "opacity"): [[0.0, 1.0, "linear"], [1.0, 1.0, "linear"]]}}
         self.assertIsNone(MeshConvert.apply_glb_fades(path, curves=curves))
         self.assertEqual(len(self._gltf(path)["materials"]), 4, "no copy for no channel")
@@ -9245,7 +9264,7 @@ class TestGlbRenderEffects(unittest.TestCase):
     def test_a_stepped_segment_holds_until_its_next_key(self):
         """A pointer sampler is LINEAR, so a step is stated as a hold just
         before the key it cuts to -- the curve's own shape, not a ramp."""
-        path = self._glb(self._record([{"node": "BOX", "channels": ["opacity"]}]))
+        path = self._glb(self._record([{"node": "BOX"}]))
         curves = {"ShotA": {("BOX", "opacity"): [[0.0, 0.5, "step"], [0.5, 1.0, "linear"], [0.8, 0.0, "linear"]]}}
         MeshConvert.apply_glb_fades(path, curves=curves)
         ((_p, _k, times, values, _i, _x),) = self._decoded(path, "ShotA")
@@ -9264,7 +9283,6 @@ class TestGlbRenderEffects(unittest.TestCase):
                 [
                     {
                         "node": "SIGN",
-                        "channels": ["highlight"],
                         "highlight_color": [0.0, 0.5, 1.0],
                     }
                 ]
@@ -9338,7 +9356,7 @@ class TestGlbRenderEffects(unittest.TestCase):
         }
         for label, ramp in ramps.items():
             with self.subTest(ramp=label):
-                track = {"node": "SIGN", "channels": ["highlight"], "highlight_color": [0.1, 0.4, 1.0]}
+                track = {"node": "SIGN", "highlight_color": [0.1, 0.4, 1.0]}
                 path = self._glb(self._record([track]), name=f"hl_{label}.glb")
                 MeshConvert.apply_glb_fades(path, curves={"ShotA": {("SIGN", "highlight"): ramp}})
                 ((_p, _k, times, values, _i, extras),) = self._decoded(path, "ShotA")
@@ -9364,7 +9382,7 @@ class TestGlbRenderEffects(unittest.TestCase):
         self.assertEqual(emission([0.0, 0.0, 0.0], 0.5, ((1.0, 0.5, 0.0),)), [0.5, 0.25, 0.0])
 
     def test_a_highlight_over_a_uniform_emission_adds_to_it(self):
-        path = self._glb(self._record([{"node": "SCREEN", "channels": ["highlight"]}]))
+        path = self._glb(self._record([{"node": "SCREEN"}]))
         curves = {"ShotA": {("SCREEN", "highlight"): [[0.0, 0.0, "linear"], [0.5, 0.5, "linear"]]}}
         MeshConvert.apply_glb_fades(path, curves=curves)
         ((_p, _k, _t, values, _i, extras),) = self._decoded(path, "ShotA")
@@ -9382,7 +9400,6 @@ class TestGlbRenderEffects(unittest.TestCase):
                 materials=[
                     {
                         "material": "screen",
-                        "channels": ["emission"],
                         "emission_color": [1.0, 0.5, 0.0],
                         "emission_strength": 4.0,
                     }
@@ -9414,7 +9431,6 @@ class TestGlbRenderEffects(unittest.TestCase):
         key, a cut kept a cut. Added: 2026-11-24"""
         entry = {
             "material": "screen",
-            "channels": ["emission", "tint_r", "tint_g", "tint_b"],
             "emission_color": [1.0, 1.0, 1.0],
             "emission_strength": 2.0,
         }
@@ -9448,7 +9464,6 @@ class TestGlbRenderEffects(unittest.TestCase):
         track green. The tint multiplies every key."""
         entry = {
             "material": "screen",
-            "channels": ["emission"],
             "emission_color": [1.0, 1.0, 1.0],
             "emission_strength": 1.0,
             "tint": [0.0, 1.0, 0.0],
@@ -9465,7 +9480,6 @@ class TestGlbRenderEffects(unittest.TestCase):
         0.25; the product is sampled between keys where both move."""
         entry = {
             "material": "screen",
-            "channels": ["emission", "tint_r", "tint_g", "tint_b"],
             "emission_color": [1.0, 1.0, 1.0],
             "emission_strength": 1.0,
         }
@@ -9492,7 +9506,6 @@ class TestGlbRenderEffects(unittest.TestCase):
         2026-11-24"""
         entry = {
             "material": "screen",
-            "channels": ["tint_r", "tint_g", "tint_b"],
             "emission_color": [1.0, 1.0, 1.0],
             "emission_strength": 1.0,
             "tint": [0.0, 1.0, 0.0],
@@ -9512,32 +9525,27 @@ class TestGlbRenderEffects(unittest.TestCase):
         self.assertEqual(rounded[0], [0.0, 0.1, 0.0], "green at the material's own glow")
         self.assertEqual(rounded[-1], [0.1, 0.0, 0.0], "red")
 
-    def test_a_namespaced_target_joins_the_curve_its_proxy_carries(self):
+    def test_a_namespaced_target_joins_by_the_name_the_record_states(self):
         """The record names a material as the delivery does, namespace
         included (measured 2026-11-07, Maya 2025: a copy imported under ``ns``
-        reaches the FBX and the GLB as ``ns:panelMat_signal``), while its
-        curve is keyed by its proxy, which the transport names by the leaf
-        (``SceneRecords.TRANSPORT.target_name``). A node a host names with a
-        namespace (Blender keeps a ``ns:`` in an object's name) joins the same
-        way. Measured before: nothing was written, the curve keyed
-        ``screen`` never found for ``ns:screen``."""
+        reaches the FBX and the GLB as ``ns:panelMat_signal``), and its curve
+        by the same name. A node a host names with a namespace (Blender keeps
+        a ``ns:`` in an object's name) joins the same way
+        (``SceneRecords.TRANSPORT.join``)."""
         transport = SceneRecords.TRANSPORT
         self.assertEqual(transport.target_name("ns:screen"), "screen")
         self.assertEqual(transport.target_name("|grp|ns:BOX"), "BOX")
-        self.assertEqual(transport.parse("ns:screen__emission"), ("screen", "emission"))
-        self.assertEqual(transport.proxy_name("ns:screen", "emission"), "screen__emission")
         entry = {
             "material": "ns:screen",
-            "channels": ["emission"],
             "emission_color": [1.0, 0.5, 0.0],
             "emission_strength": 1.0,
         }
-        track = {"node": "ns:BOX", "channels": ["opacity"]}
+        track = {"node": "ns:BOX"}
         path = self._glb(self._record([track], materials=[entry]))
         curves = {
             "ShotA": {
-                (transport.target_name("ns:screen"), "emission"): [[0.0, 0.0, "linear"], [0.5, 1.0, "linear"]],
-                (transport.target_name("ns:BOX"), "opacity"): [[0.0, 1.0, "linear"], [0.5, 0.0, "linear"]],
+                ("ns:screen", "emission"): [[0.0, 0.0, "linear"], [0.5, 1.0, "linear"]],
+                ("ns:BOX", "opacity"): [[0.0, 1.0, "linear"], [0.5, 0.0, "linear"]],
             }
         }
         summary = MeshConvert.apply_glb_fades(path, curves=curves)
@@ -9546,31 +9554,21 @@ class TestGlbRenderEffects(unittest.TestCase):
         notes = [c[5]["render_effects"] for c in self._decoded(path, "ShotA")]
         self.assertIn({"channel": "emission", "material": "ns:screen"}, notes)
         self.assertIn({"channel": "opacity", "node": "ns:BOX"}, notes)
-        gated = self._glb(self._record([{"node": "ns:BOX", "channels": ["visibility"]}]), name="gate.glb")
+        gated = self._glb(self._record([{"node": "ns:BOX"}]), name="gate.glb")
         self.assertIsNotNone(
             MeshConvert.apply_glb_visibility(
-                gated, curves={"ShotA": {("BOX", "visibility"): [[0.0, 1.0, "step"], [0.4, 0.0, "step"]]}}
+                gated, curves={"ShotA": {("ns:BOX", "visibility"): [[0.0, 1.0, "step"], [0.4, 0.0, "step"]]}}
             )
         )
 
     # ---------------------------------------------- which node a curve plays on
-    def _twins_glb(self, record, proxy=True, name="twins.glb"):
-        """Two references of one box: ``a:box`` (whose child is the curve
-        proxy ``box__opacity``, marked, when *proxy*) and ``b:box``, each
-        wearing its own material; one clip."""
-        marker = SceneRecords.TRANSPORT.marker
+    def _twins_glb(self, record, name="twins.glb"):
+        """Two references of one box, ``a:box`` and ``b:box``, each wearing
+        its own material; one clip."""
         nodes = [
             {"name": "a:box", "mesh": 0},
             {"name": "b:box", "mesh": 1},
         ]
-        if proxy:
-            nodes[0]["children"] = [2]
-            nodes.append(
-                {
-                    "name": "box__opacity",
-                    "extras": {"fromFBX": {"userProperties": {marker: {"type": "eFbxBool", "value": 1}}}},
-                }
-            )
         nodes.append(
             {
                 "name": "data_export",
@@ -9606,7 +9604,9 @@ class TestGlbRenderEffects(unittest.TestCase):
         }
         return _write_glb_file(os.path.join(self.tmp, name), gltf, bin_chunk=b"\x00" * 16)
 
-    FADE_OUT = {"ShotA": {("box", "opacity"): [[0.0, 1.0, "linear"], [0.5, 0.0, "linear"]]}}
+    @staticmethod
+    def _fade_out(target):
+        return {"ShotA": {(target, "opacity"): [[0.0, 1.0, "linear"], [0.5, 0.0, "linear"]]}}
 
     def _animated(self, path):
         """``(faded material names, gated node names)`` in ShotA."""
@@ -9619,66 +9619,55 @@ class TestGlbRenderEffects(unittest.TestCase):
                 gated.add(label)
         return faded, gated
 
-    def test_a_node_is_its_proxys_parent_never_a_leaf_twin(self):
-        """Two references share the leaf ``box``; only ``a:box`` carries the
-        curve's proxy, so only ``a:box`` fades and is gated. Measured before:
-        the leaf join gave ``{'box': [0, 1]}`` and animated ``b:box`` with
-        ``a:box``'s fade. Added: 2026-11-08"""
-        path = self._twins_glb(self._record([{"node": "box", "channels": ["opacity"]}]))
-        self.assertIsNotNone(MeshConvert.apply_glb_visibility(path, curves=self.FADE_OUT))
-        self.assertIsNotNone(MeshConvert.apply_glb_fades(path, curves=self.FADE_OUT))
-        self.assertEqual(self._animated(path), ({"a_mat"}, {"a:box"}))
-
-    def test_the_proxys_parent_is_read_before_the_strip(self):
-        """The conversion strips the proxies before these passes run; the
-        parents read before it (``GlbFades.carriers``) still say which node
-        plays the curve. Added: 2026-11-08"""
-        path = self._twins_glb(self._record([{"node": "box", "channels": ["opacity"]}]))
-        with MeshConvert.open_glb(path) as edit:
-            carriers = GlbFades.carriers(edit.gltf)
-            self.assertEqual(carriers, {("box", "opacity"): ["|a:box"]})
-            MeshConvert.strip_glb_curve_proxies(edit)
-            MeshConvert.apply_glb_visibility(edit, curves=self.FADE_OUT, carriers=carriers)
-            MeshConvert.apply_glb_fades(edit, curves=self.FADE_OUT, carriers=carriers)
-        self.assertEqual(self._animated(path), ({"a_mat"}, {"a:box"}))
-
-    def test_with_no_proxy_a_shared_leaf_is_said_never_guessed(self):
-        """No proxy anywhere: the name ``box`` states neither node exactly and
-        its leaf names two, so nothing is written and the tie is said.
-        Added: 2026-11-08"""
-        path = self._twins_glb(
-            self._record([{"node": "box", "channels": ["opacity"]}]), proxy=False
-        )
+    def test_a_shared_leaf_is_said_never_guessed(self):
+        """The name ``box`` states neither node exactly and its leaf names
+        two, so nothing is written and the tie is said. Added: 2026-11-08"""
+        path = self._twins_glb(self._record([{"node": "box"}]))
+        fade = self._fade_out("box")
         with self.assertLogs("pythontk", level="WARNING") as logs:
-            self.assertIsNone(MeshConvert.apply_glb_visibility(path, curves=self.FADE_OUT))
-            self.assertIsNone(MeshConvert.apply_glb_fades(path, curves=self.FADE_OUT))
+            self.assertIsNone(MeshConvert.apply_glb_visibility(path, curves=fade))
+            self.assertIsNone(MeshConvert.apply_glb_fades(path, curves=fade))
         said = [line for line in logs.output if "never guessed" in line]
         self.assertEqual(len(said), 2, logs.output)
         self.assertEqual(self._animated(path), (set(), set()))
 
-    def test_with_no_proxy_the_exact_name_wins_over_its_leaf_twin(self):
-        """No proxy: a track naming ``b:box`` exactly plays on ``b:box``
-        alone, though ``a:box`` shares its leaf. Added: 2026-11-08"""
-        path = self._twins_glb(
-            self._record([{"node": "b:box", "channels": ["opacity"]}]), proxy=False
-        )
-        MeshConvert.apply_glb_visibility(path, curves=self.FADE_OUT)
-        MeshConvert.apply_glb_fades(path, curves=self.FADE_OUT)
+    def test_the_exact_name_wins_over_its_leaf_twin(self):
+        """A curve naming ``b:box`` exactly plays on ``b:box`` alone, though
+        ``a:box`` shares its leaf. Added: 2026-11-08"""
+        path = self._twins_glb(self._record([{"node": "b:box"}]))
+        MeshConvert.apply_glb_visibility(path, curves=self._fade_out("b:box"))
+        MeshConvert.apply_glb_fades(path, curves=self._fade_out("b:box"))
         self.assertEqual(self._animated(path), ({"b_mat"}, {"b:box"}))
 
+    def test_twins_sharing_a_leaf_each_play_their_own_curve(self):
+        """``a:box`` fades out and ``b:box`` in, both named by the record:
+        neither curve overwrites the other, though both share the leaf
+        ``box`` -- the record's curves go by the names it states
+        (``MeshConvert.record_curves``). Added: 2026-12-06"""
+        record = self._record()
+        record["curves"] = [
+            {"clip": "ShotA", "target": "a:box", "channel": "opacity", "keys": [[0.0, 1.0, "linear"], [0.5, 0.0, "linear"]]},
+            {"clip": "ShotA", "target": "b:box", "channel": "opacity", "keys": [[0.0, 0.0, "linear"], [0.5, 1.0, "linear"]]},
+        ]
+        path = self._twins_glb(record)
+        self.assertIsNotNone(MeshConvert.apply_glb_fades(path))
+        gltf = self._gltf(path)
+        alphas = {
+            gltf["materials"][int(label.split("/")[2])]["name"]: [round(v[3], 5) for v in values]
+            for label, kind, _t, values, _i, _x in self._decoded(path, "ShotA")
+            if kind == "pointer"
+        }
+        self.assertEqual(alphas, {"a_mat": [1.0, 0.0], "b_mat": [0.0, 1.0]})
+
     def test_the_transport_joins_a_track_by_the_one_rule(self):
-        """``SceneRecords.TRANSPORT.join``: the proxy's parent, else the exact
-        name, else a unique leaf; a tie never guessed. Added: 2026-11-08"""
+        """``SceneRecords.TRANSPORT.join``: the exact name, else a unique
+        leaf; a tie never guessed. Added: 2026-11-08"""
         join = SceneRecords.TRANSPORT.join
-        paths = ["|a:box", "|a:box|box__opacity", "|b:box", "|grp|crate"]
-        self.assertEqual(join("box", paths, [0]), ([0], "proxy"))
-        self.assertEqual(join("b:box", paths, [0]), ([0], "proxy"))
-        self.assertEqual(join("box", paths, [0, 2]), ([], "ambiguous"))
-        self.assertEqual(join("b:box", paths, [0, 2]), ([2], "proxy"))
+        paths = ["|a:box", "|b:box", "|grp|crate"]
         self.assertEqual(join("box", paths), ([], "ambiguous"))
         self.assertEqual(join("a:box", paths), ([0], "exact"))
-        self.assertEqual(join("|grp|ns:crate", paths), ([3], "leaf"))
-        self.assertEqual(join("grp|crate", paths), ([3], "exact"))
+        self.assertEqual(join("|grp|ns:crate", paths), ([2], "leaf"))
+        self.assertEqual(join("grp|crate", paths), ([2], "exact"))
         self.assertEqual(join("gone", paths), ([], "absent"))
         # Nodes sharing one name are one name: glTF names are not unique.
         twins = ["|g1|prop", "|g2|prop", "|g3|ns:prop"]
@@ -9686,38 +9675,9 @@ class TestGlbRenderEffects(unittest.TestCase):
         self.assertEqual(join("g2|prop", twins), ([1], "exact"))
         self.assertEqual(join("x:prop", twins[:2]), ([0, 1], "leaf"))
         self.assertEqual(join("x:prop", twins), ([], "ambiguous"))
-        # Carriers the name states none of exactly narrow by its leaf, as the
-        # name alone would (measured before: ambiguous with the carriers,
-        # ([0, 2], "leaf") without them).
-        spaced = ["|g1|ns:prop", "|g1|ns:prop|prop__opacity", "|g2|ns:prop", "|g2|ns:prop|prop__opacity"]
-        self.assertEqual(join("prop", spaced), ([0, 2], "leaf"))
-        self.assertEqual(join("prop", spaced, [0, 2]), ([0, 2], "proxy"))
-        self.assertEqual(join("prop", ["|a:prop", "|b:prop"], [0, 1]), ([], "ambiguous"))
-
-    def test_a_preview_overlay_joins_by_the_transports_name(self):
-        """The animation-off path (a push with no take: the host's curves,
-        stated as the build's overlay) keys its curves the transport's way
-        too, whatever spelling the host handed it."""
-        record = self._record(
-            materials=[{"material": "ns:screen", "channels": ["emission"], "emission_color": [1.0, 0.5, 0.0]}]
-        )
-        path = self._glb(record)
-        overlay = MeshConvert.effect_preview_curves(
-            [{"target": "ns:screen", "channel": "emission", "keys": [[0, 0.0], [15, 1.0]]}],
-            start=0,
-            fps=30.0,
-        )
-        with MeshConvert.open_glb(path) as edit:
-            edit.gltf["nodes"][-1]["extras"]["fromFBX"]["userProperties"][
-                MeshConvert.EFFECT_PREVIEW_KEY
-            ] = {"type": "eFbxString", "value": json.dumps(overlay[MeshConvert.EFFECT_PREVIEW_KEY])}
-            edit.dirty = True
-            curves = MeshConvert.take_preview_curves(edit.gltf)
-        self.assertEqual({key for by_target in curves.values() for key in by_target}, {("screen", "emission")})
-        self.assertIsNotNone(MeshConvert.apply_glb_fades(path, curves=curves))
 
     def test_a_second_pass_writes_nothing(self):
-        path = self._glb(self._record([{"node": "BOX", "channels": ["opacity", "visibility"]}]))
+        path = self._glb(self._record([{"node": "BOX"}]))
         curves = {
             "ShotA": {
                 ("BOX", "opacity"): [[0.0, 1.0, "linear"], [0.5, 0.0, "linear"]],
@@ -9730,12 +9690,14 @@ class TestGlbRenderEffects(unittest.TestCase):
         self.assertIsNone(MeshConvert.apply_glb_fades(path, curves=curves))
         self.assertEqual(self._gltf(path), before)
 
-    def test_a_curve_the_record_does_not_name_is_not_written(self):
-        """The record is what a file says it carries: a proxy curve beside it
-        for a channel it does not name plays nowhere."""
-        path = self._glb(self._record([{"node": "BOX", "channels": ["visibility"]}]))
-        curves = {"ShotA": {("BOX", "opacity"): [[0.0, 1.0, "linear"], [0.5, 0.0, "linear"]]}}
+    def test_a_curve_on_a_channel_no_writer_knows_is_not_written(self):
+        """A channel the transport does not carry plays nowhere, and its
+        target gets no copy."""
+        path = self._glb(self._record([{"node": "BOX"}]))
+        curves = {"ShotA": {("BOX", "wobble"): [[0.0, 1.0, "linear"], [0.5, 0.0, "linear"]]}}
+        self.assertIsNone(MeshConvert.apply_glb_visibility(path, curves=curves))
         self.assertIsNone(MeshConvert.apply_glb_fades(path, curves=curves))
+        self.assertEqual(len(self._gltf(path)["materials"]), 4)
 
     # ------------------------------------------- ported from the v1 classes
     def _edited(self, path, change):
@@ -9747,7 +9709,7 @@ class TestGlbRenderEffects(unittest.TestCase):
     GATE = {"ShotA": {("BOX", "visibility"): [[0.0, 1.0, "step"], [0.4, 0.0, "step"]]}}
 
     def test_a_keyed_node_missing_from_the_export_is_reported(self):
-        path = self._glb(self._record([{"node": "GONE", "channels": ["visibility"]}]))
+        path = self._glb(self._record([{"node": "GONE"}]))
         curves = {"ShotA": {("GONE", "visibility"): self.GATE["ShotA"][("BOX", "visibility")]}}
         with self.assertLogs("pythontk", level="WARNING") as logs:
             self.assertIsNone(MeshConvert.apply_glb_visibility(path, curves=curves))
@@ -9761,7 +9723,7 @@ class TestGlbRenderEffects(unittest.TestCase):
                 {"sampler": 0, "target": {"node": 1, "path": "scale"}}
             )
 
-        path = self._edited(self._glb(self._record([{"node": "BOX", "channels": ["visibility"]}])), scaled)
+        path = self._edited(self._glb(self._record([{"node": "BOX"}])), scaled)
         with self.assertLogs("pythontk", level="WARNING") as logs:
             self.assertIsNone(MeshConvert.apply_glb_visibility(path, curves=self.GATE))
         self.assertTrue(any("already carry a scale animation" in line for line in logs.output))
@@ -9770,7 +9732,7 @@ class TestGlbRenderEffects(unittest.TestCase):
         def baked(gltf):
             gltf["nodes"][1]["matrix"] = [1.0, 0, 0, 0, 0, 1.0, 0, 0, 0, 0, 1.0, 0, 0, 0, 0, 1.0]
 
-        path = self._edited(self._glb(self._record([{"node": "BOX", "channels": ["visibility"]}])), baked)
+        path = self._edited(self._glb(self._record([{"node": "BOX"}])), baked)
         with self.assertLogs("pythontk", level="WARNING") as logs:
             self.assertIsNone(MeshConvert.apply_glb_visibility(path, curves=self.GATE))
         self.assertTrue(any("baked matrix" in line for line in logs.output))
@@ -9779,7 +9741,7 @@ class TestGlbRenderEffects(unittest.TestCase):
         def sized(gltf):
             gltf["nodes"][1]["scale"] = [0.5, 2.0, 0.5]
 
-        path = self._edited(self._glb(self._record([{"node": "BOX", "channels": ["visibility"]}])), sized)
+        path = self._edited(self._glb(self._record([{"node": "BOX"}])), sized)
         MeshConvert.apply_glb_visibility(path, curves=self.GATE)
         ((_l, _k, _t, values, _i, _x),) = self._decoded(path, "ShotA")
         self.assertEqual(values[0], [0.5, 2.0, 0.5])
@@ -9788,7 +9750,7 @@ class TestGlbRenderEffects(unittest.TestCase):
     def test_keys_sharing_an_instant_resolve_to_the_later(self):
         """A cut on one instant: the later key is the state from it on, and
         the sampler's times still strictly increase."""
-        path = self._glb(self._record([{"node": "BOX", "channels": ["visibility"]}]))
+        path = self._glb(self._record([{"node": "BOX"}]))
         curves = {
             "ShotA": {
                 ("BOX", "visibility"): [
@@ -9810,7 +9772,7 @@ class TestGlbRenderEffects(unittest.TestCase):
         def shared(gltf):
             gltf["nodes"][2]["mesh"] = 1
 
-        path = self._edited(self._glb(self._record([{"node": "BOX", "channels": ["opacity"]}])), shared)
+        path = self._edited(self._glb(self._record([{"node": "BOX"}])), shared)
         curves = {"ShotA": {("BOX", "opacity"): [[0.0, 1.0, "linear"], [0.5, 0.0, "linear"]]}}
         MeshConvert.apply_glb_fades(path, curves=curves)
         gltf = self._gltf(path)
@@ -9829,7 +9791,7 @@ class TestGlbRenderEffects(unittest.TestCase):
             gltf["nodes"].insert(5, {"name": "LEG_A", "mesh": 5})
             gltf["nodes"].insert(6, {"name": "LEG_B", "mesh": 5})
 
-        path = self._edited(self._glb(self._record([{"node": "BOX", "channels": ["opacity"]}])), instanced)
+        path = self._edited(self._glb(self._record([{"node": "BOX"}])), instanced)
         curves = {"ShotA": {("BOX", "opacity"): [[0.0, 1.0, "linear"], [0.5, 0.0, "linear"]]}}
         summary = MeshConvert.apply_glb_fades(path, curves=curves)
         self.assertEqual(summary["materials"], 1)
@@ -9841,12 +9803,12 @@ class TestGlbRenderEffects(unittest.TestCase):
         def locator(gltf):
             gltf["nodes"].insert(5, {"name": "LOC"})
 
-        path = self._edited(self._glb(self._record([{"node": "LOC", "channels": ["opacity"]}])), locator)
+        path = self._edited(self._glb(self._record([{"node": "LOC"}])), locator)
         curves = {"ShotA": {("LOC", "opacity"): [[0.0, 1.0, "linear"], [0.5, 0.0, "linear"]]}}
         self.assertIsNone(MeshConvert.apply_glb_fades(path, curves=curves))
 
     def test_a_partial_alpha_held_through_a_clip_is_written(self):
-        path = self._glb(self._record([{"node": "BOX", "channels": ["opacity"]}]))
+        path = self._glb(self._record([{"node": "BOX"}]))
         curves = {"ShotA": {("BOX", "opacity"): [[0.0, 0.4, "linear"], [1.0, 0.4, "linear"]]}}
         MeshConvert.apply_glb_fades(path, curves=curves)
         ((_p, _k, _t, values, _i, _x),) = self._decoded(path, "ShotA")
@@ -9856,8 +9818,8 @@ class TestGlbRenderEffects(unittest.TestCase):
         path = self._glb(
             self._record(
                 [
-                    {"node": "SCREEN", "channels": ["highlight"]},
-                    {"node": "PANEL", "channels": ["highlight"], "highlight_color_dim": [0.2, 0.0, 0.0]},
+                    {"node": "SCREEN"},
+                    {"node": "PANEL", "highlight_color_dim": [0.2, 0.0, 0.0]},
                 ]
             )
         )
@@ -9874,7 +9836,6 @@ class TestGlbRenderEffects(unittest.TestCase):
                 [
                     {
                         "node": "SCREEN",
-                        "channels": ["highlight"],
                         "highlight_color": [0.0, 0.0, 0.8],
                         "highlight_color_dim": [0.4, 0.0, 0.0],
                     }
@@ -9890,7 +9851,7 @@ class TestGlbRenderEffects(unittest.TestCase):
         )
 
     def test_a_fade_and_a_highlight_on_one_node_share_one_copy(self):
-        path = self._glb(self._record([{"node": "BOX", "channels": ["opacity", "highlight"]}]))
+        path = self._glb(self._record([{"node": "BOX"}]))
         curves = {
             "ShotA": {
                 ("BOX", "opacity"): [[0.0, 1.0, "linear"], [0.5, 0.0, "linear"]],
@@ -9904,7 +9865,7 @@ class TestGlbRenderEffects(unittest.TestCase):
     def test_a_channel_added_after_the_first_pass_is_still_written(self):
         """Guarded per pointer and clip, never per file: a highlight added to a
         node faded on an earlier pass is written on the same copy."""
-        path = self._glb(self._record([{"node": "BOX", "channels": ["opacity", "highlight"]}]))
+        path = self._glb(self._record([{"node": "BOX"}]))
         fade = {"ShotA": {("BOX", "opacity"): [[0.0, 1.0, "linear"], [0.5, 0.0, "linear"]]}}
         MeshConvert.apply_glb_fades(path, curves=fade)
         both = {"ShotA": {**fade["ShotA"], ("BOX", "highlight"): [[0.0, 0.0, "linear"], [0.5, 1.0, "linear"]]}}
@@ -9912,124 +9873,37 @@ class TestGlbRenderEffects(unittest.TestCase):
         self.assertEqual(summary["by_channel"], {"highlight": 1})
         self.assertEqual(len(self._gltf(path)["materials"]), 5)
 
-    # ------------------------------------------------------------- the reader
-    def test_the_curves_are_read_off_the_fbx_per_take(self):
-        """Each proxy's scale.x, per take, from the clip's t=0: the take's
-        first key floored to the converter's bake grid (measured on FBX2glTF
-        0.13.1: ShotA keyed from 1/24 s opens on 1/30 s). A node proxy rides
-        its node; a material proxy the carrier; a model without the marker,
-        or a channel the transport does not carry, is no curve."""
-        from test_fbx_media import build_curve_fbx, CONSTANT, LINEAR, USER
-
-        def keys(pairs, flag):
-            return {
-                "keys": pairs,
-                "flags": [flag | USER] * len(pairs),
-                "data": [(0.0, 0.0, 0.0, 0.0)] * len(pairs),
-            }
-
-        scale = "Lcl Scaling"
-        path = build_curve_fbx(
-            os.path.join(self.tmp, "proxies.fbx"),
-            {
-                "ShotA": {
-                    ("SIGN__opacity", scale, "d|X"): keys([(1.25, 1.0), (10, 0.0)], LINEAR),
-                    ("SIGN__visibility", scale, "d|X"): keys([(1.25, 1.0), (6, 0.0)], CONSTANT),
-                    ("screen__emission", scale, "d|X"): keys([(3, 0.0), (12, 1.0)], LINEAR),
-                    ("SIGN", scale, "d|X"): keys([(1.25, 1.0), (12, 2.0)], LINEAR),
-                    ("SIGN__wobble", scale, "d|X"): keys([(1.25, 1.0), (12, 2.0)], LINEAR),
-                },
-                "ShotB": {
-                    ("SIGN__opacity", scale, "d|X"): keys([(30, 0.0), (45, 1.0)], LINEAR),
-                },
-            },
-            user={
-                SceneRecords.TRANSPORT.marker: {
-                    "SIGN__opacity": 1,
-                    "SIGN__visibility": 1,
-                    "screen__emission": 1,
-                    "SIGN__wobble": 1,
-                }
-            },
-            parents={
-                "SIGN__opacity": "SIGN",
-                "SIGN__visibility": "SIGN",
-                "SIGN__wobble": "SIGN",
-            },
-        )
-        curves = MeshConvert.render_effect_curves(path, bake_fps=30.0)
-        self.assertEqual(set(curves), {"ShotA", "ShotB"})
-        self.assertEqual(
-            set(curves["ShotA"]),
-            {("SIGN", "opacity"), ("SIGN", "visibility"), ("screen", "emission")},
-        )
-        # ShotA's first key, frame 1.25 at 30 fps, floors to frame 1.
-        opacity = [[round(t, 5), v, i] for t, v, i in curves["ShotA"][("SIGN", "opacity")]]
-        self.assertEqual(opacity, [[round(0.25 / 30, 5), 1.0, "linear"], [round(9 / 30, 5), 0.0, "linear"]])
-        self.assertEqual([k[2] for k in curves["ShotA"][("SIGN", "visibility")]], ["step", "step"])
-        self.assertEqual([round(k[0], 5) for k in curves["ShotB"][("SIGN", "opacity")]], [0.0, 0.5])
-
-    def test_a_smooth_segment_is_sampled_at_the_files_rate(self):
-        """A cubic segment reaches the pass as the curve's own values at each
-        of the file's frames inside it (``FbxFile.take_samplers``), linear
-        between: the pass's samplers are LINEAR, and a chord is not the curve."""
-        from test_fbx_media import CUBIC, FRAME, USER, build_curve_fbx, packed_weights
-
-        path = build_curve_fbx(
-            os.path.join(self.tmp, "smooth.fbx"),
-            {
-                "ShotA": {
-                    ("BOX__opacity", "Lcl Scaling", "d|X"): {
-                        "keys": [(0, 0.0), (4, 1.0)],
-                        "flags": [CUBIC | USER] * 2,
-                        "data": [(0.0, 0.0, packed_weights(), 0.0)] * 2,
-                    }
-                }
-            },
-            user={SceneRecords.TRANSPORT.marker: {"BOX__opacity": 1}},
-        )
-        keys = MeshConvert.render_effect_curves(path, bake_fps=30.0)["ShotA"][("BOX", "opacity")]
-        self.assertEqual([round(k[0] * 30, 4) for k in keys], [0, 1, 2, 3, 4])
-        self.assertEqual({k[2] for k in keys}, {"linear"})
-        ((sample,),) = [
-            list(c.values()) for c in FbxFile.load(path).take_samplers(("Lcl Scaling",)).values()
-        ]
-        self.assertEqual(
-            [round(k[1], 5) for k in keys], [round(sample(f * FRAME), 5) for f in range(5)]
-        )
-        self.assertTrue(0.0 < keys[1][1] < 0.25, "eased, not the chord's 0.25")
-
     # ---------------------------------------------------------------- preview
-    def test_a_preview_states_its_effect_in_seconds_beside_the_record(self):
-        overlay = MeshConvert.effect_preview_channels(
+    def test_a_preview_states_its_effect_as_a_record_of_one_take(self):
+        """A panel's preview is a v3 record like any write's: its ramp in
+        seconds, on the file's one take (``""``), no shots."""
+        preview = MeshConvert.effect_preview_channels(
             ["SIGN"], "highlight", [[0, 0.0], [15, 1.0]], colors=[[0, 1, 0], None], fps=30.0
         )
-        record = overlay[SceneRecords.VISIBILITY.key]
+        record = preview[SceneRecords.VISIBILITY.key]
         self.assertEqual(SceneRecords.problems(SceneRecords.VISIBILITY, record), [])
         self.assertEqual(
-            record["tracks"], [{"node": "SIGN", "channels": ["highlight"], "highlight_color": [0.0, 1.0, 0.0]}]
+            record["tracks"], [{"node": "SIGN", "highlight_color": [0.0, 1.0, 0.0]}]
         )
-        self.assertIsNone(overlay[SceneRecords.SHOTS.key])
-        preview = overlay[MeshConvert.EFFECT_PREVIEW_KEY]
         self.assertEqual(
-            preview["curves"],
-            [{"target": "SIGN", "channel": "highlight", "keys": [[0.0, 0.0], [0.5, 1.0]]}],
+            record["curves"],
+            [{"clip": "", "target": "SIGN", "channel": "highlight", "keys": [[0.0, 0.0, "linear"], [0.5, 1.0, "linear"]]}],
         )
+        self.assertIsNone(preview[SceneRecords.SHOTS.key])
 
-    def test_a_preview_plays_in_a_file_with_no_clip(self):
-        """The preview's curves are the build's when it states them: a file
-        exported with no animation (the WebXR push's default) gets one clip
-        for them, and the preview leaves nothing of itself on the carrier."""
-        path = self._glb(None, clips=())
-        overlay = MeshConvert.effect_preview_channels(["SIGN"], "highlight", [[0, 0.0], [15, 1.0]], fps=30.0)
+    def test_a_record_of_one_take_plays_in_a_file_with_no_clip(self):
+        """A file exported with no animation (the WebXR push's default) gets
+        one clip for the record's one take, held to its last key
+        (``_Visibility.record_clips``)."""
+        record = MeshConvert.effect_preview_channels(["SIGN"], "highlight", [[0, 0.0], [15, 1.0]], fps=30.0)[
+            SceneRecords.VISIBILITY.key
+        ]
+        path = self._glb(record, clips=())
         with MeshConvert.open_glb(path) as edit:
-            MeshConvert.overlay_data_export(edit.gltf, overlay)
-            curves = MeshConvert.take_preview_curves(edit.gltf)
-            self.assertIsNone(
-                MeshConvert.data_export_channel(edit.gltf, MeshConvert.EFFECT_PREVIEW_KEY)
-            )
+            curves, made = MeshConvert._visibility.record_clips(edit.gltf, MeshConvert.record_curves(record))
             edit.dirty = True
         self.assertEqual(set(curves), {MeshConvert.DEFAULT_CLIP_NAME})
+        self.assertEqual(made, {MeshConvert.DEFAULT_CLIP_NAME: 0.5})
         MeshConvert.apply_glb_fades(path, curves=curves)
         (channel,) = self._decoded(path, MeshConvert.DEFAULT_CLIP_NAME)
         self.assertEqual(channel[0], "/materials/0/emissiveFactor")
@@ -10053,8 +9927,6 @@ class TestFadeClonesInTheConversion(unittest.TestCase):
     it -- opaque at rest, no channel writes BLEND (2026-11-05).
     """
 
-    CURVES = {"Take 001": {("BODY", "opacity"): [[0.0, 1.0, "linear"], [0.5, 0.0, "linear"]]}}
-
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="meshconvert_fadeorder_")
         self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
@@ -10065,7 +9937,15 @@ class TestFadeClonesInTheConversion(unittest.TestCase):
         props = {
             SceneRecords.VISIBILITY.key: {
                 "version": SceneRecords.VISIBILITY.version,
-                "tracks": [{"node": "BODY", "channels": ["opacity"]}],
+                "tracks": [{"node": "BODY"}],
+                "curves": [
+                    {
+                        "clip": "Take 001",
+                        "target": "BODY",
+                        "channel": "opacity",
+                        "keys": [[0.0, 1.0, "linear"], [0.5, 0.0, "linear"]],
+                    }
+                ],
             }
         }
         if materials_record is not None:
@@ -10128,7 +10008,6 @@ class TestFadeClonesInTheConversion(unittest.TestCase):
         with (
             unittest.mock.patch.object(MeshConvert, "resolve_binary", return_value="FBX2glTF"),
             unittest.mock.patch("subprocess.run", side_effect=_run),
-            unittest.mock.patch.object(MeshConvert, "render_effect_curves", return_value=self.CURVES),
         ):
             out = MeshConvert.fbx_to_glb(
                 src, overwrite=True, prompt=False, lightmaps=False, report=report
@@ -10160,7 +10039,6 @@ class TestFadeClonesInTheConversion(unittest.TestCase):
             unittest.mock.patch.object(
                 MeshConvert, "_write_glb_handoff", side_effect=TypeError("boom")
             ),
-            unittest.mock.patch.object(MeshConvert, "render_effect_curves", return_value=self.CURVES),
             self.assertLogs("pythontk", level="WARNING") as caught,
         ):
             out = MeshConvert.fbx_to_glb(
@@ -10390,8 +10268,15 @@ class TestFbxToGlbReport(unittest.TestCase):
                 "tracks": [
                     {
                         "node": "HL",
-                        "channels": ["highlight"],
                         "highlight_color": [0.2, 0.5, 1.0],
+                    }
+                ],
+                "curves": [
+                    {
+                        "clip": "Shot_1",
+                        "target": "HL",
+                        "channel": "highlight",
+                        "keys": [[0.0, 0.0, "linear"], [0.5, 1.0, "linear"]],
                     }
                 ],
             },
@@ -10435,9 +10320,7 @@ class TestFbxToGlbReport(unittest.TestCase):
         converted = _write_glb_file(
             os.path.join(self.tmp, "hl.glb"), gltf, bin_chunk=b"\x00" * 4
         )
-        curves = {"Shot_1": {("HL", "highlight"): [[0.0, 0.0, "linear"], [0.5, 1.0, "linear"]]}}
-        with patch.object(MeshConvert, "render_effect_curves", return_value=curves):
-            out = self._convert(converted)
+        out = self._convert(converted)
         read = MeshConvert._read_glb(out).gltf
         texture = read["materials"][0]["emissiveTexture"]["index"]
         self.assertIn(read["textures"][texture]["source"], range(len(read["images"])))
@@ -10450,75 +10333,37 @@ class TestFbxToGlbReport(unittest.TestCase):
         )
 
 
-class TestCurveProxyStrip(unittest.TestCase):
-    """``strip_glb_curve_proxies``: a proxy leaves with everything only it
-    read -- its channels, their samplers, their accessors and BIN bytes -- so
-    no pass after it reads a span the file no longer plays. Measured before:
-    the samplers stayed, so a clip whose surviving channel ends at 1 ms read
-    the proxy's 4 s span (``_animation_time_span``) and was never held to its
-    take. Added: 2026-11-07"""
+class TestGlbNodeRemoval(unittest.TestCase):
+    """``_remove_glb_nodes``: a node leaves with everything only it read --
+    its channels, their samplers, their accessors -- so no pass after it
+    reads a span the file no longer plays; a pointer channel goes with the
+    node it points into, and one into a node that stays is renumbered.
+    Added: 2026-11-07"""
 
-    def setUp(self):
-        self.tmp = tempfile.mkdtemp(prefix="meshconvert_strip_")
-        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+    def test_a_pointer_into_a_removed_node_goes_and_one_into_a_kept_node_follows_it(self):
+        """``KHR_node_visibility``'s flag rides a pointer channel naming its
+        node by index: removing a node takes its flag and renumbers the rest.
+        Added: 2026-12-06"""
 
-    def _glb(self):
-        floats = [
-            [0.0, 0.001],  # 0: the surviving channel's times
-            [0.0, 0.0, 0.0, 1.0, 0.0, 0.0],  # 1: its translations
-            [0.0, 2.0, 4.0],  # 2: the proxy's times, the whole take
-            [0.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.0, 1.0, 1.0],  # 3: its scale curve
-        ]
-        blob, views = b"", []
-        for values in floats:
-            views.append({"buffer": 0, "byteOffset": len(blob), "byteLength": 4 * len(values)})
-            blob += struct.pack(f"<{len(values)}f", *values)
-        marker = {MeshConvert.CURVE_PROXY_MARKER: {"type": "eBool", "value": 1}}
+        def flag(node):
+            pointer = f"/nodes/{node}/extensions/KHR_node_visibility/visible"
+            return {"path": "pointer", "extensions": {"KHR_animation_pointer": {"pointer": pointer}}}
+
         gltf = {
-            "asset": {"version": "2.0"},
-            "nodes": [
-                {"name": "PANEL", "children": [1]},
-                {"name": "PANEL__opacity", "extras": {"fromFBX": {"userProperties": marker}}},
-            ],
-            "scenes": [{"nodes": [0]}],
-            "scene": 0,
-            "bufferViews": views,
-            "accessors": [
-                {"bufferView": 0, "componentType": 5126, "count": 2, "type": "SCALAR", "min": [0.0], "max": [0.001]},
-                {"bufferView": 1, "componentType": 5126, "count": 2, "type": "VEC3"},
-                {"bufferView": 2, "componentType": 5126, "count": 3, "type": "SCALAR", "min": [0.0], "max": [4.0]},
-                {"bufferView": 3, "componentType": 5126, "count": 3, "type": "VEC3"},
-            ],
+            "nodes": [{"name": "data_export"}, {"name": "GONE"}, {"name": "BOX"}],
+            "accessors": [{"min": [0.0], "max": [1.0]}, {}, {"min": [0.0], "max": [2.0]}, {}],
             "animations": [
                 {
-                    "name": "ShotA",
-                    "samplers": [{"input": 2, "output": 3}, {"input": 0, "output": 1}],
-                    "channels": [
-                        {"sampler": 0, "target": {"node": 1, "path": "scale"}},
-                        {"sampler": 1, "target": {"node": 0, "path": "translation"}},
-                    ],
+                    "name": "A",
+                    "samplers": [{"input": 0, "output": 1}, {"input": 2, "output": 3}],
+                    "channels": [{"sampler": 0, "target": flag(1)}, {"sampler": 1, "target": flag(2)}],
                 }
             ],
-            "buffers": [{"byteLength": len(blob)}],
         }
-        return _write_glb_file(os.path.join(self.tmp, "strip.glb"), gltf, bin_chunk=blob)
-
-    def test_a_stripped_proxy_takes_its_sampler_accessors_and_bytes(self):
-        path = self._glb()
-        before = os.path.getsize(path)
-        self.assertEqual(MeshConvert.strip_glb_curve_proxies(path), ["PANEL__opacity"])
-        self.assertLess(os.path.getsize(path), before - 48, "the proxy's 48 BIN bytes went")
-        with MeshConvert.open_glb(path) as edit:
-            (clip,) = edit.gltf["animations"]
-            self.assertEqual(
-                [(c["sampler"], c["target"]) for c in clip["channels"]],
-                [(0, {"node": 0, "path": "translation"})],
-            )
-            self.assertEqual(clip["samplers"], [{"input": 0, "output": 1}], "the proxy's sampler went")
-            self.assertEqual(len(edit.gltf["accessors"]), 2, "and the accessors only it read")
-            self.assertEqual(edit.gltf["buffers"][0]["byteLength"], 4 * (2 + 6))
-            self.assertEqual(MeshConvert._animation_time_span(edit, clip), (0.0, 0.001))
-            self.assertEqual(MeshConvert._animation._hold_take_spans(edit, {"ShotA": 4.0}), ["ShotA"])
+        self.assertEqual(MeshConvert._remove_glb_nodes(gltf, {1}), ["GONE"])
+        (clip,) = gltf["animations"]
+        self.assertEqual(clip["channels"], [{"sampler": 0, "target": flag(1)}])
+        self.assertEqual([n["name"] for n in gltf["nodes"]], ["data_export", "BOX"])
 
     def test_a_carrier_left_bare_takes_its_samplers_too(self):
         """The same rule wherever a node goes: the build's last strip removes a
@@ -10780,40 +10625,34 @@ class TestDataExportOverlay(unittest.TestCase):
         self.assertEqual(gltf["scenes"][0]["nodes"], [0, 1])
         self.assertEqual(SceneRecords.glb_held(gltf)["render_effects"], {"tracks": []})
 
-    def test_the_preview_channels_describe_one_effect_on_one_clip(self):
+    def test_the_preview_channels_describe_one_effect_on_one_take(self):
         keys = [(0, 0.0), (10, 1.0), (20, 0.0)]
         out = MeshConvert.effect_preview_channels(
             ["HL", "HL", "B"], "highlight", keys, colors=(self.RED, None), fps=24
         )
-        self.assertEqual(
-            set(out),
-            {SceneRecords.VISIBILITY.key, SceneRecords.SHOTS.key, MeshConvert.EFFECT_PREVIEW_KEY},
-        )
+        self.assertEqual(set(out), {SceneRecords.VISIBILITY.key, SceneRecords.SHOTS.key})
         self.assertIsNone(out[SceneRecords.SHOTS.key])
         record = out[SceneRecords.VISIBILITY.key]
-        # The record names the channel and holds no curve or rate; the curve
-        # rides the overlay for this build, in seconds.
+        # The record holds the curve, in seconds, on the file's one take.
         self.assertNotIn("fps", record)
         self.assertEqual([t["node"] for t in record["tracks"]], ["HL", "B"])
         track = record["tracks"][0]
-        self.assertEqual(track["channels"], ["highlight"])
         self.assertEqual(track["highlight_color"], self.RED)
         self.assertNotIn("highlight_color_dim", track, "an unstated stop defaults")
-        curves = out[MeshConvert.EFFECT_PREVIEW_KEY]["curves"]
-        self.assertEqual([c["target"] for c in curves], ["HL", "B"])
+        curves = record["curves"]
+        self.assertEqual([(c["clip"], c["target"], c["channel"]) for c in curves], [("", "HL", "highlight"), ("", "B", "highlight")])
         self.assertEqual(
-            [[round(t, 6), v] for t, v in curves[0]["keys"]],
-            [[0.0, 0.0], [round(10 / 24, 6), 1.0], [round(20 / 24, 6), 0.0]],
+            [[round(t, 6), v, i] for t, v, i in curves[0]["keys"]],
+            [[0.0, 0.0, "linear"], [round(10 / 24, 6), 1.0, "linear"], [round(20 / 24, 6), 0.0, "linear"]],
         )
 
     def test_an_opacity_preview_carries_only_its_ramp(self):
         """Opacity at 0 is presence (the record's "hidden at 0"); a visibility
         channel beside it would be a second copy of the same fact."""
-        out = MeshConvert.effect_preview_channels(["F"], "opacity", [(0, 0), (15, 1)])
-        track = out[SceneRecords.VISIBILITY.key]["tracks"][0]
-        self.assertEqual(track["channels"], ["opacity"])
-        (curve,) = out[MeshConvert.EFFECT_PREVIEW_KEY]["curves"]
-        self.assertEqual(curve["keys"], [[0.0, 0.0], [0.5, 1.0]])
+        record = MeshConvert.effect_preview_channels(["F"], "opacity", [(0, 0), (15, 1)])[SceneRecords.VISIBILITY.key]
+        self.assertEqual(record["tracks"], [], "an opacity ramp has no settings")
+        (curve,) = record["curves"]
+        self.assertEqual((curve["channel"], curve["keys"]), ("opacity", [[0.0, 0.0, "linear"], [0.5, 1.0, "linear"]]))
 
     def test_an_opacity_overlay_gates_the_node_it_fades(self):
         """End to end through `fbx_to_glb`: with no mirror in the overlay, the
@@ -10845,14 +10684,18 @@ class TestDataExportOverlay(unittest.TestCase):
     def _convert(self, converted, **kwargs):
         return _convert_prebuilt(self.tmp, converted, **kwargs)
 
-    def _scene_glb(self, shots=("Shot_1",)):
+    def _scene_glb(self, shots=("Shot_1",), curves=()):
         """HL, highlighted BLUE over the declared *shots*, as the scene
-        exported it with animation off: no clip, so the conversion gives it
-        what its overlay states."""
+        exported it with animation off: no clip, and the record's *curves*,
+        each ``(clip, keys)`` of HL's highlight."""
         tracks = {
             "version": SceneRecords.VISIBILITY.version,
-            "tracks": [{"node": "HL", "channels": ["highlight"], "highlight_color": self.BLUE}],
+            "tracks": [{"node": "HL", "highlight_color": self.BLUE}],
         }
+        if curves:
+            tracks["curves"] = [
+                {"clip": clip, "target": "HL", "channel": "highlight", "keys": keys} for clip, keys in curves
+            ]
         record = _shot_record(list(shots))
         record["shots"][0]["description"] = "the opening"
         carrier = self._carrier(animation=record, render_effects=tracks)
@@ -10904,44 +10747,28 @@ class TestDataExportOverlay(unittest.TestCase):
         self.assertEqual([round(c, 5) for c in peak], self.RED)
         self.assertTrue(all(rgb[2] == 0.0 for rgb in values), "no trace of BLUE")
 
-    def test_an_animation_off_push_plays_the_scenes_own_curves(self):
+    def test_a_still_write_plays_the_take_its_record_states(self):
         """Bug: a WebXR push with Include Animation off (the default) played
         the scene's render effects until render_effects v2 moved the curves
         into the takes -- such a file carries none, so HL's BLUE highlight
-        played nowhere. Fixed: 2026-11-05 -- the push states the scene's own
-        curves in the preview overlay, in seconds from the exported range's
-        start (``effect_preview_curves``), and the build plays them on its one
-        clip in the record's own colors; the record is the file's, untouched.
+        played nowhere. Fixed: 2026-11-05; since 2026-12-06 the still write
+        states the take it plays (``ctx.take_window``) in its record, clip
+        ``""``, and the build makes that take the file's one clip, held to
+        its end (``_Visibility.record_clips``), in the record's own colors.
         """
-        overlay = MeshConvert.effect_preview_curves(
-            [
-                {
-                    "target": "HL",
-                    "channel": "highlight",
-                    "keys": [[10, 0.0, "linear"], [20, 1.0, "step"], [30, 0.0, "linear"]],
-                }
-            ],
-            start=4,
-            fps=self.FPS,
-        )
-        self.assertEqual(list(overlay), [MeshConvert.EFFECT_PREVIEW_KEY])
-        report = {}
-        out = self._convert(self._scene_glb(), data_export=overlay, report=report)
-        self.assertEqual(report["data_export"], [MeshConvert.EFFECT_PREVIEW_KEY])
+        keys = [[0.0, 0.0, "linear"], [0.2, 0.0, "linear"], [0.5, 1.0, "step"], [0.8, 0.0, "linear"], [1.0, 0.0, "linear"]]
+        out = self._convert(self._scene_glb(curves=[("", keys)]))
         channels = self._emissive_channels(out)
         self.assertEqual(list(channels), [MeshConvert.DEFAULT_CLIP_NAME])
         ((times, values),) = channels[MeshConvert.DEFAULT_CLIP_NAME]
         lit = [t for t, rgb in zip(times, values) if [round(c, 5) for c in rgb] == self.BLUE]
         self.assertTrue(lit, "the record's BLUE never plays")
-        # Lit from frame 20 (16 frames into the range) and HELD -- a step --
-        # until just before frame 30, where it cuts.
-        self.assertAlmostEqual(lit[0], 16 / self.FPS, places=5)
-        self.assertAlmostEqual(lit[-1], 26 / self.FPS - MeshConvert.EFFECT_STEP_SECONDS, places=5)
-        self.assertAlmostEqual(times[-1], 26 / self.FPS, places=5)
+        # Lit from 0.5 s and HELD -- a step -- until just before 0.8 s.
+        self.assertAlmostEqual(lit[0], 0.5, places=5)
+        self.assertAlmostEqual(lit[-1], 0.8 - MeshConvert.EFFECT_STEP_SECONDS, places=5)
         with MeshConvert.open_glb(out) as edit:
-            extras = edit.gltf["extras"]
-        self.assertNotIn(MeshConvert.EFFECT_PREVIEW_KEY, extras, "build-only, never shipped")
-        self.assertEqual(extras[SceneRecords.VISIBILITY.key]["tracks"][0]["channels"], ["highlight"])
+            (clip,) = edit.gltf["animations"]
+            self.assertAlmostEqual(MeshConvert._animation_time_span(edit, clip)[1], 1.0, places=5)
 
     def test_without_an_overlay_an_animation_off_file_animates_nothing(self):
         """The control: a file exported with animation off carries no take, so
@@ -10952,36 +10779,20 @@ class TestDataExportOverlay(unittest.TestCase):
         self.assertNotIn("data_export", report, "no overlay, no claim of one")
         self.assertEqual(self._emissive_channels(out), {})
 
-    def test_an_animation_off_push_of_shots_plays_each_shot_on_its_own_clip(self):
+    def test_a_still_write_of_shots_plays_each_shot_on_its_own_clip(self):
         """Bug: an animation-off push of a scene with declared shots gave the
         viewer one ``Take 001`` -- at HEAD it got one clip per declared take,
         and its picker switched between the shots and played their sequence.
-        Fixed: 2026-11-07 -- the push states one clip per take an animated
-        write would split, named as that take, each curve in seconds from its
-        shot's start and pinned to both of its ends, so each clip spans its
-        shot. The record's shots name them, describe them and order them."""
+        Fixed: 2026-11-07 -- the record states each take an animated write
+        would split, its curves in seconds from its shot's start and pinned
+        to both of its ends, so each clip spans its shot. The record's shots
+        name them, describe them and order them."""
         fps = self.FPS
-        overlay = MeshConvert.effect_preview_curves(
-            [
-                {
-                    "target": "HL",
-                    "channel": "highlight",
-                    "keys": [[5, 0.0, "linear"], [15, 1.0, "step"], [35, 0.0, "linear"]],
-                }
-            ],
-            start=1,
-            fps=fps,
-            clips=[
-                {"name": "ShotA", "start": 1, "end": 24},
-                {"name": "ShotB", "start": 25, "end": 48},
-            ],
-        )
-        self.assertEqual(
-            [c["name"] for c in overlay[MeshConvert.EFFECT_PREVIEW_KEY]["clips"]],
-            ["ShotA", "ShotB"],
-        )
-        report = {}
-        out = self._convert(self._scene_glb(("ShotA", "ShotB")), data_export=overlay, report=report)
+        curves = [
+            ("ShotA", [[0.0, 0.0, "linear"], [14 / fps, 1.0, "step"], [23 / fps, 1.0, "linear"]]),
+            ("ShotB", [[0.0, 1.0, "step"], [10 / fps, 0.0, "step"], [23 / fps, 0.0, "linear"]]),
+        ]
+        out = self._convert(self._scene_glb(("ShotA", "ShotB"), curves=curves))
         with MeshConvert.open_glb(out) as edit:
             gltf = edit.gltf
         self.assertEqual([a["name"] for a in gltf["animations"]], ["ShotA", "ShotB"])
@@ -10997,8 +10808,8 @@ class TestDataExportOverlay(unittest.TestCase):
         self.assertAlmostEqual(a_times[-1], 23 / fps, places=5)
         self.assertAlmostEqual(b_times[0], 0.0, places=5)
         self.assertAlmostEqual(b_times[-1], 23 / fps, places=5)
-        # Lit from frame 15 (14 frames into ShotA) to its end, held into ShotB
-        # from its start until the step cuts at frame 35 (10 frames in).
+        # Lit 14 frames into ShotA to its end, held into ShotB from its start
+        # until the step cuts 10 frames in.
         lit_a = [t for t, rgb in zip(a_times, a_values) if blue(rgb)]
         lit_b = [t for t, rgb in zip(b_times, b_values) if blue(rgb)]
         self.assertAlmostEqual(lit_a[0], 14 / fps, places=5)
@@ -11010,77 +10821,70 @@ class TestDataExportOverlay(unittest.TestCase):
         """A shot in which no effect moves -- HL's highlight at rest through
         S2 -- still has its clip, spanning the shot by a hold, so the page's
         picker and sequence keep it (the same rule as a still take)."""
-        overlay = MeshConvert.effect_preview_curves(
-            [{"target": "HL", "channel": "highlight", "keys": [[1, 0.0], [12, 1.0], [24, 0.0]]}],
-            start=1,
-            fps=self.FPS,
-            clips=[{"name": "S1", "start": 1, "end": 24}, {"name": "S2", "start": 24, "end": 48}],
-        )
-        self.assertEqual(
-            [c.get("duration") for c in overlay[MeshConvert.EFFECT_PREVIEW_KEY]["clips"]],
-            [round(23 / self.FPS, 9), round(24 / self.FPS, 9)],
-        )
-        out = self._convert(self._scene_glb(("S1", "S2")), data_export=overlay)
+        fps = self.FPS
+        curves = [
+            ("S1", [[0.0, 0.0, "linear"], [11 / fps, 1.0, "linear"], [23 / fps, 0.0, "linear"]]),
+            ("S2", [[0.0, 0.0, "linear"], [24 / fps, 0.0, "linear"]]),
+        ]
+        out = self._convert(self._scene_glb(("S1", "S2"), curves=curves))
         with MeshConvert.open_glb(out) as edit:
             gltf = edit.gltf
             spans = {a["name"]: MeshConvert._animation_time_span(edit, a) for a in gltf["animations"]}
             s2 = next(a for a in gltf["animations"] if a["name"] == "S2")
         self.assertEqual(list(spans), ["S1", "S2"])
-        self.assertAlmostEqual(spans["S2"][1], 24 / self.FPS, places=5)
+        self.assertAlmostEqual(spans["S2"][1], 24 / fps, places=5)
         ((channel),) = s2["channels"]
         self.assertEqual(s2["samplers"][channel["sampler"]]["interpolation"], "STEP")
         self.assertEqual(gltf["nodes"][channel["target"]["node"]]["name"], "HL")
 
     def test_a_shots_curves_are_cut_to_its_window(self):
-        """Per clip, a curve is rebased to the clip's start and cut to its
+        """Per take, a curve is rebased to the take's start and cut to its
         window, both ends pinned at the value it holds there (a step's held
-        value, else interpolated); every curve reaches every clip."""
-        out = MeshConvert.effect_preview_curves(
+        value, else interpolated); every curve reaches every take
+        (``clip_effect_curves``, what a producer states)."""
+        out = MeshConvert.clip_effect_curves(
             [
                 {"target": "A", "channel": "opacity", "keys": [[0, 0.0], [20, 1.0]]},
                 {"target": "B", "channel": "visibility", "keys": [[5, 1.0, "step"], [12, 0.0, "step"]]},
             ],
-            start=0,
+            [{"name": "S1", "start": 0, "end": 10}, {"name": "S2", "start": 10, "end": 30}],
             fps=10,
-            clips=[{"name": "S1", "start": 0, "end": 10}, {"name": "S2", "start": 10, "end": 30}],
         )
-        (s1, s2) = out[MeshConvert.EFFECT_PREVIEW_KEY]["clips"]
-        curves = {c["name"]: {k["target"]: k["keys"] for k in c["curves"]} for c in (s1, s2)}
-        self.assertEqual(curves["S1"]["A"], [[0.0, 0.0, "linear"], [1.0, 0.5, "linear"]])
-        self.assertEqual(curves["S2"]["A"], [[0.0, 0.5, "linear"], [1.0, 1.0, "linear"], [2.0, 1.0, "linear"]])
-        self.assertEqual(curves["S1"]["B"], [[0.0, 1.0, "linear"], [0.5, 1.0, "step"], [1.0, 1.0, "linear"]])
-        self.assertEqual(curves["S2"]["B"], [[0.0, 1.0, "step"], [0.2, 0.0, "step"], [2.0, 0.0, "linear"]])
-        self.assertNotIn("curves", out[MeshConvert.EFFECT_PREVIEW_KEY], "clips or curves, never both")
+        curves = {(c["clip"], c["target"]): c["keys"] for c in out}
+        self.assertEqual(curves["S1", "A"], [[0.0, 0.0, "linear"], [1.0, 0.5, "linear"]])
+        self.assertEqual(curves["S2", "A"], [[0.0, 0.5, "linear"], [1.0, 1.0, "linear"], [2.0, 1.0, "linear"]])
+        self.assertEqual(curves["S1", "B"], [[0.0, 1.0, "linear"], [0.5, 1.0, "step"], [1.0, 1.0, "linear"]])
+        self.assertEqual(curves["S2", "B"], [[0.0, 1.0, "step"], [0.2, 0.0, "step"], [2.0, 0.0, "linear"]])
 
-    def test_the_scenes_curves_are_stated_in_seconds_from_the_range_start(self):
-        """Frames become seconds from *start*; each key keeps its segment's
-        interpolation; a curve keyed before the range opens on the value it
+    def test_a_still_writes_curves_are_stated_in_seconds_from_its_window(self):
+        """With no take, the write's window is its one take (``""``): frames
+        become seconds from its start; each key keeps its segment's
+        interpolation; a curve keyed before the window opens on the value it
         holds at the start (a step's, else the segment's own, interpolated) --
         glTF has no time before 0. A curve of no keys states nothing."""
-        out = MeshConvert.effect_preview_curves(
+        out = MeshConvert.clip_effect_curves(
             [
                 {"target": "A", "channel": "opacity", "keys": [[0, 0.0], [20, 1.0]]},
                 {"target": "B", "channel": "visibility", "keys": [[0, 1.0, "step"], [30, 0.0, "step"]]},
                 {"target": "C", "channel": "highlight", "keys": []},
             ],
-            start=10,
+            [],
             fps=20,
+            window=(10, 30),
         )
-        curves = {c["target"]: c for c in out[MeshConvert.EFFECT_PREVIEW_KEY]["curves"]}
+        curves = {c["target"]: c for c in out}
         self.assertEqual(set(curves), {"A", "B"})
-        self.assertEqual(curves["A"]["channel"], "opacity")
-        self.assertEqual(curves["A"]["keys"], [[0.0, 0.5, "linear"], [0.5, 1.0, "linear"]])
+        self.assertEqual({c["clip"] for c in out}, {""})
+        self.assertEqual(curves["A"]["keys"], [[0.0, 0.5, "linear"], [0.5, 1.0, "linear"], [1.0, 1.0, "linear"]])
         self.assertEqual(curves["B"]["keys"], [[0.0, 1.0, "step"], [1.0, 0.0, "step"]])
-        self.assertEqual(MeshConvert.effect_preview_curves([], start=1, fps=24), {})
+        self.assertEqual(MeshConvert.clip_effect_curves([], [], fps=24, window=(1, 2)), [])
         with self.assertRaises(ValueError):
-            MeshConvert.effect_preview_curves(
-                [{"target": "A", "channel": "opacity", "keys": [[0, 0.0]]}], start=0, fps=0
-            )
+            MeshConvert.clip_effect_curves([{"target": "A", "channel": "opacity", "keys": [[0, 0.0]]}], [], fps=0)
 
-    def test_without_an_overlay_the_files_own_curves_build(self):
-        """The same scene exported with its take: the curve its proxy carries
-        is what animates, BLUE, on the take's clip."""
-        glb = self._scene_glb()
+    def test_an_animated_write_plays_its_records_curves(self):
+        """The same scene exported with its take: the curve its record states
+        for it is what animates, BLUE, on the take's clip."""
+        glb = self._scene_glb(curves=[("Shot_1", [[0.0, 0.0, "linear"], [0.5, 1.0, "linear"]])])
         with MeshConvert.open_glb(glb) as edit:
             edit.gltf["accessors"] = [{"type": "SCALAR", "min": [0.0], "max": [1.0]}]
             edit.gltf["animations"] = [
@@ -11091,9 +10895,7 @@ class TestDataExportOverlay(unittest.TestCase):
                 }
             ]
             edit.dirty = True
-        curves = {"Shot_1": {("HL", "highlight"): [[0.0, 0.0, "linear"], [0.5, 1.0, "linear"]]}}
-        with patch.object(MeshConvert, "render_effect_curves", return_value=curves):
-            channels = self._emissive_channels(self._convert(glb))
+        channels = self._emissive_channels(self._convert(glb))
         self.assertEqual(list(channels), ["Shot_1"])
         ((_times, values),) = channels["Shot_1"]
         self.assertEqual([round(c, 5) for c in values[-1]], self.BLUE)
@@ -15865,16 +15667,13 @@ class TestFlatNodeRotations(unittest.TestCase):
                     self.assertSameRotations([rest], [twin])
 
     def test_a_file_with_no_flat_node_lacking_a_rotation_never_reads_its_fbx(self):
-        """A flat node that states its rotation lost nothing, and a curve
-        proxy -- FBX-only transport carrying a ramp on ``scale.x`` -- is flat
-        wherever the ramp reads 0: neither costs the FBX's curves a read."""
+        """A flat node that states its rotation lost nothing: it costs the
+        FBX's curves no read."""
         from test_gltf2fbx import GltfBuilder
 
         b = GltfBuilder()
-        marker = {MeshConvert.CURVE_PROXY_MARKER: {"type": "Bool", "value": True}}
-        proxy = {"fromFBX": {"userProperties": marker}}
         b.gltf.update(
-            scenes=[{"nodes": [0, 1, 2]}],
+            scenes=[{"nodes": [0, 1]}],
             nodes=[
                 {"name": "round"},
                 {
@@ -15882,7 +15681,6 @@ class TestFlatNodeRotations(unittest.TestCase):
                     "scale": [1.0, 0.0, 1.0],
                     "rotation": [0.0, 0.0, 0.0, 1.0],
                 },
-                {"name": "fade__opacity", "scale": [0.0, 1.0, 1.0], "extras": proxy},
             ],
         )
         glb = b.write_glb(os.path.join(self.tmp, "round.glb"))

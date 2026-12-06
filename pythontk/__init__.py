@@ -858,7 +858,7 @@ MOVED_NAMES = {
     "EmissiveGroupsHost.mesh": ("pythontk.EmissiveGroupsHost.material", "0.21.0"),
     "EmissiveGroupsHost.merge_stores": ("pythontk.EmissiveGroupsHost.copies", "0.21.0"),
     "EmissiveGroupsHost.discard_stores": ("pythontk.EmissiveGroupsHost.remove_legacy", "0.21.0"),
-    "EmissiveGroupsHost.publish": ("pythontk.EmissiveGroupsHost.stage_emission_proxy", "0.21.0"),
+    "EmissiveGroupsHost.publish": ("pythontk.EmissiveGroupsModel.render_effect_materials", "0.21.0"),
     "PureEmissiveGroupsHost.add_members": ("pythontk.PureEmissiveGroupsHost.assign", "0.21.0"),
     "PureEmissiveGroupsHost.remove_members": ("pythontk.PureEmissiveGroupsHost.delete_material", "0.21.0"),
     "PureEmissiveGroupsHost.members": ("pythontk.PureEmissiveGroupsHost.material_faces", "0.21.0"),
@@ -878,7 +878,7 @@ MOVED_NAMES = {
     "PureEmissiveGroupsHost.mesh": ("pythontk.PureEmissiveGroupsHost.material", "0.21.0"),
     "PureEmissiveGroupsHost.merge_stores": ("pythontk.PureEmissiveGroupsHost.copies", "0.21.0"),
     "PureEmissiveGroupsHost.discard_stores": ("pythontk.PureEmissiveGroupsHost.remove_legacy", "0.21.0"),
-    "PureEmissiveGroupsHost.publish": ("pythontk.PureEmissiveGroupsHost.stage_emission_proxy", "0.21.0"),
+    "PureEmissiveGroupsHost.publish": ("pythontk.EmissiveGroupsModel.render_effect_materials", "0.21.0"),
     "ENCODING_CHANNELS": ("pythontk.EmissiveGroupsModel.convert_legacy", "0.21.0"),
     "ENCODING_ID": ("pythontk.EmissiveGroupsModel.convert_legacy", "0.21.0"),
     "ENCODING_VERTEX_COLOR": ("pythontk.EmissiveGroupsModel.convert_legacy", "0.21.0"),
@@ -1046,6 +1046,60 @@ MOVED_NAMES = {
         "pythontk.LightStatement (an export's light, handed to the highlight pass in memory)",
         "0.29.0",
     ),
+    # render_effects is version 3 (2026-12-06): the record states each curve
+    # per take, in seconds, so no curve proxy is staged in a scene, written
+    # into an FBX, read off it or stripped from a GLB, and no build overlay
+    # states a still write's curves: the write states the take it plays.
+    "Transport.parse": ("pythontk.SceneRecords.TRANSPORT.target_name (a curve names its target)", "0.31.0"),
+    "Transport.proxy_name": ("pythontk.SceneRecords.VISIBILITY (a curve names its target)", "0.31.0"),
+    "Transport.marker": ("pythontk.SceneRecords.VISIBILITY (no proxy rides a file)", "0.31.0"),
+    "Transport.separator": ("pythontk.SceneRecords.VISIBILITY (no proxy rides a file)", "0.31.0"),
+    "EmissiveGroupsModel.stage_export_proxies": (
+        "pythontk.EmissiveGroupsModel.render_effect_materials (the record states each copy)",
+        "0.31.0",
+    ),
+    "EmissiveGroupsModel.scope_export_proxies": (
+        "pythontk.EmissiveGroupsModel.render_effect_materials (the record states each copy)",
+        "0.31.0",
+    ),
+    "EmissiveGroupsModel.remove_export_proxies": (
+        "pythontk.EmissiveGroupsModel.render_effect_materials (no proxy is staged)",
+        "0.31.0",
+    ),
+    "EmissiveGroupsHost.stage_emission_proxy": (
+        "pythontk.EmissiveGroupsModel.render_effect_materials (no proxy is staged)",
+        "0.31.0",
+    ),
+    "EmissiveGroupsHost.emission_proxies": (
+        "pythontk.EmissiveGroupsModel.render_effect_materials (no proxy is staged)",
+        "0.31.0",
+    ),
+    "EmissiveGroupsHost.remove_emission_proxies": (
+        "pythontk.EmissiveGroupsModel.render_effect_materials (no proxy is staged)",
+        "0.31.0",
+    ),
+    "PureEmissiveGroupsHost.stage_emission_proxy": (
+        "pythontk.EmissiveGroupsModel.render_effect_materials (no proxy is staged)",
+        "0.31.0",
+    ),
+    "PureEmissiveGroupsHost.emission_proxies": (
+        "pythontk.EmissiveGroupsModel.render_effect_materials (no proxy is staged)",
+        "0.31.0",
+    ),
+    "PureEmissiveGroupsHost.remove_emission_proxies": (
+        "pythontk.EmissiveGroupsModel.render_effect_materials (no proxy is staged)",
+        "0.31.0",
+    ),
+    "MeshConvert.render_effect_curves": ("pythontk.MeshConvert.record_curves", "0.31.0"),
+    "MeshConvert.take_preview_curves": ("pythontk.MeshConvert.record_curves", "0.31.0"),
+    "MeshConvert.effect_preview_curves": (
+        "pythontk.MeshConvert.clip_effect_curves (a still write states its take: ExportContext.take_window)",
+        "0.31.0",
+    ),
+    "MeshConvert.strip_glb_curve_proxies": ("pythontk.MeshConvert.record_curves (no proxy rides a file)", "0.31.0"),
+    "MeshConvert.EFFECT_PREVIEW_KEY": ("pythontk.SceneRecords.VISIBILITY (a preview states a record)", "0.31.0"),
+    "MeshConvert.CURVE_PROXY_MARKER": ("pythontk.SceneRecords.VISIBILITY (no proxy rides a file)", "0.31.0"),
+    "GlbFades.carriers": ("pythontk.SceneRecords.TRANSPORT.join", "0.31.0"),
 }
 
 bootstrap_package(globals(), include=DEFAULT_INCLUDE, moved=MOVED_NAMES)

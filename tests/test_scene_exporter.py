@@ -1157,12 +1157,11 @@ class TestUsdRecords(unittest.TestCase):
     def test_what_a_usd_states_less_than_the_fbx_is_said(self):
         """Measured 2026-12-05 on a delivered course: its USD named 30 shots
         with no range (an FBX's takes are their timing; a USD holds one
-        timeline), its probe was the bake's own (an FBX's finishing pass
-        draws the run's lights into it), and its render effects named 7
-        material curves the package held no proxy for. Each is said at the
-        export, and in the note's ``left_out``, so a reader holding the file
-        alone is told (2026-12-06, review): a node's curves ride its proxy in
-        the layer, so only a material's are counted."""
+        timeline), and its probe was the bake's own (an FBX's finishing pass
+        draws the run's lights into it). Each is said at the export, and in
+        the note's ``left_out``, so a reader holding the file alone is told
+        (2026-12-06, review). The render effects are whole in the record, so
+        nothing of them is said."""
         exporter = self._exporter()
         note = HandoffRecord.block("fbx", ["animation"], left_out=["lods: kept"])
         carriers = [
@@ -1173,8 +1172,9 @@ class TestUsdRecords(unittest.TestCase):
                     HandoffRecord.KEY: json.dumps(note),
                     "animation": '{"version": 3, "fps": 30.0, "shots": [{"clip": "A"}, {"clip": "B"}]}',
                     "lightmaps": '{"version": 4, "probe": {"map": "room_Probe.exr"}}',
-                    "render_effects": '{"version": 2, "tracks": [{"node": "Door"}], '
-                    '"materials": [{"material": "led"}, {"material": "lamp"}]}',
+                    "render_effects": '{"version": 3, "tracks": [], "materials": '
+                    '[{"material": "led"}], "curves": [{"clip": "A", "target": "led", '
+                    '"channel": "emission", "keys": [[0.0, 0.0, "linear"]]}]}',
                     "audio": "{}",
                 },
             )
@@ -1186,16 +1186,15 @@ class TestUsdRecords(unittest.TestCase):
             sorted(records),
             sorted(["animation", "audio", "lightmaps", "render_effects", HandoffRecord.KEY]),
         )
-        self.assertEqual(len(logs.output), 3, logs.output)
+        self.assertEqual(len(logs.output), 2, logs.output)
         self.assertIn("2 shot(s)", logs.output[0])
         self.assertIn("no take of its name", logs.output[0])
         self.assertIn("probe", logs.output[1])
-        self.assertIn("2 material curve(s)", logs.output[2])
         left_out = json.loads(records[HandoffRecord.KEY])["left_out"]
         self.assertEqual(left_out[0], "lods: kept")
         self.assertEqual(
             [line.split(":")[0] for line in left_out[1:]],
-            ["animation", "lightmaps", "render_effects"],
+            ["animation", "lightmaps"],
         )
         for line, said in zip(left_out[1:], logs.output):
             self.assertIn(line, said)

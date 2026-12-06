@@ -39,7 +39,6 @@ from typing import (
 
 from pythontk.core_utils.engines.scene_export.scene_records import SceneRecords
 from pythontk.file_utils.mesh_convert.glb.edit import GlbEdit, GlbTarget
-from pythontk.file_utils.mesh_convert.glb.fades import GlbFades
 from pythontk.file_utils.mesh_convert.glb.lods import GlbLods
 
 if TYPE_CHECKING:
@@ -334,24 +333,24 @@ class _Fbx2Gltf:
             required=True, auto_install=auto_install, prompt=prompt
         )
 
-        # The input's curves, parsed ONCE for both readers of them -- the
-        # budget and the render effects' curves (``render_effect_curves``) --
+        # The input's curves, parsed ONCE for every reader of them -- the
+        # budget, the takes' offsets and spans --
         # because a production FBX takes seconds to parse (8 s, a 133 MB
         # Maya assembly, 2026-10-04) and each reader parsed it again. Released
         # before the converter runs.
         auto = timeout is not None and timeout < 0
         fbx = self._read_curves(src_abs)
-        # The render effects' curves, off the same parse: each take's curve
-        # proxies (``SceneRecords.TRANSPORT``), placed where the converter puts
-        # each clip's t=0. Read here, not off the converter's own channels for
-        # them, which it resamples and thins (``render_effect_curves``).
-        effect_curves: Dict[str, Any] = {}
-        try:
-            effect_curves = self._mc.render_effect_curves(
-                fbx, bake_fps=self._bake_fps(extra_args or ())
-            )
-        except Exception as exc:  # noqa: BLE001 -- the effects, not the file
-            logger.warning("Render-effect curves not read: %s", exc)
+        # Where the converter puts each clip's t=0, off the same parse: the
+        # render effects' curves ride the record in seconds from each take's
+        # declared start, and the converter opens a clip on the take's first
+        # key floored to its grid, so each take's curves shift by the
+        # difference (``_Visibility.record_curves``).
+        effect_offsets: Dict[str, float] = {}
+        if fbx is not None:
+            try:
+                effect_offsets = self._clip_offsets(fbx, self._bake_fps(extra_args or ()))
+            except Exception as exc:  # noqa: BLE001 -- the effects, not the file
+                logger.warning("Take offsets not read: %s", exc)
         # Each declared take's span, off the same parse: every take is a clip
         # of its name spanning its window, the still ones the converter drops
         # and the ones it cuts short included (``_Animation.take_clip_spans``).
@@ -583,22 +582,28 @@ class _Fbx2Gltf:
                             edit.dirty = True
                     except Exception as exc:  # noqa: BLE001
                         logger.warning("Take clips not made: %s", exc)
-                # Right after the overlay, ahead of the passes that read it: a
-                # preview states its curves for this build alone, and they are
-                # the build's in place of the file's (the overlay's record
-                # names them); the key leaves the file here. Clips it states
-                # are spans too, held like a take's.
+                # Right after the overlay (a panel's preview states its own
+                # record), ahead of the passes that read it: the render
+                # effects' curves, off the record, each take's shifted to its
+                # clip's t=0, and every clip they play in a clip of the file --
+                # a write with no animation carries none, and the page plays it
+                # as one -- held to its take's end like a take's.
+                effect_curves: Dict[str, Any] = {}
                 try:
-                    preview, preview_spans = self._mc._visibility.take_preview(edit.gltf)
+                    effect_curves, made = self._mc._visibility.record_clips(
+                        edit.gltf,
+                        self._mc._visibility.record_curves(
+                            self._mc.glb_record(edit.gltf, SceneRecords.VISIBILITY),
+                            effect_offsets,
+                        ),
+                    )
                 except Exception as exc:  # noqa: BLE001
-                    logger.warning("Previewed render effect skipped: %s", exc)
+                    logger.warning("Render effects' clips skipped: %s", exc)
                 else:
-                    take_spans = {**take_spans, **preview_spans}
-                    owed = [*owed, *preview_spans]
-                    if preview or preview_spans:
+                    if made:
+                        take_spans = {**take_spans, **made}
+                        owed = [*owed, *made]
                         edit.dirty = True
-                    if preview:
-                        effect_curves = preview
                 # The materials, stated once: the ``materials`` record the
                 # file carries states each material it names -- produced from
                 # the scene as staged for the write, the statement the FBX
@@ -764,34 +769,19 @@ class _Fbx2Gltf:
                             SceneRecords.ARTICULATION.key,
                             len(articulated.get("rigs") or []),
                         )
-                # Where each curve proxy sits, read before the strip: the
-                # node a curve plays on is its proxy's parent
-                # (``SceneRecords.TRANSPORT.join``).
-                carriers = GlbFades.carriers(edit.gltf)
-                # Before every animation pass: a curve proxy is an FBX-only
-                # transport node whose scale channel would otherwise count as
-                # clip content and ship as a stray animated child.
-                try:
-                    self._mc.strip_glb_curve_proxies(edit)
-                except Exception as exc:  # noqa: BLE001
-                    logger.warning("GLB curve-proxy strip skipped: %s", exc)
                 # BEFORE the animation manifest, which reports what each clip
                 # holds: a shot whose only content is visibility is empty until
                 # this has run, and would be reported empty and passed over as
                 # the file's default clip.
                 try:
-                    self._mc.apply_glb_visibility(
-                        edit, curves=effect_curves, carriers=carriers
-                    )
+                    self._mc.apply_glb_visibility(edit, curves=effect_curves)
                 except Exception as exc:  # noqa: BLE001
                     logger.warning("GLB visibility skipped: %s", exc)
                 # After the gate (which makes a fading node present) and before
                 # the manifest (which reports a clip carrying only a fade as
                 # having content rather than as an empty shot).
                 try:
-                    faded = self._mc.apply_glb_fades(
-                        edit, curves=effect_curves, carriers=carriers
-                    )
+                    faded = self._mc.apply_glb_fades(edit, curves=effect_curves)
                 except Exception as exc:  # noqa: BLE001
                     logger.warning("GLB render effects skipped: %s", exc)
                 else:
@@ -970,37 +960,6 @@ class _Fbx2Gltf:
             }
         return dst_abs
 
-    #: FBX user property that marks a transient curve-proxy node: the per-object
-    #: float transport for engines that flatten custom-property curves, as
-    #: ``SceneRecords.TRANSPORT`` declares it. Both DCC producers stamp it;
-    #: :meth:`strip_glb_curve_proxies` removes the node from the GLB, where the
-    #: curve it carries rides the property itself (the presence gate and the
-    #: ``KHR_animation_pointer`` channels, built from the FBX's own curves).
-    CURVE_PROXY_MARKER = SceneRecords.TRANSPORT.marker
-
-    def strip_glb_curve_proxies(self, glb: GlbTarget) -> List[str]:
-        with self._mc.open_glb(glb) as edit:
-            gltf = edit.gltf
-            nodes = gltf.get("nodes") or []
-            doomed = {
-                index
-                for index, node in enumerate(nodes)
-                if self._node_user_property(node, self._mc.CURVE_PROXY_MARKER)
-            }
-            if not doomed:
-                return []
-            removed = self._mc._remove_glb_nodes(gltf, doomed)
-            edit.dirty = True
-            # The bytes only the proxies' samplers read: no pass after this
-            # one reads a curve the file no longer plays.
-            self._mc._compact_bin(edit)
-            logger.info(
-                "Curve proxies: %d transport node(s) stripped from the GLB (%s).",
-                len(removed),
-                ", ".join(removed),
-            )
-            return removed
-
     def _remove_glb_nodes(self, gltf: Dict[str, Any], doomed: Set[int]) -> List[str]:
         """Remove the nodes at the indices *doomed* names from *gltf*, every
         channel that animates one, and the samplers and accessors only those
@@ -1043,7 +1002,8 @@ class _Fbx2Gltf:
         GlbLods.renumber(kept, remap)
 
         def animates_doomed(channel: Dict[str, Any], _animation: Dict[str, Any]) -> bool:
-            return (channel.get("target") or {}).get("node") in doomed
+            target = channel.get("target") or {}
+            return target.get("node") in doomed or GlbEdit.pointed_node(target) in doomed
 
         _dropped, released = GlbEdit._keep_channels(gltf, animates_doomed)
         for animation in gltf.get("animations") or []:
@@ -1051,6 +1011,7 @@ class _Fbx2Gltf:
                 target = channel.get("target") or {}
                 if isinstance(target.get("node"), int):
                     target["node"] = remap[target["node"]]
+                GlbEdit.repoint_node(target, remap)
         GlbEdit._drop_unreferenced(gltf, released)
         # No record follows the renumber: every record a GLB carries names its
         # nodes, never an index (RecordSpec.glb_verbatim).
@@ -1489,16 +1450,7 @@ class _Fbx2Gltf:
         from pythontk.file_utils.mesh_convert.glb.rotations import GlbRotations
 
         with self._mc.open_glb(glb) as edit:
-            # Curve proxies are FBX-only transport (stripped before the
-            # animation passes): a ramp at 0 reads as a flat node.
-            proxies = {
-                index
-                for index, node in enumerate(edit.gltf.get("nodes") or [])
-                if self._node_user_property(node, self._mc.CURVE_PROXY_MARKER)
-            }
-            return GlbRotations.restore(
-                edit, fbx, fps or self._mc.CONVERSION_BAKE_FPS, skip=proxies
-            )
+            return GlbRotations.restore(edit, fbx, fps or self._mc.CONVERSION_BAKE_FPS)
 
     def _bake_fps(self, args: Sequence[str]) -> float:
         """The rate FBX2glTF bakes at, run with *args*: their
@@ -1513,3 +1465,24 @@ class _Fbx2Gltf:
             if value.startswith("bake") and value[4:].isdigit():
                 return float(value[4:])
         return float(self._mc.CONVERSION_BAKE_FPS)
+
+    def _clip_offsets(self, fbx: "FbxFile", rate: float) -> Dict[str, float]:
+        """``{take: seconds}`` each take's clip puts its t=0 before the take's
+        declared start: the converter opens a clip on the take's first key
+        floored to its *rate*'s grid (``_Visibility._clip_zero``), and a
+        record's curves count from the declared start (the first key, where
+        the take declares no window). A file of one take states it for
+        ``""`` too: a file with no shots, whose record names its one take
+        so."""
+        from pythontk.file_utils.mesh_convert.fbx_file import FbxFile
+
+        tps = FbxFile.TICKS_PER_SECOND
+        windows = fbx.take_windows()
+        offsets: Dict[str, float] = {}
+        for take, (first, _last) in fbx.take_ticks().items():
+            zero = self._mc._visibility._clip_zero(first, rate, tps)
+            start = windows.get(take, (int(first) / tps, None))[0]
+            offsets[take] = round(float(start) - zero, 9) + 0.0
+        if len(offsets) == 1:
+            offsets[""] = next(iter(offsets.values()))
+        return offsets

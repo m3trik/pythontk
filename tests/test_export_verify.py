@@ -1592,7 +1592,9 @@ class TestFbxTakeChannels(_FixtureCase):
 class TestExportVerifier(_FixtureCase):
     def _good_pair(self):
         glb = build_glb(self.path("asset.glb"))
-        fbx = build_fbx(self.path("asset.fbx"), ("Shot_1",))
+        fbx = build_take_fbx(
+            self.path("asset.fbx"), {"Shot_1": {("cube", "d|X"): (0, 15)}}
+        )
         build_sidecar(
             self.path(".asset.scene_data.json"),
             [{"name": "Shot_1", "start": 0, "end": 15}],
@@ -1621,7 +1623,9 @@ class TestExportVerifier(_FixtureCase):
                 for name in clips[1:]:
                     edit.gltf["animations"].append({**first, "name": name})
                 edit.dirty = True
-        fbx = build_fbx(self.path("asset.fbx"), takes)
+        fbx = build_take_fbx(
+            self.path("asset.fbx"), {take: {("cube", "d|X"): (0, 15)} for take in takes}
+        )
         build_sidecar(self.path(".asset.scene_data.json"), ["Shot_1"])
         return glb, fbx
 
@@ -1632,6 +1636,16 @@ class TestExportVerifier(_FixtureCase):
         )
         self.assertTrue(report.ok, report.summary())
         self.assertEqual({r.status for r in report.rows}, {PASS}, report.summary())
+
+    def test_a_take_no_node_is_keyed_in_fails(self):
+        """An importer makes no clip of a take that keys no node (measured in
+        Unity 6000.3, 2026-12-06), so a shot that only fades or speaks would
+        play nowhere: the exporters hold it (``FbxMedia.hold_takes``)."""
+        self._per_shot()
+        fbx = build_fbx(self.path("asset.fbx"), ("Shot_1",))
+        report = ExportVerifier(fbx=fbx).run(["check_fbx_takes"])
+        self.assertEqual([r.status for r in report.rows], [FAIL], report.summary())
+        self.assertIn("no node is keyed in ['Shot_1']", report.rows[0].detail)
 
     def test_a_whole_timeline_take_beside_the_shots_fails(self):
         """A file of shots carries one take per shot and no other: the
@@ -2294,127 +2308,115 @@ class TestFbxDependenciesGate(_FixtureCase):
 
 
 class TestFbxRenderEffectsGate(_FixtureCase):
-    """``fbx_render_effects``: the ``render_effects`` record names exactly the
-    curves the FBX carries -- one curve proxy per channel each entry names
-    (``SceneRecords.TRANSPORT``), a node's or a material's, and no proxy it
-    does not name. Added: 2026-11-05"""
+    """``fbx_render_effects``: every curve the ``render_effects`` record
+    states plays in the FBX -- its take one the file carries, its target a
+    node (joined by name, a tie never guessed) or a material of the file.
+    Added: 2026-11-05; the record's own curves since version 3 (2026-12-06)."""
 
-    def _rows(self, record, proxies=()):
+    def _rows(self, record, nodes=(), materials=(), takes=()):
         from test_fbx_media import build_carrier_fbx
 
-        marker = SceneRecords.TRANSPORT.marker
         channels = {SceneRecords.VISIBILITY.key: record} if record else {}
         fbx = build_carrier_fbx(
             self.path("effects.fbx"),
             channels,
-            others={name: {marker: 1} for name in proxies},
+            others={name: {} for name in nodes},
+            materials=materials,
+            takes=takes,
         )
         report = ExportVerifier(fbx=fbx, sidecar=None).run(["check_fbx_render_effects"])
         return [(row.status, row.detail) for row in report.rows]
 
+    @staticmethod
+    def _record(*curves, materials=()):
+        record = {
+            "version": SceneRecords.VISIBILITY.version,
+            "tracks": [],
+            "curves": [
+                {"clip": clip, "target": target, "channel": channel, "keys": [[0.0, 1.0, "linear"], [1.0, 0.0, "linear"]]}
+                for clip, target, channel in curves
+            ],
+        }
+        if materials:
+            record["materials"] = [{"material": m} for m in materials]
+        return record
+
     def test_the_record_is_the_scenes_own_never_a_grouped_modules(self):
-        """The record the gate holds to the proxies is the one a reader
-        applies: the root-level carrier's, never a grouped module's own
-        ``data_export`` under a group, though it comes first in the file
-        (under the old first-in-file-order rule the module's was held: its
-        channel had no proxy, the scene's proxy no channel). Added: 2026-11-08"""
+        """The record the gate holds to the file is the one a reader applies:
+        the root-level carrier's, never a grouped module's own
+        ``data_export`` under a group, though it comes first in the file.
+        Added: 2026-11-08"""
         from test_fbx_media import build_carrier_fbx
 
-        key, marker = SceneRecords.VISIBILITY.key, SceneRecords.TRANSPORT.marker
-        own = self._record([{"node": "Crate", "channels": ["opacity"]}])
-        module = self._record([{"node": "Gone", "channels": ["visibility"]}])
+        key = SceneRecords.VISIBILITY.key
+        own = self._record(("", "Crate", "opacity"))
+        module = self._record(("", "Gone", "visibility"))
         fbx = build_carrier_fbx(
             self.path("grouped_effects.fbx"),
             {key: own},
-            others={"data_export": {key: module}, "Crate__opacity": {marker: 1}},
+            others={"data_export": {key: module}},
             parents={"data_export": "Module"},
         )
         report = ExportVerifier(fbx=fbx, sidecar=None).run(["check_fbx_render_effects"])
         rows = [(row.status, row.detail) for row in report.rows]
-        self.assertEqual(rows, [(PASS, "1 channel(s), each on its curve proxy")])
+        self.assertEqual(rows, [(PASS, "1 curve(s), each on its node or material and take")])
 
-    @staticmethod
-    def _record(tracks=(), materials=()):
-        record = {"version": SceneRecords.VISIBILITY.version, "tracks": list(tracks)}
-        if materials:
-            record["materials"] = list(materials)
-        return record
+    def test_every_curve_on_its_node_material_and_take_passes(self):
+        record = self._record(("A01", "Crate", "visibility"), ("A01", "screen", "emission"))
+        rows = self._rows(record, materials=["screen"], takes=["A01"])
+        self.assertEqual(rows, [(PASS, "2 curve(s), each on its node or material and take")])
 
-    def test_every_named_channel_on_its_proxy_passes(self):
-        record = self._record(
-            [{"node": "Crate", "channels": ["visibility", "opacity"]}],
-            [{"material": "screen", "channels": ["emission"]}],
-        )
-        rows = self._rows(record, ["Crate__visibility", "ns:Crate__opacity", "screen__emission"])
-        self.assertEqual(rows, [(PASS, "3 channel(s), each on its curve proxy")])
-
-    def test_a_namespaced_entry_joins_its_proxy_by_the_transports_name(self):
-        """The record names a material as the delivery does, namespace included
-        (``ns:screen``); its proxy is named by the leaf (``screen__emission``,
-        ``SceneRecords.TRANSPORT.target_name``) -- one pair, not two failures.
-        Measured before on a real Maya export of a copy imported under ``ns``:
-        the record's channel 'had no proxy' and the proxy 'no channel'."""
-        record = self._record(
-            [{"node": "ns:Crate", "channels": ["opacity"]}],
-            [{"material": "ns:screen", "channels": ["emission"]}],
-        )
-        rows = self._rows(record, ["Crate__opacity", "screen__emission"])
-        self.assertEqual(rows, [(PASS, "2 channel(s), each on its curve proxy")])
-        rows = self._rows(self._record(materials=[{"material": "ns:screen", "channels": ["emission"]}]))
+    def test_a_namespaced_target_joins_by_its_leaf(self):
+        """The record names a material as the delivery does, namespace
+        included (``ns:screen``), and a node as its host does: each joins the
+        file's by its leaf (``SceneRecords.TRANSPORT.join``)."""
+        record = self._record(("", "ns:Crate", "opacity"), ("", "ns:screen", "emission"))
         self.assertEqual(
-            rows,
-            [(FAIL, "the record names ns:screen's emission but the file carries no 'screen__emission' proxy")],
-        )
-
-    def test_a_channel_with_no_proxy_and_a_proxy_with_no_channel_fail(self):
-        record = self._record([{"node": "Crate", "channels": ["opacity", "highlight"]}])
-        rows = self._rows(record, ["Crate__opacity", "Crate__visibility"])
-        self.assertEqual(
-            rows,
-            [
-                (FAIL, "the record names Crate's highlight but the file carries no 'Crate__highlight' proxy"),
-                (FAIL, "a 'Crate__visibility' proxy the record does not name"),
-            ],
-        )
-
-    def test_two_nodes_sharing_a_leaf_on_one_proxy_fail(self):
-        """A node channel plays on its curve proxy's parent
-        (``SceneRecords.TRANSPORT.join``): two tracks whose nodes share the
-        leaf ``box`` but one ``box__opacity`` proxy ship one curve, played on
-        that proxy's parent alone -- the other's never ships. And two proxies
-        of one name carry two curves a reader keys as one. Measured before:
-        both passed, the pairs joining by leaf alone. Added: 2026-11-08"""
-        record = self._record(
-            [
-                {"node": "a:box", "channels": ["opacity"]},
-                {"node": "b:box", "channels": ["opacity"]},
-            ]
+            self._rows(record, materials=["screen"]),
+            [(PASS, "2 curve(s), each on its node or material and take")],
         )
         self.assertEqual(
-            self._rows(record, ["box__opacity"]),
-            [
-                (
-                    FAIL,
-                    "the record names 2 nodes' opacity (a:box, b:box) but the file "
-                    "carries 1 'box__opacity' proxy: a reader plays each curve on "
-                    "its proxy's parent alone",
-                )
-            ],
+            self._rows(self._record(("", "ns:screen", "emission"))),
+            [(FAIL, "ns:screen's emission names no material of the file: it plays nowhere")],
         )
-        record = self._record([{"node": "box", "channels": ["opacity"]}])
+
+    def test_a_curve_in_a_take_the_file_lacks_fails(self):
+        record = self._record(("A02", "Crate", "opacity"))
         self.assertEqual(
-            self._rows(record, ["box__opacity", "ns:box__opacity"]),
-            [
-                (
-                    FAIL,
-                    "the file carries 2 'box__opacity' proxies for 1 node: a reader "
-                    "keys their curves by the one name and reads the first",
-                )
-            ],
+            self._rows(record, takes=["A01"]),
+            [(FAIL, "Crate's opacity plays in 'A02', a take the file does not carry")],
+        )
+        self.assertEqual(
+            self._rows(self._record(("", "Crate", "opacity")), takes=["A01", "A02"]),
+            [(FAIL, "Crate's opacity plays in the file's one take, and the file carries 2")],
+        )
+
+    def test_a_node_no_one_name_names_fails(self):
+        """Two nodes sharing the leaf ``box``: a curve naming ``box`` plays on
+        neither, never guessed; one naming ``a:box`` plays on its own. A
+        target the file lacks plays nowhere. Added: 2026-11-08"""
+        nodes = ["a:box", "b:box"]
+        self.assertEqual(
+            self._rows(self._record(("", "box", "opacity")), nodes=nodes),
+            [(FAIL, "box's opacity names a node several nodes share: it plays nowhere")],
+        )
+        self.assertEqual(
+            self._rows(self._record(("", "a:box", "opacity")), nodes=nodes),
+            [(PASS, "1 curve(s), each on its node or material and take")],
+        )
+        self.assertEqual(
+            self._rows(self._record(("", "Gone", "visibility"))),
+            [(FAIL, "Gone's visibility names no node of the file: it plays nowhere")],
+        )
+
+    def test_a_record_of_no_curve_passes(self):
+        self.assertEqual(
+            self._rows({"version": SceneRecords.VISIBILITY.version, "tracks": []}),
+            [(PASS, "the record states no curve")],
         )
 
     def test_a_version_1_record_fails_naming_its_fix(self):
-        rows = self._rows({"version": 1, "fps": 30.0, "tracks": []}, ["Crate__opacity"])
+        rows = self._rows({"version": 1, "fps": 30.0, "tracks": []})
         self.assertEqual(
             rows,
             [
@@ -2439,7 +2441,7 @@ class TestFbxRecordsGate(_FixtureCase):
 
     EFFECTS = {
         "version": SceneRecords.VISIBILITY.version,
-        "tracks": [{"node": "Crate", "channels": ["visibility"]}],
+        "tracks": [{"node": "Crate"}],
     }
 
     def _rows(self, channels, others=None):

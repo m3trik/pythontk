@@ -1291,10 +1291,10 @@ class TestPreviewViewerLive(unittest.TestCase):
         """Bug: a push with animation off of a scene with shots gave the page
         one ``Take 001`` -- no shot in the picker, no sequence -- where HEAD
         gave one clip per declared take. Fixed: 2026-11-07 -- the push states
-        one clip per take an animated write splits
-        (``MeshConvert.effect_preview_curves`` *clips*), each spanning its
-        shot, and the build makes them: a clip-less file (what such an FBX
-        converts to) built with that overlay offers the FULL SEQUENCE first,
+        one clip per take an animated write splits (the ``render_effects``
+        record's curves, per take), each spanning its shot, and the build
+        makes them: a clip-less file (what such an FBX converts to) whose
+        record states them offers the FULL SEQUENCE first,
         opens on SHOT_A, plays the shots in the record's order with each cut
         held one frame, and reads each shot's description by its clip -- as
         the animated shot deliverable above does."""
@@ -1367,8 +1367,7 @@ class TestPreviewViewerLive(unittest.TestCase):
         """What an animation-off push of two shots (SHOT_A frames 1-61, SHOT_B
         61-121 at :attr:`FPS`, each two seconds) builds: the converter's file
         has no clip -- the FBX had no take -- and its carrier holds the shot
-        record and a highlight on ``cube``; the push's overlay states the
-        cube's curve per take. Built through ``fbx_to_glb`` with the converter
+        record and a highlight on ``cube``, its curve stated per take. Built through ``fbx_to_glb`` with the converter
         stubbed to that file, so every pass after it is the real one."""
         gltf = {
             "asset": {"version": "2.0"},
@@ -1387,7 +1386,12 @@ class TestPreviewViewerLive(unittest.TestCase):
             ],
         }
         effects = ptk.MeshConvert.build_visibility_tracks(
-            [{"node": "cube", "channels": ["highlight"], "highlight_color": [1.0, 0.0, 0.0]}]
+            [{"node": "cube", "highlight_color": [1.0, 0.0, 0.0]}],
+            curves=ptk.MeshConvert.clip_effect_curves(
+                [{"target": "cube", "channel": "highlight", "keys": [[1, 0.0], [61, 1.0], [121, 0.0]]}],
+                [{"name": "SHOT_A", "start": 1, "end": 61}, {"name": "SHOT_B", "start": 61, "end": 121}],
+                self.FPS,
+            ),
         )
         gltf["nodes"][1]["extras"] = {
             "fromFBX": {
@@ -1401,12 +1405,6 @@ class TestPreviewViewerLive(unittest.TestCase):
             }
         }
         converted = self._write(gltf)
-        overlay = ptk.MeshConvert.effect_preview_curves(
-            [{"target": "cube", "channel": "highlight", "keys": [[1, 0.0], [61, 1.0], [121, 0.0]]}],
-            start=1,
-            fps=self.FPS,
-            clips=[{"name": "SHOT_A", "start": 1, "end": 61}, {"name": "SHOT_B", "start": 61, "end": 121}],
-        )
         src = self.temp.path(extension=".fbx")
         with open(src, "wb") as fh:
             fh.write(b"fbx")
@@ -1421,7 +1419,7 @@ class TestPreviewViewerLive(unittest.TestCase):
             ptk.MeshConvert, "resolve_binary", return_value="FBX2glTF"
         ), unittest.mock.patch("subprocess.run", side_effect=_run):
             return ptk.MeshConvert.fbx_to_glb(
-                src, overwrite=True, prompt=False, lightmaps=False, data_export=overlay
+                src, overwrite=True, prompt=False, lightmaps=False
             )
 
     def test_a_single_clip_readout_is_not_labelled(self):
@@ -5530,7 +5528,11 @@ class TestPreviewViewerLive(unittest.TestCase):
                 "version": ptk.SceneRecords.VISIBILITY.version,
                 # Visibility is constant-ON, so no gate is written and the only
                 # thing moving the material is the curve under test.
-                "tracks": [{"node": "FADER", "channels": ["visibility", "opacity"]}],
+                "curves": self._curve_rows(
+                    ("FADER", "visibility", [[0.0, 1.0, "step"], [2.0, 1.0, "step"]]),
+                    ("FADER", "opacity", [[0.0, 0.0, "linear"], [2.0, 1.0, "linear"]]),
+                ),
+                "tracks": [],
             },
         }
         gltf["nodes"][2]["extras"] = {
@@ -5542,18 +5544,11 @@ class TestPreviewViewerLive(unittest.TestCase):
             }
         }
         path = self._write(gltf)
-        # The real post-conversion chain, in its real order, over the curves
-        # the FBX's proxies carry (``MeshConvert.render_effect_curves``): the
-        # gate, then the fade, then the manifest. What the page loads is what
-        # the exporter ships.
-        curves = {
-            "SHOT": {
-                ("FADER", "visibility"): [[0.0, 1.0, "step"], [2.0, 1.0, "step"]],
-                ("FADER", "opacity"): [[0.0, 0.0, "linear"], [2.0, 1.0, "linear"]],
-            }
-        }
-        ptk.MeshConvert.apply_glb_visibility(path, curves=curves)
-        ptk.MeshConvert.apply_glb_fades(path, curves=curves)
+        # The real post-conversion chain, in its real order, over the record's
+        # curves: the gate, then the fade, then the manifest. What the page
+        # loads is what the exporter ships.
+        ptk.MeshConvert.apply_glb_visibility(path)
+        ptk.MeshConvert.apply_glb_fades(path)
         ptk.MeshConvert.apply_glb_animations(path)
         if legacy:
             with ptk.MeshConvert.open_glb(path) as session:
@@ -5646,6 +5641,15 @@ export default function probe(viewer) {
 }
 """
 
+    @staticmethod
+    def _curve_rows(*rows):
+        """``render_effects`` curves in the fixtures' one take, ``SHOT``, of
+        each ``(target, channel, keys)``."""
+        return [
+            {"clip": "SHOT", "target": target, "channel": channel, "keys": keys}
+            for target, channel, keys in rows
+        ]
+
     def _highlighted_glb(self, mapped=False):
         """One node on a shared material, named by a HIGHLIGHT ramp only.
 
@@ -5683,22 +5687,21 @@ export default function probe(viewer) {
                 }
             ],
         }
+        curve = (
+            [[0.0, 0.0, "linear"], [0.5, 0.0, "linear"], [1.0, 1.0, "linear"], [1.5, 0.0, "linear"], [2.0, 0.0, "linear"]]
+            if mapped
+            else [[0.0, 0.0, "linear"], [2.0, 1.0, "linear"]]
+        )
         channels = {
             "animation": {
                 "version": ptk.SceneRecords.SHOTS.version,
                 "fps": self.FPS,
                 "shots": [{"clip": "SHOT"}],
             },
-            "render_effects": {
-                "version": ptk.SceneRecords.VISIBILITY.version,
-                "tracks": [
-                    {
-                        "node": "GLOWER",
-                        "channels": ["highlight"],
-                        "highlight_color": [0.2, 0.5, 1.0],
-                    }
-                ],
-            },
+            "render_effects": ptk.MeshConvert.build_visibility_tracks(
+                [{"node": "GLOWER", "highlight_color": [0.2, 0.5, 1.0]}],
+                curves=self._curve_rows(("GLOWER", "highlight", curve)),
+            ),
         }
         gltf["nodes"][2]["extras"] = {
             "fromFBX": {
@@ -5717,14 +5720,8 @@ export default function probe(viewer) {
             gltf["images"] = [{"uri": _PNG_PIXEL}]
             gltf["meshes"][0]["primitives"][0]["attributes"]["TEXCOORD_0"] = 3
         path = self._write(gltf, uvs=mapped)
-        curve = (
-            [[0.0, 0.0, "linear"], [0.5, 0.0, "linear"], [1.0, 1.0, "linear"], [1.5, 0.0, "linear"], [2.0, 0.0, "linear"]]
-            if mapped
-            else [[0.0, 0.0, "linear"], [2.0, 1.0, "linear"]]
-        )
-        curves = {"SHOT": {("GLOWER", "highlight"): curve}}
-        ptk.MeshConvert.apply_glb_visibility(path, curves=curves)
-        ptk.MeshConvert.apply_glb_fades(path, curves=curves)
+        ptk.MeshConvert.apply_glb_visibility(path)
+        ptk.MeshConvert.apply_glb_fades(path)
         ptk.MeshConvert.apply_glb_animations(path)
         return path
 
@@ -5785,9 +5782,9 @@ export default function probe(viewer) {
         plain material beside its base ``glowMat``, the copy's emission a
         ``render_effects`` material entry whose weight rises 0 -> 1 over the
         clip (exactly ``clip_time / 2``), the colour (0.2, 0.5, 1.0) at
-        strength 1 -- or *entry* and its *curves*. Built through the GLB pass
-        from the curves, as a file's proxies carry them -- never a
-        hand-written channel."""
+        strength 1 -- or *entry* and its *curves* (``{channel: keys}``). Built
+        through the GLB pass from the record's curves -- never a hand-written
+        channel."""
         gltf = {
             "asset": {"version": "2.0"},
             "scenes": [{"nodes": [0, 1, 2]}],
@@ -5829,11 +5826,18 @@ export default function probe(viewer) {
                     entry
                     or {
                         "material": "glowMat_signal",
-                        "channels": ["emission"],
                         "emission_color": [0.2, 0.5, 1.0],
                         "emission_strength": 1.0,
                     }
                 ],
+                self._curve_rows(
+                    *(
+                        ("glowMat_signal", channel, keys)
+                        for channel, keys in (
+                            curves or {"emission": [[0.0, 0.0, "linear"], [2.0, 1.0, "linear"]]}
+                        ).items()
+                    )
+                ),
             ),
         }
         gltf["nodes"][2]["extras"] = {
@@ -5845,9 +5849,8 @@ export default function probe(viewer) {
             }
         }
         path = self._write(gltf)
-        curves = curves or {"SHOT": {("glowMat_signal", "emission"): [[0.0, 0.0, "linear"], [2.0, 1.0, "linear"]]}}
-        ptk.MeshConvert.apply_glb_visibility(path, curves=curves)
-        ptk.MeshConvert.apply_glb_fades(path, curves=curves)
+        ptk.MeshConvert.apply_glb_visibility(path)
+        ptk.MeshConvert.apply_glb_fades(path)
         ptk.MeshConvert.apply_glb_animations(path)
         return path
 
@@ -5894,7 +5897,6 @@ export default function probe(viewer) {
         s = "step"
         entry = {
             "material": "glowMat_signal",
-            "channels": ["emission", "tint_r", "tint_g", "tint_b"],
             "emission_color": [1.0, 1.0, 1.0],
             "emission_strength": 1.0,
             "tint": [1.0, 1.0, 1.0],
@@ -5905,8 +5907,7 @@ export default function probe(viewer) {
             "tint_g": [[0.0, 1.0, s], [0.5, 1.0, s], [1.5, 0.5, s]],
             "tint_b": [[0.0, 1.0, s], [0.5, 0.0, s], [1.5, 0.0, s]],
         }
-        curves = {"SHOT": {("glowMat_signal", c): k for c, k in keys.items()}}
-        found = self._load(self._grouped_glb(entry, curves), probe=probe)
+        found = self._load(self._grouped_glb(entry, keys), probe=probe)
 
         self.assertEqual(found["errors"], [])
         samples = {round(s_["t"], 3): s_ for s_ in found["samples"]}
@@ -5948,7 +5949,6 @@ export default function probe(viewer) {
         s = "step"
         entry = {
             "material": "glowMat_signal",
-            "channels": ["emission", "tint_r", "tint_g", "tint_b"],
             "emission_color": [1.0, 1.0, 1.0],
             "emission_strength": 1.0,
             "tint": [1.0, 1.0, 1.0],
@@ -5963,8 +5963,7 @@ export default function probe(viewer) {
             "tint_g": [[0.0, 1.0, s], [0.5, 1.0, s]],
             "tint_b": [[0.0, 1.0, s], [0.5, 0.0, s]],
         }
-        curves = {"SHOT": {("glowMat_signal", c): k for c, k in keys.items()}}
-        path = self._grouped_glb(entry, curves)
+        path = self._grouped_glb(entry, keys)
         # In the root extras, where a delivery's record-carry pass puts it.
         with ptk.MeshConvert.open_glb(path) as edit:
             edit.gltf.setdefault("extras", {})[ptk.SceneRecords.VISIBILITY.key] = (

@@ -288,6 +288,208 @@ class _UsdDeliveryInternal:
             return str(item[0]), str(item[1])
         return os.path.basename(str(item)), str(item)
 
+    #: Where a step lands before its jump, in time codes: USD interpolates a
+    #: color linearly between samples, so a held value is sampled again
+    #: just before the next.
+    _JUMP = 1e-3
+
+    @classmethod
+    def _author_timed(
+        cls, root: Any, host: Any, payloads: Mapping[str, Any], entries: Mapping[str, str], log: Any
+    ) -> Dict[str, int]:
+        """State the records that count from a take's start on *root*'s one
+        timeline, over the prims of *host* (the host's layer): each take at
+        the range the ``animation`` record states for it, ``""`` (a file with
+        no shots) at the layer's own start. Each ``audio`` cue becomes a
+        ``SpatialAudio`` prim under ``<default prim>/Audio``; the
+        ``render_effects`` curves become time samples on each node's
+        ``visibility`` (its presence: visibility on and opacity above 0, as a
+        GLB's gate) and on each material entry's surface
+        ``inputs:emissiveColor`` (its color times strength, weight and
+        tint), a take that states no curve of a target holding its rest.
+        ``opacity`` and ``highlight`` blends, which no USD reader plays
+        without a material of its own per node, are the record's alone.
+
+        Returns:
+            ``{"cues", "nodes", "materials", "unplaced"}``: what was stated,
+            and the takes with no range to place them at.
+        """
+        from pxr import Gf, Sdf, Usd, UsdShade
+
+        rate = float(root.timeCodesPerSecond or root.framesPerSecond or 24.0)
+        # Each shot's take by its clip, matched ignoring case: (name, start, end).
+        starts: Dict[str, Tuple[str, float, float]] = {}
+        animation = payloads.get(SceneRecords.SHOTS.key)
+        for shot in (animation or {}).get("shots") or () if isinstance(animation, Mapping) else ():
+            if isinstance(shot, Mapping) and shot.get("clip") and all(
+                isinstance(shot.get(k), (int, float)) and not isinstance(shot.get(k), bool) for k in ("start", "end")
+            ):
+                clip = str(shot["clip"])
+                starts[clip.casefold()] = (clip, float(shot["start"]), float(shot["end"]))
+        first = float(root.startTimeCode) / rate if root.HasStartTimeCode() else 0.0
+        last = float(root.endTimeCode) / rate if root.HasEndTimeCode() else first
+        unplaced: set = set()
+
+        def window(clip: str) -> Optional[Tuple[float, float]]:
+            if not clip:
+                return (first, last)
+            found = starts.get(clip.casefold())
+            if found is None:
+                unplaced.add(clip)
+                return None
+            return found[1:]
+
+        stage = Usd.Stage.Open(host)
+        default = str(host.defaultPrim or "").strip("/")
+        stated = {"cues": 0, "nodes": 0, "materials": 0}
+
+        # The cues: one SpatialAudio prim each, its sound the package's copy.
+        audio, refusal = SceneRecords.accepted(SceneRecords.AUDIO, payloads.get(SceneRecords.AUDIO.key))
+        if refusal:
+            log.warning("USD delivery: %s", refusal)
+        cues = (audio or {}).get("cues") or ()
+        sounds = {os.path.basename(arc).casefold(): arc for arc in entries if arc.startswith(UsdDelivery.AUDIO + "/")}
+        if cues:
+            scope = Sdf.Path(f"/{default}/Audio" if default else "/Audio")
+            spec = Sdf.CreatePrimInLayer(root, scope)
+            spec.specifier, spec.typeName = Sdf.SpecifierDef, "Scope"
+        for index, cue in enumerate(cues):
+            if not isinstance(cue, Mapping):
+                continue
+            span = window(str(cue.get("clip") or ""))
+            arc = sounds.get(str(cue.get("sound") or "").casefold())
+            if span is None or arc is None:
+                continue
+            stem = re.sub(r"\W", "_", os.path.splitext(str(cue["sound"]))[0]) or "sound"
+            prim = Sdf.CreatePrimInLayer(root, scope.AppendChild(f"cue{index}_{stem}"))
+            prim.specifier, prim.typeName = Sdf.SpecifierDef, "SpatialAudio"
+            for name, kind, value in (
+                ("filePath", Sdf.ValueTypeNames.Asset, Sdf.AssetPath("./" + arc)),
+                ("auralMode", Sdf.ValueTypeNames.Token, "nonSpatial"),
+                ("playbackMode", Sdf.ValueTypeNames.Token, "onceFromStartToEnd"),
+                ("startTime", Sdf.ValueTypeNames.TimeCode, Sdf.TimeCode(round((span[0] + float(cue["time"])) * rate, 6))),
+                ("endTime", Sdf.ValueTypeNames.TimeCode, Sdf.TimeCode(round((span[0] + float(cue["stop"])) * rate, 6))),
+                ("mediaOffset", Sdf.ValueTypeNames.Double, float(cue.get("offset") or 0.0)),
+            ):
+                Sdf.AttributeSpec(prim, name, kind, Sdf.VariabilityUniform).default = value
+            stated["cues"] += 1
+
+        # The effects, take by take, each target joined by name.
+        effects = payloads.get(SceneRecords.VISIBILITY.key)
+        if isinstance(effects, Mapping):
+            effects, refusal = SceneRecords.accepted(SceneRecords.VISIBILITY, effects, shape=False)
+            if refusal:
+                log.warning("USD delivery: %s", refusal)
+        curves = (effects or {}).get("curves") or () if isinstance(effects, Mapping) else ()
+        if curves:
+            from pythontk.file_utils.mesh_convert._visibility import _Visibility
+            from pythontk.file_utils.mesh_convert.glb.fades import GlbFades
+
+            transport = SceneRecords.TRANSPORT
+            prims = [p for p in stage.Traverse()]
+            paths = ["|" + "|".join(str(p.GetPath()).strip("/").split("/")) for p in prims]
+            by_target: Dict[Tuple[str, str], Dict[str, List[Any]]] = {}
+            for curve in curves:
+                if isinstance(curve, Mapping) and curve.get("target"):
+                    keys = [tuple(k) for k in curve.get("keys") or () if isinstance(k, (list, tuple)) and len(k) >= 3]
+                    by_target.setdefault((str(curve["target"]), str(curve.get("channel"))), {})[
+                        str(curve.get("clip") or "")
+                    ] = keys
+            # Every take of a target's curves, and every shot's -- in which a
+            # target no curve states holds its rest -- each once.
+            named = {c.casefold(): c for per in by_target.values() for c in per}
+            clips = [*named.values(), *(n for k, (n, _s, _e) in starts.items() if k not in named)]
+            spans = {c: s for c in clips if (s := window(c)) is not None}
+            for per in by_target.values():  # each take as the spans name it
+                for clip in [c for c in per if c not in spans and c.casefold() in named]:
+                    per[named[clip.casefold()]] = per.pop(clip)
+
+            def held(keys, at):
+                return _Visibility._value_at(list(keys), at)[0] if keys else None
+
+            # Presence: a node's visibility, on while its visibility is on and
+            # its opacity above 0; a take that states neither holds it visible.
+            for target in sorted({t for (t, ch) in by_target if ch in ("visibility", "opacity")}):
+                nodes, status = transport.join(target, paths)
+                if len(nodes) != 1:
+                    log.warning("USD delivery: %s's presence plays on no one node (%s).", target, status)
+                    continue
+                attr = Sdf.AttributeSpec(
+                    Sdf.CreatePrimInLayer(root, prims[nodes[0]].GetPath()), "visibility", Sdf.ValueTypeNames.Token
+                )
+                attr.default = "inherited"
+                for clip, (start, _end) in spans.items():
+                    vis = by_target.get((target, "visibility"), {}).get(clip)
+                    opa = by_target.get((target, "opacity"), {}).get(clip)
+                    runs = (
+                        GlbFades._both(
+                            GlbFades._stepped_runs(vis) if vis else [],
+                            GlbFades._positive_runs(opa) if opa else [],
+                        )
+                        if vis or opa
+                        else [(0.0, True)]
+                    )
+                    for at, on in runs:
+                        root.SetTimeSample(attr.path, round((start + max(0.0, at)) * rate, 6), "inherited" if on else "invisible")
+                stated["nodes"] += 1
+
+            # Emission: a material's surface color, its weight times tint
+            # times color times strength; a take that states none holds its
+            # rest (weight 1, the entry's tint).
+            entries_by_name = {str(m.get("material")): m for m in (effects.get("materials") or ()) if isinstance(m, Mapping)}
+            material_prims = [p for p in prims if p.IsA(UsdShade.Material)]
+            material_paths = ["|" + str(p.GetName()) for p in material_prims]
+            for target in sorted({t for (t, ch) in by_target if ch in transport.material_channels}):
+                found, status = transport.join(target, material_paths)
+                surface = None
+                if len(found) == 1:
+                    source = UsdShade.Material(material_prims[found[0]]).ComputeSurfaceSource()
+                    surface = source[0] if source and source[0] else None
+                emissive = surface.GetInput("emissiveColor") if surface else None
+                if surface is None or (emissive and emissive.HasConnectedSource()):
+                    log.warning(
+                        "USD delivery: %s's emission plays on no surface whose emissiveColor is a value (%s).",
+                        target,
+                        status if surface is None else "a map drives it",
+                    )
+                    continue
+                entry = entries_by_name.get(target) or next(
+                    (m for n, m in entries_by_name.items() if transport.target_name(n) == transport.target_name(target)), {}
+                )
+                color = [float(c) for c in (entry.get("emission_color") or (1.0, 1.0, 1.0))[:3]]
+                strength = float(entry.get("emission_strength", 1.0))
+                rest_tint = [float(c) for c in (entry.get("tint") or (1.0, 1.0, 1.0))[:3]]
+                attr = Sdf.AttributeSpec(
+                    Sdf.CreatePrimInLayer(root, surface.GetPath()), "inputs:emissiveColor", Sdf.ValueTypeNames.Color3f
+                )
+                for clip, (start, _end) in spans.items():
+                    own = {ch: by_target.get((target, ch), {}).get(clip) for ch in transport.material_channels}
+                    times = sorted({float(k[0]) for keys in own.values() if keys for k in keys} | {0.0})
+                    jumps = [
+                        float(nxt[0]) - cls._JUMP / rate
+                        for keys in own.values() if keys
+                        for key, nxt in zip(keys, keys[1:])
+                        if key[2] == "step" and nxt[0] > key[0]
+                    ]
+                    for at in sorted(set(times) | set(jumps)):
+                        weight = held(own["emission"], at)
+                        weight = 1.0 if weight is None else weight
+                        tint = [
+                            rest if (v := held(own[ch], at)) is None else v
+                            for ch, rest in zip(transport.tint_channels, rest_tint)
+                        ]
+                        value = [c * strength * weight * t for c, t in zip(color, tint)]
+                        root.SetTimeSample(attr.path, round((start + at) * rate, 6), Gf.Vec3f(*value))
+                stated["materials"] += 1
+        if unplaced:
+            log.warning(
+                "USD delivery: %d take(s) the records name have no range in the animation record (%s): "
+                "what they cue and animate is the records' alone here.",
+                len(unplaced),
+                ", ".join(sorted(map(repr, unplaced))),
+            )
+        return {**stated, "unplaced": len(unplaced)}
+
 
 class UsdDelivery(HelpMixin, _UsdDeliveryInternal):
     """A USD delivery: written as one ``.usdz`` package (:meth:`package`) and
@@ -342,12 +544,21 @@ class UsdDelivery(HelpMixin, _UsdDeliveryInternal):
                 with no file left out); ``None`` carries no sound.
             logger: Where the outcome goes; this module's logger otherwise.
 
+        The records that count from a take's start are stated on the stage's
+        one timeline too, in the root layer, each take at the range the
+        ``animation`` record states for it (a file with no shots: the layer's
+        own range): each ``audio`` cue a ``SpatialAudio`` prim, and the
+        ``render_effects`` curves as time samples on each node's
+        ``visibility`` and each material's surface ``inputs:emissiveColor``
+        (:meth:`_author_timed`).
+
         Returns:
             ``{"path", "records", "named", "packaged", "missing",
-            "unresolved"}``: the package written, the record keys on its node,
-            the file names the records give, each path inside the package in
-            order, the named files and sounds found nowhere, and the paths the
-            layer names that are no file on disk.
+            "unresolved", "timed"}``: the package written, the record keys on
+            its node, the file names the records give, each path inside the
+            package in order, the named files and sounds found nowhere, the
+            paths the layer names that are no file on disk, and what the
+            timeline states (``{"cues", "nodes", "materials", "unplaced"}``).
 
         Raises:
             ValueError: *layer_path* is no layer pxr opens, or composes another
@@ -449,6 +660,7 @@ class UsdDelivery(HelpMixin, _UsdDeliveryInternal):
                     root.customLayerData, **{HandoffRecord.KEY: json.dumps(note)}
                 )
             cls._cover_shots(root, payloads.get(SceneRecords.SHOTS.key))
+            timed = cls._author_timed(root, host, payloads, entries, log)
             root.subLayerPaths.append("./" + layer_arc)
             carrier = cls._carrier_path(host)
             if records and carrier.count("/") > 1:  # its parent, an over of the host's prim
@@ -472,6 +684,7 @@ class UsdDelivery(HelpMixin, _UsdDeliveryInternal):
             "packaged": [arc for _source, arc in packed],
             "missing": missing,
             "unresolved": unresolved,
+            "timed": timed,
         }
         log.info(
             "USD delivery: %s, %d record(s) on %s, %d file(s) inside.",

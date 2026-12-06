@@ -78,7 +78,6 @@ class _Host(PureEmissiveGroupsHost):
         self.tags: Dict[str, Dict[str, Any]] = {}
         self.selection: Dict[str, List[int]] = {}
         self.selected: Optional[dict] = None
-        self.proxies: Dict[str, Any] = {}
         self.legacy_stores: Dict[str, Dict[str, List[int]]] = {}
         self.legacy_weights: Dict[str, List] = {}
         self.legacy_color_sets: List[str] = []
@@ -226,24 +225,6 @@ class _Host(PureEmissiveGroupsHost):
     # export
     def emission_tint_channels(self, material):
         return [] if self.tint_refusal(material) else [(material, i) for i in range(3)]
-
-    def stage_emission_proxy(self, material, name, factor, tint=None):
-        if name in self.proxies:
-            return None
-        if tint is None:
-            self.proxies[name] = [(f, v * factor) for f, v in self.mats[material]["keys"]]
-        else:
-            self.proxies[name] = [(f, t[tint] * factor) for f, t, _s in self.mats[material].get("tint_keys", [])]
-        return name
-
-    def emission_proxies(self):
-        return sorted(self.proxies)
-
-    def remove_emission_proxies(self, names=None):
-        removed = sorted(self.proxies if names is None else set(names) & set(self.proxies))
-        for name in removed:
-            del self.proxies[name]
-        return removed
 
     @contextlib.contextmanager
     def undo_step(self, label):
@@ -613,17 +594,14 @@ class TestStates(_ModelCase):
         self.model.key_state("led", "off", frame=1)
         self.model.key_state("led", "amber", frame=10)
         (entry,) = self.model.render_effect_materials()
-        self.assertEqual(entry["channels"], ["emission", "tint_r", "tint_g", "tint_b"])
+        self.assertNotIn("channels", entry, "the record's curves state what is keyed (version 3)")
         self.assertEqual(entry["emission_color"], [0.2, 0.6, 1.0], "the base's colour: the tint multiplies it")
         self.assertEqual(entry["tint"], [1.0, 0.5, 0.0], "the tint the delivered material shows")
         self.assertEqual([s["name"] for s in entry["states"]], ["off", "green", "blue", "amber", "red"])
         self.assertEqual(entry["states"][3], {"name": "amber", "tint": [1.0, 0.5, 0.0], "weight": 1.0})
 
-        staged = self.model.stage_export_proxies()
-        self.assertEqual(
-            staged, ["glass_led__emission", "glass_led__tint_r", "glass_led__tint_g", "glass_led__tint_b"]
-        )
-        self.assertEqual(self.host.proxies["glass_led__tint_g"], [(1, 1.0), (10, 0.5)])
+        weights = self.model.weight_curves(lambda copy: [[f, v, "step"] for f, v in self.host.emission_keys(copy)])
+        self.assertEqual([(c["target"], c["channel"]) for c in weights], [("glass_led", "emission")])
 
         colour = self.host.emission_color("glass_led")
 
@@ -639,28 +617,35 @@ class TestStates(_ModelCase):
     def test_a_tint_keyed_alone_ships_no_weight_channel_and_a_rested_tint_no_tint_channel(self):
         self.model.add_group("led", {"panel": [0]})
         self.model.key_tint("led", [0, 1, 0], frame=3)
-        (entry,) = self.model.render_effect_materials()
-        self.assertEqual(entry["channels"], ["tint_r", "tint_g", "tint_b"])
-        self.assertEqual(self.model.stage_export_proxies(), [f"glass_led__tint_{c}" for c in "rgb"])
+        colour = self.host.emission_color("glass_led")
+
+        def tint_keys(channel):  # the host's channel in its colour's units
+            material, index = channel
+            return [[f, t[index] * colour[index], "step"] for f, t, _s in self.host.emission_tint_keys(material)]
+
+        def weight_keys(copy):
+            return [[f, v, "linear"] for f, v in self.host.emission_keys(copy)]
+
+        self.assertEqual(self.model.weight_curves(weight_keys), [])
+        self.assertEqual([c["channel"] for c in self.model.tint_curves(tint_keys)], ["tint_r", "tint_g", "tint_b"])
 
         self.model.remove_keys("led")
         self.model.key_weight("led", 0.5, frame=1)
         (entry,) = self.model.render_effect_materials()
-        self.assertEqual(entry["channels"], ["emission"])
+        self.assertEqual([c["channel"] for c in self.model.weight_curves(weight_keys)], ["emission"])
+        self.assertEqual(self.model.tint_curves(tint_keys), [])
         self.assertEqual(entry["tint"], [0.0, 1.0, 0.0], "resting green: stated, so a runtime reads the weight")
         self.assertNotIn("states", entry)
 
     def test_a_group_with_states_and_no_keys_ships_them_for_a_runtime_to_switch(self):
         """An indicator a game drives (a task's step switches it): no keys,
-        so no curve and no proxy -- its entry carries the states and the tint
-        it rests at. Added: 2026-11-24"""
+        so no curve -- its entry carries the states and the tint it rests at.
+        Added: 2026-11-24"""
         self.model.add_group("led", {"panel": [0]})
         self.model.set_states("led")
         self.model.set_state("led", "off")
         (entry,) = self.model.render_effect_materials()
-        self.assertEqual(entry["channels"], [])
         self.assertEqual(len(entry["states"]), 5)
-        self.assertEqual(self.model.stage_export_proxies(), [])
         self.assertEqual(self.model.weight_curves(lambda copy: []), [])
 
     def test_an_untinted_copy_states_no_tint(self):
@@ -737,21 +722,19 @@ class TestExport(_ModelCase):
         self.assertEqual(
             entries,
             [
-                {"material": "glass_signal", "channels": ["emission"], "emission_color": [0.2, 0.6, 1.0], "emission_strength": 1.0},
-                {"material": "metal_signal", "channels": ["emission"], "emission_color": [1.0, 1.0, 1.0], "emission_strength": 2.0},
+                {"material": "glass_signal", "emission_color": [0.2, 0.6, 1.0], "emission_strength": 1.0},
+                {"material": "metal_signal", "emission_color": [1.0, 1.0, 1.0], "emission_strength": 2.0},
             ],
         )
         record = ptk.MeshConvert.build_visibility_tracks([], entries)
         self.assertEqual(ptk.SceneRecords.problems(ptk.SceneRecords.VISIBILITY.key, record), [])
 
-    def test_each_animated_copys_weight_curve_is_stated_as_its_proxy_carries_it(self):
-        """Bug: a WebXR push with animation off played no emissive group --
-        its copies' weights ride their ``<copy>__emission`` proxies, in takes
-        such a file has none of. Fixed: 2026-11-07 -- ``weight_curves`` states
-        each animated copy's weight curve in the scene's frames, as its proxy
-        would carry it (the host's reader's keys, each segment's
-        interpolation kept, over the copy's strength), for the push's
-        overlay (``RenderEffects.effect_curves``)."""
+    def test_each_animated_copys_weight_curve_is_stated(self):
+        """``weight_curves`` states each animated copy's weight curve in the
+        scene's frames (the host's reader's keys, each segment's
+        interpolation kept, over the copy's strength): what the
+        ``render_effects`` record states once cut per take
+        (``RenderEffects.effect_curves``). Added: 2026-11-07"""
         self.model.add_group("signal", {"hull": [0], "panel": [0]})
         self.model.add_group("still", {"hull": [1]}, weight=0.5)
         self.model.key_weight("signal", 0.0, frame=1)
@@ -778,28 +761,17 @@ class TestExport(_ModelCase):
         self.model.key_weight("signal", 0.0, frame=1)
         self.model.key_weight("signal", 1.0, frame=24)
 
-    def test_a_scoped_write_names_and_stages_only_the_copies_it_ships(self):
+    def test_a_scoped_write_names_only_the_copies_it_ships(self):
         """A push of one prop carries the copies its faces wear and no other
-        (the record's entries and the proxies alike: 2026-10-31, a push of one
+        (the record's entries and curves alike: 2026-10-31, a push of one
         prop shipped every group in the scene)."""
         self._two_props()
         ctx = ptk.ExportContext(nodes=frozenset({"panel"}))
         self.assertEqual([e["material"] for e in self.model.render_effect_materials(ctx)], ["glass_signal"])
-        self.assertEqual(self.model.stage_export_proxies(ctx), ["glass_signal__emission"])
-        self.assertEqual(sorted(self.host.proxies), ["glass_signal__emission"])
+        curves = self.model.weight_curves(lambda copy: [[1, 1.0, "linear"]], ctx)
+        self.assertEqual([c["target"] for c in curves], ["glass_signal"])
         unscoped = ptk.ExportContext()
         self.assertEqual(len(self.model.render_effect_materials(unscoped)), 2, "no scope: every copy")
-
-    def test_staging_made_before_the_scope_narrows_to_it(self):
-        """A writer that stages before it publishes (the publish carries the
-        scope): the staged proxies of copies the write does not ship go."""
-        self._two_props()
-        self.model.stage_export_proxies()
-        self.assertEqual(sorted(self.host.proxies), ["glass_signal__emission", "metal_signal__emission"])
-        removed = self.model.scope_export_proxies(ptk.ExportContext(nodes=frozenset({"hull"})))
-        self.assertEqual(removed, ["glass_signal__emission"])
-        self.assertEqual(sorted(self.host.proxies), ["metal_signal__emission"])
-        self.assertEqual(self.model.scope_export_proxies(ptk.ExportContext()), [], "no scope: nothing goes")
 
     def test_a_base_whose_emission_colour_is_black_is_refused(self):
         """No emission at all: a black uniform colour glows at no weight."""
@@ -829,8 +801,8 @@ class TestExport(_ModelCase):
         published weight, 1: the ``materials`` record's emission weight
         (``EmissiveGroupsHost.published_strength``). So the copy's entry
         states that strength, weight 1 its base's glow, while the copy keeps
-        the nits as what its weight scales -- the proxies and the curves
-        stay the weight, 0..1. Measured before: the entry stated the
+        the nits as what its weight scales -- the curves stay the weight,
+        0..1. Measured before: the entry stated the
         luminance (1000) as the strength, a copy 1000 times its base."""
         self.host.mats["metal"]["emission"] = 1000.0
         self.host.published_strength = lambda material, strength: 1.0 if strength > 0 else 0.0
@@ -848,22 +820,20 @@ class TestExport(_ModelCase):
             [[1.0, 0.0, "linear"], [24.0, 1.0, "linear"]],
             "the weight, 0..1, never the nits",
         )
-        self.model.stage_export_proxies()
-        self.assertEqual(self.host.proxies["metal_signal__emission"], [(1, 0.0), (24, 1.0)])
         self.assertEqual(PureEmissiveGroupsHost().published_strength("m", 2.5), 2.5, "a weight that scales: itself")
 
     def test_a_copy_no_face_wears_plays_nowhere(self):
         """Its object deleted, a keyed copy is left with no face: it is no
-        material of any file, so it is neither published nor staged (found
-        2026-11-07: a deleted object's copy shipped a second proxy and a
+        material of any file, so it is neither published nor stated (found
+        2026-11-07: a deleted object's copy shipped a second curve and a
         second take in a host's export)."""
         self.model.add_group("signal", {"hull": [0]})
         self.model.key_weight("signal", 1.0, frame=5)
         del self.host.faces_of["hull"]
         self.assertEqual(self.model.render_effect_materials(), [])
-        self.assertEqual(self.model.stage_export_proxies(), [])
+        self.assertEqual(self.model.weight_curves(lambda copy: [[5, 1.0, "linear"]]), [])
 
-    def test_the_stager_stages_each_animated_copys_weight_on_its_proxy(self):
+    def test_an_export_says_a_copy_out_of_step_and_ships_it_as_it_stands(self):
         self.model.add_group("signal", {"hull": [0]})
         self.model.key_weight("signal", 0.0, frame=1)
         self.model.key_weight("signal", 1.0, frame=24)
@@ -872,13 +842,11 @@ class TestExport(_ModelCase):
         from unittest import mock
 
         with mock.patch.object(self.model.logger, "warning") as warned:
-            staged = self.model.stage_export_proxies()
+            entries = self.model.render_effect_materials()
         logged = [str(call.args[0]) for call in warned.call_args_list]
-        self.assertEqual(staged, ["metal_signal__emission"])
-        self.assertEqual(self.host.proxies["metal_signal__emission"], [(1, 0.0), (24, 1.0)], "the weight, 0..1")
+        self.assertEqual([e["material"] for e in entries], ["metal_signal"])
         self.assertTrue(any("rough" in line for line in logged), "out of step: said, never swapped")
         self.assertEqual(self.host.mats["metal_signal"]["values"]["rough"], 0.4)
-        self.assertEqual(self.model.remove_export_proxies(), ["metal_signal__emission"])
 
 
 class TestConvertLegacy(_ModelCase):

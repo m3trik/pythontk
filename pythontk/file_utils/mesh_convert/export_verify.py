@@ -1269,16 +1269,15 @@ class ExportVerifier(_ExportVerifierInternal):
         return [Finding(levels.get(line, FAIL), name, line) for line in said]
 
     def check_fbx_render_effects(self) -> List[Finding]:
-        """The ``render_effects`` record names exactly the curves the FBX
-        carries: one curve proxy (``SceneRecords.TRANSPORT``) per channel each
-        track and material entry names, and no proxy the record does not name
-        -- the record says what carries what, the proxies are the curves, and
-        a reader joins the two. A node channel plays on its proxy's parent
-        (``SceneRecords.TRANSPORT.join``), so each track's channel has a proxy
-        of its own: two tracks whose nodes share a leaf on one proxy ship one
-        curve, and two proxies of one name two curves a reader keys as one.
-        The record is the one a reader applies: the scene's own carrier's,
-        else the first module's (``SceneStoreBase.reader_values``).
+        """Every curve the ``render_effects`` record states plays in the FBX:
+        its ``clip`` is a take the file carries (``""``, a file's one take:
+        a file of one take or none), and its target joins what its channel
+        animates -- a node channel's, one node by name, a tie never guessed
+        (``SceneRecords.TRANSPORT.join``); a material channel's, a material
+        of the file, by name or leaf. A curve that joins nothing plays
+        nowhere, silently, in every reader. The record is the one a reader
+        applies: the scene's own carrier's, else the first module's
+        (``SceneStoreBase.reader_values``).
         """
         from pythontk.core_utils.engines.scene_export.scene_store import SceneStoreBase
 
@@ -1286,72 +1285,57 @@ class ExportVerifier(_ExportVerifierInternal):
         if self.fbx is None:
             return [Finding(SKIP, name, "no readable FBX")]
         spec, transport = SceneRecords.VISIBILITY, SceneRecords.TRANSPORT
-        proxies: set = set()
-        carried: Dict[Tuple[str, str], int] = {}
-        rows = []
-        for owner, key, value in self.fbx.user_property_items(paths=True):
-            leaf = (owner or "").rsplit("|", 1)[-1]
-            if key == transport.marker and value and transport.parse(leaf):
-                proxies.add(transport.parse(leaf))
-                carried[transport.parse(leaf)] = carried.get(transport.parse(leaf), 0) + 1
-            elif key == spec.key and isinstance(value, (bytes, bytearray)):
-                rows.append((owner, True, key, value))
-        record = None
-        chosen = SceneStoreBase.reader_values(rows).get(spec.key)
-        if chosen is not None:
-            record, refusal = SceneRecords.accepted(spec, bytes(chosen[0]), shape=False)
-            if refusal:
-                return [Finding(FAIL, name, refusal)]
-        if record is None and not proxies:
-            return [Finding(SKIP, name, "the FBX carries no render effect")]
-        # The record names a target as the delivery (a material, namespace
-        # included) or its host (a node) does; its proxy by the transport's
-        # name for it. The pair joins on that name; a failure says the
-        # record's own.
-        named = set()
-        said: Dict[Tuple[str, str], str] = {}
-        tracked: Dict[Tuple[str, str], List[str]] = {}
-        for section, target in (("tracks", "node"), ("materials", "material")):
-            for entry in (record or {}).get(section) or ():
-                if isinstance(entry, dict) and entry.get(target):
-                    for channel in entry.get("channels") or ():
-                        pair = (transport.target_name(entry[target]), str(channel))
-                        named.add(pair)
-                        said.setdefault(pair, str(entry[target]))
-                        if section == "tracks" and pair[1] in transport.node_channels:
-                            tracked.setdefault(pair, []).append(str(entry[target]))
-        problems = [
-            f"the record names {said[(target, channel)]}'s {channel} but the "
-            f"file carries no {transport.proxy_name(target, channel)!r} proxy"
-            for target, channel in sorted(named - proxies)
-            if channel in transport.channels
-        ] + [
-            f"a {transport.proxy_name(target, channel)!r} proxy the record does not name"
-            for target, channel in sorted(proxies - named)
+        rows = [
+            (owner, True, key, value)
+            for owner, key, value in self.fbx.user_property_items(paths=True)
+            if key == spec.key and isinstance(value, (bytes, bytearray))
         ]
-        for (target, channel), nodes in sorted(tracked.items()):
-            count = carried.get((target, channel), 0)
-            proxy = transport.proxy_name(target, channel)
-            if count and len(nodes) > count:
+        chosen = SceneStoreBase.reader_values(rows).get(spec.key)
+        if chosen is None:
+            return [Finding(SKIP, name, "the FBX carries no render effect")]
+        record, refusal = SceneRecords.accepted(spec, bytes(chosen[0]), shape=False)
+        if refusal:
+            return [Finding(FAIL, name, refusal)]
+        curves = [c for c in (record or {}).get("curves") or () if isinstance(c, dict)]
+        if not curves:
+            return [Finding(PASS, name, "the record states no curve")]
+        paths = [
+            "|" + path
+            for path in (
+                self.fbx.object_path(r) for r in self.fbx.iter_objects() if r["name"] == "Model"
+            )
+            if path
+        ]
+        materials = set(self.fbx.object_names("Material"))
+        leaves = {transport.target_name(m) for m in materials}
+        takes = set(self.fbx.take_names())
+        problems = []
+        for curve in curves:
+            clip, target, channel = str(curve.get("clip") or ""), str(curve.get("target")), str(curve.get("channel"))
+            if clip and clip not in takes:
+                problems.append(f"{target}'s {channel} plays in {clip!r}, a take the file does not carry")
+            elif not clip and len(takes) > 1:
                 problems.append(
-                    f"the record names {len(nodes)} nodes' {channel} "
-                    f"({', '.join(sorted(nodes))}) but the file carries {count} "
-                    f"{proxy!r} prox{'y' if count == 1 else 'ies'}: a reader plays "
-                    f"each curve on its proxy's parent alone"
+                    f"{target}'s {channel} plays in the file's one take, and the file carries {len(takes)}"
                 )
-            elif count > len(nodes):
-                problems.append(
-                    f"the file carries {count} {proxy!r} proxies for "
-                    f"{len(nodes)} node{'' if len(nodes) == 1 else 's'}: a reader "
-                    f"keys their curves by the one name and reads the first"
-                )
+            if channel in transport.node_channels:
+                _nodes, status = transport.join(target, paths)
+                if status == "ambiguous":
+                    problems.append(f"{target}'s {channel} names a node several nodes share: it plays nowhere")
+                elif status == "absent":
+                    problems.append(f"{target}'s {channel} names no node of the file: it plays nowhere")
+            elif channel in transport.material_channels:
+                if target not in materials and transport.target_name(target) not in leaves:
+                    problems.append(f"{target}'s {channel} names no material of the file: it plays nowhere")
         if problems:
-            return [Finding(FAIL, name, problem) for problem in problems]
-        return [Finding(PASS, name, f"{len(named)} channel(s), each on its curve proxy")]
+            return [Finding(FAIL, name, problem) for problem in dict.fromkeys(problems)]
+        return [Finding(PASS, name, f"{len(curves)} curve(s), each on its node or material and take")]
 
     def check_fbx_takes(self) -> List[Finding]:
         """The FBX carries one take per declared shot, named after it, and no
-        other: a file with shots ships no whole-timeline take beside them."""
+        other -- a file with shots ships no whole-timeline take beside them --
+        and each is a clip an importer makes: a transform curve plays in it,
+        the carrier's hold where nothing moves (``FbxMedia.hold_takes``)."""
         if self.fbx is None:
             return [Finding(SKIP, "fbx_takes", "no readable FBX")]
         clips, problem = self._declared_clips(self.sidecar)
@@ -1373,6 +1357,23 @@ class ExportVerifier(_ExportVerifierInternal):
                     "fbx_takes",
                     f"{'a take' if len(extra) == 1 else 'takes'} no shot names: {extra} -- a file with shots "
                     "carries the takes its shots hold and no whole-timeline take",
+                )
+            ]
+        from pythontk.file_utils.mesh_convert.fbx_media import FbxMedia
+
+        curves = self.fbx.take_curves()
+        still = [
+            take
+            for take in clips
+            if not any(prop in FbxMedia.TRANSFORM_CHANNELS for _t, prop, _c in curves.get(take, {}))
+        ]
+        if still:
+            return [
+                Finding(
+                    FAIL,
+                    "fbx_takes",
+                    f"no node is keyed in {still}: an importer makes no clip of "
+                    "such a take, so what the records play in it plays nowhere",
                 )
             ]
         return [Finding(PASS, "fbx_takes", f"{len(clips)} {'take' if len(clips) == 1 else 'takes'}, the ones the shots hold")]
