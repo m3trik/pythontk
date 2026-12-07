@@ -58,7 +58,7 @@ import typing
 import weakref
 from dataclasses import dataclass, field, fields
 from pathlib import PurePath
-from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple, Type
+from typing import Any, Callable, Collection, Dict, List, Mapping, Optional, Sequence, Tuple, Type, Union
 
 # Metadata namespace key — keeps schema metadata from colliding with any other
 # library that reads ``dataclasses.field(metadata=...)``.
@@ -520,11 +520,11 @@ class _SchemaSpecInternal(object):
         return value
 
     @staticmethod
-    def _for_reader(node: Any, reader: str) -> Any:
+    def _for_reader(node: Any, names: Collection[str]) -> Any:
         """*node* with every property another reader's extension holds left
-        out (an ``x-readers`` that does not name *reader*), at any depth."""
+        out (an ``x-readers`` naming none of *names*), at any depth."""
         if isinstance(node, list):
-            return [_SchemaSpecInternal._for_reader(v, reader) for v in node]
+            return [_SchemaSpecInternal._for_reader(v, names) for v in node]
         if not isinstance(node, dict):
             return node
         out = {}
@@ -534,9 +534,10 @@ class _SchemaSpecInternal(object):
                     name: prop
                     for name, prop in value.items()
                     if not isinstance(prop, dict)
-                    or reader in prop.get("x-readers", (reader,))
+                    or "x-readers" not in prop
+                    or not set(names).isdisjoint(prop["x-readers"])
                 }
-            out[key] = _SchemaSpecInternal._for_reader(value, reader)
+            out[key] = _SchemaSpecInternal._for_reader(value, names)
         return out
 
     @staticmethod
@@ -991,7 +992,7 @@ class SchemaSpec(_SchemaSpecInternal):
         return "\n".join(lines)
 
     @classmethod
-    def json_schema(cls, reader: Optional[str] = None) -> Dict[str, Any]:
+    def json_schema(cls, reader: Union[str, Collection[str], None] = None) -> Dict[str, Any]:
         """This schema as a JSON Schema (draft 2020-12) document.
 
         Derived from the same declaration :meth:`validate` enforces: each
@@ -1009,6 +1010,7 @@ class SchemaSpec(_SchemaSpecInternal):
             reader: A reader's name (``"unity"``, ``"glb"``): its view, which
                 leaves out every extension that names other readers alone, so
                 the types it generates hold nothing it is not meant to read.
+                Several names are one reader that opens each of those files.
                 ``None``: the whole schema.
 
         Returns:
@@ -1030,7 +1032,7 @@ class SchemaSpec(_SchemaSpecInternal):
         document = _SchemaSpecInternal._strip_specs(document)
         if reader is not None:
             document = _SchemaSpecInternal._reachable_defs(
-                _SchemaSpecInternal._for_reader(document, reader)
+                _SchemaSpecInternal._for_reader(document, (reader,) if isinstance(reader, str) else tuple(reader))
             )
         return document
 

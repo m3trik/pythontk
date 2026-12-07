@@ -2,6 +2,7 @@
 # coding=utf-8
 """GlbPipeline -- the one FBX -> GLB build the exporters and the preview share."""
 
+import json
 import os
 import unittest
 import unittest.mock
@@ -530,6 +531,93 @@ class TestEmbeddedDependencies(GlbPipelineTestCase):
         built = self._build(self._real_fbx(), lightmap_dirs=["D:/maps"])
         self.assertEqual(self.calls[0][3]["lightmap_dirs"], ["D:/maps"])
         self.assertEqual(built["dependencies"], [])
+
+
+class TestUsdSource(GlbPipelineTestCase):
+    """A USD delivery is built as an FBX is: its own converter, then the same
+    passes, reduction and texture pass, under the same report."""
+
+    def _usd(self, name="room.usda"):
+        path = os.path.join(self.temp.dir_path(), name)
+        Path(path).write_text('#usda 1.0 (metersPerUnit = 1, upAxis = "Y")', encoding="utf-8")
+        return path
+
+    def _build_usd(self, src, **kwargs):
+        with unittest.mock.patch(
+            CONVERT.replace("fbx_to_glb", "usd_to_glb"), side_effect=self._fake_usd
+        ):
+            return self._build(src, **kwargs)
+
+    def _fake_usd(self, src, dst=None, **kwargs):
+        out = self._fake_convert(src, dst, **kwargs)
+        self.calls[-1] = ("usd", *self.calls[-1][1:])
+        kwargs["report"]["timings"] = {"usd2glb": 0.0, "passes": 0.0}
+        return out
+
+    def test_a_usd_takes_its_own_converter_and_the_same_dials(self):
+        src, lights = self._usd(), [{"name": "Key"}]
+        built = self._build_usd(
+            src,
+            lightmap_dirs=["D:/maps"],
+            shadow_dirs=["D:/shadows"],
+            rendering={"lighting": {"exposure": 1.0}},
+            data_export={"render_effects": {"version": 3}},
+            lights=lights,
+            texture_params={"image_format": "WEBP", "max_size": 64},
+        )
+        self.assertEqual([call[0] for call in self.calls], ["usd", "optimize"])
+        _kind, read, dst, dials = self.calls[0]
+        self.assertEqual(read, src)
+        self.assertEqual(dst, os.path.splitext(src)[0] + ".glb")
+        self.assertEqual(dials["lightmap_dirs"], ["D:/maps"])
+        self.assertEqual(dials["shadow_dirs"], ["D:/shadows"])
+        self.assertEqual(dials["rendering"], {"lighting": {"exposure": 1.0}})
+        self.assertEqual(dials["data_export"], {"render_effects": {"version": 3}})
+        self.assertIs(dials["lights"], lights)
+        self.assertEqual(built["lightmaps"]["bound"], 1)
+        self.assertEqual(built["data_export"], ["render_effects"])
+        # No embedded copies to shrink first: the texture pass holds the ceiling.
+        self.assertIsNone(built["downsized"])
+        self.assertEqual(
+            [s for s in built["timings"] if s not in ("total", "downsize")],
+            ["usd2glb", "passes", "textures"],
+        )
+
+    def test_progress_names_the_file_it_reads(self):
+        said = []
+        self._build_usd(self._usd(), progress=said.append)
+        self.assertTrue(any("USD" in line for line in said), said)
+        self.assertFalse(any("FBX" in line for line in said), said)
+
+    def test_a_package_s_own_maps_are_searched_first(self):
+        from pythontk.file_utils.usd.delivery import UsdDelivery
+        from pythontk.file_utils.usd.layers import UsdLayers
+
+        if not UsdLayers.available():
+            self.skipTest("pxr is not installed")
+        maps = self.temp.dir_path()
+        bake = b"a half-float bake" * 9
+        Path(maps, "Room_Lightmap.exr").write_bytes(bake)
+        package = os.path.join(self.temp.dir_path(), "room.usdz")
+        UsdDelivery.package(
+            self._usd(),
+            package,
+            records={"lightmaps": json.dumps(TestEmbeddedDependencies.LIGHTMAPS)},
+            files=[os.path.join(maps, "Room_Lightmap.exr")],
+        )
+        seen = {}
+
+        def convert(src, dst=None, **kwargs):
+            seen["bytes"] = Path(kwargs["lightmap_dirs"][0], "Room_Lightmap.exr").read_bytes()
+            return self._fake_usd(src, dst, **kwargs)
+
+        with (
+            unittest.mock.patch(CONVERT.replace("fbx_to_glb", "usd_to_glb"), side_effect=convert),
+            unittest.mock.patch(OPTIMIZE, side_effect=self._fake_optimize),
+        ):
+            built = GlbPipeline.build(package)
+        self.assertEqual(seen["bytes"], bake)
+        self.assertEqual(built["dependencies"], ["Room_Lightmap.exr"])
 
 
 if __name__ == "__main__":

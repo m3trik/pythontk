@@ -1079,7 +1079,7 @@ class ExportVerifier(_ExportVerifierInternal):
         if self.fbx is None:
             return [Finding(SKIP, name, "no readable FBX")]
         channels = []
-        for key in (*FbxMedia.DEPENDENCY_FIELDS, SceneRecords.AUDIO.key):
+        for key in (*(spec.key for spec in SceneRecords.with_files()), SceneRecords.AUDIO.key):
             for owner, value in self.fbx.user_properties(key, named=True, paths=True):
                 if not isinstance(value, (bytes, bytearray)):
                     continue  # a number: no record's text (bytes(n) is n zeros)
@@ -1089,7 +1089,7 @@ class ExportVerifier(_ExportVerifierInternal):
                     continue
                 channels.append((owner, key, payload))
         read = FbxMedia.reader_records(channels, nodes=self.fbx.object_names("Model"))
-        named = FbxMedia.named_files({key: [value] for key, value in read.items()})
+        named = SceneRecords.named_files(read)
         audio = read.get(SceneRecords.AUDIO.key)
         named += AudioUtils.cue_sounds(audio.get("cues") if isinstance(audio, dict) else None)
         if not named:
@@ -1322,11 +1322,11 @@ class ExportVerifier(_ExportVerifierInternal):
         ]
         materials = set(self.fbx.object_names("Material"))
         leaves = {transport.target_name(m) for m in materials}
-        takes = set(self.fbx.take_names())
+        takes = {str(name).casefold() for name in self.fbx.take_names()}
         problems = []
         for curve in curves:
             clip, target, channel = str(curve.get("clip") or ""), str(curve.get("target")), str(curve.get("channel"))
-            if clip and clip not in takes:
+            if clip and clip.casefold() not in takes:
                 problems.append(f"{target}'s {channel} plays in {clip!r}, a take the file does not carry")
             elif not clip and len(takes) > 1:
                 problems.append(

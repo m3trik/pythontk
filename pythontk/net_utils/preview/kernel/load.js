@@ -27,6 +27,7 @@ import { disposeProbe, loadProbe, releaseProbe, useProbe } from './probe.js';
 import { recordsOf, staleBlocks } from './extras.js';
 import { RECORDS } from './records.js';
 import { readRenderingPolicy, renderingOf, scene } from './scene.js';
+import { setupSounds } from './sounds.js';
 import { glbJsonBytes, measureModel, setSpecs, showSpecs } from './specs.js';
 import { findStart, homeView } from './start.js';
 import { setStatus } from './status.js';
@@ -185,6 +186,7 @@ export async function load(sources, version) {
   // clips of every part in one picker, the model measured across the parts.
   const whole = composite(loaded, root);
   const clipCount = setupAnimation(whole.gltf, whole.shots);
+  setupSounds(loaded, issues);
   // Each part's indicator lights, by its own record (indicators.js).
   setupIndicators(loaded, scene);
 

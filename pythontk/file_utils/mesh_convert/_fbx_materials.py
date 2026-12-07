@@ -303,7 +303,6 @@ class _FbxMaterials:
             ``(record, written)`` -- the record stated and
             :meth:`apply_glb_materials`' report.
         """
-        from pythontk.file_utils.mesh_convert.fbx_media import FbxMedia
         from pythontk.file_utils.temp_artifacts import TempArtifacts
 
         carried = self._readable(
@@ -321,7 +320,7 @@ class _FbxMaterials:
                     names.append(MaterialFamilies.file_name(name))
         store = TempArtifacts("glb_material_maps", policy="scoped")
         try:
-            found = FbxMedia.extract(fbx, store.dir_path(), names) if names else {}
+            found = self._mc._media.taken(fbx, store.dir_path(), names) if names else {}
             for name in names:
                 if name in found:
                     continue

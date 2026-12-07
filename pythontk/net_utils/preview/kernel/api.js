@@ -16,6 +16,7 @@ import { relight, renderLinear, restoreLighting } from './relight.js';
 import { rig } from './rig.js';
 import { camera, controls, pivot, policy, renderer, scene } from './scene.js';
 import { headset } from './session.js';
+import { sounds } from './sounds.js';
 import { specs } from './specs.js';
 import { setStatus } from './status.js';
 import { setRendering } from './ui.js';
@@ -227,6 +228,12 @@ export const viewer = {
   get clip() { return clipInfo(); },
   /** Whether the transport is playing. */
   get playing() { return playing; },
+  /**
+   * The file's sounds (its `audio` record): `on`, whether the person has them
+   * on, and `playing`, what sounds now, `[{sound, at}]`, `at` in seconds into
+   * the sound's file.
+   */
+  sounds,
   /**
    * Stop (false) or restart (true) the frame loop: a page driven headless
    * sleeps between requests -- idle, it still draws every frame. Explicit

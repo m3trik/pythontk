@@ -565,16 +565,14 @@
           "type": "number",
           "description": "Where the take starts, in seconds on the scene's timeline (its frame over 'fps': frame 1 is 1/fps), stated only in a file that holds no takes: a USD, whose one timeline a reader cuts here, at the time code seconds times the stage's timeCodesPerSecond. Absent wherever the file's take is the timing. A stand-in until OpenUSD states takes (pythontk's upstream patch 'OpenUSD: no takes').",
           "x-readers": [
-            "usd",
-            "unity"
+            "usd"
           ]
         },
         "end": {
           "type": "number",
           "description": "Where the take ends, in seconds on the scene's timeline; stated with 'start'.",
           "x-readers": [
-            "usd",
-            "unity"
+            "usd"
           ]
         }
       },

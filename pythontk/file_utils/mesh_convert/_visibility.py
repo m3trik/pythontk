@@ -15,10 +15,11 @@ the other passes through the facade it holds (``self._mc``).
 import itertools
 import logging
 import math
-from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
 # Eager: the channel keys below are SceneRecords' own, read at class
 # definition.
+from pythontk.core_utils.engines.scene_export._effect_keys import EffectKeys
 from pythontk.core_utils.engines.scene_export.scene_records import SceneRecords
 from pythontk.file_utils.mesh_convert.glb.edit import GlbTarget, _SamplerBatch
 from pythontk.file_utils.mesh_convert.glb.fades import STEP_SECONDS
@@ -100,7 +101,7 @@ class _Visibility:
         for name, first, last in clips:
             span = (last - first) / rate
             for target, channel, keys in framed:
-                cut = self._needed(self._windowed([((t - first) / rate, v, i) for t, v, i in keys], span))
+                cut = self._needed(EffectKeys.cut([((t - first) / rate, v, i) for t, v, i in keys], span))
                 if cut:
                     out.append(
                         {
@@ -136,12 +137,13 @@ class _Visibility:
         clip on its first key floored to its grid). The target is named as the
         record names it; the writers join it to a node or a material
         (``SceneRecords.TRANSPORT.join``)."""
+        shifts = {str(clip).casefold(): float(seconds) for clip, seconds in (offsets or {}).items()}
         curves: EffectCurves = {}
         for entry in (record or {}).get("curves") or ():
             if not isinstance(entry, dict) or not entry.get("target"):
                 continue
             clip = str(entry.get("clip") or "")
-            shift = float((offsets or {}).get(clip, 0.0))
+            shift = shifts.get(clip.casefold(), 0.0)
             keys = [
                 [round(float(k[0]) + shift, 9) + 0.0, float(k[1]), str(k[2])]
                 for k in entry.get("keys") or ()
@@ -152,17 +154,24 @@ class _Visibility:
         return curves
 
     @staticmethod
-    def one_take(curves: EffectCurves, gltf: Dict[str, Any]) -> EffectCurves:
-        """*curves* with a file's one take (clip ``""``, a file with no shots)
-        named as the GLB's one animation, the clip it is."""
-        if "" not in curves:
-            return curves
-        names = [str(a.get("name") or "") for a in gltf.get("animations") or ()]
-        if len(names) != 1 or names[0] in curves:
-            return curves
-        out = dict(curves)
-        out[names[0]] = out.pop("")
+    def in_takes(curves: EffectCurves, takes: Iterable[str]) -> EffectCurves:
+        """*curves* under the names the file gives its *takes*: a clip is the
+        take of its name, matched ignoring case, and ``""`` (a file with no
+        shots) its one take. A clip that is none of them keeps its name."""
+        names = [str(take) for take in takes]
+        own = {name.casefold(): name for name in reversed(names)}
+        if len(names) == 1:
+            own.setdefault("", names[0])
+        out: EffectCurves = {}
+        for clip in sorted(curves, key=lambda clip: clip not in names):  # the exact name's own first
+            placed = out.setdefault(clip if clip in names else own.get(clip.casefold(), clip), {})
+            for key, keys in curves[clip].items():
+                placed.setdefault(key, keys)
         return out
+
+    @staticmethod
+    def _clip_names(gltf: Dict[str, Any]) -> List[str]:
+        return [str(a.get("name") or "") for a in gltf.get("animations") or ()]
 
     @staticmethod
     def channels_view(record: Optional[Dict[str, Any]], curves: EffectCurves) -> Optional[Dict[str, Any]]:
@@ -228,18 +237,19 @@ class _Visibility:
         (``_Animation._hold_take_spans``).
 
         Returns:
-            *curves* with ``""`` named as the clip it plays in
-            (:meth:`one_take`), and ``{clip: seconds}`` for each clip made.
+            *curves* under the names of the clips they play in
+            (:meth:`in_takes`), and ``{clip: seconds}`` for each clip made.
         """
         animation = self._mc._animation
+        have = self._clip_names(gltf)
+        curves = self.in_takes(curves, have)
         named = [clip for clip in curves if clip]
-        have = {str(a.get("name") or "") for a in gltf.get("animations") or ()}
         made = [clip for clip in named if clip not in have]
         if made:
             animation._synthesize_clips(gltf, named)
         if "" in curves and not gltf.get("animations"):
             made.append(str(animation._synthesize_clips(gltf)[0]["name"]))
-        curves = self.one_take(curves, gltf)
+        curves = self.in_takes(curves, self._clip_names(gltf))
         spans = {
             clip: max(keys[-1][0] for keys in curves.get(clip, {}).values())
             for clip in made
@@ -260,7 +270,7 @@ class _Visibility:
             record = self._mc.glb_record(gltf, SceneRecords.VISIBILITY)
             if curves is None:
                 curves = self.record_curves(record)
-            curves = self.one_take(curves or {}, gltf)
+            curves = self.in_takes(curves or {}, self._clip_names(gltf))
             record = self.channels_view(record, curves)
             if record is None or not curves:
                 return None
@@ -297,7 +307,7 @@ class _Visibility:
                     opacity = per_clip.get((node, "opacity")) if "opacity" in named else None
                     if not visibility and not opacity:
                         continue
-                    runs = GlbFades._presence_runs(visibility, opacity)
+                    runs = EffectKeys.presence(visibility, opacity)
                     if not runs or all(on for _t, on in runs):
                         continue  # present for the whole clip: the default
                     indices, status = SceneRecords.TRANSPORT.join(node, paths)
@@ -311,7 +321,7 @@ class _Visibility:
                     if tail > runs[-1][0]:
                         runs = runs + [(tail, runs[-1][1])]
                     times = [max(0.0, t) for t, _v in runs]
-                    placed = GlbFades._strictly_increasing(
+                    placed = EffectKeys.increasing(
                         list(zip(times, [v for _t, v in runs]))
                     )
                     for index in indices:
@@ -431,7 +441,7 @@ class _Visibility:
             record = self._mc.glb_record(edit.gltf, SceneRecords.VISIBILITY)
             if curves is None:
                 curves = self.record_curves(record)
-            curves = self.one_take(curves or {}, edit.gltf)
+            curves = self.in_takes(curves or {}, self._clip_names(edit.gltf))
             record = self.channels_view(record, curves)
             if record is None or not curves:
                 return None
@@ -462,7 +472,7 @@ class _Visibility:
         ramp = [(float(frame) / float(fps), float(value), "linear") for frame, value in keys]
         if len(ramp) < 2:
             raise ValueError("An effect preview needs a ramp of at least two keys.")
-        ramp = self._windowed(ramp, max(t for t, _v, _i in ramp))
+        ramp = EffectKeys.cut(ramp, max(t for t, _v, _i in ramp))
         tracks = []
         for name in names:
             track: Dict[str, Any] = {"node": name}
@@ -480,48 +490,6 @@ class _Visibility:
             SceneRecords.VISIBILITY.key: self._mc.build_visibility_tracks(tracks, curves=curves),
             SceneRecords.SHOTS.key: None,
         }
-
-    @staticmethod
-    def _value_at(keys: List[Tuple[float, float, str]], time: float) -> Tuple[float, str]:
-        """``(value, interpolation)`` the time-ordered *keys* hold at *time*:
-        the last key at or before it (ties: the later), its segment's
-        interpolation carried; a step's value held, else interpolated toward
-        the next key; the first key's value before it, the last's after."""
-        prev = None
-        for key in keys:
-            if key[0] <= time:
-                prev = key
-                continue
-            if prev is None:
-                return key[1], "linear"
-            if prev[2] == "step":
-                return prev[1], prev[2]
-            span = key[0] - prev[0]
-            return prev[1] + (key[1] - prev[1]) * (time - prev[0]) / span, prev[2]
-        return prev[1], prev[2]
-
-    @classmethod
-    def _windowed(
-        cls, keys: List[Tuple[float, float, str]], end: Optional[float] = None
-    ) -> List[Tuple[float, float, str]]:
-        """*keys* (seconds, from the window's start) cut to ``[0, end]``.
-
-        A key before 0 gives way to one at 0 holding the curve's value there
-        (glTF has no time before 0). With an *end* -- a clip of a shot, which
-        spans its shot -- both ends are pinned at the value the curve holds
-        there, so the curve covers the clip whatever it keys inside it; with
-        none the curve keeps its own extent after 0, as an animated write's
-        one take carries it."""
-        keys = sorted(keys, key=lambda k: k[0])
-        if not keys:
-            return []
-        out = [k for k in keys if k[0] >= 0.0 and (end is None or k[0] <= end)]
-        pin = end is not None or keys[0][0] < 0.0
-        if pin and not (out and out[0][0] == 0.0):
-            out.insert(0, (0.0, *cls._value_at(keys, 0.0)))
-        if end is not None and out[-1][0] < end:
-            out.append((float(end), cls._value_at(keys, end)[0], "linear"))
-        return out
 
     @classmethod
     def _needed(cls, keys: List[Tuple[float, float, str]]) -> List[Tuple[float, float, str]]:

@@ -609,6 +609,14 @@ export function shotDescription() {
   return entry?.meta?.description || null;
 }
 
+// Where the page is posed, for what plays beside the animation (sounds.js):
+// the clip, the seconds into it, and whether time runs there -- not while
+// paused, nor while the user holds the scrubber. Null with nothing to play.
+export function playhead() {
+  if (!mixer || !action) return null;
+  return { clip: action.getClip().name, time: action.time, running: playing && !scrubbing };
+}
+
 // Whether any shot of the model on screen carries a description -- what
 // decides that there is a caption to offer (captions.js).
 export function hasDescriptions() {

@@ -2034,6 +2034,24 @@ class PreviewDelivererTestCase(unittest.TestCase):
             "the parts' folder is searched",
         )
 
+    def test_a_file_push_takes_every_usd_form(self):
+        """A delivered package or a layer is previewed as an FBX is, through
+        the USD converter."""
+        from pythontk.file_utils.usd._usd import USD_EXTENSIONS
+        from pythontk.net_utils.preview.bridge import FilePreviewBridge
+
+        bridge = FilePreviewBridge()
+        bridge.deliverer = PreviewDeliverer(server=self.server, open_browser=False)
+        folder = Path(self.temp.dir_path())
+        files = [folder / f"part{i}{ext}" for i, ext in enumerate(USD_EXTENSIONS)]
+        for path in files:
+            path.write_bytes(b"a stand-in stage")
+        target = "pythontk.file_utils.mesh_convert._mesh_convert.MeshConvert.usd_to_glb"
+        with unittest.mock.patch(target, side_effect=self._fake_convert):
+            result = bridge.push(objects=[str(path) for path in files])
+        self.assertEqual([p["name"] for p in result["parts"]], [path.name for path in files])
+        self.assertTrue(all(path.is_file() for path in files), "a user's file was moved")
+
     def test_a_file_push_refuses_every_file_before_building_any(self):
         """A missing third file must not cost the first two their build."""
         from pythontk.net_utils.preview.bridge import FilePreviewBridge

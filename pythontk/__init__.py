@@ -1090,6 +1090,10 @@ MOVED_NAMES = {
         "pythontk.EmissiveGroupsModel.render_effect_materials (no proxy is staged)",
         "0.31.0",
     ),
+    # Which fields of a record name a file is the record's own (2026-12-06): a
+    # GLB's and a USD's files are found by it as an FBX's are.
+    "FbxMedia.DEPENDENCY_FIELDS": ("pythontk.SceneRecords.with_files (each record's RecordSpec.files)", "0.31.0"),
+    "FbxMedia.named_files": ("pythontk.SceneRecords.named_files", "0.31.0"),
     "MeshConvert.render_effect_curves": ("pythontk.MeshConvert.record_curves", "0.31.0"),
     "MeshConvert.take_preview_curves": ("pythontk.MeshConvert.record_curves", "0.31.0"),
     "MeshConvert.effect_preview_curves": (

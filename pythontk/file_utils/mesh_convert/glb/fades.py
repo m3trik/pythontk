@@ -50,6 +50,7 @@ from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
 
 from pythontk.core_utils.color import ColorStops
+from pythontk.core_utils.engines.scene_export._effect_keys import Curve, EffectKeys
 from pythontk.core_utils.engines.scene_export.scene_records import SceneRecords
 from pythontk.file_utils.mesh_convert.glb.edit import _SamplerBatch
 
@@ -83,10 +84,6 @@ TINT_CHANNELS = SceneRecords.TRANSPORT.tint_channels
 Rgb = Sequence[float]
 #: One resolved ``(r, g, b)`` per stop, in ``ColorStops.keys`` order.
 Stops = Tuple[Rgb, ...]
-#: A curve: ``[(seconds, value, interpolation), ...]`` -- interpolation the
-#: segment after the key, ``"step"`` or ``"linear"`` (``"smooth"`` reads as
-#: linear: the reader samples a cubic segment at the file's rate).
-Curve = Sequence[Sequence[Any]]
 
 
 def _mapped(material: Optional[Dict[str, Any]]) -> bool:
@@ -264,40 +261,12 @@ class _GlbFadesInternal:
     """Internal helpers for :class:`GlbFades`."""
 
     # ------------------------------------------------------------- the curves
-    @staticmethod
-    def _keys(curve: Curve) -> List[Tuple[float, float, str]]:
-        """*curve* as ``(seconds, value, interpolation)``, time-ordered (ties
-        keep their order: the later key is the state from that instant)."""
-        keys = []
-        for key in curve or ():
-            try:
-                time, value = float(key[0]), float(key[1])
-            except (TypeError, ValueError, IndexError):
-                continue
-            interpolation = str(key[2]) if len(key) > 2 else "linear"
-            keys.append((time, value, interpolation))
-        return sorted(keys, key=lambda k: k[0])
-
-    @staticmethod
-    def _strictly_increasing(
-        samples: Sequence[Tuple[float, Any]],
-    ) -> List[Tuple[float, Any]]:
-        """*samples* on strictly increasing times, the LAST value at a repeated
-        time winning: glTF requires an animation input to strictly increase."""
-        merged: List[Tuple[float, Any]] = []
-        for time, value in samples:
-            if merged and merged[-1][0] >= time:
-                merged[-1] = (merged[-1][0], value)
-            else:
-                merged.append((time, value))
-        return merged
-
     @classmethod
     def _linearized(cls, curve: Curve) -> List[Tuple[float, float]]:
         """*curve* as ``(seconds, value)`` keys a LINEAR sampler reproduces:
         a stepped segment holds its value until :data:`STEP_SECONDS` before
         the next key, which it then cuts to."""
-        keys = cls._keys(curve)
+        keys = EffectKeys.read(curve)
         out: List[Tuple[float, float]] = []
         for index, (time, value, interpolation) in enumerate(keys):
             out.append((time, value))
@@ -306,30 +275,7 @@ class _GlbFadesInternal:
             following = keys[index + 1][0]
             if following - time > STEP_SECONDS:
                 out.append((following - STEP_SECONDS, value))
-        return cls._strictly_increasing(out)
-
-    @classmethod
-    def _positive_runs(cls, curve: Curve, start: float = 0.0) -> List[Tuple[float, int]]:
-        """Where *curve* is above 0, as stepped runs ``[(seconds, 0|1), ...]``
-        from *start* (the clip's t=0) on.
-
-        A ramping segment is above 0 wherever either end is -- it leaves 0 the
-        instant it starts rising and reaches it only at its end -- and a
-        stepped one where its own key is. Before the first key the first
-        key's value holds (a curve is read held at its ends), and after the
-        last, the last's.
-        """
-        keys = cls._keys(curve)
-        if not keys:
-            return []
-        runs: List[Tuple[float, int]] = [(start, 1 if keys[0][1] > 0.0 else 0)]
-        for index, (time, value, interpolation) in enumerate(keys):
-            if index + 1 < len(keys) and interpolation != "step":
-                on = value > 0.0 or keys[index + 1][1] > 0.0
-            else:
-                on = value > 0.0
-            runs.append((time, 1 if on else 0))
-        return cls._collapsed(runs)
+        return EffectKeys.increasing(out)
 
     @classmethod
     def _glowing_runs(
@@ -347,66 +293,7 @@ class _GlbFadesInternal:
             return []
         runs = [(start, 1 if shaped[0][1] > 0.0 else 0)]
         runs.extend((time, 1 if value > 0.0 else 0) for time, value in shaped)
-        return cls._collapsed(runs)
-
-    @classmethod
-    def _stepped_runs(cls, curve: Curve, start: float = 0.0) -> List[Tuple[float, int]]:
-        """A stepped channel (``visibility``) as runs: on at 0.5 and above,
-        each key the state from its instant on, whatever the file's
-        interpolation (a DCC that bakes a step writes a one-frame ramp)."""
-        keys = cls._keys(curve)
-        if not keys:
-            return []
-        runs = [(start, 1 if keys[0][1] >= 0.5 else 0)]
-        runs.extend((time, 1 if value >= 0.5 else 0) for time, value, _i in keys)
-        return cls._collapsed(runs)
-
-    @classmethod
-    def _collapsed(cls, runs: Sequence[Tuple[float, int]]) -> List[Tuple[float, int]]:
-        """*runs* on strictly increasing times, then with each run that changes
-        nothing dropped."""
-        out: List[Tuple[float, int]] = []
-        for time, value in cls._strictly_increasing(runs):
-            if not out or out[-1][1] != value:
-                out.append((time, value))
-        return out
-
-    @staticmethod
-    def _both(*runs: Sequence[Tuple[float, int]]) -> List[Tuple[float, int]]:
-        """The runs on where every one of *runs* is (each held at its ends)."""
-        present = [r for r in runs if r]
-        if not present:
-            return []
-        times = sorted({t for r in present for t, _v in r})
-
-        def at(run, time):
-            value = run[0][1]
-            for t, v in run:
-                if t <= time:
-                    value = v
-                else:
-                    break
-            return value
-
-        out: List[Tuple[float, int]] = []
-        for time in times:
-            value = 1 if all(at(r, time) for r in present) else 0
-            if not out or out[-1][1] != value:
-                out.append((time, value))
-        return out
-
-    @classmethod
-    def _presence_runs(
-        cls, visibility: Optional[Curve], opacity: Optional[Curve]
-    ) -> List[Tuple[float, int]]:
-        """When an object is shown in a clip, as stepped runs ``[(seconds,
-        0|1), ...]`` from its t=0: while its *visibility* is on and its
-        *opacity* above 0. The one rule each format's writer states presence
-        by; ``[]`` when the clip keys neither."""
-        return cls._both(
-            cls._stepped_runs(visibility) if visibility else [],
-            cls._positive_runs(opacity) if opacity else [],
-        )
+        return EffectKeys.collapsed(runs)
 
     @classmethod
     def _with_boundaries(cls, curve: Curve) -> List[Tuple[float, float]]:
@@ -426,7 +313,7 @@ class _GlbFadesInternal:
                 continue
             edge = time + STEP_SECONDS if value <= 0.0 else nxt_time - STEP_SECONDS
             out.append((edge, value + (nxt_value - value) * (edge - time) / span))
-        return cls._strictly_increasing(sorted(out, key=lambda k: k[0]))
+        return EffectKeys.increasing(sorted(out, key=lambda k: k[0]))
 
     # ------------------------------------------------------- the file's parts
     @staticmethod

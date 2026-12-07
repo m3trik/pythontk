@@ -12,6 +12,8 @@ fresh mayapy on 2026-10-09. Added: 2026-10-09
 """
 
 import base64
+import hashlib
+import io
 import json
 import math
 import os
@@ -22,10 +24,12 @@ import zlib
 from unittest import mock
 
 from pythontk.core_utils.engines.scene_export.material_reading import MaterialReading
+from pythontk.core_utils.engines.scene_export.scene_records import SceneRecords
 from pythontk.core_utils.handoff.manifest import HandoffManifest
 from pythontk.file_utils.mesh_convert import _gltf2fbx
 from pythontk.file_utils.mesh_convert._mesh_convert import MeshConvert
 from pythontk.file_utils.mesh_convert.fbx_file import FbxFile
+from pythontk.file_utils.mesh_convert.glb.reader import GlbReader
 from pythontk.file_utils.temp_artifacts import TempArtifacts
 from pythontk.math_utils.quaternion import Quaternion
 
@@ -230,7 +234,9 @@ def scene_builder(animated=True):
     return b
 
 
-class Gltf2FbxTestCase(unittest.TestCase):
+class _ConvertCase(unittest.TestCase):
+    """A glTF converted, its FBX read back."""
+
     def setUp(self):
         self.temp = TempArtifacts("test_gltf2fbx", policy="scoped")
         self.dir = self.temp.dir_path()
@@ -277,21 +283,6 @@ class Gltf2FbxTestCase(unittest.TestCase):
     def _models(self, fbx):
         return {self._name(m): m for m in self._objects(fbx, "Model")}
 
-    def test_a_delivered_glbs_carrier_is_no_object_of_the_fbx(self):
-        """A delivered GLB carries its records on a root-level ``data_export``
-        node (2026-12-05): that node is the file's carrier, no object of the
-        scene, so the FBX holds one carrier when it carries records -- the
-        one its ``materials`` record rides -- and none when it carries none,
-        never an empty one. Added: 2026-12-05"""
-        builder = scene_builder(animated=False)
-        record = {"version": 3, "cues": []}
-        builder.gltf["nodes"].append({"name": "data_export", "extras": {"audio": json.dumps(record)}})
-        builder.gltf["scenes"][0]["nodes"].append(len(builder.gltf["nodes"]) - 1)
-        for records, carriers in ((True, 1), (False, 0)):
-            _dst, fbx, _manifest, _report = self._convert(builder, records=records)
-            names = [self._name(m) for m in self._objects(fbx, "Model")]
-            self.assertEqual(names.count("data_export"), carriers, (records, names))
-
     def _parent(self, fbx, name):
         """The name of model *name*'s parent model, or None at the scene root."""
         models = self._models(fbx)
@@ -328,6 +319,72 @@ class Gltf2FbxTestCase(unittest.TestCase):
         return builder
 
     # ------------------------------------------------------------ hierarchy
+    @staticmethod
+    def _clip(builder, name, node, path, times, values, kind="VEC3", interpolation="LINEAR", pointer=None, ctype=5126):
+        """Add a one-channel clip, or the channel to the clip of that name."""
+        animations = builder.gltf.setdefault("animations", [])
+        clip = next((a for a in animations if a["name"] == name), None)
+        if clip is None:
+            clip = {"name": name, "samplers": [], "channels": []}
+            animations.append(clip)
+        clip["samplers"].append(
+            {
+                "input": builder.accessor(times, "SCALAR"),
+                "output": builder.accessor(values, kind, ctype),
+                "interpolation": interpolation,
+            }
+        )
+        target = {"path": path}
+        if node is not None:
+            target["node"] = node
+        if pointer:
+            target["extensions"] = {"KHR_animation_pointer": {"pointer": pointer}}
+        clip["channels"].append({"sampler": len(clip["samplers"]) - 1, "target": target})
+
+    def _windows(self, dst):
+        return {name: tuple(round(v, 4) for v in span) for name, span in FbxFile.load(dst).take_windows().items()}
+
+    def _animated(self, fbx, owner, prop):
+        """Each take's ``{component: [(seconds, value), ...]}`` of *prop* on the object *owner*."""
+        links = self._links(fbx)
+        curves = {c["props"][0]: c for c in self._objects(fbx, "AnimationCurve")}
+        layers = {link[1]: link[2] for link in links if link[0] == b"OO"}
+        stacks = {s["props"][0]: self._name(s) for s in self._objects(fbx, "AnimationStack")}
+        out = {}
+        for link in links:
+            if link[0] != b"OP" or link[2] != owner or link[3] != prop.encode():
+                continue
+            take = stacks[layers[layers[link[1]]]]
+            out[take] = {
+                held[3].decode(): [
+                    (round(t / TICKS, 4), round(v, 4))
+                    for t, v in zip(
+                        self._child(curves[held[1]], "KeyTime")["props"][0],
+                        self._child(curves[held[1]], "KeyValueFloat")["props"][0],
+                    )
+                ]
+                for held in links
+                if held[0] == b"OP" and held[2] == link[1]
+            }
+        return out
+
+
+class Gltf2FbxTestCase(_ConvertCase):
+    def test_a_delivered_glbs_carrier_is_no_object_of_the_fbx(self):
+        """A delivered GLB carries its records on a root-level ``data_export``
+        node (2026-12-05): that node is the file's carrier, no object of the
+        scene, so the FBX holds one carrier when it carries records -- the
+        one its ``materials`` record rides -- and none when it carries none,
+        never an empty one. Added: 2026-12-05"""
+        builder = scene_builder(animated=False)
+        record = {"version": 3, "cues": []}
+        builder.gltf["nodes"].append({"name": "data_export", "extras": {"audio": json.dumps(record)}})
+        builder.gltf["scenes"][0]["nodes"].append(len(builder.gltf["nodes"]) - 1)
+        for records, carriers in ((True, 1), (False, 0)):
+            _dst, fbx, _manifest, _report = self._convert(builder, records=records)
+            names = [self._name(m) for m in self._objects(fbx, "Model")]
+            self.assertEqual(names.count("data_export"), carriers, (records, names))
+
     def test_every_node_lands_with_a_name_maya_holds(self):
         """Names fold to [A-Za-z0-9_] and collide apart with a numbered tail,
         the spelling the Blender pull's sanitize pass writes."""
@@ -1022,6 +1079,361 @@ class Gltf2FbxTestCase(unittest.TestCase):
         self.assertEqual(suffix({"Occlusion"}), "Ambient_Occlusion")
         self.assertEqual(suffix({"Normal"}), "Normal_OpenGL")
         self.assertIsNone(suffix(set()))
+
+
+class TestEveryTake(_ConvertCase):
+    """Each of a file's animations is a take of the FBX: its transforms, its
+    blend shapes' weights and each node it shows or hides."""
+
+    def test_each_animation_is_a_take_and_the_first_is_current(self):
+        builder = scene_builder()
+        self._clip(builder, "Back", 1, "translation", [0.0, 2.0], [(2, 0, 0), (1, 0, 0)])
+        dst, fbx, manifest, report = self._convert(builder)
+        self.assertEqual(self._windows(dst), {"Move": (0.0, 1.0), "Back": (0.0, 2.0)})
+        takes = next(r for r in fbx.roots if r["name"] == "Takes")
+        self.assertEqual(self._child(takes, "Current")["props"], [b"Move"])
+        # A host importing one take onto its timeline takes the first's clock.
+        self.assertEqual(manifest.get(HandoffManifest.SCENE)["frame_end"], 30)
+        self.assertEqual((report["animation"], report["takes"]), ("Move", ["Move", "Back"]))
+        self.assertNotIn("animations", " ".join(report["skipped"]))
+        node = self._models(fbx)[self._node_name(builder, 1)]["props"][0]
+        keys = self._animated(fbx, node, "Lcl Translation")
+        self.assertEqual(keys["Back"]["d|X"], [(0.0, 200.0), (2.0, 100.0)])
+
+    @staticmethod
+    def _node_name(builder, index):
+        return _gltf2fbx._safe_name(builder.gltf["nodes"][index]["name"], "")
+
+    def test_a_hidden_node_is_hidden_by_its_visibility_never_its_scale(self):
+        """A GLB states presence twice: a stepped scale every viewer plays and
+        ``KHR_node_visibility``. FBX has the property itself."""
+        builder = scene_builder()
+        node = builder.gltf["nodes"][4]
+        node["extensions"] = {"KHR_node_visibility": {"visible": True}}
+        times = [0.0, 0.5]
+        self._clip(builder, "Move", 4, "scale", times, [(1, 1, 1), (0, 0, 0)], interpolation="STEP")
+        pointer = "/nodes/4/extensions/KHR_node_visibility/visible"
+        self._clip(builder, "Move", None, "pointer", times, [1, 0], "SCALAR", "STEP", pointer, 5121)
+        # Another node's own stepped scale is its motion.
+        self._clip(builder, "Move", 1, "scale", times, [(1, 1, 1), (0, 0, 0)], interpolation="STEP")
+        _, fbx, _, report = self._convert(builder)
+        models = self._models(fbx)
+        hidden = models[self._node_name(builder, 4)]["props"][0]
+        self.assertEqual(self._animated(fbx, hidden, "Lcl Scaling"), {})
+        self.assertEqual(
+            self._animated(fbx, hidden, "Visibility"), {"Move": {"d|Visibility": [(0.0, 1.0), (0.5, 0.0)]}}
+        )
+        moved = models[self._node_name(builder, 1)]["props"][0]
+        self.assertEqual(list(self._animated(fbx, moved, "Lcl Scaling")), ["Move"])
+        self.assertEqual(report["skipped"], {})
+
+    def test_a_node_hidden_at_rest_is_hidden(self):
+        builder = scene_builder(animated=False)
+        builder.gltf["nodes"][4]["extensions"] = {"KHR_node_visibility": {"visible": False}}
+        _, fbx, _, _ = self._convert(builder)
+        marker = self._models(fbx)[self._node_name(builder, 4)]
+        self.assertEqual(self._p70(marker, "Visibility"), [0.0])
+
+    def _morphing(self, own=()):
+        """Two nodes wearing one mesh of two targets; *own* state their own weights."""
+        b = GltfBuilder()
+        b.gltf.update(
+            scenes=[{"nodes": [0, 1]}],
+            nodes=[{"name": "Face", "mesh": 0}, {"name": "Twin", "mesh": 0}],
+            meshes=[
+                {
+                    "name": "FaceMesh",
+                    "weights": [0.25, 0.0],
+                    "extras": {"targetNames": ["smile", "blink"]},
+                    "primitives": [
+                        {
+                            "attributes": {
+                                "POSITION": b.accessor([(0, 0, 0), (1, 0, 0), (0, 1, 0)], "VEC3"),
+                                "NORMAL": b.accessor([(0, 0, 1)] * 3, "VEC3"),
+                            },
+                            "targets": [
+                                {"POSITION": b.accessor([(0, 0, 0), (0, 0, 0.5), (0, 0, 0)], "VEC3")},
+                                {"POSITION": b.accessor([(0, -1, 0), (0, 0, 0), (0, 0, 0)], "VEC3")},
+                            ],
+                        }
+                    ],
+                }
+            ],
+        )
+        for index, weights in own:
+            b.gltf["nodes"][index]["weights"] = weights
+        return b
+
+    def _channels(self, fbx, model):
+        """``{target: (percent, its deltas by point)}`` of the mesh *model* wears."""
+        links = [link for link in self._links(fbx) if link[0] == b"OO"]
+        deformers = {d["props"][0]: d for d in self._objects(fbx, "Deformer")}
+        shapes = {g["props"][0]: g for g in self._objects(fbx, "Geometry")}
+        geometry = next(c for _k, c, p in links if p == model and c in shapes)
+        out = {}
+        for _k, blend, parent in links:
+            if parent != geometry or blend not in deformers:
+                continue
+            for _k, channel, held in links:
+                if held != blend:
+                    continue
+                record = deformers[channel]
+                shape = shapes[next(c for _k, c, p in links if p == channel)]
+                flat = list(self._child(shape, "Vertices")["props"][0])
+                points = list(self._child(shape, "Indexes")["props"][0])
+                deltas = {p: tuple(flat[3 * i : 3 * i + 3]) for i, p in enumerate(points)}
+                out[self._name(record)] = (channel, self._p70(record, "DeformPercent")[0], deltas)
+        return out
+
+    def test_a_morph_target_is_a_blend_shape_and_its_weight_is_keyed(self):
+        builder = self._morphing()
+        self._clip(builder, "Smile", 0, "weights", [0.0, 1.0], [0.0, 0.0, 1.0, 0.5], "SCALAR")
+        _, fbx, _, report = self._convert(builder)
+        models = self._models(fbx)
+        face = self._channels(fbx, models["Face"]["props"][0])
+        self.assertEqual({n: (p, d) for n, (_c, p, d) in face.items()}, {
+            "smile": (25.0, {1: (0.0, 0.0, 50.0)}),
+            "blink": (0.0, {0: (0.0, -100.0, 0.0)}),
+        })
+        self.assertEqual(
+            self._animated(fbx, face["smile"][0], "DeformPercent"),
+            {"Smile": {"d|DeformPercent": [(0.0, 0.0), (1.0, 100.0)]}},
+        )
+        self.assertEqual(
+            self._animated(fbx, face["blink"][0], "DeformPercent"),
+            {"Smile": {"d|DeformPercent": [(0.0, 0.0), (1.0, 50.0)]}},
+        )
+        # The twin does not play it: its mesh is its own.
+        twin = self._channels(fbx, models["Twin"]["props"][0])
+        self.assertEqual(self._animated(fbx, twin["smile"][0], "DeformPercent"), {})
+        self.assertEqual(report["skipped"], {})
+
+    def test_a_nodes_own_weights_are_its_meshs(self):
+        _, fbx, _, _ = self._convert(self._morphing(own=[(1, [0.0, 1.0])]))
+        models = self._models(fbx)
+        self.assertEqual([p for _c, p, _d in self._channels(fbx, models["Twin"]["props"][0]).values()], [0.0, 100.0])
+        self.assertEqual([p for _c, p, _d in self._channels(fbx, models["Face"]["props"][0]).values()], [25.0, 0.0])
+
+    def test_a_camera_is_a_camera(self):
+        builder = scene_builder(animated=False)
+        yfov = math.radians(40.0)
+        builder.gltf["cameras"] = [
+            {"type": "perspective", "name": "Lens", "perspective": {"yfov": yfov, "aspectRatio": 1.5, "znear": 0.1, "zfar": 50.0}},
+            {"type": "orthographic", "orthographic": {"xmag": 3.0, "ymag": 2.0, "znear": 0.01, "zfar": 9.0}},
+        ]
+        nodes = builder.gltf["nodes"]
+        nodes += [
+            {"name": "Shot", "camera": 0, "translation": [1, 2, 3]},
+            {"name": "Plan", "camera": 1, "children": [len(nodes) + 2]},
+            {"name": "Held"},
+        ]
+        builder.gltf["scenes"][0]["nodes"] += [len(nodes) - 3, len(nodes) - 2]
+        _, fbx, _, report = self._convert(builder)
+        self.assertEqual(report["skipped"], {})
+        models = self._models(fbx)
+        attributes = {
+            parent: next(a for a in self._objects(fbx, "NodeAttribute") if a["props"][0] == child)
+            for kind, child, parent in (link for link in self._links(fbx) if len(link) == 3)
+            if child in {a["props"][0] for a in self._objects(fbx, "NodeAttribute")}
+        }
+        shot = models["Shot"]
+        self.assertEqual(shot["props"][2], b"Camera")
+        self.assertEqual(self._p70(shot, "Lcl Translation"), [100.0, 200.0, 300.0])
+        # An FBX camera looks down +X and a glTF one down -Z: the turn between
+        # them is the camera's own, so its rotation stays the node's.
+        self.assertEqual(self._p70(shot, "PostRotation"), [0.0, -90.0, 0.0])
+        lens = attributes[shot["props"][0]]
+        high, wide = self._p70(lens, "FilmHeight")[0] * 25.4, self._p70(lens, "FilmWidth")[0] * 25.4
+        self.assertAlmostEqual(2.0 * math.atan(high / 2.0 / self._p70(lens, "FocalLength")[0]), yfov, places=6)
+        self.assertAlmostEqual(wide / high, 1.5, places=6)
+        self.assertEqual((self._p70(lens, "NearPlane"), self._p70(lens, "FarPlane")), ([10.0], [5000.0]))
+        # One that holds other nodes is a child of its own: they never take its turn.
+        self.assertEqual(models["Plan"]["props"][2], b"Null")
+        self.assertEqual(self._parent(fbx, "Held"), "Plan")
+        self.assertEqual(self._parent(fbx, "Plan_camera"), "Plan")
+        plan = attributes[models["Plan_camera"]["props"][0]]
+        self.assertEqual((self._p70(plan, "CameraProjectionType"), self._p70(plan, "OrthoZoom")), ([1], [6.0]))
+
+
+class TestDeliveredGlb(_ConvertCase):
+    """``records=True``: the FBX is the delivery the GLB is, whole."""
+
+    KNOCK = b"RIFF" + b"a knock" * 40
+
+    def _delivered(self, gated=True):
+        """A delivered GLB: two shots, one still but for what its records play,
+        a sound, an HDR lightmap as its web encoding, and a note."""
+        from pythontk.core_utils.engines.scene_export.handoff_record import HandoffRecord
+
+        b = scene_builder()
+        b.gltf["animations"][0]["name"] = "1.2 Move"
+        b.gltf["nodes"][4]["name"] = "Marker.001"
+        self._clip(b, "1.3 Still", 1, "translation", [0.0, 1.5], [(1, 0, 0), (1, 0, 0)])
+        view = b._view(self.KNOCK)
+        b.views[view].update(name="knock.wav", extras={"mimeType": "audio/wav"})
+        records = {
+            "animation": {"version": 3, "fps": 30.0, "shots": [{"clip": "1.2 Move"}, {"clip": "1.3 Still"}]},
+            "audio": {
+                "version": 3,
+                "cues": [{"clip": "1.3 Still", "sound": "knock.wav", "time": 0.5, "offset": 0.0, "stop": 1.0}],
+                "media": {"knock.wav": hashlib.sha256(self.KNOCK).hexdigest()},
+            },
+            "render_effects": {
+                "version": 3,
+                "tracks": [],
+                "curves": [
+                    {
+                        "clip": "1.3 Still",
+                        "target": "Marker.001",
+                        "channel": "visibility",
+                        "keys": [[0.0, 1.0, "step"], [0.5, 0.0, "step"], [1.5, 0.0, "step"]],
+                    }
+                ],
+            },
+        }
+        b.gltf["nodes"].append(
+            {"name": "data_export", "extras": {key: json.dumps(record) for key, record in records.items()}}
+        )
+        b.gltf["scenes"][0]["nodes"].append(len(b.gltf["nodes"]) - 1)
+        HandoffRecord.put_glb_note(b.gltf, HandoffRecord.block("glb", records, {"application": "a test"}))
+        src = b.write_glb(os.path.join(self.dir, "delivery.glb"))
+        if gated:
+            MeshConvert.apply_glb_visibility(src)
+        return src, records
+
+    def _deliver(self, src):
+        report = {}
+        dst = MeshConvert.gltf_to_fbx(src, os.path.join(self.dir, "delivery.fbx"), records=True, report=report)
+        return dst, FbxFile.load(dst, decode_arrays=True), report
+
+    def test_every_record_is_carried_and_named_by_the_note(self):
+        from pythontk.file_utils.mesh_convert.fbx_media import FbxMedia
+
+        src, records = self._delivered()
+        dst, _fbx, _report = self._deliver(src)
+        held = FbxMedia.records(dst)
+        for key, record in records.items():
+            self.assertEqual(held.get(key), record, key)
+        self.assertIn("materials", held)
+        note = FbxMedia.note(dst)
+        self.assertEqual(note["extras"]["source"], {"application": "a test"})
+        self.assertEqual(set(note["records"]), set(held))
+
+    def test_a_sound_rides_in_the_fbxs_own_slot_as_it_is(self):
+        from pythontk.file_utils.mesh_convert.fbx_media import FbxMedia
+
+        dst, _fbx, _report = self._deliver(self._delivered()[0])
+        out = self.temp.dir_path()
+        self.assertEqual(list(FbxMedia.extract(dst, out, ["knock.wav"])), ["knock.wav"])
+        with open(os.path.join(out, "knock.wav"), "rb") as fh:
+            self.assertEqual(fh.read(), self.KNOCK)
+
+    def test_the_names_are_the_ones_its_records_name(self):
+        """A take and an object are named as the glTF names them: the records
+        say "1.3 Still" and "Marker.001", not a name a host would fold."""
+        dst, fbx, _report = self._deliver(self._delivered()[0])
+        self.assertEqual(self._windows(dst), {"1.2 Move": (0.0, 1.0), "1.3 Still": (0.0, 1.5)})
+        self.assertIn("Marker.001", self._models(fbx))
+
+    def test_a_converters_root_is_the_files_own_root(self):
+        """FBX2glTF roots a file's nodes under a ``RootNode`` that stands for the
+        FBX's scene: a delivery holds none, its records naming no node under it."""
+        src, _records = self._delivered()
+        with MeshConvert.open_glb(src) as edit:
+            scene = edit.gltf["scenes"][0]
+            rest = {"translation": [0.0, 0.0, 0.0], "rotation": [0.0, 0.0, 0.0, 1.0], "scale": [1.0, 1.0, 1.0]}
+            edit.gltf["nodes"].append({"name": "RootNode", "children": scene["nodes"], **rest})
+            scene["nodes"] = [len(edit.gltf["nodes"]) - 1]
+            edit.dirty = True
+        _dst, fbx, _report = self._deliver(src)
+        self.assertNotIn("RootNode", self._models(fbx))
+        self.assertEqual({fbx.object_path(m) for m in self._objects(fbx, "Model")} & {"data_export"}, {"data_export"})
+
+    def test_an_object_is_hidden_as_the_record_says(self):
+        for gated in (True, False):
+            with self.subTest(gated=gated):
+                src, _records = self._delivered(gated)
+                _dst, fbx, report = self._deliver(src)
+                marker = self._models(fbx)["Marker.001"]["props"][0]
+                keys = self._animated(fbx, marker, "Visibility")["1.3 Still"]["d|Visibility"]
+                self.assertEqual([v for t, v in keys if t < 0.5], [1.0] * sum(1 for t, _v in keys if t < 0.5))
+                self.assertEqual(keys[-1][1], 0.0)
+                self.assertEqual(self._animated(fbx, marker, "Lcl Scaling"), {})
+                self.assertEqual(report["skipped"], {})
+                os.remove(_dst)
+
+    def test_a_lightmap_comes_back_as_the_file_the_record_names(self):
+        """A GLB holds an HDR map as 8-bit sRGB times a scale; an FBX embeds
+        the map itself."""
+        import numpy as np
+
+        from pythontk.file_utils.mesh_convert.fbx_media import FbxMedia
+        os.environ.setdefault("OPENCV_IO_ENABLE_OPENEXR", "1")
+        try:
+            import cv2
+            from PIL import Image
+        except ImportError:
+            self.skipTest("cv2 and Pillow write and read the maps")
+        src, _records = self._delivered()
+        stored = io.BytesIO()
+        Image.fromarray(np.full((4, 4, 3), 188, dtype=np.uint8)).save(stored, "PNG")
+        with MeshConvert.open_glb(src) as edit:
+            MeshConvert._media.put(edit, "Room_Lightmap.exr", stored.getvalue(), "image/png", 4.0)
+            name = edit.gltf["nodes"][1]["name"]
+            edit.gltf.setdefault("extras", {})["lightmaps"] = {
+                "version": SceneRecords.LIGHTMAPS.version,
+                "objects": [{"name": name, "map": "Room_Lightmap.exr", "scaleOffset": [1.0, 1.0, 0.0, 0.0], "hierarchy": [name]}],
+            }
+            edit.dirty = True
+        dst, _fbx, _report = self._deliver(src)
+        out = self.temp.dir_path()
+        self.assertEqual(list(FbxMedia.extract(dst, out, ["Room_Lightmap.exr"])), ["Room_Lightmap.exr"])
+        read = cv2.imread(os.path.join(out, "Room_Lightmap.exr"), cv2.IMREAD_UNCHANGED)
+        self.assertAlmostEqual(float(np.asarray(read)[0, 0, 0]), 4.0 * ((188 / 255 + 0.055) / 1.055) ** 2.4, places=2)
+
+    @unittest.skipUnless(
+        MeshConvert.resolve_binary(required=False, auto_install=False), "FBX2glTF is not installed"
+    )
+    def test_the_delivery_converts_back(self):
+        """A delivered FBX is converted as any is (a file preview's): FBX2glTF
+        crashes on a sound in FBX's own slot, so it is handed none, and the GLB
+        takes the sound off the delivery."""
+        src, records = self._delivered()
+        with MeshConvert.open_glb(src) as edit:
+            edit.gltf["cameras"] = [{"type": "perspective", "perspective": {"yfov": 0.7, "aspectRatio": 1.5, "znear": 0.1, "zfar": 50.0}}]
+            turned = [0.0, math.sin(0.3), 0.0, math.cos(0.3)]
+            edit.gltf["nodes"].append({"name": "Shot", "camera": 0, "translation": [1, 2, 3], "rotation": turned})
+            edit.gltf["scenes"][0]["nodes"].append(len(edit.gltf["nodes"]) - 1)
+            edit.dirty = True
+        fbx, _fbx, _report = self._deliver(src)
+        back = MeshConvert.fbx_to_glb(fbx, os.path.join(self.dir, "back.glb"))
+        with MeshConvert.open_glb(back) as edit:
+            gltf = edit.gltf
+            self.assertEqual(sorted(a["name"] for a in gltf["animations"]), ["1.2 Move", "1.3 Still"])
+            self.assertEqual(MeshConvert._media.sounds_held(edit, ["knock.wav"]), {"knock.wav": self.KNOCK})
+            self.assertEqual(gltf["extras"]["audio"], records["audio"])
+            shot = next(i for i, n in enumerate(gltf["nodes"]) if n.get("name") == "Shot")
+            lens = gltf["cameras"][0]["perspective"]
+            self.assertAlmostEqual(lens["yfov"], 0.7, places=3)
+            # In meters, as glTF has them: the converter leaves them in centimeters.
+            self.assertAlmostEqual(lens["znear"], 0.1, places=4)
+            self.assertAlmostEqual(lens["zfar"], 50.0, places=3)
+        # It looks where it looked: down its own -Z.
+        reader = GlbReader.load(back)
+        holder = next(i for i, n in enumerate(gltf["nodes"]) if n.get("camera") is not None)
+        look = [-v for v in reader.world_matrix(holder)[2][:3]]
+        for got, want in zip(look, (-math.sin(0.6), 0.0, -math.cos(0.6))):
+            self.assertAlmostEqual(got, want, places=4)
+        for got, want in zip(reader.world_position(shot), (1.0, 2.0, 3.0)):
+            self.assertAlmostEqual(got, want, places=4)
+
+    def test_a_plain_conversion_carries_none_of_it(self):
+        from pythontk.file_utils.mesh_convert.fbx_media import FbxMedia
+
+        src, _records = self._delivered()
+        dst = MeshConvert.gltf_to_fbx(src, os.path.join(self.dir, "plain.fbx"))
+        self.assertEqual(FbxMedia.records(dst), {})
+        self.assertIn("Marker_001", self._models(FbxFile.load(dst)))
 
 
 if __name__ == "__main__":

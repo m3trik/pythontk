@@ -67,6 +67,7 @@ from typing import (
     Tuple,
 )
 
+from pythontk.core_utils.engines.scene_export._effect_keys import EffectKeys
 from pythontk.core_utils.engines.scene_export.handoff_record import HandoffRecord
 from pythontk.core_utils.engines.scene_export.material_record import MaterialFamilies
 from pythontk.core_utils.engines.scene_export.scene_records import Scope, SceneRecords
@@ -74,7 +75,6 @@ from pythontk.core_utils.engines.scene_export.scene_store import SceneStoreBase
 from pythontk.file_utils._file_utils import FileUtils
 from pythontk.file_utils.file_dependencies import FileDependencies
 from pythontk.file_utils.mesh_convert.fbx_file import FBX_MAGIC, FbxFile
-from pythontk.iter_utils._iter_utils import IterUtils
 
 logger = logging.getLogger(__name__)
 
@@ -1940,39 +1940,15 @@ class FbxMedia(_FbxMediaInternal):
             jpeg_quality=jpeg_quality,
         )
 
-    #: Where each scene record names a file by FILE NAME -- what a deliverable
-    #: depends on: ``{record key: (field path, ...)}``, ``"*"`` walking a list.
-    #: A record that starts naming a file adds its paths here and
-    #: :meth:`embed_dependencies` ships it. The ``materials`` record's maps
-    #: are among them: the FBX exporter embeds only what a material's slots
-    #: carry, and an openPBRSurface reaches the file as a placeholder with
-    #: none, so the map its entry names reached neither Unity nor a GLB built
-    #: from the file (2026-10-31); one the exporter embedded is left as it is.
-    DEPENDENCY_FIELDS: Dict[str, Tuple[Tuple[str, ...], ...]] = {
-        SceneRecords.LIGHTMAPS.key: (
-            ("objects", "*", "map"),
-            ("probe", "map"),
-            ("probe", "environment"),
-            ("probe", "highlights", "*", "map"),
-        ),
-        SceneRecords.SHADOWS.key: (
-            ("planes", "*", "silhouette", "texture"),
-            ("planes", "*", "silhouette", "atlas", "texture"),
-            ("planes", "*", "horizon", "texture"),
-        ),
-        # Literal glTF: every map a material binds is one of its images.
-        SceneRecords.MATERIALS.key: (("images", "*", "uri"),),
-    }
-
     @classmethod
     def _dependency_names(cls, roots: Iterable[_Record]) -> List[str]:
         """:meth:`dependencies` of an already-parsed file."""
         roots = list(roots)
         read = cls.reader_records(
-            cls._carrier_channels(roots, cls.DEPENDENCY_FIELDS),
+            cls._carrier_channels(roots, [spec.key for spec in SceneRecords.with_files()]),
             nodes=[name for name, _record in cls._models(roots) if name],
         )
-        return cls.named_files({key: [payload] for key, payload in read.items()})
+        return SceneRecords.named_files(read)
 
     @classmethod
     def reader_records(
@@ -2033,41 +2009,8 @@ class FbxMedia(_FbxMediaInternal):
         return records
 
     @classmethod
-    def named_files(cls, payloads: Mapping[str, Iterable[Any]]) -> List[str]:
-        """The file names decoded scene records name (:attr:`DEPENDENCY_FIELDS`).
-
-        The walk :meth:`dependencies` runs on an FBX, for a reader that
-        already holds the channels -- the verifier's parsed file, a GLB's
-        extras. In record order, each name once (compared without case); a
-        name a manifest wrote with a folder (one published before 0.11.0) is
-        its file name.
-
-        Parameters:
-            payloads: ``{record key: [decoded payload, ...]}`` -- for a
-                delivered file, each record as a reader applies it
-                (:meth:`reader_records`). Keys no record declares are
-                ignored.
-
-        Returns:
-            The file names, folder-less, in record order.
-        """
-        names: List[str] = []
-        seen = set()
-        for key, paths in cls.DEPENDENCY_FIELDS.items():
-            for payload in payloads.get(key) or ():
-                for path in paths:
-                    for value in IterUtils.values_at(payload, path):
-                        if not isinstance(value, str):
-                            continue
-                        name = FileDependencies.file_name(value.strip())
-                        if name and name.casefold() not in seen:
-                            seen.add(name.casefold())
-                            names.append(name)
-        return names
-
-    @classmethod
     def dependencies(cls, path: str) -> List[str]:
-        """The file names the FBX's scene records name (:attr:`DEPENDENCY_FIELDS`).
+        """The file names the FBX's scene records name (``SceneRecords.named_files``).
 
         Read off the file's ``data_export`` carriers as a reader applies them
         (:meth:`reader_records`: the scene's own record wins, a referenced
@@ -2728,7 +2671,7 @@ class FbxMedia(_FbxMediaInternal):
         A reader that knows only FBX -- an engine's stock import, another
         DCC's -- plays that one property, and nothing but it says when an
         object is there: an opacity is a custom attribute, which it does not
-        play. So it says what the record does (``GlbFades._presence_runs``, the
+        play. So it says what the record does (``EffectKeys.presence``, the
         rule a GLB's and a USD's presence is written by): shown from the
         instant a fade starts rising until it reaches 0. A host's own curve
         could not be trusted to: keyed at the opacity's own keys, a scene's
@@ -2753,7 +2696,6 @@ class FbxMedia(_FbxMediaInternal):
             ValueError: *src* is not a binary FBX this writer can re-emit.
         """
         from pythontk.file_utils.mesh_convert._visibility import _Visibility
-        from pythontk.file_utils.mesh_convert.glb.fades import GlbFades
 
         spec = SceneRecords.VISIBILITY
         stated: Dict[str, None] = {}
@@ -2767,14 +2709,8 @@ class FbxMedia(_FbxMediaInternal):
             if refusal:
                 logger.warning("FBX visibility not stated: %s", refusal)
                 return {"models": []}
-            runs: Dict[str, Dict[str, List[Tuple[float, int]]]] = {}
-            for clip, channels in _Visibility.record_curves(record).items():
-                for target in dict.fromkeys(t for t, c in channels if c in ("visibility", "opacity")):
-                    found = GlbFades._presence_runs(
-                        channels.get((target, "visibility")), channels.get((target, "opacity"))
-                    )
-                    runs.setdefault(target, {})[clip] = found
-            if not runs:
+            curves = _Visibility.record_curves(record)
+            if not any(channel in ("visibility", "opacity") for clip in curves.values() for _t, channel in clip):
                 return {"models": []}
             hlen = cls._header_fmt(version >= 7500)[1]
             takes = _TakeCurves(cls, roots, hlen)
@@ -2787,9 +2723,12 @@ class FbxMedia(_FbxMediaInternal):
             _current, fps = cls._takes_settings(takes.sections)
             ids, paths = cls._model_paths(roots)
             prop, component = "Visibility", "d|Visibility"
+            runs: Dict[str, Dict[str, List[Tuple[float, int]]]] = {}
+            for clip, channels in _Visibility.in_takes(curves, windows).items():
+                for target in dict.fromkeys(t for t, c in channels if c in ("visibility", "opacity")):
+                    stated_by = (channels.get((target, "visibility")), channels.get((target, "opacity")))
+                    runs.setdefault(target, {})[clip] = EffectKeys.presence(*stated_by)
             for target, clips in runs.items():
-                if "" in clips and len(windows) == 1:  # a file with no shots: its one take
-                    clips = {next(iter(windows)): clips[""]}
                 clips = {clip: r for clip, r in clips.items() if clip in windows}
                 nodes, status = SceneRecords.TRANSPORT.join(target, paths)
                 if not nodes:
@@ -3331,6 +3270,44 @@ class FbxMedia(_FbxMediaInternal):
     _TEXTURE_FIELDS = (b"FileName", b"RelativeFilename")
 
     @classmethod
+    def drop_sounds(cls, src: str, dst: Optional[str] = None) -> int:
+        """Remove the FBX's own sounds (:attr:`SOUND_CHAIN`'s ``Audio`` clips and
+        their layers) with every connection naming one, the records as they are.
+
+        For a reader that cannot open them: FBX2glTF 0.13.1 crashes on any
+        ``Audio`` object, the FBX SDK's own included (measured on Maya 2025's
+        export, 2026-12-06). The GLB takes its sounds from the delivery itself.
+
+        Parameters:
+            src: The FBX to read.
+            dst: Where to write; ``None`` rewrites *src* in place.
+
+        Returns:
+            How many clips went. With none, and no layer, the file is not
+            written at all.
+
+        Raises:
+            ValueError: *src* is not a binary FBX this writer can re-emit.
+        """
+        kinds = cls.SOUND_CHAIN[1:]
+        with (
+            open(src, "rb") as fh,
+            mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ) as buf,
+        ):
+            version, roots, footer_id, magic = cls._load(buf)
+            sections = {record.name: record for record in roots}
+            objects = sections.get(b"Objects")
+            if objects is None or not any(r.name in kinds for r in objects.children):
+                return 0
+            graph = cls._model_graph(objects, sections.get(b"Connections"))
+            hlen = cls._header_fmt(version >= 7500)[1]
+            gone = cls._remove_objects(sections, graph, set(), hlen, also=lambda record: record.name in kinds)
+            target = dst or src
+            part = cls._write_part(target, version, roots, footer_id, magic)
+        cls._promote(part, target)
+        return gone.get(b"Audio", 0)
+
+    @classmethod
     def strip_machine_paths(
         cls, src: str, dst: Optional[str] = None
     ) -> Dict[str, List[str]]:
@@ -3757,12 +3734,13 @@ class FbxMedia(_FbxMediaInternal):
             report["named"] = cls._dependency_names(roots)
             inside = {name.casefold() for name, _r in cls._media_records(roots)}
             report["present"] = [n for n in report["named"] if n.casefold() in inside]
+            extra = [cls._named(path) for path in files]
+            handed = inside | {name.casefold() for name, _path in extra}
             located, report["missing"], twins = MaterialFamilies.locate(
-                [n for n in report["named"] if n.casefold() not in inside], dirs, walk_root
+                [n for n in report["named"] if n.casefold() not in handed], dirs, walk_root
             )
             found: List[Tuple[str, str]] = list(located.items())
             hlen = cls._header_fmt(version >= 7500)[1]
-            extra = [cls._named(path) for path in files]
             added = cls._add_media(sections, [*found, *extra], hlen)
             report["embedded"] = added["embedded"]
             report["bytes"] = added["bytes"]

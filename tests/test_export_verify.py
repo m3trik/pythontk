@@ -37,7 +37,9 @@ from pythontk.file_utils.mesh_convert.export_fingerprint import ExportFingerprin
 from pythontk.core_utils.engines.scene_export.handoff_record import HandoffRecord
 from pythontk.file_utils.mesh_convert.fbx_file import FbxFile
 from pythontk.file_utils.mesh_convert.fbx_media import FbxMedia
+from pythontk.file_utils.mesh_convert.glb.edit import GlbEdit, _SamplerBatch
 from pythontk.file_utils.mesh_convert.glb.reader import GlbReader
+from pythontk.math_utils.quaternion import Quaternion
 
 
 # ---------------------------------------------------------------------------
@@ -1387,6 +1389,118 @@ class TestFbxTakeLayout(_FixtureCase):
         self.assertEqual(spans.take_layout(), decoded.take_layout())
 
 
+class TestGlbTakes(_FixtureCase):
+    """What a GLB's clips move, and which end on the next one's setup: as an
+    FBX's takes say it (:class:`TestFbxTakeSetupJumps`), in glTF's own terms."""
+
+    FPS = 30.0
+    KINDS = {"translation": "VEC3", "rotation": "VEC4", "scale": "VEC3", "visible": "SCALAR"}
+
+    def _glb(self, clips, rest=None):
+        """*clips* ``{clip: {(node name, path): [values, a frame apart]}}`` as a
+        GLB; path ``visible`` is ``KHR_node_visibility``'s channel."""
+        names = list(dict.fromkeys(name for channels in clips.values() for name, _path in channels))
+        nodes = [dict({"name": name.split("#")[0]}, **(rest or {}).get(name, {})) for name in names]
+        edit = GlbEdit.new(
+            self.path("takes.glb"),
+            {"asset": {"version": "2.0"}, "scene": 0, "scenes": [{"nodes": list(range(len(nodes)))}], "nodes": nodes},
+        )
+        batch = _SamplerBatch()
+        planned = []
+        for clip, channels in clips.items():
+            for (name, path), rows in channels.items():
+                flat = [c for row in rows for c in (row if isinstance(row, tuple) else (row,))]
+                kind = batch.UNSIGNED_BYTE if path == "visible" else batch.FLOAT
+                planned.append(
+                    (clip, names.index(name), path, batch.slot([i / self.FPS for i in range(len(rows))]), batch.slot(flat, kind))
+                )
+        batch.commit(edit)
+        animations = {clip: {"name": clip, "channels": [], "samplers": []} for clip in clips}
+        gates = {(clip, name) for clip, channels in clips.items() for name, path in channels if path == "visible"}
+        for clip, node, path, times, values in planned:
+            held = "STEP" if (clip, names[node]) in gates and path in ("visible", "scale") else "LINEAR"
+            sampler = batch.sampler(animations[clip], times, values, self.KINDS[path], held)
+            target = {"node": node, "path": path}
+            if path == "visible":
+                pointer = f"/nodes/{node}/extensions/KHR_node_visibility/visible"
+                target = {"path": "pointer", "extensions": {"KHR_animation_pointer": {"pointer": pointer}}}
+            animations[clip]["channels"].append({"sampler": sampler, "target": target})
+        edit.gltf["animations"] = list(animations.values())
+        GlbEdit.write(edit)
+        return GlbReader.load(self.path("takes.glb"))
+
+    @staticmethod
+    def _held_then(at, before=(0.0, 0.0, 0.0), after=(0.05, 0.0, 0.0), frames=110):
+        return [before if i < at else after for i in range(frames + 1)]
+
+    ONWARD = [(0.05 + i * 0.001, 0.0, 0.0) for i in range(60)]
+
+    def test_a_clip_whose_last_change_jumps_onto_the_next_ones_first_pose(self):
+        key = ("keys", "translation")
+        reader = self._glb({"A01_1": {key: self._held_then(100)}, "A01_2": {key: self.ONWARD}})
+        self.assertEqual(
+            reader.take_setup_jumps(self.FPS),
+            [{"take": "A01_1", "next": "A01_2", "target": "keys", "frame": 100, "shown": 10, "properties": ["translation"]}],
+        )
+
+    def test_a_turn_is_measured_as_an_angle_whichever_way_its_quaternion_is_signed(self):
+        turned = tuple(Quaternion.from_axis_angle(1, 30.0))
+        flipped = tuple(-v for v in turned)
+        still, key = (0.0, 0.0, 0.0, 1.0), ("door", "rotation")
+        jump = self._held_then(100, still, turned)
+        (found,) = self._glb({"A": {key: jump}, "B": {key: [flipped] * 5}}).take_setup_jumps(self.FPS)
+        self.assertEqual((found["frame"], found["properties"]), (100, ["rotation"]))
+        signs = [turned if i % 2 else flipped for i in range(60)]
+        self.assertEqual(self._glb({"A": {key: signs}, "B": {key: [turned] * 5}}).take_setup_jumps(self.FPS), [])
+
+    def test_a_next_clip_that_leaves_the_node_alone_starts_it_at_rest(self):
+        key, rest = ("keys", "translation"), {"keys": {"translation": [0.05, 0.0, 0.0]}}
+        other = {("lamp", "translation"): self.ONWARD}
+        (found,) = self._glb({"A": {key: self._held_then(100)}, "B": other}, rest).take_setup_jumps(self.FPS)
+        self.assertEqual(found["target"], "keys")
+        self.assertEqual(self._glb({"A": {key: self._held_then(100)}, "B": other}).take_setup_jumps(self.FPS), [])
+
+    def test_hiding_a_node_is_no_setup_of_its_scale(self):
+        """A GLB of ours states presence twice, as ``KHR_node_visibility`` and as
+        a stepped scale; an FBX's jumps are its transforms' alone."""
+        shown = [1 if i < 100 else 0 for i in range(111)]
+        gate = {("lamp", "scale"): [(float(v),) * 3 for v in shown], ("lamp", "visible"): shown}
+        gone = {("lamp", "scale"): [(0.0,) * 3] * 5, ("lamp", "visible"): [0] * 5}
+        reader = self._glb({"A": gate, "B": gone})
+        self.assertEqual(reader.take_setup_jumps(self.FPS), [])
+        self.assertEqual([reader.moving_nodes(c) for c in ("A", "B")], [[0], []], "shown or hidden is moved")
+
+    def test_a_node_is_moved_where_a_channel_of_it_changes(self):
+        held = [(1.0, 0.0, 0.0)] * 5
+        reader = self._glb({"A": {("keys", "translation"): self.ONWARD, ("lamp", "translation"): held}})
+        self.assertEqual(reader.moving_nodes("A"), [0])
+
+    def test_a_move_is_measured_in_the_worlds_unit(self):
+        """A USD's GLB holds its stage's centimeters under a root scaled to
+        meters: a rounding error of 50 of them is no move, 1 is."""
+        near = [(50.0 + (0.0005 if i % 2 else 0.0), 0.0, 0.0) for i in range(60)]
+        key = ("keys", "translation")
+        for value, moves in ((near, []), ([(50.0 + i * 0.1, 0.0, 0.0) for i in range(60)], [0])):
+            reader = self._glb({"A": {key: value}})
+            reader.gltf["nodes"].append({"name": "root", "scale": [0.01] * 3, "children": [0]})
+            reader._parents = None
+            self.assertEqual(reader.moving_nodes("A"), moves)
+        jump = self._held_then(100, after=(50.0005, 0.0, 0.0))
+        reader = self._glb({"A": {key: jump}, "B": {key: [(50.0, 0.0, 0.0)] * 5}})
+        self.assertEqual(reader.take_setup_jumps(self.FPS), [], "50 m, landing half a millimeter off")
+        reader.gltf["nodes"].append({"name": "root", "scale": [0.01] * 3, "children": [0]})
+        reader._parents = None
+        self.assertEqual(len(reader.take_setup_jumps(self.FPS)), 1)
+
+    def test_nodes_that_share_a_name_are_told_apart(self):
+        clips = {
+            "A": {("bolt", "translation"): self._held_then(100), ("bolt#2", "translation"): self._held_then(105)},
+            "B": {("bolt", "translation"): self.ONWARD, ("bolt#2", "translation"): self.ONWARD},
+        }
+        found = self._glb(clips).take_setup_jumps(self.FPS)
+        self.assertEqual([(j["target"], j["frame"]) for j in found], [("bolt#0", 100), ("bolt#1", 105)])
+
+
 class TestFbxTakeSetupJumps(_FixtureCase):
     """``take_setup_jumps``: a take that ends on the NEXT take's setup.  Played
     alone (a clip per take, an interactive step), it shows the next step's
@@ -1466,6 +1580,17 @@ class TestFbxTakeSetupJumps(_FixtureCase):
         path = build_curve_fbx(self.path("takes.fbx"), takes)
         (found,) = FbxFile.load(path).take_setup_jumps()
         self.assertEqual((found["take"], found["next"]), ("A01_1", "A01_2"))
+
+    def test_takes_that_each_start_at_zero_play_in_the_files_order(self):
+        """A file whose takes share one start states no timeline: the longest
+        read as a whole-timeline take beside its slices, and no jump was found."""
+        from test_fbx_media import build_curve_fbx
+
+        onward = self._frames(0, 60, lambda f: 5.0 + f * 0.1)
+        takes = {"A02": {self.K: self._held_then(100)}, "A01": {self.K: onward}}
+        path = build_curve_fbx(self.path("takes.fbx"), takes)
+        (found,) = FbxFile.load(path).take_setup_jumps()
+        self.assertEqual((found["take"], found["next"], found["frame"]), ("A02", "A01", 100))
 
     def test_a_take_covering_the_others_is_no_step_between_them(self):
         """A whole-timeline take beside its slices sorted between them and
@@ -2385,8 +2510,8 @@ class TestFbxRenderEffectsGate(_FixtureCase):
         self.assertEqual(rows, [(PASS, "1 curve(s), each on its node or material and take")])
 
     def test_every_curve_on_its_node_material_and_take_passes(self):
-        record = self._record(("A01", "Crate", "visibility"), ("A01", "screen", "emission"))
-        rows = self._rows(record, materials=["screen"], takes=["A01"])
+        record = self._record(("A01", "Crate", "visibility"), ("a01", "screen", "emission"))
+        rows = self._rows(record, materials=["screen"], takes=["A01"])  # a take matched ignoring case
         self.assertEqual(rows, [(PASS, "2 curve(s), each on its node or material and take")])
 
     def test_a_namespaced_target_joins_by_its_leaf(self):

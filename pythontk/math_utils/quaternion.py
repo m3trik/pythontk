@@ -14,11 +14,12 @@ angles in ONE convention, the one every consumer here shares.
 
 Zero-dependency and written to port: the articulated rig's web and Unity
 runtimes carry ports of the same arithmetic, pinned by golden cases, so a step
-changed here is a step changed in every port.
+changed here is a step changed in every port. :meth:`Quaternion.decompose`
+alone takes whole clips, on numpy, and no runtime ports it.
 """
 
 import math
-from typing import Callable, List, Optional, Sequence, Tuple, Union
+from typing import Any, Callable, List, Optional, Sequence, Tuple, Union
 
 Quat = Tuple[float, float, float, float]
 Vec = Tuple[float, float, float]
@@ -49,6 +50,9 @@ class Quaternion:
     #: Under this ``sin`` of the angle between them a forward runs along an
     #: up (:meth:`look_rotation`): the up then gives no way to turn.
     ALONG = 1.0e-9
+    #: At or under this share of its longest axis a transform's axis is flat
+    #: (:meth:`decompose`): it has no direction of its own.
+    FLAT = 1.0e-9
 
     @staticmethod
     def multiply(a: Sequence[float], b: Sequence[float]) -> Quat:
@@ -149,6 +153,83 @@ class Quaternion:
         q = [0.0, 0.0, 0.0, (m[k][j] - m[j][k]) / s]
         q[i], q[j], q[k] = 0.25 * s, (m[j][i] + m[i][j]) / s, (m[k][i] + m[i][k]) / s
         return (q[0], q[1], q[2], q[3])
+
+    @classmethod
+    def decompose(cls, matrices: Any) -> Tuple[Any, Any, Any, float]:
+        """Transforms as translation, rotation and scale -- the parts a glTF
+        node or an engine's transform holds -- read in time order.
+
+        Each is ``T R S`` (column vectors). A mirror is a negative X scale. A
+        transform flat on one axis keeps its rotation, the axis restored from
+        the other two; one with no two axes left (scaled away) holds the
+        rotation of the one before it, else after it. Each rotation has the
+        sign nearest the one before, so interpolating between two takes the
+        shorter arc. A sheared transform is no ``T R S``: the rotation is the
+        one its X and XY plane give, and the shear is returned.
+
+        Parameters:
+            matrices: ``(N, 4, 4)``, rows for column vectors.
+
+        Returns:
+            ``(translations (N, 3), rotations (N, 4), scales (N, 3), shear)``,
+            numpy arrays, *shear* the largest cosine between two axes of one
+            transform (0 = every one is ``T R S``).
+        """
+        import numpy as np
+
+        m = np.asarray(matrices, float).reshape(-1, 4, 4)
+        axes = np.swapaxes(m[:, :3, :3], 1, 2).copy()  # (N, axis, 3)
+        scale = np.linalg.norm(axes, axis=2)
+        flat = scale <= np.maximum(scale.max(axis=1, keepdims=True) * cls.FLAT, np.finfo(float).tiny)
+        axes /= np.where(flat, 1.0, scale)[:, :, None]
+        gone = flat.sum(axis=1) > 1
+        axes[gone] = np.eye(3)
+        for i in range(3):
+            one = flat[:, i] & ~gone
+            axes[one, i] = np.cross(axes[one, (i + 1) % 3], axes[one, (i + 2) % 3])
+
+        held = ~(flat.any(axis=1))
+        leans = [np.abs((axes[held, i] * axes[held, (i + 1) % 3]).sum(axis=1)).max(initial=0.0) for i in range(3)]
+        for i in range(3):  # a flat axis' other two
+            one = flat[:, i] & ~gone
+            leans.append(np.abs((axes[one, (i + 1) % 3] * axes[one, (i + 2) % 3]).sum(axis=1)).max(initial=0.0))
+
+        mirrored = np.linalg.det(axes) < 0.0
+        axes[mirrored, 0] *= -1.0
+        scale = np.where(flat, 0.0, scale)
+        scale[mirrored, 0] *= -1.0
+
+        def unit(v: Any) -> Any:
+            length = np.linalg.norm(v, axis=1, keepdims=True)
+            return v / np.where(length > 0.0, length, 1.0)
+
+        x = unit(axes[:, 0])
+        y = unit(axes[:, 1] - x * (axes[:, 1] * x).sum(axis=1, keepdims=True))
+        r = np.stack([x, y, np.cross(x, y)], axis=2)
+
+        # Shepperd's method: each row is 4 * one component * the quaternion,
+        # the row of the largest component dividing by no small number.
+        d = r[:, 0, 0], r[:, 1, 1], r[:, 2, 2]
+        sums = r[:, 0, 1] + r[:, 1, 0], r[:, 0, 2] + r[:, 2, 0], r[:, 1, 2] + r[:, 2, 1]
+        turns = r[:, 2, 1] - r[:, 1, 2], r[:, 0, 2] - r[:, 2, 0], r[:, 1, 0] - r[:, 0, 1]
+        rows = np.array([
+            [1.0 + d[0] - d[1] - d[2], sums[0], sums[1], turns[0]],
+            [sums[0], 1.0 - d[0] + d[1] - d[2], sums[2], turns[1]],
+            [sums[1], sums[2], 1.0 - d[0] - d[1] + d[2], turns[2]],
+            [turns[0], turns[1], turns[2], 1.0 + d[0] + d[1] + d[2]],
+        ])  # (4, 4, N)
+        largest = np.argmax(np.stack([rows[k, k] for k in range(4)]), axis=0)
+        q = unit(rows[largest, :, np.arange(len(m))])
+
+        if gone.any() and not gone.all():
+            kept = np.where(~gone)[0]
+            before = np.searchsorted(kept, np.arange(len(m)), side="right") - 1
+            q = q[kept[np.maximum(before, 0)]]
+        if len(q):
+            q[0] *= -1.0 if q[0, 3] < 0.0 else 1.0
+            flips = np.where((q[1:] * q[:-1]).sum(axis=1) < 0.0, -1.0, 1.0)
+            q[1:] *= np.cumprod(flips)[:, None]
+        return m[:, :3, 3].copy(), q + 0.0, scale + 0.0, float(max(leans))
 
     @classmethod
     def look_rotation(

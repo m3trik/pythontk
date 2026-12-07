@@ -291,8 +291,8 @@ One take of a shot, by name, and what a clip cannot hold: a shot's own takes eac
 | `clip` | yes | The take's clip name, unique ignoring case: the name of the file's take for it (one of the shot's own takes, else the shot's one take, spanning its range) and the join key to the imported animation clip. | `"Intro"` |
 | `description` | no | What the shot shows, as free text; absent when it has none. | `"The door swings open."` |
 | `metadata` | no | What the shot's author wrote for it, every value JSON: the keys the scene's Shot Manifest writes from what its sheet says (ShotManifest.MANIFEST_METADATA and the sheet's pass-through columns); absent when it has none. The tools' own bookkeeping on a shot stays in the scene. | `{"section": "A"}` |
-| `start` | no | Where the take starts, in seconds on the scene's timeline (its frame over 'fps': frame 1 is 1/fps), stated only in a file that holds no takes: a USD, whose one timeline a reader cuts here, at the time code seconds times the stage's timeCodesPerSecond. Absent wherever the file's take is the timing. A stand-in until OpenUSD states takes (pythontk's upstream patch 'OpenUSD: no takes'). Read only by usd, unity. | `0.0` |
-| `end` | no | Where the take ends, in seconds on the scene's timeline; stated with 'start'. Read only by usd, unity. | `4.0` |
+| `start` | no | Where the take starts, in seconds on the scene's timeline (its frame over 'fps': frame 1 is 1/fps), stated only in a file that holds no takes: a USD, whose one timeline a reader cuts here, at the time code seconds times the stage's timeCodesPerSecond. Absent wherever the file's take is the timing. A stand-in until OpenUSD states takes (pythontk's upstream patch 'OpenUSD: no takes'). Read only by usd. | `0.0` |
+| `end` | no | Where the take ends, in seconds on the scene's timeline; stated with 'start'. Read only by usd. | `4.0` |
 
 ### In the GLB: `data_export.animation`, version 3
 

@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, Union
 
 from pythontk.core_utils.handoff.app_handoff import HandoffBridge, Payload
+from pythontk.file_utils.usd._usd import USD_EXTENSIONS
 from pythontk.net_utils.preview.deliverer import PreviewDeliverer
 from pythontk.net_utils.preview.server import PreviewServer
 
@@ -451,6 +452,7 @@ class PreviewBridge(HandoffBridge):
         "takes": "take strip",
         "downsize": "downsize",
         "fbx2gltf": "FBX2glTF",
+        "usd2glb": "USD conversion",
         "passes": "GLB passes",
         "convert": "conversion",
         "reduce": "key reduction",
@@ -595,10 +597,11 @@ class FilePreviewBridge(PreviewBridge):
     selection pushed from Maya reach the page through one code path -- the
     same GLB build, the same texture pass, the same version bump.
 
-    Both carriers the pipeline understands are accepted. An ``.fbx`` runs the
-    full conversion; a ``.glb`` short-circuits to an identity build and is
-    published exactly as authored, which is what makes this usable as a plain
-    viewer for a vendor's asset or an exporter's own output.
+    Every carrier the pipeline understands is accepted. An ``.fbx`` and a USD
+    (a ``.usdz`` delivery or a layer) run the full conversion; a ``.glb``
+    short-circuits to an identity build and is published exactly as authored,
+    which is what makes this usable as a plain viewer for a vendor's asset or
+    an exporter's own output.
 
     Several files are the PARTS of one scene: each is built the same way and
     the page shows them together, each at its authored place, so parts
@@ -620,7 +623,7 @@ class FilePreviewBridge(PreviewBridge):
     deliverer = PreviewDeliverer(title="Preview")
 
     #: Carriers the GLB pipeline can start from, lowercase with the dot.
-    SOURCE_EXTENSIONS = (".fbx", ".glb")
+    SOURCE_EXTENSIONS = (".fbx", ".glb", *USD_EXTENSIONS)
 
     def __init__(self, app_path: Optional[str] = None):
         super().__init__(app_path)
@@ -687,7 +690,7 @@ class FilePreviewBridge(PreviewBridge):
             extension = path.suffix.lower()
             if extension not in self.SOURCE_EXTENSIONS:
                 self.logger.error(
-                    f"The preview builds from {' or '.join(self.SOURCE_EXTENSIONS)}, "
+                    f"The preview builds from {', '.join(self.SOURCE_EXTENSIONS[:-1])} or {self.SOURCE_EXTENSIONS[-1]}, "
                     f"not {extension or 'an extensionless file'}: {path.name}"
                 )
                 return None

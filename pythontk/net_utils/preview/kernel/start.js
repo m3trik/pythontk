@@ -40,8 +40,8 @@ const viewRay = new THREE.Raycaster();
 // way it looks, and its HORIZONTAL field of view -- the one Maya (film gate
 // fill) and Blender (sensor fit auto) both hold for a landscape frame, and the
 // one the file keeps faithfully (the vertical it stores assumes the sensor's
-// 3:2, not the render's aspect; the clip planes arrive in the wrong units and
-// are not used). The orbit then turns about what the camera looks at. A start
+// 3:2, not the render's aspect; its clip planes are not used: the view's own
+// fit the model). The orbit then turns about what the camera looks at. A start
 // node that is not a camera places only the headset: a marker on the floor is
 // no place to put an eye.
 export function homeView() {

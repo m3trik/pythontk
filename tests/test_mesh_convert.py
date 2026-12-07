@@ -9891,6 +9891,24 @@ class TestGlbRenderEffects(unittest.TestCase):
         )
         self.assertIsNone(preview[SceneRecords.SHOTS.key])
 
+    def test_a_clip_is_matched_ignoring_case(self):
+        """As the record says its clips are: a curve of ``INTRO`` plays in the file's
+        ``Intro``, and no second clip is made for it. Added: 2026-12-06"""
+        record = MeshConvert.effect_preview_channels(["SIGN"], "highlight", [[0, 0.0], [15, 1.0]], fps=30.0)[
+            SceneRecords.VISIBILITY.key
+        ]
+        record["curves"] = [dict(curve, clip="INTRO") for curve in record["curves"]]
+        path = self._glb(record, clips=(("Intro", 1.0),))
+        with MeshConvert.open_glb(path) as edit:
+            curves, made = MeshConvert._visibility.record_clips(
+                edit.gltf, MeshConvert.record_curves(record, {"Intro": 0.25})
+            )
+        self.assertEqual((set(curves), made), ({"Intro"}, {}))
+        self.assertEqual(next(iter(curves["Intro"].values()))[0][0], 0.25, "shifted as its clip is")
+        MeshConvert.apply_glb_fades(path, curves=MeshConvert.record_curves(record))
+        (channel,) = self._decoded(path, "Intro")
+        self.assertEqual(channel[0], "/materials/0/emissiveFactor")
+
     def test_a_record_of_one_take_plays_in_a_file_with_no_clip(self):
         """A file exported with no animation (the WebXR push's default) gets
         one clip for the record's one take, held to its last key

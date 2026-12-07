@@ -5177,6 +5177,98 @@ class TestPreviewViewerLive(unittest.TestCase):
         self.assertIn(["Clip descriptions", ""], found["items"])
         self.assertEqual(found["shown"], self.SHOT_B_DESCRIPTION)
 
+    #: What the page asks of Web Audio: each source started, and how many stopped.
+    HEARD_JS = """
+      window.__heard = [];
+      window.__stopped = 0;
+      const { start, stop } = AudioBufferSourceNode.prototype;
+      AudioBufferSourceNode.prototype.start = function (when, offset, duration) {
+        window.__heard.push({ offset, duration, length: this.buffer.duration });
+        return start.call(this, when, offset, duration);
+      };
+      AudioBufferSourceNode.prototype.stop = function () { window.__stopped += 1; return stop.call(this); };
+    """
+
+    def _sounding_glb(self, cues):
+        """The two-shot deliverable carrying one sound, ``knock.wav`` (two
+        seconds), as a delivery does, played by *cues*."""
+        import io
+        import wave
+
+        data = io.BytesIO()
+        with wave.open(data, "wb") as wav:
+            wav.setnchannels(1)
+            wav.setsampwidth(2)
+            wav.setframerate(8000)
+            wav.writeframes(struct.pack("<16000h", *(int(9000 * math.sin(i / 4)) for i in range(16000))))
+        path = self._shots_only_glb()
+        with ptk.MeshConvert.open_glb(path) as edit:
+            spec = ptk.SceneRecords.AUDIO
+            edit.gltf.setdefault("extras", {})[spec.key] = {"version": spec.version, "cues": cues}
+            (view,) = edit.append_bin_views(edit, [data.getvalue()])
+            edit.gltf["bufferViews"][view].update(name="knock.wav", extras={"mimeType": "audio/wav"})
+            edit.dirty = True
+        return path
+
+    def test_the_files_sounds_play_where_the_playhead_stands(self):
+        """A delivery's cues, off its ``audio`` record: the page was silent, and
+        a sound could be judged in the engine alone. A cue starts where the
+        playhead stands in it, ends with it, and is silent while paused, once
+        switched off, and in a clip that has none."""
+        cue = {"clip": "shot_b", "sound": "knock.wav", "time": 0.5, "offset": 0.25, "stop": 1.75}
+
+        def drive(server, page):
+            at = "(seconds) => { window.__api.setPlaying(false); window.__api.poseAt(seconds); window.__api.setPlaying(true); }"
+            sounding = "() => window.__api.sounds.playing.length === 1"
+            quiet = "() => window.__api.sounds.playing.length === 0"
+            found = {"items": self._menu_items(page, "View")}  # a press: the page may sound
+            page.evaluate("() => window.__api.playClip('SHOT_A')")
+            page.evaluate(at, 0.8)
+            page.wait_for_timeout(300)
+            found["other"] = page.evaluate("() => window.__heard.length")
+            page.evaluate("() => window.__api.playClip('SHOT_B')")
+            page.evaluate(at, 1.0)
+            page.wait_for_function(sounding, timeout=30_000)
+            found["joined"] = page.evaluate("() => window.__heard.at(-1)")
+            page.evaluate("() => window.__api.setPlaying(false)")
+            page.wait_for_function(quiet, timeout=30_000)
+            found["stopped"] = page.evaluate("() => window.__stopped")
+            page.evaluate(at, 0.2)  # plays into the cue, and out of it
+            page.wait_for_function(sounding, timeout=30_000)
+            found["reached"] = page.evaluate("() => window.__heard.at(-1)")
+            page.wait_for_function(quiet, timeout=30_000)
+            self._press(page, "View", "Sounds")
+            page.keyboard.press("Escape")
+            heard = page.evaluate("() => window.__heard.length")
+            page.evaluate(at, 1.0)
+            page.wait_for_timeout(300)
+            found["off"] = page.evaluate("() => window.__heard.length") - heard
+            return found
+
+        found = self._load(self._sounding_glb([cue]), then=drive, init=self.HEARD_JS)
+        self.assertEqual(found["console_errors"], [])
+        self.assertIn(["Sounds", ""], found["items"])
+        self.assertEqual((found["other"], found["off"]), (0, 0))
+        self.assertGreaterEqual(found["stopped"], 1)
+        joined, reached = found["joined"], found["reached"]
+        self.assertAlmostEqual(joined["length"], 2.0, places=2)
+        self.assertAlmostEqual(joined["offset"], 0.75, delta=0.2)
+        self.assertAlmostEqual(reached["offset"], 0.25, delta=0.2)
+        for start in (joined, reached):  # each to the cue's stop
+            self.assertAlmostEqual(start["offset"] + start["duration"], 0.25 + 1.25, places=5)
+
+    def test_a_sound_the_file_lacks_is_an_issue_of_the_load(self):
+        cue = {"clip": "SHOT_B", "sound": "gone.wav", "time": 0.0, "offset": 0.0, "stop": 1.0}
+        found = self._load(
+            self._sounding_glb([cue]),
+            then=lambda server, page: {
+                "issues": page.evaluate("() => window.__api.specs.issues.map((i) => i.text)"),
+                "items": self._menu_items(page, "View"),
+            },
+        )
+        self.assertTrue(any("gone.wav" in text for text in found["issues"]), found["issues"])
+        self.assertNotIn(["Sounds", ""], found["items"])
+
     def test_the_probes_capture_point_and_box_are_drawn_on_request(self):
         """Where the bake put its probe, over the model: the check that it can
         see the room. Drawn in the model's frame but never part of the model
@@ -6416,8 +6508,8 @@ export default function probe(viewer) {
 
         *start* adds the nodes a view starts at, as the DCCs deliver them: a
         camera ``user_pos`` 1.6 m above the platform, looking back along -x
-        and 20 degrees down, its clip planes in the wrong units the way a
-        Blender one arrives; and, under a group, a namespaced
+        and 20 degrees down, its clip planes ones no view of this
+        model would open with; and, under a group, a namespaced
         ``set:spawn_empty`` on the floor the way a Blender Empty arrives --
         turned -90 degrees about x and scaled 100, so its -z points down and
         its +y, Blender's forward, along its heading of -45 degrees.

@@ -1766,6 +1766,13 @@ class StatePresenceTestCase(unittest.TestCase):
             "a take whose file keyed no visibility (Blender's) states it too",
         )
 
+    def test_a_take_is_matched_ignoring_case(self):
+        """As the record says its clips are, and an engine's join reads them."""
+        fade = [dict(curve, clip=curve["clip"].upper()) for curve in self._fade()]
+        self._build(fade)
+        self.assertEqual(FbxMedia.state_presence(self.path), {"models": ["box"]})
+        self.assertEqual(self._shown()["In"]["box"], [(25, 0.0), (29, 1.0), (48, 1.0)])
+
     def test_a_visibility_hides_what_its_opacity_shows(self):
         blink = self._curve("In", "box", "visibility", (0, 1.0, "step"), (6, 0.0, "step"), (9, 1.0, "step"), (23, 1.0, "linear"))
         self._build([*self._fade(), blink])
@@ -3107,7 +3114,7 @@ class EmbedTestCase(unittest.TestCase):
             {"lightmaps": self.LIGHTMAPS, "materials": record},
             media={"SS_Own.png": own},
         )
-        named = self.NAMED[:3] + ["OP_Base.png", "OP_Gone.png", "SS_Own.png"]
+        named = ["OP_Base.png", "OP_Gone.png", "SS_Own.png"] + self.NAMED[:3]
         self.assertEqual(FbxMedia.dependencies(src), named)
         out = os.path.join(self.dir, "out.fbx")
         with self.assertLogs("pythontk.file_utils.mesh_convert.fbx_media", "WARNING"):
@@ -3514,21 +3521,30 @@ class EmbedTestCase(unittest.TestCase):
             [r["name"] for r in FbxMedia.embedded(out)], ["w.png", "Room_Probe.exr"]
         )
 
-    def test_named_files_walks_decoded_payloads_by_record(self):
-        """The one walk the FBX step, the GLB build and the verifier share:
-        a reader that already holds the channels (the verifier's parsed FBX)
-        asks it without a second parse."""
+    def test_the_records_say_which_files_they_name(self):
+        """The one walk every format's writer and the verifier share: each
+        record declares where it names a file (``RecordSpec.files``)."""
+        records = {"shadows": self.SHADOWS, "lightmaps": self.LIGHTMAPS, "unrelated": {"map": "ignored.exr"}}
+        self.assertEqual(SceneRecords.named_files(records), self.NAMED)
+        self.assertEqual(SceneRecords.named_files({}), [])
+        self.assertEqual(SceneRecords.LIGHTMAPS.named_files({"objects": "not a list"}), [])
         self.assertEqual(
-            FbxMedia.named_files(
-                {
-                    "shadows": [self.SHADOWS],
-                    "lightmaps": [self.LIGHTMAPS, {"objects": "not a list"}],
-                    "unrelated": [{"map": "ignored.exr"}],
-                }
-            ),
-            self.NAMED,
+            SceneRecords.MATERIALS.named_files({"images": [{"uri": "tex/A.png"}, {"uri": "a.PNG"}, {"uri": 3}, {}]}), ["A.png"]
         )
-        self.assertEqual(FbxMedia.named_files({}), [])
+
+    def test_a_named_file_handed_in_is_not_missing(self):
+        """A caller that holds a record's file hands it in as *files*: the
+        pass looked for it in the folders first, and warned that the FBX ships
+        without the file it then embedded."""
+        src = build_carrier_fbx(
+            self.temp.path(extension=".fbx"),
+            {"lightmaps": {"version": SceneRecords.LIGHTMAPS.version, "objects": [{"name": "Crate", "map": "Handed.exr"}]}},
+        )
+        handed = os.path.join(self.temp.dir_path(), "Handed.exr")
+        with open(handed, "wb") as out:
+            out.write(b"a bake")
+        report = FbxMedia.embed_dependencies(src, files=[handed])
+        self.assertEqual((report["missing"], report["embedded"]), ([], ["Handed.exr"]))
 
     def test_extract_dependencies_writes_the_embedded_named_files(self):
         """The reverse of the embed: what a reader of a DELIVERED FBX needs on

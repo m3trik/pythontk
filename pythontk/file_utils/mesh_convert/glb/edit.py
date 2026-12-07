@@ -15,6 +15,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import struct
 from collections.abc import Mapping
 from contextlib import contextmanager
@@ -28,6 +29,12 @@ logger = logging.getLogger(__name__)
 #: resolved at runtime -- it exists so the signatures say which of the two they
 #: take.
 GlbTarget = Union[str, os.PathLike, "GlbEdit"]
+
+#: A channel's keys: ``(seconds, a tuple a key, interpolation)``.
+Track = Tuple[Sequence[float], Sequence[Tuple[float, ...]], str]
+
+#: The pointer a node's presence is animated by.
+_VISIBLE_POINTER = re.compile(r"^/nodes/(\d+)/extensions/KHR_node_visibility/visible$")
 
 
 class GlbEdit:
@@ -1092,6 +1099,32 @@ class GlbEdit:
         pointer = (((target or {}).get("extensions") or {}).get("KHR_animation_pointer") or {}).get("pointer")
         parts = str(pointer or "").split("/")
         return int(parts[2]) if len(parts) > 2 and parts[1] == "nodes" and parts[2].isdigit() else None
+
+    @staticmethod
+    def shown_node(target: Any) -> Optional[int]:
+        """The node whose ``KHR_node_visibility`` a channel *target* animates
+        (``/nodes/<index>/extensions/KHR_node_visibility/visible``), else
+        ``None``."""
+        pointer = (((target or {}).get("extensions") or {}).get("KHR_animation_pointer") or {}).get("pointer")
+        found = _VISIBLE_POINTER.match(str(pointer or ""))
+        return int(found.group(1)) if found else None
+
+    @staticmethod
+    def is_presence_gate(node: Mapping[str, Any], scale: Track, shown: Optional[Track]) -> bool:
+        """Whether *node*'s *scale* track only says what its *shown* one
+        (``KHR_node_visibility``) says: stepped with it, the node's own scale or
+        nothing. A GLB of ours states presence both ways, for the viewers that
+        read one. A track is ``(times, values, interpolation)``, a value a
+        tuple."""
+        times, values, interpolation = scale
+        if shown is None or interpolation != "STEP" or list(times) != list(shown[0]):
+            return False
+        rest = node.get("scale") or (1.0, 1.0, 1.0)
+        return all(
+            abs(value - (base if on[0] else 0.0)) <= 1e-5 * max(1.0, abs(base))
+            for row, on in zip(values, shown[1])
+            for value, base in zip(row, rest)
+        )
 
     @classmethod
     def repoint_node(cls, target: Any, remap: Mapping[int, int]) -> None:

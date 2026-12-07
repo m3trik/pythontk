@@ -152,7 +152,7 @@ browse and writes the pick back, so the next push is one press — and a path is
 a past session, where it would be pushed by the press meant to ask. It lives on the panel rather
 than in `scope_spec`: it is a *source*, not a scope, and every other hand-off bridge would inherit a
 choice it has no way to honor. The rows follow what the push will build: the texture rows come
-with an FBX (an empty field or GLBs alone show none — nothing re-encodes a GLB), and the
+with an FBX or a USD (an empty field or GLBs alone show none — nothing re-encodes a GLB), and the
 viewer-script rows always apply — those describe the page, and the page is the same one either
 source publishes to.
 
@@ -167,14 +167,14 @@ acts), a **switch** (View ▸ Turntable, checked while on -- the dropdown stays 
 run of them is set in one go), or a **window** item that opens a persistent panel, top right, for
 what has to stay up: Inspect ▸ Performance (the profiler), Environment ▸ Lighting details, Rig ▸
 Pose rigs (an articulated rig's sliders). What shows is what applies to the model on screen: the
-probe's switches only with a probe, Clip descriptions only when a clip has one, a part per file
+probe's switches only with a probe, Clip descriptions only when a clip has one, Sounds only when the file has some, a part per file
 only with several, Playblast only with a clip -- and a category shows on the bar only while
 something under it applies, so the bar stays the same few buttons however many scripts a push
 activates, and a phone-sized viewport keeps every control in reach.
 
 | Menu | Items |
 |:---|:---|
-| View | Frame model (`f`); Turntable (`t`, the `turntable` script); Clip descriptions; one switch per part |
+| View | Frame model (`f`); Turntable (`t`, the `turntable` script); Clip descriptions; Sounds; one switch per part |
 | Environment | Reflection probe; Show capture point and box; Lighting details (window) |
 | Inspect | Performance (window, `i`; the `inspect` script) |
 | Export | GLB (one per part); Image… (`snapshot`); Playblast… (auto with a clip) |
@@ -192,6 +192,12 @@ view and never in a still or a playblast (whose own burn-in is asked as it recor
 default; the choice is the browser's, so a reviewer who turned it off is not handed it back by
 the next push.
 
+**Sounds** (View) plays the file's own, each cue of its `audio` record with the clip it belongs to,
+from wherever the playhead stands in it: a seek or a loop lands mid-sound where it should. A paused
+or scrubbed page is silent, and so is a playblast. A browser plays no sound before the first press
+on the page (a headset's session counts). On by default, and kept by the browser as the captions'
+switch is.
+
 **Export ▸ GLB** saves the file the page is showing, as served -- for a guest on a share too: the
 link is the deliverable -- under the published file's own name.
 
@@ -206,7 +212,7 @@ Several files are the **parts of one scene** -- a room, the props in it, a chara
 on its own -- and the page shows them **together, each at its authored place**, so they line up
 the way they do in the scene they came from. One push publishes them as ONE version (a page
 polling between two publishes would show half a scene); each is built as one file is (an FBX
-converted, a GLB as authored). In the panel, **Source Files** takes several (`;` between them;
+or a USD converted, a GLB as authored). In the panel, **Source Files** takes several (`;` between them;
 Browse picks as many as you select).
 
 What belongs to a FILE runs on each part: its fades, its lightmaps (by its own manifest), and its
@@ -416,7 +422,7 @@ start before you push, and it carries the field of view the desktop view opens w
 - **Verified through the real push** in fresh Maya 2025 and Blender 5.1 sessions: an *unselected*
   camera under an offset, turned parent (namespaced, in Maya) arrives where it stood, looking its
   way, with its field of view -- Maya's vertical and Blender's horizontal to 0.01 degrees. The clip
-  planes arrive in the wrong units and are not used.
+  planes are not used: the view has its own, which fit the model.
 
 Export defaults (`PreviewBridge.params_defaults`): materials on, **textures embedded** (the browser
 can only fetch what the server hosts, so a path-referencing FBX previews with every map missing),
@@ -879,7 +885,7 @@ code standard's holon is (`m3trik/docs/CODE_STANDARD.md` section 0):
 | Surface (published) | the `viewer` object a script is handed (`kernel/api.js`) -- its menus (`menu`, `window`) among it -- its events (`'load'`, `'frame'`, `'rendered'`, `'key'`), and the manifest keys of `kernel/records.js` |
 | Model | host-free modules on plain arrays, no three.js: each feature's `model.js` (`ArticulationModel`, the shadow model) and the shared vector and quaternion math (`kernel/math.js`) |
 | Adapters | three.js-bound modules: the kernel, and each feature's entry module |
-| Parts and kernel | `kernel/` is the viewer, one part per module (the stage, the model, lightmaps and the reflection probe, specs, animation and the indicator lights' glow, the headset's rig, surfaces, grab, start and locomotion, the session, the menubar and the windows its items open, the Environment menu, the parts and the clip captions, the API, the load, the poll, the controls); `features/<name>` are the plug-ins -- a file, or a folder once a feature has a model of its own |
+| Parts and kernel | `kernel/` is the viewer, one part per module (the stage, the model, lightmaps and the reflection probe, specs, animation and the indicator lights' glow, the headset's rig, surfaces, grab, start and locomotion, the session, the menubar and the windows its items open, the Environment menu, the parts, the clip captions and the sounds, the API, the load, the poll, the controls); `features/<name>` are the plug-ins -- a file, or a folder once a feature has a model of its own |
 | Seams | features activated through the manifest (`PreviewServer.SCRIPTS`, `add_script`); the kernel's events |
 | Contracts | `kernel/records.js`, generated by `m3trik/scripts/sync_scene_records.py` from `ptk.SceneRecords`: every record a GLB carries on its `data_export` node -- each as it stands, a "block" in the page's word (its key, the record's, and the version the page reads) -- and the JSDoc typedefs of each declared record shape (`ArticulationRecord` ...) |
 | Proof | `m3trik/scripts/check_js_types.py` (`tsc --checkJs` over `jsconfig.json` at the repo root), `check_layers.py` (features over the kernel, peers of each other, by their imports), the Playwright suites, and the golden cases every model port is held to (`ptk.Conformance`) |

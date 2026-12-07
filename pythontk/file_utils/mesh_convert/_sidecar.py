@@ -89,24 +89,24 @@ class _Sidecar:
             return copy.deepcopy(dict(nested))
         return HandoffRecord.block("glb", None, given.get("source"))
 
-    def _fbx_note(self, gltf: dict, fbx: Optional[str] = None) -> Optional[Dict[str, Any]]:
-        """The GLB note the FBX's own note implies: read off the converted
+    def _source_note(self, gltf: dict, src: Optional[str] = None) -> Optional[Dict[str, Any]]:
+        """The GLB note its source's own note implies: read off the converted
         file's carrier in the version and shape it declares
-        (:meth:`glb_record`), where the export's commit writes it, else --
-        an FBX finished before it was converted -- off the head of *fbx*
-        (``FbxMedia.note``). Its source and ``left_out`` kept, and each record
-        the FBX holds named by key alone, its size not known yet:
+        (:meth:`glb_record`), where the export's commit writes it, else -- a
+        file finished before it was converted -- off the head of *src*
+        (``FbxMedia.note``, ``UsdDelivery.note``). Its source and ``left_out``
+        kept, and each record the file holds named by key alone, its size not
+        known yet:
         :meth:`_finish_glb_handoff` states the GLB's, and names among what
         was left out each this file holds in no form. ``None`` for a file
         with no note -- a raw export claims no approved scene -- or one of
         another version or shape, which is said."""
         note = self.glb_record(gltf, SceneRecords.HANDOFF)
-        if note is None and fbx:
-            from pythontk.file_utils.mesh_convert.fbx_media import FbxMedia
-
+        reader = self._mc._media.reader(src) if note is None and src else None
+        if reader is not None:
             try:
-                found = FbxMedia.note(fbx)
-            except (OSError, ValueError):  # no binary FBX: no head to read
+                found = reader.note(src)
+            except (OSError, ValueError):  # no head this reader can read
                 found = None
             if found is not None:
                 note, refusal = SceneRecords.accepted(SceneRecords.HANDOFF, found)
@@ -204,7 +204,7 @@ class _Sidecar:
             # (a native export's carrier states the FBX's).
             self._mc._media.restate_sounds(edit)
             changed = edit.dirty or changed
-            note = self._fbx_note(edit.gltf)
+            note = self._source_note(edit.gltf)
             if note:
                 self._mc._write_glb_handoff(edit, note)
                 changed = True
@@ -336,7 +336,7 @@ class _Sidecar:
         (``HandoffRecord.glb_note``), where the file holds one: restated in
         the current version (:meth:`HandoffRecord.block`), its source kept --
         its rows and each record's size, and among what was left out each
-        record its source held (named by key alone, :meth:`_fbx_note`) that
+        record its source held (named by key alone, :meth:`_source_note`) that
         this file holds in no form (:attr:`NOT_CARRIED`). A pass that adds a record
         after the note is written calls this again, so the note never names
         one the file lacks, nor omits one it has. A file written before the

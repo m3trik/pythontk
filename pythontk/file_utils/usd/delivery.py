@@ -49,15 +49,16 @@ import json
 import logging
 import os
 import re
+import zipfile
 from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 from pythontk.audio_utils._audio_utils import AudioUtils
+from pythontk.core_utils.engines.scene_export._effect_keys import EffectKeys
 from pythontk.core_utils.engines.scene_export.handoff_record import HandoffRecord
 from pythontk.core_utils.engines.scene_export.material_record import MaterialFamilies
 from pythontk.core_utils.engines.scene_export.scene_records import SceneRecords, Scope
 from pythontk.core_utils.engines.scene_export.scene_store import SceneStoreBase
 from pythontk.core_utils.help_mixin import HelpMixin
-from pythontk.file_utils.mesh_convert.fbx_media import FbxMedia
 from pythontk.file_utils.temp_artifacts import TempArtifacts
 from pythontk.file_utils.usd._usd import USD_EXTENSIONS, UsdzPackager
 from pythontk.file_utils.usd.layers import UsdLayers
@@ -314,7 +315,7 @@ class _UsdDeliveryInternal:
             ``{"cues", "nodes", "materials", "unplaced"}``: what was stated,
             and the takes with no range to place them at.
         """
-        from pxr import Gf, Sdf, Usd, UsdShade
+        from pxr import Gf, Sdf, Usd, UsdGeom, UsdShade
 
         rate = float(root.timeCodesPerSecond or root.framesPerSecond or 24.0)
         # Each shot's take by its clip, matched ignoring case: (name, start, end).
@@ -382,12 +383,10 @@ class _UsdDeliveryInternal:
                 log.warning("USD delivery: %s", refusal)
         curves = (effects or {}).get("curves") or () if isinstance(effects, Mapping) else ()
         if curves:
-            from pythontk.file_utils.mesh_convert._visibility import _Visibility
-            from pythontk.file_utils.mesh_convert.glb.fades import GlbFades
-
             transport = SceneRecords.TRANSPORT
             prims = [p for p in stage.Traverse()]
-            paths = ["|" + "|".join(str(p.GetPath()).strip("/").split("/")) for p in prims]
+            objects = [p.GetPath() for p in prims if p.IsA(UsdGeom.Xformable)]
+            paths = [str(path).replace("/", "|") for path in objects]
             by_target: Dict[Tuple[str, str], Dict[str, List[Any]]] = {}
             for curve in curves:
                 if isinstance(curve, Mapping) and curve.get("target"):
@@ -405,26 +404,32 @@ class _UsdDeliveryInternal:
                     per[named[clip.casefold()]] = per.pop(clip)
 
             def held(keys, at):
-                return _Visibility._value_at(list(keys), at)[0] if keys else None
+                return EffectKeys.at(keys, at)[0] if keys else None
 
             # Presence: a node's visibility, on while its visibility is on and
             # its opacity above 0; a take that states neither holds it visible.
+            # A name several objects share is each of them (one under another
+            # inherits it), as a GLB's gate and an FBX's visibility take it.
             for target in sorted({t for (t, ch) in by_target if ch in ("visibility", "opacity")}):
                 nodes, status = transport.join(target, paths)
-                if len(nodes) != 1:
+                if not nodes:
                     log.warning("USD delivery: %s's presence plays on no one node (%s).", target, status)
                     continue
-                attr = Sdf.AttributeSpec(
-                    Sdf.CreatePrimInLayer(root, prims[nodes[0]].GetPath()), "visibility", Sdf.ValueTypeNames.Token
-                )
-                attr.default = "inherited"
+                shown: Dict[float, str] = {}
                 for clip, (start, _end) in spans.items():
                     vis = by_target.get((target, "visibility"), {}).get(clip)
                     opa = by_target.get((target, "opacity"), {}).get(clip)
-                    runs = GlbFades._presence_runs(vis, opa) or [(0.0, 1)]
-                    for at, on in runs:
-                        root.SetTimeSample(attr.path, round((start + max(0.0, at)) * rate, 6), "inherited" if on else "invisible")
-                stated["nodes"] += 1
+                    for at, on in EffectKeys.presence(vis, opa) or [(0.0, 1)]:
+                        shown[round((start + max(0.0, at)) * rate, 6)] = "inherited" if on else "invisible"
+                named_paths = [objects[index] for index in nodes]
+                for path in named_paths:
+                    if any(path != other and path.HasPrefix(other) for other in named_paths):
+                        continue
+                    attr = Sdf.AttributeSpec(Sdf.CreatePrimInLayer(root, path), "visibility", Sdf.ValueTypeNames.Token)
+                    attr.default = "inherited"
+                    for code, token in shown.items():
+                        root.SetTimeSample(attr.path, code, token)
+                    stated["nodes"] += 1
 
             # Emission: a material's surface color, its weight times tint
             # times color times strength; a take that states none holds its
@@ -458,12 +463,7 @@ class _UsdDeliveryInternal:
                 for clip, (start, _end) in spans.items():
                     own = {ch: by_target.get((target, ch), {}).get(clip) for ch in transport.material_channels}
                     times = sorted({float(k[0]) for keys in own.values() if keys for k in keys} | {0.0})
-                    jumps = [
-                        float(nxt[0]) - cls._JUMP / rate
-                        for keys in own.values() if keys
-                        for key, nxt in zip(keys, keys[1:])
-                        if key[2] == "step" and nxt[0] > key[0]
-                    ]
+                    jumps = [at - cls._JUMP / rate for keys in own.values() if keys for at, _v in EffectKeys.jumps(keys)]
                     for at in sorted(set(times) | set(jumps)):
                         weight = held(own["emission"], at)
                         weight = 1.0 if weight is None else weight
@@ -486,8 +486,8 @@ class _UsdDeliveryInternal:
 
 class UsdDelivery(HelpMixin, _UsdDeliveryInternal):
     """A USD delivery: written as one ``.usdz`` package (:meth:`package`) and
-    its scene records read back (:meth:`records`); the module docstring draws
-    the package."""
+    its scene records and files read back (:meth:`records`, :meth:`extract`);
+    the module docstring draws the package."""
 
     #: Where a file the layer does not place itself rides inside the package.
     TEXTURES, AUDIO = "textures", "audio"
@@ -503,6 +503,7 @@ class UsdDelivery(HelpMixin, _UsdDeliveryInternal):
         walk_root: str = "",
         files: Iterable[Any] = (),
         track_files: Optional[Callable[[List[str]], Iterable[Tuple[str, str]]]] = None,
+        take_window: Optional[Tuple[float, float]] = None,
         logger: Any = None,
     ) -> Dict[str, Any]:
         """Package the layer at *layer_path* as the delivery at *output_path*:
@@ -535,6 +536,12 @@ class UsdDelivery(HelpMixin, _UsdDeliveryInternal):
             track_files: The host's resolver of the ``audio`` record's sounds
                 (track ids in, ``(track id + extension, path)`` out, a track
                 with no file left out); ``None`` carries no sound.
+            take_window: The ``(first, last)`` frames the records of a file
+                with no shots count from and to (the hosts'
+                ``FbxUtils._take_window``): the stage's own range then, which
+                a host that samples only the frames that move states
+                narrower. Unused where a shot has a range, and where nothing
+                is timed.
             logger: Where the outcome goes; this module's logger otherwise.
 
         The records that count from a take's start are stated on the stage's
@@ -586,7 +593,7 @@ class UsdDelivery(HelpMixin, _UsdDeliveryInternal):
 
         # The files only a record names, and the sounds its cues play.
         payloads = cls._payloads(records)
-        named = FbxMedia.named_files({key: [value] for key, value in payloads.items()})
+        named = SceneRecords.named_files(payloads)
         inside = {os.path.basename(arc).casefold() for arc in entries}
         walk_root = walk_root if walk_root and os.path.isdir(walk_root) else ""
         dirs = [d for d in search_dirs if d] + [folder, os.path.join(folder, cls.TEXTURES)]
@@ -652,7 +659,7 @@ class UsdDelivery(HelpMixin, _UsdDeliveryInternal):
                 root.customLayerData = dict(
                     root.customLayerData, **{HandoffRecord.KEY: json.dumps(note)}
                 )
-            cls._cover_shots(root, payloads.get(SceneRecords.SHOTS.key))
+            cls._cover_takes(root, payloads, take_window)
             timed = cls._author_timed(root, host, payloads, entries, log)
             root.subLayerPaths.append("./" + layer_arc)
             carrier = cls._carrier_path(host)
@@ -739,14 +746,18 @@ class UsdDelivery(HelpMixin, _UsdDeliveryInternal):
         return held if isinstance(held, dict) else None
 
     @staticmethod
-    def _cover_shots(root: Any, animation: Any) -> None:
-        """Widen *root*'s time range over every shot's range the *animation*
+    def _cover_takes(
+        root: Any, payloads: Mapping[str, Any], take_window: Optional[Tuple[float, float]] = None
+    ) -> None:
+        """State *root*'s time range over every shot's range the ``animation``
         record states (seconds: ``AnimationShot.start``), as an FBX's takes
         span their declared frames: a host samples only the frames that move,
-        and an importer sets its timeline from this range. Nothing changes
-        where the record states no range."""
-        if not isinstance(animation, Mapping):
-            return
+        and an importer sets its timeline from this range. With no shot it is
+        *take_window*, the frames the records of the file's one take count
+        from, where the layer moves or a record is timed: a reader finds the
+        take's start at the stage's."""
+        animation = payloads.get(SceneRecords.SHOTS.key)
+        animation = animation if isinstance(animation, Mapping) else {}
 
         def seconds(value: Any) -> bool:
             return isinstance(value, (int, float)) and not isinstance(value, bool)
@@ -756,9 +767,17 @@ class UsdDelivery(HelpMixin, _UsdDeliveryInternal):
             for shot in animation.get("shots") or []
             if isinstance(shot, Mapping) and seconds(shot.get("start")) and seconds(shot.get("end"))
         ]
-        if not spans:
-            return
         rate = root.timeCodesPerSecond
+        if not spans:
+            timed = root.HasStartTimeCode() or any(
+                (payloads.get(spec.key) or {}).get(field)
+                for spec, field in ((SceneRecords.AUDIO, "cues"), (SceneRecords.VISIBILITY, "curves"))
+                if isinstance(payloads.get(spec.key), Mapping)
+            )
+            if take_window and timed:
+                frame = rate / (root.framesPerSecond or rate)
+                root.startTimeCode, root.endTimeCode = (round(float(f) * frame, 6) for f in take_window)
+            return
         start = round(min(span[0] for span in spans) * rate, 6)
         end = round(max(span[1] for span in spans) * rate, 6)
         if root.HasStartTimeCode():
@@ -824,6 +843,70 @@ class UsdDelivery(HelpMixin, _UsdDeliveryInternal):
                 rows.append((name, root_level, key, payload))
         chosen = SceneStoreBase.reader_values(rows)
         return {key: payload for key, (payload, _own) in chosen.items()}
+
+    @classmethod
+    def extract(
+        cls, usd_path: str, dst_dir: str, names: Optional[Iterable[str]] = None
+    ) -> Dict[str, str]:
+        """Write each of *names* the delivery at *usd_path* carries into
+        *dst_dir*, byte for byte: ``FbxMedia.extract``'s twin. A package's
+        files are its own, wherever inside they ride; a bare layer's are the
+        ones beside it (its folder, ``textures`` and ``audio``). Each goes out
+        under the spelling asked for, matched by file name without case; one
+        the delivery does not carry is left out.
+
+        Parameters:
+            usd_path: A ``.usdz`` package or a layer.
+            dst_dir: An existing folder; same-named files there are replaced.
+            names: The file names to write; ``None`` takes the records'
+                (``SceneRecords.named_files``).
+
+        Returns:
+            ``{file name: path written}``, in *names*' order.
+
+        Raises:
+            ValueError: *usd_path* is no stage pxr opens (*names* ``None``),
+                or a ``.usdz`` that is no package.
+            OSError: A file could not be read or written.
+        """
+        source = os.path.abspath(str(usd_path))
+        if names is None:
+            names = SceneRecords.named_files(cls.records(source, [spec.key for spec in SceneRecords.with_files()]))
+        wanted = [name for name in dict.fromkeys(map(str, names)) if name and os.path.basename(name) == name]
+        written: Dict[str, str] = {}
+
+        def put(name: str, data: bytes) -> None:
+            path = os.path.join(dst_dir, name)
+            with open(path, "wb") as out:
+                out.write(data)
+            written[name] = path
+
+        if not wanted:
+            return written
+        if source.lower().endswith(".usdz"):
+            try:
+                package = zipfile.ZipFile(source)
+            except zipfile.BadZipFile as error:
+                raise ValueError(f"{usd_path} is not a .usdz package: {error}") from error
+            with package:
+                inside: Dict[str, str] = {}
+                for arc in package.namelist():
+                    inside.setdefault(os.path.basename(arc).casefold(), arc)
+                for name in wanted:
+                    if name.casefold() in inside:
+                        put(name, package.read(inside[name.casefold()]))
+            return written
+        folder = os.path.dirname(source)
+        beside: Dict[str, str] = {}
+        for each in (folder, os.path.join(folder, cls.TEXTURES), os.path.join(folder, cls.AUDIO)):
+            for entry in os.scandir(each) if os.path.isdir(each) else ():
+                if entry.is_file():
+                    beside.setdefault(entry.name.casefold(), entry.path)
+        for name in wanted:
+            if name.casefold() in beside:
+                with open(beside[name.casefold()], "rb") as fh:
+                    put(name, fh.read())
+        return written
 
     @classmethod
     def report(cls, usd_path: str) -> List[str]:

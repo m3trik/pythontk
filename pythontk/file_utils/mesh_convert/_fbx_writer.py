@@ -156,6 +156,10 @@ class FbxWriter(object):
         ):
             stamp.add(key, value)
         ext.add("Creator", creator)
+        info = ext.add("SceneInfo", "GlobalInfo\x00\x01SceneInfo", "UserData")
+        info.add("Type", "UserData")
+        info.add("Version", 100)
+        info.add("Properties70").p("Original|ApplicationName", "KString", "", "", creator)
         return [
             ext,
             FbxNode("FileId", cls.raw(_FILE_ID)),

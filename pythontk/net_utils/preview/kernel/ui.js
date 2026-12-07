@@ -12,6 +12,7 @@ import { menuFor, menuKeydown } from './menus.js';
 import { current, frameCamera } from './model.js';
 import { camera, controls, renderer, scene } from './scene.js';
 import { stepHeadset } from './session.js';
+import { updateSounds } from './sounds.js';
 import { noteFirstFrame } from './specs.js';
 
 // Re-framing is View's, beside the rest of how the model is shown, its key
@@ -83,6 +84,7 @@ function drawFrame(/** @type {number} */ time, /** @type {any} */ frame) {
     // THIS frame rather than the previous one.
     advance(delta);
     updateCaption();
+    updateSounds();
     emit('frame', { delta, time });
     const rendering = performance.now();
     renderer.render(scene, camera);

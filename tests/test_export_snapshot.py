@@ -202,10 +202,8 @@ class TestStoredCopy(_Case):
         self._stored()
         snap = ExportSnapshot.assemble({}, self._handoff())
         snap.commit(_Store)
-        channels = {
-            spec.key: [spec.load(_Store)] for spec in (SR.LIGHTMAPS, SR.SHADOWS)
-        }
-        self.assertEqual(ptk.FbxMedia.named_files(channels), ["KEEP_cube_Lightmap.exr"])
+        records = {spec.key: spec.load(_Store) for spec in (SR.LIGHTMAPS, SR.SHADOWS)}
+        self.assertEqual(SR.named_files(records), ["KEEP_cube_Lightmap.exr"])
 
     def test_a_write_that_names_no_node_ships_the_store_as_it_is(self):
         self._stored()

@@ -377,8 +377,10 @@ class Behaviors(_BehaviorsInternal):
             keys.append({"time": t, "value": v, "tangent": tangent})
         return keys
 
-    #: Whether a shot's behavior entry is an audio clip.
-    is_audio_entry = staticmethod(ShotBlock.is_audio_entry)
+    @staticmethod
+    def is_audio_entry(entry: Dict[str, Any]) -> bool:
+        """Whether a shot's behavior *entry* is an audio clip (:meth:`ShotBlock.is_audio_entry`)."""
+        return ShotBlock.is_audio_entry(entry)
 
     @staticmethod
     def look_span(shot: Any, take: Optional[str] = None, store: Any = None, until: str = "") -> Tuple[float, float]:

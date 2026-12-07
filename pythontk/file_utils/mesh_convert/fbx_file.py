@@ -44,6 +44,7 @@ from typing import (
     Union,
 )
 
+from pythontk.file_utils.mesh_convert._take_setups import Take, TakeSetups
 from pythontk.math_utils.key_curve import KeyCurve
 
 #: The 23-byte magic every binary FBX starts with.
@@ -1723,7 +1724,8 @@ class FbxFile(_FbxFileInternal):
 
         Returns:
             One ``{take, next, target, frame, shown, properties}`` per take
-            and target, takes in timeline order (their declared windows):
+            and target, takes in timeline order (their declared windows; the
+            file's order where every window starts at one time):
             *frame* the file frame the jump lands on, *shown* how many frames
             its pose shows before the take ends, *properties* the properties
             that jump (sorted).  ``[]`` for a file of fewer than two takes
@@ -1739,7 +1741,6 @@ class FbxFile(_FbxFileInternal):
         fps = self._fps() or 30.0
         ticks = self.TICKS_PER_SECOND
         frame = ticks / fps
-        reach = int(round(hold * fps))
         windows = self.take_windows()
         samplers = self.take_samplers(properties)
         spans = {t: windows[t] for t in windows if t in samplers}
@@ -1751,54 +1752,26 @@ class FbxFile(_FbxFileInternal):
                 for span in spans.values()
             )
 
-        order = sorted((t for t in spans if not covers(t)), key=spans.get)
-        found: List[Dict[str, Any]] = []
-        for take, after in zip(order, order[1:]):
+        def framed(take: str) -> Take:
             start, end = (int(round(seconds * ticks)) for seconds in windows[take])
-            first = int(round(windows[after][0] * ticks))
             length = int(round((end - start) / frame))
-            jumps: Dict[str, Dict[str, Any]] = {}
-            for channel, sample in samplers[take].items():
-                onward = samplers[after].get(channel)
-                if onward is None:
-                    continue
 
-                def at(index: int, sample=sample) -> float:
-                    return sample(int(round(end - (length - index) * frame)))
+            def at(sample: Callable[[int], float], index: int) -> float:
+                return sample(start if index == 0 else int(round(end - (length - index) * frame)))
 
-                # The take's last change, sought no further back than a pose
-                # may show: an earlier one is the take's own action.
-                last = next(
-                    (
-                        i
-                        for i in range(length, max(length - reach, 1) - 1, -1)
-                        if abs(at(i) - at(i - 1)) > tolerance
-                    ),
-                    None,
-                )
-                if last is None or last < 2:
-                    continue
-                if abs(at(last - 1) - at(last - 2)) > tolerance:
-                    continue  # moving into it: a move, not a jump
-                if abs(at(last) - onward(first)) > tolerance:
-                    continue  # lands elsewhere: the take's own
-                target, prop, _component = channel
-                entry = jumps.setdefault(
-                    target, {"last": last, "properties": set()}
-                )
-                entry["last"] = min(entry["last"], last)
-                entry["properties"].add(prop)
-            for target, entry in jumps.items():
-                found.append(
-                    {
-                        "take": take,
-                        "next": after,
-                        "target": target,
-                        "frame": int(round((end - (length - entry["last"]) * frame) / frame)),
-                        "shown": length - entry["last"],
-                        "properties": sorted(entry["properties"]),
-                    }
-                )
+            return Take(take, length, {c: partial(at, s) for c, s in samplers[take].items()})
+
+        if len({start for start, _end in spans.values()}) == 1:
+            order = list(spans)  # each from the same start: no timeline but the file's order
+        else:
+            order = sorted((t for t in spans if not covers(t)), key=spans.get)
+        found = TakeSetups.jumps(
+            [framed(take) for take in order],
+            int(round(hold * fps)),
+            lambda _channel, a, b: abs(a - b) > tolerance,
+        )
+        for entry in found:  # the file's frame, not the take's
+            entry["frame"] = int(round(windows[entry["take"]][1] * fps - entry["shown"]))
         return found
 
     def take_layout(self, tolerance: float = 1e-4) -> Dict[str, Any]:

@@ -15,7 +15,7 @@ later one go through the one rule and the one writer:
   node's subtree alone.
 - **Transport** -- each file a record names carried as the bufferView named
   by that file (``SceneRecords.GLB_MEDIA``): found (:meth:`_Media.locate`,
-  :meth:`_Media.extract_fbx_files`), written (:meth:`_Media.put`), read back
+  :meth:`_Media.extract_files`), written (:meth:`_Media.put`), read back
   (:meth:`_Media.held`) and gated (:meth:`_Media.findings`).
 
 One part of :class:`MeshConvert`, composed in ``_mesh_convert.py``; the
@@ -24,7 +24,7 @@ record passes reach it through the facade (``self._mc._media``).
 
 import logging
 import os
-from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 # Eager: the signatures name GlbEdit / RecordSpec; SceneRecords is the light
 # declaration module every pass reads.
@@ -352,7 +352,7 @@ class _Media:
     def embed_sounds(
         self,
         edit: GlbEdit,
-        fbx: Optional[str] = None,
+        src: Optional[str] = None,
         track_files: Optional[Callable[[List[str]], Iterable[Tuple[str, str]]]] = None,
         scratch: Optional[str] = None,
     ) -> Dict[str, Any]:
@@ -362,7 +362,7 @@ class _Media:
         ``media`` from what the file then carries (:meth:`restate_sounds`),
         as an FBX's and a USD's are: one record, the same in each container.
         A sound already riding the file is carried; another is taken from
-        the FBX *fbx* embeds (a finished delivery's), else from the host's
+        the delivered file *src* (a finished delivery holds it), else from the host's
         *track_files* (``AudioUtils.track_files``: track ids in, ``(track id
         + extension, path)`` out), extracted into *scratch*. A GLB with no
         ``audio`` record is left as it is.
@@ -372,7 +372,6 @@ class _Media:
             cue order: the sounds in the file, and those no source held.
         """
         from pythontk.audio_utils._audio_utils import AudioUtils
-        from pythontk.file_utils.mesh_convert.fbx_media import FbxMedia
 
         report: Dict[str, Any] = {"carried": [], "missing": []}
         audio = SceneRecords.glb_block(edit.gltf, SceneRecords.AUDIO)
@@ -384,13 +383,9 @@ class _Media:
         riding = self.sounds_held(edit, names)
         names = [name for name in names if name not in riding]
         sources: Dict[str, str] = {}
-        if names and fbx and scratch:
-            try:
-                extracted = FbxMedia.extract(fbx, scratch, names)
-            except (ValueError, OSError) as error:
-                logger.debug("audio: %s embeds no sound readable here: %s", fbx, error)
-                extracted = {}
-            sources.update({name.casefold(): path for name, path in extracted.items()})
+        if names and src and scratch:
+            taken = self.taken(src, scratch, names)
+            sources.update({name.casefold(): path for name, path in taken.items()})
         rest = [name for name in names if name.casefold() not in sources]
         if rest and track_files is not None:
             found, _ = AudioUtils.sound_files(rest, track_files)
@@ -453,35 +448,97 @@ class _Media:
             edit.dirty = True
         return carried
 
-    def extract_fbx_files(
-        self, gltf: dict, fbx: str, dst_dir: str, spec: Optional[RecordSpec] = None
+    @staticmethod
+    def own_format(name: str, data: bytes, stated: Mapping[str, Any]) -> bytes:
+        """The file *name* as it was before it rode a GLB: *data*, the bytes of
+        the bufferView holding it, as they are -- but an HDR map's 8-bit web
+        encoding (``GlbMedia.hdr_web`` with a ``scale``, what *stated*, the
+        view's ``extras``, says) decoded and written back as OpenEXR.
+
+        Raises:
+            ImportError: What decodes or writes it is not installed.
+            ValueError: A web encoding of a file that is no OpenEXR, or bytes
+                that do not decode.
+        """
+        media = SceneRecords.GLB_MEDIA
+        scale = stated.get(media.scale)
+        if scale is None:
+            return data
+        if not name.lower().endswith(".exr"):
+            raise ValueError("it rides as a web encoding, and only an .exr is written back from one")
+        import io
+
+        import numpy as np
+        from PIL import Image
+
+        from pythontk.file_utils.temp_artifacts import TempArtifacts
+        from pythontk.img_utils._img_utils import ImgUtils
+        from pythontk.img_utils.ktx2_encoder import Ktx2Encoder
+
+        if stated.get(media.mime_type) == "image/ktx2":
+            with TempArtifacts.scoped("glb_web_map") as scratch:
+                source, png = scratch.path(extension=".ktx2"), scratch.path(extension=".png")
+                with open(source, "wb") as out:
+                    out.write(data)
+                with open(Ktx2Encoder.decode(source, png), "rb") as fh:
+                    data = fh.read()
+        with Image.open(io.BytesIO(data)) as image:
+            pixels = np.asarray(image.convert("RGB"))
+        return ImgUtils.encode_hdr_exr_pixels(ImgUtils.srgb_to_linear(pixels) * float(scale))
+
+    @staticmethod
+    def reader(src: str) -> Any:
+        """The class that reads the delivered file *src* -- ``FbxMedia`` for a
+        binary FBX, ``UsdDelivery`` for a USD: ``note(path)``,
+        ``records(path, keys)`` and ``extract(path, folder, names)`` -- or
+        ``None`` for a file neither reads (a text FBX, a stand-in)."""
+        from pythontk.file_utils.mesh_convert.fbx_file import FbxFile
+        from pythontk.file_utils.usd._usd import USD_EXTENSIONS
+
+        if os.path.splitext(str(src))[1].lower() in USD_EXTENSIONS:
+            from pythontk.file_utils.usd.delivery import UsdDelivery
+
+            return UsdDelivery
+        if FbxFile.is_fbx(src):
+            from pythontk.file_utils.mesh_convert.fbx_media import FbxMedia
+
+            return FbxMedia
+        return None
+
+    def taken(self, src: str, dst_dir: str, names: Iterable[str]) -> Dict[str, str]:
+        """``{name: path}`` of each of *names* the delivered file *src*
+        carries, written into *dst_dir* (:meth:`reader`); ``{}`` for a file
+        no reader opens."""
+        reader = self.reader(src)
+        if reader is None:
+            return {}
+        try:
+            return reader.extract(src, dst_dir, names)
+        except (ValueError, OSError) as error:
+            logger.debug("%s carries nothing readable here: %s", src, error)
+            return {}
+
+    def extract_files(
+        self, gltf: dict, src: str, dst_dir: str, spec: Optional[RecordSpec] = None
     ) -> List[str]:
         """Write each file *gltf*'s *spec* record names (the ``lightmaps``
         record's by default; any record whose files ride a GLB, by
-        ``FbxMedia.DEPENDENCY_FIELDS``) that the FBX *fbx* embeds into
-        *dst_dir*; ``[dst_dir]`` when it wrote any, else ``[]`` -- the search
-        path the FBX's own bytes are found on. A GLB built from a finished FBX
-        names the drawn probe and its copies, which the FBX alone holds, and
-        the shadow maps the export embedded. The record is read as the file
-        ships it (its ``data_export`` node's), else off a converter's copy, in the current
-        version (``MeshConvert.glb_record``), unsaid: the pass that applies
-        it next says why it refuses one. An FBX this reader cannot parse (a
-        stand-in, a text FBX) holds none."""
+        ``RecordSpec.files``) that the delivered file *src* carries
+        into *dst_dir*; ``[dst_dir]`` when it wrote any, else ``[]`` -- the
+        search path the file's own bytes are found on. A GLB built from a
+        finished delivery names the drawn probe and its copies, which that
+        file alone holds, and the shadow maps the export put in. The record
+        is read as the file ships it (its ``data_export`` node's), else off a
+        converter's copy, in the current version (``MeshConvert.glb_record``),
+        unsaid: the pass that applies it next says why it refuses one."""
         from pythontk.file_utils.mesh_convert.fbx_media import FbxMedia
 
         spec = spec or SceneRecords.LIGHTMAPS
         record = self._mc.glb_record(gltf, spec, say=False, shape=False)
         if not record:
             return []
-        names = FbxMedia.named_files({spec.key: [record]})
-        if not names:
-            return []
-        try:
-            written = FbxMedia.extract(fbx, dst_dir, names)
-        except (ValueError, OSError) as error:
-            logger.debug("%s: %s embeds nothing readable: %s", spec.key, fbx, error)
-            return []
-        return [dst_dir] if written else []
+        names = spec.named_files(record)
+        return [dst_dir] if names and self.taken(src, dst_dir, names) else []
 
     @staticmethod
     def locate(dirs: Sequence[str], name: Any) -> Optional[str]:

@@ -13,24 +13,27 @@ classifies by filename), and a :class:`~pythontk.HandoffManifest` sidecar with
 what FBX cannot hold: the PBR maps a game shader is rebuilt from, what each
 Empty was, which nodes shared a mesh, and an animated file's clock.
 
-With ``records``, the FBX is one an engine importer of the scene records
-reads: the glTF's materials stated as the ``materials`` record on a root
-``data_export`` carrier (each
-material named as its FBX material, each map by the file written for it) and
-those files embedded, as a Scene Exporter's deliverable carries them.
+With ``records``, the FBX is the delivery the glTF is, as a Scene Exporter's
+own: each record the glTF holds on a root ``data_export`` carrier, its materials
+stated as the ``materials`` record beside them, every file a record names
+embedded, its note at the head, and finished by the passes every FBX deliverable
+takes (:meth:`MeshConvert.finish_fbx_deliverable`). Objects and takes keep the
+glTF's own names, which its records name them by.
 
 Carried: triangle / strip / fan primitives, welded back into shared control
 points (glTF splits a vertex wherever an attribute differs; the source mesh did
 not); the node hierarchy and mesh instancing; normals, two UV sets and vertex
 color; core metallic-roughness materials and their textures (PNG / JPEG copied,
 KTX2 decoded through KTX-Software's ``ktx``); skins (Skin / Cluster deformers and
-a bind pose); one animation's translation / rotation / scale; and LOD groups
-(``MSFT_lod``: the levels back in the node tree as ``<base>_LOD<n>`` under a
-``<base>`` LodGroup at the file's switch heights, :meth:`GlbLods.expand`: the
-names engines read and the attribute DCCs read). Not carried,
-and reported by name: morph targets, cameras, lights, further animations, and
-point / line primitives. A file that requires a geometry-compression extension
-(Draco, meshopt) is refused: decoding those needs a DCC.
+a bind pose); morph targets (BlendShape deformers); cameras; each animation as a
+take, the first the current one -- translation, rotation, scale, a morph target's
+weight, and what ``KHR_node_visibility`` shows and hides as ``Visibility``; and
+LOD groups (``MSFT_lod``: the levels back in the node tree as ``<base>_LOD<n>``
+under a ``<base>`` LodGroup at the file's switch heights, :meth:`GlbLods.expand`:
+the names engines read and the attribute DCCs read). Not carried, and reported by
+name: lights, an animated property of a material or a light, and point / line
+primitives. A file that requires a geometry-compression extension (Draco, meshopt)
+is refused: decoding those needs a DCC.
 
 glTF places a skinned mesh's vertices by its joints alone, ignoring the mesh
 node's own transform, so that mesh lands at the FBX root at identity. Its
@@ -88,12 +91,24 @@ _UNDERSTOOD_EXTENSIONS = frozenset(
         "KHR_texture_transform",
         "KHR_mesh_quantization",
         "KHR_materials_emissive_strength",
+        "KHR_node_visibility",
+        "KHR_animation_pointer",
         GlbLods.EXTENSION,
     }
 )
 
 #: glTF meters -> FBX centimeters.
 _UNIT = 100.0
+
+#: The film a camera's lens is stated on, millimeters high: glTF names an angle
+#: and no film, FBX both.
+_FILM_HEIGHT = 24.0
+
+#: What a morph target that moves nothing moves a point by.
+_ZERO = (0.0, 0.0, 0.0)
+
+#: The mesh, the skin it is bound to, and the node that weighs its targets itself.
+_GeometryKey = Tuple[int, Optional[int], Optional[int]]
 
 #: The frame rates an animation's key spacing is snapped to (see ``_infer_fps``).
 _STANDARD_RATES = (12, 15, 23.976, 24, 25, 29.97, 30, 48, 50, 59.94, 60, 72, 96, 120)
@@ -314,6 +329,11 @@ class _GltfDocument(object):
             int(view.get("byteStride") or 0),
         )
 
+    def view(self, index: int) -> bytes:
+        """The bytes of bufferView *index*."""
+        blob, offset, length, _ = self._view(index)
+        return bytes(blob[offset : offset + length])
+
     def accessor(self, index: int) -> List[Tuple[float, ...]]:
         """Accessor *index* as element tuples, ``normalized`` and ``sparse`` applied."""
         acc = (self.gltf.get("accessors") or [])[index]
@@ -370,8 +390,7 @@ class _GltfDocument(object):
             except OSError:
                 data = None
         elif entry.get("bufferView") is not None:
-            blob, offset, length, _ = self._view(entry["bufferView"])
-            data = bytes(blob[offset : offset + length])
+            data = self.view(entry["bufferView"])
         kind = _IMAGE_KINDS.get(entry.get("mimeType", ""))
         if kind is None and data:
             if data[:8] == b"\x89PNG\r\n\x1a\n":
@@ -410,8 +429,10 @@ class _GltfToFbx(object):
         self.counts: Dict[str, int] = {}
         self.skipped: Dict[str, List[str]] = {}
         self.report: Dict[str, Any] = {}
-        self.take: Optional[Tuple[str, float, float]] = None
+        self.takes: List[Tuple[str, float, float]] = []
         self.scene_section: Optional[Dict[str, Any]] = None
+        #: The records the carrier holds (:meth:`_carrier`).
+        self.held: Dict[str, Any] = {}
 
     # ------------------------------------------------------------ bookkeeping
     def _id(self) -> int:
@@ -430,6 +451,14 @@ class _GltfToFbx(object):
         names = self.skipped.setdefault(what, [])
         if name not in names:
             names.append(name)
+
+    def _label(self, name: Optional[str], fallback: str, taken: set) -> str:
+        """*name* as its FBX object is named: the glTF's own, which its records
+        name it by, in a delivery; else one every host holds verbatim and no
+        other object has."""
+        if self.carry_records:
+            return str(name or fallback)
+        return _unique(_safe_name(name, fallback), taken)
 
     # ------------------------------------------------------------ the run
     def build(self) -> None:
@@ -459,17 +488,29 @@ class _GltfToFbx(object):
                 # second instance's) goes before the suffix: still a level name.
                 level = (nodes[group].get("children") or []).index(i)
                 label = LodChain.level_name(self.names[group], level)
-            self.names[i] = _unique(_safe_name(label, f"node{i}"), taken)
+            self.names[i] = self._label(label, f"node{i}", taken)
 
-        self.geometries: Dict[Tuple[int, Optional[int]], Dict[str, Any]] = {}
-        self.node_geometry: Dict[int, Tuple[int, Optional[int]]] = {}
+        # An FBX's blend shapes are its mesh's: a node that weighs the targets
+        # itself, at rest or in a clip, wears a mesh of its own.
+        weighing = {i for i in self.order if nodes[i].get("weights")}
+        if self.include_animation:
+            weighing |= {
+                (channel.get("target") or {}).get("node")
+                for anim in self.gltf.get("animations") or []
+                for channel in anim.get("channels") or []
+                if (channel.get("target") or {}).get("path") == "weights"
+            }
+        self.geometries: Dict[_GeometryKey, Dict[str, Any]] = {}
+        self.node_geometry: Dict[int, _GeometryKey] = {}
         for i in self.order:
             node = nodes[i]
             if node.get("mesh") is None:
                 continue
-            key = (node["mesh"], node.get("skin"))
+            key = (node["mesh"], node.get("skin"), i if i in weighing else None)
             if key not in self.geometries:
-                self.geometries[key] = self._geometry(*key, label=self.names[i])
+                self.geometries[key] = self._geometry(
+                    key[0], key[1], label=self.names[i], weights=node.get("weights")
+                )
             if self.geometries[key] is not None:
                 self.node_geometry[i] = key
         # Meshes that converted to nothing leave no geometry behind.
@@ -523,14 +564,19 @@ class _GltfToFbx(object):
             if self.doc.path.lower().endswith(".glb")
             else "fix it where it was written and convert it again"
         )
-        samplers = animations[0].get("samplers") or []
-        for channel in animations[0].get("channels") or []:
+        for anim in animations:
+            self._check_clip_values(anim, nodes, scene, fix)
+
+    def _check_clip_values(self, anim, nodes, scene, fix) -> None:
+        """:meth:`_check_animation_values`' one animation."""
+        samplers = anim.get("samplers") or []
+        for channel in anim.get("channels") or []:
             target = channel.get("target") or {}
             node, path = target.get("node"), target.get("path")
             index = channel.get("sampler")
             if (
                 node not in scene
-                or path not in ("translation", "rotation", "scale")
+                or path not in ("translation", "rotation", "scale", "weights")
                 or not isinstance(index, int)
                 or not 0 <= index < len(samplers)
             ):
@@ -571,7 +617,9 @@ class _GltfToFbx(object):
         """Nodes of the default scene, parents first, and each one's parent.
         The file's own records carrier (``SceneRecords.glb_carrier``) is no
         object of the scene: the FBX's is :meth:`_carrier`'s, never a
-        second."""
+        second. In a delivery neither is a converter's root
+        (``SceneRecords.GLB_CONVERTER_ROOT``) that places nothing: it stands for
+        the FBX's own, and no record names a node under it."""
         from pythontk.core_utils.engines.scene_export.scene_records import SceneRecords
 
         nodes = self.gltf.get("nodes") or []
@@ -586,6 +634,8 @@ class _GltfToFbx(object):
         else:
             children = {c for n in nodes for c in n.get("children") or []}
             roots = [i for i in range(len(nodes)) if i not in children]
+        if self.carry_records:
+            roots = [c for i in roots for c in (self._converter_root(i) or [i])]
         order: List[int] = []
         parent: Dict[int, int] = {}
         seen = set()
@@ -601,6 +651,19 @@ class _GltfToFbx(object):
             for c in reversed(nodes[i].get("children") or []):
                 stack.append((c, i))
         return order, parent
+
+    def _converter_root(self, i: int) -> List[int]:
+        """The children a converter's root *i* stands for; ``[]`` where node *i*
+        is not one, or places something itself."""
+        from pythontk.core_utils.engines.scene_export.scene_records import SceneRecords
+
+        nodes = self.gltf.get("nodes") or []
+        node = nodes[i] if 0 <= i < len(nodes) else {}
+        rest = {"translation": [0, 0, 0], "rotation": [0, 0, 0, 1], "scale": [1, 1, 1]}
+        bare = not any(key in node for key in ("mesh", "camera", "matrix")) and all(
+            list(node.get(key, value)) == value for key, value in rest.items()
+        )
+        return list(node.get("children") or []) if bare and node.get("name") == SceneRecords.GLB_CONVERTER_ROOT else []
 
     # ------------------------------------------------------------ geometry
     @staticmethod
@@ -618,7 +681,15 @@ class _GltfToFbx(object):
             (indices[0], indices[i], indices[i + 1]) for i in range(1, len(indices) - 1)
         ]
 
-    def _geometry(self, mesh_index: int, skin_index: Optional[int], label: str):
+    def _geometry(
+        self,
+        mesh_index: int,
+        skin_index: Optional[int],
+        label: str,
+        weights: Optional[Sequence[float]] = None,
+    ) -> Optional[Dict[str, Any]]:
+        """The ``Geometry`` of mesh *mesh_index* bound to *skin_index*, its
+        blend shapes at *weights* (the mesh's own when ``None``)."""
         doc = self.doc
         mesh = (self.gltf.get("meshes") or [])[mesh_index]
         mesh_name = mesh.get("name") or label
@@ -630,8 +701,6 @@ class _GltfToFbx(object):
                 self._skip("primitives without positions", mesh_name)
             else:
                 prims.append(prim)
-                if prim.get("targets"):
-                    self._skip("morph targets", mesh_name)
         if not prims:
             return None
         attrs = [p["attributes"] for p in prims]
@@ -650,6 +719,10 @@ class _GltfToFbx(object):
         colors = (array("d"), {}, array("i")) if has_color else None
         slots: List[Optional[int]] = []
         influences: Dict[int, Dict[int, float]] = {}
+        # Per target: what it moves each point by, and turns its normal by.
+        targets: List[Dict[int, Tuple[Any, Any]]] = [
+            {} for _ in range(max(len(p.get("targets") or []) for p in prims))
+        ]
         degenerate = 0
 
         def indexed(table, value):
@@ -680,24 +753,38 @@ class _GltfToFbx(object):
                         )
                     )
                     k += 1
+            morphs = [
+                (
+                    doc.accessor(target["POSITION"]) if "POSITION" in target else None,
+                    doc.accessor(target["NORMAL"]) if "NORMAL" in target else None,
+                )
+                for target in prim.get("targets") or []
+            ]
 
             local = []
             for v, pos in enumerate(positions):
-                weights = None
+                bound = None
                 if skinned:
                     acc: Dict[int, float] = {}
                     for joints, ws in skin_sets:
                         for j, w in zip(joints[v], ws[v]):
                             if w > 0.0:
                                 acc[int(j)] = acc.get(int(j), 0.0) + w
-                    weights = tuple(sorted(acc.items()))
-                key = (pos, weights)
+                    bound = tuple(sorted(acc.items()))
+                key = (pos, bound)
+                if morphs:  # points that part in a target are two points
+                    key += (tuple(moves[v] if moves else None for moves, _turns in morphs),)
                 cp = welded.get(key)
                 if cp is None:
                     cp = welded[key] = len(welded)
                     vertices.extend((pos[0] * _UNIT, pos[1] * _UNIT, pos[2] * _UNIT))
-                    for j, w in weights or ():
+                    for j, w in bound or ():
                         influences.setdefault(j, {})[cp] = w
+                    for target, (moves, turns) in zip(targets, morphs):
+                        move = moves[v] if moves else _ZERO
+                        turn = turns[v] if turns else _ZERO
+                        if any(move) or any(turn):
+                            target[cp] = (move, turn)
                 local.append(cp)
 
             if prim.get("indices") is not None:
@@ -818,7 +905,53 @@ class _GltfToFbx(object):
             "skin": skin_index if skinned else None,
             "influences": influences,
             "label": mesh_name,
+            "shapes": self._shapes(geo_id, mesh, mesh_name, targets, weights),
         }
+
+    def _shapes(self, geo_id: int, mesh: dict, label: str, targets, weights) -> List[int]:
+        """*targets* as the geometry's ``BlendShape`` deformer, a channel each at
+        its weight and named as the mesh names it (``extras.targetNames``, where
+        every exporter writes them); the channels' ids, in target order."""
+        if not targets:
+            return []
+        extras = mesh.get("extras")
+        names = extras.get("targetNames") if isinstance(extras, dict) else None
+        names = names if isinstance(names, list) else []
+        weights = list(weights or mesh.get("weights") or ())
+        blend_id = self._id()
+        blend = self._object(
+            FbxNode("Deformer", FbxWriter.i64(blend_id), f"{label}\x00\x01Deformer", "BlendShape"),
+            "Deformer",
+        )
+        blend.add("Version", 100)
+        self._link(blend_id, geo_id)
+        channels: List[int] = []
+        for k, moved in enumerate(targets):
+            name = str(names[k]) if k < len(names) and names[k] else f"{label}_target{k}"
+            percent = 100.0 * float(weights[k] if k < len(weights) else 0.0)
+            channel_id, shape_id = self._id(), self._id()
+            channel = self._object(
+                FbxNode(
+                    "Deformer", FbxWriter.i64(channel_id), f"{name}\x00\x01SubDeformer", "BlendShapeChannel"
+                ),
+                "Deformer",
+            )
+            channel.add("Version", 100)
+            channel.add("DeformPercent", percent)
+            channel.add("FullWeights", FbxWriter.array("d", [100.0]))
+            channel.add("Properties70").p("DeformPercent", "Number", "", "A", percent)
+            shape = self._object(
+                FbxNode("Geometry", FbxWriter.i64(shape_id), f"{name}\x00\x01Geometry", "Shape"), "Geometry"
+            )
+            points = sorted(moved)
+            shape.add("Version", 100)
+            shape.add("Indexes", FbxWriter.array("i", points))
+            shape.add("Vertices", FbxWriter.array("d", [v * _UNIT for p in points for v in moved[p][0]]))
+            shape.add("Normals", FbxWriter.array("d", [v for p in points for v in moved[p][1]]))
+            self._link(shape_id, channel_id)
+            self._link(channel_id, blend_id)
+            channels.append(channel_id)
+        return channels
 
     # ------------------------------------------------------------ materials
     def _image_of(self, texture_ref: Optional[dict]) -> Optional[int]:
@@ -848,9 +981,9 @@ class _GltfToFbx(object):
         self.material_names: Dict[Optional[int], str] = {}
         for index in used:
             label = materials[index].get("name") if index is not None else "default"
-            self.material_names[index] = _unique(
-                _safe_name(label, f"material{index}"), taken
-            )
+            # One record entry per material: two of one name are told apart.
+            named = self._label(label, f"material{index}", set())
+            self.material_names[index] = _unique(named, taken)
 
         # Which images each material uses, and in which roles.
         refs: Dict[Optional[int], List[Tuple[str, int, set]]] = {}
@@ -1109,8 +1242,14 @@ class _GltfToFbx(object):
             raise RuntimeError(f"FFmpeg could not decode WebP: {reason}")
 
     def _texture(self, path: str) -> int:
-        """A Texture + Video pair for the file at *path*; returns the texture id."""
+        """A Texture + Video pair for the file at *path*, its bytes inside in a
+        delivery; returns the texture id."""
         stem = os.path.splitext(os.path.basename(path))[0]
+        content = None
+        if self.carry_records:
+            with open(path, "rb") as fh:
+                content = fh.read()
+            path = os.path.basename(path)
         tex_id, video_id = self._id(), self._id()
         texture = self._object(
             FbxNode("Texture", FbxWriter.i64(tex_id), f"{stem}\x00\x01Texture", ""),
@@ -1136,6 +1275,8 @@ class _GltfToFbx(object):
         video.add("UseMipMap", 0)
         video.add("Filename", path)
         video.add("RelativeFilename", path)
+        if content is not None:
+            video.add("Content", FbxWriter.raw(content))
         self._link(video_id, tex_id)
         return tex_id
 
@@ -1158,14 +1299,24 @@ class _GltfToFbx(object):
         return [v * _UNIT for v in t], euler, s
 
     def _model(
-        self, name: str, kind: str, parent_id: int, t, euler, s, heights=None, user=None
+        self,
+        name: str,
+        kind: str,
+        parent_id: int,
+        t,
+        euler,
+        s,
+        heights=None,
+        user=None,
+        camera=None,
+        visible=True,
     ) -> int:
-        """A *kind* (Mesh / LimbNode / Null / LodGroup) ``Model`` at local
-        ``t, euler, s``, linked under *parent_id* (0: the root), with the node
-        attribute a LimbNode, Null or LodGroup carries (a LodGroup's: its
-        *heights* as percent thresholds, a DCC's own writer's spelling, measured
-        2026-11-10), and *user*'s ``{name: text}`` as user string properties,
-        as a DCC writes a custom string attribute. Returns the model's id."""
+        """A *kind* (Mesh / LimbNode / Null / LodGroup / Camera) ``Model`` at
+        local ``t, euler, s``, linked under *parent_id* (0: the root), with the
+        node attribute any but a Mesh carries (a LodGroup's: its *heights* as
+        percent thresholds, a DCC's own writer's spelling, measured 2026-11-10;
+        a Camera's: the glTF *camera*), and *user*'s ``{name: value}`` as user
+        properties, as a DCC writes a custom attribute. Returns the model's id."""
         model_id = self._id()
         model = self._object(
             FbxNode("Model", FbxWriter.i64(model_id), f"{name}\x00\x01Model", kind),
@@ -1179,8 +1330,17 @@ class _GltfToFbx(object):
         props.p("Lcl Translation", "Lcl Translation", "", "A", *[float(v) for v in t])
         props.p("Lcl Rotation", "Lcl Rotation", "", "A", *[float(v) for v in euler])
         props.p("Lcl Scaling", "Lcl Scaling", "", "A", *[float(v) for v in s])
-        for key, text in (user or {}).items():
-            props.p(key, "KString", "", "U", text)
+        if kind == "Camera":
+            # An FBX camera looks down its own +X, a glTF one down -Z; the turn
+            # between them is the camera's, so its rotation stays the node's.
+            props.p("PostRotation", "Vector3D", "Vector", "", 0.0, -90.0, 0.0)
+        if not visible:
+            props.p("Visibility", "Visibility", "", "A", 0.0)
+        for key, value in (user or {}).items():
+            row = {bool: ("bool", ""), int: ("int", "Integer"), float: ("double", "Number")}.get(
+                type(value), ("KString", "")
+            )
+            props.p(key, *row, "U", int(value) if isinstance(value, bool) else value)
         model.add("MultiLayer", 0)
         model.add("MultiTake", 0)
         model.add("Shading", True)
@@ -1204,30 +1364,106 @@ class _GltfToFbx(object):
             lod = attr.add("Properties70")
             for row in FbxMedia.lod_group_rows(heights):
                 lod.p(*row)
+        elif kind == "Camera":
+            self._camera(attr, camera or {})
         else:
             attr.add("TypeFlags", "Null")
-            if not user:  # a carrier is no empty of the scene's
-                self.empties.append({"name": name, "display_type": "PLAIN_AXES"})
+            self.empties.append({"name": name, "display_type": "PLAIN_AXES"})
         self._link(attr_id, model_id)
         return model_id
 
+    @staticmethod
+    def _camera(attr: FbxNode, camera: dict) -> None:
+        """The glTF *camera* as the ``Camera`` attribute *attr*: its angle as a
+        lens on a film of its aspect, which every reader derives the angle from."""
+        ortho = camera.get("type") == "orthographic"
+        lens = camera.get(str(camera.get("type"))) or {}
+        if ortho:
+            wide, high = float(lens.get("xmag") or 1.0), float(lens.get("ymag") or 1.0)
+            aspect, focal = abs(wide / high), 35.0
+        else:
+            aspect = float(lens.get("aspectRatio") or 16.0 / 9.0)
+            half = math.tan(float(lens.get("yfov") or 0.8) / 2.0)
+            focal = _FILM_HEIGHT / 2.0 / half
+        film = (_FILM_HEIGHT * aspect / 25.4, _FILM_HEIGHT / 25.4)  # inches
+        across = math.degrees(2.0 * math.atan(film[0] * 25.4 / 2.0 / focal))
+        near = float(lens.get("znear") or 0.0)
+        props = attr.add("Properties70")
+        for key, value in (
+            ("AspectWidth", 1000.0 * aspect),
+            ("AspectHeight", 1000.0),
+            ("FilmWidth", film[0]),
+            ("FilmHeight", film[1]),
+            ("FilmAspectRatio", aspect),
+            ("NearPlane", near * _UNIT),
+            # glTF's endless view: a file states a number.
+            ("FarPlane", float(lens.get("zfar") or max(near, 0.1) * 1e5) * _UNIT),
+            ("OrthoZoom", 2.0 * abs(wide) if ortho else 1.0),
+        ):
+            props.p(key, "double", "Number", "", value)
+        props.p("AspectRatioMode", "enum", "", "", 2)  # a fixed resolution's
+        props.p("ApertureMode", "enum", "", "", 3)  # the angle is the focal length's
+        props.p("GateFit", "enum", "", "", 2)  # the width's
+        props.p("CameraProjectionType", "enum", "", "", 1 if ortho else 0)
+        props.p("FieldOfView", "FieldOfView", "", "A", across)
+        props.p("FocalLength", "Number", "", "A", focal)
+        attr.add("TypeFlags", "Camera")
+        attr.add("GeometryVersion", 124)
+
     def _carrier(self) -> None:
-        """A root-level ``data_export`` carrier holding the ``materials``
-        record the glTF's materials state (``MaterialFamilies.from_gltf``):
-        each named as its FBX material, each map by the file it was written
-        to -- the names :meth:`MeshConvert.gltf_to_fbx` embeds them under."""
-        from pythontk.core_utils.engines.scene_export.material_record import MaterialFamilies
+        """A root-level ``data_export`` carrier holding each record the glTF
+        holds as it stands, its note (:meth:`MeshConvert.finish_fbx_deliverable`
+        states it at the head), and the ``materials`` record its materials state
+        (``MaterialFamilies.from_gltf``): each named as its FBX material, each
+        map by the file it was written to."""
+        from pythontk.core_utils.engines.scene_export.handoff_record import HandoffRecord
         from pythontk.core_utils.engines.scene_export.scene_records import Scope, SceneRecords
         from pythontk.core_utils.engines.scene_export.scene_store import SceneStoreBase
 
+        held = SceneRecords.glb_held(self.gltf)
         names = {i: self.material_names[i] for i in self.material_ids if i is not None}
-        if not names:
+        if names:
+            files = {i: os.path.basename(path) for i, path in self.image_files.items() if path}
+            held[SceneRecords.MATERIALS.key] = MaterialFamilies.from_gltf(self.gltf, names=names, images=files)
+        note = HandoffRecord.glb_note(self.gltf)
+        if note:
+            held[HandoffRecord.KEY] = note
+        if not held:
             return
-        files = {i: os.path.basename(path) for i, path in self.image_files.items() if path}
-        payload = MaterialFamilies.from_gltf(self.gltf, names=names, images=files)
+        self.held = held
         identity = ((0.0, 0.0, 0.0), (0.0, 0.0, 0.0), (1.0, 1.0, 1.0))
-        carrier = SceneStoreBase.name(Scope.DELIVERABLE)
-        self._model(carrier, "Null", 0, *identity, user={SceneRecords.MATERIALS.key: json.dumps(payload)})
+        texts = {key: r if isinstance(r, str) else json.dumps(r) for key, r in held.items()}
+        self._model(SceneStoreBase.name(Scope.DELIVERABLE), "Null", 0, *identity, user=texts)
+        self.empties.pop()  # a carrier is no empty of the scene's
+
+    def write_record_files(self, folder: str) -> List[str]:
+        """Write each file the records name that rides the glTF
+        (``SceneRecords.GLB_MEDIA``: maps, probes, the sounds the cues play)
+        into *folder*, in its own format: an HDR map's 8-bit web encoding is
+        decoded back to OpenEXR. Returns the paths written; one that cannot be
+        is warned."""
+        from pythontk.audio_utils._audio_utils import AudioUtils
+        from pythontk.core_utils.engines.scene_export.scene_records import SceneRecords
+        from pythontk.file_utils.mesh_convert._media import _Media
+
+        media = SceneRecords.GLB_MEDIA
+        records = {key: record for key, record in self.held.items() if isinstance(record, dict)}
+        sounds = AudioUtils.cue_sounds((records.get(SceneRecords.AUDIO.key) or {}).get("cues"))
+        written: List[str] = []
+        for name in [*SceneRecords.named_files(records), *sounds]:
+            index = media.view(self.gltf, name)
+            if index is None:
+                continue  # a material's map, or a file that rides no view: said where it is embedded
+            stated = (self.gltf["bufferViews"][index].get("extras")) or {}
+            try:
+                data = _Media.own_format(name, self.doc.view(index), stated)
+            except (ImportError, OSError, RuntimeError, ValueError) as error:
+                logger.warning("gltf_to_fbx: %s is not carried: %s", name, error)
+                continue
+            written.append(os.path.join(folder, media.file_name(name)))
+            with open(written[-1], "wb") as out:
+                out.write(data)
+        return written
 
     def _transform_model(self, i: Optional[int]) -> Optional[int]:
         """The model carrying node *i*'s own transform: a skinned mesh node's
@@ -1249,9 +1485,20 @@ class _GltfToFbx(object):
         has_children = set(self.parent.values())
         taken = set(self.names.values())
         by_material = {e["name"]: e for e in self.manifest_materials}
+        cameras = self.gltf.get("cameras") or []
         for i in self.order:
             name = self.names[i]
             heights = None
+            node = nodes[i]
+            camera = node.get("camera")
+            camera = cameras[camera] if isinstance(camera, int) and 0 <= camera < len(cameras) else None
+            # What else the node states is the node's: under a camera's own turn
+            # (``_model``) its children would be turned too.
+            alone = camera is not None and node.get("mesh") is None and i not in has_children | self.joints
+            stated = {
+                "visible": self._extension(node, "KHR_node_visibility").get("visible") is not False,
+                "user": self._user(node) if self.carry_records else None,
+            }
             if i in self.node_geometry:
                 kind = "Mesh"
             elif i in self.joints:
@@ -1259,17 +1506,17 @@ class _GltfToFbx(object):
             elif i in self.lod_groups:
                 kind, heights = "LodGroup", self.lod_groups[i]
             else:
-                kind = "Null"
+                kind = "Camera" if alone else "Null"
             parent = self.parent.get(i)
             parent_id = 0 if parent is None else self._transform_model(parent)
             if i in self.skinned_nodes:
                 # glTF ignores a skinned mesh node's own transform: the joints
                 # place every vertex. It lands at the root, at identity.
                 identity = ((0.0, 0.0, 0.0), (0.0, 0.0, 0.0), (1.0, 1.0, 1.0))
-                model_id = self._model(name, kind, 0, *identity)
+                model_id = self._model(name, kind, 0, *identity, **stated)
             else:
                 model_id = self._model(
-                    name, kind, parent_id, *self._rest(i), heights=heights
+                    name, kind, parent_id, *self._rest(i), heights=heights, camera=camera, **stated
                 )
             self.model_ids[i] = model_id
             if kind == "Mesh":
@@ -1287,12 +1534,25 @@ class _GltfToFbx(object):
                 self.pivot_ids[i] = self._model(
                     pivot, "Null", parent_id, *self._rest(i)
                 )
-        for node_index in self.order:
-            node = nodes[node_index]
-            if node.get("camera") is not None:
-                self._skip("cameras", self.names[node_index])
-            if "KHR_lights_punctual" in (node.get("extensions") or {}):
-                self._skip("lights", self.names[node_index])
+            if camera is not None and not alone:
+                identity = ((0.0, 0.0, 0.0), (0.0, 0.0, 0.0), (1.0, 1.0, 1.0))
+                holder = self._transform_model(i) or model_id
+                self._model(_unique(f"{name}_camera", taken), "Camera", holder, *identity, camera=camera)
+            if self._extension(node, "KHR_lights_punctual"):
+                self._skip("lights", name)
+
+    @staticmethod
+    def _extension(node: dict, name: str) -> dict:
+        """What *node* states through the extension *name*; ``{}`` for nothing."""
+        stated = (node.get("extensions") or {}).get(name)
+        return stated if isinstance(stated, dict) else {}
+
+    @staticmethod
+    def _user(node: dict) -> Dict[str, Any]:
+        """*node*'s ``extras`` an FBX user property holds: a text, a number, a switch."""
+        extras = node.get("extras")
+        extras = extras if isinstance(extras, dict) else {}
+        return {str(k): v for k, v in extras.items() if isinstance(v, (str, bool, int, float))}
 
     # ------------------------------------------------------------ skins
     def _skins(self) -> None:
@@ -1454,159 +1714,176 @@ class _GltfToFbx(object):
             out = [tuple(s) for s in samples]
         return key_times, out, interp == "STEP"
 
-    def _animation(self) -> None:
-        animations = self.gltf.get("animations") or []
-        if not animations:
-            return
-        anim = animations[0]
-        for extra in animations[1:]:
-            self._skip(
-                "further animations (the first is converted)", extra.get("name") or "?"
-            )
+    def _clip_tracks(self, anim: dict):
+        """*anim*'s channels as FBX holds them: ``({(model id, path): (times,
+        values, interpolation)}, {geometry key: the same of its weights}, {node:
+        the same of when ``KHR_node_visibility`` shows it}, every key time)``,
+        *path* ``translation`` / ``rotation`` / ``scale``. Keyed by the model each channel drives: a skinned mesh node's
+        pivot, and none for a skinned node without one (its transform moves
+        nothing)."""
         samplers = anim.get("samplers") or []
-        # Keyed by the model each channel drives: a skinned mesh node's pivot,
-        # and none for a skinned node without one (its transform moves nothing).
-        tracks: Dict[int, Dict[str, Tuple[List[float], list, str]]] = {}
+
+        def read(channel: dict):
+            sampler = samplers[channel["sampler"]]
+            times = [t[0] for t in self.doc.accessor(sampler["input"])]
+            return times, self.doc.accessor(sampler["output"]), sampler.get("interpolation", "LINEAR")
+
+        times_seen: set = set()
+        shown: Dict[int, Tuple[List[float], list, str]] = {}
+        transforms: List[Tuple[int, str, Tuple[List[float], list, str]]] = []
+        tracks: Dict[Tuple[int, str], Tuple[List[float], list, str]] = {}
+        weights: Dict[_GeometryKey, Tuple[List[float], list, str]] = {}
         for channel in anim.get("channels") or []:
             target = channel.get("target") or {}
             node, path = target.get("node"), target.get("path")
-            if path == "pointer":  # a material's or a light's property: no curve is written for it
-                pointer = (target.get("extensions") or {}).get("KHR_animation_pointer") or {}
-                self._skip(
-                    "animated properties (KHR_animation_pointer)",
-                    str(pointer.get("pointer") or "?"),
-                )
+            if path == "pointer":
+                pointer = str(self._extension(target, "KHR_animation_pointer").get("pointer") or "?")
+                switch = GlbEdit.shown_node(target)
+                if switch in self.model_ids:
+                    track = read(channel)
+                    if track[0]:
+                        shown[switch] = track
+                        times_seen.update(track[0])
+                elif switch is None and not self._played_by_record():
+                    # A material's or a light's property: no curve is written for it.
+                    self._skip("animated properties (KHR_animation_pointer)", pointer)
                 continue
-            if node not in self.model_ids:
+            if node not in self.model_ids or path not in ("translation", "rotation", "scale", "weights"):
                 continue
-            if path not in ("translation", "rotation", "scale"):
-                self._skip("animated morph weights", self.names.get(node, str(node)))
+            track = read(channel)
+            if not track[0]:
+                continue
+            times_seen.update(track[0])
+            if path != "weights":
+                transforms.append((node, path, track))
+            elif self.geometries.get(self.node_geometry.get(node), {}).get("shapes"):
+                weights[self.node_geometry[node]] = track
+        for node, path, track in transforms:
+            if path == "scale" and GlbEdit.is_presence_gate(self.gltf["nodes"][node], track, shown.get(node)):
                 continue
             model_id = self._transform_model(node)
-            if model_id is None:
-                continue
-            sampler = samplers[channel["sampler"]]
-            times = [t[0] for t in self.doc.accessor(sampler["input"])]
-            if not times:
-                continue
-            values = self.doc.accessor(sampler["output"])
-            tracks.setdefault(model_id, {})[path] = (
-                times,
-                values,
-                sampler.get("interpolation", "LINEAR"),
-            )
-        if not tracks:
-            return
-        all_times = sorted(
-            {
-                t
-                for paths in tracks.values()
-                for times, _, _ in paths.values()
-                for t in times
-            }
-        )
-        fps = self.fps or self._infer_fps(all_times)
-        if fps is None:
-            fps = _DEFAULT_FPS
-            logger.info(
-                "gltf_to_fbx: key spacing names no frame rate; using %g fps.", fps
-            )
-        start, stop = all_times[0], all_times[-1]
-        take = _safe_name(anim.get("name"), "Take_001")
+            if model_id is not None:
+                tracks[(model_id, path)] = track
+        return tracks, weights, shown, sorted(times_seen)
 
+    def _played_by_record(self) -> bool:
+        """Whether the FBX carries the record a material's animated values were
+        written from (``render_effects``), which its readers play."""
+        from pythontk.core_utils.engines.scene_export.scene_records import SceneRecords
+
+        record = self.held.get(SceneRecords.VISIBILITY.key)
+        return isinstance(record, dict) and bool(record.get("curves"))
+
+    def _curves(self, layer_id: int, owner: int, prop: str, short: str, labels, times, rows, constant: bool) -> int:
+        """Key *owner*'s *prop* in the layer: a curve per component of *labels*,
+        *rows* the values at each of *times* (seconds). Returns the key count."""
+        ticks = [round(t * FBX_TICKS_PER_SECOND) for t in times]
+        curve_node_id = self._id()
+        curve_node = self._object(
+            FbxNode("AnimationCurveNode", FbxWriter.i64(curve_node_id), f"{short}\x00\x01AnimCurveNode", ""),
+            "AnimationCurveNode",
+        )
+        props = curve_node.add("Properties70")
+        for axis, label in enumerate(labels):
+            props.p(label, "Number", "", "A", float(rows[0][axis]))
+        self._link(curve_node_id, layer_id)
+        self._link(curve_node_id, owner, prop)
+        for axis, label in enumerate(labels):
+            curve_id = self._id()
+            curve = self._object(
+                FbxNode("AnimationCurve", FbxWriter.i64(curve_id), "\x00\x01AnimCurve", ""), "AnimationCurve"
+            )
+            curve.add("Default", float(rows[0][axis]))
+            curve.add("KeyVer", 4009)
+            curve.add("KeyTime", FbxWriter.array("l", ticks))
+            curve.add("KeyValueFloat", FbxWriter.array("f", [row[axis] for row in rows]))
+            curve.add("KeyAttrFlags", FbxWriter.array("i", [_KEY_CONSTANT if constant else _KEY_LINEAR]))
+            curve.add("KeyAttrDataFloat", FbxWriter.array("f", _KEY_DATA))
+            curve.add("KeyAttrRefCount", FbxWriter.array("i", [len(ticks)]))
+            self._link(curve_id, curve_node_id, label)
+        return len(ticks)
+
+    def _stack(self, take: str, start: float, stop: float) -> int:
+        """The take's ``AnimationStack`` and its one layer, whose id it returns."""
         stack_id, layer_id = self._id(), self._id()
         stack = self._object(
-            FbxNode(
-                "AnimationStack",
-                FbxWriter.i64(stack_id),
-                f"{take}\x00\x01AnimStack",
-                "",
-            ),
-            "AnimationStack",
+            FbxNode("AnimationStack", FbxWriter.i64(stack_id), f"{take}\x00\x01AnimStack", ""), "AnimationStack"
         )
         props = stack.add("Properties70")
-        for key in ("LocalStart", "ReferenceStart"):
-            props.p(
-                key,
-                "KTime",
-                "Time",
-                "",
-                FbxWriter.i64(round(start * FBX_TICKS_PER_SECOND)),
-            )
-        for key in ("LocalStop", "ReferenceStop"):
-            props.p(
-                key,
-                "KTime",
-                "Time",
-                "",
-                FbxWriter.i64(round(stop * FBX_TICKS_PER_SECOND)),
-            )
+        for key, seconds in (
+            ("LocalStart", start),
+            ("ReferenceStart", start),
+            ("LocalStop", stop),
+            ("ReferenceStop", stop),
+        ):
+            props.p(key, "KTime", "Time", "", FbxWriter.i64(round(seconds * FBX_TICKS_PER_SECOND)))
         self._object(
-            FbxNode(
-                "AnimationLayer",
-                FbxWriter.i64(layer_id),
-                "BaseLayer\x00\x01AnimLayer",
-                "",
-            ),
-            "AnimationLayer",
+            FbxNode("AnimationLayer", FbxWriter.i64(layer_id), "BaseLayer\x00\x01AnimLayer", ""), "AnimationLayer"
         )
         self._link(layer_id, stack_id)
+        return layer_id
 
+    def _clock(self, clips) -> float:
+        """The file's frame rate: the one asked for, the ``animation`` record's,
+        else the one the first clip's key spacing names."""
+        from pythontk.core_utils.engines.scene_export.scene_records import SceneRecords
+
+        if self.fps:
+            return self.fps
+        record = self.held.get(SceneRecords.SHOTS.key)
+        stated = record.get("fps") if isinstance(record, dict) else None
+        if isinstance(stated, (int, float)) and stated > 0:
+            return float(stated)
+        for _anim, (_tracks, _weights, _shown, times) in clips:
+            found = self._infer_fps(times)
+            if found:
+                return found
+        logger.info("gltf_to_fbx: key spacing names no frame rate; using %g fps.", _DEFAULT_FPS)
+        return _DEFAULT_FPS
+
+    def _animation(self) -> None:
+        """Each animation as a take."""
+        clips = [(anim, self._clip_tracks(anim)) for anim in self.gltf.get("animations") or []]
+        clips = [(anim, clip) for anim, clip in clips if clip[3]]
+        if not clips:
+            return
+        fps = self._clock(clips)
+        axes = ("d|X", "d|Y", "d|Z")
+        properties = {
+            "translation": ("Lcl Translation", "T"),
+            "rotation": ("Lcl Rotation", "R"),
+            "scale": ("Lcl Scaling", "S"),
+        }
+        taken: set = set()
         keys = 0
-        for model_id, paths in tracks.items():
-            for path, prop, short in (
-                ("translation", "Lcl Translation", "T"),
-                ("rotation", "Lcl Rotation", "R"),
-                ("scale", "Lcl Scaling", "S"),
-            ):
-                if path not in paths:
-                    continue
-                key_times, values, constant = self._keys(path, *paths[path], fps)
-                ticks = [round(t * FBX_TICKS_PER_SECOND) for t in key_times]
-                curve_node_id = self._id()
-                curve_node = self._object(
-                    FbxNode(
-                        "AnimationCurveNode",
-                        FbxWriter.i64(curve_node_id),
-                        f"{short}\x00\x01AnimCurveNode",
-                        "",
-                    ),
-                    "AnimationCurveNode",
-                )
-                cn_props = curve_node.add("Properties70")
-                for axis, label in enumerate(("d|X", "d|Y", "d|Z")):
-                    cn_props.p(label, "Number", "", "A", float(values[0][axis]))
-                self._link(curve_node_id, layer_id)
-                self._link(curve_node_id, model_id, prop)
-                for axis, label in enumerate(("d|X", "d|Y", "d|Z")):
-                    curve_id = self._id()
-                    curve = self._object(
-                        FbxNode(
-                            "AnimationCurve",
-                            FbxWriter.i64(curve_id),
-                            "\x00\x01AnimCurve",
-                            "",
-                        ),
-                        "AnimationCurve",
+        for anim, (tracks, weights, shown, times) in clips:
+            take = _unique(self._label(anim.get("name"), "Take_001", set()), taken)
+            # A record counts from its clip's start, where a take of it begins.
+            start, stop = (0.0 if self.carry_records else times[0]), times[-1]
+            layer_id = self._stack(take, start, stop)
+            for (model_id, path), track in sorted(tracks.items(), key=lambda item: list(properties).index(item[0][1])):
+                key_times, rows, constant = self._keys(path, *track, fps)
+                keys += self._curves(layer_id, model_id, *properties[path], axes, key_times, rows, constant)
+            for geometry, (key_times, values, interp) in weights.items():
+                channels = self.geometries[geometry]["shapes"]
+                rows = self._weights(len(channels), values)
+                key_times, rows, constant = self._keys("weights", key_times, rows, interp, fps)
+                for k, channel_id in enumerate(channels):
+                    column = [(100.0 * row[k],) for row in rows]
+                    keys += self._curves(
+                        layer_id, channel_id, "DeformPercent", "DeformPercent", ("d|DeformPercent",),
+                        key_times, column, constant,
                     )
-                    curve.add("Default", float(values[0][axis]))
-                    curve.add("KeyVer", 4009)
-                    curve.add("KeyTime", FbxWriter.array("l", ticks))
-                    curve.add(
-                        "KeyValueFloat", FbxWriter.array("f", [v[axis] for v in values])
+            for node, (key_times, flags, _held) in shown.items():
+                for model_id in {self.model_ids[node], self._transform_model(node) or self.model_ids[node]}:
+                    keys += self._curves(
+                        layer_id, model_id, "Visibility", "Visibility", ("d|Visibility",),
+                        key_times, [(1.0 if v[0] else 0.0,) for v in flags], True,
                     )
-                    curve.add(
-                        "KeyAttrFlags",
-                        FbxWriter.array(
-                            "i", [_KEY_CONSTANT if constant else _KEY_LINEAR]
-                        ),
-                    )
-                    curve.add("KeyAttrDataFloat", FbxWriter.array("f", _KEY_DATA))
-                    curve.add("KeyAttrRefCount", FbxWriter.array("i", [len(ticks)]))
-                    self._link(curve_id, curve_node_id, label)
-                keys += len(ticks)
-        self.take = (take, start, stop)
+            self.takes.append((take, start, stop))
         self.fps = fps
+        # A host takes one onto its timeline: the first, the file's current one.
+        take, start, stop = self.takes[0]
         frames = (int(round(start * fps)), int(round(stop * fps)))
         self.scene_section = {
             "fps": fps,
@@ -1616,13 +1893,19 @@ class _GltfToFbx(object):
             "anim_end": frames[1],
             "frame_current": frames[0],
         }
-        self.report.update(animation=take, fps=fps, keys=keys)
+        self.report.update(animation=take, takes=[name for name, _s, _e in self.takes], fps=fps, keys=keys)
+
+    @staticmethod
+    def _weights(count: int, values: Sequence[Tuple[float, ...]]) -> List[Tuple[float, ...]]:
+        """A ``weights`` sampler's scalars as a row per element, *count* each."""
+        flat = [v[0] for v in values]
+        return [tuple(flat[i : i + count]) for i in range(0, len(flat) - count + 1, count)]
 
     # ------------------------------------------------------------ document
     def records(self, creator: str) -> List[FbxNode]:
         """The whole FBX document, header to takes."""
         fps = self.fps or _DEFAULT_FPS
-        start, stop = (self.take[1], self.take[2]) if self.take else (0.0, 1.0)
+        current, start, stop = self.takes[0] if self.takes else ("", 0.0, 1.0)
         settings = FbxNode("GlobalSettings")
         settings.add("Version", 1000)
         p = settings.add("Properties70")
@@ -1669,9 +1952,7 @@ class _GltfToFbx(object):
         )
         dp = document.add("Properties70")
         dp.p("SourceObject", "object", "", "")
-        dp.p(
-            "ActiveAnimStackName", "KString", "", "", self.take[0] if self.take else ""
-        )
+        dp.p("ActiveAnimStackName", "KString", "", "", current)
         document.add("RootNode", FbxWriter.i64(0))
 
         definitions = FbxNode("Definitions")
@@ -1693,10 +1974,10 @@ class _GltfToFbx(object):
                 )
 
         takes = FbxNode("Takes")
-        takes.add("Current", self.take[0] if self.take else "")
-        if self.take:
-            take = takes.add("Take", self.take[0])
-            take.add("FileName", f"{self.take[0]}.tak")
+        takes.add("Current", current)
+        for name, start, stop in self.takes:
+            take = takes.add("Take", name)
+            take.add("FileName", f"{name}.tak")
             span = (
                 FbxWriter.i64(round(start * FBX_TICKS_PER_SECOND)),
                 FbxWriter.i64(round(stop * FBX_TICKS_PER_SECOND)),
@@ -1713,11 +1994,28 @@ class _GltfToFbx(object):
             takes,
         ]
 
+    def finish(self, dst: str) -> None:
+        """The written FBX at *dst* as a delivery: a clip for each take, its
+        records' files and its materials' maps embedded, and the passes every
+        FBX deliverable takes."""
+        from pythontk.file_utils.mesh_convert._mesh_convert import MeshConvert
+        from pythontk.file_utils.mesh_convert.fbx_media import FbxMedia
+        from pythontk.file_utils.temp_artifacts import TempArtifacts
+
+        FbxMedia.hold_takes(dst, logger=logger)
+        with TempArtifacts.scoped("gltf_to_fbx") as scratch:
+            MeshConvert.finish_fbx_deliverable(
+                dst,
+                search_dirs=[self.texture_dir],  # a map no material slot of an FBX wires
+                files=self.write_record_files(scratch.dir_path()),
+                logger=logger,
+            )
+
     def manifest(self):
         """The :class:`~pythontk.HandoffManifest` sidecar the consumer replays."""
         from pythontk.core_utils.handoff.manifest import HandoffManifest
 
-        groups: Dict[Tuple[int, Optional[int]], List[str]] = {}
+        groups: Dict[_GeometryKey, List[str]] = {}
         for i, key in self.node_geometry.items():
             groups.setdefault(key, []).append(self.names[i])
         instances = sorted(sorted(g) for g in groups.values() if len(g) > 1)
@@ -1778,12 +2076,8 @@ class _GltfToFbx(object):
         from pythontk import __version__
 
         FbxWriter.write(dst, build.records(f"pythontk {__version__} gltf_to_fbx"))
-        if records:
-            from pythontk.file_utils.mesh_convert.fbx_media import FbxMedia
-
-            written = sorted({p for p in build.image_files.values() if p and os.path.isfile(p)})
-            if written:
-                FbxMedia.embed(dst, files=written)
+        if build.held:
+            build.finish(dst)
         if manifest:
             build.manifest().write(dst)
         logger.info(

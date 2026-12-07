@@ -8,6 +8,8 @@ is read through and hands that job's calls to:
 
 - ``_fbx2gltf``    -- the FBX2glTF CLI driver (:meth:`~MeshConvert.fbx_to_glb`)
   and the repairs of what the converter writes
+- ``_delivery``    -- what a delivered file carries, stated on the GLB converted
+  from it: the one sequence an FBX's GLB and a USD's both take
 - ``_sidecar``     -- the GLB's handoff block, the ``data_export`` channels,
   ``verify_glb``
 - ``_media``       -- what every record whose files ride a GLB shares: its
@@ -65,6 +67,7 @@ from pythontk.core_utils.engines.scene_export.scene_records import RecordSpec
 from pythontk.core_utils.help_mixin import HelpMixin
 from pythontk.file_utils.mesh_convert._animation import _Animation
 from pythontk.file_utils.mesh_convert._articulation import _Articulation
+from pythontk.file_utils.mesh_convert._delivery import _Delivery
 from pythontk.file_utils.mesh_convert._fbx_materials import FbxSource, _FbxMaterials
 from pythontk.file_utils.mesh_convert._fbx2gltf import (  # noqa: F401
     FBX2GLTF_PLATFORMS,  # published extapps <= 0.2.2 imports these from HERE;
@@ -129,6 +132,7 @@ class MeshConvert(HelpMixin):
     # Each job's part, built on the class it is read through (this one or a
     # subclass) and handed that job's calls.
     _fbx2gltf = ClassProperty(_Fbx2Gltf)
+    _delivery = ClassProperty(_Delivery)
     _sidecar = ClassProperty(_Sidecar)
     _media = ClassProperty(_Media)
     _lightmaps = ClassProperty(_Lightmaps)
@@ -2764,20 +2768,23 @@ class MeshConvert(HelpMixin):
                 KTX2 images are decoded to PNG through KTX-Software's ``ktx``
                 (:meth:`Ktx2Encoder.decode`); without it they are skipped and
                 reported, and the geometry still converts.
-            include_animation: Convert the first animation's translation /
-                rotation / scale channels.
+            include_animation: Write each animation as a take, the first the
+                current one.
             fps: The rate keys are resampled at where they must be (cubic
                 splines; slerped rotation between sparse keys), and the clock the
                 manifest records. ``None`` reads it off the key spacing, else 24.
             manifest: Write the :class:`HandoffManifest` sidecar.
             overwrite: Replace an existing *dst*.
-            report: Filled with counts: nodes, meshes, materials, textures,
-                textures_missing, skins, animation, fps, keys, skipped.
-            records: State the glTF's materials as the ``materials`` record on
-                a root ``data_export`` carrier and embed the files its maps
-                were written to: the FBX an engine importer of the scene
-                records reads (a USD's door to it: :meth:`usd_to_glb`, then
-                this).
+            report: Filled with counts (nodes, meshes, materials, textures,
+                textures_missing, skins, keys, lod_groups), ``animation`` (the
+                current take), ``takes`` (each name), ``fps`` and ``skipped``
+                (what was not carried, by kind).
+            records: Write the delivery the glTF is, as a Scene Exporter's own
+                FBX: every record the glTF holds, its materials as the
+                ``materials`` record beside them, the note, every file a record
+                names embedded, the nodes' custom properties, and objects and
+                takes under the glTF's own names. A USD's way to an FBX is
+                :meth:`usd_to_glb`, then this.
 
         Returns:
             The FBX path.
@@ -2802,7 +2809,23 @@ class MeshConvert(HelpMixin):
         )
 
     @classmethod
-    def usd_to_glb(cls, src: str, dst: Optional[str] = None, *, lods: bool = True) -> str:
+    def usd_to_glb(
+        cls,
+        src: str,
+        dst: Optional[str] = None,
+        *,
+        lods: bool = True,
+        sidecar: Optional[Dict[str, Any]] = None,
+        rendering: Optional[Mapping[str, Mapping[str, Any]]] = None,
+        data_export: Optional[Dict[str, Any]] = None,
+        lightmaps: bool = True,
+        lightmap_dirs: Sequence[str] = (),
+        shadow_dirs: Sequence[str] = (),
+        report: Optional[Dict[str, Any]] = None,
+        hdr_codec: Any = None,
+        lights: Optional[Sequence[Mapping[str, Any]]] = None,
+        track_files: Optional[Callable[[List[str]], Iterable[Tuple[str, str]]]] = None,
+    ) -> str:
         """Write the USD stage at *src* as a GLB -- no DCC involved.
 
         What the stage composes, as glTF states it: meters and +Y up (the
@@ -2813,10 +2836,17 @@ class MeshConvert(HelpMixin):
         origin, an instance's mesh written once and reused, a transform holding
         one unmoved mesh as that mesh's node, and each ``LOD`` variant set a
         ``MSFT_lod`` group. The materials are the ones its meshes wear, as
-        ``UsdMaterials`` reads them, their maps embedded. Static, and meshes
-        only: time samples, skeletons, point instancers, other shapes, lights,
-        cameras and ``userProperties`` attributes are not carried, and said once
-        per file (each light and attribute by its path).
+        ``UsdMaterials`` reads them, their maps embedded.
+
+        What moves is a clip per shot the stage's ``animation`` record ranges,
+        each starting at 0, else one clip over the stage's range
+        (:attr:`DEFAULT_CLIP_NAME`): transforms, skeletons and blend shapes.
+        Cameras are carried, each ``userProperties:`` value as its node's
+        ``extras``, and a delivered package's records, sounds and maps as its
+        FBX's GLB carries them (the passes :meth:`fbx_to_glb` runs). Not
+        carried, and said once per file: lights (each by its path), point
+        instancers, shapes that are no mesh, subdivision, and a value that
+        changes over time any other way.
         Needs ``pxr`` (``pythontk[usd]``, or a host's own).
 
         Parameters:
@@ -2824,6 +2854,11 @@ class MeshConvert(HelpMixin):
             dst: The GLB's path (default: beside *src*, ``<stem>.glb``).
             lods: Expand each ``LOD`` variant set into a ``MSFT_lod`` group;
                 off, the selected variant alone is written.
+            sidecar, rendering, data_export, lightmaps, lightmap_dirs,
+            shadow_dirs, report, hdr_codec, lights, track_files: What the
+                delivery's passes take, as :meth:`fbx_to_glb` does. *report*
+                also names the lights left out (``lights_left_out``), which
+                are then not logged.
 
         Returns:
             The GLB's path.
@@ -2834,4 +2869,19 @@ class MeshConvert(HelpMixin):
         """
         from pythontk.file_utils.mesh_convert._usd2glb import _UsdToGlb
 
-        return _UsdToGlb.usd_to_glb(src, dst, lods=lods)
+        return _UsdToGlb.usd_to_glb(
+            cls,
+            src,
+            dst,
+            lods=lods,
+            report=report,
+            sidecar=sidecar,
+            rendering=rendering,
+            data_export=data_export,
+            lightmaps=lightmaps,
+            lightmap_dirs=lightmap_dirs,
+            shadow_dirs=shadow_dirs,
+            hdr_codec=hdr_codec,
+            lights=lights,
+            track_files=track_files,
+        )

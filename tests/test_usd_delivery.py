@@ -230,7 +230,7 @@ class TestPackage(unittest.TestCase):
             ["crate.usda", "crate.usdc", "textures/wood.png", "textures/crate_LM.exr", "textures/crate_Lights.exr"],
         )
         # A map the stage already names is inside once, under the name it has.
-        self.assertEqual(report["named"], ["crate_LM.exr", "crate_Lights.exr", "crate_Environment.exr", "wood.png"])
+        self.assertEqual(report["named"], ["wood.png", "crate_LM.exr", "crate_Lights.exr", "crate_Environment.exr"])
         self.assertEqual(report["missing"], ["crate_Environment.exr"])
         self.assertIn("crate_Environment.exr", "\n".join(logged.output))
         with zipfile.ZipFile(self.package) as zf:
@@ -268,6 +268,27 @@ class TestPackage(unittest.TestCase):
         read = ptk.UsdDelivery.records(self.package)["audio"]
         self.assertEqual(read["media"], {"beep.wav": hashlib.sha256(b"RIFF....WAVE").hexdigest()})
         self.assertEqual(read["cues"], audio["cues"])
+
+    def test_a_packages_files_are_written_out_by_name(self):
+        """``extract``: what ``FbxMedia.extract`` gives for the same scene's FBX."""
+        layer = self._layer()
+        self._file("maps", "Probe.exr", data=b"probe")
+        records = _texts(lightmaps={"version": ptk.SceneRecords.LIGHTMAPS.version, "probe": {"map": "Probe.exr"}})
+        ptk.UsdDelivery.package(layer, self.package, records, search_dirs=[os.path.join(self.out, "maps")])
+        taken = os.path.join(self.out, "taken")
+        os.makedirs(taken)
+        found = ptk.UsdDelivery.extract(self.package, taken, ["probe.EXR", "wood.png", "lost.png", "../wood.png"])
+        self.assertEqual(list(found), ["probe.EXR", "wood.png"])  # the spelling asked for, matched without case
+        with open(found["probe.EXR"], "rb") as fh:
+            self.assertEqual(fh.read(), b"probe")
+        self.assertEqual(sorted(os.listdir(taken)), ["probe.EXR", "wood.png"])
+
+    def test_a_bare_layers_files_are_taken_from_beside_it(self):
+        layer = self._layer()
+        taken = os.path.join(self.out, "taken")
+        os.makedirs(taken)
+        self.assertEqual(list(ptk.UsdDelivery.extract(layer, taken, ["wood.png", "lost.png"])), ["wood.png"])
+        self.assertEqual(os.listdir(taken), ["wood.png"])
 
     def test_the_timed_records_play_on_the_stages_own_clock(self):
         """What counts from a take's start is stated in USD's own terms on the
@@ -322,6 +343,72 @@ class TestPackage(unittest.TestCase):
         # The host's layer is untouched: the statement is the package's.
         host = Usd.Stage.Open(layer)
         self.assertFalse(host.GetPrimAtPath("/crate/box").GetAttribute("visibility").GetNumTimeSamples())
+
+    def test_a_shotless_stage_starts_where_its_records_count_from(self):
+        """A host samples only the frames that move (1 to 48 here), and its records
+        count from its playback range's start: the stage stated the samples' range,
+        so a cue and an effect landed early by the difference. Added: 2026-12-06"""
+        from pxr import Usd
+
+        effects = ptk.MeshConvert.build_visibility_tracks(
+            [{"node": "box"}],
+            curves=[{"clip": "", "target": "box", "channel": "visibility", "keys": [[0.0, 1.0, "step"], [1.0, 0.0, "step"]]}],
+        )
+        ptk.UsdDelivery.package(self._layer(), self.package, _texts(render_effects=effects), take_window=(-11, 60))
+        stage = Usd.Stage.Open(self.package)
+        self.assertEqual((stage.GetStartTimeCode(), stage.GetEndTimeCode()), (-11, 60))
+        shown = stage.GetPrimAtPath("/crate/box").GetAttribute("visibility")
+        self.assertEqual([shown.Get(12), shown.Get(13)], ["inherited", "invisible"])
+
+    def test_a_still_stage_with_nothing_timed_states_no_range(self):
+        from pxr import Usd
+
+        layer = self._layer()
+        stage = Usd.Stage.Open(layer)
+        for key in ("startTimeCode", "endTimeCode"):
+            stage.GetRootLayer().pseudoRoot.ClearInfo(key)
+        stage.GetRootLayer().Save()
+        ptk.UsdDelivery.package(layer, self.package, _texts(lods=LODS), take_window=(1, 60))
+        self.assertFalse(Usd.Stage.Open(self.package).HasAuthoredTimeCodeRange())
+
+    def test_a_jump_between_two_straight_keys_is_no_ramp(self):
+        """Two keys at one time jump, whatever their interpolation: the value up to
+        the jump is the first's. Added: 2026-12-06"""
+        from pxr import Gf, Usd
+
+        effects = ptk.MeshConvert.build_visibility_tracks(
+            [],
+            materials=[{"material": "wood", "emission_color": [1.0, 1.0, 1.0], "emission_strength": 1.0}],
+            curves=[{"clip": "", "target": "wood", "channel": "emission",
+                     "keys": [[0.0, 0.0, "linear"], [0.5, 0.0, "linear"], [0.5, 1.0, "linear"], [2.0, 1.0, "linear"]]}],
+        )
+        ptk.UsdDelivery.package(self._layer(), self.package, _texts(render_effects=effects))
+        stage = Usd.Stage.Open(self.package)
+        emissive = stage.GetPrimAtPath("/crate/mtl/wood/surface").GetAttribute("inputs:emissiveColor")
+        self.assertEqual(emissive.Get(12.9), Gf.Vec3f(0, 0, 0))
+        self.assertEqual(emissive.Get(13), Gf.Vec3f(1, 1, 1))
+        self.assertEqual(emissive.GetNumTimeSamples(), 4)
+
+    def test_every_prim_of_a_shared_name_shows_as_its_record_says(self):
+        """A name several objects share is all of them, as a GLB's gate and an
+        FBX's visibility take it: a USD stated none of them. Added: 2026-12-06"""
+        from pxr import Usd, UsdGeom
+
+        layer = self._layer()
+        stage = Usd.Stage.Open(layer)
+        for side in ("left", "right"):
+            UsdGeom.Xform.Define(stage, f"/crate/{side}/knob")
+        stage.GetRootLayer().Save()
+        effects = ptk.MeshConvert.build_visibility_tracks(
+            [{"node": "knob"}],
+            curves=[{"clip": "", "target": "knob", "channel": "visibility", "keys": [[0.0, 1.0, "step"], [1.0, 0.0, "step"]]}],
+        )
+        report = ptk.UsdDelivery.package(layer, self.package, _texts(render_effects=effects))
+        self.assertEqual(report["timed"]["nodes"], 2)
+        stage = Usd.Stage.Open(self.package)
+        for side in ("left", "right"):
+            shown = stage.GetPrimAtPath(f"/crate/{side}/knob").GetAttribute("visibility")
+            self.assertEqual([shown.Get(1), shown.Get(25)], ["inherited", "invisible"], side)
 
     def test_the_note_at_the_head_describes_the_package_its_source_kept(self):
         """The scene's carrier holds the FBX's note; the package states its

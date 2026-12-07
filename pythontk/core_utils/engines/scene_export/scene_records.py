@@ -532,6 +532,10 @@ class RecordSpec:
             kept when any node it names ships (:meth:`narrowed`). ``None``
             when the payload names no node a reader could narrow it by (a
             material entry names a material, not a node).
+        files: Where the record names a file by its FILE NAME, what a
+            delivery that carries the record depends on: field paths, ``"*"``
+            walking a list (:meth:`named_files`). Each such file rides in the
+            delivery, whatever its format.
         assembly: What the record makes of the approved scene, field by field
             -- the handoff block's ``assembly`` row for it, so a reader holding
             nothing but the deliverable rebuilds what the record describes
@@ -597,6 +601,7 @@ class RecordSpec:
     renamed_from: Tuple[str, ...] = ()
     clauses: Tuple[Clause, ...] = ()
     nodes: Optional[Tuple[str, Union[str, Tuple[str, ...]]]] = None
+    files: Tuple[Tuple[str, ...], ...] = ()
     in_frame: bool = False
     outside_frame: str = ""
     usd: str = ""
@@ -652,6 +657,18 @@ class RecordSpec:
             if isinstance(value, str) and value
         ]
         return list(dict.fromkeys(names))
+
+    def named_files(self, payload: Any) -> List[str]:
+        """The file names *payload* names (:attr:`files`), in order, each once
+        (compared without case) and folder-less: a name written with a folder
+        (a record published before 0.11.0) is its file name."""
+        names: Dict[str, str] = {}
+        for path in self.files:
+            for value in IterUtils.values_at(payload, path):
+                name = GlbMedia.file_name(value.strip()) if isinstance(value, str) else ""
+                if name:
+                    names.setdefault(name.casefold(), name)
+        return list(names.values())
 
     def assembly_for(self, payload: Any = None) -> str:
         """The assembly a record *payload* needs (:meth:`Clause.join`): every
@@ -1255,6 +1272,9 @@ class SceneRecords:
         ),
         kind=Kind.DERIVED,
         transient=True,
+        # Every map a material binds, not only what the host's exporter embeds:
+        # an openPBRSurface reaches an FBX as a placeholder with no slot.
+        files=(("images", "*", "uri"),),
         # Its producer reads the lightmaps the write ships: a material only
         # their objects wear states no occlusion map (``MaterialFamilies.
         # export_record``).
@@ -1346,8 +1366,7 @@ class SceneRecords:
     #: for a reader that needs one. Version 2 (frames at the record's 'fps',
     #: one event per start, no stop) and version 1 (the flat wire string)
     #: are refused: re-export. One layout, two containers: a GLB carries the
-    #: record as it stands. The WebXR viewer plays no audio and reads none
-    #: of it; the GLB build carries it (its 'glb' reader).
+    #: record as it stands, and the WebXR viewer plays it off the file.
     AUDIO = RecordSpec(
         "audio",
         Scope.DELIVERABLE,
@@ -1425,6 +1444,12 @@ class SceneRecords:
         glb_verbatim=True,
         export_scoped=True,
         nodes=("objects", "name"),
+        files=(
+            ("objects", "*", "map"),
+            ("probe", "map"),
+            ("probe", "environment"),
+            ("probe", "highlights", "*", "map"),
+        ),
         in_frame=True,
         since=_FRAME_RELEASE,
         assembly=(
@@ -1496,6 +1521,11 @@ class SceneRecords:
         glb_verbatim=True,
         export_scoped=True,
         nodes=("planes", "name"),
+        files=(
+            ("planes", "*", "silhouette", "texture"),
+            ("planes", "*", "silhouette", "atlas", "texture"),
+            ("planes", "*", "horizon", "texture"),
+        ),
         in_frame=True,
         since=_FRAME_RELEASE,
         assembly=" ".join(
@@ -2807,6 +2837,32 @@ class SceneRecords:
                     names.add(name)
                     names.add(name.rsplit("|", 1)[-1].rsplit(":", 1)[-1])
         return names
+
+    @classmethod
+    def with_files(cls) -> List[RecordSpec]:
+        """The records that name files a delivery carries
+        (:attr:`RecordSpec.files`), in declaration order."""
+        return [s for s in cls.all() if s.files]
+
+    @classmethod
+    def named_files(cls, records: Mapping[str, Any]) -> List[str]:
+        """The file names *records* name (:attr:`RecordSpec.files`): what a
+        delivery that carries them depends on.
+
+        Parameters:
+            records: ``{record key: payload}`` -- for a delivered file, each
+                record as a reader applies it. A key no record declares is
+                ignored.
+
+        Returns:
+            The file names, folder-less, in declaration order, each once
+            (compared without case).
+        """
+        names: Dict[str, str] = {}
+        for spec in cls.with_files():
+            for name in spec.named_files(records.get(spec.key)):
+                names.setdefault(name.casefold(), name)
+        return list(names.values())
 
     @classmethod
     def with_paths(cls) -> List[RecordSpec]:

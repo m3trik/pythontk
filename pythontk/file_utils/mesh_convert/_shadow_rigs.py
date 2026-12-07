@@ -48,12 +48,12 @@ class _ShadowRigs:
     def plane_files(plane: Any) -> List[str]:
         """The file names one plane of the record names, folder-less, each
         once: its silhouette, the silhouette atlas, its horizon map
-        (``FbxMedia.DEPENDENCY_FIELDS``, the walk the FBX embeds them by)."""
+        (``RecordSpec.files``, the walk the FBX embeds them by)."""
         from pythontk.file_utils.mesh_convert.fbx_media import FbxMedia
 
         if not isinstance(plane, dict):
             return []
-        return FbxMedia.named_files({SceneRecords.SHADOWS.key: [{"planes": [plane]}]})
+        return SceneRecords.SHADOWS.named_files({"planes": [plane]})
 
     @classmethod
     def _mime_type(cls, name: str) -> str:
@@ -197,7 +197,7 @@ class _ShadowRigs:
                 + f", not the image it is ({', '.join(images)}, no scale)"
             )
 
-        named = FbxMedia.named_files({SceneRecords.SHADOWS.key: [record]})
+        named = SceneRecords.SHADOWS.named_files(record)
         planes = [p for p in record.get("planes") or [] if isinstance(p, dict)]
         reading = {
             file

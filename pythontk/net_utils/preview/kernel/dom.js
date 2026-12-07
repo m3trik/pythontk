@@ -43,6 +43,25 @@ export function node(tag, className, text) {
   return made;
 }
 
+// A switch this browser keeps under *key*, on until a person turns it off:
+// `on`, read and written. Where storage is refused (a private window), this
+// tab keeps it.
+export function remembered(key) {
+  let on = true;
+  try {
+    on = localStorage.getItem(key) !== 'off';
+  } catch { /* the default */ }
+  return {
+    get on() { return on; },
+    set on(value) {
+      on = value;
+      try {
+        localStorage.setItem(key, value ? 'on' : 'off');
+      } catch { /* kept for this tab only */ }
+    },
+  };
+}
+
 // Save a file this server serves as a download, rather than navigating the
 // page to it -- which in a headset would replace the preview with an image
 // viewer or a video player. *name* is the file's name on the viewer's disk
