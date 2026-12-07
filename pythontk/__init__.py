@@ -366,7 +366,7 @@ DEFAULT_INCLUDE = {
     # The factor table between each host's light and the statement (both
     # hosts' light adapters and the rig's upgrade read it).
     "core_utils.engines.lighting.light_factors": ["LightFactors"],
-    # The hand-off sidecar's lights section: each light's statement by its node's path.
+    # The hand-off manifest's lights section: each light's statement by its node's path.
     "core_utils.engines.lighting.light_transfer": ["LightTransfer", "LightMatch"],
     # The light rig engine both hosts bind (``mtk.LightRig``, ``btk.LightRig``).
     "core_utils.engines.lighting.light_rig": [
@@ -609,11 +609,10 @@ DEFAULT_INCLUDE = {
     # (a game engine's project, a hot folder): the deliverer an app shapes, and
     # the bridge for a file already on disk.
     "core_utils.handoff.folder_delivery": ["FolderDeliverer", "FileDeliveryBridge"],
-    # The `<payload>.manifest.json` sidecar every conversion ships beside its
-    # FBX / USD intermediate: the suffix, the section vocabulary and the
-    # read/write rules, so both producers and both consumers spell one contract
-    # instead of eighty string literals. A section's CONTENTS stay with the
-    # codec that owns them (e.g. ShotTransfer for `shots`).
+    # The document a transfer's FBX / USD payload carries at its head, what the
+    # format has no form for: where it rides, the section vocabulary and the
+    # read/write rules. A section's CONTENTS stay with the codec that owns them
+    # (e.g. ShotTransfer for `shots`).
     "core_utils.handoff.manifest": ["HandoffManifest"],
     # The Scope words (selected / all / visible) and their precedence: every
     # bridge panel, the preview push and the bakers resolve through the one
@@ -1104,6 +1103,8 @@ MOVED_NAMES = {
     "MeshConvert.EFFECT_PREVIEW_KEY": ("pythontk.SceneRecords.VISIBILITY (a preview states a record)", "0.31.0"),
     "MeshConvert.CURVE_PROXY_MARKER": ("pythontk.SceneRecords.VISIBILITY (no proxy rides a file)", "0.31.0"),
     "GlbFades.carriers": ("pythontk.SceneRecords.TRANSPORT.join", "0.31.0"),
+    # A payload goes with everything beside it under its name (2026-12-06).
+    "HandoffBridge.PAYLOAD_SIDECARS": ("pythontk.TempArtifacts.reclaim", "0.31.0"),
 }
 
 bootstrap_package(globals(), include=DEFAULT_INCLUDE, moved=MOVED_NAMES)

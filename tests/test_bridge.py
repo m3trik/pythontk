@@ -1226,6 +1226,34 @@ class HandoffSaveAsTest(unittest.TestCase):
         self.assertEqual(self.runs[0]["args"], ["--headless", "S.py"])
         self.assertEqual(self.runs[0]["timeout"], 42)  # from the run spec
 
+    def test_a_blocking_run_leaves_no_payload(self):
+        """The target has read it when the run returns; a failed one keeps it,
+        to look at (2026-12-06: each save left its file for the age sweep)."""
+        payloads = []
+
+        class Bridge(_StubSaveBridge):
+            def _produce(self, objects, request):
+                payload = super()._produce(objects, request)
+                path = self._make_payload_path(".fbx")
+                Path(path).write_text("fbx", encoding="utf-8")
+                Path(path + ".manifest.json").write_text("{}", encoding="utf-8")
+                payloads.append(path)
+                payload.primary = path
+                return payload
+
+        bridge = Bridge(self.tmp, self.launched, self.runs)
+        self.assertIsNotNone(bridge.save_as(str(self.tmp / "kept.stub")))
+        self.assertFalse(os.path.exists(payloads[-1]))
+        self.assertFalse(os.path.exists(payloads[-1] + ".manifest.json"))
+
+        def _failing(*args, **kwargs):
+            raise RuntimeError("no artifact")
+
+        app_handoff.ScriptRunDeliverer.run = staticmethod(_failing)
+        self.assertIsNone(bridge.save_as(str(self.tmp / "lost.stub")))
+        self.assertTrue(os.path.exists(payloads[-1]))
+        bridge._release_payload(payloads[-1])
+
     def test_out_file_is_substituted_into_the_template(self):
         import re
 
@@ -1275,6 +1303,7 @@ class HandoffSaveAsTest(unittest.TestCase):
         with mock.patch.dict(os.environ, {"PYTHONTK_TEMP_ROOT": str(where)}):
             result = self._bridge().save_as(str(where / "asset.stub"))
         self.assertIsNotNone(result)
+        Path(result["payload"]).touch()  # gone with the run: one to compare with
         body = self.runs[0]["script"]
         fbx = re.search(r'FBX = r"(.*)"', body).group(1)
         out = re.search(r'OUT = r"(.*)"', body).group(1)

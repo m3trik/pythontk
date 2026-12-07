@@ -5,8 +5,8 @@
 Neither FBX nor USD has a place for a shot list, a marker, a locked gap or the
 ledger of samples the sequencer planted on shot bounds, so a scene sent from
 one DCC to the other arrived with its animation and none of its shots.  The
-``.manifest.json`` sidecar every hand-off already carries (materials, lights,
-the scene clock, ...) gains a ``shots`` section, and this class is the ONE
+manifest every hand-off carries (:class:`~pythontk.HandoffManifest`: materials,
+lights, the scene clock, ...) has a ``shots`` section, and this class is the ONE
 codec both producers and both consumers run: mayatk and blendertk write the
 section through :meth:`ShotTransfer.encode` and read it back through
 :meth:`ShotTransfer.decode`, so a store reconstructs 1:1 in either direction.

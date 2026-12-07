@@ -1475,6 +1475,14 @@ class TestGlbTakes(_FixtureCase):
         reader = self._glb({"A": {("keys", "translation"): self.ONWARD, ("lamp", "translation"): held}})
         self.assertEqual(reader.moving_nodes("A"), [0])
 
+    def test_a_turn_signed_the_other_way_is_no_move(self):
+        """A quaternion and its negative are one rotation. Added: 2026-12-06"""
+        turned = tuple(Quaternion.from_axis_angle(1, 30.0))
+        further = tuple(-v for v in Quaternion.from_axis_angle(1, 31.0))
+        signs = [tuple(-v for v in turned) if i % 2 else turned for i in range(6)]
+        reader = self._glb({"A": {("door", "rotation"): signs}, "B": {("door", "rotation"): signs + [further]}})
+        self.assertEqual([reader.moving_nodes(c) for c in ("A", "B")], [[], [0]])
+
     def test_a_move_is_measured_in_the_worlds_unit(self):
         """A USD's GLB holds its stage's centimeters under a root scaled to
         meters: a rounding error of 50 of them is no move, 1 is."""

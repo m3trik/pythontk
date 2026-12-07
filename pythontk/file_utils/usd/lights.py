@@ -354,16 +354,12 @@ class UsdLightPass(HelpMixin, _UsdLightPassInternal):
         """
         from pythontk.file_utils.usd.layers import UsdLayers
 
-        UsdLayers.resolve()
-        from pxr import Sdf, Usd
+        try:
+            layer = UsdLayers._layer(usd_path)
+        except ValueError:
+            raise FileNotFoundError(f"no USD layer at {usd_path}") from None
+        from pxr import Usd
 
-        layer = Sdf.Layer.Find(str(usd_path))
-        if layer is not None:
-            layer.Reload(True)  # forced: an unforced reload trusts the file's time stamp
-        else:
-            layer = Sdf.Layer.FindOrOpen(str(usd_path))
-        if layer is None:
-            raise FileNotFoundError(f"no USD layer at {usd_path}")
         notices = cls.author(Usd.Stage.Open(layer), entries)
         if layer.dirty:
             layer.Save()

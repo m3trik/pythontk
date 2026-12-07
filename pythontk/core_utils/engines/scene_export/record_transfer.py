@@ -137,8 +137,8 @@ class RecordTransfer:
     is empty: it can simply go, with no question.
 
     **A DCC hand-off**: :meth:`sections` is what the producer adds to its
-    sidecar -- every :attr:`RecordSpec.portable` record the scene holds --
-    and :meth:`receive` lands a sidecar's records in the consumer's scene.
+    manifest -- every :attr:`RecordSpec.portable` record the scene holds --
+    and :meth:`receive` lands a manifest's records in the consumer's scene.
     Each record's DCC owner may take over its half (``transfer_out(ctx)`` /
     ``transfer_in(payload, ctx)``) when it keeps state beside the record the
     generic path cannot see; otherwise the stored record crosses as data,
@@ -149,7 +149,7 @@ class RecordTransfer:
     producers, and carries over what lives on its carrier beside the records.
     """
 
-    #: The hand-off sidecar section a portable record rides when it names no
+    #: The hand-off manifest's section a portable record rides when it names no
     #: section of its own.
     RECORDS_SECTION = HandoffManifest.RECORDS
 
@@ -526,7 +526,7 @@ class RecordTransfer:
         ctx: TransferContext,
         owners: Optional[Mapping[str, Any]] = None,
     ) -> Dict[str, Any]:
-        """What a hand-off producer adds to its sidecar: every portable record
+        """What a hand-off producer adds to its manifest: every portable record
         the scene holds, each under its :attr:`RecordSpec.section` or keyed in
         the generic :attr:`RECORDS_SECTION`.
 
@@ -586,7 +586,7 @@ class RecordTransfer:
         ctx: TransferContext,
         owners: Optional[Mapping[str, Any]] = None,
     ) -> TransferContext:
-        """Land a hand-off sidecar's records in *store*'s scene.
+        """Land a hand-off manifest's records in *store*'s scene.
 
         Each portable record found in *manifest* (under its own section, or
         in :attr:`RECORDS_SECTION`) goes to its DCC owner's

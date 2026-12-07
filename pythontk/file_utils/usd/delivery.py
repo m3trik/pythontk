@@ -11,9 +11,12 @@ and every file either names, in one file::
                        ``data_export`` under the default prim, each scene
                        record a ``custom string userProperties:<key>`` holding
                        the JSON text an FBX holds as that node's user property
-        <stem>.usdc    the host's layer, as its exporter wrote it (a copy of
-                       it where it names a file outside its folder, naming
-                       that file where it rides)
+        <stem>.usdc    the host's layer, written anew with what it states (a
+                       file it names outside its folder, named where that
+                       file rides; a face that turns inward, the triangles it
+                       is: USD's renderers draw a face as a fan; an opacity
+                       read off a picture's alpha, a gray map of its own:
+                       an importer may keep no picture's alpha)
         textures/      the files the layer names, at the paths it names them
                        by (a tile set's ``<UDIM>`` path, each of its files),
                        and each file only a record names
@@ -48,11 +51,13 @@ API USD 23.11 and 26 share.
 import json
 import logging
 import os
+import posixpath
 import re
 import zipfile
 from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 from pythontk.audio_utils._audio_utils import AudioUtils
+from pythontk.core_utils.engines.rig_graph.rig_machinery import RigMachinery
 from pythontk.core_utils.engines.scene_export._effect_keys import EffectKeys
 from pythontk.core_utils.engines.scene_export.handoff_record import HandoffRecord
 from pythontk.core_utils.engines.scene_export.material_record import MaterialFamilies
@@ -66,24 +71,6 @@ from pythontk.file_utils.usd.layers import UsdLayers
 
 class _UsdDeliveryInternal:
     """The package's parts, each gathered apart from the write."""
-
-    @staticmethod
-    def _open(usd_path: str):
-        """The layer at *usd_path* as it is on disk now (a layer this session
-        already holds is read again: its writer just replaced the file)."""
-        from pxr import Sdf, Tf
-
-        try:
-            layer = Sdf.Layer.Find(usd_path)
-            if layer is not None:
-                layer.Reload(True)  # forced: an unforced reload trusts the file's time stamp
-            else:
-                layer = Sdf.Layer.FindOrOpen(usd_path)
-        except Tf.ErrorException:
-            layer = None
-        if layer is None:
-            raise ValueError(f"{usd_path} is not a USD layer that can be opened.")
-        return layer
 
     @staticmethod
     def _carrier_path(host: Any) -> str:
@@ -103,10 +90,9 @@ class _UsdDeliveryInternal:
 
         A path that names a tile set (``<UDIM>``) places each of its files.
 
-        Returns ``(copy, unresolved)``: a copy of the layer naming each file
-        where it now rides (``None`` when every path holds inside the package
-        as written, so the host's own file is packaged), and each path that is
-        no file on disk, left as written. An asset array's empty entries keep
+        Returns ``(layer, unresolved)``: a copy of the layer naming each file
+        where it now rides, and each path that is no file on disk, left as
+        written. An asset array's empty entries keep
         their places (:meth:`_keep_empty_entries`).
 
         Raises:
@@ -119,7 +105,6 @@ class _UsdDeliveryInternal:
         copy.TransferContent(host)  # the host's layer is read, never edited
         seen: Dict[str, Tuple[str, Dict[str, str], str]] = {}
         brought: Dict[str, str] = {}
-        renamed: List[str] = []
         composed: List[str] = []
         unresolved: List[str] = []
 
@@ -161,7 +146,6 @@ class _UsdDeliveryInternal:
                 inside = brought[source]
             elif not os.path.isabs(authored):
                 return authored
-            renamed.append(authored)
             return "./" + inside
 
         arrays = cls._empty_entries(copy)
@@ -181,7 +165,187 @@ class _UsdDeliveryInternal:
             )
         if any(files and (not inside or os.path.isabs(authored)) for authored, (_, files, inside) in seen.items()):
             visit(place)
-        return (copy if renamed else None), unresolved
+        return copy, unresolved
+
+    @staticmethod
+    def _concave_faces(layer: Any) -> Dict[Any, Dict[int, List[Tuple[int, int, int]]]]:
+        """``{mesh path: its faces that turn inward}`` (``Polyline.concave_faces``)
+        of each mesh of *layer* a reader draws as it is: one it subdivides, or
+        whose faces change over time, is left."""
+        from pxr import Sdf
+
+        from pythontk.geo_utils.polyline import Polyline
+
+        found: Dict[Any, Dict[int, List[Tuple[int, int, int]]]] = {}
+
+        def visit(path: Any) -> None:
+            spec = layer.GetPrimAtPath(path) if path.IsPrimPath() or path.IsPrimVariantSelectionPath() else None
+            if spec is None or spec.typeName != "Mesh":
+                return
+            held = {name: spec.attributes.get(name) for name in ("points", "faceVertexCounts", "faceVertexIndices")}
+            scheme = spec.attributes.get("subdivisionScheme")
+            if scheme is None or scheme.default != "none" or any(attr is None for attr in held.values()):
+                return
+            counts, indices = held["faceVertexCounts"], held["faceVertexIndices"]
+            if any(layer.GetNumTimeSamplesForPath(attr.path) or attr.default is None for attr in (counts, indices)):
+                return
+            times = layer.ListTimeSamplesForPath(held["points"].path)
+            points = held["points"].default
+            if points is None and times:
+                points = layer.QueryTimeSample(held["points"].path, times[0])
+            if points:
+                concave = Polyline.concave_faces(points, counts.default, indices.default)
+                if concave:
+                    found[path] = concave
+
+        layer.Traverse(Sdf.Path.absoluteRootPath, visit)
+        return found
+
+    @classmethod
+    def _split_faces(cls, layer: Any, found: Mapping[Any, Mapping[int, List[Tuple[int, int, int]]]]) -> None:
+        """Write each face *found* names (:meth:`_concave_faces`) as its
+        triangles, in place of it, with all its corners hold: each value per
+        corner follows its corner, each per face its face, and each list of
+        faces (a subset's, the holes') names the triangles."""
+        import numpy as np
+
+        def rewrite(attr: Any, pick: Callable[[Any], Any]) -> None:
+            """*attr*'s every value as *pick* makes it, its default's and each time's."""
+            if attr.default is not None:
+                attr.default = pick(attr.default)
+            for time in layer.ListTimeSamplesForPath(attr.path):
+                layer.SetTimeSample(attr.path, time, pick(layer.QueryTimeSample(attr.path, time)))
+
+        def taken(attr: Any, rows: Any, width: int = 1) -> None:
+            """Keep of *attr* its *rows* alone, each *width* values."""
+            entries = (rows[:, None] * width + np.arange(width)).reshape(-1)
+
+            def pick(value: Any) -> Any:
+                if len(value) <= entries.max():
+                    return value  # too few for its faces: as unreadable as it was
+                if hasattr(type(value), "FromNumpy"):
+                    return type(value).FromNumpy(np.asarray(value)[entries])
+                return type(value)([value[at] for at in entries.tolist()])  # tokens, strings
+
+            rewrite(attr, pick)
+
+        for path, concave in found.items():
+            mesh = layer.GetPrimAtPath(path)
+            counts = np.asarray(mesh.attributes["faceVertexCounts"].default, np.int64)
+            starts = np.cumsum(counts) - counts
+            parts = np.ones_like(counts)
+            parts[list(concave)] = [len(triangles) for triangles in concave.values()]
+            faces = np.repeat(np.arange(len(counts)), parts)  # the face each new one was
+            sizes = np.where(parts[faces] > 1, 3, counts[faces])
+            first = np.cumsum(sizes) - sizes
+            corners = np.arange(sizes.sum()) + np.repeat(starts[faces] - first, sizes)  # the corner each was
+            for face, triangles in concave.items():
+                at = first[np.searchsorted(faces, face)]
+                corners[at : at + 3 * len(triangles)] = starts[face] + np.ravel(triangles)
+            mesh.attributes["faceVertexCounts"].default = type(mesh.attributes["faceVertexCounts"].default)(sizes.tolist())
+            taken(mesh.attributes["faceVertexIndices"], corners)
+            for name, attr in mesh.attributes.items():
+                rows = {"faceVarying": corners, "uniform": faces}.get(attr.GetInfo("interpolation"))
+                if rows is None or not (name == "normals" or name.startswith("primvars:")):
+                    continue
+                indexed = mesh.attributes.get(f"{name}:indices")
+                if indexed is not None:
+                    taken(indexed, rows)
+                else:
+                    taken(attr, rows, attr.GetInfo("elementSize") or 1)
+
+            listed = [mesh.attributes.get("holeIndices")]
+            for child in mesh.nameChildren:
+                kind = child.attributes.get("elementType")
+                if child.typeName == "GeomSubset" and (kind is None or kind.default in (None, "face")):
+                    listed.append(child.attributes.get("indices"))
+            for attr in filter(None, listed):  # the faces they are now
+                rewrite(attr, lambda value, now=faces: type(value)(np.flatnonzero(np.isin(now, np.asarray(value))).tolist()))
+
+    @classmethod
+    def _own_opacity(cls, layer: Any, entries: Dict[str, str], folder: str) -> None:
+        """Give each surface of *layer* that reads its opacity off a picture's
+        alpha a gray map of its own, the alpha written into *folder* and placed
+        in *entries*: every reader reads a gray map, where an importer may keep
+        no picture's alpha (one drew a soft shadow as an even gray sheet,
+        measured 2026-12-07). The picture stays, the color reading it; named in
+        the gray map's custom data (``UsdMaterials.ALPHA_OF``), the two read
+        back as the one image they are."""
+        from pxr import Sdf, Usd, UsdShade
+
+        from pythontk.file_utils.usd.materials import UsdMaterials
+
+        made: Dict[str, Optional[str]] = {}
+        readers: Dict[Any, Any] = {}
+        stage = Usd.Stage.Open(layer)
+        for prim in list(stage.Traverse()):
+            surface = UsdShade.Shader(prim) if prim.IsA(UsdShade.Shader) else None
+            opacity = surface.GetInput("opacity") if surface and surface.GetIdAttr().Get() == "UsdPreviewSurface" else None
+            source = opacity.GetConnectedSource() if opacity and opacity.HasConnectedSource() else None
+            texture = UsdShade.Shader(source[0].GetPrim()) if source and str(source[1]) == "a" else None
+            if not texture or texture.GetIdAttr().Get() != "UsdUVTexture":
+                continue
+            at = texture.GetPath()
+            if at not in readers:
+                held = texture.GetInput("file").GetValueProducingAttributes() if texture.GetInput("file") else ()
+                authored = held[0].Get().path if held and held[0].Get() else ""
+                if authored not in made:
+                    made[authored] = cls._alpha_map(authored, entries, folder)
+                if not made[authored] or layer.GetPrimAtPath(at) is None:
+                    continue
+                name, number = f"{at.name}_opacity", 1
+                while stage.GetPrimAtPath(at.ReplaceName(name)):
+                    name, number = f"{at.name}_opacity{number}", number + 1
+                Sdf.CopySpec(layer, at, layer, at.ReplaceName(name))  # its wrap modes, and the UVs it reads
+                reader = UsdShade.Shader(stage.GetPrimAtPath(at.ReplaceName(name)))
+                for output in reader.GetOutputs():
+                    reader.GetPrim().RemoveProperty(output.GetFullName())
+                reader.CreateInput("file", Sdf.ValueTypeNames.Asset).ClearSources()
+                reader.GetInput("file").Set(Sdf.AssetPath("./" + made[authored]))
+                reader.CreateInput("sourceColorSpace", Sdf.ValueTypeNames.Token).Set("raw")
+                for key in ("scale", "bias"):  # the alpha's, which the gray map's red now is
+                    value = texture.GetInput(key).Get() if texture.GetInput(key) else None
+                    if value is not None:
+                        reader.GetInput(key).Set(type(value)(value[3], value[3], value[3], value[3]))
+                reader.GetPrim().SetCustomDataByKey("gltf", {UsdMaterials.ALPHA_OF: authored})
+                readers[at] = reader.CreateOutput("r", Sdf.ValueTypeNames.Float)
+            opacity.ConnectToSource(readers[at])
+
+    @classmethod
+    def _alpha_map(cls, authored: str, entries: Dict[str, str], folder: str) -> Optional[str]:
+        """Where the alpha of the picture a layer names *authored* rides as a
+        gray map, written into *folder* and placed in *entries* (a tile set's,
+        each tile's); None where it holds none, or is no picture read here."""
+        try:
+            from PIL import Image
+        except ImportError:  # its alpha stays where it is
+            return None
+        from pythontk.img_utils._img_utils import ImgUtils
+
+        name = posixpath.normpath(authored.replace("\\", "/"))
+        tile = re.compile(re.escape(name).replace(re.escape(cls._UDIM), r"(?P<tile>\d{4})"))
+        alphas: Dict[str, Any] = {}
+        for inside, source in entries.items():
+            found = tile.fullmatch(inside)
+            if not found:
+                continue
+            try:
+                with ImgUtils.allow_large_images(), Image.open(source) as picture:
+                    if "A" not in picture.getbands() and "transparency" not in picture.info:
+                        return None
+                    alphas[found.groupdict().get("tile", "")] = picture.convert("RGBA").getchannel("A")
+            except OSError:  # an EXR, whose alpha PIL does not read
+                return None
+        if not alphas:
+            return None
+        stem = posixpath.splitext(posixpath.basename(name))[0]
+        stem = re.sub(rf"([._]?{re.escape(cls._UDIM)})?$", lambda m: "_opacity" + (m.group(1) or ""), stem, count=1)
+        placed = cls._arcname(f"{stem}.png", entries, alphas)
+        for number, alpha in alphas.items():
+            inside = placed.replace(cls._UDIM, number)
+            entries[inside] = os.path.join(folder, posixpath.basename(inside))
+            alpha.save(entries[inside])
+        return placed
 
     @staticmethod
     def _empty_entries(layer: Any) -> Dict[Tuple[str, Optional[float]], List[str]]:
@@ -271,6 +435,22 @@ class _UsdDeliveryInternal:
         return arc
 
     @staticmethod
+    def _respelled(host: Any, records: Mapping[str, str], payloads: Dict[str, Any]) -> Dict[str, str]:
+        """*records* with each node and material named as *host* spells its
+        prim (``RecordSpec.names``: "as the file spells it"), *payloads* with
+        them: a prim's name cannot hold ``ns:lid.001``, which a host writes as
+        ``ns_lid_001``, or ``lid_001`` with its namespace stripped. A name the
+        layer holds in no spelling stays."""
+        spell = UsdLayers._speller(host)
+        texts = dict(records)
+        for spec in SceneRecords.deliverable():
+            if spec.names and spec.key in payloads:
+                stated = spec.renamed(payloads[spec.key], spell)
+                if stated is not payloads[spec.key]:
+                    payloads[spec.key], texts[spec.key] = stated, json.dumps(stated)
+        return texts
+
+    @staticmethod
     def _payloads(records: Mapping[str, str]) -> Dict[str, Any]:
         """Each of *records* that is JSON text, decoded."""
         payloads: Dict[str, Any] = {}
@@ -288,6 +468,13 @@ class _UsdDeliveryInternal:
         if isinstance(item, (tuple, list)):
             return str(item[0]), str(item[1])
         return os.path.basename(str(item)), str(item)
+
+    @staticmethod
+    def _targets(prim: Any) -> List[str]:
+        """The paths of the prims the relationships and connections of *prim* name."""
+        found = [target for rel in prim.GetRelationships() for target in rel.GetTargets()]
+        found += [source for attr in prim.GetAttributes() if attr.HasAuthoredConnections() for source in attr.GetConnections()]
+        return [str(path.GetPrimPath()) for path in found]
 
     #: Where a step lands before its jump, in time codes: USD interpolates a
     #: color linearly between samples, so a held value is sampled again
@@ -487,10 +674,117 @@ class _UsdDeliveryInternal:
 class UsdDelivery(HelpMixin, _UsdDeliveryInternal):
     """A USD delivery: written as one ``.usdz`` package (:meth:`package`) and
     its scene records and files read back (:meth:`records`, :meth:`extract`);
-    the module docstring draws the package."""
+    the module docstring draws the package. :meth:`drop_apparatus` takes the rig
+    helpers out of a layer before it is packaged."""
 
     #: Where a file the layer does not place itself rides inside the package.
     TEXTURES, AUDIO = "textures", "audio"
+
+    #: The prim types that draw nothing a render shows and hold no content of
+    #: their own: what :meth:`drop_apparatus` may remove, as
+    #: ``FbxMedia.INERT_MODEL_CLASSES`` for an FBX.
+    INERT_PRIM_TYPES = ("", "Scope", "Xform", "BasisCurves", "NurbsCurves", "SkelRoot", "SkelAnimation")
+
+    @classmethod
+    def drop_apparatus(
+        cls, usd_path: str, *, section: Mapping[str, str], separator: str = "|"
+    ) -> Dict[str, Any]:
+        """Remove the rig apparatus *section* names from the layer at
+        *usd_path*, in place: ``FbxMedia.drop_apparatus`` for a USD, by the one
+        rule (:meth:`RigMachinery.select`), so an export's USD holds the nodes
+        its FBX does.
+
+        A named prim goes with its whole subtree, and is refused, by name,
+        where this layer says something needs it: a prim of any type but
+        :attr:`INERT_PRIM_TYPES` below it (a mesh, a light), a scene record on
+        it, or a relationship or connection of a prim that stays. A joint
+        chain is one prim, its ``Skeleton``: it goes where *section* names
+        every joint of it, else it stays whole.
+
+        Parameters:
+            usd_path: A layer (no package).
+            section: ``{producer path: kind}``: the apparatus, as
+                ``RigMachinery.classify`` / ``unambiguous`` returned it, each
+                name as the scene spells it.
+            separator: The hierarchy separator of *section*'s paths.
+
+        Returns:
+            ``{"models", "kinds", "refused"}``: how many prims were removed,
+            ``{kind: count}`` over them, the named prims kept (sorted). Where
+            nothing qualifies the layer is not written.
+
+        Raises:
+            ValueError: *usd_path* is no layer pxr opens.
+        """
+        report: Dict[str, Any] = {"models": 0, "kinds": {}, "refused": []}
+        if not section:
+            return report
+        layer = UsdLayers._layer(usd_path)
+        from pxr import Sdf, Usd
+
+        spell = UsdLayers._speller(layer)
+        wanted = {spell(str(path).rsplit(separator, 1)[-1]): str(kind) for path, kind in section.items()}
+        stage = Usd.Stage.Open(layer)
+        prims = {str(prim.GetPath()): prim for prim in stage.TraverseAll()}
+        roots: Dict[str, List[Any]] = {}
+        for prim in prims.values():
+            if prim.GetName() in wanted:
+                roots.setdefault(prim.GetName(), []).append(prim)
+        # Each named prim's subtree by path, so a prim that only shares a name
+        # with one of its children is nothing of it.
+        families = {
+            name: {str(p.GetPath()) for root in held for p in Usd.PrimRange.AllPrims(root)}
+            for name, held in roots.items()
+        }
+        records = [UsdLayers.record_property(spec.key) for spec in SceneRecords.all()]
+        leaves = [str(path).rsplit(separator, 1)[-1] for path in section]
+        joints = {UsdLayers.spelled(each) for leaf in leaves for each in (leaf, leaf.rsplit(":", 1)[-1])}
+
+        def inert(prim: Any) -> bool:
+            if prim.GetTypeName() == "Skeleton":  # its joints' paths, '/' between
+                chain = prim.GetAttribute("joints").Get() or ()
+                return bool(chain) and all(str(joint).rsplit("/", 1)[-1] in joints for joint in chain)
+            return prim.GetTypeName() in cls.INERT_PRIM_TYPES
+
+        protected = {
+            path
+            for path, prim in prims.items()
+            if not inert(prim) or any(name and prim.HasAttribute(name) for name in records)
+        }
+        doomed, refused = RigMachinery.select(
+            wanted, {name: [name, *family] for name, family in families.items()}, protected=protected, separator=separator
+        )
+        pointed = {path: cls._targets(prim) for path, prim in prims.items()}
+        going = {name for name in roots if name in doomed}
+        kept = set(refused)
+        while True:  # what stays may point at what would go, and then that stays too
+            gone = set().union(*(families[name] for name in going))
+            needed = {target for path, targets in pointed.items() if path not in gone for target in targets} & gone
+            named = {name for name in going if families[name] & needed}
+            if not named:
+                break
+            going -= named
+            kept |= named
+        report["refused"] = sorted(kept)
+        if not gone:
+            return report
+        kinds = {}
+        for path in gone:  # its own kind where the section names it, else its nearest named parent's
+            own = Sdf.Path(path)
+            while own.name not in wanted:
+                own = own.GetParentPath()
+            kinds[path] = wanted[own.name]
+        report["models"], report["kinds"] = len(gone), RigMachinery.tally(kinds)
+        paths = [root.GetPath() for name in going for root in roots[name]]
+        prims.clear(), roots.clear()
+        del stage
+        with Sdf.ChangeBlock():
+            for path in paths:
+                spec = layer.GetPrimAtPath(path)
+                if spec is not None:  # gone already with a named parent
+                    del spec.nameParent.nameChildren[spec.name]
+        layer.Save()
+        return report
 
     @classmethod
     def package(
@@ -525,8 +819,9 @@ class UsdDelivery(HelpMixin, _UsdDeliveryInternal):
             output_path: The ``.usdz`` to write (``.usdz`` appended if missing).
             records: ``{record key: JSON text}``, each as a reader of the
                 scene's FBX applies it: what that file holds as the user
-                properties of ``data_export``. ``None`` or empty writes no
-                such prim.
+                properties of ``data_export``, each node and material then
+                named as the layer spells its prim. ``None`` or empty writes
+                no such prim.
             search_dirs: Folders to resolve a record's file names against, in
                 priority order.
             walk_root: The folder a name those miss is searched for under,
@@ -586,13 +881,15 @@ class UsdDelivery(HelpMixin, _UsdDeliveryInternal):
                 SceneStoreBase.name(Scope.DELIVERABLE),
                 ", ".join(map(repr, unnamed)),
             )
-        host = cls._open(layer_path)
+        host = UsdLayers._layer(layer_path)
 
         entries: Dict[str, str] = {}
-        relocated, unresolved = cls._place_files(host, folder, entries)
+        placed, unresolved = cls._place_files(host, folder, entries)
+        cls._split_faces(placed, cls._concave_faces(placed))
 
         # The files only a record names, and the sounds its cues play.
         payloads = cls._payloads(records)
+        records = cls._respelled(host, records, payloads)
         named = SceneRecords.named_files(payloads)
         inside = {os.path.basename(arc).casefold() for arc in entries}
         walk_root = walk_root if walk_root and os.path.isdir(walk_root) else ""
@@ -668,10 +965,11 @@ class UsdDelivery(HelpMixin, _UsdDeliveryInternal):
             root.Save()
             if records:
                 UsdLayers.author_records(root_path, carrier, records)
-            layer_source = layer_path
-            if relocated is not None:
-                layer_source = os.path.join(scratch, "layer" + os.path.splitext(layer_path)[1])
-                relocated.Export(layer_source)
+            cls._own_opacity(placed, entries, scratch)
+            # Written anew, not copied: a binary layer saved in place keeps
+            # every value the passes over it replaced.
+            layer_source = os.path.join(scratch, "layer" + os.path.splitext(layer_path)[1])
+            placed.Export(layer_source)
             packed = [(root_path, root_arc), (layer_source, layer_arc)]
             packed += [(source, arc) for arc, source in entries.items()]
             UsdzPackager.package(packed, output_path, default_layer=root_arc)
@@ -725,23 +1023,9 @@ class UsdDelivery(HelpMixin, _UsdDeliveryInternal):
         Raises:
             ValueError: *usd_path* is no stage pxr opens.
         """
-        UsdLayers.resolve()
-        from pxr import Tf, Usd
-
-        try:
-            stage = Usd.Stage.Open(str(usd_path))
-        except Tf.ErrorException:
-            stage = None
-        if not stage:
-            raise ValueError(f"{usd_path} is not a USD stage that can be opened.")
-        text = stage.GetRootLayer().customLayerData.get(HandoffRecord.KEY)
-        if isinstance(text, str):
-            try:
-                found = json.loads(text)
-            except ValueError:
-                found = None
-            if isinstance(found, dict):
-                return found
+        found = UsdLayers.document(usd_path, HandoffRecord.KEY)
+        if isinstance(found, dict):
+            return found
         held = cls.records(usd_path, keys=[HandoffRecord.KEY]).get(HandoffRecord.KEY)
         return held if isinstance(held, dict) else None
 

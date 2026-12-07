@@ -51,9 +51,12 @@ import contextlib
 import functools
 import importlib
 import inspect
+import logging
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 __all__ = ["UpstreamPatch"]
+
+logger = logging.getLogger(__name__)
 
 #: Sentinel for "the attribute was not there before we set it".
 _MISSING = object()
@@ -134,6 +137,7 @@ class UpstreamPatch:
         self.tracker = tracker
         self._replacement: Optional[Callable] = None
         self._probe: Optional[Callable[[], bool]] = None
+        self._misfit_said = False
         UpstreamPatch._registry[name] = self
 
     # ------------------------------------------------------------------ declaring
@@ -186,13 +190,33 @@ class UpstreamPatch:
         """Whether :attr:`target` resolves in this host."""
         return self._resolve()[0] is not None
 
+    def _fits(self, original: Any) -> bool:
+        """Whether the replacement takes every call *original* does, counted by
+        place: upstream's own calls reach it, and one that passes a parameter it
+        lacks would raise where the stock attribute works. Names are not
+        compared: upstream renames them between versions."""
+        counts = []
+        for function in (original, self._replacement):
+            try:
+                parameters = inspect.signature(function).parameters.values()
+            except (TypeError, ValueError):  # it states none
+                return True
+            placed = [p for p in parameters if p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD)]
+            any_more = any(p.kind is p.VAR_POSITIONAL for p in parameters)
+            counts.append((sum(p.default is p.empty for p in placed), len(placed), any_more))
+        (needs, most, _), (ours_needs, ours_most, any_more) = counts
+        # The replacement's first is the original.
+        return ours_needs - 1 <= needs and (any_more or ours_most - 1 >= most)
+
     # ------------------------------------------------------------------ applying
     @contextlib.contextmanager
     def applied(self):
         """Swap the replacement in for the duration of the block.
 
         A no-op when the target does not resolve or no replacement was declared,
-        so a caller never has to ask whether the host ships the module. Restores
+        so a caller never has to ask whether the host ships the module; and, said
+        once, when this version's attribute takes other parameters than the
+        replacement was written for (:meth:`_fits`). Restores
         on the way out however the block ends, and nests safely: an inner block
         restores what it found, which is the outer block's replacement.
 
@@ -206,7 +230,8 @@ class UpstreamPatch:
 
         Yields:
             True while the replacement is in place; False when the block runs
-            against the stock attribute (no target here, or no replacement).
+            against the stock attribute (no target here, no replacement, or one
+            that does not fit).
         """
         owner, attribute = self._resolve()
         if owner is None or self._replacement is None:
@@ -218,6 +243,15 @@ class UpstreamPatch:
             if stored is not _MISSING
             else inspect.getattr_static(owner, attribute)
         )
+        if not self._fits(raw.__get__(None, owner) if isinstance(raw, (classmethod, staticmethod)) else raw):
+            if not self._misfit_said:
+                self._misfit_said = True
+                logger.warning(
+                    f"{self.name}: {self.target} takes other parameters in this version than the fix was "
+                    f"written for, so it runs as it is. What the fix corrects: {self.reason}"
+                )
+            yield False
+            return
         replacement = self._replacement
         if isinstance(raw, classmethod):
 

@@ -20,13 +20,18 @@ need one installed).
 """
 
 import hashlib
+import json
+import logging
 import os
 import re
-from typing import Any, Dict, List, Mapping, Optional, Tuple
+from collections import Counter
+from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 from pythontk.core_utils.help_mixin import HelpMixin
 from pythontk.file_utils.lod_chain import LodChain
 from pythontk.file_utils.temp_artifacts import TempArtifacts
+
+logger = logging.getLogger(__name__)
 
 USD_CORE_PYPI_URL = "https://pypi.org/project/usd-core/"
 
@@ -53,6 +58,29 @@ class _UsdLayersInternal:
             return text
         digest = hashlib.sha1(text.encode("utf-8")).hexdigest()[:8]
         return f"{Tf.MakeValidIdentifier(text or '_')}_{digest}"
+
+    @staticmethod
+    def _layer(usd_path: str) -> Any:
+        """The layer at *usd_path* as it is on disk: one this session already
+        holds is read again first, since another writer may have replaced it.
+
+        Raises:
+            ValueError: It is no layer pxr opens.
+        """
+        UsdLayers.resolve()
+        from pxr import Sdf, Tf
+
+        try:
+            layer = Sdf.Layer.Find(str(usd_path))
+            if layer is not None:
+                layer.Reload(True)  # forced: an unforced reload trusts the file's time stamp
+            else:
+                layer = Sdf.Layer.FindOrOpen(str(usd_path))
+        except Tf.ErrorException:
+            layer = None
+        if layer is None:
+            raise ValueError(f"{usd_path} is not a USD layer that can be opened.")
+        return layer
 
     @staticmethod
     def _key(path: str) -> str:
@@ -199,6 +227,170 @@ class UsdLayers(HelpMixin, _UsdLayersInternal):
             "USD instead: never install usd-core there."
         )
 
+    # ------------------------------------------------------------ prim names
+    @staticmethod
+    def spelled(name: str) -> str:
+        """*name* as a host's exporter spells its prim: every character but an ASCII letter, a digit and ``_`` is
+        written ``_``, and a leading digit gets one before it
+        (``Tf.MakeValidIdentifier`` would replace it)."""
+        name = re.sub(r"[^A-Za-z0-9_]", "_", name) or "_"
+        return f"_{name}" if name[0].isdigit() else name
+
+    @classmethod
+    def _speller(cls, layer: Any) -> Callable[[str], str]:
+        """``spell(name)``: a scene's node or material name as *layer*'s prim
+        of it is named, with its namespace or stripped of it; the name itself
+        where the layer holds it in no spelling."""
+        held: set = set()
+        layer.Traverse("/", lambda path: held.add(path.name) if path.IsPrimPath() else None)
+
+        def spell(name: str) -> str:
+            for each in (name, name.rsplit(":", 1)[-1]):
+                for spelled in (each, re.sub(r"\W", "_", each), cls.spelled(each)):  # a newer USD's holds Unicode
+                    if spelled in held:
+                        return spelled
+            return name
+
+        return spell
+
+    # ------------------------------------------------------------ the layer's own data
+    @classmethod
+    def document(cls, usd_path: str, key: str) -> Optional[Any]:
+        """The JSON document the layer at *usd_path* (a package: its root layer) states under *key* of its
+        ``customLayerData`` (:meth:`set_document`), parsed; ``None`` where it states none. The file is read: a copy of
+        it this session holds is left alone, edits it has not saved with it.
+
+        Raises:
+            ValueError: *usd_path* is no layer pxr opens.
+        """
+        cls.resolve()
+        from pxr import Sdf, Tf
+
+        try:
+            layer = Sdf.Layer.OpenAsAnonymous(str(usd_path), True)  # its metadata alone
+        except Tf.ErrorException:
+            layer = None
+        if layer is None:
+            raise ValueError(f"{usd_path} is not a USD layer that can be opened.")
+        text = layer.customLayerData.get(key)
+        if not isinstance(text, str):
+            return None
+        try:
+            return json.loads(text)
+        except ValueError:
+            return None
+
+    @classmethod
+    def set_document(cls, usd_path: str, key: str, data: Any) -> None:
+        """Write *data* as JSON text under *key* of the ``customLayerData`` of the layer at *usd_path*: what USD keeps
+        a tool's own data in, which an importer reads past.
+
+        Raises:
+            TypeError: *data* is no JSON value; nothing was written.
+            ValueError: *usd_path* is no layer pxr opens, or one it cannot write (a package).
+        """
+        text = json.dumps(data)
+        layer = cls._layer(usd_path)
+        from pxr import Tf
+
+        if layer.GetFileFormat().IsPackage() or not layer.permissionToSave:
+            raise ValueError(f"{usd_path} is a USD layer that cannot be written in place.")
+        layer.customLayerData = dict(layer.customLayerData, **{key: text})
+        try:
+            layer.Save()
+        except Tf.ErrorException as error:
+            layer.Reload(True)  # the layer this session holds is what is on disk
+            raise ValueError(f"{usd_path} could not be written: {error}") from error
+
+    # ------------------------------------------------------------ UV sets
+    #: The names a mesh's first UV set goes by: USD's own, then those applications give theirs.
+    FIRST_UV_SETS = ("st", "st0", "map1", "UVMap")
+
+    @classmethod
+    def uv_set_order(cls, names: Iterable[str]) -> List[str]:
+        """The UV primvars *names*, the first set first. USD keeps a mesh's primvars in no order, so it is told by
+        name: the one a first set goes by (:attr:`FIRST_UV_SETS`), then the rest by name, a number in one counted
+        (``st2`` before ``st10``)."""
+
+        def place(name: str):
+            first = cls.FIRST_UV_SETS.index(name) if name in cls.FIRST_UV_SETS else len(cls.FIRST_UV_SETS)
+            return first, [int(part) if part.isdigit() else part for part in re.split(r"(\d+)", name)]
+
+        return sorted(names, key=place)
+
+    @classmethod
+    def number_uv_sets(cls, usd_path: str, orders: Iterable[Sequence[str]] = ()) -> int:
+        """Name each mesh's UV sets in the layer at *usd_path* by their place, in place: ``st``, ``st1``, ``st2``, the
+        names USD's readers know them by (USD fixes ``st`` alone; a reader that counts its sets reads these, and none
+        of a second one named for its use). A material's UV reader (a ``varname``) follows the set it names, the name
+        most meshes gave it. A mesh that holds another primvar under one of those names keeps its own.
+
+        Parameters:
+            usd_path: The layer (not a package).
+            orders: Each order of UV sets the writer knows, the first set first, as the layer names them: a mesh
+                holding just those sets takes it. One none of them fits is put in :meth:`uv_set_order`.
+
+        Returns:
+            How many meshes had a set named.
+        """
+        layer = cls._layer(usd_path)
+        from pxr import Sdf
+
+        known = {frozenset(order): list(order) for order in reversed([list(o) for o in orders])}  # the first wins
+        meshes: List[Any] = []
+        readers: Dict[Any, None] = {}
+
+        def visit(path) -> None:
+            if path.IsPrimPath() or path.IsPrimVariantSelectionPath():
+                spec = layer.GetPrimAtPath(path)
+                if spec is not None and spec.typeName == "Mesh":
+                    meshes.append(path)
+            elif path.IsPropertyPath() and path.name == "inputs:varname":
+                held = layer.GetAttributeAtPath(path)
+                while held is not None and held.default is None and held.connectionPathList.GetAddedOrExplicitItems():
+                    path = held.connectionPathList.GetAddedOrExplicitItems()[0]  # a name its material holds for its readers
+                    held = layer.GetAttributeAtPath(path)
+                readers[path] = None
+
+        layer.Traverse(Sdf.Path.absoluteRootPath, visit)
+        named: Dict[str, Counter] = {}
+        changed = 0
+        with Sdf.ChangeBlock():
+            for path in meshes:
+                spec = layer.GetPrimAtPath(path)
+                sets = [
+                    name[len("primvars:") :]
+                    for name, attr in spec.attributes.items()
+                    if name.startswith("primvars:") and name.count(":") == 1 and attr.typeName.role == "TextureCoordinate"
+                ]
+                order = known.get(frozenset(sets)) or cls.uv_set_order(sets)
+                numbers = {name: f"st{place or ''}" for place, name in enumerate(order)}
+                taken = [n for n in numbers.values() if n not in sets and f"primvars:{n}" in spec.attributes]
+                if taken:
+                    logger.warning(f"{path}'s UV sets keep their names: {', '.join(taken)} is another primvar's there.")
+                    continue
+                for name, number in numbers.items():
+                    named.setdefault(name, Counter())[number] += 1
+                wanted = {name: number for name, number in numbers.items() if name != number}
+                if not wanted:
+                    continue
+                changed += 1
+                # By way of names of their own: two sets may trade theirs.
+                steps = [(name, f"uv_set_{number}") for name, number in wanted.items()]
+                for old, new in steps + [(held, number) for (_, held), number in zip(steps, wanted.values())]:
+                    for suffix in ("", ":indices"):
+                        attr = spec.attributes.get(f"primvars:{old}{suffix}")
+                        if attr is not None:
+                            attr.name = f"primvars:{new}{suffix}"
+            for path in readers:
+                attr = layer.GetAttributeAtPath(path)
+                counted = named.get(str(attr.default)) if attr is not None else None
+                if counted and counted.most_common(1)[0][0] != str(attr.default):
+                    attr.default = counted.most_common(1)[0][0]
+        if layer.dirty:
+            layer.Save()
+        return changed
+
     # ------------------------------------------------------------ LOD variant sets
     @staticmethod
     def author_lod_variants(usd_path: str, plan: List[Dict[str, Any]]) -> List[str]:
@@ -221,12 +413,9 @@ class UsdLayers(HelpMixin, _UsdLayersInternal):
         UsdLayers.resolve()
         from pxr import Sdf
 
-        layer = Sdf.Layer.Find(str(usd_path))
-        if layer is not None:
-            layer.Reload(True)  # forced: an unforced reload trusts the file's time stamp
-        else:
-            layer = Sdf.Layer.FindOrOpen(str(usd_path))
-        if layer is None:
+        try:
+            layer = UsdLayers._layer(usd_path)
+        except ValueError:
             return []
         prims: List[Any] = []
         layer.Traverse(
@@ -428,13 +617,7 @@ class UsdLayers(HelpMixin, _UsdLayersInternal):
                 f"{', '.join(map(repr, unnamed))} can name no USD property: a record's "
                 "key is letters, digits and underscores, no digit first."
             )
-        layer = Sdf.Layer.Find(str(usd_path))
-        if layer is not None:
-            layer.Reload(True)  # forced: an unforced reload trusts the file's time stamp
-        else:
-            layer = Sdf.Layer.FindOrOpen(str(usd_path))
-        if layer is None:
-            raise ValueError(f"{usd_path} is not a USD layer that can be opened.")
+        layer = cls._layer(usd_path)
         path = Sdf.Path(str(prim_path))
         spec = layer.GetPrimAtPath(path)
         if spec is None:

@@ -4622,8 +4622,8 @@ class ShotStore(_ShotStoreInternal):
 
     # ---- hand-off transfer (the manifest's ``shots`` section) ---------------
     #
-    # Neither FBX nor USD carries a shot, so the bridges' ``.manifest.json``
-    # sidecar does: ``export_transfer`` writes the section every producer ships
+    # Neither FBX nor USD has a form for a shot, so a transfer's manifest
+    # (``HandoffManifest``) holds them: ``export_transfer`` writes the section every producer ships
     # (the in-process send and the pull conversion's headless DCC) and
     # ``apply_transfer`` rebuilds the store from it on every door in (the pull,
     # the receiving templates, the reference bake). The codec is

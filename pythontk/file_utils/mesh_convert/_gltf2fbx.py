@@ -9,7 +9,7 @@ route for when there is no Blender, or when the Blender at hand refuses the file
 KTX2 deliverable this ecosystem ships). It writes the same payload the Blender
 pull writes, so one consumer serves both producers: the FBX, its images on disk
 named for the map type they feed (``<material>_ORM.png`` -- the consumer
-classifies by filename), and a :class:`~pythontk.HandoffManifest` sidecar with
+classifies by filename), and a :class:`~pythontk.HandoffManifest` with
 what FBX cannot hold: the PBR maps a game shader is rebuilt from, what each
 Empty was, which nodes shared a mesh, and an animated file's clock.
 
@@ -266,7 +266,9 @@ def _trs_matrix(t, q, s) -> List[float]:
 
 
 def _decompose(m: Sequence[float]):
-    """``(translation, rotation rows, scale)`` of affine matrix *m*."""
+    """``(translation, rotation rows, scale)`` of affine matrix *m*:
+    ``Quaternion.decompose``'s of one transform, without numpy, which this
+    module runs without."""
     cols = [m[c * 4 : c * 4 + 3] for c in range(3)]
     scale = [math.sqrt(sum(v * v for v in col)) or 1.0 for col in cols]
     det = (
@@ -614,7 +616,9 @@ class _GltfToFbx(object):
                 )
 
     def _scene_order(self) -> Tuple[List[int], Dict[int, int]]:
-        """Nodes of the default scene, parents first, and each one's parent.
+        """Nodes of the default scene (else the first: an FBX holds one scene,
+        so a file's others are not converted), parents first, and each one's
+        parent.
         The file's own records carrier (``SceneRecords.glb_carrier``) is no
         object of the scene: the FBX's is :meth:`_carrier`'s, never a
         second. In a delivery neither is a converter's root
@@ -1337,6 +1341,9 @@ class _GltfToFbx(object):
         if not visible:
             props.p("Visibility", "Visibility", "", "A", 0.0)
         for key, value in (user or {}).items():
+            if type(value) is int and not -(2**31) <= value < 2**31:
+                # An FBX int holds 32 bits: the number as a double where one holds it exactly, else its digits.
+                value = float(value) if abs(value) <= 2**53 else str(value)
             row = {bool: ("bool", ""), int: ("int", "Integer"), float: ("double", "Number")}.get(
                 type(value), ("KString", "")
             )
@@ -1398,7 +1405,7 @@ class _GltfToFbx(object):
             ("NearPlane", near * _UNIT),
             # glTF's endless view: a file states a number.
             ("FarPlane", float(lens.get("zfar") or max(near, 0.1) * 1e5) * _UNIT),
-            ("OrthoZoom", 2.0 * abs(wide) if ortho else 1.0),
+            ("OrthoZoom", 2.0 * abs(wide) * _UNIT / FbxWriter.ZOOM_WIDTH if ortho else 1.0),
         ):
             props.p(key, "double", "Number", "", value)
         props.p("AspectRatioMode", "enum", "", "", 2)  # a fixed resolution's
@@ -2012,7 +2019,7 @@ class _GltfToFbx(object):
             )
 
     def manifest(self):
-        """The :class:`~pythontk.HandoffManifest` sidecar the consumer replays."""
+        """The :class:`~pythontk.HandoffManifest` the consumer replays."""
         from pythontk.core_utils.handoff.manifest import HandoffManifest
 
         groups: Dict[_GeometryKey, List[str]] = {}
@@ -2044,7 +2051,7 @@ class _GltfToFbx(object):
         texture_dir: Optional[str] = None,
         include_animation: bool = True,
         fps: Optional[float] = None,
-        manifest: bool = True,
+        manifest: Optional[bool] = None,
         overwrite: bool = False,
         report: Optional[Dict[str, Any]] = None,
         records: bool = False,
@@ -2078,7 +2085,7 @@ class _GltfToFbx(object):
         FbxWriter.write(dst, build.records(f"pythontk {__version__} gltf_to_fbx"))
         if build.held:
             build.finish(dst)
-        if manifest:
+        if manifest or (manifest is None and not records):
             build.manifest().write(dst)
         logger.info(
             "gltf_to_fbx: %s -> %s (%d node(s), %d mesh(es), %d material(s), "

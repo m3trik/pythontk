@@ -84,6 +84,29 @@ class TestRegistry(SceneRecordsCase):
             self.assertNotIn((spec.scope, spec.key), seen, spec.key)
             seen.add((spec.scope, spec.key))
 
+    def test_every_node_a_record_lists_is_among_the_names_it_states(self):
+        """What a record is narrowed by is a name the file spells, so a format
+        that respells names reaches it. Added: 2026-12-06"""
+        listed = [s for s in SR.deliverable() if s.nodes]
+        self.assertTrue(listed)
+        for spec in listed:
+            field, name = spec.nodes
+            path = (field, "*", *((name,) if isinstance(name, str) else name))
+            self.assertIn(path, spec.names, spec.key)
+
+    def test_a_records_names_are_respelled_and_nothing_else_is(self):
+        payload = {
+            "version": 2,
+            "rigs": [{"name": "a:rig", "joints": [{"name": "a:hip", "axis": "a:x"}], "grab": [{"node": "|a:grp|a:lid"}]}],
+        }
+        spec = SR.ARTICULATION
+        renamed = spec.renamed(payload, lambda name: name.replace("a:", ""))
+        self.assertEqual(
+            renamed["rigs"],
+            [{"name": "a:rig", "joints": [{"name": "hip", "axis": "a:x"}], "grab": [{"node": "|grp|lid"}]}],
+        )
+        self.assertIs(spec.renamed(payload, str), payload, "nothing changed: the payload itself")
+
     def test_every_dependency_names_a_declared_record(self):
         keys = {s.key for s in SR.all()}
         for spec in SR.all():

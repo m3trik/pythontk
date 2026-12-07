@@ -73,6 +73,9 @@ class _MathCurveFitInternal:
                 np.abs(v[j] - v[i0]), keep[:-1][spans] - keep[0]
             )
         flat = worst <= flat_tolerance
+        # A gap in the samples says the curve runs straight there, as they do: its
+        # keys' slopes are its own, never those of the move beside it.
+        gap = (lengths == 1) & _MathCurveFitInternal._sample_gaps(t)[keep[:-1]]
 
         # Each dropped sample couples only the two keys bounding its segment,
         # so the normal equations (A^T A + lam^2 I) m = A^T b + lam^2 prior
@@ -117,17 +120,28 @@ class _MathCurveFitInternal:
         for k in range(k_count - 2, -1, -1):
             slopes[k] = d_prime[k] - c_prime[k] * slopes[k + 1]
 
-        # A hold pins the slopes facing into it; the key's other side keeps
-        # its fitted slope (a broken tangent).
+        # A hold or a gap pins the slopes facing into it; the key's other side
+        # keeps its fitted slope (a broken tangent).
         in_slopes = np.asarray(slopes)
         out_slopes = in_slopes.copy()
-        out_slopes[:-1][flat] = 0.0
-        in_slopes[1:][flat] = 0.0
+        for pinned, slope in ((gap, np.diff(v[keep]) / np.where(gap, np.diff(t[keep]), 1.0)), (flat, 0.0 * worst)):
+            out_slopes[:-1][pinned] = slope[pinned]
+            in_slopes[1:][pinned] = slope[pinned]
         # An endpoint has one facing side; its outward side mirrors it so the
         # key reads as unified rather than broken.
         in_slopes[0] = out_slopes[0]
         out_slopes[-1] = in_slopes[-1]
         return in_slopes.tolist(), out_slopes.tolist()
+
+    @staticmethod
+    def _sample_gaps(times: Sequence[float]) -> "np.ndarray":
+        """For each sample, whether the next is well past the usual step between
+        two: samples nobody took (the still frames of a bake, dropped)."""
+        import numpy as np
+
+        step = np.diff(np.asarray(times, dtype=float))
+        wide = step > 1.5 * np.median(step) if len(step) else np.zeros(0, dtype=bool)
+        return np.append(wide, False)
 
     @staticmethod
     def evaluate_hermite(
@@ -171,6 +185,65 @@ class _MathCurveFitInternal:
         )
 
     @staticmethod
+    def fit_spans(
+        times: Sequence[float],
+        values: Sequence[float],
+        keep_indices: Sequence[int],
+        max_error: float,
+    ) -> Tuple[List[int], List[float], List[float]]:
+        """Body of :meth:`MathUtils.fit_spans`."""
+        import numpy as np
+
+        t = np.asarray(times, dtype=float)
+        v = np.asarray(values, dtype=float)
+        if len(t) < 2:
+            return list(range(len(t))), [0.0] * len(t), [0.0] * len(t)
+
+        def slopes(a: int, b: int) -> Optional[Tuple[float, float]]:
+            """The out and in slope of the one cubic over *a* to *b*; ``None``
+            where no cubic holds the samples between."""
+            dt = t[b] - t[a]
+            chord = (v[b] - v[a]) / dt if dt > 0 else 0.0
+            # The slopes' departure from the chord: both at the chord's, the
+            # cubic IS the straight line.
+            bend = (0.0, 0.0)
+            if b - a >= 2 and dt > 0:
+                since = t[a + 1 : b] - t[a]
+                left = v[a + 1 : b] - (v[a] + chord * since)
+                if np.abs(left).max() > max_error:
+                    s = since / dt
+                    basis = np.column_stack((s**3 - 2 * s**2 + s, s**3 - s**2)) * dt
+                    bend = np.linalg.lstsq(basis, left, rcond=None)[0]
+                    if np.abs(basis @ bend - left).max() > max_error:
+                        return None
+            return float(chord + bend[0]), float(chord + bend[1])
+
+        ends = sorted({0, len(t) - 1, *(int(i) for i in keep_indices)})
+        keep, into, out = [ends[0]], [0.0], []
+        for end in ends[1:]:
+            while keep[-1] < end:
+                a, b = keep[-1], end
+                fitted = slopes(a, b)
+                if fitted is None:
+                    # The longest run from here one cubic holds (two samples always are).
+                    b, over = a + 1, end
+                    fitted = slopes(a, b)
+                    while over - b > 1:
+                        middle = (b + over) // 2
+                        tried = slopes(a, middle)
+                        if tried is None:
+                            over = middle
+                        else:
+                            b, fitted = middle, tried
+                keep.append(b)
+                out.append(fitted[0])
+                into.append(fitted[1])
+        # An end has one side that faces a span; the other mirrors it.
+        into[0] = out[0]
+        out.append(into[-1])
+        return keep, into, out
+
+    @staticmethod
     def reduce_samples(
         times: Sequence[float],
         values: Sequence[float],
@@ -190,7 +263,10 @@ class _MathCurveFitInternal:
         ]
         if max_error is None:
             max_error = 0.01 * float(v.max() - v.min()) if n else 0.0
-        keep_set = set(keep)
+        # No sample tells what a cubic does inside a gap: its two ends are keys.
+        gaps = np.flatnonzero(_MathCurveFitInternal._sample_gaps(t))
+        keep_set = {*keep, *gaps.tolist(), *(gaps + 1).tolist()}
+        keep = sorted(keep_set)
         while True:
             in_slopes, out_slopes = _MathCurveFitInternal.fit_hermite_slopes(
                 t, v, keep, flat_tolerance=value_tolerance

@@ -480,7 +480,7 @@ class RecordSpec:
             respelled, or its DCC owner makes it so.  A record bound to one
             DCC's constructs (a restore manifest of Maya plugs, parked curves)
             does not; a deliverable never does -- the far side re-derives it.
-        section: The hand-off sidecar section a portable record rides as a
+        section: The hand-off manifest's section a portable record rides as a
             whole (``"shots"`` -- the section it had before records were
             generic, which older producers still write); ``None`` rides the
             one generic ``records`` section, keyed by :attr:`key`.
@@ -532,6 +532,10 @@ class RecordSpec:
             kept when any node it names ships (:meth:`narrowed`). ``None``
             when the payload names no node a reader could narrow it by (a
             material entry names a material, not a node).
+        names: Where the record names a node or a material AS THE FILE SPELLS
+            IT, the join key of its reader: field paths, ``"*"`` walking a
+            list. A format that cannot hold a scene's name is written with
+            each of them respelled (:meth:`renamed`).
         files: Where the record names a file by its FILE NAME, what a
             delivery that carries the record depends on: field paths, ``"*"``
             walking a list (:meth:`named_files`). Each such file rides in the
@@ -601,6 +605,7 @@ class RecordSpec:
     renamed_from: Tuple[str, ...] = ()
     clauses: Tuple[Clause, ...] = ()
     nodes: Optional[Tuple[str, Union[str, Tuple[str, ...]]]] = None
+    names: Tuple[Tuple[str, ...], ...] = ()
     files: Tuple[Tuple[str, ...], ...] = ()
     in_frame: bool = False
     outside_frame: str = ""
@@ -657,6 +662,21 @@ class RecordSpec:
             if isinstance(value, str) and value
         ]
         return list(dict.fromkeys(names))
+
+    def renamed(self, payload: Any, spell: Callable[[str], str]) -> Any:
+        """*payload* with each node and material name it states (:attr:`names`)
+        put through *spell*, a DAG path (``|grp|box``) name by name; *payload*
+        itself where none changes."""
+
+        def change(name: Any) -> Any:
+            if not isinstance(name, str):
+                return name
+            spelled = "|".join(spell(step) if step else step for step in name.split("|"))
+            return name if spelled == name else spelled
+
+        for path in self.names:
+            payload = IterUtils.map_at(payload, path, change)
+        return payload
 
     def named_files(self, payload: Any) -> List[str]:
         """The file names *payload* names (:attr:`files`), in order, each once
@@ -1275,6 +1295,7 @@ class SceneRecords:
         # Every map a material binds, not only what the host's exporter embeds:
         # an openPBRSurface reaches an FBX as a placeholder with no slot.
         files=(("images", "*", "uri"),),
+        names=(("materials", "*", "name"),),
         # Its producer reads the lightmaps the write ships: a material only
         # their objects wear states no occlusion map (``MaterialFamilies.
         # export_record``).
@@ -1444,6 +1465,12 @@ class SceneRecords:
         glb_verbatim=True,
         export_scoped=True,
         nodes=("objects", "name"),
+        names=(
+            ("objects", "*", "name"),
+            ("objects", "*", "hierarchy", "*"),
+            ("probe", "highlights", "*", "objects", "*", "name"),
+            ("probe", "highlights", "*", "objects", "*", "hierarchy", "*"),
+        ),
         files=(
             ("objects", "*", "map"),
             ("probe", "map"),
@@ -1521,6 +1548,7 @@ class SceneRecords:
         glb_verbatim=True,
         export_scoped=True,
         nodes=("planes", "name"),
+        names=(("planes", "*", "name"), ("planes", "*", "source"), ("planes", "*", "contact")),
         files=(
             ("planes", "*", "silhouette", "texture"),
             ("planes", "*", "silhouette", "atlas", "texture"),
@@ -1554,6 +1582,7 @@ class SceneRecords:
         shape=("pythontk.file_utils.lod_record", "LodsRecord"),
         export_scoped=True,
         nodes=("groups", "name"),
+        names=(("groups", "*", "name"), ("groups", "*", "levels", "*")),
         usd="the variant set `LOD`",
         assembly=(
             "Each group's node gets one LOD group over its levels, in order, "
@@ -1596,6 +1625,7 @@ class SceneRecords:
         # scene of rigs states that prop's rig alone.
         export_scoped=True,
         nodes=("rigs", ("joints", "*", "name")),
+        names=(("rigs", "*", "joints", "*", "name"), ("rigs", "*", "grab", "*", "node")),
         assembly=(
             "Each rig poses its joints along its joint chain: a joint's pose "
             "is its 'parent' joint's -- for a root, the space that root's own "
@@ -1658,6 +1688,7 @@ class SceneRecords:
         # Narrowed by its producer alone (no ``nodes``): a material entry
         # names no node a reader could narrow it by.
         export_scoped=True,
+        names=(("tracks", "*", "node"), ("materials", "*", "material"), ("curves", "*", "target")),
         glb_verbatim=True,
         usd=(
             "time samples within each shot's range, written from the record: "

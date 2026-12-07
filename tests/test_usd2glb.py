@@ -269,6 +269,49 @@ class TestStage(unittest.TestCase):
         names = sorted(self.gltf["materials"][p["material"]]["name"] for p in mesh["primitives"])
         self.assertEqual(names, ["painted", "plain"])
 
+    def test_a_face_that_turns_inward_covers_no_more_than_it_does(self):
+        # A fan from a window frame's first corner filled its window (2026-12-07).
+        from pxr import Usd, UsdGeom
+
+        for orientation in ("rightHanded", "leftHanded"):
+            with self.subTest(orientation):
+                path = os.path.join(self.out, f"frame_{orientation}.usda")
+                stage = Usd.Stage.CreateNew(path)
+                UsdGeom.SetStageMetersPerUnit(stage, 1.0)
+                mesh = UsdGeom.Mesh.Define(stage, "/frame")
+                mesh.CreatePointsAttr(
+                    [(0, 0, 0), (4, 0, 0), (4, 4, 0), (0, 4, 0), (1, 3, 0), (3, 3, 0), (3, 1, 0), (1, 1, 0), (9, 0, 0), (9, 4, 0)]
+                )
+                mesh.CreateFaceVertexCountsAttr([4, 8])
+                mesh.CreateFaceVertexIndicesAttr([1, 8, 9, 2, 0, 1, 2, 3, 4, 5, 6, 7])
+                mesh.CreateOrientationAttr(orientation)
+                stage.GetRootLayer().Save()
+                gltf, held = _read_glb(ptk.MeshConvert.usd_to_glb(path, os.path.splitext(path)[0] + ".glb"))
+                primitive = gltf["meshes"][0]["primitives"][0]
+                points = np.array(_accessor(gltf, held, primitive["attributes"]["POSITION"]), float)
+                a, b, c = points[np.array(_accessor(gltf, held, primitive["indices"])).reshape(-1, 3)].transpose(1, 0, 2)
+                areas = np.cross(b - a, c - a) @ [0, 0, -0.5 if orientation == "leftHanded" else 0.5]
+                self.assertGreaterEqual(areas.min(), -1e-9)
+                self.assertAlmostEqual(areas.sum(), 20 + 9, places=5)
+
+    def test_the_first_uv_set_is_known_by_the_names_it_goes_by(self):
+        # USD keeps no order: sorted by name, a set "lightmap" came before the "map1" every map is read through.
+        from pxr import Gf, Sdf, Usd, UsdGeom
+
+        path = os.path.join(self.out, "sets.usda")
+        stage = Usd.Stage.CreateNew(path)
+        mesh = UsdGeom.Mesh.Define(stage, "/wall")
+        mesh.CreatePointsAttr([(0, 0, 0), (1, 0, 0), (0, 1, 0)])
+        mesh.CreateFaceVertexCountsAttr([3])
+        mesh.CreateFaceVertexIndicesAttr([0, 1, 2])
+        for name, u in (("lightmap", 0.75), ("map1", 0.25)):
+            UsdGeom.PrimvarsAPI(mesh).CreatePrimvar(name, Sdf.ValueTypeNames.TexCoord2fArray, UsdGeom.Tokens.vertex).Set([Gf.Vec2f(u, 0)] * 3)
+        stage.GetRootLayer().Save()
+        gltf, held = _read_glb(ptk.MeshConvert.usd_to_glb(path, os.path.join(self.out, "sets.glb")))
+        attributes = gltf["meshes"][0]["primitives"][0]["attributes"]
+        firsts = [float(_accessor(gltf, held, attributes[f"TEXCOORD_{n}"])[0][0]) for n in (0, 1)]
+        self.assertEqual(firsts, [0.25, 0.75])
+
     def test_uvs_are_flipped_to_gltfs_top_left_origin(self):
         mesh = self._mesh_of("box")
         plain = next(p for p in mesh["primitives"] if self.gltf["materials"][p["material"]]["name"] == "plain")
@@ -521,6 +564,30 @@ class TestStage(unittest.TestCase):
         plain = next(m for m in self.gltf["materials"] if m["name"] == "plain")
         np.testing.assert_allclose(plain["pbrMetallicRoughness"]["baseColorFactor"], [0.1, 0.2, 0.3, 1.0], atol=1e-6)
 
+    def test_a_mesh_a_scene_names_keeps_its_node(self):
+        """A lone mesh is written as its transform's own only where its name
+        says nothing the transform's does not (a shape's: ``mesh``, the
+        transform's name, that name and ``Shape``). A group holding one named
+        object lost the object, and a record or a sheet naming it found
+        nothing. Added: 2026-12-06"""
+        from pxr import Usd, UsdGeom
+
+        path = os.path.join(self.out, "named.usda")
+        stage = Usd.Stage.CreateNew(path)
+        UsdGeom.SetStageUpAxis(stage, UsdGeom.Tokens.y)
+        UsdGeom.SetStageMetersPerUnit(stage, 1.0)
+        for holder, child in (("a", "mesh"), ("b", "b"), ("c", "cShape"), ("d", "Geom"), ("door", "door_panel"), ("grp", "lid")):
+            UsdGeom.Xform.Define(stage, f"/{holder}")
+            mesh = UsdGeom.Mesh.Define(stage, f"/{holder}/{child}")
+            mesh.CreatePointsAttr([(0, 0, 0), (1, 0, 0), (0, 1, 0)])
+            mesh.CreateFaceVertexCountsAttr([3])
+            mesh.CreateFaceVertexIndicesAttr([0, 1, 2])
+        stage.GetRootLayer().Save()
+        gltf, _ = _read_glb(ptk.MeshConvert.usd_to_glb(path, os.path.join(self.out, "named.glb")))
+        drawn = [n["name"] for n in gltf["nodes"] if "mesh" in n]
+        self.assertEqual(drawn, ["a", "b", "c", "d", "door_panel", "lid"])
+        self.assertTrue({"door", "grp"} <= {n["name"] for n in gltf["nodes"]})
+
     def test_a_hidden_mesh_under_its_own_transform_is_not_drawn(self):
         """The fold of a lone mesh into its transform reads the mesh's own
         visibility, as a mesh met on the walk is read."""
@@ -539,6 +606,41 @@ class TestStage(unittest.TestCase):
         stage.GetRootLayer().Save()
         gltf, _ = _read_glb(ptk.MeshConvert.usd_to_glb(path, os.path.join(self.out, "hidden.glb")))
         self.assertFalse(gltf.get("meshes"))
+
+    def test_a_mesh_named_for_its_transform_is_the_transforms_own_beside_others(self):
+        """A part with parts under it is one object, as an FBX holds it: its mesh
+        stood a level below it, where nothing naming the part found it.
+        Fixed: 2026-12-07."""
+        from pxr import Usd, UsdGeom
+
+        path = os.path.join(self.out, "parts.usda")
+        stage = Usd.Stage.CreateNew(path)
+        UsdGeom.SetStageUpAxis(stage, UsdGeom.Tokens.y)
+        UsdGeom.SetStageMetersPerUnit(stage, 1.0)
+        meshes = ("body/bodyShape", "body/lid", "pCube1/pCubeShape1", "pCube1/knob", "Can/Can", "Can/tab")
+        for where in meshes + ("grp/mesh", "grp/other"):  # the last two: objects of their own
+            UsdGeom.Xform.Define(stage, "/" + where.split("/")[0])
+            mesh = UsdGeom.Mesh.Define(stage, "/" + where)
+            mesh.CreatePointsAttr([(0, 0, 0), (1, 0, 0), (0, 1, 0)])
+            mesh.CreateFaceVertexCountsAttr([3])
+            mesh.CreateFaceVertexIndicesAttr([0, 1, 2])
+        stage.GetRootLayer().Save()
+        gltf, _ = _read_glb(ptk.MeshConvert.usd_to_glb(path, os.path.join(self.out, "parts.glb")))
+        held = {n["name"]: ("mesh" in n, [gltf["nodes"][c]["name"] for c in n.get("children", ())]) for n in gltf["nodes"]}
+        self.assertEqual(
+            held,
+            {
+                "body": (True, ["lid"]),
+                "lid": (True, []),
+                "pCube1": (True, ["knob"]),
+                "knob": (True, []),
+                "Can": (True, ["tab"]),
+                "tab": (True, []),
+                "grp": (False, ["mesh", "other"]),
+                "mesh": (True, []),
+                "other": (True, []),
+            },
+        )
 
     def _card_package(self, name):
         """``(package, map bytes)``: a ``.usdz`` of one card wearing one map,
@@ -927,8 +1029,27 @@ class TestMotion(_StageCase):
             gltf, blob, stage, ptk.MeshConvert.DEFAULT_CLIP_NAME, [0, 20, 48], ["/root/carry", "/root/carry/free", "/root/carry/free/on_it"]
         )
 
+    def test_a_scale_over_a_slide_moves_as_the_stage_does_between_samples(self):
+        """An animated scale outside an animated translate (or scale) is their
+        product, which no straight line between two samples is. Added: 2026-12-06"""
+        from pxr import Gf
+
+        stage, path = self._stage()
+        for name, inner in (("slid", "AddTranslateOp"), ("sized", "AddScaleOp")):
+            part = self._mesh(stage, f"/root/{name}")
+            outer, op = part.AddScaleOp(opSuffix="outer"), getattr(part, inner)()
+            kind = Gf.Vec3d if inner == "AddTranslateOp" else Gf.Vec3f
+            for code, size, value in ((0, 1, 1), (24, 3, 5), (48, 3, 2)):
+                outer.Set(Gf.Vec3f(size, size, size), code)
+                op.Set(kind(value, 1, 1), code)
+        gltf, blob = self._glb(stage, path)
+        self._follows(
+            gltf, blob, stage, ptk.MeshConvert.DEFAULT_CLIP_NAME, [0, 5, 12, 24, 30, 48], ["/root/slid", "/root/sized"]
+        )
+        self._valid()
+
     def test_a_stage_with_no_shots_is_one_clip_over_its_range(self):
-        from pxr import Gf, UsdGeom
+        from pxr import Gf
 
         stage, path = self._stage(span=(10, 34))
         part = self._mesh(stage, "/root/part")
@@ -1050,7 +1171,7 @@ class TestSkeleton(_StageCase):
     JOINTS = ("hip", "hip/knee", "hip/knee/foot")
 
     def _leg(self, mesh_joints=None, influences=2, method=None, shapes=False):
-        from pxr import Gf, Sdf, Usd, UsdGeom, UsdSkel, Vt
+        from pxr import Gf, Sdf, UsdGeom, UsdSkel, Vt
 
         stage, path = self._stage()
         UsdGeom.Xform(stage.GetPrimAtPath("/root")).AddTranslateOp().Set(Gf.Vec3d(0, 100, 0))
@@ -1212,6 +1333,62 @@ class TestSkeleton(_StageCase):
         self._bends_alike(gltf, blob, stage, root, mesh, skeleton)
         self._valid()
 
+    def _held(self, *slots):
+        """The GLB of a triangle each point of which *slots* ``(joint, weight)``
+        hold, and ``{joint name: weight}`` of its first point."""
+        from pxr import Gf, UsdGeom, UsdSkel, Vt
+
+        stage, path = self._stage(span=None)
+        UsdSkel.Root.Define(stage, "/root/held")
+        skeleton = UsdSkel.Skeleton.Define(stage, "/root/held/rig")
+        names = [f"j{i}" for i in range(5)]
+        still = Vt.Matrix4dArray([Gf.Matrix4d(1)] * 5)
+        skeleton.CreateJointsAttr(names)
+        skeleton.CreateBindTransformsAttr(still)
+        skeleton.CreateRestTransformsAttr(still)
+        mesh = self._mesh(stage, "/root/held/skin")
+        binding = UsdSkel.BindingAPI.Apply(mesh.GetPrim())
+        binding.CreateSkeletonRel().SetTargets([skeleton.GetPath()])
+        points = len(UsdGeom.Mesh(mesh).GetPointsAttr().Get())
+        binding.CreateJointIndicesPrimvar(False, len(slots)).Set(Vt.IntArray([j for j, _w in slots] * points))
+        binding.CreateJointWeightsPrimvar(False, len(slots)).Set(Vt.FloatArray([w for _j, w in slots] * points))
+        gltf, blob = self._glb(stage, path)
+        attributes = gltf["meshes"][0]["primitives"][0]["attributes"]
+        order = [gltf["nodes"][j]["name"] for j in gltf["skins"][0]["joints"]]
+        joints, weights = (_accessor(gltf, blob, attributes[k])[0] for k in ("JOINTS_0", "WEIGHTS_0"))
+        return gltf, {order[int(j)]: float(w) for j, w in zip(joints, weights) if w > 0.0}
+
+    def test_a_fifth_joint_of_a_point_is_left_out_and_said(self):
+        """The file was written with four and nothing said. Added: 2026-12-06"""
+        with self.assertLogs("pythontk.file_utils.mesh_convert._usd2glb", "WARNING") as said:
+            _gltf, held = self._held((0, 0.3), (1, 0.25), (2, 0.2), (3, 0.15), (4, 0.1))
+        self.assertEqual(sorted(held), ["j0", "j1", "j2", "j3"])
+        self.assertAlmostEqual(held["j0"], 0.3 / 0.9, places=5)
+        self.assertTrue(any("/root/held/skin" in line and "four" in line for line in said.output), said.output)
+
+    def test_a_joint_listed_twice_is_one_before_the_strongest_are_kept(self):
+        """Of five slots on three joints the fifth was dropped, and its joint
+        with it. Added: 2026-12-06"""
+        with self.assertNoLogs("pythontk.file_utils.mesh_convert._usd2glb", "WARNING"):
+            _gltf, held = self._held((0, 0.25), (1, 0.2), (0, 0.2), (1, 0.2), (2, 0.15))
+        self.assertEqual({k: round(v, 5) for k, v in held.items()}, {"j0": 0.45, "j1": 0.4, "j2": 0.15})
+
+    def test_a_still_joint_keeps_its_shear(self):
+        """glTF animates no matrix, but a joint nothing moves holds one: it was
+        written without its shear, and nothing said so. Added: 2026-12-06"""
+        from pxr import Gf, UsdSkel, Vt
+
+        stage, path = self._stage(span=None)
+        UsdSkel.Root.Define(stage, "/root/held")
+        skeleton = UsdSkel.Skeleton.Define(stage, "/root/held/rig")
+        sheared = Gf.Matrix4d(1, 0, 0, 0, 0.5, 1, 0, 0, 0, 0, 1, 0, 2, 0, 0, 1)
+        skeleton.CreateJointsAttr(["lean"])
+        skeleton.CreateBindTransformsAttr(Vt.Matrix4dArray([sheared]))
+        skeleton.CreateRestTransformsAttr(Vt.Matrix4dArray([sheared]))
+        gltf, _ = self._glb(stage, path)
+        (node,) = [n for n in gltf["nodes"] if n.get("name") == "lean"]
+        np.testing.assert_allclose(np.array(node["matrix"]).reshape(4, 4), np.array(sheared), atol=1e-9)
+
     def test_a_dual_quaternion_skin_is_said(self):
         stage, path, *_ = self._leg(method="dualQuaternion")
         with self.assertLogs("pythontk.file_utils.mesh_convert._usd2glb", "WARNING") as said:
@@ -1357,17 +1534,20 @@ class TestMetallicRoughness(unittest.TestCase):
         reader.CreateInput("varname", Sdf.ValueTypeNames.String).Set("st")
         st = reader.CreateOutput("result", Sdf.ValueTypeNames.Float2)
         for input_name, wired in wiring.items():
-            if isinstance(wired, tuple):
-                file, output = wired
+            kind = Sdf.ValueTypeNames.Color3f if input_name == "diffuseColor" else Sdf.ValueTypeNames.Float
+            if isinstance(wired, tuple) and isinstance(wired[0], str):
+                file, output, *read = wired
                 texture = UsdShade.Shader.Define(stage, f"/root/Looks/Look/{input_name}_map")
                 texture.CreateIdAttr("UsdUVTexture")
                 texture.CreateInput("file", Sdf.ValueTypeNames.Asset).Set(file)
                 texture.CreateInput("sourceColorSpace", Sdf.ValueTypeNames.Token).Set("raw")
                 texture.CreateInput("st", Sdf.ValueTypeNames.Float2).ConnectToSource(st)
-                texture.CreateOutput(output, Sdf.ValueTypeNames.Float)
-                surface.CreateInput(input_name, Sdf.ValueTypeNames.Float).ConnectToSource(texture.ConnectableAPI(), output)
+                for key, held in zip(("scale", "bias"), read):
+                    texture.CreateInput(key, Sdf.ValueTypeNames.Float4).Set(held)
+                texture.CreateOutput(output, Sdf.ValueTypeNames.Float3 if output == "rgb" else Sdf.ValueTypeNames.Float)
+                surface.CreateInput(input_name, kind).ConnectToSource(texture.ConnectableAPI(), output)
             else:
-                surface.CreateInput(input_name, Sdf.ValueTypeNames.Float).Set(wired)
+                surface.CreateInput(input_name, kind).Set(wired)
         material.CreateSurfaceOutput().ConnectToSource(surface.ConnectableAPI(), "surface")
         UsdShade.MaterialBindingAPI.Apply(mesh.GetPrim()).Bind(material)
         stage.GetRootLayer().Save()
@@ -1398,6 +1578,53 @@ class TestMetallicRoughness(unittest.TestCase):
             with Image.open(io.BytesIO(blob[start : start + view["byteLength"]])) as im:
                 _, g, b = (c / 255.0 for c in im.convert("RGB").getpixel((0, 0)))
         return pbr.get("roughnessFactor", 1.0) * g, pbr.get("metallicFactor", 1.0) * b
+
+    def _color(self, glb):
+        """``((r, g, b, a), alphaMode)`` a glTF viewer draws at the texel, the
+        color's channels as the image holds them, times each factor."""
+        import io
+
+        from PIL import Image
+
+        gltf, blob = _read_glb(glb)
+        (material,) = gltf["materials"]
+        pbr = material["pbrMetallicRoughness"]
+        texel = (1.0,) * 4
+        if "baseColorTexture" in pbr:
+            image = gltf["images"][gltf["textures"][pbr["baseColorTexture"]["index"]]["source"]]
+            view = gltf["bufferViews"][image["bufferView"]]
+            start = view.get("byteOffset", 0)
+            with Image.open(io.BytesIO(blob[start : start + view["byteLength"]])) as im:
+                texel = [c / 255.0 for c in im.convert("RGBA").getpixel((0, 0))]
+        drawn = [round(f * t, 2) for f, t in zip(pbr.get("baseColorFactor", (1.0,) * 4), texel)]
+        return drawn, material.get("alphaMode", "OPAQUE")
+
+    def test_an_opacity_stated_beside_the_color_is_its_alpha(self):
+        """glTF reads opacity from the color image's alpha and its factor, and
+        nowhere else: a map or a value of its own was dropped, and a map over a
+        plain color raised (2026-12-07)."""
+        color = self._map("color.png", (255, 102, 0, 255))
+        mask = self._map("mask.png", (51, 255, 255, 153))
+        leaf = self._map("leaf.png", (255, 102, 0, 153))
+        green = (0.25, 0.5, 0.75)
+        for name, wiring, expected in (
+            ("own map", {"diffuseColor": (color, "rgb"), "opacity": (mask, "r")}, [1.0, 0.4, 0.0, 0.2]),
+            ("its scale", {"diffuseColor": (color, "rgb"), "opacity": (mask, "r", (0.5, 1, 1, 1))}, [1.0, 0.4, 0.0, 0.1]),
+            ("its inverse", {"diffuseColor": (color, "rgb"), "opacity": (mask, "r", (-1, -1, -1, -1), (1, 1, 1, 1))}, [1.0, 0.4, 0.0, 0.8]),
+            ("another map's alpha", {"diffuseColor": (color, "rgb"), "opacity": (mask, "a")}, [1.0, 0.4, 0.0, 0.6]),
+            ("over a plain color", {"diffuseColor": green, "opacity": (mask, "r")}, [0.25, 0.5, 0.75, 0.2]),
+            ("a value", {"diffuseColor": (color, "rgb"), "opacity": 0.25}, [1.0, 0.4, 0.0, 0.25]),
+            ("the color's own alpha", {"diffuseColor": (leaf, "rgb"), "opacity": (leaf, "a")}, [1.0, 0.4, 0.0, 0.6]),
+            # glTF multiplies its factor by the color image's alpha, which no part of this surface reads.
+            ("a value over a picture with an alpha", {"diffuseColor": (leaf, "rgb"), "opacity": 0.25}, [1.0, 0.4, 0.0, 0.25]),
+            ("a scale glTF holds none of", {"diffuseColor": (color, "rgb"), "opacity": (mask, "r", (3, 1, 1, 1))}, [1.0, 0.4, 0.0, 0.6]),
+            ("its own by such a scale", {"diffuseColor": (leaf, "rgb"), "opacity": (leaf, "a", (1, 1, 1, 1.5))}, [1.0, 0.4, 0.0, 0.9]),
+        ):
+            with self.subTest(name):
+                glb = self._look(name.replace(" ", "_"), **wiring)
+                self.assertEqual(self._color(glb), (expected, "BLEND"))
+                factor = _read_glb(glb)[0]["materials"][0]["pbrMetallicRoughness"].get("baseColorFactor", [1.0])
+                self.assertLessEqual(max(factor), 1.0)
 
     def test_separate_roughness_and_metallic_maps_are_packed_into_one(self):
         rough = self._map("rough.png", (64, 0, 255, 255))  # read through r

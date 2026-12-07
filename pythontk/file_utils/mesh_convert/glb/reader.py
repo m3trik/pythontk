@@ -526,10 +526,20 @@ class GlbReader(_GlbReaderInternal):
         Raises:
             ValueError: A channel's keys cannot be read.
         """
+
+        def signed(values: Sequence[Sequence[float]]) -> List[Sequence[float]]:
+            """Turns by the quaternion on the first one's side: one and its
+            negative are the same rotation."""
+            first = values[0]
+            return [q if sum(a * b for a, b in zip(q, first)) >= 0.0 else [-v for v in q] for q in values]
+
         found = [
             node
             for (node, path), (_times, values, _held) in self._clip_tracks(self.animation(key) or {}).items()
-            if any((max(column) - min(column)) * self._meters(node, path) > tolerance for column in zip(*values))
+            if any(
+                (max(column) - min(column)) * self._meters(node, path) > tolerance
+                for column in zip(*(signed(values) if path == "rotation" else values))
+            )
         ]
         return list(dict.fromkeys(found))
 

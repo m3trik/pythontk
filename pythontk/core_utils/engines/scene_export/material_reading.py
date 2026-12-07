@@ -29,10 +29,11 @@ Nothing here is a vocabulary of its own:
 
 import os
 from dataclasses import dataclass
-from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional
+from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Tuple
 
 from pythontk.core_utils.engines.scene_export.material_record import MaterialFamilies
 from pythontk.core_utils.schema_spec import SchemaSpec
+from pythontk.file_utils.tiled_path import TiledPath
 
 _field = SchemaSpec.spec_field
 
@@ -199,8 +200,10 @@ class MaterialReading(SchemaSpec):
             files: Every image file of the material, as the receiver opens
                 each. Those no map states are the entry's ``files``.
             spell: ``spell(file)``: a stated map's file as the receiver opens
-                it, or ``None`` where it is not there to open; that map is
-                then left out and said in ``unread``. Absent: as stated.
+                it, or ``None`` where it is not on disk; the map then keeps the
+                path its source names (a tile set's by its first tile), so the
+                receiving material breaks where the source's does and a person
+                relinks one path. Absent: as stated.
             objects: The objects that wear it, as the carrier names them.
             carrier_material: The material's name in the carrier file; stated
                 only where it is not the material's own.
@@ -214,11 +217,13 @@ class MaterialReading(SchemaSpec):
         maps: List[Dict[str, Any]] = []
         unread = list(reading.get("unread") or ())
         for stated in reading.get("maps") or ():
-            file = spell(stated.get("file")) if spell else stated.get("file")
-            if file:
-                maps.append(dict(stated, file=file))
-            else:
-                unread.append(f"{stated.get('channel')}: its image is not there to open ({stated.get('file')})")
+            file = stated.get("file")
+            if not file:
+                unread.append(f"{stated.get('channel')}: its image has no file")
+                continue
+            if spell:
+                file = spell(file) or TiledPath.representative(file) or file
+            maps.append(dict(stated, file=file))
         held = {cls._same_file(stated["file"]) for stated in maps}
         loose: List[str] = []
         for file in files or ():
@@ -363,6 +368,78 @@ class MaterialReading(SchemaSpec):
         for file in loose:
             (left if driven & set(MapRegistry.channel_reads(types.get(file))) else named).append(file)
         return {"named": named, "stated": [stated for stated in maps if stated in as_stated], "left": left}
+
+    @classmethod
+    def named_maps(cls, files: Iterable[str]) -> List[Dict[str, Any]]:
+        """The maps the names of *files* tell, as a reading states them
+        (``MapRegistry.channel_reads``): for a receiver that builds maps from
+        their images as they are and has nothing but names to go by
+        (:meth:`placement`'s ``named``).
+
+        The files are read as one set, reduced as a folder of textures is (one
+        file per type, a packed image over the separate maps it holds, one
+        normal map) with nothing extracted or written. A file whose name says
+        no channel gives none.
+        """
+        from pythontk.core_utils.engines.textures.map_factory._map_factory import MapFactory
+        from pythontk.core_utils.engines.textures.map_registry import MapRegistry
+
+        by_type: Dict[str, str] = {}
+        for file, map_type in MapFactory.resolve_map_types([str(file) for file in files]).items():
+            if map_type:
+                by_type.setdefault(map_type, file)
+        MapFactory.filter_redundant_maps(by_type, extract_missing=False)
+        MapFactory.resolve_normal_maps(by_type, convert=False)
+        maps: Dict[str, Dict[str, Any]] = {}
+        for map_type, file in by_type.items():
+            for channel, read in MapRegistry.channel_reads(map_type).items():
+                maps.setdefault(channel, {"channel": channel, "file": file, **read})
+        return list(maps.values())
+
+    @classmethod
+    def whole_images(cls, entry: Mapping[str, Any]) -> bool:
+        """Whether each image of *entry* (of either shape, :meth:`from_entry`)
+        feeds one channel as it is: what a shader whose inputs each bind one
+        whole image (a game shader's samplers) takes with nothing written for
+        it. A color image whose alpha is the opacity counts as one.
+
+        False for a packed image (by what its maps state or its name says), a
+        gloss or smoothness image for a roughness, an opacity in an image of
+        its own, and a DirectX normal map no map states (its source turned the
+        green over, which such a shader cannot). A receiver that must name the
+        sender's own files builds such a material on a shader that reads a
+        component through nodes (``placement(built=...)``).
+        """
+        from pythontk.core_utils.engines.textures.map_factory._map_factory import MapFactory
+        from pythontk.core_utils.engines.textures.map_registry import MapRegistry
+
+        entry = cls.from_entry(entry)
+        reads: Dict[str, List[Tuple[str, Dict[str, Any]]]] = {}
+        for stated in entry.get("maps") or ():
+            if stated.get("file") and stated.get("channel"):
+                reads.setdefault(str(stated["file"]), []).append(
+                    (str(stated["channel"]), MaterialFamilies.read_of(stated))
+                )
+        stated_files = set(reads)
+        for file in entry.get("files") or ():
+            reads.setdefault(str(file), [])
+        types = MapFactory.resolve_map_types(list(reads))
+        for file, held in reads.items():
+            held = held + list(MapRegistry.channel_reads(types.get(file)).items())
+            channels = {channel for channel, _read in held}
+            alone = len(channels) < 2 or channels == {"baseColor", "opacity"}
+            if not alone or (file not in stated_files and types.get(file) == "Normal_DirectX"):
+                return False
+            for channel, read in held:
+                if read.get("scale", 1.0) != 1.0 or read.get("bias", 0.0):
+                    return False
+                output = read.get("output")
+                if channel == "opacity":
+                    if output != "a" or "baseColor" not in channels:
+                        return False
+                elif output not in (None, "rgb", "r"):
+                    return False
+        return True
 
     @staticmethod
     def family_of(shader_type: Optional[str]) -> Optional[str]:

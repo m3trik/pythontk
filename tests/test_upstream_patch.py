@@ -8,6 +8,7 @@ Run with:
 """
 
 import json
+import logging
 import unittest
 
 import pythontk as ptk
@@ -22,6 +23,10 @@ class _Target:
     @staticmethod
     def method(value):
         return f"stock:{value}"
+
+    @staticmethod
+    def grown(value, extra=0):
+        return f"stock:{value}:{extra}"
 
     @classmethod
     def made_by(cls):
@@ -149,6 +154,29 @@ class UpstreamPatchTest(BaseTestCase):
         with patch.applied() as active:
             self.assertFalse(active)
             self.assertEqual(_Target.method("x"), "stock:x")
+
+    def test_a_target_whose_shape_changed_runs_as_it_is(self):
+        """Upstream gave the attribute another parameter, or took one away: the
+        replacement would raise inside upstream's own call, where the stock
+        attribute works. It is left alone, and that is said once. The names of
+        the parameters may differ: upstream's calls pass them by place."""
+        cases = {
+            "test:more": (lambda original, value: "ours", False),  # upstream passes two
+            "test:fewer": (lambda original, value, extra, third: "ours", False),
+            "test:renamed": (lambda original, v, e=0: "ours", True),
+            "test:any": (lambda original, *args: "ours", True),
+        }
+        for name, (replacement, fits) in cases.items():
+            patch = _patch(name, target=f"{_HERE}:_Target.grown")
+            patch.replaces(replacement)
+            with self.subTest(name):
+                with self.assertLogs("pythontk.core_utils.upstream_patch", "WARNING") as said:
+                    logging.getLogger("pythontk.core_utils.upstream_patch").warning("so the block holds one")
+                    for _ in range(2):
+                        with patch.applied() as active:
+                            self.assertEqual(active, fits)
+                            self.assertEqual(_Target.grown(1, 2), "ours" if fits else "stock:1:2")
+                self.assertEqual(sum(name in line for line in said.output), 0 if fits else 1)
 
     def test_the_probe_answers_whether_upstream_still_has_the_defect(self):
         """What retires a patch. The sweep test asserts this is True; the release

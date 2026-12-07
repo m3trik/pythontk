@@ -50,6 +50,120 @@ class TestContract(unittest.TestCase):
 
 
 @unittest.skipUnless(_HAVE, "pxr is not importable (pythontk[usd])")
+class TestDropApparatus(unittest.TestCase):
+    """The rig apparatus a census names leaves a written layer, as it leaves an
+    FBX (``FbxMedia.drop_apparatus``): a USD shipped the controls, locators and
+    helper groups the same export's FBX and GLB do not. Added: 2026-12-06"""
+
+    def setUp(self):
+        self.out = _out_dir("apparatus")
+        self.addCleanup(shutil.rmtree, self.out, ignore_errors=True)
+
+    def _layer(self, name="rig.usda"):
+        """``/course/ns_rig``: a control with its curve and an offset group, a
+        helper group holding only a locator, a control with a mesh under it,
+        one a surviving prim points at, and one holding a scene record."""
+        from pxr import Sdf, Usd, UsdGeom
+
+        path = os.path.join(self.out, name)
+        stage = Usd.Stage.CreateNew(path)
+        stage.SetDefaultPrim(UsdGeom.Xform.Define(stage, "/course").GetPrim())
+        rig = "/course/ns_rig"
+        for each in ("", "/ns_ctrl", "/ns_ctrl/offset", "/helpers", "/helpers/up_loc", "/held_ctrl", "/aimed_ctrl", "/data_ctrl"):
+            UsdGeom.Xform.Define(stage, rig + each)
+        UsdGeom.BasisCurves.Define(stage, rig + "/ns_ctrl/ns_ctrlShape")
+        UsdGeom.Mesh.Define(stage, rig + "/held_ctrl/lid")
+        body = UsdGeom.Mesh.Define(stage, rig + "/body")
+        body.GetPrim().CreateRelationship("aim").SetTargets([Sdf.Path(rig + "/aimed_ctrl")])
+        # A curve of the same shape name elsewhere is nothing of the control's.
+        UsdGeom.BasisCurves.Define(stage, "/course/cable/ns_ctrlShape")
+        stage.GetPrimAtPath(rig + "/data_ctrl").CreateAttribute(
+            UsdLayers.record_property("lods"), Sdf.ValueTypeNames.String
+        ).Set("{}")
+        stage.GetRootLayer().Save()
+        return path
+
+    SECTION = {
+        "|ns:rig|ns:ctrl": "control",
+        "|ns:rig|ns:ctrl|offset": "group",
+        "|ns:rig|helpers": "group",
+        "|ns:rig|helpers|up_loc": "locator",
+        "|ns:rig|held_ctrl": "control",
+        "|ns:rig|aimed_ctrl": "control",
+        "|ns:rig|data_ctrl": "control",
+        "|ns:rig|not_here": "control",
+    }
+
+    def _prims(self, path):
+        from pxr import Usd
+
+        stage = Usd.Stage.Open(path)
+        return [str(p.GetPath()) for p in stage.Traverse()]
+
+    def test_what_a_census_names_goes_with_all_it_owns_and_nothing_else(self):
+        for name in ("rig.usda", "rig.usdc"):
+            with self.subTest(name):
+                path = self._layer(name)
+                report = ptk.UsdDelivery.drop_apparatus(path, section=self.SECTION)
+                self.assertEqual(
+                    self._prims(path),
+                    [
+                        "/course",
+                        "/course/ns_rig",
+                        "/course/ns_rig/held_ctrl",
+                        "/course/ns_rig/held_ctrl/lid",
+                        "/course/ns_rig/aimed_ctrl",
+                        "/course/ns_rig/data_ctrl",
+                        "/course/ns_rig/body",
+                        "/course/cable",
+                        "/course/cable/ns_ctrlShape",
+                    ],
+                )
+                # As FbxMedia.drop_apparatus reports: what went, and what was named and kept.
+                self.assertEqual(report["models"], 5)
+                self.assertEqual(report["kinds"], {"control": 2, "group": 2, "locator": 1})
+                self.assertEqual(report["refused"], ["aimed_ctrl", "data_ctrl", "held_ctrl"])
+
+    def test_a_skeleton_goes_where_every_joint_of_it_is_named_and_nothing_wears_it(self):
+        """A host writes a joint chain as one prim, so a rig's driver chain is
+        a ``Skeleton`` holding its joints' names, and the group above a skin
+        is the ``SkelRoot``."""
+        from pxr import Sdf, Usd, UsdGeom, UsdSkel
+
+        path = os.path.join(self.out, "skel.usda")
+        stage = Usd.Stage.CreateNew(path)
+        UsdSkel.Root.Define(stage, "/rig")
+        for name, joints in (("driver", ["driver", "driver/ns_tip"]), ("mixed", ["mixed", "mixed/hand"]), ("worn", ["worn"])):
+            skeleton = UsdSkel.Skeleton.Define(stage, f"/rig/{name}_grp/{name}")
+            skeleton.CreateJointsAttr(joints)
+            UsdSkel.Animation.Define(stage, f"/rig/{name}_grp/{name}/Animation")
+            UsdSkel.BindingAPI.Apply(skeleton.GetPrim()).CreateAnimationSourceRel().SetTargets(
+                [Sdf.Path(f"/rig/{name}_grp/{name}/Animation")]
+            )
+        body = UsdGeom.Mesh.Define(stage, "/body")
+        UsdSkel.BindingAPI.Apply(body.GetPrim()).CreateSkeletonRel().SetTargets([Sdf.Path("/rig/worn_grp/worn")])
+        stage.GetRootLayer().Save()
+        section = {
+            f"|rig|{path}": "joint"
+            for path in ("driver_grp", "driver_grp|driver", "driver_grp|driver|ns:tip", "mixed_grp|mixed", "worn_grp|worn")
+        }
+        report = ptk.UsdDelivery.drop_apparatus(path, section=section)
+        self.assertEqual(
+            [p for p in self._prims(path) if not p.endswith("Animation")],
+            ["/rig", "/rig/mixed_grp", "/rig/mixed_grp/mixed", "/rig/worn_grp", "/rig/worn_grp/worn", "/body"],
+        )
+        self.assertEqual(report["refused"], ["mixed", "worn"])
+
+    def test_a_layer_holding_none_is_not_written(self):
+        path = self._layer()
+        before = os.stat(path).st_mtime_ns
+        report = ptk.UsdDelivery.drop_apparatus(path, section={"|elsewhere": "control"})
+        self.assertEqual(report, {"models": 0, "kinds": {}, "refused": []})
+        self.assertEqual(ptk.UsdDelivery.drop_apparatus(path, section={})["models"], 0)
+        self.assertEqual(os.stat(path).st_mtime_ns, before)
+
+
+@unittest.skipUnless(_HAVE, "pxr is not importable (pythontk[usd])")
 class TestPackage(unittest.TestCase):
     """A crate whose layer names one map, written as a host's exporter leaves
     it: a binary layer in a scratch folder, its map in ``textures/`` beside it."""
@@ -152,7 +266,7 @@ class TestPackage(unittest.TestCase):
         ]
 
     def test_one_package_whose_root_layer_holds_the_records_over_the_hosts_layer(self):
-        from pxr import Usd, UsdGeom
+        from pxr import Sdf, Usd, UsdGeom
 
         layer = self._layer()
         before = _sha(layer)
@@ -160,12 +274,17 @@ class TestPackage(unittest.TestCase):
         report = ptk.UsdDelivery.package(layer, self.package, texts)
         self.assertEqual(report["path"], self.package)
         self.assertEqual(report["records"], ["lods"])
-        # The root layer leads, a text layer; the host's layer rides as written.
+        # The root layer leads, a text layer; the host's layer rides with what it states.
         self.assertEqual(self._entries(), ["crate.usda", "crate.usdc", "textures/wood.png"])
         self.assertEqual(_sha(layer), before, "the host's layer was edited")
         with zipfile.ZipFile(self.package) as zf:
-            self.assertEqual(hashlib.sha256(zf.read("crate.usdc")).hexdigest(), before)
+            packed = os.path.join(self.out, "packed.usdc")
+            with open(packed, "wb") as fh:
+                fh.write(zf.read("crate.usdc"))
             root = zf.read("crate.usda").decode("utf-8")
+        self.assertEqual(
+            Sdf.Layer.FindOrOpen(packed).ExportToString(), Sdf.Layer.FindOrOpen(layer).ExportToString()
+        )
         self.assertTrue(root.startswith("#usda 1.0"), root[:40])
         self.assertTrue(ptk.UsdzPackager.verify(self.package)["valid"])
         # The stage's own facts are read from the root layer alone: restated.
@@ -389,6 +508,70 @@ class TestPackage(unittest.TestCase):
         self.assertEqual(emissive.Get(13), Gf.Vec3f(1, 1, 1))
         self.assertEqual(emissive.GetNumTimeSamples(), 4)
 
+    def test_the_packaged_layer_holds_no_value_a_pass_replaced(self):
+        """A binary layer saved in place keeps what it held before: each pass
+        over the host's layer (its materials, its rig's helpers) left the old
+        data in the delivery, half of a production one. Added: 2026-12-06"""
+        from pxr import Sdf, Usd, UsdGeom, Vt
+
+        layer = self._layer()
+        stage = Usd.Stage.Open(layer)
+        mesh = UsdGeom.Mesh.Define(stage, "/crate/big")
+        mesh.CreatePointsAttr(Vt.Vec3fArray([(i, i * 0.5, i * 0.25) for i in range(50000)]))
+        stage.GetRootLayer().Save()
+        host = Sdf.Layer.FindOrOpen(layer)
+        del host.GetPrimAtPath("/crate").nameChildren["big"]
+        host.Save()
+        self.assertGreater(os.path.getsize(layer), 100000, "the save kept it")
+        ptk.UsdDelivery.package(layer, self.package, _texts(lods=LODS))
+        with zipfile.ZipFile(self.package) as zf:
+            self.assertLess(zf.getinfo("crate.usdc").file_size, 20000)
+        stage = Usd.Stage.Open(self.package)
+        self.assertTrue(stage.GetPrimAtPath("/crate/box").IsValid())
+
+    def test_a_record_names_its_prims_as_the_file_spells_them(self):
+        """A prim's name holds letters, digits and ``_``: a host writes
+        ``ns:lid.001`` as ``ns_lid_001``, or as ``lid_001`` with its namespace
+        stripped, and a record still said ``ns:lid.001``, which no reader of
+        the file finds. Every name a record states is the file's own, its
+        contract's words ("as the file spells it"). Added: 2026-12-06"""
+        from pxr import Usd, UsdGeom, UsdShade
+
+        layer = self._layer()
+        stage = Usd.Stage.Open(layer)
+        for path in ("/crate/ns_grp/ns_lid_001", "/crate/bolt", "/crate/_2nd", "/crate/plane", "/crate/joint_1"):
+            UsdGeom.Xform.Define(stage, path)
+        UsdShade.Material.Define(stage, "/crate/mtl/ns_glow_A")
+        stage.GetRootLayer().Save()
+        curve = {"clip": "", "channel": "visibility", "keys": [[0.0, 1.0, "step"], [1.0, 0.0, "step"]]}
+        said = {
+            "render_effects": ptk.MeshConvert.build_visibility_tracks(
+                [{"node": "ns:lid.001"}], curves=[dict(curve, target="|ns:grp|ns:lid.001")]
+            ),
+            "lightmaps": {"version": 4, "objects": [{"name": "ns:lid.001", "map": "a.b.png", "hierarchy": ["ns:grp", "ns:lid.001"]}]},
+            "shadows": {"version": 4, "planes": [{"name": "plane", "source": "rig:bolt", "contact": ""}]},
+            "lods": {"version": 1, "groups": [{"name": "2nd", "levels": ["gone.001"]}]},
+            "articulation": {"version": 2, "rigs": [{"name": "rig.1", "joints": [{"name": "joint.1"}], "grab": [{"node": "ns:lid.001"}]}]},
+            "materials": {"version": 2, "materials": [{"name": "ns:glow.A"}, {"name": "wood"}]},
+        }
+        report = ptk.UsdDelivery.package(layer, self.package, _texts(**said))
+        held = ptk.UsdDelivery.records(self.package)
+        self.assertEqual(held["render_effects"]["tracks"][0]["node"], "ns_lid_001")
+        self.assertEqual(held["render_effects"]["curves"][0]["target"], "|ns_grp|ns_lid_001")
+        self.assertEqual(report["timed"]["nodes"], 1, "and its presence plays on that prim")
+        self.assertEqual(
+            held["lightmaps"]["objects"],
+            [{"name": "ns_lid_001", "map": "a.b.png", "hierarchy": ["ns_grp", "ns_lid_001"]}],
+        )
+        self.assertEqual(held["shadows"]["planes"], [{"name": "plane", "source": "bolt", "contact": ""}])
+        # A name the file holds in no spelling is said as it was.
+        self.assertEqual(held["lods"]["groups"], [{"name": "_2nd", "levels": ["gone.001"]}])
+        self.assertEqual(
+            held["articulation"]["rigs"],
+            [{"name": "rig.1", "joints": [{"name": "joint_1"}], "grab": [{"node": "ns_lid_001"}]}],
+        )
+        self.assertEqual([m["name"] for m in held["materials"]["materials"]], ["ns_glow_A", "wood"])
+
     def test_every_prim_of_a_shared_name_shows_as_its_record_says(self):
         """A name several objects share is all of them, as a GLB's gate and an
         FBX's visibility take it: a USD stated none of them. Added: 2026-12-06"""
@@ -582,6 +765,195 @@ class TestPackage(unittest.TestCase):
         self.assertEqual(report["records"], [])
         self.assertFalse(stage.GetPrimAtPath("/crate/data_export").IsValid())
         self.assertEqual(self._entries(), ["crate.usda", "crate.usdc"])
+
+    def _framed(self, scheme="none", name="crate.usdc"):
+        """:meth:`_layer` with a second mesh: a quad, a window frame open at its left, and a triangle, each corner and
+        each face numbered by what it holds, the frame and the triangle in a subset each."""
+        from pxr import Sdf, Usd, UsdGeom, Vt
+
+        path = self._layer(name=name)
+        stage = Usd.Stage.Open(path)
+        mesh = UsdGeom.Mesh.Define(stage, "/crate/frame")
+        mesh.CreatePointsAttr(
+            [(0, 0, 0), (4, 0, 0), (4, 4, 0), (0, 4, 0), (1, 3, 0), (3, 3, 0), (3, 1, 0), (1, 1, 0), (9, 0, 0), (9, 4, 0)]
+        )
+        mesh.CreateFaceVertexCountsAttr([4, 8, 3])
+        mesh.CreateFaceVertexIndicesAttr([1, 8, 9, 2, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 2])
+        mesh.CreateSubdivisionSchemeAttr(scheme)
+        mesh.CreateHoleIndicesAttr([2])
+        mesh.CreateNormalsAttr([(0, 0, float(i)) for i in range(15)])
+        mesh.SetNormalsInterpolation(UsdGeom.Tokens.faceVarying)
+        api = UsdGeom.PrimvarsAPI(mesh)
+        st = api.CreatePrimvar("st", Sdf.ValueTypeNames.TexCoord2fArray, UsdGeom.Tokens.faceVarying)
+        st.Set([(float(i), 0.0) for i in range(15)])
+        st.SetIndices(Vt.IntArray(list(reversed(range(15)))))
+        api.CreatePrimvar("face", Sdf.ValueTypeNames.IntArray, UsdGeom.Tokens.uniform).Set([10, 11, 12])
+        api.CreatePrimvar("point", Sdf.ValueTypeNames.IntArray, UsdGeom.Tokens.vertex).Set(list(range(10)))
+        pair = api.CreatePrimvar("pair", Sdf.ValueTypeNames.IntArray, UsdGeom.Tokens.uniform, 2)
+        pair.GetAttr().Set([0, 1, 2, 3, 4, 5], 1)
+        pair.GetAttr().Set([5, 4, 3, 2, 1, 0], 9)
+        api.CreatePrimvar("kind", Sdf.ValueTypeNames.TokenArray, UsdGeom.Tokens.uniform).Set(["a", "b", "c"])
+        for part, faces in (("wood", [1]), ("glass", [0, 2])):
+            UsdGeom.Subset.CreateGeomSubset(mesh, part, UsdGeom.Tokens.face, faces, "materialBind")
+        stage.GetRootLayer().Save()
+        return path
+
+    def test_a_face_that_turns_inward_is_triangles_with_all_its_corners_hold(self):
+        """USD's renderers draw a face as a fan from its first corner, which fills a window frame's window (a cabinet's
+        windows, 2026-12-07): the package holds such a face as the triangles it is; every other face stays whole."""
+        from pxr import Usd, UsdGeom
+
+        layer = self._framed()
+        before = _sha(layer)
+        ptk.UsdDelivery.package(layer, self.package)
+        self.assertEqual(_sha(layer), before, "the host's own file is never edited")
+        stage = Usd.Stage.Open(self.package)
+        mesh = UsdGeom.Mesh(stage.GetPrimAtPath("/crate/frame"))
+        self.assertEqual(list(mesh.GetFaceVertexCountsAttr().Get()), [4] + [3] * 6 + [3])
+        indices = list(mesh.GetFaceVertexIndicesAttr().Get())
+        self.assertEqual((indices[:4], indices[-3:]), ([1, 8, 9, 2], [8, 9, 2]))
+        points = mesh.GetPointsAttr().Get()
+        area = 0.0
+        for at in range(4, 22, 3):
+            a, b, c = (points[i] for i in indices[at : at + 3])
+            signed = ((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])) / 2.0
+            self.assertGreaterEqual(signed, 0.0)
+            area += signed
+        self.assertAlmostEqual(area, 9.0)
+        # Each corner holds what it held: the frame's eight corners were its points 0 to 7, at corners 4 to 11.
+        held = [0, 1, 2, 3] + [4 + i for i in indices[4:22]] + [12, 13, 14]
+        self.assertEqual([int(n[2]) for n in mesh.GetNormalsAttr().Get()], held)
+        api = UsdGeom.PrimvarsAPI(mesh)
+        self.assertEqual([int(uv[0]) for uv in api.GetPrimvar("st").ComputeFlattened()], [14 - i for i in held])
+        self.assertEqual(len(api.GetPrimvar("st").Get()), 15, "the values stay: the corners name them")
+        self.assertEqual(list(api.GetPrimvar("face").Get()), [10] + [11] * 6 + [12])
+        self.assertEqual(list(api.GetPrimvar("kind").Get()), ["a"] + ["b"] * 6 + ["c"])
+        self.assertEqual(list(api.GetPrimvar("point").Get()), list(range(10)))
+        self.assertEqual(list(api.GetPrimvar("pair").Get(1)), [0, 1] + [2, 3] * 6 + [4, 5])
+        self.assertEqual(list(api.GetPrimvar("pair").Get(9)), [5, 4] + [3, 2] * 6 + [1, 0])
+        subsets = {s.GetPrim().GetName(): list(s.GetIndicesAttr().Get()) for s in UsdGeom.Subset.GetAllGeomSubsets(mesh)}
+        self.assertEqual(subsets, {"wood": [1, 2, 3, 4, 5, 6], "glass": [0, 7]})
+        self.assertEqual(list(mesh.GetHoleIndicesAttr().Get()), [7])
+        self.assertEqual(list(UsdGeom.Mesh(stage.GetPrimAtPath("/crate/box")).GetFaceVertexCountsAttr().Get()), [4])
+
+    def _leaf(self, file="./textures/leaf.png", image="wood.png", mode="RGBA"):
+        """:meth:`_layer` whose surface reads its opacity off *file*'s alpha, half of it, the map of *mode*."""
+        from PIL import Image
+        from pxr import Gf, Sdf, Usd, UsdShade
+
+        path = self._layer(name="crate.usda")
+        for name in [image] if "<UDIM>" not in file else [image, "leaf.1001.png", "leaf.1002.png"]:
+            picture = Image.new("RGBA", (2, 1), (200, 100, 50, 0))
+            picture.putpixel((1, 0), (200, 100, 50, 102))
+            picture.convert(mode).save(os.path.join(self.work, "textures", name))
+        stage = Usd.Stage.Open(path)
+        texture = UsdShade.Shader(stage.GetPrimAtPath("/crate/mtl/wood/image"))
+        texture.GetInput("file").Set(Sdf.AssetPath(file))
+        texture.CreateInput("wrapS", Sdf.ValueTypeNames.Token).Set("clamp")
+        texture.CreateInput("scale", Sdf.ValueTypeNames.Float4).Set(Gf.Vec4f(1, 1, 1, 0.5))
+        texture.CreateInput("sourceColorSpace", Sdf.ValueTypeNames.Token).Set("sRGB")
+        surface = UsdShade.Shader(stage.GetPrimAtPath("/crate/mtl/wood/surface"))
+        surface.CreateInput("opacity", Sdf.ValueTypeNames.Float).ConnectToSource(
+            texture.CreateOutput("a", Sdf.ValueTypeNames.Float)
+        )
+        stage.GetRootLayer().Save()
+        return path
+
+    def _opacity(self):
+        """``(the packaged stage, the shader the surface's opacity reads, its output)``."""
+        from pxr import Usd, UsdShade
+
+        stage = Usd.Stage.Open(self.package)
+        surface = UsdShade.Shader(stage.GetPrimAtPath("/crate/mtl/wood/surface"))
+        source, output, _ = surface.GetInput("opacity").GetConnectedSource()
+        return stage, UsdShade.Shader(source.GetPrim()), str(output)
+
+    def test_an_opacity_read_off_a_pictures_alpha_is_a_gray_map_of_its_own(self):
+        """An importer may keep no picture's alpha, and drew a soft shadow as an even gray sheet (2026-12-07): every
+        reader reads a gray map's red. The color reads the picture it did, and reads back as one image."""
+        import io
+
+        from PIL import Image
+
+        layer = self._leaf("./textures/wood.png")
+        before = _sha(layer)
+        ptk.UsdDelivery.package(layer, self.package)
+        self.assertEqual(_sha(layer), before, "the host's own file is never edited")
+        stage, opacity, output = self._opacity()
+        self.assertEqual((output, opacity.GetInput("file").Get().path), ("r", "./textures/wood_opacity.png"))
+        held = {key: opacity.GetInput(key).Get() for key in ("sourceColorSpace", "wrapS", "scale")}
+        self.assertEqual((held["sourceColorSpace"], held["wrapS"], held["scale"][0]), ("raw", "clamp", 0.5))
+        self.assertEqual(self._entries(), ["crate.usda", "crate_layer.usda", "textures/wood.png", "textures/wood_opacity.png"])
+        with zipfile.ZipFile(self.package) as zf, Image.open(io.BytesIO(zf.read("textures/wood_opacity.png"))) as gray:
+            self.assertEqual((gray.mode, list(gray.getdata())), ("L", [0, 102]))
+        color = stage.GetPrimAtPath("/crate/mtl/wood/image").GetAttribute("inputs:file").Get()
+        self.assertEqual(color.path, "./textures/wood.png")
+        document = ptk.UsdMaterials.read(self.package)
+        (material,) = document["materials"]
+        self.assertEqual((material["alphaMode"], material["pbrMetallicRoughness"]["baseColorFactor"][3]), ("BLEND", 0.5))
+        self.assertEqual([i["uri"] for i in document["images"]], ["./textures/wood.png"])
+
+    def test_two_pictures_of_one_name_are_not_taken_for_one_image(self):
+        """The color's picture and another folder's of its name: joined by the name alone, the color's, with no alpha,
+        stood for both, and a surface to see through came back solid (2026-12-07)."""
+        import shutil
+
+        from PIL import Image
+        from pxr import Sdf, Usd, UsdShade
+
+        layer = self._leaf("./textures/wood.png")
+        os.makedirs(os.path.join(self.work, "masks"))
+        shutil.copy(os.path.join(self.work, "textures", "wood.png"), os.path.join(self.work, "masks", "wood.png"))
+        Image.new("RGB", (2, 1), (200, 100, 50)).save(os.path.join(self.work, "textures", "wood.png"))
+        stage = Usd.Stage.Open(layer)
+        Sdf.CopySpec(stage.GetRootLayer(), "/crate/mtl/wood/image", stage.GetRootLayer(), "/crate/mtl/wood/mask")
+        mask = UsdShade.Shader(stage.GetPrimAtPath("/crate/mtl/wood/mask"))
+        mask.GetInput("file").Set(Sdf.AssetPath("./masks/wood.png"))
+        UsdShade.Shader(stage.GetPrimAtPath("/crate/mtl/wood/surface")).GetInput("opacity").ConnectToSource(mask.GetOutput("a"))
+        stage.GetRootLayer().Save()
+        del stage, mask
+        ptk.UsdDelivery.package(layer, self.package)
+        asked = []
+        stage = Usd.Stage.Open(self.package)
+        document = {}
+        ptk.UsdMaterials.read_material(
+            stage.GetPrimAtPath("/crate/mtl/wood"), document, pack_alpha=lambda *maps: asked.append(maps[:3]) or "joined.png"
+        )
+        self.assertEqual([tuple(m.rsplit("[")[-1].rstrip("]") for m in maps) for maps in asked], [("textures/wood.png", "textures/wood_opacity.png", "r")])
+        self.assertEqual([i["uri"] for i in document["images"]], ["joined.png"])
+
+    def test_a_picture_past_pillows_limit_gives_its_alpha(self):
+        from unittest import mock
+
+        from PIL import Image
+
+        layer = self._leaf("./textures/wood.png")
+        with mock.patch.object(Image, "MAX_IMAGE_PIXELS", 0.5):  # two pixels are a bomb
+            ptk.UsdDelivery.package(layer, self.package)
+        self.assertIn("textures/wood_opacity.png", self._entries())
+
+    def test_each_tile_of_a_set_gives_its_alpha(self):
+        ptk.UsdDelivery.package(self._leaf("./textures/leaf.<UDIM>.png"), self.package)
+        _stage, opacity, _output = self._opacity()
+        self.assertEqual(opacity.GetInput("file").Get().path, "./textures/leaf_opacity.<UDIM>.png")
+        self.assertEqual(
+            [n for n in self._entries() if "opacity" in n],
+            ["textures/leaf_opacity.1001.png", "textures/leaf_opacity.1002.png"],
+        )
+
+    def test_a_picture_with_no_alpha_is_read_as_it_was(self):
+        ptk.UsdDelivery.package(self._leaf("./textures/wood.png", mode="RGB"), self.package)
+        _stage, opacity, output = self._opacity()
+        self.assertEqual((output, opacity.GetInput("file").Get().path), ("a", "./textures/wood.png"))
+        self.assertNotIn("textures/wood_opacity.png", self._entries())
+
+    def test_a_mesh_a_reader_subdivides_keeps_its_faces(self):
+        from pxr import Usd, UsdGeom
+
+        ptk.UsdDelivery.package(self._framed(scheme="catmullClark"), self.package)
+        stage = Usd.Stage.Open(self.package)
+        mesh = UsdGeom.Mesh(stage.GetPrimAtPath("/crate/frame"))
+        self.assertEqual(list(mesh.GetFaceVertexCountsAttr().Get()), [4, 8, 3])
 
     def test_a_host_layer_named_as_the_root_layer_keeps_both(self):
         layer = self._layer(name="crate.usda")

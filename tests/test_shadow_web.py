@@ -999,7 +999,7 @@ class TestApplyGlbShadows(unittest.TestCase):
 
     def test_a_glb_built_from_a_finished_fbx_rides_the_maps_it_embeds(self):
         """A delivered FBX ships nothing beside it (every map the record names
-        embedded, ``FbxMedia.DEPENDENCY_FIELDS``): a GLB built from it reads
+        embedded, ``RecordSpec.files``): a GLB built from it reads
         each file out of the FBX itself, with no folder searched.
         Added: 2026-11-07"""
         from test_fbx_media import build_carrier_fbx

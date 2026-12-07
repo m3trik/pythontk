@@ -97,6 +97,9 @@ class FbxWriter(object):
 
     VERSION = FBX_VERSION
     TICKS_PER_SECOND = FBX_TICKS_PER_SECOND
+    #: The width, in the file's units, of an orthographic view whose
+    #: ``OrthoZoom`` is 1: the FBX SDK's.
+    ZOOM_WIDTH = 30.0
 
     # ------------------------------------------------------------ typed values
     @staticmethod

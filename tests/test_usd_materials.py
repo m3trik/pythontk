@@ -187,6 +187,19 @@ class TestRoundTrip(_Close):
         self.assertJsonClose(_resolved(got), _resolved(DOCUMENT))
         self.assertEqual(got["extensionsUsed"], DOCUMENT["extensionsUsed"])
 
+    def test_an_opacity_is_stated_as_coverage(self):
+        # glTF's alpha is how much of the surface is there. USD's own default reads an opacity as glass, which keeps its
+        # highlights where it is clear.
+        from pxr import Usd
+
+        UsdMaterials.write(self.path, DOCUMENT, uv_sets=("st", "lightmap"))
+        stage = Usd.Stage.Open(self.path)
+        modes = {m["name"]: stage.GetAttributeAtPath(f"/root/mtl/{m['name']}/surface.inputs:opacityMode") for m in DOCUMENT["materials"]}
+        self.assertEqual(
+            {name: mode.Get() if mode else None for name, mode in modes.items()},
+            {"painted_metal": "presence", "glass": "presence", "screen": None, "clear_but_blended": "presence"},
+        )
+
     def test_the_network_is_what_a_usd_reader_takes(self):
         from pxr import Usd, UsdShade
 
@@ -223,6 +236,26 @@ class TestRoundTrip(_Close):
         self.assertEqual(str(bound.GetPath()), "/root/Looks/painted_metal")
         self.assertFalse(stage.GetPrimAtPath("/root/Looks/painted_metal/Principled_BSDF"))
         self.assertTrue(bound.ComputeSurfaceSource()[0].GetInput("diffuseColor").HasConnectedSource())
+
+    def test_every_prim_of_a_materials_name_is_written(self):
+        """A host may write one material under each root that wears it. Only the
+        last was written, so a mesh bound to another kept the host's values.
+        Fixed: 2026-12-07."""
+        from pxr import Usd, UsdGeom, UsdShade
+
+        stage = Usd.Stage.Open(self.path)
+        for root in ("a", "b"):
+            mesh = UsdGeom.Mesh.Define(stage, f"/root/{root}/body")
+            host = UsdShade.Material.Define(stage, f"/root/{root}/mtl/painted_metal")
+            UsdShade.MaterialBindingAPI.Apply(mesh.GetPrim()).Bind(host)
+        stage.GetRootLayer().Save()
+        with self.assertNoLogs("pythontk.file_utils.usd.materials", "WARNING"):
+            written = UsdMaterials.write(self.path, DOCUMENT, only_existing=True)
+        self.assertEqual(written, {"painted_metal": "/root/a/mtl/painted_metal"})  # the first of them
+        stage = Usd.Stage.Open(self.path)
+        for root in ("a", "b"):
+            bound, _ = UsdShade.MaterialBindingAPI(stage.GetPrimAtPath(f"/root/{root}/body")).ComputeBoundMaterial()
+            self.assertTrue(bound.ComputeSurfaceSource()[0], root)
 
     def test_a_write_reaches_the_file_on_disk_when_this_session_holds_the_layer(self):
         """A host re-exported the layer while this process held its last read:

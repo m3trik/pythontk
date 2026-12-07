@@ -258,6 +258,162 @@ class TestSkinningMethods(unittest.TestCase):
 
 
 @unittest.skipUnless(_HAVE, "pxr is not importable (pythontk[usd])")
+class TestNumberUvSets(unittest.TestCase):
+    """USD keeps a mesh's primvars in no order, so a reader tells its UV sets apart by name: ``st``, ``st1``, ``st2``
+    (a second set named ``lightmap`` reached one that knows the sets by those names on no mesh, 2026-12-07)."""
+
+    @classmethod
+    def setUpClass(cls):
+        from pxr import Gf, Sdf, Usd, UsdGeom, UsdShade
+
+        cls.path = os.path.join(_out_dir("uv_sets"), "room.usda")
+        stage = Usd.Stage.CreateNew(cls.path)
+        st = Sdf.ValueTypeNames.TexCoord2fArray
+
+        def mesh(name, sets):
+            prim = UsdGeom.Mesh.Define(stage, f"/room/{name}")
+            api = UsdGeom.PrimvarsAPI(prim)
+            for uv_set, u in sets.items():
+                held = api.CreatePrimvar(uv_set, st, UsdGeom.Tokens.faceVarying)
+                held.Set([Gf.Vec2f(u, 0.0)])
+                held.SetIndices([0, 0, 0])
+            api.CreatePrimvar("weight", Sdf.ValueTypeNames.FloatArray).Set([1.0])
+
+        mesh("one", {"st": 0.0})
+        mesh("wall", {"st": 0.0, "lightmap": 1.0})
+        mesh("crate", {"a": 2.0, "b": 0.0, "st1": 1.0})
+        mesh("own", {"lightmap": 1.0, "map1": 0.0})  # in no order given: the first set by the name it goes by
+        mesh("taken", {"st": 0.0, "lightmap": 1.0})
+        UsdGeom.PrimvarsAPI(stage.GetPrimAtPath("/room/taken")).CreatePrimvar("st1", Sdf.ValueTypeNames.FloatArray).Set([7.0])
+        for material, varname in (("lit", "lightmap"), ("plain", "st")):
+            UsdShade.Material.Define(stage, f"/room/mtl/{material}")
+            reader = UsdShade.Shader.Define(stage, f"/room/mtl/{material}/uv")
+            reader.CreateInput("varname", Sdf.ValueTypeNames.String).Set(varname)
+        shared = UsdShade.Material.Define(stage, "/room/mtl/shared")
+        held = shared.CreateInput("map:varname", Sdf.ValueTypeNames.String)
+        held.Set("lightmap")
+        for reader in ("uv", "uv2"):
+            UsdShade.Shader.Define(stage, f"/room/mtl/shared/{reader}").CreateInput("varname", Sdf.ValueTypeNames.String).ConnectToSource(held)
+        stage.GetRootLayer().Save()
+        cls.named = UsdLayers.number_uv_sets(cls.path, [["st", "lightmap"], ["b", "st1", "a"]])
+
+    def _sets(self, name):
+        from pxr import Usd, UsdGeom
+
+        stage = Usd.Stage.Open(self.path)
+        held = UsdGeom.PrimvarsAPI(stage.GetPrimAtPath(f"/room/{name}")).GetPrimvars()
+        return {p.GetPrimvarName(): (p.Get()[0][0], list(p.GetIndices()), str(p.GetInterpolation())) for p in held if p.GetTypeName().role == "TextureCoordinate"}
+
+    def test_each_mesh_names_its_sets_in_their_order_with_their_indices(self):
+        def stands(*firsts):
+            return {f"st{n or ''}": (float(u), [0, 0, 0], "faceVarying") for n, u in enumerate(firsts)}
+
+        self.assertEqual(self._sets("one"), stands(0))
+        self.assertEqual(self._sets("wall"), stands(0, 1))
+        self.assertEqual(self._sets("crate"), stands(0, 1, 2))  # st1 was the second there, and stays it
+        self.assertEqual(self._sets("own"), stands(0, 1))
+        self.assertEqual(self.named, 3)
+
+    def test_a_material_reads_the_set_under_its_new_name(self):
+        from pxr import Usd
+
+        stage = Usd.Stage.Open(self.path)
+        for material, expected in (("lit", "st1"), ("plain", "st")):
+            self.assertEqual(stage.GetAttributeAtPath(f"/room/mtl/{material}/uv.inputs:varname").Get(), expected)
+
+    def test_a_name_a_material_holds_for_its_readers_follows(self):
+        from pxr import Usd
+
+        stage = Usd.Stage.Open(self.path)
+        self.assertEqual(stage.GetAttributeAtPath("/room/mtl/shared.inputs:map:varname").Get(), "st1")
+        self.assertIsNone(stage.GetAttributeAtPath("/room/mtl/shared/uv.inputs:varname").Get())
+
+    def test_a_mesh_whose_name_for_a_set_is_another_primvars_keeps_its_own(self):
+        from pxr import Usd, UsdGeom
+
+        self.assertEqual({name: held[0] for name, held in self._sets("taken").items()}, {"st": 0.0, "lightmap": 1.0})
+        stage = Usd.Stage.Open(self.path)
+        api = UsdGeom.PrimvarsAPI(stage.GetPrimAtPath("/room/taken"))
+        self.assertEqual(list(api.GetPrimvar("st1").Get()), [7.0])
+
+    def test_named_already_it_changes_nothing(self):
+        with open(self.path, "rb") as f:
+            before = f.read()
+        self.assertEqual(UsdLayers.number_uv_sets(self.path), 0)
+        with open(self.path, "rb") as f:
+            self.assertEqual(f.read(), before)
+
+
+@unittest.skipUnless(_HAVE, "pxr is not importable (pythontk[usd])")
+class TestDocument(unittest.TestCase):
+    """A JSON document in a layer's own ``customLayerData``, under a name.
+    Added: 2026-12-06"""
+
+    def setUp(self):
+        self.out = _out_dir("document")
+        self.addCleanup(shutil.rmtree, self.out, ignore_errors=True)
+
+    def _layer(self, name):
+        from pxr import Sdf
+
+        path = os.path.join(self.out, name)
+        layer = Sdf.Layer.CreateNew(path)
+        layer.customLayerData = {"copyright": "someone"}
+        layer.Save()
+        return path
+
+    def test_every_layer_format_holds_it_beside_its_own_data(self):
+        from pxr import Sdf
+
+        for name in ("text.usda", "crate.usdc", "either.usd"):
+            with self.subTest(name):
+                path = self._layer(name)
+                self.assertIsNone(UsdLayers.document(path, "transfer"))
+                data = {"scene": {"fps": 24.0}, "instances": []}
+                UsdLayers.set_document(path, "transfer", data)
+                self.assertEqual(UsdLayers.document(path, "transfer"), data)
+                held = dict(Sdf.Layer.FindOrOpen(path).customLayerData)
+                self.assertEqual(held["copyright"], "someone")
+
+    def test_a_layer_another_writer_replaced_is_read_as_it_is_now(self):
+        from pxr import Sdf
+
+        path = self._layer("held.usda")
+        kept = Sdf.Layer.FindOrOpen(path)  # this session holds it
+        with open(path, "w") as fh:
+            fh.write('#usda 1.0\n(\n    customLayerData = {\n        string transfer = "[7]"\n    }\n)\n')
+        self.assertEqual(UsdLayers.document(path, "transfer"), [7])
+        self.assertIsNotNone(kept)
+
+    def test_reading_a_layer_leaves_the_sessions_unsaved_edits(self):
+        """The layer may be open in the session and edited: reading what the file
+        says threw the edits away. Fixed: 2026-12-07."""
+        from pxr import Sdf
+
+        path = self._layer("edited.usda")
+        UsdLayers.set_document(path, "transfer", [7])
+        layer = Sdf.Layer.FindOrOpen(path)
+        layer.comment = "not saved yet"
+        self.assertEqual(UsdLayers.document(path, "transfer"), [7])
+        self.assertEqual(layer.comment, "not saved yet")
+        self.assertTrue(layer.dirty)
+
+    def test_what_cannot_be_held_is_refused_and_nothing_is_written(self):
+        path = self._layer("layer.usda")
+        with self.assertRaises(TypeError):
+            UsdLayers.set_document(path, "transfer", {"a": object()})
+        self.assertIsNone(UsdLayers.document(path, "transfer"))
+        with self.assertRaises(ValueError):
+            UsdLayers.document(os.path.join(self.out, "absent.usda"), "transfer")
+        from pxr import Sdf, UsdUtils
+
+        package = os.path.join(self.out, "package.usdz")
+        self.assertTrue(UsdUtils.CreateNewUsdzPackage(Sdf.AssetPath(path), package))
+        with self.assertRaises(ValueError):
+            UsdLayers.set_document(package, "transfer", {})
+
+
+@unittest.skipUnless(_HAVE, "pxr is not importable (pythontk[usd])")
 class TestAuthorRecords(unittest.TestCase):
     """Records written on a prim, one JSON text each in ``userProperties:<key>``:
     what an FBX holds as the node's user properties. (The read that applies

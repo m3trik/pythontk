@@ -525,7 +525,7 @@ class _Fbx2Gltf:
                 # Ahead of every pass that reads a key: the converter bakes
                 # each node's local matrix and decomposes it, and a degenerate
                 # one (a zero scale) comes out a NaN rotation glTF forbids.
-                self._clip_planes_in_meters(edit)
+                self._state_lenses(edit, src_abs)
                 try:
                     self._mc.fix_glb_nonfinite_keys(edit)
                 except Exception as exc:  # noqa: BLE001
@@ -583,16 +583,45 @@ class _Fbx2Gltf:
         return dst_abs
 
     @staticmethod
-    def _clip_planes_in_meters(edit: "GlbEdit") -> None:
-        """Each camera's near and far planes in meters, as glTF has them: the
-        converter brings a file of any unit to centimeters, then scales every
-        position to meters and leaves these."""
-        for camera in edit.gltf.get("cameras") or []:
+    def _state_lenses(edit: "GlbEdit", src: str) -> None:
+        """Each camera of *edit*, converted from the FBX *src*, as glTF states
+        one. The converter brings a file of any unit to centimeters, then
+        scales every position to meters and leaves the near and far planes. An
+        orthographic view's it swaps too, and it states that view's size as
+        the file's zoom, on both axes: glTF's are the view's half-width
+        (``FbxWriter.ZOOM_WIDTH`` a zoom) and, by the film's aspect, its
+        half-height. The aspect is read off *src*, for such a view alone."""
+        from pythontk.file_utils.mesh_convert._fbx_writer import FbxWriter
+        from pythontk.file_utils.mesh_convert.fbx_file import FbxFile
+
+        cameras = edit.gltf.get("cameras") or []
+        edit.dirty = edit.dirty or bool(cameras)
+        flat: Dict[int, Dict[str, Any]] = {}
+        for index, camera in enumerate(cameras):
             lens = camera.get(camera.get("type")) or {}
-            for plane in ("znear", "zfar"):
-                if plane in lens:
-                    lens[plane] *= 0.01
-                    edit.dirty = True
+            planes = {p: lens[p] * 0.01 for p in ("znear", "zfar") if p in lens}
+            if camera.get("type") == "orthographic":
+                flat[index] = lens
+                if len(planes) == 2:
+                    planes = dict(zip(("znear", "zfar"), sorted(planes.values())))
+            lens.update(planes)
+        if not flat:
+            return
+        try:
+            aspects = FbxFile.load(src, raw_payloads=False).film_aspects()
+        except (OSError, ValueError) as exc:  # a text FBX: the view stays square
+            logger.warning("An orthographic camera's height is its width: %s", exc)
+            aspects = {}
+        nodes = edit.gltf.get("nodes") or []
+        # The converter holds a camera on a node of its own, under the camera's.
+        above = {child: i for i, node in enumerate(nodes) for child in node.get("children") or []}
+        for i, node in enumerate(nodes):
+            lens = flat.pop(node.get("camera"), None)
+            if lens is None:
+                continue
+            names = [node.get("name"), nodes[above[i]].get("name") if i in above else None]
+            lens["xmag"] *= FbxWriter.ZOOM_WIDTH * 0.01 / 2.0
+            lens["ymag"] = lens["xmag"] / next((aspects[n] for n in names if aspects.get(n)), 1.0)
 
     def _remove_glb_nodes(self, gltf: Dict[str, Any], doomed: Set[int]) -> List[str]:
         """Remove the nodes at the indices *doomed* names from *gltf*, every

@@ -52,7 +52,7 @@ import numpy as np
 
 from pythontk.core_utils.engines.scene_export.scene_records import SceneRecords
 from pythontk.core_utils.engines.scene_export.scene_store import SceneStoreBase
-from pythontk.file_utils.mesh_convert._usd_motion import Shapes, Skin, _UsdMotion, _UsdSkeletons
+from pythontk.file_utils.mesh_convert._usd_motion import Skin, _UsdMotion, _UsdSkeletons
 from pythontk.file_utils.mesh_convert.glb.edit import GlbEdit
 from pythontk.math_utils.quaternion import Quaternion
 
@@ -87,10 +87,15 @@ class _UsdToGlb:
         return np.repeat(values[:1], len(indices), axis=0)
 
     @staticmethod
-    def _triangles(counts: np.ndarray, left_handed: bool) -> Tuple[np.ndarray, np.ndarray]:
-        """``(corners (T, 3), face of each)``: each polygon fanned into
-        triangles of face-vertex corner indices, wound as glTF reads front
-        faces (counter-clockwise); a polygon of fewer than three is dropped."""
+    def _triangles(
+        points: np.ndarray, counts: np.ndarray, indices: np.ndarray, left_handed: bool
+    ) -> Tuple[np.ndarray, np.ndarray]:
+        """``(corners (T, 3), face of each)``: each polygon as triangles of
+        face-vertex corner indices -- its fan, or the triangles a concave one
+        is (``Polyline.concave_faces``) -- wound as glTF reads front faces
+        (counter-clockwise); a polygon of fewer than three is dropped."""
+        from pythontk.geo_utils.polyline import Polyline
+
         starts = np.cumsum(counts) - counts
         fans = np.maximum(counts - 2, 0)
         face = np.repeat(np.arange(len(counts)), fans)
@@ -98,9 +103,11 @@ class _UsdToGlb:
             return np.zeros((0, 3), np.int64), face
         k = np.arange(len(face)) - np.repeat(np.cumsum(fans) - fans, fans) + 1
         a = starts[face]
-        b, c = a + k, a + k + 1
-        corners = np.stack([a, c, b] if left_handed else [a, b, c], axis=1)
-        return corners, face
+        corners = np.stack([a, a + k, a + k + 1], axis=1)
+        first = np.cumsum(fans) - fans
+        for concave, triangles in Polyline.concave_faces(points, counts, indices).items():
+            corners[first[concave] : first[concave] + len(triangles)] = starts[concave] + np.array(triangles)
+        return corners[:, ::-1] if left_handed else corners, face
 
     @staticmethod
     def _at(attr, read: Optional[Dict[str, Dict[str, None]]] = None):
@@ -257,17 +264,31 @@ class _UsdToGlb:
                 fh.write(raw)
         return copy
 
+    #: What a mesh prim is named where it is its transform's shape and no
+    #: object of its own, where it is the transform's one child; lower case.
+    _SHAPE_NAMES = ("mesh", "geom", "geometry", "shape")
+
     @classmethod
     def _folded(cls, prim, children) -> Any:
-        """The mesh a transform holding nothing else carries -- its one child,
+        """The mesh among the transform's *children* that is its shape --
         unmoved, always shown and childless -- written as the transform's own
         (glTF's node holds its mesh; USD's asset structure puts it a level
-        below), or None."""
+        below), or None. A shape is named for its transform, or, where it is the
+        transform's one child, by a word for one (:attr:`_SHAPE_NAMES`): a mesh
+        with a name of its own is an object of the scene, which a record or a
+        person finds by it."""
         from pxr import UsdGeom
 
-        if len(children) != 1 or not prim.IsA(UsdGeom.Xformable) or prim.IsA(UsdGeom.Mesh):
+        if not prim.IsA(UsdGeom.Xformable) or prim.IsA(UsdGeom.Mesh):
             return None
-        child = children[0]
+        holder = prim.GetName()
+        stem = holder.rstrip("0123456789")
+        named = (f"{holder}Shape", f"{stem}Shape{holder[len(stem):]}", holder)  # "pCube1": "pCubeShape1"
+        child = next((c for name in named for c in children if c.GetName() == name), None)
+        if child is None and len(children) == 1 and children[0].GetName().lower() in cls._SHAPE_NAMES:
+            child = children[0]
+        if child is None:
+            return None
         # Its material subsets and blend shapes are the mesh's own; anything
         # that can be drawn or hold something under it is content.
         if not child.IsA(UsdGeom.Mesh) or any(
@@ -282,17 +303,20 @@ class _UsdToGlb:
 
     @classmethod
     def _uv_sets_of(cls, meshes: Sequence[Any]) -> List[str]:
-        """The texture-coordinate primvars the mesh prims hold, ``st`` first:
-        ``TEXCOORD_n`` is the n-th, and the materials' readers are read in the
-        same order (``UsdMaterials.read``'s *uv_sets*)."""
+        """The texture-coordinate primvars the mesh prims hold, the first set
+        first (``UsdLayers.uv_set_order``): ``TEXCOORD_n`` is the n-th, and the
+        materials' readers are read in the same order (``UsdMaterials.read``'s
+        *uv_sets*)."""
         from pxr import Sdf, UsdGeom
+
+        from pythontk.file_utils.usd.layers import UsdLayers
 
         found = set()
         for mesh in meshes:
             for primvar in UsdGeom.PrimvarsAPI(mesh).GetPrimvars():
                 if primvar.GetTypeName() in (Sdf.ValueTypeNames.TexCoord2fArray, Sdf.ValueTypeNames.Float2Array):
                     found.add(primvar.GetPrimvarName())
-        return sorted(found, key=lambda n: (n != "st", n))
+        return UsdLayers.uv_set_order(found)
 
     @classmethod
     def _parts(
@@ -321,7 +345,7 @@ class _UsdToGlb:
         if not len(points) or not len(counts):
             return []
         left = get(mesh.GetOrientationAttr()) == UsdGeom.Tokens.leftHanded
-        corners, face_of = cls._triangles(counts, left)
+        corners, face_of = cls._triangles(points, counts, indices, left)
         holes = np.array(get(mesh.GetHoleIndicesAttr()) or [], np.int64)
         if len(holes):
             drawn = ~np.isin(face_of, holes)
@@ -389,6 +413,46 @@ class _UsdToGlb:
             except OSError as error:
                 logger.warning(f"usd_to_glb: {error}")
                 return None
+
+        return pack
+
+    @classmethod
+    def _alpha_packer(cls, folder: str):
+        """``UsdMaterials.read_material``'s *pack_alpha*: the color map (white
+        for a plain color) with the opacity map's channel as its alpha (solid
+        with no map), written as a PNG in *folder*; None when one cannot be
+        read, which is said, and for a color solid already."""
+
+        def pack(color: Optional[str], opacity: Optional[str], channel: str, scale: float, bias: float) -> Optional[str]:
+            from PIL import Image
+
+            from pythontk.img_utils._img_utils import ImgUtils
+
+            stem = os.path.splitext(os.path.basename((color or opacity).rstrip("]").rsplit("[", 1)[-1]))[0]
+            key = hashlib.sha1(repr((color, opacity, channel, scale, bias)).encode("utf-8")).hexdigest()[:8]
+            path = os.path.join(folder, f"{stem}_{key}_alpha.png")
+            if os.path.isfile(path):
+                return path
+            source = opacity or color
+            try:
+                with ImgUtils.allow_large_images(), Image.open(cls._asset_file(source, folder) or source) as held:
+                    solid = "A" not in held.getbands() and "transparency" not in held.info
+                    if opacity is None and solid:
+                        return None
+                    if opacity is None or (channel == "a" and solid):
+                        alpha = Image.new("L", held.size, 255)
+                    elif len(held.getbands()) < 3 and channel != "a":
+                        alpha = ImgUtils.ensure_image(held).convert("L")  # a gray map's one channel
+                    else:
+                        alpha = held.convert("RGBA").getchannel(channel.upper())
+                if (scale, bias) != (1.0, 0.0):
+                    alpha = alpha.point(lambda v: v * scale + bias * 255.0)
+                white = Image.new("RGB", alpha.size, (255, 255, 255)) if color is None else None
+                ImgUtils.pack_channel_into_alpha(white or cls._asset_file(color, folder) or color, alpha, path)
+            except OSError as error:
+                logger.warning(f"usd_to_glb: {error}")
+                return None
+            return path
 
         return pack
 
@@ -469,6 +533,7 @@ class _UsdToGlb:
         self._lods = lods
         self._work = work
         self._pack = self._packer(work)
+        self._pack_alpha = self._alpha_packer(work)
         self._predicate = Usd.TraverseInstanceProxies(Usd.PrimDefaultPredicate)
         shots, _refusal = SceneRecords.accepted(SceneRecords.SHOTS, records.get(SceneRecords.SHOTS.key))
         self._motion = _UsdMotion(stage, _UsdMotion.takes_of(stage, shots, mc.DEFAULT_CLIP_NAME))
@@ -586,7 +651,7 @@ class _UsdToGlb:
             return sides[key]
         path = self._where(prim)
         if path not in self._looks:
-            index = UsdMaterials.read_material(prim, document, self._uv_sets, resolve=True, pack=self._pack)
+            index = UsdMaterials.read_material(prim, document, self._uv_sets, resolve=True, pack=self._pack, pack_alpha=self._pack_alpha)
             self._looks[path] = (index, bool(index is not None and document["materials"][index].get("doubleSided")))
             if index is not None:
                 self._unworn[path] = index
@@ -755,7 +820,7 @@ class _UsdToGlb:
             self._place_mesh(node, index, shape)
             if shape is not prim:
                 extras = {**self._extras(shape), **extras}
-                children = []
+                children = [c for c in children if c != shape]
         if prim.IsA(UsdGeom.Camera):
             node["camera"] = self._camera(prim)
         if extras:
@@ -773,13 +838,14 @@ class _UsdToGlb:
         conform = self._conform if parent is None else None
         rests = self._skeletons.rests(query)
         topology = query.GetTopology()
+        moves = self._motion.moves_joints(query)
         nodes: List[int] = []
         for number, joint in enumerate(query.GetJointOrder()):
             above = topology.GetParent(number)
             if above < 0 and conform is not None:
                 rests[number] = conform @ rests[number]
             node: Dict[str, Any] = {"name": str(joint).rsplit("/", 1)[-1]}
-            self._pose(node, rests[number], moves=True)
+            self._pose(node, rests[number], moves)
             nodes.append(self._append(node, parent if above < 0 else nodes[above], f"{prim.GetPath()} {joint}"))
         self._joints[str(prim.GetPath())] = nodes
         self._motion.add_joints(nodes, query, rests, conform)
@@ -976,6 +1042,11 @@ class _UsdToGlb:
             )
         if self._skeletons.dual:
             said.append(f"skins by dual quaternions ({few(self._skeletons.dual)}): a glTF skin is linear, so a twisted joint pinches")
+        if self._skeletons.trimmed:
+            said.append(
+                f"has points more than four joints hold ({few(self._skeletons.trimmed)}): each keeps its strongest four, "
+                "what a glTF reader reads"
+            )
         if self._skeletons.inbetweens:
             said.append(f"has in-between shapes ({few(self._skeletons.inbetweens)}), not carried: a glTF target is one shape")
         for line in said:

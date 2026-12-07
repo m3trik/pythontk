@@ -2299,6 +2299,80 @@ class FbxMedia(_FbxMediaInternal):
         return None
 
     @classmethod
+    def _head_document(cls, roots: Iterable[_Record], key: str) -> Optional[Any]:
+        """The JSON document the header's ``SceneInfo`` holds under *key*, parsed; ``None`` where it holds none."""
+        props = cls._scene_info(roots)
+        for row in props.children if props is not None else ():
+            head = cls._scalars(row)
+            if len(head) < 5 or head[0] != key.encode() or not isinstance(head[4], bytes):
+                continue
+            try:
+                return json.loads(head[4].decode("utf-8"))
+            except (ValueError, UnicodeDecodeError):
+                continue
+        return None
+
+    @classmethod
+    def _put_head_document(cls, props: _Record, key: str, text: bytes, hlen: int) -> bool:
+        """Hold *text* under *key* among the rows of ``SceneInfo`` (*props*), once; whether that changes them."""
+        name = key.encode()
+        rows = [r for r in props.children if cls._scalars(r)[:1] == [name]]
+        held = cls._scalars(rows[0]) if len(rows) == 1 else []
+        if len(held) >= 5 and held[4] == text:
+            return False
+        s = cls._pack_string
+        props.children[:] = [r for r in props.children if r not in rows]
+        props.children.append(
+            cls._new_record(b"P", (s(name), s(b"KString"), s(b""), s(b"U"), s(text)), (), hlen)
+        )
+        return True
+
+    @classmethod
+    def document(cls, path: str, key: str) -> Optional[Any]:
+        """The JSON document at the head of the FBX under *key* (:meth:`set_document`), parsed; ``None`` where it holds none.
+
+        Raises:
+            ValueError: *path* is not a binary FBX this reader can parse.
+        """
+        with (
+            open(path, "rb") as fh,
+            mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ) as buf,
+        ):
+            return cls._head_document(cls._load(buf)[1], key)
+
+    @classmethod
+    def set_document(cls, src: str, key: str, data: Any, dst: Optional[str] = None) -> bool:
+        """Write *data* as JSON text at the head of the FBX, under *key*: a
+        property of the header's ``SceneInfo``, which an importer reads past
+        (measured on three, with a 20 MB document), so nothing of it
+        lands in a scene. Written only when that changes the file.
+
+        Returns:
+            False for a header that states no ``SceneInfo`` (the file is left
+            as it was), else True.
+
+        Raises:
+            TypeError: *data* is no JSON value; nothing was written.
+            ValueError: *src* is not a binary FBX this writer can re-emit.
+        """
+        text = json.dumps(data).encode("utf-8")
+        with (
+            open(src, "rb") as fh,
+            mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ) as buf,
+        ):
+            version, roots, footer_id, magic = cls._load(buf)
+            props = cls._scene_info(roots)
+            if props is None:
+                return False
+            changed = cls._put_head_document(props, key, text, cls._header_fmt(version >= 7500)[1])
+            target = dst or src
+            if not changed and target == src:
+                return True
+            part = cls._write_part(target, version, roots, footer_id, magic)
+        cls._promote(part, target)
+        return True
+
+    @classmethod
     def note(cls, path: str) -> Optional[Dict[str, Any]]:
         """The note the FBX holds (``HandoffRecord``): the header's
         ``SceneInfo`` property of its name, else -- a file written before the
@@ -2314,17 +2388,9 @@ class FbxMedia(_FbxMediaInternal):
             mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ) as buf,
         ):
             _version, roots, _fid, _magic = cls._load(buf)
-            props = cls._scene_info(roots)
-            for row in props.children if props is not None else ():
-                head = cls._scalars(row)
-                if len(head) < 5 or head[0] != key.encode() or not isinstance(head[4], bytes):
-                    continue
-                try:
-                    found = json.loads(head[4].decode("utf-8"))
-                except (ValueError, UnicodeDecodeError):
-                    continue
-                if isinstance(found, dict):
-                    return found
+            found = cls._head_document(roots, key)
+            if isinstance(found, dict):
+                return found
             held = cls._applied_channel(roots, key)
         return held[1] if held is not None and isinstance(held[1], dict) else None
 
@@ -2380,21 +2446,8 @@ class FbxMedia(_FbxMediaInternal):
                     cls._replace_prop(found[0], 4, cls._pack_string(text))
             else:
                 where = "header"
-                rows = [r for r in props.children if cls._scalars(r)[:1] == [key]]
-                changed = not (
-                    len(rows) == 1
-                    and len(cls._scalars(rows[0])) >= 5
-                    and cls._scalars(rows[0])[4] == text
-                )
-                if changed:
-                    s = cls._pack_string
-                    hlen = cls._header_fmt(version >= 7500)[1]
-                    props.children[:] = [r for r in props.children if r not in rows]
-                    props.children.append(
-                        cls._new_record(
-                            b"P", (s(key), s(b"KString"), s(b""), s(b"U"), s(text)), (), hlen
-                        )
-                    )
+                hlen = cls._header_fmt(version >= 7500)[1]
+                changed = cls._put_head_document(props, SceneRecords.HANDOFF.key, text, hlen)
                 for name, model in cls._models(roots):
                     if not SceneStoreBase.is_carrier(name):
                         continue
@@ -3169,6 +3222,41 @@ class FbxMedia(_FbxMediaInternal):
         return filled
 
     @classmethod
+    def _sole_media(
+        cls, roots: List[_Record], graph: Mapping[str, Any], textures: set
+    ) -> Tuple[set, List[str]]:
+        """The ``Video`` objects only *textures* sample, and the file names of
+        those holding bytes (sorted): what leaves with them.
+
+        The SDK embeds a file's bytes once, in the first ``Video`` naming it: a
+        file a kept ``Video`` names (another texture's) or a record names (a
+        probe plugged into a slot) may ride here alone, so its ``Video`` stays,
+        wired to nothing.
+        """
+        owners = graph["owners"]
+        videos = {
+            graph["id_of"][id(record)]: record
+            for root in roots
+            if root.name == b"Objects"
+            for record in root.children
+            if record.name == b"Video" and id(record) in graph["id_of"]
+        }
+        sole = {oid for oid in videos if owners.get(oid) and owners[oid] <= textures}
+        held = {name.casefold() for name in cls._dependency_names(roots)}
+        held |= {
+            cls._video_file(record).casefold()
+            for oid, record in videos.items()
+            if oid not in sole
+        }
+        held.discard("")
+        media = {oid for oid in sole if cls._video_file(videos[oid]).casefold() not in held}
+        going = {id(child) for oid in media for child in videos[oid].children}
+        names = sorted(
+            name for name, content in cls._video_records(roots) if id(content) in going
+        )
+        return media, names
+
+    @classmethod
     def drop_host_lighting_media(
         cls, src: str, dst: Optional[str] = None
     ) -> Dict[str, Any]:
@@ -3210,7 +3298,7 @@ class FbxMedia(_FbxMediaInternal):
             if objects is None or connections is None:
                 return report
             graph = cls._model_graph(objects, connections)
-            kinds, owners = graph["kinds"], graph["owners"]
+            kinds = graph["kinds"]
             slots: Dict[int, List[Optional[bytes]]] = {}
             for _record, row in graph["rows"]:
                 if len(row) >= 3 and kinds.get(row[1]) == b"Texture":
@@ -3223,35 +3311,7 @@ class FbxMedia(_FbxMediaInternal):
             }
             if not doomed:
                 return report
-            videos = {
-                graph["id_of"][id(record)]: record
-                for record in objects.children
-                if record.name == b"Video" and id(record) in graph["id_of"]
-            }
-            # The SDK embeds a file's bytes once, in the first Video naming it:
-            # a file a kept Video names (a user's texture on the same file) or
-            # a record names (a probe plugged into a slot) may ride here
-            # alone, so its Video stays, wired to nothing.
-            held = {name.casefold() for name in cls._dependency_names(roots)}
-            held |= {
-                cls._video_file(record).casefold()
-                for oid, record in videos.items()
-                if not (owners.get(oid) and owners[oid] <= doomed)
-            }
-            held.discard("")
-            media = {
-                oid
-                for oid, record in videos.items()
-                if owners.get(oid)
-                and owners[oid] <= doomed
-                and cls._video_file(record).casefold() not in held
-            }
-            going = {id(child) for oid in media for child in videos[oid].children}
-            report["media"] = sorted(
-                name
-                for name, content in cls._video_records(roots)
-                if id(content) in going
-            )
+            media, report["media"] = cls._sole_media(roots, graph, doomed)
             counts = cls._remove_objects(
                 sections, graph, doomed | media, cls._header_fmt(version >= 7500)[1]
             )
@@ -3260,6 +3320,157 @@ class FbxMedia(_FbxMediaInternal):
             part = cls._write_part(target, version, roots, footer_id, magic)
         cls._promote(part, target)
         return report
+
+    #: The objects a material is made of beside its textures: a hardware
+    #: shader's binding to its effect (what a DCC writes for a shader of its own).
+    SHADER_OBJECTS = (b"Implementation", b"BindingTable", b"BindingOperator")
+
+    @classmethod
+    def drop_materials(cls, src: str, dst: Optional[str] = None) -> Dict[str, Any]:
+        """Remove every material, with what only materials use: the geometry alone.
+
+        For a producer whose FBX writer cannot leave materials out: it exports
+        the objects themselves, so each keeps the name the scene's records join
+        it by, and this takes the shading out of the file. Each material goes
+        with its textures, its shader's bindings, the curves that animate any
+        of them and the media nothing else names (:meth:`_sole_media`: a
+        lightmap a record names stays); each mesh loses its polygons' material
+        indices, which name nothing now; and the carriers lose their
+        ``materials`` record. A texture something else wears (a light's
+        projection) stays.
+
+        Parameters:
+            src: The FBX to read.
+            dst: Where to write; ``None`` rewrites *src* in place.
+
+        Returns:
+            ``{"materials", "textures", "media"}`` -- how many of each went,
+            the media by file name (sorted). When the file has no shading at
+            all it is not written.
+
+        Raises:
+            ValueError: *src* is not a binary FBX this writer can re-emit.
+        """
+        report: Dict[str, Any] = {"materials": 0, "textures": 0, "media": []}
+        with (
+            open(src, "rb") as fh,
+            mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ) as buf,
+        ):
+            version, roots, footer_id, magic = cls._load(buf)
+            sections = {record.name: record for record in roots}
+            objects = sections.get(b"Objects")
+            if objects is None:
+                return report
+            graph = cls._model_graph(objects, sections.get(b"Connections"))
+            kinds, owners = graph["kinds"], graph["owners"]
+            layers = (b"Texture", b"LayeredTexture")
+            shading = {oid for oid, kind in kinds.items() if kind == b"Material"}
+            shading |= {oid for oid, kind in kinds.items() if kind in cls.SHADER_OBJECTS}
+            # A texture sits under its material, or under a layered one that does.
+            grew = True
+            while grew:
+                grew = False
+                for oid, kind in kinds.items():
+                    if kind in layers and oid not in shading and owners.get(oid, set()) <= shading:
+                        shading.add(oid)
+                        grew = True
+            indices = sum(
+                cls._drop_layer_element(record, b"LayerElementMaterial")
+                for record in objects.children
+                if record.name == b"Geometry"
+            )
+            stated = cls._drop_channel(roots, SceneRecords.MATERIALS.key)
+            if not (shading or indices or stated):
+                return report
+            media, report["media"] = cls._sole_media(
+                roots, graph, {oid for oid in shading if kinds[oid] in layers}
+            )
+            counts = cls._remove_objects(
+                sections,
+                graph,
+                cls._owned_closure(graph, shading) | media,
+                cls._header_fmt(version >= 7500)[1],
+            )
+            report["materials"] = counts.get(b"Material", 0)
+            report["textures"] = counts.get(b"Texture", 0)
+            target = dst or src
+            part = cls._write_part(target, version, roots, footer_id, magic)
+        cls._promote(part, target)
+        return report
+
+    @classmethod
+    def rename_materials(cls, src: str, names: Mapping[str, str], dst: Optional[str] = None) -> int:
+        """Give each material *names* lists (``{its name: the new one}``) its new name.
+
+        For a host that keeps a material of its own under a name and hangs a
+        file's material of that name on it. Only the material objects change: a
+        scene record that names one still names it as the scene does.
+
+        Parameters:
+            src: The FBX to read.
+            names: ``{name in the file: new name}``; one the file lacks is passed over.
+            dst: Where to write; ``None`` rewrites *src* in place.
+
+        Returns:
+            How many were renamed. At none the file is not written.
+
+        Raises:
+            ValueError: *src* is not a binary FBX this writer can re-emit.
+        """
+        renamed = 0
+        with (
+            open(src, "rb") as fh,
+            mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ) as buf,
+        ):
+            version, roots, footer_id, magic = cls._load(buf)
+            for record in (child for root in roots if root.name == b"Objects" for child in root.children):
+                if record.name != b"Material":
+                    continue
+                head = cls._scalars(record)
+                old = FbxFile.display_name(head[1]) if len(head) > 1 else None
+                if old in names and names[old] != old:
+                    cls._rename_object(record, old, names[old], b"Material")
+                    renamed += record.replaced is not None
+            if not renamed:
+                return 0
+            target = dst or src
+            part = cls._write_part(target, version, roots, footer_id, magic)
+        cls._promote(part, target)
+        return renamed
+
+    @classmethod
+    def _drop_layer_element(cls, geometry: _Record, kind: bytes) -> bool:
+        """Remove *geometry*'s *kind* layer elements and its layers' entries
+        naming them; whether it had any."""
+        kept = [child for child in geometry.children if child.name != kind]
+        if len(kept) == len(geometry.children):
+            return False
+        geometry.children = kept
+
+        def names_it(entry: _Record) -> bool:
+            return entry.name == b"LayerElement" and any(
+                child.name == b"Type" and cls._scalars(child)[:1] == [kind]
+                for child in entry.children
+            )
+
+        for layer in kept:
+            if layer.name == b"Layer":
+                layer.children = [entry for entry in layer.children if not names_it(entry)]
+        return True
+
+    @classmethod
+    def _drop_channel(cls, roots: Iterable[_Record], key: str) -> bool:
+        """Remove the *key* record from every ``data_export`` carrier; whether
+        one held it."""
+        wanted, found = key.encode("utf-8"), False
+        for name, model in cls._models(roots):
+            if not SceneStoreBase.is_carrier(name):
+                continue
+            for props in (c for c in model.children if c.name == b"Properties70"):
+                kept = [prop for prop in props.children if cls._scalars(prop)[:1] != [wanted]]
+                found = found or len(kept) != len(props.children)
+                props.children = kept
+        return found
 
     # ---- machine paths ----------------------------------------------------
 

@@ -378,6 +378,61 @@ class TestSimplify(unittest.TestCase):
         self.assertEqual(Polyline.simplify(pts, 0.1), [0, 2, 3])
 
 
+class TestTriangulate(unittest.TestCase):
+    """A closed outline as triangles that cover it and nothing else."""
+
+    def _covers(self, points, area, normal=(0, 0, 1)):
+        """*points*' triangles, each wound as the outline, their areas adding to *area*."""
+        triangles = Polyline.triangulate(points)
+        self.assertEqual(len(triangles), len(points) - 2)
+        total = 0.0
+        for triangle in triangles:
+            a, b, c = (points[i] for i in triangle)
+            u, v = [q - p for p, q in zip(a, b)], [q - p for p, q in zip(a, c)]
+            cross = (u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0])
+            signed = sum(x * y for x, y in zip(cross, normal)) / 2.0
+            self.assertGreaterEqual(signed, -1e-9, f"{triangle} is turned over")
+            total += signed
+        self.assertAlmostEqual(total, area, places=6)
+        return triangles
+
+    def test_a_convex_outline_is_its_fan(self):
+        self.assertEqual(self._covers([(0, 0, 0), (2, 0, 0), (2, 1, 0), (0, 1, 0)], 2.0), [(0, 1, 2), (0, 2, 3)])
+        self.assertEqual(Polyline.triangulate([(0, 0, 0), (1, 0, 0), (0, 1, 0)]), [(0, 1, 2)])
+        self.assertEqual(Polyline.triangulate([(0, 0, 0), (1, 0, 0)]), [])
+
+    def test_an_outline_that_turns_inward_leaves_its_notch_open(self):
+        frame = [(0, 0, 0), (4, 0, 0), (4, 4, 0), (0, 4, 0), (1, 3, 0), (3, 3, 0), (3, 1, 0), (1, 1, 0)]
+        self._covers(frame, 9)  # a window frame open at its left
+        for turn in range(len(frame)):
+            with self.subTest(first_corner=turn):
+                self._covers(frame[turn:] + frame[:turn], 9)
+        self._covers([(0, 0, 0), (2, 1, 0), (0, 2, 0), (1, 1, 0)], 1.0)  # an arrowhead
+
+    def test_it_stands_in_any_plane_and_either_way_round(self):
+        frame = [(0, 0), (4, 0), (4, 4), (0, 4), (1, 3), (3, 3), (3, 1), (1, 1)]
+        self._covers([(0, y, z) for y, z in frame], 9, (1, 0, 0))
+        self._covers([(0, y, z) for y, z in reversed(frame)], 9, (-1, 0, 0))
+
+    def test_a_hole_joined_to_the_outline_by_a_cut_stays_a_hole(self):
+        square = [(0, 0, 0), (4, 0, 0), (4, 4, 0), (0, 4, 0)]
+        hole = [(1, 1, 0), (1, 3, 0), (3, 3, 0), (3, 1, 0)]
+        self._covers(square + [square[0]] + hole + [hole[0]], 12)
+
+    def test_the_faces_of_a_mesh_that_turn_inward_are_found_with_their_triangles(self):
+        points = [(0, 0, 0), (2, 0, 0), (2, 2, 0), (0, 2, 0), (0, 0, 1), (2, 1, 1), (0, 2, 1), (1, 1, 1), (1, 0, 0)]
+        # A square, an arrowhead, a triangle, and a square with a point along one edge.
+        counts, indices = [4, 4, 3, 5], [0, 1, 2, 3, 4, 5, 6, 7, 0, 1, 2, 0, 8, 1, 2, 3]
+        found = Polyline.concave_faces(points, counts, indices)
+        self.assertEqual(list(found), [1])
+        self.assertEqual(found[1], Polyline.triangulate(points[4:8]))
+        self.assertEqual(Polyline.concave_faces(points, [3], [0, 1, 2]), {})
+
+    def test_an_outline_of_no_area_still_answers_for_its_corners(self):
+        self.assertEqual(len(Polyline.triangulate([(0, 0, 0), (1, 0, 0), (2, 0, 0), (1, 0, 0), (0.5, 0, 0)])), 3)
+        self.assertEqual(len(Polyline.triangulate([(1, 1, 1)] * 5)), 3)
+
+
 class TestFromPointCloud(unittest.TestCase):
     @staticmethod
     def _tube_cloud(length=10.0, radius=1.0, rings=20, segs=8, axis=0):

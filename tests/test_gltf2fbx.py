@@ -1252,7 +1252,7 @@ class TestEveryTake(_ConvertCase):
         self.assertEqual(self._parent(fbx, "Held"), "Plan")
         self.assertEqual(self._parent(fbx, "Plan_camera"), "Plan")
         plan = attributes[models["Plan_camera"]["props"][0]]
-        self.assertEqual((self._p70(plan, "CameraProjectionType"), self._p70(plan, "OrthoZoom")), ([1], [6.0]))
+        self.assertEqual((self._p70(plan, "CameraProjectionType"), self._p70(plan, "OrthoZoom")), ([1], [20.0]))
 
 
 class TestDeliveredGlb(_ConvertCase):
@@ -1318,6 +1318,39 @@ class TestDeliveredGlb(_ConvertCase):
         note = FbxMedia.note(dst)
         self.assertEqual(note["extras"]["source"], {"application": "a test"})
         self.assertEqual(set(note["records"]), set(held))
+
+    def test_an_integer_beyond_32_bits_is_carried(self):
+        """An FBX ``int`` holds 32 bits and an extra any number: the conversion
+        stopped on one. Fixed: 2026-12-07."""
+        extras = {"small": -5, "most": 2**31 - 1, "uid": 2**40 + 7, "low": -(2**33), "huge": 2**70}
+        b = scene_builder(animated=False)
+        b.gltf["nodes"][0]["extras"] = extras
+        _dst, fbx, _manifest, _report = self._convert(b, records=True)
+        rows = self._child(self._models(fbx)["Root"], "Properties70")["children"]
+        named = {row["props"][0].decode(): row["props"] for row in rows}
+        held = {key: (named[key][1].decode(), named[key][4]) for key in extras}
+        held["huge"] = (held["huge"][0], held["huge"][1].decode())
+        self.assertEqual(
+            held,
+            {
+                "small": ("int", -5),
+                "most": ("int", 2**31 - 1),
+                "uid": ("double", float(2**40 + 7)),
+                "low": ("double", float(-(2**33))),
+                "huge": ("KString", str(2**70)),  # no number of an FBX holds it exactly
+            },
+        )
+
+    def test_it_holds_no_transfer_document_unless_asked(self):
+        """What a host replays after an import is no part of a delivery; a payload
+        for a host holds it. Fixed: 2026-12-07."""
+        from pythontk.core_utils.handoff.manifest import HandoffManifest
+
+        src, _records = self._delivered()
+        for asked, held in (({"records": True}, False), ({}, True), ({"records": True, "manifest": True}, True)):
+            with self.subTest(**asked):
+                dst = MeshConvert.gltf_to_fbx(src, os.path.join(self.dir, "asked.fbx"), overwrite=True, **asked)
+                self.assertEqual(bool(HandoffManifest.read(dst).get(HandoffManifest.MATERIALS)), held)
 
     def test_a_sound_rides_in_the_fbxs_own_slot_as_it_is(self):
         from pythontk.file_utils.mesh_convert.fbx_media import FbxMedia
@@ -1426,6 +1459,31 @@ class TestDeliveredGlb(_ConvertCase):
             self.assertAlmostEqual(got, want, places=4)
         for got, want in zip(reader.world_position(shot), (1.0, 2.0, 3.0)):
             self.assertAlmostEqual(got, want, places=4)
+
+    @unittest.skipUnless(
+        MeshConvert.resolve_binary(required=False, auto_install=False), "FBX2glTF is not installed"
+    )
+    def test_an_orthographic_view_converts_back(self):
+        """FBX2glTF swaps its near and far planes, states its zoom (30 units of
+        the view's width) as half that width, and its height as its width.
+        Added: 2026-12-06"""
+        builder = scene_builder(animated=False)
+        views = [
+            {"xmag": 3.0, "ymag": 2.0, "znear": 0.01, "zfar": 9.0},
+            {"xmag": 0.5, "ymag": 2.0, "znear": 0.1, "zfar": 50.0},
+        ]
+        builder.gltf["cameras"] = [{"type": "orthographic", "orthographic": v} for v in views]
+        nodes = builder.gltf["nodes"]
+        nodes += [{"name": "Plan", "camera": 0}, {"name": "Side", "camera": 1, "children": [len(nodes) + 2]}, {"name": "Held"}]
+        builder.gltf["scenes"][0]["nodes"] += [len(nodes) - 3, len(nodes) - 2]
+        fbx = self._convert(builder)[0]
+        back = MeshConvert.fbx_to_glb(fbx, os.path.join(self.dir, "ortho.glb"))
+        with MeshConvert.open_glb(back) as edit:
+            read = [c["orthographic"] for c in edit.gltf["cameras"]]
+        self.assertEqual(len(read), 2)
+        for got, want in zip(sorted(read, key=lambda v: -v["xmag"]), views):
+            for key, value in want.items():
+                self.assertAlmostEqual(got[key], value, places=4, msg=key)
 
     def test_a_plain_conversion_carries_none_of_it(self):
         from pythontk.file_utils.mesh_convert.fbx_media import FbxMedia

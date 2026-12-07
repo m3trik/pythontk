@@ -165,7 +165,13 @@ class _UsdMotion:
         ops = [op for op in xformable.GetOrderedXformOps() if op.GetAttr().GetNumTimeSamples() > 1]
         kinds = UsdGeom.XformOp
         straight = (kinds.TypeTranslate, kinds.TypeScale)
-        turning = [op.GetAttr() for op in ops if op.GetOpType() not in straight]
+        # A scale around another op that changes is their product, no straight
+        # line either (the ops are listed outermost first).
+        turning = [
+            op.GetAttr()
+            for index, op in enumerate(ops)
+            if op.GetOpType() not in straight or (op.GetOpType() == kinds.TypeScale and index < len(ops) - 1)
+        ]
 
         def turns(a: float, b: float) -> bool:
             return any(attr.Get(a) != attr.Get(b) for attr in turning)
@@ -179,6 +185,11 @@ class _UsdMotion:
                 matrices = conform @ matrices
             self._add_matrices(node, take, self.seconds(codes, take), matrices, rest)
 
+    def moves_joints(self, query: Any) -> bool:
+        """Whether a take moves the joints of *query*, a ``UsdSkel.SkeletonQuery``."""
+        animation = query.GetAnimQuery()
+        return bool(self.takes and animation and animation.JointTransformsMightBeTimeVarying())
+
     def add_joints(
         self, nodes: Sequence[int], query: Any, rests: np.ndarray, conform: Optional[np.ndarray] = None
     ) -> None:
@@ -187,9 +198,9 @@ class _UsdMotion:
         what a root joint with no node above it is under."""
         from pxr import Gf
 
-        animation = query.GetAnimQuery()
-        if not animation or not animation.JointTransformsMightBeTimeVarying():
+        if not self.moves_joints(query):
             return
+        animation = query.GetAnimQuery()
         for take, (lo, hi) in self.takes.items():
             codes = self.codes(animation.GetJointTransformTimeSamplesInInterval(Gf.Interval(lo, hi)), take)
             frames = np.array([np.array(query.ComputeJointLocalTransforms(t), float) for t in codes])  # (N, J, 4, 4)
@@ -293,6 +304,8 @@ class _UsdSkeletons:
         self._shapes: Dict[str, Optional[Shapes]] = {}
         #: Skeletons that skin by dual quaternions, which glTF has no way to say.
         self.dual: Dict[str, None] = {}
+        #: Meshes with a point more joints hold than glTF's one set does.
+        self.trimmed: Dict[str, None] = {}
         #: Blend shapes with in-between shapes, which a morph target has none of.
         self.inbetweens: Dict[str, None] = {}
         for prim in stage.Traverse(predicate):
@@ -363,18 +376,21 @@ class _UsdSkeletons:
         each = target.GetNumInfluencesPerComponent()
         indices = np.array(influences[0], np.int64).reshape(points, each)
         weights = np.clip(np.array(influences[1], float).reshape(points, each), 0.0, None)
-        if each > self.INFLUENCES:  # the strongest glTF's one set holds
-            strongest = np.argsort(-weights, axis=1, kind="stable")[:, : self.INFLUENCES]
-            indices = np.take_along_axis(indices, strongest, axis=1)
-            weights = np.take_along_axis(weights, strongest, axis=1)
-        elif each < self.INFLUENCES:
-            pad = ((0, 0), (0, self.INFLUENCES - each))
-            indices, weights = np.pad(indices, pad), np.pad(weights, pad)
-        for a in range(self.INFLUENCES):  # a joint named twice is one influence
-            for b in range(a + 1, self.INFLUENCES):
+        for a in range(each):  # a joint named twice is one influence
+            for b in range(a + 1, each):
                 twice = (indices[:, a] == indices[:, b]) & (weights[:, b] > 0.0)
                 weights[twice, a] += weights[twice, b]
                 weights[twice, b] = 0.0
+        if each > self.INFLUENCES:  # the strongest glTF's one set holds
+            strongest = np.argsort(-weights, axis=1, kind="stable")[:, : self.INFLUENCES]
+            whole = weights.sum(axis=1)
+            indices = np.take_along_axis(indices, strongest, axis=1)
+            weights = np.take_along_axis(weights, strongest, axis=1)
+            if (whole - weights.sum(axis=1) > 1e-3 * whole).any():
+                self.trimmed[str(prim.GetPath())] = None
+        elif each < self.INFLUENCES:
+            pad = ((0, 0), (0, self.INFLUENCES - each))
+            indices, weights = np.pad(indices, pad), np.pad(weights, pad)
         total = weights.sum(axis=1, keepdims=True)
         bare = total[:, 0] <= 1e-12
         weights[bare, 0] = 1.0  # a point nothing holds stays with the first joint

@@ -472,11 +472,12 @@ class TestExportRun(unittest.TestCase):
                 self.assertNotIn("exclude_audio", remaining)
                 self.assertEqual(notes, [])
 
-    def test_the_rig_helper_row_is_an_fbx_mode(self):
-        """Exclude Rig Helpers edits the written FBX after the write, so it is a
-        mode like Verify The Written File: popped, off for a caller that never
-        names it (``tasks=`` is exact), and inert -- with a note -- on a USD
-        run, which writes no FBX. Added: 2026-09-19"""
+    def test_the_rig_helper_row_is_a_mode_of_every_format(self):
+        """Exclude Rig Helpers edits the written file, so it is a mode like
+        Verify The Written File: popped, and off for a caller that never names
+        it (``tasks=`` is exact). Added: 2026-09-19. A USD run holds it too:
+        it was inert there, so the USD shipped a rig's controls the same
+        scene's FBX does not. 2026-12-06"""
         self.assertFalse(ExportRun.from_tasks({})[0].drop_rig_apparatus)
         run, remaining, notes = ExportRun.from_tasks(
             {"drop_rig_apparatus": True, "output_format": "fbx_glb"}
@@ -489,9 +490,8 @@ class TestExportRun(unittest.TestCase):
         run, _t, notes = ExportRun.from_tasks(
             {"drop_rig_apparatus": True, "output_format": "usd"}
         )
-        self.assertFalse(run.drop_rig_apparatus)
-        self.assertEqual([level for level, _ in notes], ["info"])
-        self.assertIn("Exclude Rig Helpers", notes[0][1])
+        self.assertTrue(run.drop_rig_apparatus)
+        self.assertEqual(notes, [])
 
     def test_the_lods_row_is_a_mode_that_arms_prepare_lods(self):
         """The LODs row (As Authored / Most Detailed Only) is a mode: popped,

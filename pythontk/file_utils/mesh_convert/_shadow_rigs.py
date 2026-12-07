@@ -49,7 +49,6 @@ class _ShadowRigs:
         """The file names one plane of the record names, folder-less, each
         once: its silhouette, the silhouette atlas, its horizon map
         (``RecordSpec.files``, the walk the FBX embeds them by)."""
-        from pythontk.file_utils.mesh_convert.fbx_media import FbxMedia
 
         if not isinstance(plane, dict):
             return []
@@ -179,7 +178,6 @@ class _ShadowRigs:
         that rides nothing is a note (the build warned of it: that plane draws
         without it).
         """
-        from pythontk.file_utils.mesh_convert.fbx_media import FbxMedia
 
         record = SceneRecords.glb_block(gltf, SceneRecords.SHADOWS)
         if not record:

@@ -701,6 +701,13 @@
   },
   {
     "kind": "function",
+    "module": "pythontk.math_utils._math_utils",
+    "name": "fit_spans",
+    "qualname": "MathUtils.fit_spans",
+    "tier": "bare"
+  },
+  {
+    "kind": "function",
     "module": "pythontk.img_utils._img_utils",
     "name": "fit_within",
     "qualname": "ImgUtils.fit_within",
@@ -1271,6 +1278,13 @@
     "module": "pythontk.iter_utils._iter_utils",
     "name": "make_iterable",
     "qualname": "IterUtils.make_iterable",
+    "tier": "bare"
+  },
+  {
+    "kind": "function",
+    "module": "pythontk.iter_utils._iter_utils",
+    "name": "map_at",
+    "qualname": "IterUtils.map_at",
     "tier": "bare"
   },
   {

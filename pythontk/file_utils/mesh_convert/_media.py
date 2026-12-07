@@ -531,8 +531,6 @@ class _Media:
         is read as the file ships it (its ``data_export`` node's), else off a
         converter's copy, in the current version (``MeshConvert.glb_record``),
         unsaid: the pass that applies it next says why it refuses one."""
-        from pythontk.file_utils.mesh_convert.fbx_media import FbxMedia
-
         spec = spec or SceneRecords.LIGHTMAPS
         record = self._mc.glb_record(gltf, spec, say=False, shape=False)
         if not record:

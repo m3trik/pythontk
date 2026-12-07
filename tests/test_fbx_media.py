@@ -1284,6 +1284,96 @@ class TakeKeysTestCase(unittest.TestCase):
         )
 
 
+class FbxFileStatementsTestCase(unittest.TestCase):
+    """What an FBX states that a reader can miss: how a span is played, and which
+    of a node's properties are the format's own. Added: 2026-12-07"""
+
+    FRAME = FbxFile.TICKS_PER_SECOND // 30
+    CONSTANT, LINEAR, CUBIC = FbxFile._CONSTANT, FbxFile._LINEAR, FbxFile._CUBIC | FbxFile._TANGENT_USER
+
+    def _arrays(self, keys, data=(0.0, 0.0, 0.0, 0.0)):
+        """Curve arrays of *keys* (``(frame, value, flags)``)."""
+        return {
+            "KeyTime": [round(f * self.FRAME) for f, _v, _m in keys],
+            "KeyValueFloat": [v for _f, v, _m in keys],
+            "KeyAttrFlags": [m for _f, _v, m in keys],
+            "KeyAttrDataFloat": list(data) * len(keys),
+            "KeyAttrRefCount": [1] * len(keys),
+        }
+
+    def _frames(self, sampled):
+        times, values = sampled
+        return [round(t / self.FRAME, 4) for t in times], [round(v, 6) for v in values]
+
+    def test_an_ease_is_stated_frame_by_frame(self):
+        """A reader that draws a straight line between two keys plays a move
+        that eases at a constant speed (2.8 of 40 cm off half way): every frame
+        of such a span gets a key, the keys there stay."""
+        frames, values = self._frames(
+            FbxFile.sampled_keys(self._arrays([(1, 0.0, self.CUBIC), (5, 8.0, self.CUBIC), (9, 8.0, self.CUBIC)]), fps=30)
+        )
+        self.assertEqual(frames, [1, 2, 3, 4, 5, 9])  # the hold after it is straight
+        self.assertEqual(values, [0.0, 1.25, 4.0, 6.75, 8.0, 8.0])
+
+    def test_a_step_holds_until_its_next_key(self):
+        """The value held is stated again just before the key that ends it; a
+        step to the NEXT key's value right after the one that starts it."""
+        step, following = self.CONSTANT, self.CONSTANT | FbxFile._CONSTANT_NEXT
+        frames, values = self._frames(
+            FbxFile.sampled_keys(self._arrays([(0, 1.0, step), (10, 5.0, following), (20, 2.0, step)]), fps=30)
+        )
+        self.assertEqual(values, [1.0, 1.0, 5.0, 2.0, 2.0])
+        self.assertEqual([frames[0], frames[2], frames[4]], [0, 10, 20])
+        self.assertTrue(9.9 < frames[1] < 9.99 and 10.01 < frames[3] < 10.1, frames)
+
+    def test_a_curve_a_straight_line_plays_is_left_alone(self):
+        """Linear keys, a key on every frame whatever its tangents, a hold."""
+        for keys in (
+            [(0, 0.0, self.LINEAR), (10, 5.0, self.LINEAR)],
+            [(f, float(f * f), self.CUBIC) for f in range(6)],
+            [(0, 3.0, self.CUBIC), (50, 3.0, self.CONSTANT), (90, 3.0, self.CUBIC)],
+            [(0, 3.0, self.CUBIC)],
+            [],
+        ):
+            with self.subTest(keys=len(keys)):
+                self.assertIsNone(FbxFile.sampled_keys(self._arrays(keys), fps=30))
+
+    def test_a_reader_that_draws_no_line_gets_every_frame_that_changes(self):
+        """A rotation read through a matrix keeps no whole turn: two keys a turn
+        apart read as a still. Holds and steps stay as they are."""
+        step = self.CONSTANT
+        frames, values = self._frames(
+            FbxFile.sampled_keys(
+                self._arrays([(0, 0.0, self.LINEAR), (4, 360.0, self.LINEAR), (9, 360.0, self.CUBIC), (12, 360.0, step)]),
+                "Lcl Rotation",
+                fps=30,
+                straight=False,
+            )
+        )
+        self.assertEqual(frames, [0, 1, 2, 3, 4, 9, 12])
+        self.assertEqual(values, [0.0, 90.0, 180.0, 270.0, 360.0, 360.0, 360.0])
+
+    def test_a_file_in_another_tick_is_read_in_its_own(self):
+        """A file may count time in a rate of its own (``TCDefinition``): its
+        keys come back in it, and the same frames are stated."""
+        rate = 1411200000.0 * 100
+        arrays = self._arrays([(0, 0.0, self.CUBIC), (4, 8.0, self.CUBIC)])
+        arrays["KeyTime"] = [round(f * rate / 30) for f in (0, 4)]
+        times, values = FbxFile.sampled_keys(arrays, fps=30, ticks=rate)
+        self.assertEqual([round(t * 30 / rate, 4) for t in times], [0, 1, 2, 3, 4])
+        self.assertEqual([round(v, 6) for v in values], [0.0, 1.25, 4.0, 6.75, 8.0])
+
+    def test_the_formats_own_settings_are_told_from_a_persons_properties(self):
+        """An importer that makes attributes of them (one does, on an instanced
+        mesh) hands them on as a person's own, and the next writer states each
+        twice. Names a person may well use count only beside one nobody does."""
+        own = {"InheritType", "RotationActive", "PreRotation", "Show", "Color", "BBoxMin"}
+        own |= {"Primary Visibility", "CastsFBXASC032Shadows"}  # a name that holds no space
+        self.assertEqual(FbxFile.own_properties([*own, "opacity", "note"]), own)
+        self.assertEqual(FbxFile.own_properties(["Show", "Color", "Freeze", "note"]), set())
+        self.assertEqual(FbxFile.own_properties([]), set())
+
+
 class FitTakeWindowsTestCase(unittest.TestCase):
     """``FbxMedia.fit_take_windows``: a written file's takes declare exactly
     the keys they hold. Maya's writer declares a take with no shots over the
@@ -3846,6 +3936,63 @@ class NoteTestCase(unittest.TestCase):
         self.assertIsNone(FbxMedia.note(plain))
 
 
+class DocumentTestCase(unittest.TestCase):
+    """``document`` / ``set_document``: a JSON document at the head of the file
+    under a name of its own, beside the note's. Added: 2026-12-06"""
+
+    def setUp(self):
+        self.temp = TempArtifacts("test_fbx_media_document", policy="scoped")
+        self.addCleanup(self.temp.cleanup)
+        self.dir = self.temp.dir_path()
+
+    def _fbx(self, name="doc.fbx", scene_info=True):
+        return build_carrier_fbx(
+            os.path.join(self.dir, name),
+            {"lightmaps": RecordTestCase.OWN},
+            scene_info={"Original|ApplicationName": "a test"} if scene_info else None,
+        )
+
+    def test_it_is_held_at_the_head_beside_the_note(self):
+        src = self._fbx()
+        self.assertIsNone(FbxMedia.document(src, "transfer"))
+        data = {"scene": {"fps": 24.0}, "names": ["caf\u00e9"], "none": None}
+        self.assertTrue(FbxMedia.set_document(src, "transfer", data))
+        FbxMedia.set_note(src, NoteTestCase.NOTE)
+        self.assertEqual(FbxMedia.document(src, "transfer"), data)
+        self.assertEqual(FbxMedia.note(src), NoteTestCase.NOTE)
+        self.assertEqual(FbxMedia.records(src), {"lightmaps": RecordTestCase.OWN}, "the scene's own are as they were")
+        self.assertTrue(FbxMedia.set_document(src, "transfer", {"scene": {}}))
+        self.assertEqual(FbxMedia.document(src, "transfer"), {"scene": {}}, "replaced, not added")
+        self.assertEqual(FbxMedia.note(src), NoteTestCase.NOTE)
+
+    def test_an_unchanged_document_writes_nothing(self):
+        src = self._fbx()
+        FbxMedia.set_document(src, "transfer", [1, 2])
+        before = os.stat(src).st_mtime_ns
+        self.assertTrue(FbxMedia.set_document(src, "transfer", [1, 2]))
+        self.assertEqual(os.stat(src).st_mtime_ns, before)
+        other = os.path.join(self.dir, "copy.fbx")
+        self.assertTrue(FbxMedia.set_document(src, "transfer", [1, 2], dst=other))
+        self.assertEqual(FbxMedia.document(other, "transfer"), [1, 2])
+
+    def test_what_cannot_be_held_leaves_the_file_as_it_was(self):
+        src = self._fbx()
+        with open(src, "rb") as fh:
+            before = fh.read()
+        with self.assertRaises(TypeError):
+            FbxMedia.set_document(src, "transfer", {"a": object()})
+        bare = self._fbx("bare.fbx", scene_info=False)
+        self.assertFalse(FbxMedia.set_document(bare, "transfer", {}))
+        self.assertIsNone(FbxMedia.document(bare, "transfer"))
+        with open(src, "rb") as fh:
+            self.assertEqual(fh.read(), before)
+        text = os.path.join(self.dir, "text.fbx")
+        with open(text, "w") as fh:
+            fh.write("; FBX 7.4.0 project file")
+        with self.assertRaises(ValueError):
+            FbxMedia.document(text, "transfer")
+
+
 class ExtractTestCase(unittest.TestCase):
     """``extract``: named media out of the file, byte for byte."""
 
@@ -4299,6 +4446,99 @@ class DropHostLightingTestCase(unittest.TestCase):
         with open(self.path, "rb") as fh:
             before = fh.read()
         self.assertEqual(FbxMedia.drop_host_lighting_media(self.path)["textures"], 0)
+        with open(self.path, "rb") as fh:
+            self.assertEqual(fh.read(), before)
+
+
+class DropMaterialsTestCase(unittest.TestCase):
+    """``drop_materials``: the geometry alone, every object under its own name.
+
+    Neither host's FBX writer can leave materials out, so a hand-off without
+    them exported stripped copies, whose uniquified names no record of the
+    scene joins (``Cube1``, ``Cube.001``; 2026-12-06).
+    """
+
+    def setUp(self):
+        self.temp = TempArtifacts("test_fbx_media_drop_materials", policy="scoped")
+        self.addCleanup(self.temp.cleanup)
+        self.path = build_stingray_fbx(
+            os.path.join(self.temp.dir_path(), "room.fbx"),
+            {
+                "color": ("wall_color.png", png_bytes((4, 4))),
+                "normal": ("wall_normal.png", png_bytes((8, 8))),
+                "emissive": ("Room_Light.png", png_bytes((6, 6))),
+            },
+            records={
+                "lightmaps": {"version": 1, "probe": {"map": "Room_Light.png"}},
+                "materials": {"version": 1, "materials": []},
+            },
+        )
+
+    def test_the_materials_go_with_their_textures_and_media(self):
+        before = FbxFile.load(self.path)
+        report = FbxMedia.drop_materials(self.path)
+        self.assertEqual(report["materials"], 1)
+        self.assertEqual(report["textures"], 3)
+        self.assertEqual(report["media"], ["wall_color.png", "wall_normal.png"])
+        loaded = FbxFile.load(self.path)
+        self.assertEqual(loaded.object_names("Material"), [])
+        self.assertEqual(loaded.object_names("Model"), before.object_names("Model"))
+        counts = _definition_counts(self.path)
+        self.assertEqual((counts["Material"], counts["Texture"], counts["Video"]), (0, 0, 1))
+        ids = {record["props"][0] for record in loaded.iter_objects()}
+        dangling = [c for c in loaded.connections() if c[1] not in ids or (c[2] and c[2] not in ids)]
+        self.assertEqual(dangling, [])
+
+    def test_a_material_takes_another_name_and_nothing_else_changes(self):
+        """A host that keeps a material of its own under a name hangs a file's
+        material of that name on it. Added: 2026-12-07"""
+        before = FbxFile.load(self.path)
+        (name,) = before.object_names("Material")
+        out = os.path.join(self.temp.dir_path(), "renamed.fbx")
+        self.assertEqual(FbxMedia.rename_materials(self.path, {name: "room_2", "not_there": "x"}, out), 1)
+        renamed = FbxFile.load(out)
+        self.assertEqual(renamed.object_names("Material"), ["room_2"])
+        self.assertEqual(renamed.object_names("Model"), before.object_names("Model"))
+        self.assertEqual(renamed.connections(), before.connections())
+        self.assertEqual(FbxFile.load(self.path).object_names("Material"), [name])
+        # Nothing to rename: nothing is written.
+        self.assertEqual(FbxMedia.rename_materials(self.path, {"not_there": "x"}, out + ".2"), 0)
+        self.assertFalse(os.path.exists(out + ".2"))
+
+    def test_a_mesh_names_no_material_index(self):
+        """A polygon's material index with no material behind it is a slot an
+        importer fills with one of its own."""
+        FbxMedia.drop_materials(self.path)
+        geometry = next(r for r in FbxFile.load(self.path).iter_objects() if r["name"] == "Geometry")
+        kinds = [child["name"] for child in geometry["children"]]
+        self.assertNotIn("LayerElementMaterial", kinds)
+        self.assertIn("LayerElementUV", kinds)
+        layer = next(child for child in geometry["children"] if child["name"] == "Layer")
+        listed = [
+            entry["props"][0]
+            for element in layer["children"]
+            if element["name"] == "LayerElement"
+            for entry in element["children"]
+            if entry["name"] == "Type"
+        ]
+        self.assertEqual(len(listed), 2, listed)
+        self.assertFalse([name for name in listed if "Material" in str(name)])
+
+    def test_the_materials_record_goes_and_the_others_keep_their_files(self):
+        FbxMedia.drop_materials(self.path)
+        self.assertIsNone(FbxMedia.record(self.path, "materials"))
+        self.assertEqual(
+            FbxMedia.record(self.path, "lightmaps")["probe"], {"map": "Room_Light.png"}
+        )
+        self.assertEqual([e["name"] for e in FbxMedia.embedded(self.path)], ["Room_Light.png"])
+
+    def test_a_file_with_none_is_not_written(self):
+        FbxMedia.drop_materials(self.path)
+        with open(self.path, "rb") as fh:
+            before = fh.read()
+        self.assertEqual(
+            FbxMedia.drop_materials(self.path), {"materials": 0, "textures": 0, "media": []}
+        )
         with open(self.path, "rb") as fh:
             self.assertEqual(fh.read(), before)
 

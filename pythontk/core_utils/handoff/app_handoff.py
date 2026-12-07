@@ -222,6 +222,11 @@ class Deliverer:
     (already-logged) failure.
     """
 
+    #: Whether the payload has been read when :meth:`deliver` returns: the run
+    #: then removes it (:meth:`HandoffBridge._release_payload`). A launched
+    #: app's is read later, and goes from there (``TempArtifacts.reclaim``).
+    consumes: bool = False
+
     def preflight(self, bridge: "HandoffBridge", request: HandoffRequest) -> bool:
         """Validate *request* before producing the payload. Default: always proceed."""
         return True
@@ -282,14 +287,6 @@ class HandoffBridge(LoggingMixin):
     # twin is ``uitk.ParamPanelSlots.TRANSIENT_OUTPUT_MODES``, which stops the
     # same run inheriting a durable Output Dir it would then delete.
     scoped_scratch_modes: Tuple[str, ...] = ()
-
-    # Files/folders written beside the payload, named from its stem, that
-    # :meth:`_release_payload` must take with it. ``.fbm`` is the FBX SDK's
-    # embedded-media folder -- the textures the FBX embedded, extracted again
-    # by whatever imports it through the SDK, so roughly payload-sized.
-    # Declared as data because the set is a property of the carrier rather than
-    # of any one bridge.
-    PAYLOAD_SIDECARS: Tuple[str, ...] = (".fbm",)
 
     # ``HandoffRequest.extras`` keys the run scratch rides on. Underscored and
     # documented as private: no deliverer reads them, and a bridge stamping its
@@ -463,6 +460,9 @@ class HandoffBridge(LoggingMixin):
             # failure anywhere above -- including a return leg that reports one
             # by returning ``None`` -- leaves the scratch on disk to inspect.
             self._discard_scratch(request, ingested)
+            deliverer = self._deliverer_for(request)
+            if deliverer is not None and deliverer.consumes:
+                self._release_payload(payload.primary)
         return ingested
 
     def _deliverer_for(self, request: HandoffRequest) -> Optional[Deliverer]:
@@ -519,12 +519,11 @@ class HandoffBridge(LoggingMixin):
     def _release_payload(self, path: Optional[str]) -> bool:
         """Delete a payload THIS bridge minted, once its consumer is done with it.
 
-        The counterpart of :meth:`_make_payload_path`, for the one hand-off
-        shape the detached policy cannot serve: a blocking round trip that
-        consumes its own payload inside a single call (the WebXR preview
-        converts the FBX to GLB and publishes it, after which nothing reads the
-        FBX again). Every other bridge launches an app that reads the payload
-        AFTER we return, which is why nothing deletes by default.
+        The counterpart of :meth:`_make_payload_path`, for the hand-offs the
+        detached policy cannot serve: a blocking run consumes its own payload
+        inside a single call (:attr:`Deliverer.consumes`; the WebXR preview
+        converts the FBX to GLB and publishes it). Every other bridge launches
+        an app that reads the payload AFTER we return.
 
         Refuses anything this bridge did not allocate, so a deliverer -- a
         pluggable strategy holding a path it did not create -- cannot delete a
@@ -532,18 +531,12 @@ class HandoffBridge(LoggingMixin):
         the store stays this class's business: a bridge that allocates
         differently overrides both halves together.
 
-        Takes the carrier's own sidecars with it (:attr:`PAYLOAD_SIDECARS`).
-        An FBX SDK import writes ``<stem>.fbm`` beside the embedded-media FBX
-        it reads (measured: Maya's own export writes none, FBX2glTF's import
-        did), holding the textures the FBX embedded EXTRACTED AGAIN -- so it is
-        roughly the size of the payload, and releasing only the ``.fbx``
-        reclaimed about half of what the push cost. Measured on a production
-        assembly: the 324 MB payload went and a 314 MB ``.fbm`` stayed.
-        :meth:`MeshConvert.fbx_to_glb` extracts into a store of its own, so this
-        is for any other SDK reader. Each is
-        adopted into the store before removal, so the ownership rule still
-        holds -- the path is derived from one this bridge minted, and nothing
-        else can be reached through it.
+        Takes everything beside it under its name (``TempArtifacts._family``).
+        An FBX SDK import writes ``<stem>.fbm``, the textures the FBX embedded
+        EXTRACTED AGAIN, so roughly the size of the payload: measured on a
+        production assembly, the 324 MB payload went and a 314 MB ``.fbm``
+        stayed. Each is adopted into the store before removal, so the ownership
+        rule still holds -- the path is derived from one this bridge minted.
 
         Returns:
             True when the payload was this bridge's and is now gone.
@@ -551,11 +544,8 @@ class HandoffBridge(LoggingMixin):
         store = getattr(self, "_payload_artifacts", None)
         if not path or store is None or not store.release(path):
             return False
-        stem = os.path.splitext(path)[0]
-        for suffix in self.PAYLOAD_SIDECARS:
-            sidecar = stem + suffix
-            if os.path.exists(sidecar):
-                store.release(store.register(sidecar))
+        for beside in store._family(path):
+            store.release(store.register(beside))
         return True
 
     # ------------------ Run scratch -----------------------------------------
@@ -1116,6 +1106,7 @@ class ScriptRunDeliverer(ScriptLaunchDeliverer):
     """
 
     strict_modes = True
+    consumes = True
 
     def _exe(self, bridge: HandoffBridge) -> Optional[str]:
         """The HEADLESS executable (``mayapy`` where the GUI target is ``maya.exe``)."""

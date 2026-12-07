@@ -1,7 +1,7 @@
 # !/usr/bin/python
 # coding=utf-8
-"""The hand-off sidecar's ``lights`` section (:attr:`HandoffManifest.LIGHTS
-<pythontk.HandoffManifest.LIGHTS>`), from sidecar version 5.
+"""The hand-off manifest's ``lights`` section (:attr:`HandoffManifest.LIGHTS
+<pythontk.HandoffManifest.LIGHTS>`), from manifest version 5.
 
 One entry per light the sending host's read adapter states:
 

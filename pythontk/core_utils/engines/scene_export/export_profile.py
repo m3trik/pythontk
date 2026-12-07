@@ -1198,10 +1198,10 @@ class ExportRun:
     #: The Verify The Written File row: re-open the deliverables after the
     #: write and run the file-level gates.
     verify_deliverables: bool = False
-    #: The Exclude Rig Helpers row: the written FBX -- and so the GLB built
-    #: from it -- drops the apparatus of the rig it baked (the DCC's census,
-    #: removed by ``FbxMedia.drop_apparatus``). FBX only: a USD is written
-    #: as the scene samples.
+    #: The Exclude Rig Helpers row: the written file -- an FBX, and so the GLB
+    #: built from it, or a USD layer -- drops the apparatus of the rig it baked
+    #: (the DCC's census, removed by ``FbxMedia.drop_apparatus`` or
+    #: ``UsdDelivery.drop_apparatus``; or the writer's own deform-only mode).
     drop_rig_apparatus: bool = False
     #: The Exclude Audio row: no deliverable carries the scene's audio -- its
     #: ``audio`` record (:attr:`excluded_records`), so none of the sounds the
@@ -1599,17 +1599,6 @@ class ExportRun:
         else:
             tasks["apply_declared_takes"] = True
         drop_rig_apparatus = bool(tasks.pop("drop_rig_apparatus", False))
-        if drop_rig_apparatus and output_format == "usd":
-            # The pass edits a written FBX; a USD layer has none, and its
-            # writer samples the live scene, so nothing reaches it. Inert.
-            notes.append(
-                (
-                    "info",
-                    "Exclude Rig Helpers ignored: it edits the written FBX, and "
-                    "the output format is USD.",
-                )
-            )
-            drop_rig_apparatus = False
         # Every export reads its LOD groups -- the listing the retired Check
         # Geometry LOD Suffix row gave, and what Most Detailed Only drops --
         # so the task is armed with the mode, as the take split is above.

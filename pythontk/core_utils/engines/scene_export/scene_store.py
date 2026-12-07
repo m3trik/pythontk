@@ -7,7 +7,7 @@
 encoding, the version envelope, tolerant decoding and clear-on-empty live on
 the record (:class:`~.scene_records.RecordSpec`), so the two DCC mirrors cannot
 diverge on semantics.  The inspection surface (``dump`` / ``format_dump``), the
-project-relative path spelling and the scene crossings (a hand-off's sidecar
+project-relative path spelling and the scene crossings (a hand-off manifest's
 sections, another scene's carriers merged or discarded through
 :class:`~.record_transfer.RecordTransfer`) are written once, here.
 
@@ -60,7 +60,7 @@ class SceneStoreBase:
     the "Scene Metadata" viewer and the sidecar snapshot read every mirror the
     same way.  Records never call anything else on a store.
 
-    So are the crossings -- a hand-off's sidecar sections
+    So are the crossings -- a hand-off manifest's sections
     (:meth:`transfer_sections` / :meth:`receive_sections`) and another scene's
     carriers merged or discarded (:meth:`merge_carriers`), each record by its
     rule (:class:`RecordTransfer`).  A DCC supplies its record owners
@@ -627,9 +627,9 @@ class SceneStoreBase:
     def transfer_sections(
         cls, spell: Optional[Callable[[str], str]] = None, objects=None
     ) -> Dict[str, Any]:
-        """What a hand-off producer adds to its sidecar: every portable record
+        """What a hand-off producer adds to its manifest: every portable record
         this scene holds (:meth:`RecordTransfer.sections`), names spelled by
-        *spell* -- the carrier's spelling, the one the sidecar's other
+        *spell* -- the carrier's spelling, the one the manifest's other
         sections use -- and scoped to *objects* where an owner scopes
         (memberships, ledger claims).  ``{}`` when there is nothing to send; a
         record that could not be sent is logged, never fatal."""
@@ -651,7 +651,7 @@ class SceneStoreBase:
         source: str = "",
         **adapters: Any,
     ) -> "TransferContext":
-        """Land a hand-off sidecar's records in this scene
+        """Land a hand-off manifest's records in this scene
         (:meth:`RecordTransfer.receive`): each to its owner's ``transfer_in``,
         else merged by its rule.  *resolve* maps the carrier's spelling to the
         imported object; *adapters* are what an owner asks for by name

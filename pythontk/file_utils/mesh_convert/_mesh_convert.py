@@ -2748,7 +2748,7 @@ class MeshConvert(HelpMixin):
         texture_dir: Optional[str] = None,
         include_animation: bool = True,
         fps: Optional[float] = None,
-        manifest: bool = True,
+        manifest: Optional[bool] = None,
         overwrite: bool = False,
         report: Optional[Dict[str, Any]] = None,
         records: bool = False,
@@ -2757,8 +2757,8 @@ class MeshConvert(HelpMixin):
 
         Writes the payload a host imports a glTF through when it has no glTF
         importer (see the module docstring for what crosses and what does not):
-        the FBX, the material images as files in *texture_dir*, and -- with
-        *manifest* -- the ``.manifest.json`` sidecar beside the FBX.
+        the FBX, with *manifest* holding the :class:`HandoffManifest` a host
+        replays, and the material images as files in *texture_dir*.
 
         Parameters:
             src: The glTF container.
@@ -2773,7 +2773,8 @@ class MeshConvert(HelpMixin):
             fps: The rate keys are resampled at where they must be (cubic
                 splines; slerped rotation between sparse keys), and the clock the
                 manifest records. ``None`` reads it off the key spacing, else 24.
-            manifest: Write the :class:`HandoffManifest` sidecar.
+            manifest: Put the :class:`HandoffManifest` in the FBX. ``None``: yes,
+                unless *records* makes it a delivery, which no host replays.
             overwrite: Replace an existing *dst*.
             report: Filled with counts (nodes, meshes, materials, textures,
                 textures_missing, skins, keys, lod_groups), ``animation`` (the

@@ -246,6 +246,34 @@ class IterUtils(HelpMixin):
             found = reached
         yield from found
 
+    @classmethod
+    def map_at(cls, data: Any, path: Sequence[Any], change: Callable[[Any], Any]) -> Any:
+        """*data* with each value at *path* (:meth:`values_at`) put through
+        *change*, in a copy that shares every part the path does not reach;
+        *data* itself where it reaches nothing.
+
+        Parameters:
+            data: The structure to walk, never changed.
+            path: The steps, outermost first, ``"*"`` every item of a list.
+            change: ``change(value)``: what stands there in the copy.
+
+        Example:
+            >>> IterUtils.map_at({"objects": [{"name": "a"}, {}]}, ("objects", "*", "name"), str.upper)
+            {'objects': [{'name': 'A'}, {}]}
+        """
+        if not path:
+            return change(data)
+        step, rest = path[0], path[1:]
+        if step == "*":
+            if not isinstance(data, list):
+                return data
+            items = [cls.map_at(item, rest, change) for item in data]
+            return items if any(a is not b for a, b in zip(items, data)) else data
+        if not isinstance(data, Mapping) or step not in data:
+            return data
+        value = cls.map_at(data[step], rest, change)
+        return data if value is data[step] else {**data, step: value}
+
     @staticmethod
     def rindex(itr, item):
         """Get the index of the first item to match the given item

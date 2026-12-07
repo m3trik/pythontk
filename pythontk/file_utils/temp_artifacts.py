@@ -60,6 +60,7 @@ from typing import (
     Any,
     Callable,
     Dict,
+    Iterable,
     List,
     NamedTuple,
     Optional,
@@ -455,6 +456,55 @@ class TempArtifacts(LoggingMixin):
             return False
         self._tracked.remove(found)
         return True
+
+    @classmethod
+    def reclaim(cls, path: str, still_read: Iterable[str] = ()) -> bool:
+        """Delete the scratch at *path* from the process that READ it; did it go?
+
+        :meth:`release` is the minting store's, in the process that wrote the
+        file. A detached payload has another reader: the app it was launched
+        for, which alone knows when it is done. With *path* goes everything
+        written beside it under its name (:meth:`_family`: its script, what an
+        importer unpacked from it), so nothing of one hand-off stays.
+
+        Parameters:
+            path: The file that was read.
+            still_read: The files its reader still opens by path. Where one is
+                *path*, or was written beside it under its name, all of it
+                stays for the age sweep.
+
+        Returns:
+            True when *path* was scratch and is gone; False for a path outside
+            :meth:`root` (a file somebody keeps, never touched), one that is
+            not there, one *still_read*, or one still held.
+        """
+        if not cls.contains(path) or not os.path.isfile(path):
+            return False
+        from pythontk.file_utils._file_utils import FileUtils
+
+        family = cls._family(path)
+        # Resolved, as :meth:`contains` is: a reader spells a path its own way.
+        read = [os.path.realpath(used) for used in still_read if used]
+        if any(FileUtils.is_under(r, os.path.realpath(e)) for e in family for r in read):
+            return False
+        gone = True
+        for entry in family:
+            left = cls._remove(entry)
+            if left and entry == os.path.abspath(path):
+                gone = False
+        return gone
+
+    @staticmethod
+    def _family(path: str) -> List[str]:
+        """*path* and each entry beside it named ``<its stem>.*``: one payload's
+        files (``<stem>.py``, ``<stem>.fbm``, ``<stem>.fbx.manifest.json``)."""
+        folder, name = os.path.split(os.path.abspath(path))
+        stem = os.path.splitext(name)[0] + "."
+        try:
+            names = os.listdir(folder)
+        except OSError:
+            names = []
+        return [os.path.join(folder, n) for n in names if n == name or n.startswith(stem)]
 
     def _tracked_spelling(self, path: str) -> Optional[str]:
         """*path* as this store tracks it (the same file in any spelling), or None."""
