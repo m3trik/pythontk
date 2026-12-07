@@ -79,7 +79,8 @@ class ExportProfile:
         its widget key from *values* -- ``{objectName: value}``, as the panel
         read its rows -- derive the coupled entries (an optimize choice sets the
         size cap; each task in :attr:`VERIFYING_CHECKS` arms the check that
-        verifies it), drop what is off, add :attr:`ALWAYS_CHECKS` -- which
+        verifies it), drop what is off -- but the data node row, whose off is a
+        choice of its own (:attr:`ExportRun.plain`) -- add :attr:`ALWAYS_CHECKS`, which
         Override Checks keeps -- wrap ``ignore_groups`` with its match mode,
         and lift the scope out of the tasks.
 
@@ -112,7 +113,9 @@ class ExportProfile:
             if task_params.get(task):
                 check_params.setdefault(check, task_params[task])
 
-        task_params = {k: v for k, v in task_params.items() if v}
+        task_params = {
+            k: v for k, v in task_params.items() if v or k == "export_data_node"
+        }
         check_params = (
             {} if override_checks else {k: v for k, v in check_params.items() if v}
         )
@@ -1209,6 +1212,14 @@ class ExportRun:
     #: host's writer adds of its own (each host turns that off). The scene
     #: keeps its tracks and its record.
     exclude_audio: bool = False
+    #: The Export Scene Data Node row, off: no deliverable holds the scene's
+    #: records. They are published all the same, since what they state reaches
+    #: the file's own terms (its materials, takes, sounds and presence), and
+    #: each finished file then lets go of them: an FBX and a GLB as it is
+    #: placed (``MeshConvert.drop_records``), a USD as it is packaged
+    #: (``UsdDelivery.package``'s *plain*). Every importer builds the format's
+    #: scene alone.
+    plain: bool = False
     #: The LODs row (:attr:`ExportProfile.LOD_OPTIONS`): ``"authored"`` ships
     #: each LOD group as one, ``"lod0"`` its most detailed level alone,
     #: ``"generate"`` authored groups as authored and a generated group for
@@ -1305,14 +1316,17 @@ class ExportRun:
     def excluded_records(self) -> FrozenSet[str]:
         """The scene records this run's deliverables carry none of, by key:
         what each host's publish hands ``ExportContext.excluded`` -- the
-        ``audio`` record under :attr:`exclude_audio`."""
-        if not self.exclude_audio:
+        ``audio`` record under :attr:`exclude_audio`, and under :attr:`plain`
+        the ``lightmaps``: no format has a term for a bake, and a material
+        keeps the occlusion map its bake would stand for."""
+        if not (self.exclude_audio or self.plain):
             return frozenset()
         from pythontk.core_utils.engines.scene_export.scene_records import (
             SceneRecords,
         )
 
-        return frozenset({SceneRecords.AUDIO.key})
+        left = ((self.exclude_audio, SceneRecords.AUDIO), (self.plain, SceneRecords.LIGHTMAPS))
+        return frozenset(spec.key for out, spec in left if out)
 
     @property
     def rendering(self) -> Dict[str, Dict[str, Any]]:
@@ -1447,7 +1461,8 @@ class ExportRun:
         without a GLB to carry it is inert), the two write-back flags (a
         preset saved before the rename carries
         ``optimize_textures_write_back``), the verification row, the rig-helper
-        row (inert on a USD run, with a note), the audio row, the size
+        row (inert on a USD run, with a note), the audio row, the data node
+        row turned off (:attr:`plain`; its task stays armed), the size
         dial and the three GLB optimization dials (secondary map size, UASTC
         RDO, key reduction -- each None when off; the key reduction rides
         Optimize Keys and is inert without it). The retired Baked Reflections
@@ -1598,6 +1613,11 @@ class ExportRun:
             tasks.pop("apply_declared_takes", None)  # a USD layer has no takes
         else:
             tasks["apply_declared_takes"] = True
+        # Read, not popped: a real task, which a plain run needs too. Absent is
+        # no choice: a headless caller's run is as it was.
+        plain = not tasks.get("export_data_node", True)
+        if plain:
+            tasks["export_data_node"] = True
         drop_rig_apparatus = bool(tasks.pop("drop_rig_apparatus", False))
         # Every export reads its LOD groups -- the listing the retired Check
         # Geometry LOD Suffix row gave, and what Most Detailed Only drops --
@@ -1649,6 +1669,7 @@ class ExportRun:
             verify_deliverables=bool(tasks.pop("verify_deliverables", False)),
             drop_rig_apparatus=drop_rig_apparatus,
             exclude_audio=bool(tasks.pop("exclude_audio", False)),
+            plain=plain,
             lods=lods,
             lod_write_back=bool(tasks.pop("lod_write_back", False)),
         )

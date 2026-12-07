@@ -505,6 +505,16 @@ class _UsdToGlb:
         return dst
 
     @classmethod
+    def still(cls, mc: type, usd_path: str, dst: str) -> str:
+        """Write the stage at *usd_path* at rest as the GLB *dst*, for a pass
+        that reads its geometry: its nodes, its meshes and the name of each
+        material they wear; no clip, map or record, and nothing said."""
+        from pxr import Usd
+
+        cls(mc, Usd.Stage.Open(str(usd_path)), {}, str(usd_path), lods=False, work="", still=True).write(dst)
+        return dst
+
+    @classmethod
     def _convert(
         cls, mc: type, usd_path: str, read: str, dst: str, lods: bool, work: str
     ) -> Tuple[Dict[str, float], List[Tuple[str, str]]]:
@@ -524,7 +534,7 @@ class _UsdToGlb:
 
     # ---------------------------------------------------------- one conversion
     def __init__(
-        self, mc: type, stage: Any, records: Mapping[str, Any], usd_path: str, lods: bool, work: str
+        self, mc: type, stage: Any, records: Mapping[str, Any], usd_path: str, lods: bool, work: str, still: bool = False
     ) -> None:
         from pxr import Usd, UsdGeom
 
@@ -532,11 +542,12 @@ class _UsdToGlb:
         self._usd_path = usd_path
         self._lods = lods
         self._work = work
+        self._still = still  # at rest, its materials by name (still())
         self._pack = self._packer(work)
         self._pack_alpha = self._alpha_packer(work)
         self._predicate = Usd.TraverseInstanceProxies(Usd.PrimDefaultPredicate)
         shots, _refusal = SceneRecords.accepted(SceneRecords.SHOTS, records.get(SceneRecords.SHOTS.key))
-        self._motion = _UsdMotion(stage, _UsdMotion.takes_of(stage, shots, mc.DEFAULT_CLIP_NAME))
+        self._motion = _UsdMotion(stage, {} if still else _UsdMotion.takes_of(stage, shots, mc.DEFAULT_CLIP_NAME))
         self._shots = {str(s.get("clip")) for s in (shots or {}).get("shots") or () if isinstance(s, Mapping)}
         self._states_effects = SceneRecords.VISIBILITY.key in records
         self._states_cues = SceneRecords.AUDIO.key in records
@@ -651,7 +662,11 @@ class _UsdToGlb:
             return sides[key]
         path = self._where(prim)
         if path not in self._looks:
-            index = UsdMaterials.read_material(prim, document, self._uv_sets, resolve=True, pack=self._pack, pack_alpha=self._pack_alpha)
+            if self._still:
+                document.setdefault("materials", []).append({"name": prim.GetName()})
+                index = len(document["materials"]) - 1
+            else:
+                index = UsdMaterials.read_material(prim, document, self._uv_sets, resolve=True, pack=self._pack, pack_alpha=self._pack_alpha)
             self._looks[path] = (index, bool(index is not None and document["materials"][index].get("doubleSided")))
             if index is not None:
                 self._unworn[path] = index
@@ -1067,7 +1082,8 @@ class _UsdToGlb:
             carrier = gltf["nodes"][SceneRecords.glb_carrier(gltf, create=True)]
             record = {"version": SceneRecords.VISIBILITY.version, "tracks": [], "curves": self._effects}
             carrier.setdefault("extras", {})[SceneRecords.VISIBILITY.key] = json.dumps(record)
-        self._say()
+        if not self._still:
+            self._say()
         for key in ("meshes", "accessors"):
             if not gltf[key]:
                 del gltf[key]

@@ -1623,27 +1623,30 @@ class _FbxMediaInternal:
 
     @classmethod
     def _hold(
-        cls, roots: List[_Record], windows: Mapping[str, Tuple[int, int]], hlen: int
+        cls, roots: List[_Record], windows: Mapping[str, Tuple[int, int]], hlen: int, carrier: bool = True
     ) -> bool:
-        """Hold the parsed file's carrier over each take of *windows* (ticks) --
-        :meth:`FbxMedia.hold_takes` on its records -- adding a take it lacks.
-        ``False``, nothing changed, when it has no carrier."""
+        """Hold a node of the parsed file over each take of *windows* (ticks) --
+        :meth:`FbxMedia.hold_takes` on its records -- adding a take it lacks:
+        the carrier, or with *carrier* off (a file that ships none) the first
+        node none of those takes moves. ``False``, nothing changed, when there
+        is no such node."""
         takes = _TakeCurves(cls, roots, hlen)
         if not takes.writable:
             return False
         parents = cls._model_parents(roots)
-        carriers = [
-            (name, record, cls._scalars(record)[0])
-            for name, record in cls._models(roots)
-            if SceneStoreBase.is_carrier(name)
-        ]
-        if not carriers:
+        nodes = [(name, record, cls._scalars(record)[0]) for name, record in cls._models(roots)]
+        if carrier:
+            nodes = [n for n in nodes if SceneStoreBase.is_carrier(n[0])]
+            nodes.sort(key=lambda n: not SceneStoreBase.is_scene_carrier(n[0], n[2] not in parents))
+        else:
+            # One under another first: an importer may make a lone root the
+            # model itself, which the hold would pin where it was exported.
+            nodes = [n for n in nodes if not any(cls._moved(takes, take, n[2]) for take in windows)]
+            nodes.sort(key=lambda n: n[2] not in parents)
+        if not nodes:
             return False
-        _name, carrier, carrier_id = next(
-            (c for c in carriers if SceneStoreBase.is_scene_carrier(c[0], c[2] not in parents)),
-            carriers[0],
-        )
-        block = cls._find_properties(carrier)
+        _name, holder, holder_id = nodes[0]
+        block = cls._find_properties(holder)
         rest = next(
             (
                 [float(v) for v in cls._decoded(prop)[4:7]]
@@ -1664,7 +1667,7 @@ class _FbxMediaInternal:
                 cls._set_times(stack, times, hlen)
             cls._declare_take(takes.sections, name, lo, hi, hlen)
             curve = takes.curve(
-                name, carrier_id, "Lcl Translation", "d|X", "T", dict(zip(("d|X", "d|Y", "d|Z"), rest))
+                name, holder_id, "Lcl Translation", "d|X", "T", dict(zip(("d|X", "d|Y", "d|Z"), rest))
             )
             # One attribute run for both keys: linear, no tangent of its own.
             cls._write_curve(
@@ -1672,6 +1675,11 @@ class _FbxMediaInternal:
             )
         takes.close()
         return True
+
+    @staticmethod
+    def _moved(takes: _TakeCurves, take: str, model: int) -> bool:
+        """Whether *take* holds a curve of *model*'s translation."""
+        return any(takes.find(take, model, "Lcl Translation", axis) is not None for axis in ("d|X", "d|Y", "d|Z"))
 
     @classmethod
     def _model_paths(cls, roots: Iterable[_Record]) -> Tuple[List[int], List[str]]:
@@ -2464,6 +2472,93 @@ class FbxMedia(_FbxMediaInternal):
             part = cls._write_part(target, version, roots, footer_id, magic)
         cls._promote(part, target)
         return where
+
+    @classmethod
+    def drop_records(cls, src: str, dst: Optional[str] = None) -> List[str]:
+        """Take the scene's records out of the FBX: every ``data_export``
+        carrier with what it alone owns, and the embedded files no texture
+        samples, which only a record names. The note, where the file holds
+        one, then names no record and says they were left out
+        (``HandoffRecord.plain``). A carrier with content under it stays, its
+        properties gone; the takes one held (:meth:`hold_takes`) another node
+        holds, so each is still a clip.
+
+        Parameters:
+            src: The FBX to read.
+            dst: Where to write; ``None`` rewrites *src* in place.
+
+        Returns:
+            The keys of the records dropped, sorted. A file with no carrier is
+            not written at all, nor is an ASCII one, which this writer cannot
+            re-emit (a write that ships the node is binary).
+
+        Raises:
+            ValueError: *src* is a binary FBX this writer cannot re-emit.
+        """
+        with open(src, "rb") as fh:
+            if fh.read(len(FBX_MAGIC)) != FBX_MAGIC:
+                return []
+        note = cls.note(src)
+        with (
+            open(src, "rb") as fh,
+            mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ) as buf,
+        ):
+            version, roots, footer_id, magic = cls._load(buf)
+            sections = {record.name: record for record in roots}
+            objects = sections.get(b"Objects")
+            if objects is None:
+                return []
+            graph = cls._model_graph(objects, sections.get(b"Connections"))
+            carriers = {oid for oid, name in graph["names"].items() if SceneStoreBase.is_carrier(name)}
+            if not carriers:
+                return []
+            keys = {spec.key.encode() for spec in SceneRecords.deliverable()}
+            held = {key for oid in carriers for key in cls._user_properties(graph["records"][oid])} & keys
+            # Deepest first: a carrier under a carrier is content of neither.
+            gone: set = set()
+            while True:
+                bare = {
+                    oid for oid in carriers - gone if not set(graph["children"].get(oid, ())) - gone
+                }
+                if not bare:
+                    break
+                gone |= bare
+            for oid in carriers - gone:
+                for block in graph["records"][oid].children:
+                    if block.name == b"Properties70":
+                        block.children[:] = [r for r in block.children if not keys & set(cls._scalars(r)[:1])]
+            hlen = cls._header_fmt(version >= 7500)[1]
+            takes = _TakeCurves(cls, roots, hlen)
+            held_takes = {}
+            for take, stack in takes.stacks.items():
+                times = cls._named_times(takes.records[stack])
+                if any(cls._moved(takes, take, oid) for oid in gone) and times.get(b"LocalStop", 0) > times.get(b"LocalStart", 0):
+                    held_takes[take] = (times.get(b"LocalStart", 0), times[b"LocalStop"])
+            removed = cls._owned_closure(graph, gone)
+            # The SDK embeds a file once, in the first Video naming it, so one
+            # nothing samples may hold the bytes of one a texture does.
+            videos = {
+                graph["id_of"][id(r)]: r for r in objects.children if r.name == b"Video" and id(r) in graph["id_of"]
+            }
+            loose = {oid for oid in videos if not graph["owners"].get(oid, set()) - {0}}
+            sampled = {cls._video_file(r).casefold() for oid, r in videos.items() if oid not in loose}
+            removed |= {oid for oid in loose if cls._video_file(videos[oid]).casefold() not in sampled}
+            cls._remove_objects(
+                sections,
+                graph,
+                removed,
+                hlen,
+                also=lambda record: record.name == b"Pose" and cls._drop_pose_nodes(record, removed),
+            )
+            if held_takes:
+                cls._hold(roots, held_takes, hlen, carrier=False)
+            target = dst or src
+            part = cls._write_part(target, version, roots, footer_id, magic)
+        cls._promote(part, target)
+        dropped = sorted(key.decode() for key in held - {HandoffRecord.KEY.encode()})
+        if note is not None:
+            cls.set_note(target, HandoffRecord.plain("fbx", note, dropped))
+        return dropped
 
     @classmethod
     def split_pivot_instances(

@@ -3936,6 +3936,106 @@ class NoteTestCase(unittest.TestCase):
         self.assertIsNone(FbxMedia.note(plain))
 
 
+class DropRecordsTestCase(unittest.TestCase):
+    """``drop_records``: the scene's data node out of a written FBX, with the
+    files only its records name -- what Export Scene Data Node off ships.
+    Added: 2026-12-07"""
+
+    NOTE = {"version": 4, "instructions": "x", "assembly": [], "records": {"lightmaps": 9}, "left_out": ["audio: none sent", "lods: a level is missing"]}
+
+    def setUp(self):
+        self.temp = TempArtifacts("test_fbx_media_plain", policy="scoped")
+        self.addCleanup(self.temp.cleanup)
+        self.dir = self.temp.dir_path()
+
+    def _delivery(self, others=None, parents=None):
+        """A delivery: a module's carrier beside the scene's, a material's map,
+        a lightmap and a probe no texture samples, the note at the head."""
+        src = build_carrier_fbx(
+            os.path.join(self.dir, "room.fbx"),
+            {"lightmaps": RecordTestCase.OWN},
+            media={"wood.png": b"wood"},
+            others=others or {"MOD:data_export": {"lods": {"version": 1, "groups": []}}},
+            parents=parents,
+            scene_info={"Original|ApplicationName": "Maya"},
+        )
+        lightmap = os.path.join(self.dir, "Room_Lightmap.exr")
+        with open(lightmap, "wb") as fh:
+            fh.write(b"light")
+        FbxMedia.embed(src, files=[lightmap])
+        FbxMedia.set_note(src, self.NOTE)
+        return src
+
+    def test_every_carrier_goes_with_the_files_only_a_record_names(self):
+        src = self._delivery()
+        self.assertEqual(FbxMedia.drop_records(src), ["lightmaps", "lods"])
+        self.assertEqual(FbxMedia.records(src), {})
+        loaded = FbxFile.load(src)
+        self.assertEqual(self._models(loaded), ["Crate"])
+        self.assertEqual([m["name"] for m in FbxMedia.embedded(src)], ["wood.png"])
+        counts = {
+            c["props"][0].decode(): c["children"][0]["props"][0]
+            for c in loaded.section("Definitions")["children"]
+            if c["name"] == "ObjectType"
+        }
+        self.assertEqual({k: v for k, v in counts.items() if v}, loaded.objects_census())
+        note = FbxMedia.note(src)
+        self.assertEqual(note["records"], {})
+        self.assertEqual(
+            note["left_out"],
+            ["audio: none sent", "records (lightmaps, lods): excluded by the exporter's settings"],
+        )
+        self.assertEqual(FbxMedia.report(src), [], "a file its note describes")
+
+    @staticmethod
+    def _models(loaded):
+        return [FbxFile.display_name(r["props"][1]) for r in loaded.iter_objects() if r["name"] == "Model"]
+
+    def test_a_take_the_carrier_held_is_held_by_another_node(self):
+        """A shot that only fades keys no node, so the carrier holds its take
+        (``hold_takes``): gone with the carrier, an importer made no clip of
+        it, where the same file with the node on gave one per shot. The node
+        is one no take moves."""
+        path = os.path.join(self.dir, "shots.fbx")
+        takes = {"Moves": HoldTakesTestCase.MOVES, "Fades": HoldTakesTestCase.FADES}
+        build_curve_fbx(path, takes, poses={"lamp": {"Lcl Translation": (4, 5, 6)}}, user=("opacity",), records={"lods": "{}"})
+
+        def curves():
+            return FbxFile.load(path, span_arrays=("KeyTime",)).take_curves()
+
+        before = curves()
+        FbxMedia.hold_takes(path)
+        windows = FbxFile.load(path).take_windows()
+        FbxMedia.drop_records(path)
+        self.assertEqual(self._models(FbxFile.load(path)), ["box", "lamp"])
+        self.assertEqual(FbxFile.load(path).take_windows(), windows)
+        for take, held in curves().items():
+            with self.subTest(take=take):
+                added = {key: span for key, span in held.items() if key not in before[take]}
+                self.assertEqual(list(added), [("lamp", "Lcl Translation", "d|X")])
+                self.assertEqual([round(t / FRAME, 4) for t in added["lamp", "Lcl Translation", "d|X"][:2]], [round(x * 30, 4) for x in windows[take]])
+        values = [
+            list(next(c for c in o["children"] if c["name"] == "KeyValueFloat")["props"][0])
+            for o in FbxFile.load(path, decode_arrays=FbxFile.CURVE_ARRAYS).section("Objects")["children"]
+            if o["name"] == "AnimationCurve"
+        ]
+        self.assertEqual(values.count([4.0, 4.0]), 2, "at its rest")
+
+    def test_a_carrier_with_content_under_it_stays_with_no_record(self):
+        src = self._delivery({"Shelf": {"lods": "the artist's own"}}, {"Shelf": "MOD:data_export"})
+        self.assertEqual(FbxMedia.drop_records(src), ["lightmaps"])
+        loaded = FbxFile.load(src)
+        self.assertEqual(self._models(loaded), ["Crate", "Shelf", "MOD:data_export"])
+        self.assertEqual(len(loaded.user_properties("lods")), 1, "no carrier's: the artist's")
+
+    def test_a_file_holding_none_is_not_written(self):
+        src = build_rigged_fbx(os.path.join(self.dir, "rig.fbx"))
+        FbxMedia.drop_records(src)
+        before = os.stat(src).st_mtime_ns
+        self.assertEqual(FbxMedia.drop_records(src), [])
+        self.assertEqual(os.stat(src).st_mtime_ns, before)
+
+
 class DocumentTestCase(unittest.TestCase):
     """``document`` / ``set_document``: a JSON document at the head of the file
     under a name of its own, beside the note's. Added: 2026-12-06"""

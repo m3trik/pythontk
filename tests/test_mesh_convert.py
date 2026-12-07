@@ -3727,6 +3727,55 @@ class TestGlbHandoff(unittest.TestCase):
         }
         return _write_glb_file(os.path.join(self.tmp, name), gltf)
 
+    def test_dropping_the_records_takes_the_node_and_the_files_they_name(self):
+        """``drop_records`` on a GLB, as on an FBX: what Export Scene Data Node
+        off ships. 2026-12-07"""
+        record = _lightmaps_record("box")
+        glb = self._native({}, {"lightmaps": record, "lods": {"version": 1, "groups": []}})
+        _ride_media(glb, ["box_LM.exr"])
+        with MeshConvert.open_glb(glb) as edit:
+            edit.gltf["nodes"].append({"name": "MOD:data_export", "extras": {"lods": "{}"}})
+            edit.gltf["scenes"][0]["nodes"].append(2)
+            edit.dirty = True
+        self._embedded(glb, {"application": "host"})
+        size = os.path.getsize(glb)
+        self.assertEqual(MeshConvert.drop_records(glb), ["lightmaps", "lods", "rendering"])
+        with MeshConvert.open_glb(glb) as edit:
+            gltf = edit.gltf
+        self.assertEqual([n["name"] for n in gltf["nodes"]], ["box"])
+        self.assertEqual(gltf["scenes"][0]["nodes"], [0])
+        self.assertEqual(SceneRecords.glb_held(gltf), {})
+        self.assertFalse(gltf.get("bufferViews"))
+        self.assertLess(os.path.getsize(glb), size)
+        note = MeshConvert.read_glb_handoff(glb)
+        self.assertEqual(note["records"], {})
+        self.assertEqual(note["extras"]["source"], {"application": "host"})
+        self.assertEqual(note["left_out"], ["records (lightmaps, lods, rendering): excluded by the exporter's settings"])
+        self.assertEqual(MeshConvert.drop_records(glb), [], "nothing left to drop")
+
+    def test_a_carrier_under_a_carrier_goes_with_it(self):
+        """A carrier's child counted as content while it was a carrier itself,
+        so an empty ``data_export`` stayed; one with a part under it, or a
+        light on it, stays. 2026-12-07"""
+        for drop in (lambda glb: MeshConvert.drop_records(glb), MeshConvert.finish_glb):
+            glb = self._native({}, {"lods": {"version": 1, "groups": []}})
+            with MeshConvert.open_glb(glb) as edit:
+                nodes = edit.gltf["nodes"]
+                nodes += [
+                    {"name": "A:data_export", "children": [3]},
+                    {"name": "B:data_export"},
+                    {"name": "C:data_export", "children": [5]},
+                    {"name": "part"},
+                    {"name": "D:data_export", "extensions": {"KHR_lights_punctual": {"light": 0}}},
+                    {"name": "E:data_export", "extensions": {"KHR_node_visibility": {"visible": False}}},
+                ]
+                edit.gltf["scenes"][0]["nodes"] = [0, 1, 2, 4, 6, 7]
+                edit.dirty = True
+            drop(glb)
+            with MeshConvert.open_glb(glb) as edit:
+                held = [n["name"] for n in edit.gltf["nodes"] if n["name"] != "data_export"]
+            self.assertEqual(held, ["box", "C:data_export", "part", "D:data_export"])
+
     # ------------------------------------------------------------ embedding
     def test_embedding_names_exactly_the_blocks_the_file_carries(self):
         """Each block's row is taken from the file -- never a block it lacks,
@@ -12459,18 +12508,16 @@ class TestGlbHighlightProbes(unittest.TestCase):
         gltf["buffers"] = [{"byteLength": len(blob)}]
         return _write_glb_file(os.path.join(self.tmp, "room.glb"), gltf, bytes(blob))
 
+    QUADS = [
+        ("FLOOR", "floorMat", (0.0, 0.0, 0.0), (8.0, 8.0), (0, 1, 0)),
+        ("TABLE", "tableMat", (0.0, 0.9, 0.0), (1.6, 0.8), (0, 1, 0)),
+        ("LAMP_BODY", "lampMat", (0.3, 1.2, 0.0), (0.3, 0.3), (0, 0, 1)),
+        ("LAMP_GLASS", "glassMat", (0.35, 1.25, 0.01), (0.2, 0.2), (0, 0, 1)),
+        ("STOOL", "stoolMat", (-3.0, 0.5, 3.0), (0.4, 0.4), (0, 1, 0)),
+    ]
+
     def _scene(self, extra_nodes=(), **room):
-        return self._room(
-            [
-                ("FLOOR", "floorMat", (0.0, 0.0, 0.0), (8.0, 8.0), (0, 1, 0)),
-                ("TABLE", "tableMat", (0.0, 0.9, 0.0), (1.6, 0.8), (0, 1, 0)),
-                ("LAMP_BODY", "lampMat", (0.3, 1.2, 0.0), (0.3, 0.3), (0, 0, 1)),
-                ("LAMP_GLASS", "glassMat", (0.35, 1.25, 0.01), (0.2, 0.2), (0, 0, 1)),
-                ("STOOL", "stoolMat", (-3.0, 0.5, 3.0), (0.4, 0.4), (0, 1, 0)),
-            ],
-            extra_nodes,
-            **room,
-        )
+        return self._room(self.QUADS, extra_nodes, **room)
 
     BAKED = ["floorMat", "tableMat"]
     # Over the table, and one on the ceiling (the box's top face).
@@ -13010,6 +13057,77 @@ class TestGlbHighlightProbes(unittest.TestCase):
         np.testing.assert_allclose(environment, np.full((32, 64, 3), 0.2), rtol=self.HALF_STEP)
         self.assertNotIn("room_Probe.exr", files, "the probe as captured rides as the environment")
         self.assertEqual(SceneRecords.problems(SceneRecords.LIGHTMAPS, shipped), [])
+
+    def _usd_room(self, moves=()):
+        """The scene of :meth:`_scene` as a host's exporter writes it as a USD
+        layer: centimeters, every object under one root prim, each of *moves*
+        keyed away from where it rests."""
+        try:
+            from pxr import Gf, Usd, UsdGeom, UsdShade
+        except ImportError:
+            self.skipTest("pxr is not importable (pythontk[usd])")
+        path = os.path.join(self.tmp, "room.usda")
+        stage = Usd.Stage.CreateNew(path)
+        UsdGeom.SetStageUpAxis(stage, UsdGeom.Tokens.y)
+        UsdGeom.SetStageMetersPerUnit(stage, 0.01)
+        stage.SetTimeCodesPerSecond(24)
+        stage.SetDefaultPrim(UsdGeom.Xform.Define(stage, "/room").GetPrim())
+        for name, material, center, size, normal in self.QUADS:
+            mesh = UsdGeom.Mesh.Define(stage, f"/room/{name}")
+            mesh.CreatePointsAttr([Gf.Vec3f(*(100.0 * c for c in v)) for v in self._quad(center, size, normal)])
+            mesh.CreateNormalsAttr([Gf.Vec3f(*normal)] * 4)
+            mesh.CreateFaceVertexCountsAttr([4])
+            mesh.CreateFaceVertexIndicesAttr([0, 1, 2, 3])
+            mesh.CreateSubdivisionSchemeAttr("none")
+            look = UsdShade.Material.Define(stage, f"/room/mtl/{material}")
+            surface = UsdShade.Shader.Define(stage, f"/room/mtl/{material}/surface")
+            surface.CreateIdAttr("UsdPreviewSurface")
+            look.CreateSurfaceOutput().ConnectToSource(surface.ConnectableAPI(), "surface")
+            UsdShade.MaterialBindingAPI.Apply(mesh.GetPrim()).Bind(look)
+            if name in moves:
+                op = mesh.AddTranslateOp()
+                op.Set(Gf.Vec3d(0, 0, 0))
+                op.Set(Gf.Vec3d(0, 0, 0), 1)
+                op.Set(Gf.Vec3d(500, 0, 0), 24)
+        stage.GetRootLayer().Save()
+        return path
+
+    def test_a_usds_probe_and_copies_are_its_fbxs(self):
+        """A USD delivery's probe was the bake's own, where the FBX of the
+        same scene holds the bake's lights: the same light was a highlight in
+        one file and nowhere in the other (2026-12-07). From the layer a host
+        wrote, the files are the FBX's to the byte, and the record names each
+        receiver where that layer has it."""
+        glb, record = self._delivery(pixels=self._textured_probe())
+        fbx = self._deliverable(record)
+        names = MeshConvert.embed_fbx_highlight_probes(fbx, glb, lights=self.lights)
+        shipped, files = self._shipped(fbx)
+        layer = self._usd_room(moves=("STOOL",))
+        before = sorted(os.listdir(self.tmp))
+        drawn = MeshConvert.usd_highlight_probes(layer, record, lights=self.lights, search_dirs=[self.tmp])
+        self.assertEqual(sorted(os.listdir(self.tmp)), before, "it leaves nothing behind")
+        self.assertEqual([name for name, _data in drawn["files"]], names)
+        for name, data in drawn["files"]:
+            with self.subTest(file=name):
+                self.assertEqual(data, files[name])
+        probe = drawn["record"]["probe"]
+        for copy, twin in zip(probe["highlights"], shipped["probe"]["highlights"]):
+            self.assertEqual(copy["objects"], [{"name": o["name"], "hierarchy": ["room", o["name"]]} for o in twin["objects"]])
+        rest = {k: v for k, v in probe.items() if k != "highlights"}
+        self.assertEqual(rest, {k: v for k, v in shipped["probe"].items() if k != "highlights"})
+        self.assertEqual(SceneRecords.problems(SceneRecords.LIGHTMAPS, drawn["record"]), [])
+
+    def test_a_usd_with_nothing_to_draw_or_no_stage_is_left_as_it_is(self):
+        """No light, a record of another version, or a layer nothing opens:
+        ``None``, the last two said; a failure is never the delivery's cost."""
+        _glb, record = self._delivery()
+        layer = self._usd_room()
+        dirs = [self.tmp]
+        self.assertIsNone(MeshConvert.usd_highlight_probes(layer, record, lights=None, search_dirs=dirs))
+        newer = dict(record, version=SceneRecords.LIGHTMAPS.version + 1)
+        for source, held in ((layer, newer), (os.path.join(self.tmp, "gone.usda"), record)):
+            with self.subTest(source=source), self.assertLogs("pythontk.file_utils.mesh_convert", level="WARNING"):
+                self.assertIsNone(MeshConvert.usd_highlight_probes(source, held, lights=self.lights, search_dirs=dirs))
 
     def test_each_copy_is_the_probe_and_its_layer_as_the_viewer_composed_them(self):
         """A copy is what the WebXR viewer composed from the probe and a

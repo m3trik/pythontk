@@ -798,6 +798,8 @@ class UsdDelivery(HelpMixin, _UsdDeliveryInternal):
         files: Iterable[Any] = (),
         track_files: Optional[Callable[[List[str]], Iterable[Tuple[str, str]]]] = None,
         take_window: Optional[Tuple[float, float]] = None,
+        highlights: Optional[Callable[[Dict[str, Any]], Optional[Dict[str, Any]]]] = None,
+        plain: bool = False,
         logger: Any = None,
     ) -> Dict[str, Any]:
         """Package the layer at *layer_path* as the delivery at *output_path*:
@@ -837,6 +839,14 @@ class UsdDelivery(HelpMixin, _UsdDeliveryInternal):
                 a host that samples only the frames that move states
                 narrower. Unused where a shot has a range, and where nothing
                 is timed.
+            highlights: What draws the run's lights into the bake's probe,
+                as an FBX's finishing pass does: handed the ``lightmaps``
+                record as the package states it, it returns the record and the
+                files drawn (``MeshConvert.usd_highlight_probes``), or
+                ``None``. Without one the probe rides as captured.
+            plain: Leave the records out: what *records* state on the stage's
+                timeline is there, the node is not, nor a file only a record
+                names, and the note says so (``HandoffRecord.plain``).
             logger: Where the outcome goes; this module's logger otherwise.
 
         The records that count from a take's start are stated on the stage's
@@ -890,8 +900,15 @@ class UsdDelivery(HelpMixin, _UsdDeliveryInternal):
         # The files only a record names, and the sounds its cues play.
         payloads = cls._payloads(records)
         records = cls._respelled(host, records, payloads)
-        named = SceneRecords.named_files(payloads)
-        inside = {os.path.basename(arc).casefold() for arc in entries}
+        drawn: Dict[str, bytes] = {}
+        lightmaps = SceneRecords.LIGHTMAPS.key
+        if highlights is not None and not plain and isinstance(payloads.get(lightmaps), dict):
+            lit = highlights(payloads[lightmaps])
+            if lit:
+                drawn = dict(lit["files"])
+                payloads[lightmaps], records[lightmaps] = lit["record"], json.dumps(lit["record"])
+        named = [] if plain else SceneRecords.named_files(payloads)
+        inside = {os.path.basename(arc).casefold() for arc in entries} | {name.casefold() for name in drawn}
         walk_root = walk_root if walk_root and os.path.isdir(walk_root) else ""
         dirs = [d for d in search_dirs if d] + [folder, os.path.join(folder, cls.TEXTURES)]
         located, missing, twins = MaterialFamilies.locate(
@@ -941,6 +958,11 @@ class UsdDelivery(HelpMixin, _UsdDeliveryInternal):
                 ],
             )
 
+            if plain:
+                note = HandoffRecord.plain("usd", note, records)
+        if plain:
+            records = {}
+
         root_arc = f"{stem}.usda"
         layer_arc = os.path.basename(layer_path)
         if layer_arc.casefold() == root_arc.casefold():
@@ -948,6 +970,11 @@ class UsdDelivery(HelpMixin, _UsdDeliveryInternal):
         UsdzPackager.check_types(entries)  # refused before anything is staged
         with TempArtifacts("ptk_usd_delivery", policy="scoped") as store:
             scratch = store.dir_path()
+            for name, data in drawn.items():  # EXRs, a type a package takes
+                source = os.path.join(scratch, name)
+                with open(source, "wb") as fh:
+                    fh.write(data)
+                entries[cls._arcname(name, entries)] = source
             root_path = os.path.join(scratch, root_arc)
             root = Sdf.Layer.CreateNew(root_path)
             # The stage's own facts, which USD reads from the root layer alone.

@@ -325,6 +325,88 @@ class TestPackage(unittest.TestCase):
         stage = Usd.Stage.Open(self.package)
         self.assertEqual((stage.GetStartTimeCode(), stage.GetEndTimeCode()), (0.0, 60.0))
 
+    def test_a_plain_package_holds_what_the_records_state_and_none_of_them(self):
+        """``plain``: the sounds and the presence a USD states in its own terms
+        stay, the node and the files only a record names do not, and the note
+        says so (the Scene Exporter's data node row off shipped all of them).
+        2026-12-07"""
+        from pxr import Usd
+
+        layer = self._layer()
+        sound = self._file("sounds", "chime.wav", data=b"RIFF")
+        self._file("bake", "room.exr")
+        held = {
+            "animation": {"version": ptk.SceneRecords.SHOTS.version, "fps": 24.0, "shots": [{"clip": "Intro", "start": 0.0, "end": 1.0}]},
+            "audio": {"version": ptk.SceneRecords.AUDIO.version, "cues": [{"clip": "Intro", "sound": "chime.wav", "time": 0.5, "offset": 0.0, "stop": 1.0}]},
+            "lightmaps": {
+                "version": ptk.SceneRecords.LIGHTMAPS.version,
+                "objects": [{"name": "box", "map": "room.exr", "scaleOffset": [1.0, 1.0, 0.0, 0.0], "hierarchy": ["crate", "box"]}],
+            },
+        }
+        note = ptk.HandoffRecord.block("fbx", held, {"application": "host"}, ["animation: 1 shot(s) with no range", "lods: none made"])
+        kwargs = {"search_dirs": [os.path.join(self.out, "bake")], "track_files": lambda ids: [("chime.wav", sound)]}
+        ptk.UsdDelivery.package(layer, self.package, _texts(handoff=note, **held), **kwargs)
+        self.assertEqual(sorted(ptk.UsdDelivery.records(self.package)), ["animation", "audio", "lightmaps"])
+        self.assertTrue([e for e in self._entries() if e.endswith("room.exr")])
+        stage = Usd.Stage.Open(self.package)
+        whole = {str(p.GetPath()) for p in stage.Traverse()}
+        del stage  # the package is written again
+
+        report = ptk.UsdDelivery.package(layer, self.package, _texts(handoff=note, **held), plain=True, **kwargs)
+        self.assertEqual((report["records"], report["timed"]["cues"]), ([], 1))
+        self.assertEqual(ptk.UsdDelivery.records(self.package), {})
+        self.assertEqual(self._entries(), ["crate.usda", "crate.usdc", "textures/wood.png", "audio/chime.wav"])
+        stage = Usd.Stage.Open(self.package)
+        self.assertEqual(whole - {str(p.GetPath()) for p in stage.Traverse()}, {"/crate/data_export"})
+        self.assertEqual((stage.GetStartTimeCode(), stage.GetEndTimeCode()), (0.0, 48.0))
+        stated = ptk.UsdDelivery.note(self.package)
+        self.assertEqual(stated["records"], {})
+        self.assertEqual(stated["extras"]["source"], {"application": "host"})
+        self.assertEqual(
+            stated["left_out"],
+            ["lods: none made", "records (animation, audio, lightmaps): excluded by the exporter's settings"],
+        )
+        self.assertEqual(ptk.UsdDelivery.report(self.package), [])
+        self.assertEqual(self._validation_errors(stage), [])
+
+    def test_a_drawn_probe_rides_in_the_captured_ones_place(self):
+        """``highlights``: handed the ``lightmaps`` record as the package
+        states it, each name a prim's, it answers the record and the files
+        drawn; those ride inside and the probe as captured does not."""
+        self._file("bake", "room_Probe.exr", data=b"v/1\x01")
+        entry = {"name": "cr:box", "map": "room.exr", "scaleOffset": [1.0, 1.0, 0.0, 0.0], "hierarchy": ["cr:box"]}
+        self._file("bake", "room.exr", data=b"v/1\x01")
+        held = {"version": ptk.SceneRecords.LIGHTMAPS.version, "objects": [entry], "probe": {"map": "room_Probe.exr"}}
+        seen = []
+
+        def draw(record):
+            seen.append(json.loads(json.dumps(record)))
+            probe = {"map": "room_Probe_Lights.exr", "environment": "room_Probe_Environment.exr"}
+            files = [("room_Probe_Lights.exr", b"lit"), ("room_Probe_Environment.exr", b"as captured")]
+            return {"record": dict(record, probe=probe), "files": files, "lights": 1}
+
+        texts = _texts(handoff=ptk.HandoffRecord.block("fbx", {"lightmaps": held}), lightmaps=held)
+        kwargs = {"search_dirs": [os.path.join(self.out, "bake")], "highlights": draw}
+        report = ptk.UsdDelivery.package(self._layer(), self.package, texts, **kwargs)
+        self.assertEqual([o["name"] for o in seen[0]["objects"]], ["box"])
+        self.assertEqual(report["missing"], [])
+        stated = ptk.UsdDelivery.records(self.package)["lightmaps"]
+        self.assertEqual(stated["probe"], {"map": "room_Probe_Lights.exr", "environment": "room_Probe_Environment.exr"})
+        out = os.path.join(self.out, "read")
+        os.makedirs(out)
+        files = ptk.UsdDelivery.extract(self.package, out)
+        self.assertEqual(sorted(files), ["room.exr", "room_Probe_Environment.exr", "room_Probe_Lights.exr"])
+        with open(files["room_Probe_Lights.exr"], "rb") as fh:
+            self.assertEqual(fh.read(), b"lit")
+        self.assertFalse([e for e in self._entries() if e.endswith("room_Probe.exr")])
+        self.assertEqual(ptk.UsdDelivery.report(self.package), [])
+
+        # Nothing drawn: as captured. A plain package draws nothing at all.
+        ptk.UsdDelivery.package(self._layer(), self.package, texts, **dict(kwargs, highlights=lambda record: None))
+        self.assertEqual(ptk.UsdDelivery.records(self.package)["lightmaps"]["probe"], {"map": "room_Probe.exr"})
+        ptk.UsdDelivery.package(self._layer(), self.package, texts, plain=True, **kwargs)
+        self.assertEqual(len(seen), 1)
+
     def test_a_file_only_a_record_names_rides_inside(self):
         layer = self._layer()
         maps = os.path.join(self.out, "bake")

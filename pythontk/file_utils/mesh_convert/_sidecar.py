@@ -172,16 +172,30 @@ class _Sidecar:
         # The scene's own carrier stays while the session holds records: the
         # file holds them there (GlbEdit.write: SceneRecords.glb_dump).
         home = SceneRecords.glb_carrier(gltf) if SceneRecords.glb_held(gltf) else None
-        bare = {
-            index
-            for index, node in enumerate(gltf.get("nodes") or [])
-            if index != home
-            and SceneStoreBase.is_carrier(node.get("name"))
-            and not any(k in node for k in ("mesh", "camera", "skin", "children"))
-        }
+        bare = self._bare_carriers(gltf, keep=home)
         if bare:
             self._mc._remove_glb_nodes(gltf, bare)
         return len(changed | bare) + notes
+
+    @staticmethod
+    def _bare_carriers(gltf: Dict[str, Any], keep: Optional[int] = None) -> Set[int]:
+        """The carrier nodes with nothing of the scene's on or under them,
+        *keep* aside: a carrier under a carrier is content of neither."""
+        bare: Set[int] = set()
+        while True:
+            more = {
+                index
+                for index, node in enumerate(gltf.get("nodes") or [])
+                if index not in bare
+                and index != keep
+                and SceneStoreBase.is_carrier(node.get("name"))
+                and not any(k in node for k in ("mesh", "camera", "skin"))
+                and "KHR_lights_punctual" not in (node.get("extensions") or {})
+                and not set(node.get("children") or ()) - bare
+            }
+            if not more:
+                return bare
+            bare |= more
 
     #: Every channel a carrier can hold, read from the declarations: what a
     #: native glTF export's top-level node extras name on a carrier
@@ -310,6 +324,42 @@ class _Sidecar:
             return changed
         where = FbxMedia.set_note(fbx, note)
         return changed or note != stated or where == "header"
+
+    def drop_records(self, path: str) -> List[str]:
+        """An FBX's carriers and their files out of it (``FbxMedia.
+        drop_records``); a GLB's: each record and carrier node, and each file
+        a record names (``SceneRecords.GLB_MEDIA``)."""
+        if path.lower().endswith(".fbx"):
+            from pythontk.file_utils.mesh_convert.fbx_media import FbxMedia
+
+            return FbxMedia.drop_records(path)
+        with self._mc.open_glb(path) as edit:
+            gltf = edit.gltf
+            nodes = gltf.get("nodes") or []
+            carriers = {i for i, node in enumerate(nodes) if SceneStoreBase.is_carrier(node.get("name"))}
+            held = SceneRecords.glb_held(gltf)
+            keys = {spec.key for spec in SceneRecords.deliverable()}
+            dropped = set(held) | {key for i in carriers for key in GlbEdit.extras_of(nodes[i]) if key in keys}
+            if not (dropped or carriers):
+                return []
+            media = SceneRecords.GLB_MEDIA
+            for view in gltf.get("bufferViews") or []:
+                if media.name in view and media.mime_type in GlbEdit.extras_of(view):
+                    del view[media.name]  # held by that name alone: compact_bin takes it
+            for holder in (gltf, *(nodes[i] for i in carriers)):
+                extras = GlbEdit.extras_of(holder)
+                for key in dropped & set(extras):
+                    del extras[key]
+                if not extras:
+                    holder.pop("extras", None)
+            self._mc._remove_glb_nodes(gltf, self._bare_carriers(gltf))
+            dropped.discard(HandoffRecord.KEY)
+            note = HandoffRecord.glb_note(gltf)
+            if note is not None:
+                HandoffRecord.put_glb_note(gltf, HandoffRecord.plain("glb", note, dropped))
+            GlbEdit.compact_bin(edit)
+            edit.dirty = True
+        return sorted(dropped)
 
     #: Why a record the source's note names is not in the GLB built from it,
     #: as the GLB's note says it (``left_out``).

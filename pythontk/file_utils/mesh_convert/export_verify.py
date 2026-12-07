@@ -24,7 +24,7 @@ import glob as _glob
 import json
 import os
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional, Sequence, Tuple, Union
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple, Union
 
 from pythontk.core_utils.engines.scene_export.export_profile import ExportProfile
 from pythontk.core_utils.engines.scene_export.handoff_record import HandoffRecord
@@ -169,7 +169,8 @@ class ExportVerifier(_ExportVerifierInternal):
         fbx: Path to the ``.fbx`` deliverable (optional).
         sidecar: ``"auto"`` (default) finds either input's
             ``.{stem}.scene_data.json`` record (the exporters' per-user store,
-            then beside it); a path uses that file; ``None`` disables
+            then beside it); a path uses that file; a mapping is the data
+            itself (a run that writes none of it to disk); ``None`` disables
             sidecar-dependent gates (they SKIP).
         baseline_glb: A previous known-good GLB to diff structure against
             (counts, image mimes, clip names). ``None`` -> that gate SKIPs.
@@ -195,7 +196,7 @@ class ExportVerifier(_ExportVerifierInternal):
         self,
         glb: Optional[str] = None,
         fbx: Optional[str] = None,
-        sidecar: Union[str, None] = "auto",
+        sidecar: Union[str, Mapping[str, Any], None] = "auto",
         baseline_glb: Optional[str] = None,
         fps: Optional[float] = None,
         huge: float = 1e7,
@@ -211,8 +212,10 @@ class ExportVerifier(_ExportVerifierInternal):
 
         if sidecar == "auto":
             sidecar = self._sidecar_beside(glb) or self._sidecar_beside(fbx)
-        self.sidecar_path = sidecar
         self.sidecar: Optional[dict] = None
+        if isinstance(sidecar, Mapping):
+            self.sidecar, sidecar = dict(sidecar), None
+        self.sidecar_path = sidecar
         self.sidecar_error: Optional[str] = None
         if sidecar and os.path.isfile(sidecar):
             # A verifier's inputs are exactly the files most likely to be

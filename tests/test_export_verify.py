@@ -1967,6 +1967,17 @@ class TestExportVerifier(_FixtureCase):
         report = verifier.run(["check_clips_vs_takes"])
         self.assertTrue(report.ok, report.summary())
 
+    def test_a_sidecar_may_be_handed_over_as_its_data(self):
+        """A run that leaves its records out of the file writes none to a
+        sidecar either, and its takes are still held to the shots it
+        published. Added: 2026-12-07"""
+        with open(build_sidecar(self.path("held.json"), ["A01"], fps=24.0), encoding="utf-8") as handle:
+            held = json.load(handle)
+        verifier = ExportVerifier(glb=build_glb(self.path("asset.glb")), sidecar=held)
+        self.assertEqual(verifier.fps, 24.0)
+        rows = verifier.run(["check_clips_vs_takes"]).rows
+        self.assertTrue(rows and all(row.status != "SKIP" for row in rows), rows)
+
     def test_explicit_fps_overrides_the_sidecar(self):
         glb = build_glb(self.path("asset.glb"))
         build_sidecar(self.path(".asset.scene_data.json"), [], fps=24.0)

@@ -1145,8 +1145,7 @@ class SceneExporterBase(LoggingMixin):
         note's ``left_out`` states it, and said at the export. An FBX's takes
         are its shots' timing, and a USD holds one timeline, so a shot whose
         range the record does not state cannot be cut from it
-        (``animation``); an FBX's finishing pass draws the run's lights into
-        the probe, and a USD gets no such pass (``lightmaps``)."""
+        (``animation``)."""
 
         def held(spec) -> Dict[str, Any]:
             try:
@@ -1175,13 +1174,34 @@ class SceneExporterBase(LoggingMixin):
                 "one timeline and no takes, so a reader of it cannot cut them (an FBX's takes "
                 "are their timing)"
             )
-        lightmaps = ptk.SceneRecords.LIGHTMAPS
-        if held(lightmaps).get("probe"):
-            said.append(
-                f"{lightmaps.key}: the probe is the bake's own; an FBX's finishing pass draws "
-                "the run's lights into its probe, and a USD gets no such pass"
-            )
         return said
+
+    def _deliver(self, staged: str, destination: str) -> str:
+        """Put the finished *staged* file at *destination* (``ptk.FileUtils.deliver_file``),
+        its records out of it first where the run leaves the data node out
+        (``ExportRun.plain``; a USD is packaged without them).
+
+        Returns where the file is now: *destination* when it landed; else the
+        copy parked beside it, or *staged* itself when the output folder takes
+        nothing, or its records cannot be taken out -- each named in the log,
+        so the run's output is never lost with its stage.
+        """
+        if self.task_manager.run.plain and not staged.lower().endswith(".usdz"):
+            try:
+                dropped = ptk.MeshConvert.drop_records(staged)
+            except (OSError, ValueError) as e:
+                self.logger.error(f"The scene data node could not be left out of {destination}: {e}")
+                self.logger.warning(f"The file was kept, the node in it, at: {staged}")
+                return staged
+            if dropped:
+                self.logger.info(
+                    f"Scene data node left out of {os.path.basename(destination)}: {', '.join(dropped)}."
+                )
+        placed, reason = ptk.FileUtils.deliver_file(staged, destination)
+        if reason:
+            self.logger.error(f"Could not write {destination}: {reason}")
+            self.logger.warning(f"The finished file was kept at: {placed}")
+        return placed
 
     def _glb_created(self, path: str) -> None:
         """Say the run's GLB landed at *path*, and keep it for the run's last

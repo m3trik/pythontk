@@ -1103,6 +1103,7 @@ MOVED_NAMES = {
     "MeshConvert.EFFECT_PREVIEW_KEY": ("pythontk.SceneRecords.VISIBILITY (a preview states a record)", "0.31.0"),
     "MeshConvert.CURVE_PROXY_MARKER": ("pythontk.SceneRecords.VISIBILITY (no proxy rides a file)", "0.31.0"),
     "GlbFades.carriers": ("pythontk.SceneRecords.TRANSPORT.join", "0.31.0"),
+    "ExportSnapshot.EXCLUDED": ("pythontk.HandoffRecord.EXCLUDED", "0.31.0"),
     # A payload goes with everything beside it under its name (2026-12-06).
     "HandoffBridge.PAYLOAD_SIDECARS": ("pythontk.TempArtifacts.reclaim", "0.31.0"),
 }

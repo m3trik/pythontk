@@ -966,6 +966,24 @@ class HandoffRecord:
             sizes[key] = len(value)
         return sizes
 
+    #: Why the exporter's settings leave a part out, as ``left_out`` says it.
+    EXCLUDED = "excluded by the exporter's settings"
+
+    @classmethod
+    def plain(cls, carrier: str, note: Mapping[str, Any], records: Iterable[str]) -> Dict[str, Any]:
+        """*note* restated for a file whose *records* (their keys) were left
+        out: it names none, its source is kept, and ``left_out`` says which
+        they were in place of what each of them left out."""
+        gone = sorted(records)
+        extras = note.get("extras")
+        kept = [line for line in note.get("left_out") or () if str(line).split(":", 1)[0] not in gone]
+        return cls.block(
+            carrier,
+            {},
+            extras.get("source") if isinstance(extras, Mapping) else None,
+            [*kept, f"records ({', '.join(gone)}): {cls.EXCLUDED}"],
+        )
+
     # ---------------------------------------------------------- the report
     #: What a reader says of each record the note names and the file lacks.
     MISSING = "named by the note, not in the file"

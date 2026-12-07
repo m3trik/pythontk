@@ -874,6 +874,21 @@ class MeshConvert(HelpMixin):
         return cls._sidecar.embed_glb_handoff(edit, handoff)
 
     @classmethod
+    def drop_records(cls, path: str) -> List[str]:
+        """Take the scene's records out of a finished FBX or GLB, in place:
+        the ``data_export`` node (every module's with it) and the files only a
+        record names, the note then saying they were left out. What the file
+        states in its own terms -- its materials, takes, sounds -- is as it
+        was: what a Scene Exporter run with the data node off delivers. A USD
+        delivery is written so (``UsdDelivery.package``'s *plain*).
+
+        Returns:
+            The keys of the records dropped, sorted; a file holding no such
+            node is left as it is.
+        """
+        return cls._sidecar.drop_records(path)
+
+    @classmethod
     def read_glb_handoff(cls, glb: GlbTarget) -> Optional[Dict[str, Any]]:
         """The note a GLB carries (``HandoffRecord.glb_note``: at its head,
         ``asset.extras.handoff``, else at the root of a file written before),
@@ -1422,6 +1437,43 @@ class MeshConvert(HelpMixin):
         """
         return cls._highlights.embed_fbx_highlight_probes(
             fbx, glb, lights=lights, search_dirs=search_dirs, logger=logger
+        )
+
+    @classmethod
+    def usd_highlight_probes(
+        cls,
+        usd_path: str,
+        record: Any,
+        *,
+        lights: Optional[Sequence[Mapping[str, Any]]] = None,
+        search_dirs: Sequence[str] = (),
+        logger: Optional[logging.Logger] = None,
+    ) -> Optional[Dict[str, Any]]:
+        """Draw the export's lights into the probe a USD delivery ships, and
+        its copies: the files :meth:`embed_fbx_highlight_probes` puts in an
+        FBX of the same scene, for the stage at *usd_path* at rest. Nothing is
+        written: the package takes them in as it is made
+        (``UsdDelivery.package``'s ``highlights``).
+
+        Parameters:
+            usd_path: The layer the host's exporter wrote.
+            record: Its ``lightmaps`` record, each object named as the layer
+                names its prim.
+            lights: The export's lights, as :meth:`drawn_lights` takes them.
+            search_dirs: Where the bake's probe image is; the layer's own
+                folder after them.
+            logger: Where the outcome is said; the ``_highlights`` module's
+                logger otherwise.
+
+        Returns:
+            ``{"record", "files", "lights"}``: the record naming the files,
+            ``[(name, OpenEXR bytes)]`` (the lit probe, the environment, then
+            each copy) and how many lights were drawn. ``None`` with no light
+            to draw, for a record with no placed probe or one drawn already,
+            and for a failure, which is warned: never the delivery's cost.
+        """
+        return cls._highlights.usd_highlight_probes(
+            usd_path, record, lights=lights, search_dirs=search_dirs, logger=logger
         )
 
     # Read beyond the facade (its tests, sibling modules): the part's own.

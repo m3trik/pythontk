@@ -166,6 +166,13 @@ class TestRunConfig(unittest.TestCase):
         self.assertTrue(config["tasks"]["check_default_materials"])
         self.assertEqual(config["tasks"]["check_path_length"], 240)
 
+    def test_the_data_node_row_off_is_said(self):
+        """Off is a choice there, not an absence: with the key dropped, as an
+        off row's is, a scene with shots (or an All export) shipped the node
+        the row leaves out. 2026-12-07"""
+        tasks = ExportProfile.run_config(self._values(export_data_node=False), TASKS, CHECKS)["tasks"]
+        self.assertIs(tasks["export_data_node"], False)
+
     def test_an_optimize_choice_sets_the_cap_and_arms_its_check(self):
         config = ExportProfile.run_config(
             self._values(texture_optimize=1024, texture_output="gltf"), TASKS, CHECKS
@@ -471,6 +478,31 @@ class TestExportRun(unittest.TestCase):
                 )
                 self.assertNotIn("exclude_audio", remaining)
                 self.assertEqual(notes, [])
+
+    def test_the_data_node_row_off_is_a_plain_run_that_still_publishes(self):
+        """Export Scene Data Node off: no deliverable holds the records, yet
+        each is published, since what they state reaches the file's own terms
+        (its materials, its takes, its sounds). The lightmaps alone are never
+        made: a material whose occlusion the bake holds keeps its map, the
+        file carrying no bake. A run that never names the row is as it was.
+        2026-12-07"""
+        from pythontk.core_utils.engines.scene_export.scene_records import (
+            SceneRecords,
+        )
+
+        for tasks in ({}, {"export_data_node": True}):
+            run, remaining, _notes = ExportRun.from_tasks(tasks)
+            self.assertFalse(run.plain)
+            self.assertEqual(run.excluded_records, frozenset())
+            self.assertEqual("export_data_node" in remaining, bool(tasks))
+        for output_format in ExportRun.OUTPUT_FORMATS:
+            with self.subTest(output_format=output_format):
+                run, remaining, _notes = ExportRun.from_tasks(
+                    {"export_data_node": False, "output_format": output_format}
+                )
+                self.assertTrue(run.plain)
+                self.assertIs(remaining["export_data_node"], True)
+                self.assertEqual(run.excluded_records, frozenset({SceneRecords.LIGHTMAPS.key}))
 
     def test_the_rig_helper_row_is_a_mode_of_every_format(self):
         """Exclude Rig Helpers edits the written file, so it is a mode like

@@ -728,10 +728,6 @@ class ExportSnapshot:
         self._state_the_lighting(store)
         return self.written
 
-    #: Why a record the exporter's settings leave out is not in the file
-    #: (:attr:`ExportContext.excluded`), as the note's ``left_out`` says it.
-    EXCLUDED = "excluded by the exporter's settings"
-
     def _state_the_lighting(self, store) -> None:
         """Write the ``rendering`` record -- the export's choices
         (:attr:`ExportContext.rendering`) over the recipe, as the records the
@@ -758,7 +754,7 @@ class ExportSnapshot:
                 rendering.write_text(store, text)
                 self.written[rendering.key] = text
                 left_out = [
-                    f"{key}: {self.ctx.withheld.get(key) or self.EXCLUDED}"
+                    f"{key}: {self.ctx.withheld.get(key) or HandoffRecord.EXCLUDED}"
                     for key in self.scene_wide
                     if key in self.ctx.withheld or key in self.ctx.excluded
                 ]
