@@ -10,8 +10,12 @@ and its dialog body, and the hooks a host plugs into.
 
 import json
 import os
+import shutil
+import tempfile
 import unittest
+from unittest import mock
 
+import pythontk as ptk
 from pythontk.core_utils.engines.scene_export.handoff_record import HandoffRecord
 from pythontk.core_utils.engines.scene_export.scene_exporter import (
     SceneExporterBase,
@@ -90,6 +94,14 @@ class _SettingsStore:
 
 
 class TestHooks(unittest.TestCase):
+    def test_the_naming_hooks_are_declared_and_a_bare_shell_has_no_tokens(self):
+        """``name_context`` is the host's to add (declared, never bound: a
+        default would be an override of each host's); ``NAME_TOKENS``
+        configuration that describes no scene. Added: 2026-12-09"""
+        self.assertEqual(_Exporter.NAME_TOKENS, {})
+        self.assertIn("name_context", SceneExporterBase.__annotations__)
+        self.assertFalse(hasattr(SceneExporterBase, "name_context"))
+
     def test_the_host_task_manager_is_built_with_the_exporter_logger(self):
         exporter = _Exporter()
         self.assertIsInstance(exporter.task_manager, _StubTasks)
@@ -527,11 +539,11 @@ class TestCheckFailure(unittest.TestCase):
         }
         stored = {"snap_keys_to_frame": False, "check_floating_point_keys": True}
         with self.assertLogs(exporter.logger, level="WARNING") as caught:
-            exporter.note_retired_preset_rows("Unity", stored)
-        self.assertIn("Preset 'Unity'", caught.output[0])
+            exporter.note_retired_preset_rows("Engine", stored)
+        self.assertIn("Preset 'Engine'", caught.output[0])
         self.assertIn("Floating Point Keys", caught.output[0])
         with self.assertNoLogs(exporter.logger, level="DEBUG"):
-            exporter.note_retired_preset_rows("Unity", None)
+            exporter.note_retired_preset_rows("Engine", None)
             exporter.note_retired_preset_rows("", stored)
 
     def test_saved_panel_state_says_once_what_its_retired_rows_no_longer_do(self):
@@ -802,8 +814,8 @@ class TestRunConfigFromValues(unittest.TestCase):
 
 
 class TestExportWithValues(unittest.TestCase):
-    """A headless run with a panel's values: what a hand-off (Unity Scripts'
-    Send to Unity) runs the Scene Exporter with, a few rows changed."""
+    """A headless run with a panel's values: what a hand-off (an engine
+    app's send) runs the Scene Exporter with, a few rows changed."""
 
     def _exporter(self):
         exporter = _Exporter()
@@ -851,8 +863,8 @@ class TestExportWithValues(unittest.TestCase):
 
 
 class TestSceneExportHandoff(unittest.TestCase):
-    """A hand-off whose payload is the Scene Exporter's deliverable (Unity
-    Scripts' Send to Unity): the host configures its exporter, the run is
+    """A hand-off whose payload is the Scene Exporter's deliverable (an engine
+    app's send): the host configures its exporter, the run is
     written once."""
 
     def _bridge(self, path):
@@ -1090,6 +1102,21 @@ class TestUsdMaterials(unittest.TestCase):
         self.assertEqual(written, {"painted": "/scene/mtl/painted"})
         self.assertTrue(any("albedo.png" in line for line in logs.output))
 
+    def test_a_name_two_statements_give_two_files_takes_neither(self):
+        """The scene's own file is found by the rule the delivery's memo holds
+        (``MaterialFamilies.source_paths``): two files of one name are never
+        a guess. Added: 2026-12-09"""
+        other = os.path.join(self.out, "src", "other", "albedo.png")
+        os.makedirs(os.path.dirname(other))
+        with open(other, "wb") as fh:
+            fh.write(self.PNG + b"other")
+        path = self._layer()
+        exporter = self._exporter()
+        statements = [{"sources": {"albedo.png": self.albedo}}, {"sources": {"Albedo.png": other}}]
+        with mock.patch.dict(ptk.MaterialFamilies._sources, clear=True):
+            exporter._state_usd_materials(path, ("st",), lambda: (statements, [], ""))
+        self.assertFalse(os.path.isfile(os.path.join(self.out, "deliver", "textures", "albedo.png")))
+
     def test_inputs_that_cannot_be_read_are_no_failed_export(self):
         path = self._layer()
 
@@ -1099,6 +1126,51 @@ class TestUsdMaterials(unittest.TestCase):
         exporter = self._exporter()
         with self.assertLogs(exporter.logger, level="WARNING"):
             self.assertEqual(exporter._state_usd_materials(path, ("st",), read_inputs), {})
+
+
+class TestDeliver(unittest.TestCase):
+    """The one step every finished FBX and GLB reaches the output folder by."""
+
+    def setUp(self):
+        self.out = tempfile.mkdtemp(prefix="ptk_deliver_")
+        self.addCleanup(shutil.rmtree, self.out, ignore_errors=True)
+
+    def _deliver(self, name, plain):
+        exporter = _Exporter()
+        exporter.task_manager.run = ptk.ExportRun(plain=plain)
+        staged = os.path.join(self.out, "stage", name)
+        os.makedirs(os.path.dirname(staged))
+        with open(staged, "wb") as fh:
+            fh.write(b"file")
+        with mock.patch.object(ptk.MeshConvert, "drop_records", return_value=["lods"]) as drop:
+            placed = exporter._deliver(staged, os.path.join(self.out, name))
+        self.assertEqual(placed, os.path.join(self.out, name))
+        self.assertTrue(os.path.isfile(placed))
+        return [call.args for call in drop.call_args_list], staged
+
+    def test_a_run_with_the_data_node_off_delivers_a_file_holding_no_record(self):
+        calls, staged = self._deliver("a.glb", plain=True)
+        self.assertEqual(calls, [(staged,)])
+
+    def test_a_file_the_node_cannot_be_taken_out_of_is_kept_and_not_delivered(self):
+        """The drop raised past the stage's own hold, so the finished file
+        went with the stage, the run's only copy. 2026-12-07"""
+        exporter = _Exporter()
+        exporter.task_manager.run = ptk.ExportRun(plain=True)
+        staged = os.path.join(self.out, "staged.glb")
+        with open(staged, "wb") as fh:
+            fh.write(b"glTF, cut short")
+        delivered = os.path.join(self.out, "a.glb")
+        with self.assertLogs(exporter.logger, level="WARNING") as logs:
+            self.assertEqual(exporter._deliver(staged, delivered), staged)
+        self.assertFalse(os.path.exists(delivered))
+        self.assertTrue(any(staged in line for line in logs.output), logs.output)
+
+    def test_any_other_run_delivers_the_file_as_written(self):
+        self.assertEqual(self._deliver("a.fbx", plain=False)[0], [])
+
+    def test_a_usd_package_was_written_plain_already(self):
+        self.assertEqual(self._deliver("a.usdz", plain=True)[0], [])
 
 
 class TestUsdRecords(unittest.TestCase):
@@ -1157,12 +1229,10 @@ class TestUsdRecords(unittest.TestCase):
     def test_what_a_usd_states_less_than_the_fbx_is_said(self):
         """Measured 2026-12-05 on a delivered course: its USD named 30 shots
         with no range (an FBX's takes are their timing; a USD holds one
-        timeline), its probe was the bake's own (an FBX's finishing pass
-        draws the run's lights into it), and its render effects named 7
-        material curves the package held no proxy for. Each is said at the
-        export, and in the note's ``left_out``, so a reader holding the file
-        alone is told (2026-12-06, review): a node's curves ride its proxy in
-        the layer, so only a material's are counted."""
+        timeline). It is said at the export, and in the note's ``left_out``,
+        so a reader holding the file alone is told (2026-12-06, review). The
+        render effects are whole in the record, and the probe is drawn as the
+        FBX's is (2026-12-07), so nothing of them is said."""
         exporter = self._exporter()
         note = HandoffRecord.block("fbx", ["animation"], left_out=["lods: kept"])
         carriers = [
@@ -1173,8 +1243,9 @@ class TestUsdRecords(unittest.TestCase):
                     HandoffRecord.KEY: json.dumps(note),
                     "animation": '{"version": 3, "fps": 30.0, "shots": [{"clip": "A"}, {"clip": "B"}]}',
                     "lightmaps": '{"version": 4, "probe": {"map": "room_Probe.exr"}}',
-                    "render_effects": '{"version": 2, "tracks": [{"node": "Door"}], '
-                    '"materials": [{"material": "led"}, {"material": "lamp"}]}',
+                    "render_effects": '{"version": 3, "tracks": [], "materials": '
+                    '[{"material": "led"}], "curves": [{"clip": "A", "target": "led", '
+                    '"channel": "emission", "keys": [[0.0, 0.0, "linear"]]}]}',
                     "audio": "{}",
                 },
             )
@@ -1186,17 +1257,12 @@ class TestUsdRecords(unittest.TestCase):
             sorted(records),
             sorted(["animation", "audio", "lightmaps", "render_effects", HandoffRecord.KEY]),
         )
-        self.assertEqual(len(logs.output), 3, logs.output)
+        self.assertEqual(len(logs.output), 1, logs.output)
         self.assertIn("2 shot(s)", logs.output[0])
         self.assertIn("no take of its name", logs.output[0])
-        self.assertIn("probe", logs.output[1])
-        self.assertIn("2 material curve(s)", logs.output[2])
         left_out = json.loads(records[HandoffRecord.KEY])["left_out"]
         self.assertEqual(left_out[0], "lods: kept")
-        self.assertEqual(
-            [line.split(":")[0] for line in left_out[1:]],
-            ["animation", "lightmaps", "render_effects"],
-        )
+        self.assertEqual([line.split(":")[0] for line in left_out[1:]], ["animation"])
         for line, said in zip(left_out[1:], logs.output):
             self.assertIn(line, said)
 

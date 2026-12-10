@@ -5,6 +5,7 @@ stated in UsdLux's terms (the factor table: ``test_light_factors``).
 """
 
 import json
+import math
 import subprocess
 import sys
 import unittest
@@ -179,6 +180,110 @@ class TestTheStatement(unittest.TestCase):
             [sys.executable, "-c", code], capture_output=True, text=True, check=True
         )
         self.assertEqual(out.stdout.strip(), "False")
+
+
+class TestAPunctualLight(unittest.TestCase):
+    """A statement as the punctual light a format with no UsdLux states
+    (glTF's ``KHR_lights_punctual``): lux and candela, by UsdLux's definition."""
+
+    def test_a_normalized_sun_is_its_intensity_in_lux(self):
+        light = LightStatement.punctual(
+            {"type": "DistantLight", "intensity": 2.0, "exposure": 1.0, "normalize": True, "angle": 0.0}
+        )
+        self.assertEqual(light, {"type": "directional", "color": [1.0, 1.0, 1.0], "intensity": 4.0})
+
+    def test_a_sun_not_normalized_is_its_luminance_over_its_disk(self):
+        light = LightStatement.punctual({"type": "DistantLight", "intensity": 50000.0, "angle": 0.53})
+        disk = math.pi * math.sin(math.radians(0.53) / 2.0) ** 2
+        self.assertAlmostEqual(light["intensity"], 50000.0 * disk, places=9)
+
+    def test_a_normalized_point_is_a_quarter_of_its_intensity_in_candela(self):
+        for radius in (0.0, 0.05, 2.0):  # normalized: whatever its radius
+            light = LightStatement.punctual(
+                {"type": "SphereLight", "intensity": 4.0, "normalize": True, "radius": radius}
+            )
+            self.assertEqual((light["type"], light["intensity"]), ("point", 1.0))
+            self.assertNotIn("spot", light)
+
+    def test_a_sphere_not_normalized_is_its_luminance_times_its_disk(self):
+        # The reference reader draws the same: 0.007853976 at 1 m
+        # (light_readers.json, sphere_raw_r5).
+        light = LightStatement.punctual({"type": "SphereLight", "intensity": 1.0, "radius": 0.05})
+        self.assertAlmostEqual(light["intensity"], math.pi * 0.05**2, places=12)
+
+    def test_a_point_not_normalized_is_the_normalized_point(self):
+        """A SphereLight drawn as a point (radius 0, or ``treatAsPoint``) has
+        no surface to normalize by: it is the point whatever ``normalize``
+        says, in every format (the USD pass scales it as one)."""
+        point = LightStatement.punctual({"type": "SphereLight", "intensity": 4.0, "normalize": True, "radius": 0.0})
+        for stated in ({"radius": 0.0}, {"radius": 0.05, "treatAsPoint": True}):
+            with self.subTest(**stated):
+                statement = {"type": "SphereLight", "intensity": 4.0, **stated}
+                self.assertTrue(LightStatement.is_point(statement))
+                light = LightStatement.punctual(statement)
+                self.assertGreater(light["intensity"], 0.0)
+                self.assertEqual(light, point)
+        self.assertFalse(LightStatement.is_point({"type": "SphereLight", "radius": 0.05}))
+        self.assertFalse(LightStatement.is_point({"type": "DiskLight", "radius": 0.0}))
+
+    def test_a_cone_makes_it_a_spot_in_half_angles_of_radians(self):
+        light = LightStatement.punctual(
+            {"type": "SphereLight", "normalize": True, "shaping:cone:angle": 30.0, "shaping:cone:softness": 0.25}
+        )
+        self.assertEqual(light["type"], "spot")
+        self.assertAlmostEqual(light["spot"]["outerConeAngle"], math.radians(30.0))
+        self.assertAlmostEqual(light["spot"]["innerConeAngle"], math.radians(22.5))
+
+    def test_a_hard_or_wide_cone_stays_one_gltf_holds(self):
+        hard = LightStatement.punctual({"type": "SphereLight", "normalize": True, "shaping:cone:angle": 20.0})["spot"]
+        self.assertLess(hard["innerConeAngle"], hard["outerConeAngle"])  # glTF: inner below outer
+        self.assertAlmostEqual(hard["innerConeAngle"], hard["outerConeAngle"], places=5)
+        wide = LightStatement.punctual({"type": "SphereLight", "normalize": True, "shaping:cone:angle": 120.0})["spot"]
+        self.assertEqual(wide["outerConeAngle"], math.pi / 2.0)  # glTF holds no cone past 90 degrees
+        self.assertLess(wide["innerConeAngle"], wide["outerConeAngle"])
+
+    def test_its_color_carries_the_temperature_and_folds_what_passes_one(self):
+        from pythontk.img_utils._img_utils import ImgUtils
+
+        stated = (1.0, 0.5, -0.1)  # a color outside Rec.709 keeps no negative light
+        light = LightStatement.punctual(
+            {
+                "type": "DistantLight",
+                "normalize": True,
+                "intensity": 2.0,
+                "color": list(stated),
+                "enableColorTemperature": True,
+                "colorTemperature": 3000.0,
+            }
+        )
+        want = [max(0.0, c * b) * 2.0 for c, b in zip(stated, ImgUtils.blackbody_rgb(3000.0))]
+        self.assertGreater(max(want), 2.0)  # the case: a channel past 1
+        self.assertEqual(max(light["color"]), 1.0)
+        self.assertEqual(light["color"][2], 0.0)
+        for got, lit in zip(light["color"], want):
+            self.assertAlmostEqual(got * light["intensity"], lit, places=9)
+
+    def test_a_light_with_a_surface_has_no_punctual_form(self):
+        for kind in ("RectLight", "DiskLight", "CylinderLight"):
+            self.assertIsNone(LightStatement.punctual({"type": kind}))
+
+    def test_a_light_that_takes_light_away_has_no_punctual_form(self):
+        """A negative intensity is a light UsdLux states and glTF does not:
+        its intensity has a minimum of 0. Added: 2026-12-08"""
+        cone = {"shaping:cone:angle": 30.0}
+        for light in (
+            {"type": "SphereLight", "intensity": -1.0},
+            {"type": "SphereLight", "intensity": -1.0, **cone},
+            {"type": "DistantLight", "intensity": -3.0},
+        ):
+            with self.subTest(light=light):
+                self.assertIsNone(LightStatement.punctual(light))
+        self.assertEqual(
+            LightStatement.punctual({"type": "SphereLight", "intensity": 0.0})[
+                "intensity"
+            ],
+            0.0,
+        )
 
 
 if __name__ == "__main__":

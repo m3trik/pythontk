@@ -14,6 +14,7 @@ their own suites (mayatk / blendertk ``test_fbx_utils``).
 """
 
 import json
+import logging
 import unittest
 from typing import Any, Dict
 
@@ -104,9 +105,10 @@ class TestDeclarations(_Case):
 class TestShips(_Case):
     def test_a_name_matches_as_a_reader_binds_it(self):
         ctx = ExportContext(nodes=frozenset({"NS:cube", "cubeShape", "ball"}))
-        for name in ("NS:cube", "cube", "|grp|NS:cube", "OTHER:cube", "|cubeShape", "ball"):
+        for name in ("NS:cube", "cube", "|grp|NS:cube", "|cubeShape", "ball"):
             self.assertTrue(ctx.ships(name), name)
-        for name in ("floor", "", None, "cube1"):
+        # Another namespace's node of that leaf does not ship (BACKLOG 2026-12-04).
+        for name in ("floor", "", None, "cube1", "OTHER:cube"):
             self.assertFalse(ctx.ships(name), name)
 
     def test_no_nodes_ships_everything(self):
@@ -165,7 +167,7 @@ class TestProducedCopy(_Case):
 
 class TestStoredCopy(_Case):
     """A hand-off refreshes only the derived records: the authored ones it
-    ships as stored. Measured 2026-10-31 (fresh mayapy, two cubes, the Unity
+    ships as stored. Measured 2026-10-31 (a fresh host, two cubes, the engine
     bridge sending one): the FBX named both cubes' lightmaps and the other
     cube's shadow plane, and embedded their maps."""
 
@@ -202,10 +204,8 @@ class TestStoredCopy(_Case):
         self._stored()
         snap = ExportSnapshot.assemble({}, self._handoff())
         snap.commit(_Store)
-        channels = {
-            spec.key: [spec.load(_Store)] for spec in (SR.LIGHTMAPS, SR.SHADOWS)
-        }
-        self.assertEqual(ptk.FbxMedia.named_files(channels), ["KEEP_cube_Lightmap.exr"])
+        records = {spec.key: spec.load(_Store) for spec in (SR.LIGHTMAPS, SR.SHADOWS)}
+        self.assertEqual(SR.named_files(records), ["KEEP_cube_Lightmap.exr"])
 
     def test_a_write_that_names_no_node_ships_the_store_as_it_is(self):
         self._stored()
@@ -281,6 +281,58 @@ class TestAStoreThatRefusesTheWrite(_Case):
         noted = [n for notes in snap.noted.values() for n in notes if self.FIX in n]
         self.assertEqual(len(noted), 1, snap.noted)
         self.assertEqual(self._Refusing.data, {})
+
+
+class TestAReportedWriteLeavesItsNotesToTheReport(_Case):
+    """An exporter that says a write's notes in a report of its own (the Scene
+    Exporter's log, ``SceneTasks._log_snapshot_notes``) states so on the
+    context (``ExportContext.reported``): the snapshot then logs none of them,
+    and keeps each for the report (:attr:`ExportSnapshot.noted`). Measured
+    2026-12-09: every note of a Scene Exporter run was logged twice, once by
+    the assembly and once by its report. Added: 2026-12-09"""
+
+    NOTE = "Materials: no family states a rampShader (RAMP)."
+
+    def _producers(self):
+        def materials(ctx):
+            ctx.note(self.NOTE)
+            return None
+
+        return {SR.MATERIALS: materials}
+
+    def _logged(self, call):
+        """``(call's result, every pythontk message at WARNING or above)``."""
+        said = []
+        handler = logging.Handler(level=logging.WARNING)
+        handler.emit = lambda record: said.append(record.getMessage())
+        log = logging.getLogger("pythontk")
+        log.addHandler(handler)
+        try:
+            return call(), said
+        finally:
+            log.removeHandler(handler)
+
+    def test_a_reported_write_logs_no_note_and_keeps_each(self):
+        snap, said = self._logged(
+            lambda: ExportSnapshot.assemble(self._producers(), ExportContext(reported=True))
+        )
+        self.assertEqual(said, [])
+        self.assertEqual(snap.noted, {SR.MATERIALS.key: [self.NOTE]})
+
+    def test_a_write_with_no_report_logs_each_note_once(self):
+        _, said = self._logged(
+            lambda: ExportSnapshot.assemble(self._producers(), ExportContext())
+        )
+        self.assertEqual(said, [self.NOTE])
+
+    def test_a_reported_refusal_is_left_to_the_report(self):
+        producers = {SR.LIGHTMAPS: lambda ctx: SR.LIGHTMAPS.make(_lightmaps("wall"))}
+        snap = ExportSnapshot.assemble(producers, ExportContext(reported=True))
+        refusing = TestAStoreThatRefusesTheWrite._Refusing
+        _, said = self._logged(lambda: snap.commit(refusing))
+        self.assertEqual(said, [])
+        noted = [n for notes in snap.noted.values() for n in notes]
+        self.assertEqual(noted, [TestAStoreThatRefusesTheWrite.FIX])
 
 
 class TestARefusedRecordShipsNone(_Case):
@@ -501,6 +553,28 @@ class TestEachWriteIsIsolated(_Case):
         self._assert_only_it_failed(snap, records)
         self.assertIn("not finite", "\n".join(logs.output))
 
+    def test_a_tool_reads_what_its_publish_stored_never_its_record_again(self):
+        """A tool's authoring publish returned its record's ``text``, which
+        encodes again: the commit had refused the non-finite number, said, and
+        the tool raised it out of a bake or an export. ``published`` answers
+        what the commit stored -- ``None`` for one it refused, left as stored,
+        said once with its reason, and for one it cleared. Added: 2026-12-09"""
+        entry = {"name": "crate", "map": "crate.exr", "scaleOffset": [1.0, 1.0, float("nan"), 0.0]}
+        refused = SR.LIGHTMAPS.make({"objects": [entry]})
+        shadows = SR.SHADOWS.make({"planes": [{"name": "crate_shadow"}]})
+        with self.assertLogs("pythontk", level="WARNING") as logs:
+            snap = ExportSnapshot.publish(
+                _Store, {SR.LIGHTMAPS: refused, SR.SHADOWS: shadows, SR.LODS: None}
+            )
+        self.assertIsNone(snap.published(SR.LIGHTMAPS), "refused: nothing published")
+        self.assertIsNone(SR.LIGHTMAPS.read_text(_Store), "left as stored: none")
+        self.assertEqual(snap.published(SR.SHADOWS.key), shadows.text)
+        self.assertIsNone(snap.published(SR.LODS), "cleared")
+        said = [r for r in logs.records if SR.LIGHTMAPS.key in r.getMessage()]
+        self.assertEqual(len(said), 1, logs.output)
+        self.assertIn("not finite", said[0].getMessage(), "the reason in the line itself")
+        self.assertIsNone(said[0].exc_info, "a refusal, not a fault: no traceback")
+
 
     def test_a_scoped_record_json_cannot_carry_costs_only_itself(self):
         """A scoped assembly compares each record with its whole-scene copy by
@@ -594,21 +668,36 @@ class TestWriterUnits(_Case):
     ignores scale_length and an FBX written with apply_unit_scale off ships
     one BU as one meter, while every record was labeled with the scene's."""
 
+    def setUp(self):
+        super().setUp()
+        rows = dict(ExportContext.WRITER_UNITS)
+        self.addCleanup(lambda: ExportContext.WRITER_UNITS.clear() or ExportContext.WRITER_UNITS.update(rows))
+
     def test_each_writer_states_the_metres_one_scene_unit_is_in_its_file(self):
-        """Added: 2026-10-31"""
+        """The base declares the table's shape and holds no host's rows: each
+        host library registers its own writers', and every reader asks the
+        table. Added: 2026-10-31; the rows moved to their hosts 2026-12-09."""
+        ExportContext.register_writer_units("here", {
+            "native": lambda scene, options: scene,
+            "scaled": lambda scene, options: scene * float(options.get("scale", 1.0)),
+        })
         unit = ExportContext.writer_unit
-        self.assertEqual(unit("maya", "fbx", 0.01), 0.01)
-        self.assertEqual(unit("maya", "usd", 0.01), 0.01)
-        self.assertEqual(unit("blender", "fbx", 0.01), 0.01, "apply_unit_scale on")
-        self.assertEqual(unit("blender", "fbx", 0.01, {"apply_unit_scale": False}), 1.0)
-        self.assertAlmostEqual(unit("blender", "fbx", 0.01, {"global_scale": 2.0}), 0.02)
-        self.assertEqual(unit("blender", "gltf", 0.01), 1.0)
-        # blendertk's USD export states the scene's unit (2026-12-04: one BU
-        # was one meter whatever the scene said), unless told not to.
-        self.assertEqual(unit("blender", "usd", 0.01, {"convert_scene_units": "CENTIMETERS"}), 0.01)
-        self.assertEqual(unit("blender", "usd", 0.01, {"apply_unit_scale": False}), 1.0)
+        self.assertEqual(unit("here", "native", 0.01), 0.01)
+        self.assertAlmostEqual(unit("here", "scaled", 0.01, {"scale": 2.0}), 0.02)
+        with self.assertRaisesRegex(KeyError, "register_writer_units"):
+            unit("here", "obj", 0.01)
+
+    def test_a_second_registration_replaces_that_hosts_rows_alone(self):
+        """A host library imported again (a reload, a harness purging it)
+        states its rows anew: a row it no longer states goes, and another
+        host's stay. Added: 2026-12-09"""
+        ExportContext.register_writer_units("here", {"a": lambda s, o: s, "b": lambda s, o: s})
+        ExportContext.register_writer_units("there", {"a": lambda s, o: 1.0})
+        ExportContext.register_writer_units("here", {"a": lambda s, o: 2 * s})
+        self.assertEqual(ExportContext.writer_unit("here", "a", 0.5), 1.0)
+        self.assertEqual(ExportContext.writer_unit("there", "a", 0.5), 1.0)
         with self.assertRaises(KeyError):
-            unit("maya", "obj", 0.01)
+            ExportContext.writer_unit("here", "b", 0.5)
 
     def test_a_record_takes_the_writers_label_else_the_scenes(self):
         """Added: 2026-10-31"""
@@ -678,6 +767,23 @@ class TestTheCommitStatesTheLighting(_Case):
             SR.HANDOFF.load(_Store)["left_out"],
             [f"lightmaps: {why}", "audio: excluded by the exporter's settings"],
         )
+
+    def test_what_a_producer_leaves_out_by_rule_is_in_the_note_and_no_problem(self):
+        """A producer that ships less than the scene holds by rule (narration,
+        which plays from the sheet's files) says so on the context: the note
+        names it for a reader holding the file alone, and no warning does,
+        since nothing is wrong. Added: 2026-12-06"""
+        cue = {"clip": "", "sound": "hit.wav", "time": 0.5, "offset": 0.0, "stop": 1.0}
+
+        def audio(ctx):
+            ctx.leave_out(SR.AUDIO, "the line plays elsewhere")
+            return SR.AUDIO.make({"cues": [cue]})
+
+        ctx = ExportContext()
+        for _ in range(2):  # one assembly's, like the notes
+            ExportSnapshot.assemble({SR.AUDIO: audio}, ctx).commit(_Store)
+            self.assertEqual(SR.HANDOFF.load(_Store)["left_out"], ["audio: the line plays elsewhere"])
+            self.assertEqual(ctx.notes, [])
 
     def test_a_write_holding_no_record_holds_neither(self):
         SR.RENDERING.save(_Store, ptk.HandoffRecord.rendering_record())

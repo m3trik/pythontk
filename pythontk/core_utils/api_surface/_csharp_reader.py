@@ -23,7 +23,7 @@ What it records is C#'s rule of the public surface:
   ``<typeparam>``, ``<returns>``, ``<exception>``), read as a Google
   docstring, and its ``[Obsolete]`` mark: retired, in the release its message
   says it is removed in (the C# pack's ``"Use <new>; removed in <version>."``,
-  or ``"goes in unitytk <version>"``) and since the date it says it was
+  or ``"goes in <package> <version>"``) and since the date it says it was
   deprecated (``"deprecated 2026-10-20"``), which the release gate holds to
   the window a Python retirement keeps.
 
@@ -39,7 +39,7 @@ left out; its kind is ``method`` or ``staticmethod``, ``constructor``,
 by their parameter types (``Json.Write(object, bool)``). Plain attributes ride
 beside the fields, as the Python read's ``doc`` and ``path`` do: a type's
 ``declaration``, and the ``call`` of a static member, a constructor or a
-constant -- the C# that calls it (``return M3trik.Unitytk.Core.Json.Parse(text);``).
+constant -- the C# that calls it (``return Pkg.Core.Json.Parse(text);``).
 
 Where a package's C# is, it declares once, as data its root ``__init__.py``
 holds (:attr:`_CSharpReader.CSHARP_DECLARATION`), read with ``ast``: nothing is
@@ -347,7 +347,7 @@ class _CSharpReader:
     #: checkout's, then a wheel's).
     CSHARP_DECLARATION = "CSHARP_SOURCES"
     #: Folders a C# walk never enters, in any case: a test assembly's and the
-    #: build's (Unity itself ignores hidden folders and those ending ``~``).
+    #: build's (the engine itself ignores hidden folders and those ending ``~``).
     CS_SKIP_DIR_NAMES = frozenset(
         {"tests", "test", "build", "obj", "bin", "library", "temp", "logs"}
     )
@@ -389,7 +389,7 @@ class _CSharpReader:
     _CS_ACCESSOR_TOKEN = re.compile(r"[{(\[]|@?[A-Za-z_]\w*|;")
     _CS_OPERATOR = re.compile(r"\boperator\s*[!<>=]?\s*$")
     #: The release an ``[Obsolete]`` message says the name goes in: the C#
-    #: pack's ``removed in 0.8.0``, or ``goes in unitytk 0.8.0``.
+    #: pack's ``removed in 0.8.0``, or ``goes in <package> 0.8.0``.
     _CS_REMOVE_IN = re.compile(
         r"\b(?:removed?|goes)\s+in\s+(?:[A-Za-z][\w.-]*\s+)?v?(\d+\.\d+(?:\.\d+)?)",
         re.I,
@@ -463,7 +463,7 @@ class _CSharpReader:
     @classmethod
     def _iter_cs_files(cls, root: Path) -> Iterable[Path]:
         """Every ``.cs`` under *root* a walk reads, in POSIX-string order (as
-        :meth:`_iter_py_files`): no test assembly's, nothing Unity ignores."""
+        :meth:`_iter_py_files`): no test assembly's, nothing the engine ignores."""
         for path in sorted(root.rglob("*.cs"), key=lambda p: p.as_posix()):
             folders = path.relative_to(root).parts[:-1]
             if any(

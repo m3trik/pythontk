@@ -764,7 +764,7 @@ class TestOperationCatalogBuild(_ProviderFixture):
         self.assertEqual(live.problems, [])
 
     def test_a_catalog_file_is_a_provider(self):
-        # A catalog another writer leaves outside any package (a Unity
+        # A catalog another writer leaves outside any package (an engine
         # project's), named by its path; a C# writer may lead with a BOM.
         path = Path(self._tmp.name, "Library", "operations.json")
         path.parent.mkdir()
@@ -1228,7 +1228,7 @@ class TestBatchOperationHost(unittest.TestCase):
         progress = []
         host = BatchOperationHost(sys.executable, command=lambda run: ["-c", serve, str(run)])
         # A C# entry's target names no Python module: nothing is imported for it.
-        entry = dict(_op("py.add", "add", host="py").describe(), target="M3trik.Unitytk:Add")
+        entry = dict(_op("py.add", "add", host="py").describe(), target="Pkg.Kernel:Add")
         entry["args"] = {"type": "object", "properties": {"x": {"type": "integer"}}}
         catalog = OperationCatalog([entry], hosts={"py": host})
         outcome = catalog.run("py.add", {"x": 4}, on_progress=lambda f, m: progress.append((f, m)))
@@ -1364,8 +1364,8 @@ class TestOperationProvider(_ProviderFixture):
         path.write_text(json.dumps(document), encoding="utf-8")
         self.assertEqual(OperationProvider.check([f"{self.PACKAGE}.csharp_ops"]), [])  # registered by module path
         # Named by its file: an absolute path with a drive letter (a ':') and
-        # dotted folders, as a Unity project's Library/ catalog is.
-        project = Path(self._tmp.name, "My.Project", "Library", "unitytk")
+        # dotted folders, as an engine project's Library/ catalog is.
+        project = Path(self._tmp.name, "My.Project", "Library", "pkg")
         project.mkdir(parents=True)
         named = project / "operations.json"
         named.write_text(json.dumps(document), encoding="utf-8")

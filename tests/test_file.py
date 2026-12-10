@@ -2321,7 +2321,7 @@ class ReplaceFileTest(unittest.TestCase):
     after it changes; for that moment Windows refuses to replace or rename it
     (``WinError 32`` sharing violation, ``WinError 5`` access denied). Captured
     live on a synced drive: ``[WinError 5] Access is denied: '.x.tmp' ->
-    '.Unity.preset'`` on the third quick rewrite of a preset's sidecar.
+    '.Engine.preset'`` on the third quick rewrite of a preset's sidecar.
     """
 
     def setUp(self):

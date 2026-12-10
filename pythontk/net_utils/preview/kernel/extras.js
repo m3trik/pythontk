@@ -4,10 +4,15 @@
 // feature imports it without the stage, which builds the renderer as it
 // loads.
 
-import { CARRIER, GLB_MEDIA, RECORDS, RETIRED_BLOCK_KEYS } from './records.js';
+import { CARRIER, GLB_MEDIA, RECORDS, RELEASED_LIGHTING, RETIRED_BLOCK_KEYS } from './records.js';
 
 // The records the carrier node holds: a handoff there is no record of the file.
 const KEYS = new Set(RECORDS.map((block) => block.key));
+
+// The keys of ours a GLB written before its records rode the carrier node
+// states in its root `extras`: each record's, a block retired before them,
+// and the note (rootIssues).
+const ROOT_KEYS = new Set([...KEYS, ...RETIRED_BLOCK_KEYS, RELEASED_LIGHTING.key]);
 
 // The nodes at the root of *json*'s hierarchy (pythontk
 // SceneRecords.glb_root_level): its scenes' roots (every node no node
@@ -42,27 +47,42 @@ function parsed(value) {
 
 const HELD = new WeakMap();
 
+// A carrier's name, its namespace aside (pythontk SceneStoreBase.is_carrier):
+// CARRIER.name alone or with the number an import adds.
+const CARRIER_NAME = new RegExp(`^${CARRIER.name}(?:${CARRIER.number})?$`);
+
 // The records the glTF *json* holds, as every reader reads them (pythontk
-// SceneRecords.glb_held): each from the scene's carrier node (CARRIER, the
-// first at the root of the hierarchy), its JSON text parsed, else from the
-// root `extras`, where a file written before the node held them states it
-// -- every root entry kept, a retired block's included (staleBlocks). Read
-// once per document.
+// SceneRecords.glb_held over the file's carriers, by
+// SceneStoreBase.reader_values' precedence): each from the scene's carrier
+// node (CARRIER, at the root of the hierarchy), its JSON text parsed, else
+// from a module's carrier, the first in node order. A file written before the
+// node held them states them in its root `extras`, which no branch reads: the
+// load refuses it (rootIssues). Read once per document.
 export function recordsOf(json) {
   if (!json || typeof json !== 'object') return {};
   if (HELD.has(json)) return HELD.get(json);
-  const held = { ...(json.extras && typeof json.extras === 'object' ? json.extras : {}) };
-  const nodes = Array.isArray(json.nodes) ? json.nodes : [];
-  const carrier = rootLevel(json)
-    .sort((a, b) => a - b)
-    .map((index) => nodes[index])
-    .find((node) => String(node?.name ?? '').split('|').pop() === CARRIER.name);
-  for (const [key, value] of Object.entries(carrier?.extras ?? {})) {
-    if (KEYS.has(key)) held[key] = parsed(value);
-  }
+  const held = {};
+  const level = new Set(rootLevel(json));
+  const own = {};
+  const modules = {};
+  (Array.isArray(json.nodes) ? json.nodes : []).forEach((node, index) => {
+    const name = String(node?.name ?? '').split('|').pop();
+    if (!node?.extras || typeof node.extras !== 'object' || !CARRIER_NAME.test(name.split(':').pop())) return;
+    const into = level.has(index) && name === CARRIER.name ? own : modules;
+    for (const [key, value] of Object.entries(node.extras)) {
+      if (KEYS.has(key) && !(key in into)) into[key] = parsed(value);
+    }
+  });
+  Object.assign(held, own);
+  for (const [key, value] of Object.entries(modules)) if (!(key in held)) held[key] = value;
   HELD.set(json, held);
   return held;
 }
+
+// A clip name as a record joins it to the file's take: matched ignoring case,
+// as the guide says of the `audio` record's cues and the render effects'
+// curves, a shot's clip being unique so.
+export const clipKey = (clip) => String(clip ?? '').toLowerCase();
 
 // A name as a media join compares it (GlbMedia.fold): its file name, no
 // folder, lower-cased.
@@ -71,8 +91,10 @@ const fold = (name) => String(name ?? '').replace(/\\/g, '/').split('/').pop().t
 // The file a record names, as a GLB carries it (records.js GLB_MEDIA): the
 // bufferView whose glTF name is the file's name, joined by `fold` on both
 // sides, and what its extras state of its bytes -- `{view, mimeType, scale}`
-// (`scale` null but for an 8-bit web encoding of an HDR map) -- or null when
-// the file rides no view, or several: a tie, which `tie.tie` says.
+// (`scale` as the view states it, null where it states none: a finite
+// positive number on an 8-bit web encoding of an HDR map, which `goodScale`
+// holds it to) -- or null when the file rides no view, or several: a tie,
+// which `tie.tie` says.
 export function mediaOf(json, name, tie = {}) {
   const wanted = fold(name);
   const views = json?.bufferViews;
@@ -86,12 +108,18 @@ export function mediaOf(json, name, tie = {}) {
   if (found.length !== 1) return null;
   const view = found[0];
   const extras = views[view].extras || {};
-  const scale = extras[GLB_MEDIA.scale];
   return {
     view,
     mimeType: extras[GLB_MEDIA.mimeType] ?? null,
-    scale: typeof scale === 'number' && isFinite(scale) ? scale : null,
+    scale: extras[GLB_MEDIA.scale] ?? null,
   };
+}
+
+// Whether *scale*, what a view states of its picture's range (mediaOf), is
+// one a reader reads: none (the view holds the named file itself), or a
+// finite positive number (records.js GLB_MEDIA).
+export function goodScale(scale) {
+  return scale === null || (typeof scale === 'number' && Number.isFinite(scale) && scale > 0);
 }
 
 // *block*'s object in *extras* (recordsOf: the records a file holds), or
@@ -114,16 +142,15 @@ export function unfound(block, name) {
   };
 }
 
-// The load issues for *blocks* *extras* (recordsOf) carries in another schema,
-// and for each *retired* block key it still carries (a file published before
-// its record was renamed): readBlock passes over each, and an asset that
-// renders as though it carried nothing says why, once per block, rather than
-// leaving it to be misread as a bad bake. A past version's cure names the
-// release that writes the one read, where the record declares it (`since`,
-// pythontk SceneRecords.accepted's sentence); a newer one asks for this page
-// updated.
-export function staleBlocks(extras, blocks, retired = RETIRED_BLOCK_KEYS) {
-  const stale = blocks
+// The load issues for *blocks* *extras* (recordsOf) carries in another schema:
+// readBlock passes over each, and an asset that renders as though it carried
+// nothing says why, once per block, rather than leaving it to be misread as a
+// bad bake -- a warning, as the format's one version rule says. A past
+// version's cure names the release that writes the one read, where the record
+// declares it (`since`, pythontk SceneRecords.accepted's sentence); a newer
+// one asks for this page updated.
+export function staleBlocks(extras, blocks) {
+  return blocks
     .filter((block) => {
       const value = extras?.[block.key];
       return value && typeof value === 'object' && value.version !== block.version;
@@ -135,12 +162,28 @@ export function staleBlocks(extras, blocks, retired = RETIRED_BLOCK_KEYS) {
         ? 'update this page to read it'
         : `export the delivery again${block.since ? ` with ${block.since} or later` : ''}`;
       return {
-        level: 'error',
+        level: 'warning',
         text: `'${block.key}' v${found} is not the v${block.version} this page reads -- ${cure}`,
       };
     });
-  const gone = retired
-    .filter((key) => extras?.[key] != null)
-    .map((key) => ({ level: 'error', text: `'${key}' is a retired block -- re-export the file` }));
-  return [...stale, ...gone];
+}
+
+// The load issue for a GLB *json* that states blocks of ours in its root
+// `extras` (ROOT_KEYS: a record, a block retired before them, the note --
+// each an object stating its integer `version`): a file written before its
+// records rode the carrier node, a past version no branch reads (recordsOf),
+// so the asset renders as a file carrying none and says why once -- a
+// warning, as the format's one version rule says, its cure naming the release
+// that writes the current shape (CARRIER.since). A key of another tool's is no
+// concern of this page's, one of our words holding anything else among them.
+export function rootIssues(json) {
+  const extras = json?.extras;
+  const ours = (key) => ROOT_KEYS.has(key) && Number.isInteger(parsed(extras[key])?.version);
+  const found = extras && typeof extras === 'object' ? Object.keys(extras).filter(ours) : [];
+  if (!found.length) return [];
+  const keys = found.map((key) => `'${key}'`).join(', ');
+  return [{
+    level: 'warning',
+    text: `the file states ${keys} in its root extras, where a GLB written before its records rode the ${CARRIER.name} node holds them -- export the delivery again with ${CARRIER.since} or later`,
+  }];
 }

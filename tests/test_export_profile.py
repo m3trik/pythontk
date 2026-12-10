@@ -22,7 +22,7 @@ TASKS = {
     "convert_textures": {
         "widget_type": "ComboBox",
         "object_name": "texture_output",
-        "add": {"OFF": None, "Unity": "unity", "glTF": "gltf"},
+        "add": {"OFF": None, "Engine": "engine", "glTF": "gltf"},
     },
     "optimize_textures": {
         "widget_type": "ComboBox",
@@ -165,6 +165,13 @@ class TestRunConfig(unittest.TestCase):
         self.assertTrue(config["tasks"]["export_data_node"])
         self.assertTrue(config["tasks"]["check_default_materials"])
         self.assertEqual(config["tasks"]["check_path_length"], 240)
+
+    def test_the_data_node_row_off_is_said(self):
+        """Off is a choice there, not an absence: with the key dropped, as an
+        off row's is, a scene with shots (or an All export) shipped the node
+        the row leaves out. 2026-12-07"""
+        tasks = ExportProfile.run_config(self._values(export_data_node=False), TASKS, CHECKS)["tasks"]
+        self.assertIs(tasks["export_data_node"], False)
 
     def test_an_optimize_choice_sets_the_cap_and_arms_its_check(self):
         config = ExportProfile.run_config(
@@ -429,15 +436,28 @@ class TestExportRun(unittest.TestCase):
             ExportRun()
         self.assertEqual([w for w in caught if w.category is DeprecationWarning], [])
 
+    #: The tasks every FBX run is armed with, whatever the caller names.
+    ARMED = {"apply_declared_takes", "prepare_lods", "name_textures_apart"}
+
+    def test_the_maps_are_named_apart_on_every_run_before_they_are_read(self):
+        """A delivered file knows a map by its file name, so two different maps
+        of one name need two: in every format, after the last task that writes
+        a map, and before the checks that read the paths. Added: 2026-12-07"""
+        for fmt in ("fbx", "glb", "fbx_glb", "usd"):
+            _run, remaining, _notes = ExportRun.from_tasks({"output_format": fmt})
+            self.assertIs(remaining.get("name_textures_apart"), True, fmt)
+        order = ExportProfile.TASK_ORDER
+        self.assertEqual(order.index("name_textures_apart"), order.index("optimize_textures") + 1)
+        self.assertIn("name_textures_apart", ExportProfile.CHECK_DEPENDENCIES["check_valid_paths"])
+
     def test_every_mode_key_is_popped_and_no_task_is(self):
         tasks = {key: True for key in ExportRun.MODE_KEYS}
         tasks.update({"smart_bake": True, "check_framerate": "ntsc"})
         run, remaining, _notes = ExportRun.from_tasks(tasks)  # "version": refused
-        # The two tasks a run adds: the take split every FBX write arms, and
-        # the LOD read every export makes.
+        # The tasks a run adds: the take split every FBX write arms, the LOD
+        # read and the maps' own names every export makes.
         self.assertEqual(
-            set(remaining),
-            {"smart_bake", "check_framerate", "apply_declared_takes", "prepare_lods"},
+            set(remaining), {"smart_bake", "check_framerate", *self.ARMED}
         )
         self.assertEqual(remaining["check_framerate"], "ntsc")
         self.assertTrue(run.texture_write_back)
@@ -472,11 +492,37 @@ class TestExportRun(unittest.TestCase):
                 self.assertNotIn("exclude_audio", remaining)
                 self.assertEqual(notes, [])
 
-    def test_the_rig_helper_row_is_an_fbx_mode(self):
-        """Exclude Rig Helpers edits the written FBX after the write, so it is a
-        mode like Verify The Written File: popped, off for a caller that never
-        names it (``tasks=`` is exact), and inert -- with a note -- on a USD
-        run, which writes no FBX. Added: 2026-09-19"""
+    def test_the_data_node_row_off_is_a_plain_run_that_still_publishes(self):
+        """Export Scene Data Node off: no deliverable holds the records, yet
+        each is published, since what they state reaches the file's own terms
+        (its materials, its takes, its sounds). The lightmaps alone are never
+        made: a material whose occlusion the bake holds keeps its map, the
+        file carrying no bake. A run that never names the row is as it was.
+        2026-12-07"""
+        from pythontk.core_utils.engines.scene_export.scene_records import (
+            SceneRecords,
+        )
+
+        for tasks in ({}, {"export_data_node": True}):
+            run, remaining, _notes = ExportRun.from_tasks(tasks)
+            self.assertFalse(run.plain)
+            self.assertEqual(run.excluded_records, frozenset())
+            self.assertEqual("export_data_node" in remaining, bool(tasks))
+        for output_format in ExportRun.OUTPUT_FORMATS:
+            with self.subTest(output_format=output_format):
+                run, remaining, _notes = ExportRun.from_tasks(
+                    {"export_data_node": False, "output_format": output_format}
+                )
+                self.assertTrue(run.plain)
+                self.assertIs(remaining["export_data_node"], True)
+                self.assertEqual(run.excluded_records, frozenset({SceneRecords.LIGHTMAPS.key}))
+
+    def test_the_rig_helper_row_is_a_mode_of_every_format(self):
+        """Exclude Rig Helpers edits the written file, so it is a mode like
+        Verify The Written File: popped, and off for a caller that never names
+        it (``tasks=`` is exact). Added: 2026-09-19. A USD run holds it too:
+        it was inert there, so the USD shipped a rig's controls the same
+        scene's FBX does not. 2026-12-06"""
         self.assertFalse(ExportRun.from_tasks({})[0].drop_rig_apparatus)
         run, remaining, notes = ExportRun.from_tasks(
             {"drop_rig_apparatus": True, "output_format": "fbx_glb"}
@@ -484,14 +530,20 @@ class TestExportRun(unittest.TestCase):
         self.assertTrue(run.drop_rig_apparatus)
         self.assertEqual(
             (remaining, notes),
-            ({"apply_declared_takes": True, "prepare_lods": "authored"}, []),
+            (
+                {
+                    "apply_declared_takes": True,
+                    "prepare_lods": "authored",
+                    "name_textures_apart": True,
+                },
+                [],
+            ),
         )
         run, _t, notes = ExportRun.from_tasks(
             {"drop_rig_apparatus": True, "output_format": "usd"}
         )
-        self.assertFalse(run.drop_rig_apparatus)
-        self.assertEqual([level for level, _ in notes], ["info"])
-        self.assertIn("Exclude Rig Helpers", notes[0][1])
+        self.assertTrue(run.drop_rig_apparatus)
+        self.assertEqual(notes, [])
 
     def test_the_lods_row_is_a_mode_that_arms_prepare_lods(self):
         """The LODs row (As Authored / Most Detailed Only) is a mode: popped,
@@ -589,7 +641,7 @@ class TestExportRun(unittest.TestCase):
         )
         self.assertEqual(
             set(remaining),
-            {"smart_bake", "optimize_keys", "apply_declared_takes", "prepare_lods"},
+            {"smart_bake", "optimize_keys", *self.ARMED},
         )
         off = ExportRun.from_tasks(
             {"secondary_max_size": 0, "uastc_rdo": None, "glb_key_tolerance": "x"}
@@ -651,9 +703,7 @@ class TestExportRun(unittest.TestCase):
                 **hygiene,
             }
         )
-        self.assertEqual(
-            set(remaining), {"smart_bake", "apply_declared_takes", "prepare_lods"}
-        )
+        self.assertEqual(set(remaining), {"smart_bake", *self.ARMED})
         self.assertEqual(run.glb_key_tolerance, 1e-4, "read before the pop")
         self.assertFalse(run.optimize_keys_level, "SmartBake's own pass rides it")
         self.assertEqual([lvl for lvl, _ in notes], ["info"])
@@ -665,7 +715,7 @@ class TestExportRun(unittest.TestCase):
         )
         self.assertEqual(
             set(remaining),
-            set(hygiene) | {"apply_declared_takes", "prepare_lods"},
+            set(hygiene) | self.ARMED,
             "the FBX ships: all kept",
         )
         self.assertEqual(run.optimize_keys_level, "extremes")
@@ -675,7 +725,7 @@ class TestExportRun(unittest.TestCase):
         )
         self.assertEqual(
             (set(remaining), notes),
-            ({"smart_bake", "apply_declared_takes", "prepare_lods"}, []),
+            ({"smart_bake", *self.ARMED}, []),
             "nothing to skip, nothing said",
         )
 
@@ -742,10 +792,10 @@ class TestExportRun(unittest.TestCase):
         run = ExportRun.from_tasks({"optimize_textures": "glTF 2.0"})[0]
         self.assertEqual(run.texture_template, "glTF 2.0")
         run = ExportRun.from_tasks(
-            {"convert_textures": "Unity", "optimize_textures": "glTF 2.0"}
+            {"convert_textures": "Engine", "optimize_textures": "glTF 2.0"}
         )[0]
         self.assertEqual(
-            run.texture_template, "Unity", "the conversion's template wins"
+            run.texture_template, "Engine", "the conversion's template wins"
         )
 
     def test_the_task_derived_modes_and_a_resumed_subset(self):
@@ -831,22 +881,26 @@ class TestGlbTextureParams(unittest.TestCase):
     def _run(self, **tasks):
         return ExportRun.from_tasks({"output_format": "glb", **tasks}, self.KNOWN)[0]
 
-    def test_untouched_rows_keep_every_pixel_in_the_web_container(self):
-        """Optimize Textures OFF is the rows' default, and OFF resizes nothing:
-        the GLB takes the web container and keeps each map's own resolution.
-        Until 2026-09-21 an OFF row took the web ceiling (2048 px), a resize
-        under a setting that reads as "no optimization"."""
+    def test_untouched_rows_keep_every_image_as_it_is(self):
+        """Optimize Textures OFF and Texture File Type Original are where the
+        rows start, and each means what it says: nothing is resampled, and each
+        image keeps the container it has -- a scene's GLB holds PNG and JPEG,
+        glTF's own, which every reader opens. Until 2026-09-21 an OFF row took
+        the web ceiling (2048 px), and until 2026-12-08 Original re-encoded
+        every image to the web container, which an importer without WebP
+        cannot read: a resize and a re-encode under rows reading "none"."""
         from pythontk.file_utils.mesh_convert._mesh_convert import MeshConvert
 
         self.assertEqual(
             self._run().glb_texture_params(),
-            MeshConvert.web_delivery_texture_params(max_size=0),
+            MeshConvert.web_delivery_texture_params(
+                image_format=MeshConvert.ORIGINAL_IMAGE_FORMAT, max_size=0
+            ),
         )
 
     def test_each_row_overrides_only_its_own_half(self):
         from pythontk.file_utils.mesh_convert._mesh_convert import MeshConvert
 
-        policy = MeshConvert.web_delivery_texture_params()
         typed = self._run(texture_file_type="jpg").glb_texture_params()
         self.assertEqual(typed["image_format"], "JPEG", "an extension, as Pillow's id")
         self.assertEqual(typed["max_size"], 0, "Optimize Textures is still OFF")
@@ -854,7 +908,11 @@ class TestGlbTextureParams(unittest.TestCase):
             optimize_textures=True, texture_max_size=4096
         ).glb_texture_params()
         self.assertEqual(capped["max_size"], 4096)
-        self.assertEqual(capped["image_format"], policy["image_format"])
+        self.assertEqual(
+            capped["image_format"],
+            MeshConvert.ORIGINAL_IMAGE_FORMAT,
+            "a ceiling names no container",
+        )
         dials = self._run(secondary_max_size=1024, uastc_rdo=1.0).glb_texture_params()
         self.assertEqual((dials["secondary_max_size"], dials["uastc_rdo"]), (1024, 1.0))
 
@@ -898,13 +956,15 @@ class TestGlbTextureParams(unittest.TestCase):
             OutputTemplates.budget(budgeted).max_size,
         )
 
-    def test_a_container_a_glb_cannot_carry_takes_the_policys_and_says_so(self):
+    def test_a_container_a_glb_cannot_carry_leaves_each_image_its_own_and_says_so(self):
+        """A scene-side type (TGA, EXR) is the scene's maps', never a GLB's:
+        the GLB's images stay as Original leaves them, and the log says so."""
         from pythontk.file_utils.mesh_convert._mesh_convert import MeshConvert
 
         log = logging.getLogger("test_glb_texture_params")
         with self.assertLogs(log, level="INFO") as logged:
             params = self._run(texture_file_type="tga").glb_texture_params(logger=log)
-        self.assertEqual(params["image_format"], MeshConvert.WEB_DELIVERY_FORMAT)
+        self.assertEqual(params["image_format"], MeshConvert.ORIGINAL_IMAGE_FORMAT)
         self.assertTrue(any("TGA" in line for line in logged.output), logged.output)
 
     def test_ktx2_with_a_core_readable_twin(self):
@@ -970,14 +1030,15 @@ class TestGlbOnlyProducer(unittest.TestCase):
     def test_every_offered_setting_resolves_as_the_export_does(self):
         """The whole point: the same rows make the same texture pass and publish
         the same lighting recipe (the recipe's own, from both). Every entry the
-        preview offers, row by row, against the exporter's own chain."""
+        preview offers, row by row, against the exporter's own chain. The
+        container is named in both: a row left out is each producer's own
+        start (:meth:`test_a_glb_made_alone_starts_in_the_web_container`)."""
         options = ExportProfile.glb_options()
         for row, table in options.items():
             for label, value in table.items():
+                named = {"texture_file_type": "", row: value}
                 with self.subTest(row=row, choice=label):
-                    self.assertEqual(
-                        self._previewed({row: value}), self._exported({row: value})
-                    )
+                    self.assertEqual(self._previewed(named), self._exported(named))
         combined = {
             "texture_file_type": ExportRun.KTX2_WITH_FALLBACK,
             "optimize_textures": 4096,
@@ -1033,28 +1094,39 @@ class TestGlbOnlyProducer(unittest.TestCase):
             {"optimize_textures": "glTF 2.0", "texture_max_size": 1024},
         )
 
-    def test_an_absent_row_is_the_exporters_default(self):
-        self.assertEqual(self._previewed({}), self._exported({}))
-
-    def test_the_rows_start_where_the_exporter_starts_them(self):
-        """What a mirroring panel defaults each row to: the off state -- so an
-        untouched mirror builds the texture pass and publishes the recipe an
-        absent row does."""
+    def test_a_glb_made_alone_starts_in_the_web_container(self):
+        """Where a mirroring panel starts each row, and what a row left out
+        is: the Scene Exporter's off state, but the container. A GLB made
+        alone is a push to a browser, so it starts in the web's container
+        (small on the wire); Original, chosen, keeps each image its own, as an
+        export's does."""
         from pythontk.core_utils.engines.scene_export.handoff_record import (
             HandoffRecord,
         )
+        from pythontk.file_utils.mesh_convert._mesh_convert import MeshConvert
 
+        web = MeshConvert.WEB_DELIVERY_FORMAT
         defaults = ExportProfile.glb_defaults()
         self.assertEqual(list(defaults), list(ExportProfile.GLB_ROWS))
+        self.assertEqual(defaults["texture_file_type"], web.lower())
+        self.assertIn(web.lower(), ExportProfile.glb_options()["texture_file_type"].values())
+        self.assertFalse(
+            any(v for row, v in defaults.items() if row != "texture_file_type"),
+            "every other row starts at its off state",
+        )
         (untouched, chosen), (absent, none) = (
             self._previewed(defaults),
             self._previewed({}),
         )
         self.assertEqual(untouched, absent)
+        self.assertEqual(absent["image_format"], web)
         self.assertEqual(
             HandoffRecord.rendering_policy(chosen),
             HandoffRecord.rendering_policy(none),
         )
+        original = self._previewed({"texture_file_type": ""})[0]
+        self.assertEqual(original["image_format"], MeshConvert.ORIGINAL_IMAGE_FORMAT)
+        self.assertEqual(original, self._exported({})[0])
 
     def test_an_unknown_row_is_said_rather_than_dropped(self):
         """A misspelt key would otherwise leave the images at the policy with
@@ -1215,6 +1287,7 @@ class TestRetiredPresetRows(unittest.TestCase):
                 "baked_reflections",
                 "animation_clips",
                 "check_geometry_lod_suffix",
+                "set_linear_unit",
                 "check_output_writable",
             ),
         )
@@ -1225,11 +1298,42 @@ class TestRetiredPresetRows(unittest.TestCase):
         }
         self.assertEqual(
             ExportProfile.retired_row_keys(
-                {**self.FIXES, "baked_reflections": {}, "apply_declared_takes": {}},
+                {
+                    **self.FIXES,
+                    "baked_reflections": {},
+                    "apply_declared_takes": {},
+                    "set_linear_unit": {},
+                },
                 offered,
             ),
             ("check_mangled_names", "check_floating_point_keys"),
         )
+
+    def test_a_saved_units_row_is_said_once_where_the_panel_has_none(self):
+        """A host's Units row that changed nothing delivered is retired there
+        (2026-12-09: the delivery is the same size in any working unit). A
+        preset that chose a unit is told the export now runs in the scene's
+        own; one at OFF asked for that already; a panel that still builds the
+        row, literal there, says nothing. Its key is dropped either way."""
+        ((level, message),) = ExportProfile.retired_row_notes(
+            {"set_linear_unit": 3}, self.FIXES, {}
+        )
+        self.assertEqual(level, "info")
+        self.assertIn("Units", message)
+        for off in (0, None, "", "OFF", False):
+            with self.subTest(off=off):
+                self.assertEqual(
+                    ExportProfile.retired_row_notes(
+                        {"set_linear_unit": off}, self.FIXES, {}
+                    ),
+                    [],
+                )
+        offered = {**self.FIXES, "set_linear_unit": {"widget_type": "ComboBox"}}
+        self.assertEqual(
+            ExportProfile.retired_row_notes({"set_linear_unit": 3}, offered, {}), []
+        )
+        self.assertIn("set_linear_unit", ExportProfile.retired_row_keys(self.FIXES, {}))
+        self.assertNotIn("set_linear_unit", ExportProfile.retired_row_keys(offered, {}))
 
     def test_a_saved_lod_suffix_check_turned_off_is_said_once(self):
         """The Check Geometry LOD Suffix row retired 2026-11-10: every export

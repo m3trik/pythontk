@@ -19,8 +19,8 @@ two seams a panel answers:
 
 =====================================  ======================================
 ``TASK_MANAGER_CLASS``                 the host's ``TaskManager`` (a
-                                       :class:`~pythontk.TaskFactory`), built
-                                       with the exporter's logger
+                                       :class:`~pythontk.SceneTasksBase`),
+                                       built with the exporter's logger
 ``STORE``                              the host's scene store (a
                                        :class:`~pythontk.SceneStoreBase`, its
                                        ``DataNodes``): ``scene_path()`` is the
@@ -28,6 +28,9 @@ two seams a panel answers:
 ``KEPT_EDITS_ADVICE``                  what a run that stopped before its
                                        write tells the user about the edits
                                        it kept
+``NAME_TOKENS``, ``name_context()``    the naming tokens a scene spells, and
+                                       their values in the open scene (the
+                                       host adds the method)
 ``confirm(question)``                  consent for an export-time side effect
                                        (a panel passes its dialog: ``confirm=``)
 ``decide_check_failure(check, ...)``   override this failed check, every one
@@ -70,7 +73,7 @@ class SceneExporterBase(LoggingMixin):
     the run-log helpers read are stamped by the host's ``perform_export``.
     """
 
-    #: The host's task/check pipeline class (a ``ptk.TaskFactory`` subclass),
+    #: The host's task/check pipeline class (a ``ptk.SceneTasksBase`` subclass),
     #: constructed as ``TASK_MANAGER_CLASS(logger)``; set by the DCC subclass.
     TASK_MANAGER_CLASS: Any = None
 
@@ -82,6 +85,14 @@ class SceneExporterBase(LoggingMixin):
     #: Said after the list of edits a run kept when it stopped before its
     #: write -- the host words its own undo story.
     KEPT_EDITS_ADVICE = "Revert to the saved file if that is not what you want."
+
+    #: The naming tokens a scene spells, ``{token: what it reads}`` (the
+    #: Output Filename's help); set by the DCC subclass. None: no scene.
+    NAME_TOKENS: Dict[str, str] = {}
+    #: Each token of :attr:`NAME_TOKENS` but the counter, valued from the open
+    #: scene: the host adds it (:meth:`resolve_export_path` reads it). Declared,
+    #: never bound: a default here would be an override of each host's.
+    name_context: Callable[[], Dict[str, str]]
 
     def __init__(
         self,
@@ -904,6 +915,73 @@ class SceneExporterBase(LoggingMixin):
         scene_path = self._saved_scene_path()
         return os.path.dirname(scene_path) if scene_path else ""
 
+    def resolve_export_path(
+        self,
+        pattern: Optional[str] = None,
+        export_dir: Optional[str] = None,
+        output_format: str = "fbx",
+        *,
+        report: bool = True,
+    ) -> Dict[str, Any]:
+        """Resolve the Output Filename field into the file(s) an export writes.
+
+        ONE call behind the write (``perform_export``,
+        :meth:`generate_export_path`) and the panel's "writes" preview, so the
+        two cannot disagree: this scene's tokens (the host's
+        ``name_context()``, listed in its ``NAME_TOKENS``) through
+        ``ptk.ExportProfile.resolve_output_path`` (wildcard, ``{n}`` counter,
+        the files the format ships).
+
+        Parameters:
+            pattern: The Output Filename text.
+            export_dir: The folder written to; the counter scans it.
+            output_format: An :attr:`OUTPUT_EXTENSIONS` key.
+            report: Log what the pattern hit. The tooltip passes False: it
+                resolves on every hover and shows the diagnostics itself.
+
+        Returns:
+            ``ExportProfile.resolve_output_path``'s dict (``path``, ``paths``,
+            ``n``, ``expanded``, ...) plus ``"context"``, the token values it
+            resolved against.
+        """
+        context = self.name_context()
+        resolved = ptk.ExportProfile.resolve_output_path(
+            pattern,
+            context,
+            export_dir or "",
+            output_format=output_format,
+        )
+        if report:
+            for level, message in ptk.ExportProfile.naming_report(
+                resolved, self.NAME_TOKENS
+            ):
+                getattr(self.logger, level)(message)
+        return dict(resolved, context=context)
+
+    def generate_export_path(
+        self,
+        *,
+        extension: str = ".fbx",
+        output_format: Optional[str] = None,
+    ) -> str:
+        """The full export path, from the fields ``perform_export`` stamps.
+
+        A view of :meth:`resolve_export_path`, which the panel's preview calls
+        too.
+
+        Parameters:
+            extension: ``.usdz`` (or ``.usd``) selects the USD format when
+                *output_format* is not given; anything else FBX.
+            output_format: An :attr:`OUTPUT_EXTENSIONS` key.
+        """
+        if output_format is None:
+            output_format = "usd" if extension.lower() in (".usdz", ".usd") else "fbx"
+        return self.resolve_export_path(
+            self.output_name,
+            self.export_dir,
+            output_format=output_format,
+        )["path"]
+
     # ------------------------------------------------------------------
     # The run's log
     # ------------------------------------------------------------------
@@ -1016,18 +1094,15 @@ class SceneExporterBase(LoggingMixin):
 
         entries, search_dirs, walk_root = read_inputs()
         names = [i.get("uri") for i in record.get("images") or [] if i.get("uri")]
-        used = {
-            name.casefold(): path
-            for entry in entries
-            for name, path in ((entry or {}).get("sources") or {}).items()
-            if os.path.isfile(str(path))
-        }
-        files = {
-            n: p
-            for n in names
-            for p in [ptk.MaterialFamilies.packed_file(n) or used.get(n.casefold())]
-            if p
-        }
+        # The scene's own file ahead of every folder (a USD names each map it
+        # reads), by the rule the delivery's memo holds (``source_file``).
+        used = ptk.MaterialFamilies.source_paths(entries)
+
+        def own(name: str) -> Optional[str]:
+            path = used.get(ptk.MaterialFamilies.file_name(name).casefold())
+            return path if path and os.path.isfile(path) else None
+
+        files = {n: p for n in names for p in [ptk.MaterialFamilies.packed_file(n) or own(n)] if p}
         found, _missing, twins = ptk.MaterialFamilies.locate(
             [n for n in names if n not in files], search_dirs, walk_root
         )
@@ -1145,11 +1220,7 @@ class SceneExporterBase(LoggingMixin):
         note's ``left_out`` states it, and said at the export. An FBX's takes
         are its shots' timing, and a USD holds one timeline, so a shot whose
         range the record does not state cannot be cut from it
-        (``animation``); an FBX's finishing pass draws the run's lights into
-        the probe, and a USD gets no such pass (``lightmaps``); a material's
-        render-effect curves ride a proxy under the carrier node, which no
-        layer holds (``render_effects``; a node's ride its proxy, a child of
-        the node, in the layer)."""
+        (``animation``)."""
 
         def held(spec) -> Dict[str, Any]:
             try:
@@ -1178,21 +1249,34 @@ class SceneExporterBase(LoggingMixin):
                 "one timeline and no takes, so a reader of it cannot cut them (an FBX's takes "
                 "are their timing)"
             )
-        lightmaps = ptk.SceneRecords.LIGHTMAPS
-        if held(lightmaps).get("probe"):
-            said.append(
-                f"{lightmaps.key}: the probe is the bake's own; an FBX's finishing pass draws "
-                "the run's lights into its probe, and a USD gets no such pass"
-            )
-        effects_spec = ptk.SceneRecords.VISIBILITY
-        curves = len(held(effects_spec).get("materials") or [])
-        if curves:
-            said.append(
-                f"{effects_spec.key}: {curves} material curve(s) ride no proxy (a material's "
-                "proxy stands under the carrier node, which no layer holds), so a reader of it "
-                "cannot play them (an FBX carries each on its proxy, one take each)"
-            )
         return said
+
+    def _deliver(self, staged: str, destination: str) -> str:
+        """Put the finished *staged* file at *destination* (``ptk.FileUtils.deliver_file``),
+        its records out of it first where the run leaves the data node out
+        (``ExportRun.plain``; a USD is packaged without them).
+
+        Returns where the file is now: *destination* when it landed; else the
+        copy parked beside it, or *staged* itself when the output folder takes
+        nothing, or its records cannot be taken out -- each named in the log,
+        so the run's output is never lost with its stage.
+        """
+        if self.task_manager.run.plain and not staged.lower().endswith(".usdz"):
+            try:
+                dropped = ptk.MeshConvert.drop_records(staged)
+            except (OSError, ValueError) as e:
+                self.logger.error(f"The scene data node could not be left out of {destination}: {e}")
+                self.logger.warning(f"The file was kept, the node in it, at: {staged}")
+                return staged
+            if dropped:
+                self.logger.info(
+                    f"Scene data node left out of {os.path.basename(destination)}: {', '.join(dropped)}."
+                )
+        placed, reason = ptk.FileUtils.deliver_file(staged, destination)
+        if reason:
+            self.logger.error(f"Could not write {destination}: {reason}")
+            self.logger.warning(f"The finished file was kept at: {placed}")
+        return placed
 
     def _glb_created(self, path: str) -> None:
         """Say the run's GLB landed at *path*, and keep it for the run's last

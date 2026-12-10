@@ -1439,7 +1439,7 @@ class UvTransfer(HelpMixin):
                 and corner order.
             scale_offset: The object's rect in *image* -- ``[scaleX, scaleY,
                 offsetX, offsetY]``, mapping its UVs into the map as
-                ``uv * scale + offset`` with V up (Unity's
+                ``uv * scale + offset`` with V up (an engine's
                 ``lightmapScaleOffset``). ``None`` = a map of its own.
             size: Output resolution (square). Default: the texels the object
                 owned in the source -- the map's width times the rect's larger

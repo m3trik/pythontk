@@ -394,7 +394,7 @@ class TestNoPlaceholderDocstrings(unittest.TestCase):
     #: Docstrings that describe nothing. Matched on the whole first line.
     PLACEHOLDERS = (
         re.compile(r"^\s*\S+\s*[—-]\s*module namespace\.?\s*$"),
-        re.compile(r"^\s*(TODO|FIXME|placeholder|stub)", re.I),
+        re.compile(r"^\s*(TODO|FIXME|placeholder|stub)", re.I),
     )
 
     def test_no_published_class_has_a_placeholder_docstring(self):

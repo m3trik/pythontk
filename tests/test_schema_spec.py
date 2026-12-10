@@ -685,12 +685,12 @@ class ExtensionFieldTest(unittest.TestCase):
         self.assertNotIn("x-readers", Plane.json_schema()["properties"]["name"])
 
     def test_a_readers_view_leaves_out_the_extensions_of_others(self):
-        self.assertNotIn("silhouette", Plane.json_schema(reader="unity")["properties"])
+        self.assertNotIn("silhouette", Plane.json_schema(reader="engine")["properties"])
         self.assertIn("silhouette", Plane.json_schema(reader="glb")["properties"])
-        self.assertIn("name", Plane.json_schema(reader="unity")["properties"])
+        self.assertIn("name", Plane.json_schema(reader="engine")["properties"])
 
     def test_a_nested_extension_is_left_out_too(self):
-        nested = Ground.json_schema(reader="unity")["$defs"]["Plane"]["properties"]
+        nested = Ground.json_schema(reader="engine")["$defs"]["Plane"]["properties"]
         self.assertEqual(sorted(nested), ["name"])
 
     def test_an_extension_cannot_be_required(self):
@@ -718,7 +718,7 @@ class ExtensionFieldTest(unittest.TestCase):
                 help="Its rect.", readers=("glb",)
             )
 
-        self.assertNotIn("$defs", Packed.json_schema(reader="unity"))
+        self.assertNotIn("$defs", Packed.json_schema(reader="engine"))
         self.assertEqual(sorted(Packed.json_schema(reader="glb")["$defs"]), ["Atlas"])
 
     def test_a_bare_reader_name_is_one_reader(self):

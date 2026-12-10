@@ -8,7 +8,7 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { readBlock, recordsOf } from './extras.js';
-import { RELEASED_LIGHTING, RENDERING } from './records.js';
+import { RENDERING } from './records.js';
 
 export const renderer = new THREE.WebGLRenderer({ antialias: true });
 renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
@@ -113,8 +113,8 @@ export const DEFAULT_PROBE_INTENSITY = 1;
 
 // The rig this page renders with. The values above are what it FALLS BACK to;
 // the live ones come from the deliverable itself, which publishes the whole
-// recipe as its `rendering` record. That direction matters: the asset
-// carries no lights, so the policy is part of the hand-off, and while the
+// recipe as its `rendering` record. That direction matters: an asset
+// may carry no lights, so the policy is part of the hand-off, and while the
 // viewer defined its own numbers the published recipe could only be kept
 // honest by a test pinning the two spellings together. Now the file is the
 // source and this page is one of its readers.
@@ -134,12 +134,11 @@ export function readExtras(gltf, block) {
 }
 
 // The lighting a loaded file was approved under, by section (pythontk
-// HandoffRecord.glb_rendering): its `rendering` record, else -- a file written
-// before the lighting became a record -- its note's (RELEASED_LIGHTING, at the
-// root extras); null where it states neither.
+// HandoffRecord.glb_rendering): its `rendering` record; null where it states
+// none. A file written before the lighting became a record states it in its
+// note at the root extras, a past version the load refuses (rootIssues).
 export function renderingOf(gltf) {
-  const held = recordsOf(gltf.parser?.json);
-  return readBlock(held, RENDERING) ?? readBlock(held, RELEASED_LIGHTING)?.rendering ?? null;
+  return readBlock(recordsOf(gltf.parser?.json), RENDERING);
 }
 
 // Reads renderingOf, written by MeshConvert's GLB build. Every field this reads is taken only if it is a finite NUMBER: the policy's

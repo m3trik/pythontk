@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { el } from './dom.js';
+import { clipKey } from './extras.js';
 import { fileMaterialKey } from './lightmaps.js';
 import { materialsOf } from './model.js';
 import { SHOTS } from './records.js';
@@ -55,12 +56,13 @@ function clipLabel(entry) {
 
 // A clip joined to the shot it plays, BY NAME -- the shot's `clip` is its
 // take's name, which the conversion guarantees is the animation's
-// (MeshConvert.apply_glb_animations) -- and this is the one place the two
-// meet: every reader below takes the joined meta. `name` is the clip's,
+// (MeshConvert.apply_glb_animations), matched ignoring case as every record
+// joins a clip (clipKey) -- and every reader below takes the joined meta.
+// *shots* is the record's shots by clipKey. `name` is the clip's,
 // `animation` its index in the file, `shot` whether a shot plays it.
 function clipMeta(clip, index, shots) {
   const name = clip.name || `animation_${index}`;
-  const shot = shots.get(name);
+  const shot = shots.get(clipKey(name));
   if (!shot) return { name, animation: index, shot: false };
   return {
     name,
@@ -304,7 +306,9 @@ export async function wirePointerTracks(gltf) {
         const rest = restOf(material);
         if (binding.fades) {
           rest.fades = true;
-          // A channel that does not say what it plays is an older file's.
+          // A channel that says nothing of ours (a foreign file's, or one
+          // built before `render_effects` v2) plays on the material as its
+          // glTF alphaMode states it: the standard reading, kept.
           rest.legacy = !channel.extras?.render_effects;
           ruled.add(material);
         }
@@ -336,9 +340,9 @@ export async function wirePointerTracks(gltf) {
 // _Animation._hold_take_spans), a file built elsewhere may -- arrives empty
 // or not at all: it has no length to play and is passed over.
 function buildSequence(entries, manifest) {
-  const byName = new Map(entries.map((entry) => [entry.meta.name, entry]));
+  const byName = new Map(entries.map((entry) => [clipKey(entry.meta.name), entry]));
   const ordered = (manifest?.shots || [])
-    .map((shot) => byName.get(shot.clip))
+    .map((shot) => byName.get(clipKey(shot.clip)))
     .filter((entry) => entry && entry.clip.duration > 0);
   if (ordered.length < 2) return null;
   const fps = recordFps();
@@ -423,9 +427,10 @@ export function setupAnimation(gltf, manifest = readExtras(gltf, SHOTS)) {
   }
 
   animationManifest = manifest;
-  // Joined by NAME: a shot's clip is the animation of its name in this file,
-  // or in any of a set of parts -- the record binds nothing to an index.
-  const shots = new Map((manifest?.shots || []).map((shot) => [shot.clip, shot]));
+  // Joined by NAME, ignoring case (clipKey): a shot's clip is the animation
+  // of its name in this file, or in any of a set of parts -- the record binds
+  // nothing to an index.
+  const shots = new Map((manifest?.shots || []).map((shot) => [clipKey(shot.clip), shot]));
   const entries = animations.map((clip, index) => ({
     clip,
     meta: clipMeta(clip, index, shots),
@@ -607,6 +612,14 @@ export function shotDescription() {
     ? sequenceSegment.entry
     : clips[clipIndex];
   return entry?.meta?.description || null;
+}
+
+// Where the page is posed, for what plays beside the animation (sounds.js):
+// the clip, the seconds into it, and whether time runs there -- not while
+// paused, nor while the user holds the scrubber. Null with nothing to play.
+export function playhead() {
+  if (!mixer || !action) return null;
+  return { clip: action.getClip().name, time: action.time, running: playing && !scrubbing };
 }
 
 // Whether any shot of the model on screen carries a description -- what

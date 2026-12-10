@@ -11,7 +11,7 @@ two implementations that agree today.
 
 from __future__ import annotations
 
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 
 from pythontk.math_utils._math_utils import MathUtils
 
@@ -239,6 +239,33 @@ class RampKeys:
         keys: Dict[float, float] = {down: float(level), up: float(level)}
         keys[start] = keys[end] = 1.0  # the ends win a frame the level rounded onto
         return sorted(keys.items())
+
+    @staticmethod
+    def switch(keys: Iterable[Sequence], step: float = 1.0) -> List[Tuple[float, bool]]:
+        """The on/off keys of a switch held between them that follows a ramp's
+        *keys*: on while the ramp is above 0.
+
+        A ramp that rises from 0 is above it from the instant it leaves, and the
+        switch's first key also holds backwards: so the key where it rises stays
+        off, and one *step* later (the next frame) a key of the switch's own
+        turns it on, unless the ramp's next key is there by then.
+
+        Parameters:
+            keys: ``(time, value)`` or ``(time, value, interpolation)``, in order;
+                ``"step"`` holds the value up to the next key.
+            step: How long after a rise begins the switch turns on.
+        """
+        keys = list(keys)
+        out: List[Tuple[float, bool]] = []
+        for index, key in enumerate(keys):
+            time, value = float(key[0]), key[1]
+            out.append((time, value > 0))
+            if value > 0 or index + 1 == len(keys) or (len(key) > 2 and key[2] == "step"):
+                continue
+            then, rises = float(keys[index + 1][0]), keys[index + 1][1] > 0
+            if rises and then - time > step:
+                out.append((time + step, True))
+        return out
 
     @classmethod
     def fade_loop(

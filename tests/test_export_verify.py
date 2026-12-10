@@ -37,7 +37,9 @@ from pythontk.file_utils.mesh_convert.export_fingerprint import ExportFingerprin
 from pythontk.core_utils.engines.scene_export.handoff_record import HandoffRecord
 from pythontk.file_utils.mesh_convert.fbx_file import FbxFile
 from pythontk.file_utils.mesh_convert.fbx_media import FbxMedia
+from pythontk.file_utils.mesh_convert.glb.edit import GlbEdit, _SamplerBatch
 from pythontk.file_utils.mesh_convert.glb.reader import GlbReader
+from pythontk.math_utils.quaternion import Quaternion
 
 
 # ---------------------------------------------------------------------------
@@ -1387,6 +1389,126 @@ class TestFbxTakeLayout(_FixtureCase):
         self.assertEqual(spans.take_layout(), decoded.take_layout())
 
 
+class TestGlbTakes(_FixtureCase):
+    """What a GLB's clips move, and which end on the next one's setup: as an
+    FBX's takes say it (:class:`TestFbxTakeSetupJumps`), in glTF's own terms."""
+
+    FPS = 30.0
+    KINDS = {"translation": "VEC3", "rotation": "VEC4", "scale": "VEC3", "visible": "SCALAR"}
+
+    def _glb(self, clips, rest=None):
+        """*clips* ``{clip: {(node name, path): [values, a frame apart]}}`` as a
+        GLB; path ``visible`` is ``KHR_node_visibility``'s channel."""
+        names = list(dict.fromkeys(name for channels in clips.values() for name, _path in channels))
+        nodes = [dict({"name": name.split("#")[0]}, **(rest or {}).get(name, {})) for name in names]
+        edit = GlbEdit.new(
+            self.path("takes.glb"),
+            {"asset": {"version": "2.0"}, "scene": 0, "scenes": [{"nodes": list(range(len(nodes)))}], "nodes": nodes},
+        )
+        batch = _SamplerBatch()
+        planned = []
+        for clip, channels in clips.items():
+            for (name, path), rows in channels.items():
+                flat = [c for row in rows for c in (row if isinstance(row, tuple) else (row,))]
+                kind = batch.UNSIGNED_BYTE if path == "visible" else batch.FLOAT
+                planned.append(
+                    (clip, names.index(name), path, batch.slot([i / self.FPS for i in range(len(rows))]), batch.slot(flat, kind))
+                )
+        batch.commit(edit)
+        animations = {clip: {"name": clip, "channels": [], "samplers": []} for clip in clips}
+        gates = {(clip, name) for clip, channels in clips.items() for name, path in channels if path == "visible"}
+        for clip, node, path, times, values in planned:
+            held = "STEP" if (clip, names[node]) in gates and path in ("visible", "scale") else "LINEAR"
+            sampler = batch.sampler(animations[clip], times, values, self.KINDS[path], held)
+            target = {"node": node, "path": path}
+            if path == "visible":
+                pointer = f"/nodes/{node}/extensions/KHR_node_visibility/visible"
+                target = {"path": "pointer", "extensions": {"KHR_animation_pointer": {"pointer": pointer}}}
+            animations[clip]["channels"].append({"sampler": sampler, "target": target})
+        edit.gltf["animations"] = list(animations.values())
+        GlbEdit.write(edit)
+        return GlbReader.load(self.path("takes.glb"))
+
+    @staticmethod
+    def _held_then(at, before=(0.0, 0.0, 0.0), after=(0.05, 0.0, 0.0), frames=110):
+        return [before if i < at else after for i in range(frames + 1)]
+
+    ONWARD = [(0.05 + i * 0.001, 0.0, 0.0) for i in range(60)]
+
+    def test_a_clip_whose_last_change_jumps_onto_the_next_ones_first_pose(self):
+        key = ("keys", "translation")
+        reader = self._glb({"A01_1": {key: self._held_then(100)}, "A01_2": {key: self.ONWARD}})
+        self.assertEqual(
+            reader.take_setup_jumps(self.FPS),
+            [{"take": "A01_1", "next": "A01_2", "target": "keys", "frame": 100, "shown": 10, "properties": ["translation"]}],
+        )
+
+    def test_a_turn_is_measured_as_an_angle_whichever_way_its_quaternion_is_signed(self):
+        turned = tuple(Quaternion.from_axis_angle(1, 30.0))
+        flipped = tuple(-v for v in turned)
+        still, key = (0.0, 0.0, 0.0, 1.0), ("door", "rotation")
+        jump = self._held_then(100, still, turned)
+        (found,) = self._glb({"A": {key: jump}, "B": {key: [flipped] * 5}}).take_setup_jumps(self.FPS)
+        self.assertEqual((found["frame"], found["properties"]), (100, ["rotation"]))
+        signs = [turned if i % 2 else flipped for i in range(60)]
+        self.assertEqual(self._glb({"A": {key: signs}, "B": {key: [turned] * 5}}).take_setup_jumps(self.FPS), [])
+
+    def test_a_next_clip_that_leaves_the_node_alone_starts_it_at_rest(self):
+        key, rest = ("keys", "translation"), {"keys": {"translation": [0.05, 0.0, 0.0]}}
+        other = {("lamp", "translation"): self.ONWARD}
+        (found,) = self._glb({"A": {key: self._held_then(100)}, "B": other}, rest).take_setup_jumps(self.FPS)
+        self.assertEqual(found["target"], "keys")
+        self.assertEqual(self._glb({"A": {key: self._held_then(100)}, "B": other}).take_setup_jumps(self.FPS), [])
+
+    def test_hiding_a_node_is_no_setup_of_its_scale(self):
+        """A GLB of ours states presence twice, as ``KHR_node_visibility`` and as
+        a stepped scale; an FBX's jumps are its transforms' alone."""
+        shown = [1 if i < 100 else 0 for i in range(111)]
+        gate = {("lamp", "scale"): [(float(v),) * 3 for v in shown], ("lamp", "visible"): shown}
+        gone = {("lamp", "scale"): [(0.0,) * 3] * 5, ("lamp", "visible"): [0] * 5}
+        reader = self._glb({"A": gate, "B": gone})
+        self.assertEqual(reader.take_setup_jumps(self.FPS), [])
+        self.assertEqual([reader.moving_nodes(c) for c in ("A", "B")], [[0], []], "shown or hidden is moved")
+
+    def test_a_node_is_moved_where_a_channel_of_it_changes(self):
+        held = [(1.0, 0.0, 0.0)] * 5
+        reader = self._glb({"A": {("keys", "translation"): self.ONWARD, ("lamp", "translation"): held}})
+        self.assertEqual(reader.moving_nodes("A"), [0])
+
+    def test_a_turn_signed_the_other_way_is_no_move(self):
+        """A quaternion and its negative are one rotation. Added: 2026-12-06"""
+        turned = tuple(Quaternion.from_axis_angle(1, 30.0))
+        further = tuple(-v for v in Quaternion.from_axis_angle(1, 31.0))
+        signs = [tuple(-v for v in turned) if i % 2 else turned for i in range(6)]
+        reader = self._glb({"A": {("door", "rotation"): signs}, "B": {("door", "rotation"): signs + [further]}})
+        self.assertEqual([reader.moving_nodes(c) for c in ("A", "B")], [[], [0]])
+
+    def test_a_move_is_measured_in_the_worlds_unit(self):
+        """A USD's GLB holds its stage's centimeters under a root scaled to
+        meters: a rounding error of 50 of them is no move, 1 is."""
+        near = [(50.0 + (0.0005 if i % 2 else 0.0), 0.0, 0.0) for i in range(60)]
+        key = ("keys", "translation")
+        for value, moves in ((near, []), ([(50.0 + i * 0.1, 0.0, 0.0) for i in range(60)], [0])):
+            reader = self._glb({"A": {key: value}})
+            reader.gltf["nodes"].append({"name": "root", "scale": [0.01] * 3, "children": [0]})
+            reader._parents = None
+            self.assertEqual(reader.moving_nodes("A"), moves)
+        jump = self._held_then(100, after=(50.0005, 0.0, 0.0))
+        reader = self._glb({"A": {key: jump}, "B": {key: [(50.0, 0.0, 0.0)] * 5}})
+        self.assertEqual(reader.take_setup_jumps(self.FPS), [], "50 m, landing half a millimeter off")
+        reader.gltf["nodes"].append({"name": "root", "scale": [0.01] * 3, "children": [0]})
+        reader._parents = None
+        self.assertEqual(len(reader.take_setup_jumps(self.FPS)), 1)
+
+    def test_nodes_that_share_a_name_are_told_apart(self):
+        clips = {
+            "A": {("bolt", "translation"): self._held_then(100), ("bolt#2", "translation"): self._held_then(105)},
+            "B": {("bolt", "translation"): self.ONWARD, ("bolt#2", "translation"): self.ONWARD},
+        }
+        found = self._glb(clips).take_setup_jumps(self.FPS)
+        self.assertEqual([(j["target"], j["frame"]) for j in found], [("bolt#0", 100), ("bolt#1", 105)])
+
+
 class TestFbxTakeSetupJumps(_FixtureCase):
     """``take_setup_jumps``: a take that ends on the NEXT take's setup.  Played
     alone (a clip per take, an interactive step), it shows the next step's
@@ -1467,6 +1589,17 @@ class TestFbxTakeSetupJumps(_FixtureCase):
         (found,) = FbxFile.load(path).take_setup_jumps()
         self.assertEqual((found["take"], found["next"]), ("A01_1", "A01_2"))
 
+    def test_takes_that_each_start_at_zero_play_in_the_files_order(self):
+        """A file whose takes share one start states no timeline: the longest
+        read as a whole-timeline take beside its slices, and no jump was found."""
+        from test_fbx_media import build_curve_fbx
+
+        onward = self._frames(0, 60, lambda f: 5.0 + f * 0.1)
+        takes = {"A02": {self.K: self._held_then(100)}, "A01": {self.K: onward}}
+        path = build_curve_fbx(self.path("takes.fbx"), takes)
+        (found,) = FbxFile.load(path).take_setup_jumps()
+        self.assertEqual((found["take"], found["next"], found["frame"]), ("A02", "A01", 100))
+
     def test_a_take_covering_the_others_is_no_step_between_them(self):
         """A whole-timeline take beside its slices sorted between them and
         hid the jump from A01_1 to A01_2."""
@@ -1501,7 +1634,7 @@ class TestFbxTakeSetupJumps(_FixtureCase):
 
 class TestFbxTakeChannels(_FixtureCase):
     """``check_fbx_take_channels``: a declared take that lost a channel to the
-    split, or stops short of its window, is a shot Unity plays wrong."""
+    split, or stops short of its window, is a shot an engine plays wrong."""
 
     WINDOWS = [
         {"name": "A01", "start": 1, "end": 50},
@@ -1592,7 +1725,9 @@ class TestFbxTakeChannels(_FixtureCase):
 class TestExportVerifier(_FixtureCase):
     def _good_pair(self):
         glb = build_glb(self.path("asset.glb"))
-        fbx = build_fbx(self.path("asset.fbx"), ("Shot_1",))
+        fbx = build_take_fbx(
+            self.path("asset.fbx"), {"Shot_1": {("cube", "d|X"): (0, 15)}}
+        )
         build_sidecar(
             self.path(".asset.scene_data.json"),
             [{"name": "Shot_1", "start": 0, "end": 15}],
@@ -1621,7 +1756,9 @@ class TestExportVerifier(_FixtureCase):
                 for name in clips[1:]:
                     edit.gltf["animations"].append({**first, "name": name})
                 edit.dirty = True
-        fbx = build_fbx(self.path("asset.fbx"), takes)
+        fbx = build_take_fbx(
+            self.path("asset.fbx"), {take: {("cube", "d|X"): (0, 15)} for take in takes}
+        )
         build_sidecar(self.path(".asset.scene_data.json"), ["Shot_1"])
         return glb, fbx
 
@@ -1632,6 +1769,16 @@ class TestExportVerifier(_FixtureCase):
         )
         self.assertTrue(report.ok, report.summary())
         self.assertEqual({r.status for r in report.rows}, {PASS}, report.summary())
+
+    def test_a_take_no_node_is_keyed_in_fails(self):
+        """An importer makes no clip of a take that keys no node (measured in
+        an engine's importer, 2026-12-06), so a shot that only fades or speaks would
+        play nowhere: the exporters hold it (``FbxMedia.hold_takes``)."""
+        self._per_shot()
+        fbx = build_fbx(self.path("asset.fbx"), ("Shot_1",))
+        report = ExportVerifier(fbx=fbx).run(["check_fbx_takes"])
+        self.assertEqual([r.status for r in report.rows], [FAIL], report.summary())
+        self.assertIn("no node is keyed in ['Shot_1']", report.rows[0].detail)
 
     def test_a_whole_timeline_take_beside_the_shots_fails(self):
         """A file of shots carries one take per shot and no other: the
@@ -1819,6 +1966,17 @@ class TestExportVerifier(_FixtureCase):
         # 1 s of clip against the take's 0-30 window at 30 fps: 1 s too.
         report = verifier.run(["check_clips_vs_takes"])
         self.assertTrue(report.ok, report.summary())
+
+    def test_a_sidecar_may_be_handed_over_as_its_data(self):
+        """A run that leaves its records out of the file writes none to a
+        sidecar either, and its takes are still held to the shots it
+        published. Added: 2026-12-07"""
+        with open(build_sidecar(self.path("held.json"), ["A01"], fps=24.0), encoding="utf-8") as handle:
+            held = json.load(handle)
+        verifier = ExportVerifier(glb=build_glb(self.path("asset.glb")), sidecar=held)
+        self.assertEqual(verifier.fps, 24.0)
+        rows = verifier.run(["check_clips_vs_takes"]).rows
+        self.assertTrue(rows and all(row.status != "SKIP" for row in rows), rows)
 
     def test_explicit_fps_overrides_the_sidecar(self):
         glb = build_glb(self.path("asset.glb"))
@@ -2153,7 +2311,7 @@ class TestFbxDependenciesGate(_FixtureCase):
 
     The deliverable ships nothing beside it (the user's rule of 2026-10-05:
     every dependency embedded, zero sidecar files), so a map the records name
-    and the file lacks is a Unity import with no lightmap and a GLB built from
+    and the file lacks is an engine import with no lightmap and a GLB built from
     the file with no lighting -- and nothing else says so.
     """
 
@@ -2202,6 +2360,39 @@ class TestFbxDependenciesGate(_FixtureCase):
         self.assertIn("Room_Probe.exr", row.detail)
         self.assertIn("P_shadow.png", row.detail)
         self.assertNotIn("Crate_Lightmap.exr", row.detail)
+
+    def test_an_embedded_file_is_named_by_the_one_field_the_guide_names(self):
+        """The format guide: a Video's file is the last segment of its
+        ``RelativeFilename``, an Audio's of its ``RelPath``; a differing
+        ``Filename`` or ``Path`` names nothing a reader binds. (The gate read
+        ``Filename`` and ``Path`` first.)"""
+        from test_fbx_media import Raw, _write_fbx
+
+        def p(key, value):
+            return ("P", [key, b"KString", b"XRefUrl", b"", value], [])
+
+        objects = [
+            (
+                "Video",
+                [9001, b"clip\x00\x01Video", b"Clip"],
+                [
+                    ("Filename", [b"C:/src/a.png"], []),
+                    ("RelativeFilename", [b"maps\\b.png"], []),
+                    ("Content", [Raw(b"bee")], []),
+                ],
+            ),
+            (
+                "Audio",
+                [9002, b"clip\x00\x01Audio", b"Clip"],
+                [
+                    ("Properties70", [], [p(b"Path", b"C:/src/d.wav"), p(b"RelPath", b"e.wav")]),
+                    ("Content", [Raw(b"RIFF e")], []),
+                ],
+            ),
+        ]
+        path = _write_fbx(self.path("fields.fbx"), [("Objects", [], objects)])
+        names = ExportVerifier._embedded_names(FbxFile.load(path))
+        self.assertEqual(names, ["b.png", "e.wav"])
 
     def test_a_modules_files_count_only_where_a_reader_binds_them(self):
         """The gate reads the records a reader reads (``FbxMedia.
@@ -2283,6 +2474,29 @@ class TestFbxDependenciesGate(_FixtureCase):
         )
         self.assertEqual(self._gate(path).status, SKIP)
 
+    def test_a_cues_sound_is_held_to_the_file_as_a_map_is(self):
+        """The ``audio`` record's cues name their sounds by file name, and an
+        FBX carries a sound in an ``Audio`` object, not a ``Video``: the gate
+        reads both, so a cue with no sound in the file fails like a map's
+        absence. Added: 2026-12-06"""
+        from test_fbx_media import build_carrier_fbx
+
+        from pythontk.file_utils.mesh_convert.fbx_media import FbxMedia
+
+        cue = {"clip": "Open", "sound": "click.wav", "time": 0.0, "offset": 0.0, "stop": 0.5}
+        record = {"version": SceneRecords.AUDIO.version, "cues": [cue]}
+        path = build_carrier_fbx(
+            self.path("sounds.fbx"), {SceneRecords.AUDIO.key: record}, takes=["Open"]
+        )
+        row = self._gate(path)
+        self.assertEqual(row.status, FAIL, row.detail)
+        self.assertIn("click.wav", row.detail)
+        with open(self.path("click.wav"), "wb") as fh:
+            fh.write(b"RIFF....WAVE")
+        FbxMedia.embed(path, files=[self.path("click.wav")])
+        row = self._gate(path)
+        self.assertEqual(row.status, PASS, row.detail)
+
     def test_records_naming_nothing_and_no_fbx_skip(self):
         from test_fbx_media import build_carrier_fbx
 
@@ -2294,127 +2508,115 @@ class TestFbxDependenciesGate(_FixtureCase):
 
 
 class TestFbxRenderEffectsGate(_FixtureCase):
-    """``fbx_render_effects``: the ``render_effects`` record names exactly the
-    curves the FBX carries -- one curve proxy per channel each entry names
-    (``SceneRecords.TRANSPORT``), a node's or a material's, and no proxy it
-    does not name. Added: 2026-11-05"""
+    """``fbx_render_effects``: every curve the ``render_effects`` record
+    states plays in the FBX -- its take one the file carries, its target a
+    node (joined by name, a tie never guessed) or a material of the file.
+    Added: 2026-11-05; the record's own curves since version 3 (2026-12-06)."""
 
-    def _rows(self, record, proxies=()):
+    def _rows(self, record, nodes=(), materials=(), takes=()):
         from test_fbx_media import build_carrier_fbx
 
-        marker = SceneRecords.TRANSPORT.marker
         channels = {SceneRecords.VISIBILITY.key: record} if record else {}
         fbx = build_carrier_fbx(
             self.path("effects.fbx"),
             channels,
-            others={name: {marker: 1} for name in proxies},
+            others={name: {} for name in nodes},
+            materials=materials,
+            takes=takes,
         )
         report = ExportVerifier(fbx=fbx, sidecar=None).run(["check_fbx_render_effects"])
         return [(row.status, row.detail) for row in report.rows]
 
+    @staticmethod
+    def _record(*curves, materials=()):
+        record = {
+            "version": SceneRecords.VISIBILITY.version,
+            "tracks": [],
+            "curves": [
+                {"clip": clip, "target": target, "channel": channel, "keys": [[0.0, 1.0, "linear"], [1.0, 0.0, "linear"]]}
+                for clip, target, channel in curves
+            ],
+        }
+        if materials:
+            record["materials"] = [{"material": m} for m in materials]
+        return record
+
     def test_the_record_is_the_scenes_own_never_a_grouped_modules(self):
-        """The record the gate holds to the proxies is the one a reader
-        applies: the root-level carrier's, never a grouped module's own
-        ``data_export`` under a group, though it comes first in the file
-        (under the old first-in-file-order rule the module's was held: its
-        channel had no proxy, the scene's proxy no channel). Added: 2026-11-08"""
+        """The record the gate holds to the file is the one a reader applies:
+        the root-level carrier's, never a grouped module's own
+        ``data_export`` under a group, though it comes first in the file.
+        Added: 2026-11-08"""
         from test_fbx_media import build_carrier_fbx
 
-        key, marker = SceneRecords.VISIBILITY.key, SceneRecords.TRANSPORT.marker
-        own = self._record([{"node": "Crate", "channels": ["opacity"]}])
-        module = self._record([{"node": "Gone", "channels": ["visibility"]}])
+        key = SceneRecords.VISIBILITY.key
+        own = self._record(("", "Crate", "opacity"))
+        module = self._record(("", "Gone", "visibility"))
         fbx = build_carrier_fbx(
             self.path("grouped_effects.fbx"),
             {key: own},
-            others={"data_export": {key: module}, "Crate__opacity": {marker: 1}},
+            others={"data_export": {key: module}},
             parents={"data_export": "Module"},
         )
         report = ExportVerifier(fbx=fbx, sidecar=None).run(["check_fbx_render_effects"])
         rows = [(row.status, row.detail) for row in report.rows]
-        self.assertEqual(rows, [(PASS, "1 channel(s), each on its curve proxy")])
+        self.assertEqual(rows, [(PASS, "1 curve(s), each on its node or material and take")])
 
-    @staticmethod
-    def _record(tracks=(), materials=()):
-        record = {"version": SceneRecords.VISIBILITY.version, "tracks": list(tracks)}
-        if materials:
-            record["materials"] = list(materials)
-        return record
+    def test_every_curve_on_its_node_material_and_take_passes(self):
+        record = self._record(("A01", "Crate", "visibility"), ("a01", "screen", "emission"))
+        rows = self._rows(record, materials=["screen"], takes=["A01"])  # a take matched ignoring case
+        self.assertEqual(rows, [(PASS, "2 curve(s), each on its node or material and take")])
 
-    def test_every_named_channel_on_its_proxy_passes(self):
-        record = self._record(
-            [{"node": "Crate", "channels": ["visibility", "opacity"]}],
-            [{"material": "screen", "channels": ["emission"]}],
-        )
-        rows = self._rows(record, ["Crate__visibility", "ns:Crate__opacity", "screen__emission"])
-        self.assertEqual(rows, [(PASS, "3 channel(s), each on its curve proxy")])
-
-    def test_a_namespaced_entry_joins_its_proxy_by_the_transports_name(self):
-        """The record names a material as the delivery does, namespace included
-        (``ns:screen``); its proxy is named by the leaf (``screen__emission``,
-        ``SceneRecords.TRANSPORT.target_name``) -- one pair, not two failures.
-        Measured before on a real Maya export of a copy imported under ``ns``:
-        the record's channel 'had no proxy' and the proxy 'no channel'."""
-        record = self._record(
-            [{"node": "ns:Crate", "channels": ["opacity"]}],
-            [{"material": "ns:screen", "channels": ["emission"]}],
-        )
-        rows = self._rows(record, ["Crate__opacity", "screen__emission"])
-        self.assertEqual(rows, [(PASS, "2 channel(s), each on its curve proxy")])
-        rows = self._rows(self._record(materials=[{"material": "ns:screen", "channels": ["emission"]}]))
+    def test_a_namespaced_target_joins_by_its_leaf(self):
+        """The record names a material as the delivery does, namespace
+        included (``ns:screen``), and a node as its host does: each joins the
+        file's by its leaf (``SceneRecords.TRANSPORT.join``)."""
+        record = self._record(("", "ns:Crate", "opacity"), ("", "ns:screen", "emission"))
         self.assertEqual(
-            rows,
-            [(FAIL, "the record names ns:screen's emission but the file carries no 'screen__emission' proxy")],
-        )
-
-    def test_a_channel_with_no_proxy_and_a_proxy_with_no_channel_fail(self):
-        record = self._record([{"node": "Crate", "channels": ["opacity", "highlight"]}])
-        rows = self._rows(record, ["Crate__opacity", "Crate__visibility"])
-        self.assertEqual(
-            rows,
-            [
-                (FAIL, "the record names Crate's highlight but the file carries no 'Crate__highlight' proxy"),
-                (FAIL, "a 'Crate__visibility' proxy the record does not name"),
-            ],
-        )
-
-    def test_two_nodes_sharing_a_leaf_on_one_proxy_fail(self):
-        """A node channel plays on its curve proxy's parent
-        (``SceneRecords.TRANSPORT.join``): two tracks whose nodes share the
-        leaf ``box`` but one ``box__opacity`` proxy ship one curve, played on
-        that proxy's parent alone -- the other's never ships. And two proxies
-        of one name carry two curves a reader keys as one. Measured before:
-        both passed, the pairs joining by leaf alone. Added: 2026-11-08"""
-        record = self._record(
-            [
-                {"node": "a:box", "channels": ["opacity"]},
-                {"node": "b:box", "channels": ["opacity"]},
-            ]
+            self._rows(record, materials=["screen"]),
+            [(PASS, "2 curve(s), each on its node or material and take")],
         )
         self.assertEqual(
-            self._rows(record, ["box__opacity"]),
-            [
-                (
-                    FAIL,
-                    "the record names 2 nodes' opacity (a:box, b:box) but the file "
-                    "carries 1 'box__opacity' proxy: a reader plays each curve on "
-                    "its proxy's parent alone",
-                )
-            ],
+            self._rows(self._record(("", "ns:screen", "emission"))),
+            [(FAIL, "ns:screen's emission names no material of the file: it plays nowhere")],
         )
-        record = self._record([{"node": "box", "channels": ["opacity"]}])
+
+    def test_a_curve_in_a_take_the_file_lacks_fails(self):
+        record = self._record(("A02", "Crate", "opacity"))
         self.assertEqual(
-            self._rows(record, ["box__opacity", "ns:box__opacity"]),
-            [
-                (
-                    FAIL,
-                    "the file carries 2 'box__opacity' proxies for 1 node: a reader "
-                    "keys their curves by the one name and reads the first",
-                )
-            ],
+            self._rows(record, takes=["A01"]),
+            [(FAIL, "Crate's opacity plays in 'A02', a take the file does not carry")],
+        )
+        self.assertEqual(
+            self._rows(self._record(("", "Crate", "opacity")), takes=["A01", "A02"]),
+            [(FAIL, "Crate's opacity plays in the file's one take, and the file carries 2")],
+        )
+
+    def test_a_node_no_one_name_names_fails(self):
+        """Two nodes sharing the leaf ``box``: a curve naming ``box`` plays on
+        neither, never guessed; one naming ``a:box`` plays on its own. A
+        target the file lacks plays nowhere. Added: 2026-11-08"""
+        nodes = ["a:box", "b:box"]
+        self.assertEqual(
+            self._rows(self._record(("", "box", "opacity")), nodes=nodes),
+            [(FAIL, "box's opacity names a node several nodes share: it plays nowhere")],
+        )
+        self.assertEqual(
+            self._rows(self._record(("", "a:box", "opacity")), nodes=nodes),
+            [(PASS, "1 curve(s), each on its node or material and take")],
+        )
+        self.assertEqual(
+            self._rows(self._record(("", "Gone", "visibility"))),
+            [(FAIL, "Gone's visibility names no node of the file: it plays nowhere")],
+        )
+
+    def test_a_record_of_no_curve_passes(self):
+        self.assertEqual(
+            self._rows({"version": SceneRecords.VISIBILITY.version, "tracks": []}),
+            [(PASS, "the record states no curve")],
         )
 
     def test_a_version_1_record_fails_naming_its_fix(self):
-        rows = self._rows({"version": 1, "fps": 30.0, "tracks": []}, ["Crate__opacity"])
+        rows = self._rows({"version": 1, "fps": 30.0, "tracks": []})
         self.assertEqual(
             rows,
             [
@@ -2422,7 +2624,7 @@ class TestFbxRenderEffectsGate(_FixtureCase):
                     FAIL,
                     f"the delivery's {SceneRecords.VISIBILITY.key} record is version 1 and "
                     f"this reads version {SceneRecords.VISIBILITY.version} only: nothing of "
-                    "it is read; export the delivery again",
+                    f"it is read; export the delivery again with {SceneRecords.VISIBILITY.since} or later",
                 )
             ],
         )
@@ -2439,7 +2641,7 @@ class TestFbxRecordsGate(_FixtureCase):
 
     EFFECTS = {
         "version": SceneRecords.VISIBILITY.version,
-        "tracks": [{"node": "Crate", "channels": ["visibility"]}],
+        "tracks": [{"node": "Crate"}],
     }
 
     def _rows(self, channels, others=None):

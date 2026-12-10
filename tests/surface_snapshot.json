@@ -701,6 +701,13 @@
   },
   {
     "kind": "function",
+    "module": "pythontk.math_utils._math_utils",
+    "name": "fit_spans",
+    "qualname": "MathUtils.fit_spans",
+    "tier": "bare"
+  },
+  {
+    "kind": "function",
     "module": "pythontk.img_utils._img_utils",
     "name": "fit_within",
     "qualname": "ImgUtils.fit_within",
@@ -1271,6 +1278,13 @@
     "module": "pythontk.iter_utils._iter_utils",
     "name": "make_iterable",
     "qualname": "IterUtils.make_iterable",
+    "tier": "bare"
+  },
+  {
+    "kind": "function",
+    "module": "pythontk.iter_utils._iter_utils",
+    "name": "map_at",
+    "qualname": "IterUtils.map_at",
     "tier": "bare"
   },
   {
@@ -4334,6 +4348,13 @@
   },
   {
     "kind": "class",
+    "module": "pythontk.core_utils.engines.scene_export.scene_tasks",
+    "name": "SceneTasksBase",
+    "qualname": "SceneTasksBase",
+    "tier": "root"
+  },
+  {
+    "kind": "class",
     "module": "pythontk.core_utils.schema_spec",
     "name": "SchemaError",
     "qualname": "SchemaError",
@@ -4582,13 +4603,6 @@
     "module": "pythontk.core_utils.engines.shots.shot_model",
     "name": "ShotRemoved",
     "qualname": "ShotRemoved",
-    "tier": "root"
-  },
-  {
-    "kind": "class",
-    "module": "pythontk.core_utils.engines.shots.shot_report",
-    "name": "ShotReport",
-    "qualname": "ShotReport",
     "tier": "root"
   },
   {
@@ -4894,6 +4908,13 @@
   },
   {
     "kind": "class",
+    "module": "pythontk.file_utils.usd.joints",
+    "name": "UsdJoints",
+    "qualname": "UsdJoints",
+    "tier": "root"
+  },
+  {
+    "kind": "class",
     "module": "pythontk.file_utils.usd.layers",
     "name": "UsdLayers",
     "qualname": "UsdLayers",
@@ -4918,6 +4939,13 @@
     "module": "pythontk.file_utils.usd._usd",
     "name": "UsdMeshWriter",
     "qualname": "UsdMeshWriter",
+    "tier": "root"
+  },
+  {
+    "kind": "class",
+    "module": "pythontk.file_utils.usd.objects",
+    "name": "UsdObjects",
+    "qualname": "UsdObjects",
     "tier": "root"
   },
   {

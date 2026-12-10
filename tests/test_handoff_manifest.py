@@ -1,11 +1,11 @@
 # !/usr/bin/python
 # coding=utf-8
-"""Tests for the hand-off sidecar (``core_utils/handoff_manifest.py``) and its
-replay plan (``core_utils/manifest_plan.py``).
+"""Tests for the hand-off manifest (``core_utils/handoff/manifest.py``) and its
+replay plan (``core_utils/handoff/manifest_plan.py``).
 
-Pure: the only I/O is a real sidecar written into a temp dir, so the read rules
-(absent / malformed / not-an-object) are exercised against real files rather
-than a stubbed ``open``.
+The only I/O is real payloads and sidecars in a temp dir, so the read rules
+(inside / beside / absent / malformed / not-an-object) are exercised against
+real files rather than a stubbed ``open``.
 """
 
 import json
@@ -272,6 +272,134 @@ class TestBuildAndWrite(_SidecarCase):
         m = HandoffManifest.build(scene={})
         m.write(self.payload)
         self.assertEqual(m.path, self.payload + HandoffManifest.SUFFIX)
+
+
+class TestInsideThePayload(_SidecarCase):
+    """A transfer is one file: the document rides at its payload's head, and a
+    file beside it is only what a producer without pythontk could write.
+    Added: 2026-12-06"""
+
+    DOCUMENT = {"version": HandoffManifest.VERSION, "scene": {"fps": 24.0}, "instances": []}
+
+    def _fbx(self):
+        """A minimal binary FBX with a header, at the payload's path."""
+        from test_fbx_media import build_carrier_fbx
+
+        return build_carrier_fbx(self.payload, {}, scene_info={"Original|ApplicationName": "App"})
+
+    def _beside(self, payload=None):
+        return os.path.isfile((payload or self.payload) + HandoffManifest.SUFFIX)
+
+    def test_an_fbx_holds_it_and_nothing_lies_beside(self):
+        self._fbx()
+        manifest = HandoffManifest(self.DOCUMENT)
+        self.assertEqual(manifest.write(self.payload), self.payload)
+        self.assertFalse(self._beside())
+        self.assertEqual(ptk.FbxMedia.document(self.payload, HandoffManifest.KEY), self.DOCUMENT)
+        read = HandoffManifest.read(self.payload)
+        self.assertEqual(dict(read), self.DOCUMENT)
+        self.assertEqual((read.path, read.payload_path, read.present), (self.payload, self.payload, True))
+        by_sidecar = HandoffManifest.read(self.payload + HandoffManifest.SUFFIX)
+        self.assertEqual(dict(by_sidecar), self.DOCUMENT, "either path names the payload")
+
+    @unittest.skipUnless(ptk.UsdLayers.available(), "pxr is not importable (pythontk[usd])")
+    def test_a_usd_layer_holds_it(self):
+        from pxr import Sdf
+
+        for extension in (".usda", ".usdc", ".usd"):
+            with self.subTest(extension):
+                payload = os.path.join(self.dir, "payload" + extension)
+                Sdf.Layer.CreateNew(payload).Save()
+                self.assertEqual(HandoffManifest(self.DOCUMENT).write(payload), payload)
+                self.assertFalse(self._beside(payload))
+                self.assertEqual(dict(HandoffManifest.read(payload)), self.DOCUMENT)
+
+    def test_a_payload_that_cannot_hold_it_keeps_it_beside(self):
+        """An FBX with no header of its own, a text FBX and a package: the document is never lost."""
+        from test_fbx_media import build_carrier_fbx
+
+        build_carrier_fbx(self.payload, {})
+        text = os.path.join(self.dir, "text.fbx")
+        package = os.path.join(self.dir, "payload.usdz")
+        for path in (text, package):
+            with open(path, "wb") as fh:
+                fh.write(b"not one this writer can open")
+        for payload in (self.payload, text, package):
+            with self.subTest(os.path.basename(payload)):
+                self.assertEqual(HandoffManifest(self.DOCUMENT).write(payload), payload + HandoffManifest.SUFFIX)
+                self.assertEqual(dict(HandoffManifest.read(payload)), self.DOCUMENT)
+
+    def test_fold_puts_a_bare_producers_document_inside(self):
+        self._fbx()
+        self.write_sidecar(self.DOCUMENT)
+        self.assertEqual(dict(HandoffManifest.read(self.payload)), self.DOCUMENT, "read beside, until it is folded")
+        folded = HandoffManifest.fold(self.payload)
+        self.assertEqual((dict(folded), folded.path), (self.DOCUMENT, self.payload))
+        self.assertFalse(self._beside())
+        self.assertEqual(dict(HandoffManifest.fold(self.payload)), self.DOCUMENT, "folded again: the same")
+
+    def test_fold_leaves_a_damaged_one_where_it_lies(self):
+        self._fbx()
+        self.write_sidecar(None, raw="{not json")
+        folded = HandoffManifest.fold(self.payload)
+        self.assertTrue(folded.unreadable and folded.present)
+        self.assertTrue(self._beside())
+
+    def test_the_one_inside_is_the_payloads_whatever_lies_beside(self):
+        """A stale file from an earlier transfer of the same name answers nothing."""
+        self._fbx()
+        HandoffManifest(self.DOCUMENT).write(self.payload)
+        self.write_sidecar({"scene": {"fps": 60.0}})
+        self.assertEqual(HandoffManifest.read(self.payload)["scene"], {"fps": 24.0})
+
+    def test_a_payload_with_none_is_not_present(self):
+        self._fbx()
+        read = HandoffManifest.read(self.payload)
+        self.assertEqual((dict(read), read.present, read.unreadable), ({}, False, False))
+
+    def test_a_payload_this_interpreter_cannot_open_is_not_one_without(self):
+        """Without a USD library nothing can say whether a USD holds one, so the
+        answer is not "it holds none". One beside it still answers."""
+        from unittest import mock
+
+        payload = os.path.join(self.dir, "scene.usda")
+        with open(payload, "w") as fh:
+            fh.write("#usda 1.0\n")
+        with mock.patch.object(ptk.UsdLayers, "resolve", side_effect=RuntimeError("no USD library")):
+            read = HandoffManifest.read(payload)
+            self.assertEqual((dict(read), read.present, read.unreadable), ({}, True, True))
+            with open(HandoffManifest.path_for(payload), "w") as fh:
+                json.dump(self.DOCUMENT, fh)
+            self.assertEqual(dict(HandoffManifest.read(payload)), self.DOCUMENT)
+
+    def test_an_unencodable_value_leaves_the_payload_as_it_was(self):
+        self._fbx()
+        HandoffManifest(self.DOCUMENT).write(self.payload)
+        with self.assertRaises(TypeError):
+            HandoffManifest.build(scene={"fps": object()}).write(self.payload)
+        self.assertEqual(dict(HandoffManifest.read(self.payload)), self.DOCUMENT)
+
+
+class TestOf(_SidecarCase):
+    """``of`` -- what an applier takes: a manifest, its sections or a payload."""
+
+    def test_a_manifest_is_itself(self):
+        manifest = HandoffManifest({"materials": []})
+        self.assertIs(HandoffManifest.of(manifest), manifest)
+
+    def test_a_mapping_is_its_sections_whatever_version_it_states(self):
+        manifest = HandoffManifest.of({"version": 1, "materials": [1]})
+        self.assertEqual(manifest["materials"], [1])
+        self.assertFalse(manifest.unreadable)
+
+    def test_a_path_is_the_one_its_payload_carries(self):
+        HandoffManifest.build(materials=[2]).write(self.payload)
+        for path in (self.payload, HandoffManifest.path_for(self.payload)):
+            self.assertEqual(HandoffManifest.of(path)["materials"], [2])
+
+    def test_nothing_is_an_empty_one(self):
+        for nothing in (None, ""):
+            self.assertFalse(HandoffManifest.of(nothing).present)
 
 
 class TestSectionVocabulary(unittest.TestCase):

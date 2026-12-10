@@ -33,13 +33,13 @@ format: a third-party glTF tool opens it and gets a sane, if plainer, result.
   Maya / Blender selection            (scope: selected / visible / all)
         |
         |  MayaExportMixin / BlenderExportMixin._export_fbx  (the hand-off mixin's
-        |  FBX write, inside the export bracket: the visibility and render-effects
-        |  producers refresh the data_export carrier, viewport material bindings are
-        |  suspended and one curve proxy per keyed channel is staged for the write,
-        |  then everything is put back): the carrier states every material and
-        |  the handoff, as the Scene Exporter's FBX does.
+        |  FBX write, inside the export bracket: the producers refresh the
+        |  data_export carrier, the render effects' curves among them, viewport
+        |  material bindings are suspended for the write and put back after): the
+        |  carrier states every material and the handoff, as the Scene Exporter's
+        |  FBX does.
         v
-  FBX   (payload: geometry + embedded textures + the carrier + the curve proxies)
+  FBX   (payload: geometry + embedded textures + the carrier)
         |
         |  GlbPipeline.build  --  the SAME build TaskManager.create_glb runs for the
         |  Scene Exporter's GLB deliverable; the two callers hand it dials only:
@@ -49,7 +49,7 @@ format: a third-party glTF tool opens it and gets a sane, if plainer, result.
         |               roughness/metallic map as white); then alpha repair, image
         |               dedupe, materials record, handoff, dead-texture sweep, lightmaps (the host's
         |               live map folders),
-        |               shadow rigs, curve-proxy strip, clips, visibility gates, fades,
+        |               shadow rigs, clips, visibility gates, fades,
         |               skin + tangent repairs, animation manifest -- one edit
         |               session, and a report back
         |    reduce     MeshConvert.reduce_glb_animations when a key tolerance is
@@ -152,7 +152,7 @@ browse and writes the pick back, so the next push is one press — and a path is
 a past session, where it would be pushed by the press meant to ask. It lives on the panel rather
 than in `scope_spec`: it is a *source*, not a scope, and every other hand-off bridge would inherit a
 choice it has no way to honor. The rows follow what the push will build: the texture rows come
-with an FBX (an empty field or GLBs alone show none — nothing re-encodes a GLB), and the
+with an FBX or a USD (an empty field or GLBs alone show none — nothing re-encodes a GLB), and the
 viewer-script rows always apply — those describe the page, and the page is the same one either
 source publishes to.
 
@@ -167,14 +167,14 @@ acts), a **switch** (View ▸ Turntable, checked while on -- the dropdown stays 
 run of them is set in one go), or a **window** item that opens a persistent panel, top right, for
 what has to stay up: Inspect ▸ Performance (the profiler), Environment ▸ Lighting details, Rig ▸
 Pose rigs (an articulated rig's sliders). What shows is what applies to the model on screen: the
-probe's switches only with a probe, Clip descriptions only when a clip has one, a part per file
+probe's switches only with a probe, Clip descriptions only when a clip has one, Sounds only when the file has some, a part per file
 only with several, Playblast only with a clip -- and a category shows on the bar only while
 something under it applies, so the bar stays the same few buttons however many scripts a push
 activates, and a phone-sized viewport keeps every control in reach.
 
 | Menu | Items |
 |:---|:---|
-| View | Frame model (`f`); Turntable (`t`, the `turntable` script); Clip descriptions; one switch per part |
+| View | Frame model (`f`); Turntable (`t`, the `turntable` script); Clip descriptions; Sounds; one switch per part |
 | Environment | Reflection probe; Show capture point and box; Lighting details (window) |
 | Inspect | Performance (window, `i`; the `inspect` script) |
 | Export | GLB (one per part); Image… (`snapshot`); Playblast… (auto with a clip) |
@@ -192,6 +192,13 @@ view and never in a still or a playblast (whose own burn-in is asked as it recor
 default; the choice is the browser's, so a reviewer who turned it off is not handed it back by
 the next push.
 
+**Sounds** (View) plays the file's own, each cue of its `audio` record with the clip it belongs to,
+from wherever the playhead stands in it: a seek or a loop lands mid-sound where it should. A paused
+or scrubbed page is silent, and so is a playblast. A browser plays no sound before the first press
+on the page, or a touch screen's first tap (a headset's session counts). The parts of one scene each
+carry the scene's sounds, and each plays once. On by default, and kept by the browser as the
+captions' switch is.
+
 **Export ▸ GLB** saves the file the page is showing, as served -- for a guest on a share too: the
 link is the deliverable -- under the published file's own name.
 
@@ -206,7 +213,7 @@ Several files are the **parts of one scene** -- a room, the props in it, a chara
 on its own -- and the page shows them **together, each at its authored place**, so they line up
 the way they do in the scene they came from. One push publishes them as ONE version (a page
 polling between two publishes would show half a scene); each is built as one file is (an FBX
-converted, a GLB as authored). In the panel, **Source Files** takes several (`;` between them;
+or a USD converted, a GLB as authored). In the panel, **Source Files** takes several (`;` between them;
 Browse picks as many as you select).
 
 What belongs to a FILE runs on each part: its fades, its lightmaps (by its own manifest), and its
@@ -271,8 +278,9 @@ Maya
   to it and its map rides the file -- so the page compares what the bake meant to light with what
   bound: a **baked object with no lightmap** (its map unreadable) renders unlit, exactly like one
   never baked; a **lightmapped object without its second UV set** reads one texel of its map. A
-  baked object nothing tells apart from a namesake (left unlit, never guessed) and a lightmap the
-  file carries but the page cannot read are said the same way. The first issue is on the HUD; every one, with every name,
+  baked object nothing tells apart from a namesake (left unlit, never guessed), a start camera or
+  an indicator's material in the same case (no start, no glow), and a lightmap the file carries but
+  the page cannot read are said the same way. The first issue is on the HUD; every one, with every name,
   goes to the console.
 
 The same measurement is `viewer.specs` for a script (and the `specs` of the `'load'` event).
@@ -403,6 +411,13 @@ start before you push, and it carries the field of view the desktop view opens w
   under way (and the desktop view) where it is.
 - **A Maya namespace is looked through**: a referenced set's `set:user_pos` answers when no node is
   named `user_pos` exactly.
+- **A tie is never guessed**: two nodes that answer the name alike -- two `user_pos`, as in the
+  parts of one scene that each ship the start camera, or `a:user_pos` and `b:user_pos` with none
+  named exactly -- start no view, and the warning line names them.
+- **A camera the conversion moved still starts the view.** The FBX-to-GLB conversion moves a
+  camera whose node holds a child or a rotation key onto a child named `<node>_camera` (numbered
+  past a name the file already has), turned to glTF's axes; the start is the node's own camera --
+  itself, or that child -- never any other camera below it.
 - **Keep it visible in Blender.** Blender's export ships only what it can select, so a hidden start
   camera (or one in an excluded collection) is left out with the export's own "cannot be selected
   and will be DROPPED" warning, and the views start on the whole model. Maya ships a hidden one.
@@ -416,7 +431,7 @@ start before you push, and it carries the field of view the desktop view opens w
 - **Verified through the real push** in fresh Maya 2025 and Blender 5.1 sessions: an *unselected*
   camera under an offset, turned parent (namespaced, in Maya) arrives where it stood, looking its
   way, with its field of view -- Maya's vertical and Blender's horizontal to 0.01 degrees. The clip
-  planes arrive in the wrong units and are not used.
+  planes are not used: the view has its own, which fit the model.
 
 Export defaults (`PreviewBridge.params_defaults`): materials on, **textures embedded** (the browser
 can only fetch what the server hosts, so a path-referencing FBX previews with every map missing),
@@ -701,17 +716,11 @@ the channels the overlay replaced under `data_export` (`[]` when none landed -- 
 source, or a bridge that predates the knob and swept it into the export bag), and the panel reads
 that before telling anyone the page shows the effect.
 
-A push with animation off (the default) states the scene's own effects the same way. Such an FBX
-has no take, so its curve proxies carry no curve; the push asks the host for the curves they would
-carry (`RenderEffects.effect_curves`, in frames) and `MeshConvert.effect_preview_curves` states
-them under the overlay's preview key, in seconds from the frame an animated write opens its clip on
-(Maya: the first key the push ships; Blender: the start of the bake range). The record is the
-file's, untouched, so the colors are the scene's; the effects play on the file's one clip. A scene
-with shots gets one clip per take an animated push would split (`PreviewBridge._declared_takes`),
-named as the take, each curve in seconds from its shot's start and pinned to both of its ends, so
-the page offers the shots, their sequence and their descriptions as it does for an animated push. A
-push with animation on carries them in its takes, and a panel's own effect overlay stands as given
-(`PreviewBridge._with_scene_effects`).
+A push with animation off (the default) plays the scene's own effects too: they are the
+`render_effects` record's curves, per take and in seconds, and such an FBX carries the record as an
+animated one does. It has no take, so the build makes each clip the record's curves name, held to
+its window: the file's one clip, or, in a scene with shots, one per shot, so the page offers the
+shots, their sequence and their descriptions as it does for an animated push.
 
 The three stages have three failure policies, and they are the exporters' policies: the downsize is
 a speed win the texture ceiling re-applies anyway, so its failure is a warning; a failed conversion
@@ -885,7 +894,7 @@ code standard's holon is (`m3trik/docs/CODE_STANDARD.md` section 0):
 | Surface (published) | the `viewer` object a script is handed (`kernel/api.js`) -- its menus (`menu`, `window`) among it -- its events (`'load'`, `'frame'`, `'rendered'`, `'key'`), and the manifest keys of `kernel/records.js` |
 | Model | host-free modules on plain arrays, no three.js: each feature's `model.js` (`ArticulationModel`, the shadow model) and the shared vector and quaternion math (`kernel/math.js`) |
 | Adapters | three.js-bound modules: the kernel, and each feature's entry module |
-| Parts and kernel | `kernel/` is the viewer, one part per module (the stage, the model, lightmaps and the reflection probe, specs, animation and the indicator lights' glow, the headset's rig, surfaces, grab, start and locomotion, the session, the menubar and the windows its items open, the Environment menu, the parts and the clip captions, the API, the load, the poll, the controls); `features/<name>` are the plug-ins -- a file, or a folder once a feature has a model of its own |
+| Parts and kernel | `kernel/` is the viewer, one part per module (the stage, the model, lightmaps and the reflection probe, specs, animation and the indicator lights' glow, the headset's rig, surfaces, grab, start and locomotion, the session, the menubar and the windows its items open, the Environment menu, the parts, the clip captions and the sounds, the API, the load, the poll, the controls); `features/<name>` are the plug-ins -- a file, or a folder once a feature has a model of its own |
 | Seams | features activated through the manifest (`PreviewServer.SCRIPTS`, `add_script`); the kernel's events |
 | Contracts | `kernel/records.js`, generated by `m3trik/scripts/sync_scene_records.py` from `ptk.SceneRecords`: every record a GLB carries on its `data_export` node -- each as it stands, a "block" in the page's word (its key, the record's, and the version the page reads) -- and the JSDoc typedefs of each declared record shape (`ArticulationRecord` ...) |
 | Proof | `m3trik/scripts/check_js_types.py` (`tsc --checkJs` over `jsconfig.json` at the repo root), `check_layers.py` (features over the kernel, peers of each other, by their imports), the Playwright suites, and the golden cases every model port is held to (`ptk.Conformance`) |
@@ -1254,9 +1263,10 @@ as every material reads the probe, so the highlights cost the frame nothing; the
 memory (the interior's at the probe's size, an object's at half: about 9.5 MB beside a desktop
 probe). Measured on the production table against the same 15 lights lit live (2026-10-19): the
 magnifier, puck, trays and button box read as the live render did, where the live lights had cost
-the frame a fifth. The lights never light the model: the record names none, and no delivery GLB
-ships one as `KHR_lights_punctual` (`strip_glb_baked_lights`, each light's node kept): lit as well,
-the scene is lit twice. The copies
+the frame a fifth. The lights never light a baked model: the record names none, and a light the
+GLB carries as `KHR_lights_punctual` (a file carries the lights it was exported with) is left off
+over the bake, which holds its light already; with no bake, a file's lights light it beside the
+studio's key light. The copies
 cast no shadow, as the live lights did not, and they are placed for one eye: from far round the
 room a highlight sits where the start view would see it. They are copies of the probe, so a bake
 with none (a Z-up scene) ships no highlights. A preview builds copies the same way
@@ -1437,7 +1447,7 @@ retired). `ExportRun.glb_texture_params` resolves them against the policy, and b
 Exporters and the preview call it (each exporter used to carry a private copy of the texture
 half, and the preview none: it named a container and inherited the web ceiling, so every push was
 cut to 2048 px whatever the export was set to). The WebXR Preview panel's **Textures** rows are
-built from the same tables with the same labels and defaults (`ExportProfile.glb_options`,
+built from the same tables with the same labels (`ExportProfile.glb_options`; they start at
 `glb_defaults`), and a push
 hands their values to the deliverer as `glb_options`, keyed as the export button keys them:
 
@@ -1446,12 +1456,15 @@ preview.push(glb_options={"optimize_textures": 4096, "texture_file_type": "ktx2"
 ```
 
 Set the two panels the same and the GLB texture pass is the same in both: same container, same
-ceilings. An export can still do more to its maps BEFORE that pass -- a Texture Template re-authors
+ceilings. One row starts apart, and shows it: a push's Texture File Type starts at **WebP**, small
+on the wire to a browser, and an export's at **Original**, where each image keeps the container it
+has (PNG or JPEG from a scene), a file any importer reads. Original in the preview panel gives the
+export's. An export can still do more to its maps BEFORE that pass -- a Texture Template re-authors
 the materials, and Optimize Textures corrects each scene map's mode and bit depth -- and those are
 export tasks a preview does not run. The panel shows the texture rows only for a push that
 re-encodes images (a scene with Include Textures on, or an FBX — never a GLB, published as
 authored), and KTX2 RDO only with a KTX2 container, as the exporter shows it. It offers only what a
-GLB-only push can honor: the containers a GLB can carry (a TGA or EXR choice means the web default
+GLB-only push can honor: the containers a GLB can carry (a TGA or EXR choice means Original
 inside a GLB anyway), and no *Template Budget* — that ceiling comes from the export's Texture
 Template row, whose material conversion the preview does not run, so pick the template's ceiling
 instead. Optimize Textures at **OFF** resizes nothing, in the GLB too: every map keeps its own
@@ -1480,6 +1493,11 @@ texture policy: the Maya exporter's FBX write inherits **sticky global plugin st
 names a configuration (factory is instancing OFF, smoothing groups OFF, embedded media OFF — a
 clean session would have shipped an untextured, de-instanced GLB), and cameras, which the preview
 mixin drops and the factory keeps.
+
+In hindsight (2026-12-08) one part of that fix was replaced. It made the untouched export take the
+web container, and a stock glTF importer without WebP then read no texture of the delivered file.
+An export's row now starts at Original and means it; the size the comparison found is each panel's
+visible Texture File Type row, and the parity above holds whenever the two rows read the same.
 
 The policy also ships KTX2 **without fallback twins** (`ktx2_fallback=False`). A twin is a PNG/JPEG
 copy of a KTX2 image that only a stock glTF importer reads. It used to be each producer's call, the

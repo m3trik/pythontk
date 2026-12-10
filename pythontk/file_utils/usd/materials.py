@@ -12,7 +12,9 @@ states its materials as the record does and hands them on as one.
 The mapping, glTF on the left::
 
     baseColorFactor / -Texture      diffuseColor (rgb), opacity (a); the factor is
-                                    the texture's ``scale``
+                                    the texture's ``scale`` (read: an opacity
+                                    stated elsewhere put in the alpha,
+                                    ``read_material``)
     metallicRoughnessTexture        ONE texture: ``g`` roughness, ``b`` metallic,
                                     the factors its ``scale`` (read: any other
                                     wiring packed into one, ``read_material``)
@@ -20,7 +22,8 @@ The mapping, glTF on the left::
     occlusionTexture (+ strength)   occlusion (``r``): scale s, bias 1 - s
     emissiveFactor / -Texture       emissiveColor, the factor times
     + KHR_materials_emissive_strength  the strength (a texture's ``scale``)
-    alphaMode MASK / BLEND          opacityThreshold = alphaCutoff / opacity
+    alphaMode MASK / BLEND          opacityThreshold = alphaCutoff / opacity; both
+                                    are coverage, opacityMode ``presence``
     KHR_texture_transform           a ``UsdTransform2d`` before the texture, its
                                     values turned from glTF's top-left UV origin
                                     to USD's bottom-left one
@@ -43,6 +46,7 @@ Google's gltf2usd (unmaintained).
 import logging
 import math
 import os
+import posixpath
 import urllib.parse
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence
 
@@ -63,6 +67,10 @@ _FLIP_V = np.array([[1.0, 0.0, 0.0], [0.0, -1.0, 1.0], [0.0, 0.0, 1.0]])
 
 class _UsdMaterialsInternal:
     """UV-transform arithmetic and the network's pieces."""
+
+    #: In a texture prim's custom data ``gltf``: the picture whose alpha its
+    #: gray map is, a delivery's own (``UsdDelivery.package``).
+    ALPHA_OF = "alphaOf"
 
     @staticmethod
     def _gltf_matrix(t: Mapping[str, Any]) -> np.ndarray:
@@ -190,7 +198,10 @@ class UsdMaterials(HelpMixin, _UsdMaterialsInternal):
 
         from pythontk.file_utils.usd.layers import UsdLayers
 
-        existing = {p.GetName(): p.GetPath() for p in stage.Traverse() if p.IsA(UsdShade.Material)}
+        existing: Dict[str, List[str]] = {}  # a host may write one material under each root that wears it
+        for prim in stage.Traverse():
+            if prim.IsA(UsdShade.Material):
+                existing.setdefault(prim.GetName(), []).append(str(prim.GetPath()))
         if scope is None:
             root = stage.GetDefaultPrim()
             scope = f"{root.GetPath()}/mtl" if root else "/mtl"
@@ -204,18 +215,18 @@ class UsdMaterials(HelpMixin, _UsdMaterialsInternal):
             found = existing.get(own) or existing.get(Tf.MakeValidIdentifier(name))  # ours, else a host's spelling
             if only_existing and not found:
                 continue
-            path = str(found or f"{scope}/{own}")
-            if path in first:
-                logger.warning(
-                    f"UsdMaterials: materials {first[path]!r} and {name!r} are both written to {path} "
-                    "(the layer's one prim for both names), so the later replaces the earlier."
-                )
-            first.setdefault(path, name)
-            cls._material(stage, path, material, document, uv_sets)
-            prim = stage.GetPrimAtPath(path)
-            if prim.GetName() != name:
-                prim.SetDisplayName(name)  # a prim name only spells it
-            written[name] = path
+            for path in found or [f"{scope}/{own}"]:
+                if path in first:
+                    logger.warning(
+                        f"UsdMaterials: materials {first[path]!r} and {name!r} are both written to {path} "
+                        "(the layer's one prim for both names), so the later replaces the earlier."
+                    )
+                first.setdefault(path, name)
+                cls._material(stage, path, material, document, uv_sets)
+                prim = stage.GetPrimAtPath(path)
+                if prim.GetName() != name:
+                    prim.SetDisplayName(name)  # a prim name only spells it
+                written.setdefault(name, path)
         return written
 
     @classmethod
@@ -308,6 +319,8 @@ class UsdMaterials(HelpMixin, _UsdMaterialsInternal):
                 surface.CreateInput("opacity", Sdf.ValueTypeNames.Float).Set(float(base[3]))
         if unlit:
             surface.CreateInput("diffuseColor", Sdf.ValueTypeNames.Color3f).Set(Gf.Vec3f(0, 0, 0))
+        if mode != "OPAQUE":  # how much of it is there; unstated, USD reads a glass, its highlights kept where it is clear
+            surface.CreateInput("opacityMode", Sdf.ValueTypeNames.Token).Set("presence")
         if mode == "MASK":
             surface.CreateInput("opacityThreshold", Sdf.ValueTypeNames.Float).Set(float(material.get("alphaCutoff", 0.5)))
 
@@ -426,6 +439,7 @@ class UsdMaterials(HelpMixin, _UsdMaterialsInternal):
         uv_sets: Sequence[str] = ("st",),
         resolve: bool = False,
         pack: Optional[Callable[..., Optional[str]]] = None,
+        pack_alpha: Optional[Callable[..., Optional[str]]] = None,
     ) -> Optional[int]:
         """Read the Material *prim* into *document*, a glTF document, in place:
         its material, each map it reads (an image, texture or sampler the
@@ -436,6 +450,8 @@ class UsdMaterials(HelpMixin, _UsdMaterialsInternal):
         glTF reads roughness and metallic from one texture's ``g`` and ``b``:
         a surface that reads them otherwise (two maps, other channels, a map
         beside a constant) needs one image made of them, which *pack* makes.
+        Opacity it reads from the color image's alpha: a surface that maps it
+        otherwise needs a color image holding it, which *pack_alpha* makes.
 
         Parameters:
             prim: A ``UsdShade.Material`` prim (``Usd.Prim``).
@@ -450,6 +466,13 @@ class UsdMaterials(HelpMixin, _UsdMaterialsInternal):
                 image's path, or ``None``. Without one, or when it returns
                 ``None``, the maps are left out, the factors stand alone, and
                 that is said.
+            pack_alpha: Handed the color map's resolved path (``None`` for a
+                plain color, its factor carrying it), the opacity map's
+                (``None`` for a plain opacity, which its factor carries), the
+                channel of it read, and the ``scale`` and ``bias`` to bake in,
+                it returns the path of the color with that alpha, or ``None``.
+                Without one, or when it returns ``None``, the opacity map is
+                left out, and that is said.
 
         Returns:
             Its index in ``document["materials"]``, or ``None`` when its surface
@@ -462,7 +485,7 @@ class UsdMaterials(HelpMixin, _UsdMaterialsInternal):
             return None
         for key in ("materials", "textures", "images", "samplers"):
             document.setdefault(key, [])
-        material = cls._read_material(prim, source, document, uv_sets, resolve, pack)
+        material = cls._read_material(prim, source, document, uv_sets, resolve, pack, pack_alpha)
         document["materials"].append(material)
         used = cls._used(material)
         if used:
@@ -478,7 +501,9 @@ class UsdMaterials(HelpMixin, _UsdMaterialsInternal):
         return found
 
     @classmethod
-    def _read_material(cls, prim, surface, doc: Dict[str, Any], uv_sets, resolve: bool = False, pack=None) -> Dict[str, Any]:
+    def _read_material(
+        cls, prim, surface, doc: Dict[str, Any], uv_sets, resolve: bool = False, pack=None, pack_alpha=None
+    ) -> Dict[str, Any]:
         from pxr import UsdShade
 
         extra = prim.GetCustomDataByKey("gltf") or {}
@@ -573,12 +598,42 @@ class UsdMaterials(HelpMixin, _UsdMaterialsInternal):
         color_tex, color = source("emissiveColor" if unlit else "diffuseColor")
         opacity_tex, opacity = source("opacity")
         threshold = source("opacityThreshold")[1]
+        joined = None  # the color image with the surface's alpha, where its own file does not hold it
         if color_tex:
-            pbr["baseColorTexture"] = info(color_tex)
             pbr["baseColorFactor"] = scale_of(color_tex)
         else:
             rgb = list(color) if color is not None else [0.18, 0.18, 0.18]
-            pbr["baseColorFactor"] = rgb[:3] + [float(opacity) if opacity is not None else 1.0]
+            pbr["baseColorFactor"] = rgb[:3] + [1.0]
+        if opacity_tex is None:
+            if opacity is not None:
+                pbr["baseColorFactor"][3] = float(opacity)
+            if color_tex and pack_alpha is not None and (threshold or (opacity is not None and opacity < 1.0)):
+                joined = pack_alpha(value(color_tex, "file").resolvedPath, None, "a", 1.0, 0.0)  # solid: its own is no part of it
+        else:  # its texture and the channel of it; glTF reads the color image's alpha, times its factor
+            channel = opacity if opacity in ("r", "g", "b", "a") else "r"
+            held = value(opacity_tex, "bias")
+            scale, bias = scale_of(opacity_tex)["rgba".index(channel)], held["rgba".index(channel)] if held is not None else 0.0
+            alpha_of = (opacity_tex.GetPrim().GetCustomDataByKey("gltf") or {}).get(cls.ALPHA_OF)
+            one_way = color_tex is None or repr(mapping(color_tex)) == repr(mapping(opacity_tex))
+            bake = bool(bias) or not 0.0 <= scale <= 1.0  # a factor is neither
+            if color_tex and one_way and not bake and (
+                (channel == "a" and uri_of(color_tex) == uri_of(opacity_tex))
+                or (alpha_of and posixpath.normpath(alpha_of) == posixpath.normpath(value(color_tex, "file").path))
+            ):
+                pbr["baseColorFactor"][3] = scale  # the color image holds it
+            else:
+                maps = [tex and value(tex, "file").resolvedPath for tex in (color_tex, opacity_tex)]
+                baked = (scale, bias) if bake else (1.0, 0.0)
+                if pack_alpha is not None and one_way and maps[1] and (maps[0] or color_tex is None):
+                    joined = pack_alpha(*maps, channel, *baked)
+                pbr["baseColorFactor"][3] = scale if joined and not bake else 1.0
+                if not joined:
+                    logger.warning(
+                        f"UsdMaterials: {out['name']}'s opacity is not its color image's alpha, where glTF reads it, and no "
+                        "image of both was made: its opacity map is left out."
+                    )
+        if color_tex or joined:
+            pbr["baseColorTexture"] = info(color_tex or opacity_tex, joined)
         if threshold:
             out["alphaMode"], out["alphaCutoff"] = "MASK", float(threshold)
         elif opacity_tex or (opacity is not None and opacity < 1.0) or extra.get("alphaMode") == "BLEND":

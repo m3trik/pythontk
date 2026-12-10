@@ -1382,7 +1382,7 @@ class TestRemapLightmap(unittest.TestCase):
         self.assertTrue(np.allclose(out, 2.0, atol=1e-4), out.max())
 
     def test_the_rect_is_v_up_from_the_bottom(self):
-        """``offsetY`` counts from the BOTTOM of the map (Unity's convention),
+        """``offsetY`` counts from the BOTTOM of the map (an engine's convention),
         and images store row 0 at the top."""
         atlas = np.zeros((32, 32, 1), np.float32)
         atlas[16:] = 7.0  # bottom half of the stored image = V in [0, 0.5]

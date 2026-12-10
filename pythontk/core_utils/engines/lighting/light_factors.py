@@ -8,6 +8,12 @@ host light type and per ``normalize``, derived from UsdLux's definition and each
 renderer's own model, and measured. An entry the proof has not measured yet is
 pending: a conversion through it says so by name, and one with no factor yet is
 refused. Both hosts' light adapters and the light rig's upgrade read it.
+
+A spot's cone edge is a stated departure, not a gap to close: the center and
+the cone angle carry, and the edge's falloff is each host's own (its values
+ride in ``attrs``), since not every host's edge can draw the softness UsdLux
+states. The table's ``cone edge`` note says what was measured, and a light rig's
+upgrade names each spot it applies to.
 """
 
 import json

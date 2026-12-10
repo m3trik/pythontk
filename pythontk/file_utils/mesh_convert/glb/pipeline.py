@@ -1,6 +1,6 @@
 # !/usr/bin/python
 # coding=utf-8
-"""FBX -> GLB: the one build every GLB deliverable goes through.
+"""FBX or USD -> GLB: the one build every GLB deliverable goes through.
 
 The Scene Exporters' GLB output and the live WebXR preview are the same file
 made for two audiences -- the target platform and the artist checking it --
@@ -20,7 +20,7 @@ shows X but the export ships Y" of the last month was a gap between those two.
                  folders and a *report*: one edit session running the alpha
                  repair, image dedupe, the materials record, the handoff the
                  FBX's own record implies, the dead-texture sweep, lightmaps,
-                 shadow rigs, curve-proxy strip, visibility gates,
+                 shadow rigs, visibility gates,
                  fades, the skin and tangent repairs and the animation
                  manifest, in the order their own docstrings justify;
     reduce    -- ``MeshConvert.reduce_glb_animations`` when the caller names a
@@ -30,6 +30,10 @@ shows X but the export ships Y" of the last month was a gap between those two.
     optimize  -- ``MeshConvert.optimize_glb_textures`` LAST, on the closed
                  file, because a KTX2 payload is opaque to every PIL-based pass
                  and nothing may follow the encode.
+
+A USD source (a delivered package or a layer) takes the same chain with its own
+converter, ``MeshConvert.usd_to_glb``, whose passes are the FBX's, and no
+downsize: the texture pass holds the ceiling.
 
 A failed conversion or texture pass raises: a deliverable that silently shipped
 280 MB where the preview showed 8.71 is the outcome one of the old chains
@@ -53,6 +57,7 @@ import os
 import shutil
 import time
 from contextlib import contextmanager
+from functools import partial
 from typing import Any, Callable, Dict, Iterable, Iterator, List, Mapping, Optional, Sequence, Tuple
 
 from pythontk.core_utils.logging_mixin import LoggingMixin
@@ -60,7 +65,7 @@ from pythontk.file_utils.temp_artifacts import TempArtifacts
 
 
 class GlbPipeline(LoggingMixin):
-    """FBX -> GLB, with every deliverable's passes, for every deliverable."""
+    """FBX or USD -> GLB, with every deliverable's passes, for every deliverable."""
 
     @staticmethod
     def _mesh_convert():
@@ -87,6 +92,13 @@ class GlbPipeline(LoggingMixin):
         (no texture pass, no encoder)."""
         return os.path.splitext(str(source))[1].lower() == ".glb"
 
+    @staticmethod
+    def reads_usd(source: str) -> bool:
+        """Whether :meth:`build` converts *source* as a USD stage."""
+        from pythontk.file_utils.usd._usd import USD_EXTENSIONS
+
+        return os.path.splitext(str(source))[1].lower() in USD_EXTENSIONS
+
     @classmethod
     def build(
         cls,
@@ -112,7 +124,8 @@ class GlbPipeline(LoggingMixin):
         """Build the GLB for *src* and report what each stage did.
 
         Parameters:
-            src: The exported FBX.
+            src: The exported FBX or USD (a ``.usdz`` delivery or a layer). What
+                is said of the FBX below holds for either.
             dst: Where the GLB goes; ``None`` writes it beside *src*.
             sidecar: A handoff block to embed in place of the one the FBX's
                 own record implies (:meth:`MeshConvert.fbx_to_glb`); ``None``,
@@ -143,7 +156,8 @@ class GlbPipeline(LoggingMixin):
                 is also the downsize ceiling, so nothing is lost the texture
                 pass would have kept.
             downsize: Shrink the FBX's embedded textures to the ceiling before
-                converting. Off when the FBX carries no embedded media anyway.
+                converting. Off when the FBX carries no embedded media anyway;
+                a USD is never rewritten.
             scratch_path: ``extension -> path`` allocator for the downsized FBX.
                 ``None`` uses a scoped :class:`TempArtifacts` store swept when the
                 build returns; a caller passing its own allocator owns the file
@@ -193,7 +207,8 @@ class GlbPipeline(LoggingMixin):
             stage took, in the order they
             ran and never overlapping: ``"downsize"``,
             ``"fbx2gltf"`` and ``"passes"`` (the conversion's two halves --
-            ``"convert"`` whole when the converter reports no split),
+            ``"convert"`` whole when the converter reports no split; a USD's
+            converter is ``"usd2glb"``),
             ``"reduce"``, ``"textures"``, and ``"total"``. A ``.glb`` source
             reports under the same keys, with every stage as not run and only
             its ``"copy"`` timed.
@@ -222,11 +237,10 @@ class GlbPipeline(LoggingMixin):
             # previewing something the scene does not carry reads this to know
             # whether what it published shows it.
             "data_export": [],
-            # The files the FBX's records name that it embeds itself, read
-            # out for the appliers (``FbxMedia.extract_dependencies``): a
-            # delivered FBX ships nothing beside it.
+            # The files the source's records name that it carries itself, read
+            # out for the appliers: a delivery ships nothing beside it.
             "dependencies": [],
-            # The lights the GLB does not carry (a delivery GLB states none),
+            # The lights the GLB does not carry (those its conversion could not state),
             # named once here, where the caller reads its log.
             "lights_left_out": [],
             # Seconds per stage, as they ran. Recorded rather than left to a
@@ -305,21 +319,25 @@ class GlbPipeline(LoggingMixin):
                         report["src"], params, allocate, supersede, report, log, _say
                     )
 
-            _say("GLB: converting the FBX…")
-            log.info("Converting FBX to GLB...")
+            usd = cls.reads_usd(src)
+            kind = "USD" if usd else "FBX"
+            _say(f"GLB: converting the {kind}…")
+            log.info("Converting %s to GLB...", kind)
             conversion: Dict[str, Any] = {}
             converting = time.perf_counter()
-            glb = MeshConvert.fbx_to_glb(
+            # A DCC has no tty: a prompting install would raise on the first
+            # conversion instead of installing. A USD's converter is pxr's.
+            convert_source = (
+                MeshConvert.usd_to_glb
+                if usd
+                else partial(MeshConvert.fbx_to_glb, overwrite=True, auto_install=True, prompt=False)
+            )
+            glb = convert_source(
                 report["src"],
                 # Beside the CALLER's file, not the converter's input: a payload
                 # stage may have swapped in a scratch copy, and "beside the
                 # input" would then deliver the GLB into the temp dir.
                 dst=dst or os.path.splitext(src)[0] + ".glb",
-                overwrite=True,
-                auto_install=True,
-                # A DCC has no tty: a prompting install would raise on the
-                # first conversion instead of installing.
-                prompt=False,
                 sidecar=sidecar,
                 rendering=rendering,
                 data_export=data_export,
@@ -339,7 +357,7 @@ class GlbPipeline(LoggingMixin):
             if passes is None:
                 timings["convert"] = round(convert, 3)
             else:
-                timings["fbx2gltf"] = round(max(convert - passes, 0.0), 3)
+                timings["usd2glb" if usd else "fbx2gltf"] = round(max(convert - passes, 0.0), 3)
                 timings["passes"] = round(passes, 3)
             report["glb"] = glb
             report["materials"] = list(conversion.get("materials") or [])
@@ -370,8 +388,10 @@ class GlbPipeline(LoggingMixin):
                         glb, key_tolerance
                     )
 
-            carrier = params.get("image_format") or "WEBP"
-            _say(f"GLB: {carrier} texture pass…")
+            carrier = str(params.get("image_format") or "WEBP")
+            # Original names no container, so the line names none.
+            named = "" if carrier.upper() == MeshConvert.ORIGINAL_IMAGE_FORMAT else f"{carrier} "
+            _say(f"GLB: {named}texture pass…")
             with cls._timed(timings, "textures"):
                 summary = MeshConvert.optimize_glb_textures(glb, **params)
             report["textures"] = summary
@@ -394,32 +414,31 @@ class GlbPipeline(LoggingMixin):
 
     @classmethod
     def _embedded_dependencies(cls, src, media, report, log) -> list:
-        """``[folder]`` holding what *src* embeds for its records, else ``[]``.
+        """``[folder]`` holding what *src* carries for its records, else ``[]``.
 
-        A delivered FBX carries every file its records name and nothing
-        beside it (``FbxMedia.embed_dependencies``), while the lightmap and
-        shadow appliers join the names against folders -- so a GLB built from
-        it elsewhere (a preview of a delivered file) came out unlit with the
-        bake inside its own source. The files go to *media* (a scratch store
-        swept when the build returns). An unreadable FBX is the conversion's
+        A delivery carries every file its records name and nothing beside it
+        (``FbxMedia.embed_dependencies``, ``UsdDelivery.package``), while the
+        lightmap and shadow appliers join the names against folders -- so a GLB
+        built from it elsewhere (a preview of a delivered file) came out unlit
+        with the bake inside its own source. Read before the downsize, whose
+        copy holds them smaller. The files go to *media* (a scratch store
+        swept when the build returns). An unreadable source is the conversion's
         to report: here it simply adds nothing.
         """
-        from pythontk.file_utils.mesh_convert.fbx_file import FbxFile
-        from pythontk.file_utils.mesh_convert.fbx_media import FbxMedia
-
-        if not FbxFile.is_fbx(src):
+        reader = cls._mesh_convert()._media.reader(src)
+        if reader is None:
             return []
         folder = media.dir_path()
         try:
-            written = FbxMedia.extract_dependencies(src, folder)
-        except (OSError, ValueError) as error:
-            log.warning("The FBX's embedded dependencies were not read: %s", error)
+            written = reader.extract(src, folder)
+        except (OSError, ValueError, RuntimeError) as error:
+            log.warning("The files %s carries were not read: %s", os.path.basename(src), error)
             return []
         report["dependencies"] = list(written)
         if not written:
             return []
         log.info(
-            "Converter input: %d file(s) the records name, read from the FBX "
+            "Converter input: %d file(s) the records name, read from the source "
             "itself: %s.",
             len(written),
             ", ".join(written),

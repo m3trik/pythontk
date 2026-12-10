@@ -34,6 +34,16 @@ class _Textures:
     #: constant rather than each producer's own literal.
     WEB_DELIVERY_MAX_SIZE = 2048
     WEB_DELIVERY_FORMAT = "WEBP"
+    #: The ``image_format`` that names no container: each image keeps the one
+    #: it has (:meth:`optimize_glb_textures`). What a delivered GLB's Texture
+    #: File Type row means by Original.
+    ORIGINAL_IMAGE_FORMAT = "ORIGINAL"
+    #: A decoder's name for a file that is another container to a GLB: a JPEG
+    #: holding more than one picture (a camera's) is still a JPEG.
+    _SAME_CONTAINER = {"MPO": "JPEG"}
+    #: The image types glTF 2.0 itself reads: what a texture's plain ``source``
+    #: must be for a reader without the texture's extension.
+    _CORE_MIMES = ("image/png", "image/jpeg")
     WEB_DELIVERY_KTX2_FALLBACK = False
     #: A LOWER ceiling for the packed data maps (:attr:`SECONDARY_SEMANTICS`);
     #: 0 = the same ceiling as everything else. Off by policy: which maps may
@@ -229,6 +239,11 @@ class _Textures:
         uastc_rdo: Optional[float] = None,
         uastc_rdo_dictionary: Optional[int] = None,
     ) -> str:
+        original = str(image_format).upper() == self._mc.ORIGINAL_IMAGE_FORMAT
+        named = "each in its own container" if original else f"as {image_format}"
+        if not summary and original:
+            within = f" (all within {max_size}px)" if max_size else ""
+            return f"GLB textures delivered {named}: none re-encoded{within}."
         if not summary:
             return (
                 f"GLB texture pass ({image_format}) changed nothing: no "
@@ -277,7 +292,7 @@ class _Textures:
             did += "; " + ", ".join(dials)
         media = summary.get("media") or 0
         return (
-            f"GLB textures delivered as {image_format}: "
+            f"GLB textures delivered {named}: "
             f"{summary['images']} image(s), "
             f"{summary['bytes_before'] / 1e6:.1f} MB -> "
             f"{summary['bytes_after'] / 1e6:.1f} MB ({did})"
@@ -530,7 +545,9 @@ class _Textures:
             self._image_format_id(image_format) or self._mc.WEB_DELIVERY_FORMAT
         )
         is_ktx2 = image_format == "KTX2"
-        mime = f"image/{image_format.lower()}"
+        keeps = image_format == self._mc.ORIGINAL_IMAGE_FORMAT
+        #: The containers a kept image may stay in, as Pillow names them.
+        carried = {self._image_format_id(t) for t in self._mc.GLB_IMAGE_FORMATS}
         encoder = None
         if is_ktx2:
             # Resolve before any work, and never fall back silently: a caller
@@ -553,7 +570,9 @@ class _Textures:
                 edit, image_format, encoder, ktx2_fallback, uastc_rdo_dictionary
             )
             images = gltf.get("images") or []
-            if not images:
+            if not images or (keeps and not (max_size or secondary_max_size)):
+                # No image; or no container named and no ceiling: nothing can
+                # change, so nothing is decoded to find that out.
                 return self._media_summary(media)
 
             # The bake sized the lightmaps deliberately; never resize them.
@@ -624,6 +643,10 @@ class _Textures:
             #: resizes nothing, and a log that calls that "resized" reads as an
             #: upscale to whoever set the ceiling.
             resized_by_key: Dict[Tuple[str, bool, Optional[str], bool], bool] = {}
+            #: job key -> the container its new bytes are in. Per image, never
+            #: per run: Original keeps each image's own, and in KTX2 mode a
+            #: lightmap without a Basis codec takes one of its own.
+            container_by_key: Dict[Tuple[str, bool, Optional[str], bool], str] = {}
             labels: Dict[Tuple[str, bool, Optional[str], bool], Union[str, int]] = {}
             key_by_index: Dict[int, Tuple[str, bool, Optional[str], bool]] = {}
             for index, image in enumerate(images):
@@ -673,6 +696,10 @@ class _Textures:
                         error,
                     )
                     return None
+                # The container it has, read before a resample drops it; one a
+                # GLB cannot carry becomes PNG.
+                own = self._SAME_CONTAINER.get(pil.format, pil.format)
+                own = own if own in carried else "PNG"
                 target = pil.size
                 # The packed data maps may take a LOWER ceiling than the rest
                 # (the primary still bounds it); color and normals keep the
@@ -711,6 +738,8 @@ class _Textures:
                 # Written from the worker that owns this key -- one call per
                 # key, so distinct keys never collide.
                 resized_by_key[key] = target != pil.size
+                if keeps and target == pil.size:
+                    return None  # no container named, nothing to resample: as found
                 if target != pil.size:
                     pil = ImgUtils.resize_image(
                         pil,
@@ -750,6 +779,7 @@ class _Textures:
                             error,
                         )
                         return None
+                    container_by_key[key] = "KTX2"
                     # Deliberately NO keep-the-original size rule here: the win
                     # is the GPU-resident format, not the wire, and UASTC
                     # exceeding a source PNG is expected rather than a failure.
@@ -806,7 +836,8 @@ class _Textures:
                 if is_ktx2 and is_exempt:
                     pil_format = "WEBP" if not ktx2_fallback else "PNG"
                 else:
-                    pil_format = image_format
+                    pil_format = own if keeps else image_format
+                container_by_key[key] = pil_format
                 if pil_format == "PNG":
                     save_kwargs = {}
                 elif pil_format == "WEBP" and (
@@ -844,8 +875,12 @@ class _Textures:
                     )
                     return None
                 encoded = buffer.getvalue()
-                # Keep the original when the re-encode came out larger.
-                return None if len(encoded) >= len(payload) else encoded
+                # Keep the original when the re-encode came out larger, but
+                # never past a ceiling: that is a size in pixels, and an image
+                # written small at a low quality still fills its texels.
+                if len(encoded) >= len(payload) and not resized_by_key[key]:
+                    return None
+                return encoded
 
             # Phase B: run those jobs concurrently. Pillow does the decode,
             # resize and encode in C with the GIL released, and the encode alone
@@ -872,16 +907,11 @@ class _Textures:
             # source index — the twin gets its own appended image at repack).
             replacements: Dict[int, bytes] = {}
             fallbacks: Dict[int, Tuple[bytes, str]] = {}
-            #: The KTX2-mode images that took the lossless container instead of
-            #: a Basis codec (the encode branch says which lightmaps do).
-            lossless_in_ktx2: Set[int] = set()
             for index, key in key_by_index.items():
                 encoded = encoded_by_key.get(key)
                 if encoded is None:
                     after += len(jobs[key])
                     continue
-                if is_ktx2 and not isinstance(encoded, tuple):
-                    lossless_in_ktx2.add(index)
                 if isinstance(encoded, tuple):
                     encoded, fb_bytes, fb_mime = encoded
                     if fb_bytes:
@@ -992,14 +1022,9 @@ class _Textures:
                 images.append(fb_image)
                 fallback_image_of[index] = len(images) - 1
 
-            # In KTX2 mode a lightmap without a Basis codec took a container of
-            # its own (see the encode branch), so the mime is per image rather
-            # than per run.
-            lossless_mime = "image/webp" if not ktx2_fallback else "image/png"
             for index in replacements:
-                images[index]["mimeType"] = (
-                    lossless_mime if index in lossless_in_ktx2 else mime
-                )
+                container = container_by_key[key_by_index[index]]
+                images[index]["mimeType"] = f"image/{container.lower()}"
             gltf["bufferViews"] = views
             new_bin = b"".join(chunks)
             buffers = gltf.setdefault("buffers", [{}])
@@ -1050,10 +1075,19 @@ class _Textures:
                         extensions = texture.setdefault("extensions", {})
                         extensions["EXT_texture_webp"] = {"source": src}
                         fb_index = fallback_image_of.get(src)
-                        if fb_index is None:
-                            texture.pop("source", None)
-                        else:
+                        plain = texture.get("source")
+                        if fb_index is not None:
                             texture["source"] = fb_index
+                        elif not (
+                            isinstance(plain, int)
+                            and plain != src
+                            and 0 <= plain < len(images)
+                            and images[plain].get("mimeType") in self._CORE_MIMES
+                        ):
+                            # Kept where it still is one: another image, in a
+                            # container glTF core reads (Original re-encodes a
+                            # fallback in its own).
+                            texture.pop("source", None)
             # Declarations are DERIVED from the bindings above rather than
             # accumulated by whichever branch ran, which is what kept a
             # superseded pass's claim alive (see the method's own docstring).

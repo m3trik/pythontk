@@ -45,6 +45,15 @@ class _ScriptRunnerInternal(object):
     def _tail(text: str) -> str:
         return text[-_TAIL_CHARS:] if len(text) > _TAIL_CHARS else text
 
+    @staticmethod
+    def _clear(*paths: str) -> None:
+        """Remove each of *paths* that exists; one that cannot go is left."""
+        for path in paths:
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+
 
 class ScriptRunner(_ScriptRunnerInternal):
     """Run a script in an external app, block, and collect its artifact.
@@ -91,6 +100,26 @@ class ScriptRunner(_ScriptRunnerInternal):
         return found
 
     @staticmethod
+    def part_path(artifact: str) -> str:
+        """Where a script writes *artifact* before it renames it there, its
+        last step: a sibling with the SAME extension (an exporter, a save,
+        branches on it), ``out.fbx`` -> ``out.part.fbx``.
+
+        A run is judged by its artifact (the exit code is advisory), so the
+        artifact must exist only once it is whole: an app that dies part way
+        through writing it leaves this file and no artifact, and the run fails.
+        Every template that writes an artifact is handed this path
+        (``__OUT_PART__``; ``ScriptRunDeliverer``'s save templates, the bridges'
+        conversions); :meth:`run_script_to_artifact` clears it before a run and
+        after a failed one.
+
+        Example:
+            part_path("C:/cache/out.fbx") --> 'C:/cache/out.part.fbx'
+        """
+        root, suffix = os.path.splitext(str(artifact))
+        return f"{root}.part{suffix}"
+
+    @staticmethod
     def run_script_to_artifact(
         app_exe: str,
         script_text: str,
@@ -110,7 +139,10 @@ class ScriptRunner(_ScriptRunnerInternal):
             app_exe: Executable to run (name or path; resolved by ``AppLauncher``).
             script_text: The (already rendered) script body to execute.
             artifact: Path the script is expected to produce. A stale one is cleared
-                first, and success is "exists, non-empty".
+                first, and success is "exists, non-empty" -- so a script writes it
+                through its part (:meth:`part_path`) and renames that last, and an
+                app that dies part way leaves no artifact; the part is cleared
+                before the run and after a failed one.
             launch_args: Maps the written script's path to the app's argv (e.g.
                 ``["--background", "--python", script_path]`` for Blender). Default: the
                 app is a Python interpreter (``mayapy``) and runs the script as
@@ -156,6 +188,9 @@ class ScriptRunner(_ScriptRunnerInternal):
         # check below must judge THIS run's output only.
         if os.path.exists(artifact):
             os.remove(artifact)
+        # A part a run that died left: the script must start clean (part_path).
+        part = ScriptRunner.part_path(artifact)
+        _ScriptRunnerInternal._clear(part)
 
         tmp = TempArtifacts(script_prefix, policy="scoped")
         script_path = tmp.path(extension=script_suffix)
@@ -182,20 +217,19 @@ class ScriptRunner(_ScriptRunnerInternal):
             )
         except subprocess.TimeoutExpired as error:
             # Same debuggability contract as the missing-artifact RuntimeError: the
-            # script is kept, and the exception says where.
+            # script is kept, and the exception says where. A part is no artifact.
+            _ScriptRunnerInternal._clear(part)
             error.script_path = script_path
             raise
         except OperationCancelled:
             tmp.cleanup()
-            try:
-                os.remove(artifact)
-            except OSError:
-                pass
+            _ScriptRunnerInternal._clear(artifact, part)
             raise
         duration = time.time() - start
         output = (proc.stdout or "") + (proc.stderr or "")
 
         if not (os.path.isfile(artifact) and os.path.getsize(artifact) > 0):
+            _ScriptRunnerInternal._clear(part)  # what a death mid-write left
             error = RuntimeError(
                 f"{os.path.basename(str(app_exe))} did not produce the expected "
                 f"artifact {artifact} (exit code {proc.returncode}, {duration:.1f}s). "

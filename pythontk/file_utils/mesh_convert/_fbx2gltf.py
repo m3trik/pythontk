@@ -6,8 +6,8 @@ repairs its output needs.
 Resolves (or installs) the pinned godotengine/FBX2glTF binary, sizes the
 conversion's timeout from the FBX, runs it, and drives every post-conversion
 pass on one edit session. The spec-validity repairs of what the converter
-itself writes -- curve-proxy nodes, unbound skins, skin skeleton roots,
-tangent handedness, non-finite animation keys -- live here with it.
+itself writes -- unbound skins, skin skeleton roots, tangent handedness,
+non-finite animation keys -- live here with it.
 
 One job of :class:`MeshConvert`, composed in ``_mesh_convert.py``; it reaches
 the other passes through the facade it holds (``self._mc``).
@@ -39,7 +39,6 @@ from typing import (
 
 from pythontk.core_utils.engines.scene_export.scene_records import SceneRecords
 from pythontk.file_utils.mesh_convert.glb.edit import GlbEdit, GlbTarget
-from pythontk.file_utils.mesh_convert.glb.fades import GlbFades
 from pythontk.file_utils.mesh_convert.glb.lods import GlbLods
 
 if TYPE_CHECKING:
@@ -246,9 +245,12 @@ class _Fbx2Gltf:
             logger.warning("FBX2glTF install failed: %s", exc)
             return None
 
-    def _expand_grayscale_embeds(self, src: str, store: Any) -> str:
-        """The FBX that FBX2glTF reads: *src*, or its copy in *store* with every
-        grayscale embed expanded (:meth:`FbxMedia.expand_grayscale`).
+    def _converter_input(self, src: str, store: Any) -> str:
+        """The FBX that FBX2glTF reads: *src*, or its copy in *store* without
+        the sounds it crashes on (:meth:`FbxMedia.drop_sounds`), each light
+        named apart from the others, which it would merge
+        (:meth:`FbxMedia.name_lights`), and every grayscale embed expanded
+        (:meth:`FbxMedia.expand_grayscale`).
 
         A failure costs a warning, never the conversion: the file converts as
         it did before. A source that is not a binary FBX (an ASCII export) is
@@ -259,6 +261,24 @@ class _Fbx2Gltf:
 
         if not FbxFile.is_fbx(src):
             return src
+        silent = store.path(extension=".fbx")
+        try:
+            FbxMedia.drop_sounds(src, silent)
+        except Exception as exc:  # noqa: BLE001 -- the conversion still runs
+            logger.warning(
+                "The FBX's sounds not set aside (%s): FBX2glTF crashes on them.", exc
+            )
+        if os.path.isfile(silent):
+            src = silent
+        named = store.path(extension=".fbx")
+        try:
+            if FbxMedia.name_lights(src, named):
+                src = named
+        except Exception as exc:  # noqa: BLE001 -- the conversion still runs
+            logger.warning(
+                "The FBX's lights not named apart (%s): FBX2glTF takes two lights of one name and type for one.",
+                exc,
+            )
         copy = store.path(extension=".fbx")
         try:
             outcome = FbxMedia.expand_grayscale(src, copy)
@@ -298,7 +318,7 @@ class _Fbx2Gltf:
         report: Optional[Dict[str, Any]] = None,
         hdr_codec: Any = None,
         lights: Optional[Sequence[Mapping[str, Any]]] = None,
-        strip_lights: bool = True,
+        strip_lights: bool = False,
         track_files: Optional[Callable[[List[str]], Iterable[Tuple[str, str]]]] = None,
     ) -> str:
         src_abs = os.path.abspath(src)
@@ -334,24 +354,24 @@ class _Fbx2Gltf:
             required=True, auto_install=auto_install, prompt=prompt
         )
 
-        # The input's curves, parsed ONCE for both readers of them -- the
-        # budget and the render effects' curves (``render_effect_curves``) --
+        # The input's curves, parsed ONCE for every reader of them -- the
+        # budget, the takes' offsets and spans --
         # because a production FBX takes seconds to parse (8 s, a 133 MB
         # Maya assembly, 2026-10-04) and each reader parsed it again. Released
         # before the converter runs.
         auto = timeout is not None and timeout < 0
         fbx = self._read_curves(src_abs)
-        # The render effects' curves, off the same parse: each take's curve
-        # proxies (``SceneRecords.TRANSPORT``), placed where the converter puts
-        # each clip's t=0. Read here, not off the converter's own channels for
-        # them, which it resamples and thins (``render_effect_curves``).
-        effect_curves: Dict[str, Any] = {}
-        try:
-            effect_curves = self._mc.render_effect_curves(
-                fbx, bake_fps=self._bake_fps(extra_args or ())
-            )
-        except Exception as exc:  # noqa: BLE001 -- the effects, not the file
-            logger.warning("Render-effect curves not read: %s", exc)
+        # Where the converter puts each clip's t=0, off the same parse: the
+        # render effects' curves ride the record in seconds from each take's
+        # declared start, and the converter opens a clip on the take's first
+        # key floored to its grid, so each take's curves shift by the
+        # difference (``_Visibility.record_curves``).
+        effect_offsets: Dict[str, float] = {}
+        if fbx is not None:
+            try:
+                effect_offsets = self._clip_offsets(fbx, self._bake_fps(extra_args or ()))
+            except Exception as exc:  # noqa: BLE001 -- the effects, not the file
+                logger.warning("Take offsets not read: %s", exc)
         # Each declared take's span, off the same parse: every take is a clip
         # of its name spanning its window, the still ones the converter drops
         # and the ones it cuts short included (``_Animation.take_clip_spans``).
@@ -427,9 +447,9 @@ class _Fbx2Gltf:
         if not any(arg.split("=", 1)[0] == "--fbx-temp-dir" for arg in cmd):
             cmd += ["--fbx-temp-dir", media.dir_path()]
 
-        # The converter reads a copy with its grayscale embeds expanded, released
-        # as soon as it is done reading. Expanded inside the try: an interrupted
-        # expansion must not strand a full-size copy, or the stores above.
+        # The converter reads a copy without sounds and with its grayscale embeds
+        # expanded, released as soon as it is done reading. Made inside the try: an
+        # interrupted copy must not strand a full-size copy, or the stores above.
         staged = TempArtifacts("fbx2gltf_input", policy="scoped")
         # Timed in two halves, because they answer different questions: the
         # converter is the push on a production assembly (87% of it, measured
@@ -437,7 +457,7 @@ class _Fbx2Gltf:
         # DCC side -- the take, the node count -- while the passes are ours.
         started = perf_counter()
         try:
-            cmd[cmd.index("-i") + 1] = self._expand_grayscale_embeds(src_abs, staged)
+            cmd[cmd.index("-i") + 1] = self._converter_input(src_abs, staged)
             logger.debug("FBX2glTF: %s", shlex.join(cmd))
             try:
                 result = subprocess.run(
@@ -518,6 +538,30 @@ class _Fbx2Gltf:
                 # Ahead of every pass that reads a key: the converter bakes
                 # each node's local matrix and decomposes it, and a degenerate
                 # one (a zero scale) comes out a NaN rotation glTF forbids.
+                self._state_lenses(edit, src_abs)
+                # The converter turns a camera's node at rest, its children
+                # with it, and none of its keys: such a camera rides a turned
+                # child of its own, named before the lights name theirs.
+                try:
+                    self._hold_cameras(edit)
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("GLB camera placement skipped: %s", exc)
+                # On the converter's own output too: it copies an FBX light's
+                # numbers as they are, and glTF means others by them. A caller
+                # that asks for no light gets the converter's nodes as they are.
+                unstated: List[str] = []
+                if not strip_lights:
+                    try:
+                        unstated = self._mc.state_glb_lights(edit, src_abs)
+                    except Exception as exc:  # noqa: BLE001
+                        # All or nothing: the converter's numbers are not
+                        # glTF's, so lights the pass could not convert leave
+                        # the file, each named.
+                        logger.warning("GLB lights left out, their source unread: %s", exc)
+                        try:
+                            unstated = self._mc.strip_glb_baked_lights(edit)
+                        except Exception as inner:  # noqa: BLE001
+                            logger.warning("GLB light strip skipped: %s", inner)
                 try:
                     self._mc.fix_glb_nonfinite_keys(edit)
                 except Exception as exc:  # noqa: BLE001
@@ -545,421 +589,30 @@ class _Fbx2Gltf:
                     self._mc.dedupe_glb_images(edit)
                 except Exception as exc:  # noqa: BLE001
                     logger.warning("dedupe_glb_images skipped: %s", exc)
-                # Ahead of EVERY pass that reads an in-band channel (sidecar,
-                # lightmaps, clips, gate, fades): each reads "out of the
-                # deliverable itself", so an overlay placed after any one of
-                # them would build that pass from the scene and the rest from
-                # the overlay.
-                if data_export:
-                    try:
-                        overlaid = self._mc.overlay_data_export(edit.gltf, data_export)
-                    except Exception as exc:  # noqa: BLE001
-                        logger.warning("data_export overlay skipped: %s", exc)
-                    else:
-                        if overlaid:
-                            edit.dirty = True
-                            logger.info(
-                                "data_export overlay: %s stated for this build "
-                                "(not what the FBX carried).",
-                                ", ".join(overlaid),
-                            )
-                        # Reported, not just logged: a caller that asked for
-                        # an overlay can only tell it landed by reading the
-                        # file back, and the one that asks -- a panel's
-                        # preview -- has to say so in ITS result instead.
-                        if report is not None:
-                            report["data_export"] = list(overlaid)
-                # Every take a shot names is a clip of its name, ahead of every
-                # pass that writes into clips (a preview's curves, the gates,
-                # the fades): FBX2glTF writes none for a take that holds
-                # still, and its shot would leave the page. A take no shot
-                # names gets none it lacks (a static write's).
-                owed: List[str] = []
-                if take_spans:
-                    try:
-                        owed = self._mc._animation._shot_takes(edit.gltf, list(take_spans))
-                        if owed:
-                            self._mc._animation._synthesize_clips(edit.gltf, owed)
-                            edit.dirty = True
-                    except Exception as exc:  # noqa: BLE001
-                        logger.warning("Take clips not made: %s", exc)
-                # Right after the overlay, ahead of the passes that read it: a
-                # preview states its curves for this build alone, and they are
-                # the build's in place of the file's (the overlay's record
-                # names them); the key leaves the file here. Clips it states
-                # are spans too, held like a take's.
-                try:
-                    preview, preview_spans = self._mc._visibility.take_preview(edit.gltf)
-                except Exception as exc:  # noqa: BLE001
-                    logger.warning("Previewed render effect skipped: %s", exc)
-                else:
-                    take_spans = {**take_spans, **preview_spans}
-                    owed = [*owed, *preview_spans]
-                    if preview or preview_spans:
-                        edit.dirty = True
-                    if preview:
-                        effect_curves = preview
-                # The materials, stated once: the ``materials`` record the
-                # file carries states each material it names -- produced from
-                # the scene as staged for the write, the statement the FBX
-                # deliverable itself carries -- and the FBX's own materials,
-                # read into the same families, state the rest. Every material
-                # takes it whole, its maps read out of the FBX itself, before
-                # anything records image indices. A file this reader cannot
-                # parse (an ASCII FBX) states nothing: the converter's reading
-                # stands. Guarded like every pass here: a failure costs the
-                # materials their statement, never the conversion.
-                from pythontk.file_utils.mesh_convert.fbx_file import FbxFile
-
-                written = None
-                if FbxFile.is_fbx(src_abs):
-                    try:
-                        _stated, written = self._mc._fbx_materials._apply_fbx_materials(
-                            edit, src_abs, lightmap_dirs, read=own_materials
-                        )
-                    except Exception as exc:  # noqa: BLE001
-                        logger.warning("Materials record skipped: %s", exc)
-                    else:
-                        if report is not None:
-                            report["materials"] = written
-                # The note: the caller's, else the one the FBX's own implies
-                # -- its source and what it left out, in this file's
-                # addresses. It names the records the file holds once every
-                # pass has run (the tail of this session).
-                try:
-                    self._mc._sidecar._warn_destructive_orms(
-                        edit,
-                        described=[
-                            r["material"] for r in written or () if r.get("orm")
-                        ],
-                    )
-                except Exception as exc:  # noqa: BLE001
-                    logger.warning("ORM check skipped: %s", exc)
-                try:
-                    handoff = (
-                        self._mc._sidecar._handoff_of(sidecar)
-                        if sidecar
-                        else self._mc._sidecar._fbx_note(edit.gltf, src_abs)
-                    )
-                    if handoff:
-                        # Named last, once every pass has added its block
-                        # (_finish_glb_handoff, below).
-                        self._mc._write_glb_handoff(edit, handoff)
-                except Exception as exc:  # noqa: BLE001
-                    logger.warning("GLB handoff skipped: %s", exc)
-                # Sweep images no material samples, BEFORE anything pays to
-                # re-encode them. An embedded-media export carries every wired
-                # file texture, which for a StingrayPBS scene includes
-                # Autodesk's own environment maps (``diffuse_cube``,
-                # ``specular_cube``, ``ibl_brdf_lut`` -- ~2.6 MB a file);
-                # FBX2glTF re-embeds them and glTF has no slot for them to
-                # land in. After the materials, which unbind the converter's
-                # own maps, and before the lightmap and shadow passes, which
-                # add images of their own.
-                try:
-                    self._mc.prune_glb_unreferenced_textures(edit)
-                except Exception as exc:  # noqa: BLE001
-                    logger.warning("GLB texture prune skipped: %s", exc)
-                if lightmaps:
-                    # What the record asks for OF THIS GLB: only the record can
-                    # say what was wanted. Only when someone will read it.
-                    coverage = None
-                    if report is not None:
-                        try:
-                            coverage = self._mc.lightmap_manifest_coverage(edit)
-                        except Exception as exc:  # noqa: BLE001
-                            logger.warning("GLB lightmap coverage skipped: %s", exc)
-                    # Guarded like the alpha repair: a lightmap failure must
-                    # never cost the sidecar or the conversion. The files the
-                    # record names as the FBX embeds them are searched first:
-                    # a finished FBX's drawn probe and copies exist only there.
-                    from pythontk.file_utils.temp_artifacts import TempArtifacts
-
-                    store = TempArtifacts("glb_lightmap_media", policy="scoped")
-                    try:
-                        own = self._mc._media.extract_fbx_files(
-                            edit.gltf, src_abs, store.dir_path()
-                        )
-                        bound = self._mc.apply_glb_lightmaps(
-                            edit,
-                            search_dirs=[*own, *lightmap_dirs],
-                            hdr_codec=hdr_codec,
-                            lights=lights,
-                        )
-                    except Exception as exc:  # noqa: BLE001
-                        logger.warning("GLB lightmaps skipped: %s", exc)
-                        bound = []
-                    else:
-                        if bound:
-                            logger.info(
-                                "Lightmaps: %d object(s) lit, the record and "
-                                "its maps in the file.",
-                                len({r["entry"] for r in bound}),
-                            )
-                    finally:
-                        store.cleanup(force=True)
-                    if coverage is not None:
-                        report["lightmaps"] = self._mc.lightmap_report(coverage, bound)
-                # A delivery GLB states no light, and one over a bake would
-                # land on top of its own lightmap; a general conversion
-                # (strip_lights off) keeps them. Named once: in the report a
-                # caller says it from, else here.
-                left_out = []
-                if strip_lights:
-                    try:
-                        left_out = self._mc.strip_glb_baked_lights(edit)
-                    except Exception as exc:  # noqa: BLE001
-                        logger.warning("GLB light strip skipped: %s", exc)
+                self._mc._delivery.state(
+                    edit,
+                    src_abs,
+                    take_spans=take_spans,
+                    effect_offsets=effect_offsets,
+                    own_materials=own_materials,
+                    lod_heights=lod_heights,
+                    sidecar=sidecar,
+                    rendering=rendering,
+                    data_export=data_export,
+                    lightmaps=lightmaps,
+                    lightmap_dirs=lightmap_dirs,
+                    shadow_dirs=shadow_dirs,
+                    report=report,
+                    hdr_codec=hdr_codec,
+                    lights=lights,
+                    strip_lights=strip_lights,
+                    track_files=track_files,
+                )
+                # Named once: in the report a caller says it from, else here.
                 if report is not None:
-                    report["lights_left_out"] = list(left_out)
-                elif left_out:
-                    logger.info(
-                        self._mc.LIGHTS_LEFT_OUT.format(names=", ".join(left_out))
-                    )
-                # After the lightmaps, whose media writer it shares: the
-                # record as it stands and every file it names, by name, so
-                # no later pass can renumber what it carries. Unconditional
-                # and self-feeding like the lightmap pass: no record, no-op.
-                # The files the record names as the FBX embeds them are
-                # searched first, then the caller's and the stage's folders.
-                store = TempArtifacts("glb_shadow_media", policy="scoped")
-                try:
-                    own = self._mc._media.extract_fbx_files(
-                        edit.gltf, src_abs, store.dir_path(), SceneRecords.SHADOWS
-                    )
-                    shadows = self._mc.apply_glb_shadows(
-                        edit,
-                        search_dirs=[
-                            *own,
-                            *shadow_dirs,
-                            *self._mc.fbx_media_dirs(src_abs),
-                            *lightmap_dirs,
-                        ],
-                    )
-                except Exception as exc:  # noqa: BLE001
-                    logger.warning("GLB shadow rigs skipped: %s", exc)
-                else:
-                    if shadows:
-                        logger.info(
-                            "Shadow rigs: the %s record (%d plane(s)) and its "
-                            "maps in the file.",
-                            SceneRecords.SHADOWS.key,
-                            len(shadows.get("planes") or []),
-                        )
-                finally:
-                    store.cleanup(force=True)
-                # The record as it stands, by name alone, so its place in the
-                # chain is free of the image and animation passes (and of the
-                # node strip below); self-feeding like the shadow pass: no
-                # channel, no-op.
-                try:
-                    articulated = self._mc.apply_glb_articulation(edit)
-                except Exception as exc:  # noqa: BLE001
-                    logger.warning("GLB articulated rigs skipped: %s", exc)
-                else:
-                    if articulated:
-                        logger.info(
-                            "Articulated rigs: the %s record (%d rig(s)) in "
-                            "the file.",
-                            SceneRecords.ARTICULATION.key,
-                            len(articulated.get("rigs") or []),
-                        )
-                # Where each curve proxy sits, read before the strip: the
-                # node a curve plays on is its proxy's parent
-                # (``SceneRecords.TRANSPORT.join``).
-                carriers = GlbFades.carriers(edit.gltf)
-                # Before every animation pass: a curve proxy is an FBX-only
-                # transport node whose scale channel would otherwise count as
-                # clip content and ship as a stray animated child.
-                try:
-                    self._mc.strip_glb_curve_proxies(edit)
-                except Exception as exc:  # noqa: BLE001
-                    logger.warning("GLB curve-proxy strip skipped: %s", exc)
-                # BEFORE the animation manifest, which reports what each clip
-                # holds: a shot whose only content is visibility is empty until
-                # this has run, and would be reported empty and passed over as
-                # the file's default clip.
-                try:
-                    self._mc.apply_glb_visibility(
-                        edit, curves=effect_curves, carriers=carriers
-                    )
-                except Exception as exc:  # noqa: BLE001
-                    logger.warning("GLB visibility skipped: %s", exc)
-                # After the gate (which makes a fading node present) and before
-                # the manifest (which reports a clip carrying only a fade as
-                # having content rather than as an empty shot).
-                try:
-                    faded = self._mc.apply_glb_fades(
-                        edit, curves=effect_curves, carriers=carriers
-                    )
-                except Exception as exc:  # noqa: BLE001
-                    logger.warning("GLB render effects skipped: %s", exc)
-                else:
-                    if faded:
-                        logger.info(
-                            "Render effects: %d node(s) and %d material(s) "
-                            "animated by %d %s channel(s).",
-                            faded["nodes"],
-                            faded["materials"],
-                            faded["channels"],
-                            SceneRecords.TRANSPORT.glb,
-                        )
-                # After every pass that writes a take's channels, before the
-                # prune: a take clip whose channels end before its take does,
-                # or that has none (a take that holds still), is held to its
-                # end, so the page lists it and plays it for its length.
-                if take_spans:
-                    try:
-                        self._mc._animation._hold_take_spans(edit, take_spans, shots=owed)
-                    except Exception as exc:  # noqa: BLE001
-                        logger.warning("Take clips not held: %s", exc)
-                # LAST of the writers and BEFORE the manifest: every pass above
-                # can only ADD channels (clips, visibility, fades), so what is
-                # still hollow here is hollow for good -- and glTF forbids it.
-                try:
-                    self._mc.prune_glb_animations(edit)
-                except Exception as exc:  # noqa: BLE001
-                    logger.warning("GLB animation prune skipped: %s", exc)
-                # After the prune, for the same reason the prune is where it is:
-                # every pass above can only ADD channels, so the ones that never
-                # move are all present and final here. A clip PINS the pose of
-                # what it does not animate, which two keys say as well as
-                # thousands -- and a baked export writes one key per frame per
-                # node per clip (measured on a production assembly: 13,187 of
-                # 22,654 channels constant, 16.6 MB spent saying nodes stood
-                # still). Unconditional and self-feeding like the passes around
-                # it: byte-exact by construction (it collapses only a channel
-                # whose every element has the same bit pattern, keeps the clip's
-                # own end times so no duration moves, and refuses a layout it
-                # cannot prove), so there is no flag for a caller to forget.
-                try:
-                    self._mc.compact_glb_animations(edit)
-                except Exception as exc:  # noqa: BLE001
-                    logger.warning("GLB animation compaction skipped: %s", exc)
-                # Skinning data no node binds, then the skeleton roots of the
-                # skins that remain. Structural, so correct anywhere after the
-                # proxy strip (the last pass that removes nodes); here so the
-                # prune's repack copies the smallest BIN this session holds,
-                # after the animation passes have released what they drop.
-                try:
-                    self._mc.prune_glb_unused_skins(edit)
-                except Exception as exc:  # noqa: BLE001
-                    logger.warning("GLB skin prune skipped: %s", exc)
-                try:
-                    self._mc.fix_glb_skin_skeletons(edit)
-                except Exception as exc:  # noqa: BLE001
-                    logger.warning("GLB skin skeleton repair skipped: %s", exc)
-                # Every shipped tangent, against its UVs: FBX2glTF writes w = +1
-                # on every vertex, so each mirrored UV shell read its normal
-                # map with green inverted, and passes a DCC's zero tangents
-                # through. Structural like the skin repairs, and here for their
-                # reason -- its in-place rewrite copies the smallest BIN this
-                # session holds.
-                try:
-                    self._mc.fix_glb_tangents(edit)
-                except Exception as exc:  # noqa: BLE001
-                    logger.warning("GLB tangent repair skipped: %s", exc)
-                # Unconditional and self-feeding, like the lightmap pass: it
-                # reads the take list out of the file and no-ops on a GLB with
-                # no animation, so there is no flag for a caller to forget.
-                try:
-                    animation = self._mc.apply_glb_animations(edit)
-                except Exception as exc:  # noqa: BLE001
-                    logger.warning("GLB animation manifest skipped: %s", exc)
-                else:
-                    if animation:
-                        shots = {s["clip"] for s in animation["shots"]}
-                        clips = {
-                            a.get("name") for a in edit.gltf.get("animations") or []
-                        }
-                        logger.info(
-                            "Animation: the %s record: %d shot(s), "
-                            "%d with a clip of their name, at %s fps.",
-                            SceneRecords.SHOTS.key,
-                            len(shots),
-                            len(shots & clips),
-                            animation.get("fps", "no stated"),
-                        )
-                # Every other record a GLB carries as it stands (the audio
-                # cues: one layout, two containers), copied off the carrier
-                # before the strip below takes it, and before the handoff,
-                # which names the blocks the file carries.
-                try:
-                    # Without its lightmap pass a file holds no map, so it
-                    # names none (the record leaves with the carrier below).
-                    carried = self._mc._carry_glb_records(
-                        edit.gltf,
-                        skip=() if lightmaps else (SceneRecords.LIGHTMAPS.key,),
-                    )
-                except Exception as exc:  # noqa: BLE001
-                    logger.warning("GLB record carry skipped: %s", exc)
-                else:
-                    if carried:
-                        edit.dirty = True
-                        logger.info(
-                            "Records: %s carried into the GLB as the FBX "
-                            "holds them.",
-                            ", ".join(carried),
-                        )
-                # The sounds the carried audio record's cues play, as the FBX
-                # embeds them, else as the host resolves them: each the
-                # bufferView named by its file, the record's digests restated
-                # from what rode -- one record, the same in each container.
-                store = TempArtifacts("glb_sounds", policy="scoped")
-                try:
-                    sounds = self._mc._media.embed_sounds(
-                        edit, src_abs, track_files, store.dir_path()
-                    )
-                except Exception as exc:  # noqa: BLE001
-                    logger.warning("GLB sounds skipped: %s", exc)
-                else:
-                    if report is not None:
-                        report["sounds"] = sounds
-                    if sounds["carried"]:
-                        logger.info(
-                            "Sounds: %d the cues play, in the file.",
-                            len(sounds["carried"]),
-                        )
-                finally:
-                    store.cleanup(force=True)
-                # The LOD groups in MSFT_lod, after every pass that binds by
-                # name in the node tree (lightmaps, articulation, fades, the
-                # manifest, the record carry): it takes the lower levels out of
-                # the tree, and a reader without the extension draws LOD0.
-                try:
-                    lods = self._mc.apply_glb_lods(edit, heights=lod_heights)
-                except Exception as exc:  # noqa: BLE001
-                    logger.warning("GLB LOD groups skipped: %s", exc)
-                else:
-                    if lods["groups"]:
-                        logger.info(
-                            "LODs: %d group(s), %d level(s) in MSFT_lod: %s.",
-                            lods["groups"],
-                            lods["levels"],
-                            ", ".join(lods["names"]),
-                        )
-                # LAST, once every pass has read the FBX's records and stated
-                # them in glTF's own terms: the handoff names the blocks this
-                # file carries, and what the records left on the nodes -- the
-                # carrier's channels, the baked objects' markers, a carrier
-                # left empty -- leaves, so the file states each thing once.
-                try:
-                    if report is not None:
-                        # What the scene's own record of this export keeps:
-                        # the record as the file ships it (its probe drawn).
-                        report["lightmap_manifest"] = SceneRecords.glb_block(
-                            edit.gltf, SceneRecords.LIGHTMAPS
-                        )
-                    self._mc._finish_glb_handoff(edit, rendering)
-                    stripped = self._mc.strip_fbx_records(edit.gltf)
-                except Exception as exc:  # noqa: BLE001
-                    logger.warning("GLB record strip skipped: %s", exc)
-                else:
-                    if stripped:
-                        edit.dirty = True
-                        # A carrier left bare goes with its samplers: the bytes
-                        # only they read (a no-op when nothing is orphaned).
-                        self._mc._compact_bin(edit)
+                    report["lights_left_out"] = [*unstated, *(report.get("lights_left_out") or ())]
+                elif unstated:
+                    logger.info(self._mc.LIGHTS_LEFT_OUT.format(names=", ".join(unstated)))
         except Exception as exc:  # noqa: BLE001 — never let post-process kill a successful conversion
             logger.warning("GLB post-process skipped: %s", exc)
 
@@ -970,36 +623,122 @@ class _Fbx2Gltf:
             }
         return dst_abs
 
-    #: FBX user property that marks a transient curve-proxy node: the per-object
-    #: float transport for engines that flatten custom-property curves, as
-    #: ``SceneRecords.TRANSPORT`` declares it. Both DCC producers stamp it;
-    #: :meth:`strip_glb_curve_proxies` removes the node from the GLB, where the
-    #: curve it carries rides the property itself (the presence gate and the
-    #: ``KHR_animation_pointer`` channels, built from the FBX's own curves).
-    CURVE_PROXY_MARKER = SceneRecords.TRANSPORT.marker
+    @staticmethod
+    def _state_lenses(edit: "GlbEdit", src: str) -> None:
+        """Each camera of *edit*, converted from the FBX *src*, as glTF states
+        one. The converter brings a file of any unit to centimeters, then
+        scales every position to meters and leaves the near and far planes. An
+        orthographic view's it swaps too, and it states that view's size as
+        the file's zoom, on both axes: glTF's are the view's half-width
+        (``FbxWriter.ZOOM_WIDTH`` a zoom) and, by the film's aspect, its
+        half-height. The aspect is read off *src*, for such a view alone."""
+        from pythontk.file_utils.mesh_convert._fbx_writer import FbxWriter
+        from pythontk.file_utils.mesh_convert.fbx_file import FbxFile
 
-    def strip_glb_curve_proxies(self, glb: GlbTarget) -> List[str]:
-        with self._mc.open_glb(glb) as edit:
-            gltf = edit.gltf
-            nodes = gltf.get("nodes") or []
-            doomed = {
-                index
-                for index, node in enumerate(nodes)
-                if self._node_user_property(node, self._mc.CURVE_PROXY_MARKER)
-            }
-            if not doomed:
-                return []
-            removed = self._mc._remove_glb_nodes(gltf, doomed)
-            edit.dirty = True
-            # The bytes only the proxies' samplers read: no pass after this
-            # one reads a curve the file no longer plays.
-            self._mc._compact_bin(edit)
-            logger.info(
-                "Curve proxies: %d transport node(s) stripped from the GLB (%s).",
-                len(removed),
-                ", ".join(removed),
-            )
-            return removed
+        cameras = edit.gltf.get("cameras") or []
+        edit.dirty = edit.dirty or bool(cameras)
+        flat: Dict[int, Dict[str, Any]] = {}
+        for index, camera in enumerate(cameras):
+            lens = camera.get(camera.get("type")) or {}
+            planes = {p: lens[p] * 0.01 for p in ("znear", "zfar") if p in lens}
+            if camera.get("type") == "orthographic":
+                flat[index] = lens
+                if len(planes) == 2:
+                    planes = dict(zip(("znear", "zfar"), sorted(planes.values())))
+            lens.update(planes)
+        if not flat:
+            return
+        try:
+            aspects = FbxFile.load(src, raw_payloads=False).film_aspects()
+        except (OSError, ValueError) as exc:  # a text FBX: the view stays square
+            logger.warning("An orthographic camera's height is its width: %s", exc)
+            aspects = {}
+        nodes = edit.gltf.get("nodes") or []
+        # The converter holds a camera on a node of its own, under the camera's.
+        above = {child: i for i, node in enumerate(nodes) for child in node.get("children") or []}
+        for i, node in enumerate(nodes):
+            lens = flat.pop(node.get("camera"), None)
+            if lens is None:
+                continue
+            names = [node.get("name"), nodes[above[i]].get("name") if i in above else None]
+            lens["xmag"] *= FbxWriter.ZOOM_WIDTH * 0.01 / 2.0
+            lens["ymag"] = lens["xmag"] / next((aspects[n] for n in names if aspects.get(n)), 1.0)
+
+    #: The converter's turn of a camera's node at rest, from FBX's view axis
+    #: (+X) to glTF's (-Z): -90 degrees about Y, as a quaternion (x, y, z, w).
+    CAMERA_TURN = [0.0, -math.sqrt(0.5), 0.0, math.sqrt(0.5)]
+    #: What a camera's own child is named after its node (``<node>_camera``).
+    CAMERA_SUFFIX = "_camera"
+
+    @classmethod
+    def _hold_cameras(cls, edit: "GlbEdit") -> int:
+        """Move each camera whose node has a child or a rotation key onto a
+        child of its own, turned by :attr:`CAMERA_TURN`
+        (``_Lights.turned_child``, as a light rides one), and return how many
+        moved.
+
+        The converter turns a camera's node at rest and none of its keys
+        (measured on its output, 2026-12-09): what hangs under the camera
+        stood turned with it (a part 0.447 m off), and a camera keyed in
+        rotation looked 90 degrees off its view as it played. The node takes
+        the turn off its rest and keeps its name, its children and its keys:
+        the FBX's transform, which every record and clip naming it reads. A
+        camera with neither keeps its node as written, its turn reaching
+        nothing else. Run on the converter's own output; a second run changes
+        nothing (a camera on a child of its own has neither)."""
+        from pythontk.file_utils.mesh_convert._gltf2fbx import _mat_mul, _trs_matrix
+        from pythontk.file_utils.mesh_convert._lights import _Lights
+        from pythontk.math_utils.quaternion import Quaternion
+
+        gltf = edit.gltf
+        nodes = gltf.get("nodes") or []
+        keyed = cls.rotation_keyed(gltf)
+        moving = [i for i, node in enumerate(nodes) if "camera" in node and (node.get("children") or i in keyed)]
+        if not moving:
+            return 0
+        taken = {node.get("name") for node in nodes}
+        back = Quaternion.conjugate(cls.CAMERA_TURN)
+        for index in moving:
+            node = nodes[index]
+            if "matrix" in node:  # column-major, as glTF states it; never keyed
+                unturn = _trs_matrix((0.0, 0.0, 0.0), back, (1.0, 1.0, 1.0))
+                node["matrix"] = _mat_mul([float(v) for v in node["matrix"]], unturn)
+            else:
+                rest = node.get("rotation", Quaternion.IDENTITY)
+                node["rotation"] = list(Quaternion.normalize(Quaternion.multiply(rest, back)))
+            held = {"camera": node.pop("camera")}
+            _Lights.turned_child(gltf, index, held, cls.CAMERA_TURN, cls.CAMERA_SUFFIX, taken)
+        edit.dirty = True
+        return len(moving)
+
+    @staticmethod
+    def rotation_keyed(gltf: Mapping[str, Any]) -> Set[int]:
+        """The nodes *gltf*'s animations key in rotation: a camera on one is
+        moved onto a child of its own (:meth:`_hold_cameras`)."""
+        return {
+            (channel.get("target") or {}).get("node")
+            for animation in gltf.get("animations") or ()
+            for channel in animation.get("channels") or ()
+            if (channel.get("target") or {}).get("path") == "rotation"
+        }
+
+    @classmethod
+    def held_camera(cls, node: Mapping[str, Any], child: Mapping[str, Any], index: int) -> Optional[int]:
+        """The camera *child* holds where it is the one :meth:`_hold_cameras`
+        would have moved off *node*, at *index* (``_Lights.is_turned_child``:
+        the camera alone, turned by :attr:`CAMERA_TURN`, named
+        ``<node>_camera``); else None. Whether the node kept another child or
+        a rotation key, the other half of a move, is the caller's to ask
+        (``_Gltf2Fbx._cameras_held``). The GLB-to-FBX conversion folds it
+        back onto its node."""
+        from pythontk.file_utils.mesh_convert._lights import _Lights
+
+        camera = child.get("camera")
+        if not isinstance(camera, int) or not _Lights.is_turned_child(
+            node, child, "camera", cls.CAMERA_TURN, cls.CAMERA_SUFFIX, index
+        ):
+            return None
+        return camera
 
     def _remove_glb_nodes(self, gltf: Dict[str, Any], doomed: Set[int]) -> List[str]:
         """Remove the nodes at the indices *doomed* names from *gltf*, every
@@ -1043,7 +782,8 @@ class _Fbx2Gltf:
         GlbLods.renumber(kept, remap)
 
         def animates_doomed(channel: Dict[str, Any], _animation: Dict[str, Any]) -> bool:
-            return (channel.get("target") or {}).get("node") in doomed
+            target = channel.get("target") or {}
+            return target.get("node") in doomed or GlbEdit.pointed_node(target) in doomed
 
         _dropped, released = GlbEdit._keep_channels(gltf, animates_doomed)
         for animation in gltf.get("animations") or []:
@@ -1051,6 +791,7 @@ class _Fbx2Gltf:
                 target = channel.get("target") or {}
                 if isinstance(target.get("node"), int):
                     target["node"] = remap[target["node"]]
+                GlbEdit.repoint_node(target, remap)
         GlbEdit._drop_unreferenced(gltf, released)
         # No record follows the renumber: every record a GLB carries names its
         # nodes, never an index (RecordSpec.glb_verbatim).
@@ -1489,16 +1230,7 @@ class _Fbx2Gltf:
         from pythontk.file_utils.mesh_convert.glb.rotations import GlbRotations
 
         with self._mc.open_glb(glb) as edit:
-            # Curve proxies are FBX-only transport (stripped before the
-            # animation passes): a ramp at 0 reads as a flat node.
-            proxies = {
-                index
-                for index, node in enumerate(edit.gltf.get("nodes") or [])
-                if self._node_user_property(node, self._mc.CURVE_PROXY_MARKER)
-            }
-            return GlbRotations.restore(
-                edit, fbx, fps or self._mc.CONVERSION_BAKE_FPS, skip=proxies
-            )
+            return GlbRotations.restore(edit, fbx, fps or self._mc.CONVERSION_BAKE_FPS)
 
     def _bake_fps(self, args: Sequence[str]) -> float:
         """The rate FBX2glTF bakes at, run with *args*: their
@@ -1513,3 +1245,24 @@ class _Fbx2Gltf:
             if value.startswith("bake") and value[4:].isdigit():
                 return float(value[4:])
         return float(self._mc.CONVERSION_BAKE_FPS)
+
+    def _clip_offsets(self, fbx: "FbxFile", rate: float) -> Dict[str, float]:
+        """``{take: seconds}`` each take's clip puts its t=0 before the take's
+        declared start: the converter opens a clip on the take's first key
+        floored to its *rate*'s grid (``_Visibility._clip_zero``), and a
+        record's curves count from the declared start (the first key, where
+        the take declares no window). A file of one take states it for
+        ``""`` too: a file with no shots, whose record names its one take
+        so."""
+        from pythontk.file_utils.mesh_convert.fbx_file import FbxFile
+
+        tps = FbxFile.TICKS_PER_SECOND
+        windows = fbx.take_windows()
+        offsets: Dict[str, float] = {}
+        for take, (first, _last) in fbx.take_ticks().items():
+            zero = self._mc._visibility._clip_zero(first, rate, tps)
+            start = windows.get(take, (int(first) / tps, None))[0]
+            offsets[take] = round(float(start) - zero, 9) + 0.0
+        if len(offsets) == 1:
+            offsets[""] = next(iter(offsets.values()))
+        return offsets

@@ -1,23 +1,24 @@
 # !/usr/bin/python
 # coding=utf-8
-"""The hand-off sidecar -- what an FBX or USD payload cannot carry by itself.
+"""The hand-off manifest -- what an FBX or USD payload has no form for.
 
-Every app-to-app conversion in the ecosystem ships two files: an intermediate
-(``.fbx`` / ``.usd*``) and a JSON sidecar named after it, ``<payload>.manifest.json``.
-The carrier holds the geometry and the animation; the sidecar holds everything
-the carrier has no place for -- which material wore which texture, which Empty
-was a group and which a locator, which objects shared one mesh, the source's
-clock, its lights, its shots, its rig.
+An app-to-app transfer is one file, the payload (``.fbx`` / ``.usd*``).  Its
+format holds the geometry and the animation; the manifest, a JSON document at
+the file's head, holds everything the format has no place for -- which material
+wore which texture, which Empty was a group and which a locator, which objects
+shared one mesh, the source's clock, its lights, its shots, its rig.
 
-This class is that sidecar's contract, in one place.  Before it, the contract
-was a convention: the ``".manifest.json"`` suffix was spelled at ten call sites,
-two packages each had their own tolerant reader plus a further seven appliers
-that re-opened the same file to read one key out of it, and the section names
-were bare string literals in roughly eighty places across four producer
-templates, two bridges and two consumers -- a producer writing ``"visibilty"``
-would have been caught by nothing.  A manifest now has a *type*: the suffix, the
-version, the section vocabulary and the read/write rules live here, and both
-sides import them.
+**It rides inside the payload**, where the delivery note does: an FBX's header
+(``FbxMedia.set_document``), a USD layer's ``customLayerData``
+(``UsdLayers.set_document``).  Both are read past by every importer, so nothing
+of it lands in the receiving scene, and a payload moved or kept is whole.  A
+producer with no pythontk (a conversion's child script on a bare host) writes
+``<payload>.manifest.json`` beside it, and its parent puts that inside
+(:meth:`fold`); :meth:`read` still reads one it finds beside a payload that
+holds none.
+
+This class is the manifest's contract, in one place: where it rides, the
+version, the section vocabulary and the read/write rules.
 
 **A section's contents stay opaque.**  This class knows that ``shots`` is a
 section and nothing about what a shot is -- that belongs to the codec that owns
@@ -25,8 +26,8 @@ it (:class:`~pythontk.ShotTransfer` for ``shots``, the rig graph engine for
 ``rig``).  Adding a section is a constant here plus a codec of its own; it is
 never a change to this class's logic.
 
-**Reading is tolerant, by design.**  A missing or malformed sidecar yields an
-empty manifest rather than an exception, because a payload whose geometry landed
+**Reading is tolerant, by design.**  A missing or malformed manifest yields an
+empty one rather than an exception, because a payload whose geometry landed
 must not be lost to a damaged JSON file; :attr:`unreadable` separates "damaged"
 from "a producer with nothing to say" so the caller can warn about the one that
 matters, and a section whose *absence* would leave the scene structurally wrong
@@ -45,6 +46,7 @@ from __future__ import annotations
 import os
 from collections.abc import Mapping
 from copy import deepcopy
+from importlib import import_module
 from typing import Any, Dict, Iterator, Optional
 
 from pythontk.core_utils.handoff.manifest_plan import ManifestPlan, OnError
@@ -77,6 +79,41 @@ class _HandoffManifestInternal(Mapping):
         sections = ", ".join(sorted(self._data)) or "empty"
         return f"{type(self).__name__}({sections})"
 
+    @classmethod
+    def _payload_of(cls, path: str) -> str:
+        """The payload *path* names, itself or by its sidecar."""
+        path = str(path)
+        return path[: -len(cls.SUFFIX)] if path.endswith(cls.SUFFIX) else path
+
+    @classmethod
+    def _holder(cls, payload: str) -> Any:
+        """What reads and writes a document in *payload* (:attr:`HOLDERS`),
+        ``None`` where its format has none."""
+        name = cls.HOLDERS.get(os.path.splitext(payload)[1].lower())
+        if name is None or not os.path.isfile(payload):
+            return None
+        return getattr(import_module("pythontk"), name)
+
+    @classmethod
+    def _inside(cls, payload: str) -> Any:
+        """The document *payload* holds, ``None`` where it holds none (or is no
+        file of its format), :attr:`_UNREAD` where this interpreter cannot tell."""
+        holder = cls._holder(payload)
+        try:
+            return holder.document(payload, cls.KEY) if holder else None
+        except (OSError, ValueError):
+            return None
+        except RuntimeError:  # no USD library here
+            return cls._UNREAD
+
+    def _put_inside(self, payload: str) -> bool:
+        """Write the document into *payload*; False where it cannot hold one."""
+        holder = self._holder(payload)
+        try:
+            return holder is not None and holder.set_document(payload, self.KEY, self._data) is not False
+        except (OSError, ValueError, RuntimeError):
+            return False
+
     @staticmethod
     def _as_dict(loaded: Any) -> Dict[str, Any]:
         """*loaded* when it is a JSON object, else ``{}`` -- a list or a scalar
@@ -90,16 +127,29 @@ class _HandoffManifestInternal(Mapping):
 
 
 class HandoffManifest(_HandoffManifestInternal):
-    """The ``<payload>.manifest.json`` beside a conversion payload.
+    """The document an app-to-app transfer's payload carries at its head.
 
     Parameters:
         data: The document's sections.  Non-object input is treated as empty.
         path: Where it was read from / will be written to, when known.
-        unreadable: A sidecar was there and could not be used (:attr:`unreadable`).
+        unreadable: A document was there and could not be used, or nothing here can
+            say whether one is (:attr:`unreadable`).
     """
 
-    #: Appended to the payload's own path -- the sidecar's whole naming rule.
+    #: The document's name in the payload's head.
+    KEY = "transfer"
+    #: Appended to the payload's own path: the sidecar's whole naming rule.
     SUFFIX = ".manifest.json"
+    #: What reads and writes the document in a payload of each format
+    #: (``document(path, key)``, ``set_document(path, key, data)``), by its name
+    #: at the package's root: a format is a row here, loaded when one is opened.
+    HOLDERS: Dict[str, str] = {
+        ".fbx": "FbxMedia",
+        ".usd": "UsdLayers",
+        ".usda": "UsdLayers",
+        ".usdc": "UsdLayers",
+        ".usdz": "UsdLayers",
+    }
 
     # ------------------------------------------------------------ document keys
     #: Key of the document's schema version.  Every producer writes
@@ -175,8 +225,11 @@ class HandoffManifest(_HandoffManifestInternal):
     #: edits one "instance" and its siblings do not follow.  Spelled per
     #: :attr:`FORMAT_KEY`.
     INSTANCES = "instances"
-    #: Baked show / hide the carrier drops (FBX carries the curve; Blender's
-    #: importer discards it).
+    #: Show / hide the carrier drops, ``{node: [[frame, 1 or 0], ...]}``: FBX
+    #: carries the curve and an importer discards it. A number in place of the
+    #: keys is an object hidden (0) throughout, by itself and not with what
+    #: hangs under it: its exporter writes no hidden object where it stands, so
+    #: all are shown for the write and these are hidden again on arrival.
     VISIBILITY = "visibility"
     #: ``{node: {channel: [frames]}}`` -- the keys whose out side is a step
     #: (Maya ``step``, Blender ``CONSTANT``), *channel* a transform family
@@ -264,7 +317,8 @@ class HandoffManifest(_HandoffManifestInternal):
     # ------------------------------------------------------------------ reading
     @classmethod
     def path_for(cls, payload_path: str) -> str:
-        """The sidecar path for *payload_path*.
+        """Where a sidecar of *payload_path* lies (see the module docstring for
+        who writes one).
 
         Idempotent: a path that already names the sidecar is returned unchanged,
         so a caller holding either one can pass it without checking which.
@@ -274,24 +328,23 @@ class HandoffManifest(_HandoffManifestInternal):
 
     @classmethod
     def read(cls, payload_path: str) -> "HandoffManifest":
-        """The manifest for *payload_path* (the payload's path or the sidecar's).
+        """The manifest of *payload_path* (the payload's path or its sidecar's):
+        the one inside it, else the one beside it.
 
-        Never raises: an absent, unreadable or non-object sidecar yields an empty
+        Never raises: an absent, unreadable or non-object document yields an empty
         manifest, because a payload whose geometry already landed must not be
         lost to a damaged JSON file.  :attr:`unreadable` separates the two cases
         a caller would report differently, and a section whose absence would
         leave the scene structurally wrong enforces that itself.
-
-        Parsing is :meth:`~pythontk.FileUtils.read_json`, which owns the "cannot
-        be read" catch set for the whole package (a missing file and an
-        unparseable one are not the same exception, and hand-rolled readers
-        disagreed about which they caught).
         """
-        path = cls.path_for(payload_path)
-        if not os.path.isfile(path):
-            # Absent is not damaged: a producer with nothing to say.
-            return cls(path=path)
-        loaded = FileUtils.read_json(path, default=cls._UNREAD)
+        payload = cls._payload_of(payload_path)
+        loaded, path = cls._inside(payload), payload
+        if loaded is None or loaded is cls._UNREAD:
+            path = cls.path_for(payload)
+            if not os.path.isfile(path):
+                # Absent is not damaged: a producer with nothing to say.
+                return cls(path=payload, unreadable=loaded is cls._UNREAD)
+            loaded = FileUtils.read_json(path, default=cls._UNREAD)
         if loaded is cls._UNREAD:
             return cls(path=path, unreadable=True)
         manifest = cls(loaded, path=path)
@@ -299,6 +352,17 @@ class HandoffManifest(_HandoffManifestInternal):
             # Its number alone: what it holds is in a shape this reader does not know.
             return cls({cls.VERSION_KEY: manifest.version}, path=path, unreadable=True)
         return manifest
+
+    @classmethod
+    def of(cls, source: Any) -> "HandoffManifest":
+        """*source* as a manifest, for what takes either: a manifest as it
+        stands, a mapping's sections, the one the payload at a path carries
+        (:meth:`read`), an empty one for ``None``."""
+        if isinstance(source, cls):
+            return source
+        if isinstance(source, Mapping) or not source:
+            return cls(source)
+        return cls.read(source)
 
     @property
     def path(self) -> Optional[str]:
@@ -308,13 +372,13 @@ class HandoffManifest(_HandoffManifestInternal):
     @property
     def payload_path(self) -> Optional[str]:
         """The payload this manifest describes -- :attr:`path` less :attr:`SUFFIX`."""
-        if not self._path:
-            return None
-        return (
-            self._path[: -len(self.SUFFIX)]
-            if self._path.endswith(self.SUFFIX)
-            else self._path
-        )
+        return self._payload_of(self._path) if self._path else None
+
+    @property
+    def present(self) -> bool:
+        """Whether the payload carries a document, readable or not: what a
+        route whose payload is wrong without one refuses on."""
+        return self._unreadable or bool(self._data)
 
     @property
     def data(self) -> Dict[str, Any]:
@@ -329,11 +393,11 @@ class HandoffManifest(_HandoffManifestInternal):
 
     @property
     def unreadable(self) -> bool:
-        """Whether a sidecar was there and could not be used.
+        """Whether a document was there and could not be used.
 
-        An absent sidecar is not a failure -- it is a producer with nothing to
-        say -- and leaves this ``False``.  ``True`` means the file existed but
-        was damaged or was not a JSON object, which is worth a warning at the
+        An absent one is not a failure -- it is a producer with nothing to
+        say -- and leaves this ``False``.  ``True`` means it was there but
+        damaged or of another version, which is worth a warning at the
         call site: the import will otherwise proceed silently without any of the
         fidelity the producer meant to send.
         """
@@ -354,7 +418,7 @@ class HandoffManifest(_HandoffManifestInternal):
         number) is sent again by :attr:`OLDEST_RELEASE` or later, as a
         delivery's reader refuses a record (``SceneRecords.accepted``).
         :meth:`read` then returns the number alone, marked :attr:`unreadable`.
-        A document that states no version is read: a sidecar written by hand
+        A document that states no version is read: one written by hand
         says none.
         """
         version = self.version
@@ -396,34 +460,52 @@ class HandoffManifest(_HandoffManifestInternal):
         truthiness gate and the writer's intent agree.  Anything else is kept
         verbatim -- including an empty list, which is a producer saying "I looked
         and there are none", a distinction the USD route depends on to tell no
-        instances from a lost sidecar.
+        instances from a lost manifest.
         """
         return cls({k: v for k, v in sections.items() if v is not None})
 
     def write(self, path: Optional[str] = None, *, indent: Optional[int] = 1) -> str:
-        """Write the document beside its payload atomically; return the path written.
+        """Put the document inside its payload; return the path written.
 
-        Through :meth:`~pythontk.FileUtils.write_json`, so a reader sees either
-        the old sidecar or the complete new one.  That matters more here than
-        almost anywhere: a conversion that died mid-write would otherwise leave a
-        truncated sidecar beside a perfectly good payload, and the consumer's
-        tolerant read would then skip every section the producer meant to send --
-        a silently unfaithful import rather than a failed one.
+        Atomically either way, so a reader sees either the old file or the
+        complete new one: a truncated document would read as no section, a
+        silently unfaithful import rather than a failed one.  Where the payload
+        cannot hold it -- it is not there yet, it is a package, or it is no
+        binary FBX or USD layer this interpreter can write -- it lies beside it,
+        so nothing is lost.
 
         Parameters:
             path: The payload's path or the sidecar's; defaults to :attr:`path`.
-            indent: JSON indent -- ``1`` (the ecosystem's sidecars are read by
-                humans when a conversion misbehaves) or ``None`` for compact.
+            indent: JSON indent of a document written beside its payload.
 
         Raises:
             ValueError: No *path* given and none known.
         """
-        target = self.path_for(path) if path else self._path
+        target = path or self._path
         if not target:
             raise ValueError("No path given and this manifest has none.")
-        FileUtils.write_json(target, self._data, indent=indent)
-        self._path = target
-        return target
+        payload, beside = self._payload_of(target), self.path_for(target)
+        if self._put_inside(payload):
+            if os.path.isfile(beside):
+                os.remove(beside)  # an earlier write's, superseded
+            self._path = payload
+        else:
+            FileUtils.write_json(beside, self._data, indent=indent)
+            self._path = beside
+        return self._path
+
+    @classmethod
+    def fold(cls, payload_path: str) -> "HandoffManifest":
+        """Put a document lying beside *payload_path* inside it, for the parent
+        of a producer that could only write one there; the manifest as the
+        payload then carries it.  A damaged one is left where it lies."""
+        payload = cls._payload_of(payload_path)
+        beside = cls.path_for(payload)
+        if os.path.isfile(beside):
+            loaded = FileUtils.read_json(beside, default=cls._UNREAD)
+            if loaded is not cls._UNREAD:
+                cls(loaded).write(payload)
+        return cls.read(payload)
 
     # ----------------------------------------------------------------- replaying
     def plan(

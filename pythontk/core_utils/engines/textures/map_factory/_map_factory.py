@@ -18,6 +18,7 @@ from typing import (
     Dict,
     Iterable,
     List,
+    Mapping,
     Optional,
     Tuple,
     Type,
@@ -46,6 +47,7 @@ from pythontk.core_utils.class_property import ClassProperty
 from pythontk.core_utils.logging_mixin import LoggingMixin
 from pythontk.img_utils._img_utils import ImgUtils
 from pythontk.file_utils._file_utils import FileUtils
+from pythontk.file_utils.file_dependencies import FileDependencies
 from pythontk.core_utils.engines.textures.map_registry import MapRegistry
 from .conversions import MapConversion, ConversionRegistry
 from .processor import TextureProcessor
@@ -401,6 +403,11 @@ class MapFactory(
         its ``Hero_Coat_Roughness`` while an OpenPBR set keeps its
         ``rock_Coat_Roughness``.
 
+        Two folders that each hold a file of one name hold two sets: the first
+        keeps the base, the other is keyed behind the folder that tells them
+        apart (``worn_rock``). Maps spread over folders, one name each, are one
+        set.
+
         Parameters:
             image_paths (List[str]): A list of full image file paths.
             prefix (str): Optional prefix to strip from set keys so files like
@@ -751,7 +758,7 @@ class MapFactory(
     @classmethod
     def prepare_maps(
         cls,
-        source: Union[str, List[str]],
+        source: Union[str, List[str], Mapping[Any, List[str]]],
         output_dir: str = None,
         group_by_set: bool = True,
         max_workers: int = 1,
@@ -759,13 +766,23 @@ class MapFactory(
         prefix: str = "",
         suffix: str = "",
         discover_dir: str = None,
+        held: Optional[Dict[str, Tuple[str, ...]]] = None,
         **kwargs,
-    ) -> Union[List[str], Dict[str, List[str]]]:
+    ) -> Union[List[str], Dict[Any, List[str]]]:
         """
         Main factory method. Automatically handles batch processing.
 
+        An output is named by its set's base and its map type. Where two sets
+        of a run would write one name from different files, the second is named
+        for its folder too (``worn_rock_ORM.png``,
+        :meth:`FileDependencies.claim_path`); a map two sets both read is
+        written once.
+
         Parameters:
-            source: A directory path (str), a single file path (str), or a list of file paths.
+            source: A directory path (str), a single file path (str), a list of
+                file paths, or ``{key: file paths}`` where the caller knows the
+                sets (a material's own textures): each is one asset, as a list
+                is under ``group_by_set=False``.
             output_dir: Optional output directory.
             group_by_set: Whether to automatically group textures into sets (default: True).
                           If False, all input files are treated as a single set --
@@ -778,6 +795,11 @@ class MapFactory(
                           missing from a set is pulled in (gap-fill); provided files
                           always win — a present map type is never replaced. Honors
                           ``prefix``/``suffix`` when matching base names.
+            held: The paths taken before the run starts
+                (:meth:`FileDependencies.holding`: files others read), and
+                filled in with those it claims, for a caller that puts files of
+                its own beside the outputs. A run's own inputs need no naming:
+                no set writes over another's.
             max_workers: Number of threads for parallel processing.
             progress_callback: Optional callback(current, total, message) for
                 reporting progress. Returning ``False`` cancels the batch --
@@ -795,8 +817,10 @@ class MapFactory(
                       - force_packed_maps (bool): Legacy alias for missing_map_rule="force".
 
         Returns:
-            List[str] if a single set was processed -- and always for
-            ``group_by_set=False``, whose tiles' maps come back as one list.
+            ``{key: its maps}`` for a *source* given as one, a set that failed
+            left out. Otherwise List[str] if a single set was processed -- and
+            always for ``group_by_set=False``, whose tiles' maps come back as
+            one list.
             Dict[str, List[str]] if several were, keyed as
             :meth:`group_textures_by_set` keys them (each tile of a UDIM
             material is a set of its own).
@@ -820,76 +844,89 @@ class MapFactory(
                 "Pillow (PIL) is not installed. Image processing operations will be limited."
             )
 
-        # Resolve input files
-        files = []
-        if isinstance(source, str):
-            if os.path.isdir(source):
-                files = FileUtils.get_dir_contents(
+        # The assets a run is asked for: {key: files}, one when ungrouped.
+        given = isinstance(source, Mapping)
+        assets: Dict[Any, List[str]] = {None: []}
+        if given:
+            assets = {key: list(paths) for key, paths in source.items()}
+        elif not isinstance(source, str):
+            assets = {None: source}
+        elif os.path.isdir(source):
+            assets = {
+                None: FileUtils.get_dir_contents(
                     source,
                     "filepath",
                     inc_files=[f"*.{ext}" for ext in ImgUtils.texture_file_types],
                 )
-            elif os.path.isfile(source):
-                files = [source]
-        else:
-            files = source
+            }
+        elif os.path.isfile(source):
+            assets = {None: [source]}
 
-        if not files:
+        if not any(assets.values()):
             if logger:
                 logger.warning("No input files found.")
-            return []
+            return {} if given else []
 
-        # Filter ignored files
         ignored_patterns = workflow_config.get("ignored_patterns", [])
         if ignored_patterns:
-            files = [
-                f
-                for f in files
-                if not any(
-                    pat.lower() in os.path.basename(f).lower()
-                    for pat in ignored_patterns
-                )
-            ]
-            if not files:
+            assets = {
+                key: [
+                    f
+                    for f in paths
+                    if not any(
+                        pat.lower() in os.path.basename(f).lower()
+                        for pat in ignored_patterns
+                    )
+                ]
+                for key, paths in assets.items()
+            }
+            if not any(assets.values()):
                 if logger:
                     logger.warning(
                         "All input files were filtered out by ignored_patterns."
                     )
-                return []
+                return {} if given else []
 
-        if group_by_set:
-            # Group by texture set
-            texture_sets = cls.group_textures_by_set(
-                files, prefix=prefix, suffix=suffix
+        jobs: List[Tuple[Any, str, List[str]]] = []  # (result key, set, files)
+        for key, files in assets.items():
+            if not files:
+                continue
+            if group_by_set and not given:
+                texture_sets = cls.group_textures_by_set(
+                    files, prefix=prefix, suffix=suffix
+                )
+            else:
+                # The files are ONE asset, keyed by a map's base name -- but its
+                # UDIM tiles still split: an inventory holds one path per map
+                # type, so a merged 2-tile set converted tile 1001 alone and
+                # dropped 1002 without a word. The tiles rejoin as one list
+                # below. (Fresh lists, so the working set never aliases the
+                # caller's input list.) Read against the rest of the asset: its
+                # name may end in a lobe word.
+                _first, base_name = cls._reference_map(
+                    files, cls.classify_textures(files, prefix=prefix, suffix=suffix)
+                )
+                texture_sets = {}
+                for path in files:
+                    texture_sets.setdefault(
+                        f"{base_name}{cls.get_tile_token(path)}", []
+                    ).append(path)
+
+            # Gap-fill each set with same-base-name siblings found on disk.
+            if discover_dir:
+                texture_sets = cls._supplement_sets_from_dir(
+                    texture_sets,
+                    discover_dir,
+                    prefix=prefix,
+                    suffix=suffix,
+                    logger=logger,
+                )
+            jobs.extend(
+                (name if group_by_set and not given else key, name, textures)
+                for name, textures in texture_sets.items()
             )
-        else:
-            # All files are ONE asset, keyed by the first file's base name -- but
-            # its UDIM tiles still split: an inventory holds one path per map
-            # type, so a merged 2-tile set converted tile 1001 alone and dropped
-            # 1002 without a word. The tiles rejoin as one list below. (Fresh
-            # lists, so the working set never aliases the caller's input list.)
-            # Read against the rest of the asset: its name may end in a lobe word.
-            base_name = cls.classify_textures(files, prefix=prefix, suffix=suffix)[
-                files[0]
-            ][1]
-            texture_sets = {}
-            for path in files:
-                texture_sets.setdefault(
-                    f"{base_name}{cls.get_tile_token(path)}", []
-                ).append(path)
 
-        # Gap-fill each set with same-base-name siblings found on disk.
-        if discover_dir:
-            texture_sets = cls._supplement_sets_from_dir(
-                texture_sets,
-                discover_dir,
-                prefix=prefix,
-                suffix=suffix,
-                logger=logger,
-            )
-
-        results = {}
-        total_sets = len(texture_sets)
+        total_sets = len(jobs)
 
         # Before anything is queued: an already-canceled scope must not spin
         # up a pool or touch the first set.
@@ -899,105 +936,145 @@ class MapFactory(
             if logger:
                 logger.info(f"Found {total_sets} texture sets. Processing batch...")
 
+        # What the run's sets share: the output paths claimed, the files made.
+        # Every input keeps its own: no set writes over another's file.
+        held = {} if held is None else held
+        for _key, _name, textures in jobs:
+            for path, own in FileDependencies.holding(textures).items():
+                held.setdefault(path, own)
+        shared: Dict[str, Dict[str, Any]] = {"held": held, "made": {}}
+
+        def process(index: int) -> Optional[List[str]]:
+            """The maps of one set; ``None`` when it failed."""
+            _key, name, textures = jobs[index]
+            if total_sets > 1 and logger:
+                logger.info(f"Processing set {index + 1}/{total_sets}: {name}")
+            try:
+                return cls._process_map_set(
+                    textures,
+                    workflow_config,
+                    output_dir=output_dir,
+                    logger=logger,
+                    **shared,
+                )
+            except Exception as e:
+                if logger:
+                    logger.error(f"Error processing set {name}: {e}")
+                import traceback
+
+                traceback.print_exc()
+                return None
+
+        made: Dict[int, Optional[List[str]]] = {}
         if max_workers > 1 and total_sets > 1:
             import concurrent.futures
 
-            def process_set(args):
-                i, base_name, textures = args
-                try:
-                    if total_sets > 1 and logger:
-                        logger.info(f"Processing set {i}/{total_sets}: {base_name}")
-
-                    generated = cls._process_map_set(
-                        textures,
-                        workflow_config,
-                        output_dir=output_dir,
-                        logger=logger,
-                    )
-                    return base_name, generated
-                except Exception as e:
-                    if logger:
-                        logger.error(f"Error processing set {base_name}: {e}")
-                    import traceback
-
-                    traceback.print_exc()
-                    return base_name, []
+            # Sets that would write one name run one after another in one
+            # worker: which of them keeps it, and which waits for a map both
+            # read, never depends on who finished first. So does a set named as
+            # one of them would be (``worn_rock`` beside two of ``rock``).
+            stems: List[Tuple[str, str]] = []
+            for _key, _name, textures in jobs:
+                first, base_name = cls._reference_map(textures)
+                folder = os.path.abspath(output_dir or os.path.dirname(first))
+                stem = f"{base_name}{cls.get_tile_token(first)}"
+                stems.append((folder.lower(), stem.lower()))
+            several = sorted(
+                {stem for stem in stems if stems.count(stem) > 1},
+                key=lambda stem: (len(stem[1]), stem),
+            )
+            lanes: Dict[Tuple[str, str], List[int]] = {}
+            for index, (folder, stem) in enumerate(stems):
+                lane = next(
+                    (s for s in several if s[0] == folder and f"_{stem}".endswith(f"_{s[1]}")),
+                    (folder, stem),
+                )
+                lanes.setdefault(lane, []).append(index)
 
             with concurrent.futures.ThreadPoolExecutor(
                 max_workers=max_workers
             ) as executor:
-                tasks = [
-                    (i, base_name, textures)
-                    for i, (base_name, textures) in enumerate(texture_sets.items(), 1)
-                ]
-                future_to_set = {
-                    executor.submit(process_set, task): task for task in tasks
+                futures = {
+                    executor.submit(lambda lane: [process(i) for i in lane], lane): lane
+                    for lane in lanes.values()
                 }
-
-                completed_count = 0
-                finished = {}
-                for future in concurrent.futures.as_completed(future_to_set):
-                    completed_count += 1
-                    # Retrieve the original task arguments
-                    _, base_name_task, _ = future_to_set[future]
-
+                for future in concurrent.futures.as_completed(futures):
+                    lane = futures[future]
+                    made.update(zip(lane, future.result()))
                     try:
                         # Here, on the thread that owns the scope: a worker
                         # starts with an empty context, where none is active.
                         CancelScope.report(
                             progress_callback,
-                            completed_count,
+                            len(made),
                             total_sets,
-                            f"Processed {base_name_task}",
+                            f"Processed {jobs[lane[-1]][1]}",
                         )
                     except OperationCancelled:
                         # Drop everything still queued before unwinding: the
                         # executor's __exit__ waits for shutdown, and would
                         # otherwise run the whole remaining batch anyway.
-                        for pending in future_to_set:
+                        for pending in futures:
                             pending.cancel()
                         raise
-
-                    base_name, generated = future.result()
-                    finished[base_name] = generated
-            # In the sets' own order, not completion order: the serial branch
-            # returns that order, and a caller iterating the batch must not get
-            # a different one, run to run, because some worker finished first.
-            for base_name in texture_sets:
-                if finished.get(base_name):
-                    results[base_name] = finished[base_name]
         else:
-            for i, (base_name, textures) in enumerate(texture_sets.items(), 1):
+            for index, (_key, name, _textures) in enumerate(jobs):
                 CancelScope.report(
-                    progress_callback, i, total_sets, f"Processing {base_name}"
+                    progress_callback, index + 1, total_sets, f"Processing {name}"
+                )
+                made[index] = process(index)
+
+        # In the sets' own order, not completion order: a caller iterating the
+        # batch must not get a different one, run to run, because some worker
+        # finished first.
+        results: Dict[Any, List[str]] = {}
+        for index, (key, _name, _textures) in enumerate(jobs):
+            if made[index] is not None:
+                results.setdefault(key, []).extend(made[index])
+
+        # Retire the inputs the run replaced, once every set has read them.
+        # Opt-in: absent `old_files_folder` the sources are left exactly where
+        # they were (the long-standing default).
+        old_files_folder = workflow_config.get("old_files_folder")
+        if old_files_folder and not workflow_config.get("dry_run", False):
+            kept = [path for paths in results.values() for path in paths]
+            for index, (_key, _name, textures) in enumerate(jobs):
+                if made[index] is None:
+                    kept.extend(textures)  # a failed set keeps its own
+            for _key, _name, textures in jobs:
+                cls._archive_superseded(
+                    textures,
+                    kept,
+                    old_files_folder,
+                    output_dir or os.path.dirname(cls._reference_map(textures)[0]),
+                    logger=logger,
                 )
 
-                if total_sets > 1 and logger:
-                    logger.info(f"Processing set {i}/{total_sets}: {base_name}")
-
-                try:
-                    generated = cls._process_map_set(
-                        textures,
-                        workflow_config,
-                        output_dir=output_dir,
-                        logger=logger,
-                    )
-                    results[base_name] = generated
-                except Exception as e:
-                    if logger:
-                        logger.error(f"Error processing set {base_name}: {e}")
-                    import traceback
-
-                    traceback.print_exc()
-
+        if given:
+            return results
         # A named asset is one list, however many tiles it spans.
         if not group_by_set:
-            return [path for generated in results.values() for path in generated]
+            return results.get(None, [])
         # Smart return: if single set, return list directly
         if len(results) == 1:
             return next(iter(results.values()))
 
         return results
+
+    @classmethod
+    def _reference_map(
+        cls,
+        textures: List[str],
+        readings: Optional[Dict[str, Tuple[Optional[str], str]]] = None,
+    ) -> Tuple[str, str]:
+        """``(path, base name)`` of the map a set's outputs are named after and
+        written beside: its first whose name says a map type (*readings*, else
+        :meth:`classify_textures`), so a stray image listed first names
+        nothing; the first of them all where none does."""
+        if readings is None:
+            readings = cls.classify_textures(textures)
+        first = next((path for path in textures if readings[path][0]), textures[0])
+        return first, readings[first][1]
 
     @classmethod
     def _process_map_set(
@@ -1006,8 +1083,15 @@ class MapFactory(
         workflow_config: dict,
         output_dir: str = None,
         logger: Any = None,
+        held: Optional[Dict[str, Tuple[str, ...]]] = None,
+        made: Optional[Dict[str, str]] = None,
     ) -> List[str]:
-        """Internal method to process a single set of textures (one asset)."""
+        """Internal method to process a single set of textures (one asset).
+
+        *held* and *made* are the run's, shared by its sets: the output paths
+        claimed, and the file written at each (:class:`TextureProcessor`)."""
+        if not textures:
+            return []
         # The set's members read against each other (`classify_textures`): a
         # set named for a lobe (`Hero_Coat`) keeps its base maps, and its
         # outputs keep its name.
@@ -1025,23 +1109,23 @@ class MapFactory(
             )
 
         # Create processing context
-        # Use the first input texture as a reference for directory and naming
+        # One of the input textures is the reference for directory and naming.
         # This ensures we have a valid path even if the inventory contains Image objects
-        reference_path = textures[0] if textures else None
-
-        if not reference_path:
-            return []
+        reference_path, base_name = cls._reference_map(textures, readings)
 
         context = TextureProcessor(
             inventory=map_inventory,
             config=workflow_config,
             output_dir=output_dir or os.path.dirname(reference_path),
-            base_name=readings[reference_path][1],
+            base_name=base_name,
             tile_token=MapFactory.get_tile_token(reference_path),
             ext=workflow_config.get("output_extension", "png"),
             output_profile=workflow_config.get("output_profile"),
             conversion_registry=MapFactory._conversion_registry,
             logger=logger or MapFactory.logger,
+            sources=tuple(textures),
+            held={} if held is None else held,
+            made={} if made is None else made,
         )
 
         # Process through workflow handlers
@@ -1093,23 +1177,7 @@ class MapFactory(
                     if context.logger:
                         context.logger.warning(f"Error removing intermediate file: {e}")
 
-        result = output_maps if output_maps else textures
-
-        # Retire the inputs this run replaced. Opt-in: absent `old_files_folder`
-        # the sources are left exactly where they were (the long-standing
-        # default). When `result is textures` nothing was superseded, so the
-        # loop below finds no candidates and the folder is never created.
-        old_files_folder = workflow_config.get("old_files_folder")
-        if old_files_folder and not workflow_config.get("dry_run", False):
-            cls._archive_superseded(
-                textures,
-                result,
-                old_files_folder,
-                output_dir or os.path.dirname(reference_path),
-                logger=logger,
-            )
-
-        return result
+        return output_maps if output_maps else textures
 
     @classmethod
     def _archive_superseded(

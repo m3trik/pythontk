@@ -24,6 +24,7 @@ damages the file it inspects.
 
 import math
 import os
+import re
 import struct
 import zlib
 from bisect import bisect_left, bisect_right
@@ -34,16 +35,20 @@ from typing import (
     Callable,
     Collection,
     Dict,
+    FrozenSet,
+    Iterable,
     Iterator,
     List,
     Mapping,
     NamedTuple,
     Optional,
     Sequence,
+    Set,
     Tuple,
     Union,
 )
 
+from pythontk.file_utils.mesh_convert._take_setups import Take, TakeSetups
 from pythontk.math_utils.key_curve import KeyCurve
 
 #: The 23-byte magic every binary FBX starts with.
@@ -106,6 +111,10 @@ class _FbxFileInternal:
     #: any key spacing or magnitude) -- radians on a rotation.
     _CLAMP_THRESHOLD = 0.05
     _ANGULAR_PROPERTIES = ("Lcl Rotation",)
+    #: How long before its end a step is stated as held, in frames
+    #: (:meth:`FbxFile.sampled_keys`): over the hundredth under which a host
+    #: takes two keys for one.
+    _STEP_EDGE = 0.05
     #: ``GlobalSettings/TimeMode`` -> frames per second (``FbxTime::EMode``);
     #: 14 is custom (``CustomFrameRate``).
     _TIME_MODE_FPS = {
@@ -1016,6 +1025,108 @@ class FbxFile(_FbxFileInternal):
         27989
     """
 
+    #: The settings FBX keeps on a node under names of its own (``FbxNode``'s):
+    #: how its transform is composed, limited and inherited. A user property of
+    #: such a name states the setting a second time, and readers differ on
+    #: which one they take (:meth:`own_properties`).
+    NODE_PROPERTIES: FrozenSet[str] = frozenset(
+        """
+        QuaternionInterpolate RotationOffset RotationPivot ScalingOffset ScalingPivot
+        TranslationActive TranslationMin TranslationMax TranslationMinX TranslationMinY
+        TranslationMinZ TranslationMaxX TranslationMaxY TranslationMaxZ RotationOrder
+        RotationSpaceForLimitOnly RotationStiffnessX RotationStiffnessY RotationStiffnessZ
+        PreRotation PostRotation RotationActive RotationMin RotationMax RotationMinX
+        RotationMinY RotationMinZ RotationMaxX RotationMaxY RotationMaxZ InheritType
+        ScalingActive ScalingMin ScalingMax ScalingMinX ScalingMinY ScalingMinZ ScalingMaxX
+        ScalingMaxY ScalingMaxZ GeometricTranslation GeometricRotation GeometricScaling
+        MinDampRangeX MinDampRangeY MinDampRangeZ MaxDampRangeX MaxDampRangeY MaxDampRangeZ
+        MinDampStrengthX MinDampStrengthY MinDampStrengthZ MaxDampStrengthX MaxDampStrengthY
+        MaxDampStrengthZ PreferedAngleX PreferedAngleY PreferedAngleZ
+        NegativePercentShapeSupport DefaultAttributeIndex
+        """.split()
+    )
+    #: More of them, under words a person may well use for a property of their own.
+    _NODE_PROPERTIES_IN_USE = frozenset(
+        ("AxisLen", "Show", "Freeze", "LODBox", "Color", "BBoxMin", "BBoxMax")
+        + ("Primary Visibility", "Casts Shadows", "Receive Shadows")
+    )
+
+    @classmethod
+    def own_properties(cls, names: Iterable[str]) -> Set[str]:
+        """Which of *names*, one object's custom properties, are the format's own
+        node settings (:attr:`NODE_PROPERTIES`): an importer that keeps them as
+        properties made them, no person did. One that bears a word a person may
+        use (``Color``, ``Show``) counts only beside one that does not. A name is
+        read as the FBX SDK escapes it too (``CastsFBXASC032Shadows``), for an
+        importer whose names hold no space."""
+        spelled = {name: re.sub(r"FBXASC(\d{3})", lambda code: chr(int(code[1])), name) for name in names}
+        own = {name for name, text in spelled.items() if text in cls.NODE_PROPERTIES}
+        if own:
+            own |= {name for name, text in spelled.items() if text in cls._NODE_PROPERTIES_IN_USE}
+        return own
+
+    @classmethod
+    def sampled_keys(
+        cls,
+        arrays: Mapping[str, Any],
+        prop: str = "",
+        fps: float = 30.0,
+        ticks: float = _FbxFileInternal.TICKS_PER_SECOND,
+        straight: bool = True,
+    ) -> Optional[Tuple[List[int], List[float]]]:
+        """A curve's keys for a reader that draws a straight line between each two.
+
+        The keys there stay. A span that eases gets one on every frame of the
+        file inside it, a step the value it holds just before the key that ends
+        it: played straight, the curve is then the one the file states.
+
+        Parameters:
+            arrays: The curve's :attr:`CURVE_ARRAYS`.
+            prop: The property it keys (``"Lcl Rotation"``: a clamped tangent
+                goes flat by another measure there).
+            fps: Frames per second, of the keys to add.
+            ticks: The file's ticks per second.
+            straight: Whether the reader draws a straight span's line itself.
+                False states every frame of one that changes as well: for a
+                rotation read through a matrix, which holds no whole turns and
+                turns about one axis where the file turns about three.
+
+        Returns:
+            ``(times, values)``, the times in the file's ticks, or ``None`` for a
+            curve such a reader already plays as it is.
+        """
+        stated = arrays.get("KeyTime") or ()
+        if not any(b - a > ticks / fps * 1.001 for a, b in zip(stated, stated[1:])):
+            return None  # a key on every frame, as a bake leaves it
+        curve = cls._key_curve(arrays, cls._clamp_threshold(prop))
+        scale = cls.TICKS_PER_SECOND / ticks
+        if scale != 1.0:  # the slopes are per second of the ticks the reader counts in
+            curve = curve._replace(times=[round(t * scale) for t in curve.times])
+        frame = cls.TICKS_PER_SECOND / fps
+        times, values = list(curve.times[:1]), list(curve.values[:1])
+        for i, (t0, t1) in enumerate(zip(curve.times, curve.times[1:])):
+            v0, v1 = curve.values[i], curve.values[i + 1]
+            flags = cls._key_attr(curve, i)[0]
+            mode = flags & cls._INTERPOLATION
+            added: List[int] = []
+            if t1 - t0 > frame * 1.001:
+                if mode == cls._CONSTANT and v0 != v1:
+                    edge = frame * cls._STEP_EDGE
+                    added = [round(t0 + edge if flags & cls._CONSTANT_NEXT else t1 - edge)]
+                elif mode == cls._CUBIC or (mode != cls._CONSTANT and v0 != v1 and not straight):
+                    first = math.floor(t0 / frame + 1.001)
+                    added = [round(n * frame) for n in range(first, math.ceil(t1 / frame - 1e-3))]
+            at = [cls._evaluate_curve(curve, t) for t in added]
+            if mode == cls._CUBIC and (straight or v0 == v1):
+                near = 1e-7 * max(1.0, abs(v0), abs(v1))  # what the stored floats tell apart
+                if all(abs(v - (v0 + (v1 - v0) * (t - t0) / (t1 - t0))) <= near for t, v in zip(added, at)):
+                    added, at = [], []
+            times += [*added, t1]
+            values += [*at, v1]
+        if len(times) == len(curve.times):
+            return None
+        return [round(t / scale) for t in times] if scale != 1.0 else times, values
+
     def __init__(self, path: str, version: int, roots: List[Dict[str, Any]]):
         self.path = path
         self.version = version
@@ -1286,6 +1397,67 @@ class FbxFile(_FbxFileInternal):
                     "textures": textures,
                 }
             )
+        return found
+
+    def meters_per_unit(self) -> float:
+        """The file's length unit in meters: its ``UnitScaleFactor`` is
+        centimeters per unit, 1 where it states none."""
+        settings = self.section("GlobalSettings") or {}
+        for block in settings.get("children", ()):
+            if block["name"] != "Properties70":
+                continue
+            for row in block["children"]:
+                if len(row["props"]) > 4 and row["props"][0] == b"UnitScaleFactor":
+                    return float(row["props"][4]) / 100.0
+        return 0.01
+
+    def lights(self) -> List[Dict[str, Any]]:
+        """Each light the file holds, in file order: ``{"name": its Model's
+        name, "type": its ``LightType`` (0 a point, 1 a sun, 2 a spot, 3 an
+        area, 4 a volume), "rows": {property: value or values, as stated}}``.
+        A property left out means the FBX SDK's default (a point light)."""
+        models = self._model_names()
+        holds = {
+            child: models[parent]
+            for kind, child, parent, _prop in self.connections()
+            if kind == "OO" and parent in models
+        }
+        found = []
+        for record in self.iter_objects():
+            props = record["props"]
+            if record["name"] != "NodeAttribute" or len(props) < 3 or props[2] != b"Light":
+                continue
+            rows: Dict[str, Any] = {}
+            for block in record["children"]:
+                if block["name"] != "Properties70":
+                    continue
+                for row in block["children"]:
+                    values = list(row["props"][4:])
+                    if values:
+                        rows[bytes(row["props"][0]).decode("utf-8", "replace")] = (
+                            values[0] if len(values) == 1 else tuple(values)
+                        )
+            found.append({"name": holds.get(props[0], ""), "type": int(rows.get("LightType", 0)), "rows": rows})
+        return found
+
+    def film_aspects(self) -> Dict[str, float]:
+        """``{Model name: film width over height}`` of each camera that states
+        both."""
+        models = self._model_names()
+        holds = {child: models[parent] for kind, child, parent, _prop in self.connections() if kind == "OO" and parent in models}
+        found: Dict[str, float] = {}
+        for record in self.iter_objects():
+            if record["name"] != "NodeAttribute" or not record["props"] or record["props"][0] not in holds:
+                continue
+            film = {
+                bytes(prop["props"][0]): prop["props"][4]
+                for child in record["children"]
+                if child["name"] == "Properties70"
+                for prop in child["children"]
+                if len(prop["props"]) >= 5 and prop["props"][0] in (b"FilmWidth", b"FilmHeight")
+            }
+            if len(film) == 2 and film[b"FilmHeight"]:
+                found[holds[record["props"][0]]] = film[b"FilmWidth"] / film[b"FilmHeight"]
         return found
 
     def user_properties(
@@ -1723,7 +1895,8 @@ class FbxFile(_FbxFileInternal):
 
         Returns:
             One ``{take, next, target, frame, shown, properties}`` per take
-            and target, takes in timeline order (their declared windows):
+            and target, takes in timeline order (their declared windows; the
+            file's order where every window starts at one time):
             *frame* the file frame the jump lands on, *shown* how many frames
             its pose shows before the take ends, *properties* the properties
             that jump (sorted).  ``[]`` for a file of fewer than two takes
@@ -1739,7 +1912,6 @@ class FbxFile(_FbxFileInternal):
         fps = self._fps() or 30.0
         ticks = self.TICKS_PER_SECOND
         frame = ticks / fps
-        reach = int(round(hold * fps))
         windows = self.take_windows()
         samplers = self.take_samplers(properties)
         spans = {t: windows[t] for t in windows if t in samplers}
@@ -1751,54 +1923,26 @@ class FbxFile(_FbxFileInternal):
                 for span in spans.values()
             )
 
-        order = sorted((t for t in spans if not covers(t)), key=spans.get)
-        found: List[Dict[str, Any]] = []
-        for take, after in zip(order, order[1:]):
+        def framed(take: str) -> Take:
             start, end = (int(round(seconds * ticks)) for seconds in windows[take])
-            first = int(round(windows[after][0] * ticks))
             length = int(round((end - start) / frame))
-            jumps: Dict[str, Dict[str, Any]] = {}
-            for channel, sample in samplers[take].items():
-                onward = samplers[after].get(channel)
-                if onward is None:
-                    continue
 
-                def at(index: int, sample=sample) -> float:
-                    return sample(int(round(end - (length - index) * frame)))
+            def at(sample: Callable[[int], float], index: int) -> float:
+                return sample(start if index == 0 else int(round(end - (length - index) * frame)))
 
-                # The take's last change, sought no further back than a pose
-                # may show: an earlier one is the take's own action.
-                last = next(
-                    (
-                        i
-                        for i in range(length, max(length - reach, 1) - 1, -1)
-                        if abs(at(i) - at(i - 1)) > tolerance
-                    ),
-                    None,
-                )
-                if last is None or last < 2:
-                    continue
-                if abs(at(last - 1) - at(last - 2)) > tolerance:
-                    continue  # moving into it: a move, not a jump
-                if abs(at(last) - onward(first)) > tolerance:
-                    continue  # lands elsewhere: the take's own
-                target, prop, _component = channel
-                entry = jumps.setdefault(
-                    target, {"last": last, "properties": set()}
-                )
-                entry["last"] = min(entry["last"], last)
-                entry["properties"].add(prop)
-            for target, entry in jumps.items():
-                found.append(
-                    {
-                        "take": take,
-                        "next": after,
-                        "target": target,
-                        "frame": int(round((end - (length - entry["last"]) * frame) / frame)),
-                        "shown": length - entry["last"],
-                        "properties": sorted(entry["properties"]),
-                    }
-                )
+            return Take(take, length, {c: partial(at, s) for c, s in samplers[take].items()})
+
+        if len({start for start, _end in spans.values()}) == 1:
+            order = list(spans)  # each from the same start: no timeline but the file's order
+        else:
+            order = sorted((t for t in spans if not covers(t)), key=spans.get)
+        found = TakeSetups.jumps(
+            [framed(take) for take in order],
+            int(round(hold * fps)),
+            lambda _channel, a, b: abs(a - b) > tolerance,
+        )
+        for entry in found:  # the file's frame, not the take's
+            entry["frame"] = int(round(windows[entry["take"]][1] * fps - entry["shown"]))
         return found
 
     def take_layout(self, tolerance: float = 1e-4) -> Dict[str, Any]:

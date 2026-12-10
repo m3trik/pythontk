@@ -9,7 +9,7 @@ description = "Python toolkit for DCC pipelines: files, math, geometry, images, 
 keywords = ["m3trik", "python-library", "dcc", "technical-art", "pbr", "gltf", "usd", "lightmap"]
 authors = [{name = "Ryan Simpson", email = "m3trik@outlook.com"}]
 license = "MIT"
-license-files = ["LICENSE"]
+license-files = ["LICENSE", "THIRD_PARTY_NOTICES.md"]
 requires-python = ">=3.9"
 classifiers = [
     "Programming Language :: Python :: 3",
@@ -118,8 +118,8 @@ order = [
     "net_utils/preview/features/*",
     "net_utils/preview/kernel",
     "net_utils/preview",
-    "file_utils/usd/delivery",
     "file_utils/mesh_convert",
+    "file_utils/usd/delivery",
     "file_utils/usd/lights",
     "core_utils/engines",
     "core_utils/operation_catalog",
@@ -146,3 +146,25 @@ forbid = [
     "Unity", "Maya", "mayapy", "Blender", "bpy", "Painter", "Substance",
     "Marmoset", "Toolbag", "Houdini", "Metashape", "Rizom", "Arnold",
 ]
+
+[tool.m3trik.names.data]
+# Declared, optional extensions (CODE_STANDARD section 0, Parts): data that
+# states named applications' own values, each file with the names it may hold;
+# anything else it names is still counted (check_layers.py rule 6).
+# Each host's light rows: a shared light rig is read as the host that saved it
+# in whichever process loads it (LightRigPayload.upgrade; Blender's never
+# imports mayatk), and a host's light adapter names the other host's settings.
+"pythontk/core_utils/engines/lighting/light_factors.json" = ["Maya", "Blender", "Arnold"]
+"pythontk/core_utils/engines/lighting/light_rig_v1.json" = ["Maya", "Blender"]
+"tests/fixtures/light_rigs/v1_rigs.json" = ["Blender"]
+# The readers each light's departure was measured in.
+"pythontk/file_utils/usd/light_readers.json" = ["Arnold", "Blender", "Unity"]
+# A measured export's provenance.
+"tests/test_assets/fbx/maya_tangents.json" = ["Maya"]
+# The C# importers' reader key ("unity", RecordSpec.consumers), published in
+# the schema's x-readers and generated into the format's Read by column.
+"pythontk/core_utils/engines/scene_export/scene_records.py" = ["Unity"]
+"pythontk/core_utils/engines/scene_export/scene_records.schema.json" = ["Unity"]
+"pythontk/core_utils/engines/scene_export/DELIVERABLE_FORMAT.md" = ["Unity"]
+# The texture workflows' names (WF), which saved presets store.
+"pythontk/core_utils/engines/textures/map_registry.py" = ["Unity"]

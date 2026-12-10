@@ -20,7 +20,7 @@ call to :class:`~pythontk.PureOperationHost` (never back to a catalog, which
 would route it to a runner again), saves the scenes a finished live run of
 an operation that plans changed (code saves what it saves itself) and writes
 the outcome. An application that serves a folder itself
-(a C# server in a Unity project) passes ``command`` instead: the host still
+(a C# server in an engine project) passes ``command`` instead: the host still
 owns the folder, the cancel file, the progress, the timeout and reading the
 outcome, so every application's runner shares them.
 
@@ -492,7 +492,7 @@ class _BatchOperationHostInternal(_RunFolderInternal):
 
     def _executable(self, key: Optional[str] = None) -> Optional[str]:
         """The application to launch: ``app``, called with the instance key
-        when it takes one (the editor a Unity project names)."""
+        when it takes one (the editor an engine project names)."""
         app = self.app
         if not callable(app):
             return app
@@ -744,7 +744,7 @@ class BatchOperationHost(_BatchOperationHostInternal):
         app: The executable, or a callable that finds it (called per run, so
             an install made later counts; it returns ``None`` or raises when
             there is none). A callable that takes an argument is given the
-            instance's key (``instance``): the version a Unity project names.
+            instance's key (``instance``): the version an engine project names.
         scene_files: The :class:`SceneFiles` class the instance builds, as
             ``"module:qualified.name"`` (imported there, never here). Python
             strategy only.
@@ -758,7 +758,7 @@ class BatchOperationHost(_BatchOperationHostInternal):
         timeout: Seconds a launch may take before it is stopped.
         env: Environment for the instance (default: this process's).
         command: For an application that serves a run folder itself: maps the
-            folder to its arguments (Unity: ``-batchmode -projectPath P
+            folder to its arguments (an engine's: ``-batchmode -projectPath P
             -executeMethod ... -runFolder <folder>``). It replaces the Python
             strategy; the folder, cancel, progress, timeout and outcome stay
             the host's.
@@ -769,13 +769,13 @@ class BatchOperationHost(_BatchOperationHostInternal):
         grace: Seconds a cancelled run has to stop at a checkpoint before the
             instance is killed (``None``: only the timeout kills it).
         serve: For a *command* application that also serves a session's calls
-            itself (Unity's editor, in C#): maps ``(session folder, owner pid or
+            itself (an engine's editor, in C#): maps ``(session folder, owner pid or
             None, instance key or None)`` to the arguments that start an
             instance serving that folder, so a long-lived front end keeps one
             (:class:`~pythontk.SessionOperationHost`); without it such an
             application is launched per call.
         instance: Which instance a call needs, from its scenes: maps them to a
-            key (Unity: their project folder), ``None`` for the runner's
+            key (an engine's: their project folder), ``None`` for the runner's
             default; a session keeps one instance per key.
 
     Example:

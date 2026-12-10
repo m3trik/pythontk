@@ -14,21 +14,11 @@
 // captions off is not handed them back by the next push.
 
 import { hasDescriptions, mixer, shotDescription } from './animation.js';
-import { el } from './dom.js';
+import { el, remembered } from './dom.js';
 import { menuFor } from './menus.js';
 
-//: Where this browser keeps the switch.
-const STORE_KEY = 'webxrPreview.captions';
-
-function stored() {
-  try {
-    return localStorage.getItem(STORE_KEY) !== 'off';
-  } catch {
-    return true; // storage refused (a private window): the default
-  }
-}
-
-let enabled = stored();
+//: The switch, as this browser keeps it.
+const choice = remembered('webxrPreview.captions');
 //: The text on screen, so a frame that changes nothing writes nothing.
 let shown = null;
 
@@ -37,15 +27,10 @@ menuFor('View').add('toggle', {
   title: "Show the playing shot's description, as the DCC's Shots panel recorded it",
   group: 'animation',
   order: 20,
-  value: enabled,
+  value: choice.on,
   when: () => mixer !== null && hasDescriptions(),
   onChange: (on) => {
-    enabled = on;
-    try {
-      localStorage.setItem(STORE_KEY, on ? 'on' : 'off');
-    } catch {
-      // Kept for this tab only.
-    }
+    choice.on = on;
     updateCaption();
   },
 });
@@ -53,7 +38,7 @@ menuFor('View').add('toggle', {
 // Once per frame, after the transport has posed the model (ui.js): the
 // description for where the playhead stands now.
 export function updateCaption() {
-  const text = enabled && mixer ? shotDescription() : null;
+  const text = choice.on && mixer ? shotDescription() : null;
   if (text === shown) return;
   shown = text;
   el.caption.textContent = text || '';

@@ -33,6 +33,7 @@ from pythontk import Codec, StrUtils, TemplateSet
 
 from pythontk.core_utils.engines.shots.effect_recipe import EffectRecipe
 from pythontk.core_utils.engines.shots.manifest.behaviors._spec import BehaviorSpec
+from pythontk.core_utils.engines.shots.shot_model import ShotBlock
 
 # Log under the package name, not this private impl module, so the logger name
 # stays stable across the __init__ -> _behaviors split (user log filters and
@@ -378,9 +379,8 @@ class Behaviors(_BehaviorsInternal):
 
     @staticmethod
     def is_audio_entry(entry: Dict[str, Any]) -> bool:
-        """Whether a shot's behavior entry (``metadata["behaviors"]``) is an
-        audio clip: ``kind`` audio, or naming a ``source_path`` to load."""
-        return entry.get("kind") == "audio" or bool(entry.get("source_path"))
+        """Whether a shot's behavior *entry* is an audio clip (:meth:`ShotBlock.is_audio_entry`)."""
+        return ShotBlock.is_audio_entry(entry)
 
     @staticmethod
     def look_span(shot: Any, take: Optional[str] = None, store: Any = None, until: str = "") -> Tuple[float, float]:

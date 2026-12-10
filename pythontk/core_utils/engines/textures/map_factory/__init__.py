@@ -3,7 +3,7 @@
 """Texture Map Factory for PBR workflow preparation.
 
 Dynamic, extensible factory for processing and preparing texture maps for
-various PBR workflows (Unity, Unreal, glTF, etc.).
+various PBR workflows (URP, HDRP, Unreal, glTF, etc.).
 
 Architecture (split out of the original single-file module):
     conversions  -- ``MapConversion`` / ``ConversionRegistry`` registry plumbing

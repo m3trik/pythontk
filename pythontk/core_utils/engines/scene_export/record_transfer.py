@@ -71,6 +71,9 @@ class TransferContext:
         notes: What the crossing changed or could not keep, one sentence
             each -- the report the caller shows, so nothing is renamed or
             dropped silently.
+        failed: The other scene's channels a merge could not bring in, as
+            ``(scope, key)`` (:meth:`RecordTransfer.apply`), each noted: what
+            the carrier that holds one keeps for a later merge or discard.
         path_base: This scene's own project root: a
             :attr:`RecordSpec.paths` record leaving is resolved absolute from
             it (the other scene lives elsewhere), and one arriving is spelled
@@ -86,6 +89,7 @@ class TransferContext:
     adapters: Dict[str, Any] = field(default_factory=dict)
     remaps: Dict[str, Dict[Any, Any]] = field(default_factory=dict)
     notes: List[str] = field(default_factory=list)
+    failed: List[Tuple[Scope, str]] = field(default_factory=list)
     path_base: Optional[str] = None
     source_path_base: Optional[str] = None
 
@@ -137,8 +141,8 @@ class RecordTransfer:
     is empty: it can simply go, with no question.
 
     **A DCC hand-off**: :meth:`sections` is what the producer adds to its
-    sidecar -- every :attr:`RecordSpec.portable` record the scene holds --
-    and :meth:`receive` lands a sidecar's records in the consumer's scene.
+    manifest -- every :attr:`RecordSpec.portable` record the scene holds --
+    and :meth:`receive` lands a manifest's records in the consumer's scene.
     Each record's DCC owner may take over its half (``transfer_out(ctx)`` /
     ``transfer_in(payload, ctx)``) when it keeps state beside the record the
     generic path cannot see; otherwise the stored record crosses as data,
@@ -149,7 +153,7 @@ class RecordTransfer:
     producers, and carries over what lives on its carrier beside the records.
     """
 
-    #: The hand-off sidecar section a portable record rides when it names no
+    #: The hand-off manifest's section a portable record rides when it names no
     #: section of its own.
     RECORDS_SECTION = HandoffManifest.RECORDS
 
@@ -321,7 +325,9 @@ class RecordTransfer:
         :attr:`Merge.OWN` and :attr:`Merge.DERIVE` records are not written
         (the caller re-derives :attr:`rederive`).  An undeclared channel is
         adopted when *store* has none and otherwise left as the scene's own,
-        noted.  One record's failure is noted and the others still merge.
+        noted.  One record's failure -- a copy this build cannot read (a newer
+        build wrote it), a merge that raised -- is noted and reported in
+        :attr:`~TransferContext.failed`, and the others still merge.
 
         Returns:
             The context; its :attr:`~TransferContext.notes` are the report.
@@ -338,11 +344,13 @@ class RecordTransfer:
                 other = spec.decode(text)
                 if other is None:
                     ctx.note(f"{spec.owner}: the other scene's copy could not be read.")
+                    ctx.failed.append((scope, key))
                     continue
                 self.merge_record(store, spec, other, ctx)
             except Exception as error:  # noqa: BLE001 - one record never costs the rest
                 logger.warning("Scene record %r was not merged.", key, exc_info=True)
                 ctx.note(f"{key}: not merged ({error}).")
+                ctx.failed.append((scope, key))
         return ctx
 
     @staticmethod
@@ -526,7 +534,7 @@ class RecordTransfer:
         ctx: TransferContext,
         owners: Optional[Mapping[str, Any]] = None,
     ) -> Dict[str, Any]:
-        """What a hand-off producer adds to its sidecar: every portable record
+        """What a hand-off producer adds to its manifest: every portable record
         the scene holds, each under its :attr:`RecordSpec.section` or keyed in
         the generic :attr:`RECORDS_SECTION`.
 
@@ -586,7 +594,7 @@ class RecordTransfer:
         ctx: TransferContext,
         owners: Optional[Mapping[str, Any]] = None,
     ) -> TransferContext:
-        """Land a hand-off sidecar's records in *store*'s scene.
+        """Land a hand-off manifest's records in *store*'s scene.
 
         Each portable record found in *manifest* (under its own section, or
         in :attr:`RECORDS_SECTION`) goes to its DCC owner's

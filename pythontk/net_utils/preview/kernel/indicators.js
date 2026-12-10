@@ -15,8 +15,10 @@
 // indicator always needs to be seen.
 
 import * as THREE from 'three';
+import { plural } from './format.js';
 import { materialsOf } from './model.js';
 import { VISIBILITY } from './records.js';
+import { indexNames, resolveName } from './resolve.js';
 import { onBeforeDraw, readExtras } from './scene.js';
 
 /** The least a lit indicator's glow covers on screen, in pixels across:
@@ -53,18 +55,38 @@ function glowTexture() {
 }
 
 /**
- * The materials *gltf*'s `render_effects` record names as indicators: those
- * with states. A name joins by the leaf after its last ':' too, as the
- * record says an import may drop the namespace.
+ * The names of *gltf*'s materials its `render_effects` record names as
+ * indicators (those with states), each bound by the one rule every reader
+ * binds a name by (resolveName): exactly, else the one material its leaf
+ * after the last ':' matches, as an import may drop the namespace. A leaf
+ * several materials share binds none, an issue of the load.
  * @param {object} gltf
+ * @param {object[]} [issues] The load's issues, which such a tie joins.
  * @returns {Set<string>}
  */
-export function indicatorMaterials(gltf) {
+export function indicatorMaterials(gltf, issues = []) {
   const names = new Set();
-  for (const entry of readExtras(gltf, VISIBILITY)?.materials || []) {
-    if (!Array.isArray(entry.states) || !entry.states.length || !entry.material) continue;
-    names.add(entry.material);
-    names.add(entry.material.split(':').pop());
+  const entries = (readExtras(gltf, VISIBILITY)?.materials || []).filter(
+    (entry) => Array.isArray(entry.states) && entry.states.length && entry.material);
+  if (!entries.length) return names;
+  const worn = new Set();
+  gltf.scene?.traverse((mesh) => {
+    if (mesh.isMesh) for (const material of materialsOf(mesh)) worn.add(material.name);
+  });
+  const index = indexNames(worn, (name) => name);
+  const tied = [];
+  for (const entry of entries) {
+    const found = resolveName(index, entry.material);
+    for (const name of found.nodes || []) names.add(name);
+    if (found.status === 'ambiguous') tied.push(entry.material);
+  }
+  if (tied.length) {
+    const one = tied.length === 1;
+    issues.push({
+      level: 'warning',
+      text: `${plural(tied.length, 'indicator')} ${one ? 'wears' : 'wear'} no glow: nothing tells ${one ? 'its material' : 'their materials'} apart from a namesake`,
+      names: tied,
+    });
   }
   return names;
 }
@@ -135,16 +157,17 @@ function islands(geometry) {
  * Give each light of each mesh of *parts* wearing an indicator material a glow card.
  * @param {{gltf: object}[]} parts The loaded parts, each its own record.
  * @param {any} holder Where the cards hang (the scene).
+ * @param {object[]} [issues] The load's issues (indicatorMaterials).
  * @returns {number} How many cards.
  */
-export function setupIndicators(parts, holder) {
+export function setupIndicators(parts, holder, issues = []) {
   clearIndicators();
   for (const { gltf } of parts) {
-    const names = indicatorMaterials(gltf);
+    const names = indicatorMaterials(gltf, issues);
     if (!names.size) continue;
     gltf.scene.traverse((mesh) => {
       if (!mesh.isMesh) return;
-      const material = materialsOf(mesh).find((m) => names.has(m.name) || names.has(m.name.split(':').pop()));
+      const material = materialsOf(mesh).find((m) => names.has(m.name));
       if (!material) return;
       for (const { centre, radius } of islands(mesh.geometry)) {
         // Depth-tested at the light's centre: what stands before the light (the case it sits in) hides the glow.

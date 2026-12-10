@@ -8,7 +8,7 @@ drive so they classify and process maps *identically* without importing each
 other:
 
 - ``map_registry`` — the **domain model**: the PBR map-type taxonomy, per-target
-  workflow presets (Unity / UE / glTF-WebXR / Godot), and fallback / precedence /
+  workflow presets (URP / HDRP / UE / glTF-WebXR / Godot), and fallback / precedence /
   alias-resolution rules. Depends on nothing but ``core_utils`` — the clean core.
   Extensible at runtime via ``MapRegistry().register(MapType(...))`` — custom
   types then resolve by filename and flow through the factory like built-ins.

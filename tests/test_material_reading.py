@@ -14,6 +14,7 @@ same, byte for byte.
 import copy
 import json
 import os
+import tempfile
 import unittest
 import warnings
 
@@ -182,15 +183,31 @@ class TestTheEntry(unittest.TestCase):
         entry = MaterialReading.entry(self.READING, spell=lambda file: file.replace("C:/src", "D:/sent"))
         self.assertEqual([stated["file"] for stated in entry["maps"]], ["D:/sent/crate.png", "D:/sent/pack.png"])
 
-    def test_a_map_whose_image_is_not_there_to_open_is_left_out_and_said(self):
+    def test_a_map_whose_image_is_not_on_disk_names_the_file_its_source_names(self):
+        """The receiving material breaks as the source's does, on the same path. A
+        real scene named 43 such files and none of them crossed. Fixed: 2026-12-07."""
         entry = MaterialReading.entry(
-            self.READING, spell=lambda file: None if file.endswith("pack.png") else file
+            self.READING, spell=lambda file: None if file.endswith("pack.png") else file.replace("C:/src", "D:/sent")
         )
-        self.assertEqual([stated["channel"] for stated in entry["maps"]], ["baseColor"])
-        said = [sentence for sentence in entry["unread"] if sentence.startswith("roughness:")]
-        self.assertEqual(len(said), 1)
-        self.assertIn("pack.png", said[0])
-        self.assertIn(self.READING["unread"][0], entry["unread"])
+        self.assertEqual(
+            [(stated["channel"], stated["file"]) for stated in entry["maps"]],
+            [("baseColor", "D:/sent/crate.png"), ("roughness", "C:/src/pack.png")],
+        )
+        self.assertEqual(entry["unread"], self.READING["unread"])
+        self.assertEqual(MaterialReading.check(entry), [])
+
+    def test_a_lost_tile_set_is_named_by_its_first_tile(self):
+        """As one on disk is: a receiver turns a tile into its set."""
+        read = {"name": "Wall", "family": "pbr", "maps": [{"channel": "baseColor", "file": "C:/gone/wall.<UDIM>.png"}]}
+        entry = MaterialReading.entry(read, spell=lambda file: None)
+        self.assertEqual(entry["maps"], [{"channel": "baseColor", "file": "C:/gone/wall.1001.png"}])
+
+    def test_a_map_with_no_file_at_all_is_left_out_and_said(self):
+        read = {"name": "Made", "family": "pbr", "maps": [{"channel": "roughness"}]}
+        for spell in (None, lambda file: None):
+            entry = MaterialReading.entry(read, spell=spell)
+            self.assertEqual(entry["maps"], [])
+            self.assertEqual(entry["unread"], ["roughness: its image has no file"])
 
     def test_images_an_entry_states_none_of_are_said_once(self):
         """A material that holds images, none of them in its entry (no map, no
@@ -203,9 +220,8 @@ class TestTheEntry(unittest.TestCase):
         self.assertNotIn("unread", MaterialReading.entry(valued, images=0))
         self.assertNotIn("unread", MaterialReading.entry(valued))
         self.assertNotIn("unread", MaterialReading.entry(valued, files=["C:/t/a.png"], images=1))
-        gone = MaterialReading.entry(self.READING, spell=lambda file: None, images=2)
-        self.assertEqual(len(gone["unread"]), 3)
-        self.assertFalse([line for line in gone["unread"] if line.startswith("its 2 image")])
+        gone = MaterialReading.entry(dict(self.READING, unread=[]), spell=lambda file: None, images=2)
+        self.assertNotIn("unread", gone)  # each is named, on disk or not
         held = MaterialReading.entry(self.READING, images=2)
         self.assertEqual(held["unread"], self.READING["unread"])
 
@@ -420,6 +436,80 @@ class TestPlacement(unittest.TestCase):
             placed = MaterialReading.placement(old)
         self.assertEqual(placed["named"], ["C:/t/Crate_Normal.png"])
         self.assertEqual(placed["stated"], [{"channel": "baseColor", "file": "C:/t/crate.png"}])
+
+
+class TestNamedMaps(unittest.TestCase):
+    """The maps file names tell, for a receiver that builds maps from their
+    images as they are. Added: 2026-12-07"""
+
+    def test_a_name_is_read_as_a_reading_states_a_map(self):
+        inverted = {"scale": -1.0, "bias": 1.0}
+        self.assertEqual(
+            MaterialReading.named_maps(["a_color.tga", "a_MSAO.png", "a_Normal_OpenGL.png", "a_notes.png"]),
+            [
+                {"channel": "baseColor", "file": "a_color.tga"},
+                {"channel": "metallic", "file": "a_MSAO.png", "output": "r"},
+                {"channel": "ambientOcclusion", "file": "a_MSAO.png", "output": "g"},
+                {"channel": "roughness", "file": "a_MSAO.png", "output": "a", **inverted},
+                {"channel": "normal", "file": "a_Normal_OpenGL.png"},
+            ],
+        )
+        self.assertEqual(MaterialReading.named_maps([]), [])
+
+    def test_the_set_is_reduced_and_nothing_is_written(self):
+        """Two packings and a separate map of one channel: one file drives each."""
+        from PIL import Image
+
+        with tempfile.TemporaryDirectory() as folder:
+            files = [os.path.join(folder, f) for f in ("a_ORM.png", "a_MSAO.png", "a_Roughness.png", "a_AO.png")]
+            for file in files:
+                Image.new("RGBA", (4, 4), (10, 20, 30, 40)).save(file)
+            maps = MaterialReading.named_maps(files)
+            self.assertEqual(len({m["file"] for m in maps}), 1, maps)
+            self.assertEqual({m["channel"] for m in maps}, {"metallic", "roughness", "ambientOcclusion"})
+            self.assertEqual(sorted(os.listdir(folder)), sorted(map(os.path.basename, files)))
+
+
+class TestWholeImages(unittest.TestCase):
+    """Whether a shader whose inputs each bind one whole image takes an entry
+    with nothing written for it. Added: 2026-12-06"""
+
+    INVERTED = {"scale": -1.0, "bias": 1.0}
+
+    def _whole(self, *maps, files=()):
+        stated = [dict(zip(("channel", "file"), each), **(each[2] if len(each) > 2 else {})) for each in maps]
+        return MaterialReading.whole_images({"name": "M", "family": "pbr", "maps": stated, "files": list(files)})
+
+    def test_one_image_a_channel_is_whole(self):
+        self.assertTrue(self._whole())
+        self.assertTrue(
+            self._whole(("baseColor", "a/x_Base_Color.png"), ("roughness", "a/x_Roughness.png", {"output": "r"}),
+                        ("normal", "a/x_Normal.png"), files=["a/x_Ambient_Occlusion.png"])
+        )
+        # Named after a product: what the maps state is all there is.
+        self.assertTrue(self._whole(("baseColor", "a/product.png")))
+
+    def test_an_opacity_is_the_color_images_alpha_or_not_whole(self):
+        alpha = {"output": "a"}
+        self.assertTrue(self._whole(("baseColor", "a/x.png"), ("opacity", "a/x.png", alpha)))
+        self.assertTrue(self._whole(("baseColor", "a/x_AlbedoTransparency.png")))
+        self.assertFalse(self._whole(("baseColor", "a/x.png"), ("opacity", "a/y.png", alpha)))
+        self.assertFalse(self._whole(("baseColor", "a/x.png"), ("opacity", "a/x_Opacity.png")))
+
+    def test_a_packed_image_is_not_by_its_maps_or_its_name(self):
+        self.assertFalse(self._whole(("roughness", "a/product.png", {"output": "g"})))
+        self.assertFalse(self._whole(("roughness", "a/p.png", {"output": "r"}), ("metallic", "a/p.png", {"output": "r"})))
+        # A host that feeds a scalar from an image's red states it whole: the name tells the packing.
+        self.assertFalse(self._whole(("metallic", "a/x_MSAO.png")))
+        self.assertFalse(self._whole(files=["a/x_MetallicSmoothness.png"]))
+
+    def test_an_image_that_must_be_turned_over_is_not(self):
+        self.assertFalse(self._whole(("roughness", "a/product.png", self.INVERTED)))
+        self.assertFalse(self._whole(("roughness", "a/x_Glossiness.png", self.INVERTED)))
+        # A map that states one read it as it is; known by its name alone, its
+        # source turned the green over.
+        self.assertTrue(self._whole(("normal", "a/x_Normal_DirectX.png")))
+        self.assertFalse(MaterialReading.whole_images({"maps": [], "files": ["a/x_Normal_DirectX.png"]}))
 
 
 class TestATileSet(unittest.TestCase):

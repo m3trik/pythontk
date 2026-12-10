@@ -6,6 +6,7 @@ The principles this codebase is built on, whatever its language, one line each. 
 - **One shape at every scale**: a unit has one charter, a surface others touch, a host-free model under host adapters, parts in a declared order, seams, contracts and proof.
 - **Libraries hold the logic, products the UI**: a panel calls a library's API, never a host.
 - **Contracts are declared once, as data**, in the lowest unit every reader reaches; other languages get generated types, and every restatement is checked.
+- **A scene's data lives in its scene**: what one scene is made with (the source it reads, the choices and edits made for it) is kept in that scene's own store (a DCC scene's data node, the engine asset that builds it), never in a file beside its source; a preset holds only what serves many scenes, chosen by name.
 - **Depend only downward, in knowledge too**: a unit imports, names, reads, branches on and tests against only what sits below it and the contracts declared there; data beyond the contract is a declared, optional extension it may handle or ignore, and it works fully without it.
 - **Public APIs are contracts**: a removed or renamed public name gets a moved-names row naming its new home (a deprecation alias with a real `remove_in` only where callers need a window), a CHANGELOG line and a minor bump. Saved data (scenes, presets, manifests, serialized fields) is always published.
 
@@ -21,5 +22,6 @@ The principles this codebase is built on, whatever its language, one line each. 
 ## Work
 - **Issue-driven TDD**: reproduce the bug, write the failing test (red first), fix, verify; the test stays. After a change, run the affected tests and report the real result.
 - **Findings: fix now.** A mechanical or minor finding is fixed in the turn that found it; a genuine deferral is logged in the backlog, never left in chat. Fix every sibling copy of a repeated shape, or log each.
+- **Evidence reopens a decision**: once a design is built and tested, each decision behind it is held against what was measured; one a simpler or more general design would serve is replaced, and the verdict is written where the decision is.
 - **Instructions stay small and stable**: actionable rules only; no work history, dates or counts (churn defeats prompt caching).
 - **English only**, American spelling, test data included. **Public-repo hygiene**: no client names or paths.

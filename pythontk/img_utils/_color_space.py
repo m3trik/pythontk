@@ -58,8 +58,10 @@ class _ImgColorSpaceInternal:
             linear = [c / peak for c in linear]
         return tuple(linear)
 
-    #: USD's blackbody table (``pxr/usd/usdLux/blackbody.cpp``, OpenUSD; its
-    #: values from John Walker's spectrum renderer, specrend.c):
+    #: USD's blackbody table (``pxr/usd/usdLux/blackbody.cpp``, OpenUSD,
+    #: Copyright 2016 Pixar, TOST 1.0: its notice and license text are in
+    #: THIRD_PARTY_NOTICES.md at the repository's root; its values from John
+    #: Walker's spectrum renderer, specrend.c):
     #: 1000 K to 10000 K in 500 K steps in Rec.709 primaries, the end knots
     #: repeated as USD repeats them. Vendored: edit only from that source.
     _BLACKBODY_KNOTS = (
@@ -444,9 +446,10 @@ class _ImgColorSpaceInternal:
         # BGR in, BGR out: the encode treats the channels alike, and cv2 reads
         # AND writes BGR. Lightmaps are opaque; any alpha is dropped.
         out, scalar = cls.encode_hdr_pixels_for_web(arr[:, :, :3], percentile)
-        # Max compression -- the bytes go straight into a GLB, where they are
-        # the file size.
-        ok, buf = cv2.imencode(".png", out, [cv2.IMWRITE_PNG_COMPRESSION, 9])
+        # The bytes go straight into a GLB. Level 9 wrote a real 2K lightmap 6%
+        # smaller than 6 in thirteen times the time (20 s against 1.5 s): the
+        # dither's noise is what neither compresses.
+        ok, buf = cv2.imencode(".png", out, [cv2.IMWRITE_PNG_COMPRESSION, 6])
         if not ok:
             raise ValueError(f"PNG encode failed for {path}")
         return buf.tobytes(), scalar

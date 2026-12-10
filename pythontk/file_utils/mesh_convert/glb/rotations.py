@@ -451,9 +451,8 @@ class GlbRotations(_GlbRotationsInternal):
                 FBX2glTF's own output, before any pass rebuilds its clips.
             fbx: The FBX the GLB was converted from.
             fps: The rate the converter baked at (its ``--anim-framerate``).
-            skip: Node indices no one sees, never screened: the transport
-                nodes a later pass strips (a curve proxy carries its ramp on
-                ``scale.x``, so it is flat wherever the ramp reads 0).
+            skip: Node indices never screened: nodes no one sees, which a
+                later pass removes.
 
         Returns:
             ``{"nodes": n, "channels": n}`` -- rest rotations and rotation

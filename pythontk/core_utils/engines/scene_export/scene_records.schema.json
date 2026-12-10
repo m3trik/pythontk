@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "SceneRecords",
-  "description": "What a deliverable's data_export node holds: each record's JSON under its key. A record whose x-in-frame is true states its values in meters, right-handed with +Y up and +Z forward, angles in radians, rotations as a unit quaternion (x, y, z, w), times in seconds and colors in linear Rec.709 (glTF 2.0's frame); any other states its units in its assembly. An animated value rides, in an FBX, on a curve proxy per take: a transform named `<target>__<channel>`, the target by its leaf name (no path, no namespace: a reader joins a record's node or material to its curve by that leaf), carrying the `curveProxy` user property, whose `scale.x` holds the curve -- a child of the node for a node channel (visibility, opacity, highlight), of the export's carrier node for a material channel (emission, tint_r, tint_g, tint_b). A node channel plays on its proxy's parent wherever the file carries the proxy; only a track with no proxy joins a node by name, the exact name first, then the one node of its leaf, a tie never guessed; visibility steps. In a GLB it rides on the property itself, per clip, through `KHR_animation_pointer` channels, presence as a stepped scale of the node. A record animating anything else states its own carrier in its assembly. The files the lightmaps record names (its maps, its probe and the probe's highlight copies), those the shadows record names (each plane's horizon map, silhouette and atlas) and the sounds the audio record's cues play ride a GLB that carries the record, each as the bufferView whose glTF `name` is the file's name. A reader joins the record's name to that view by file name, both lower-cased (str.lower, toLowerCase); two views that join one name hold neither. The bufferView's `extras.mimeType` states its bytes -- the file itself where a glTF reader reads its format, else a web encoding of it: an HDR lightmap as 8-bit sRGB (`image/png`, `image/webp`, `image/ktx2`) whose decoded linear texels times `extras.scale` (a finite positive number) are the map. An HDR probe or highlight copy rides as OpenEXR (`image/x-exr`: RGB, half float); a file written before states Radiance RGBE (`image/vnd.radiance`), which a reader still decodes. An FBX embeds each file itself, under the same name. A field naming its readers (x-readers) is an optional extension the others ignore.",
+  "description": "What a deliverable's data_export node holds: each record's JSON under its key. A record whose x-in-frame is true states its values in meters, right-handed with +Y up and +Z forward, angles in radians, rotations as a unit quaternion (x, y, z, w), times in seconds and colors in linear Rec.709 (glTF 2.0's frame); any other states its units in its assembly. A render effect's curve animates a node's channel (visibility, opacity, highlight) or a material's (emission, tint_r, tint_g, tint_b), stated in the record per take; its target joins a node or a material by name, the exact name first, then the one of its leaf, a tie never guessed; visibility steps. In a GLB each curve also plays on the property itself, per clip, through `KHR_animation_pointer` channels, presence as a stepped scale of the node. The files the lightmaps record names (its maps, its probe and the probe's highlight copies), those the shadows record names (each plane's horizon map, silhouette and atlas) and the sounds the audio record's cues play ride a GLB that carries the record, each as the bufferView whose glTF `name` is the file's name, in buffer 0 (the engine reader reads no other). A reader joins the record's name to that view by file name, ignoring case; two views that join one name hold neither. The bufferView's `extras.mimeType` states its bytes -- the file itself where a glTF reader reads its format, else a web encoding of it: an HDR lightmap as 8-bit sRGB (`image/png`, `image/webp`, `image/ktx2`) whose decoded linear texels times `extras.scale` (a finite positive number) are the map. That picture rides under the HDR map's own file name (the record's, an `.exr`) whatever its bytes, and a view holding the named file itself states no scale (the browser viewer binds it at 1); of those encodings the engine reader makes the map of a PNG alone, and reports a picture in another or under another name. An HDR probe or highlight copy rides as OpenEXR (`image/x-exr`: RGB, half float); a file written before states Radiance RGBE (`image/vnd.radiance`), which a reader still decodes. A sound states its media type by its extension (`audio/wav` .wav, `audio/aiff` .aif .aiff, `audio/mpeg` .mp3, `audio/ogg` .ogg, `audio/mp4` .m4a, `audio/flac` .flac). An FBX embeds each file itself, under the same name: an image as the `Content` of a Video object, a sound as that of an Audio object. The file's name is the last segment of the object's `RelativeFilename` (a Video) or of its `RelPath` property (an Audio), never the object's own name, and an object that only refers to a file another embeds holds no `Content`; a reader joins the record's name to it as to a view, and two objects whose files join one name hold neither, their bytes alike or not. A field naming its readers (x-readers) is an optional extension the others ignore.",
   "x-frame": {
     "length": "meter",
     "up": "+Y",
@@ -13,9 +13,6 @@
     "color": "linear Rec.709"
   },
   "x-transport": {
-    "marker": "curveProxy",
-    "separator": "__",
-    "curve": "scale.x",
     "glb": "KHR_animation_pointer",
     "node_channels": [
       "visibility",
@@ -71,15 +68,16 @@
       "x-usd": "the stage's own time samples on one timeline, each shot's range stated in the record: OpenUSD has no takes yet (a stand-in, pythontk's upstream patch 'OpenUSD: no takes')"
     },
     "audio": {
-      "description": "the scene's sounds cut into cues per clip: each the sound (the delivered audio file's name), when it starts and stops in seconds from the clip's start, and where in the sound it starts; the cues are the source's, and what a Unity user adds in the model importer's Events tab is Unity's",
+      "description": "the scene's sounds cut into cues per clip: each the sound (the delivered audio file's name), when it starts and stops in seconds from the clip's start, and where in the sound it starts",
       "$ref": "#/$defs/AudioRecord",
       "x-version": 3,
       "x-readers": [
         "unity",
-        "glb"
+        "glb",
+        "usd"
       ],
       "x-in-frame": false,
-      "x-usd": "UsdMedia's SpatialAudio is the door when a consumer reads it"
+      "x-usd": "a UsdMedia SpatialAudio prim per cue, written from the record: 'startTime' and 'endTime' the take's start plus the cue's 'time' and 'stop' in timecodes, 'mediaOffset' its 'offset', 'onceFromStartToEnd'"
     },
     "lightmaps": {
       "description": "per-object baked-lightmap records: map file name, scaleOffset, and the object's scene hierarchy (which tells apart objects that share a name); and the bake's reflection probe, when it captured one -- its HDR's file name, capture point and projection box -- with the bake's lights drawn in, the image without them, and copies of it for groups of receivers",
@@ -124,15 +122,17 @@
       "x-usd": "UsdPhysics joints (in its degrees, converted at the writer) are the door when a consumer reads it"
     },
     "render_effects": {
-      "description": "which nodes carry an animated render effect -- 'visibility', 'opacity', 'highlight' with its color stops 'highlight_color' and 'highlight_color_dim' -- and which materials an animated 'emission'; each curve rides the file's animated-value transport, per clip",
+      "description": "each animated render effect's curve per take -- a node's 'visibility', 'opacity' and 'highlight', a material's 'emission' and tint -- and the settings they scale: a highlight's color stops 'highlight_color' and 'highlight_color_dim', a material's emission color, strength, tint and named states",
       "$ref": "#/$defs/RenderEffectsRecord",
-      "x-version": 2,
+      "x-version": 3,
       "x-readers": [
         "unity",
         "glb",
-        "verifier"
+        "verifier",
+        "usd"
       ],
-      "x-in-frame": false
+      "x-in-frame": false,
+      "x-usd": "time samples within each shot's range, written from the record: each node's 'visibility' (its presence: visibility on and opacity above 0) and each material's surface 'inputs:emissiveColor' (its color times strength, weight and tint); 'opacity' and 'highlight' blends are the record's alone"
     },
     "rendering": {
       "description": "the lighting the scene was approved under, by section: the reference viewer's recipe with the export's choices over it",
@@ -1495,18 +1495,11 @@
     },
     "RenderEffectsTrack": {
       "type": "object",
-      "description": "One node's effects: which channels its subtree carries, and the highlight's color stops.",
+      "description": "One node's effect settings: the highlight's color stops. A node whose curves need no setting has no entry.",
       "properties": {
         "node": {
           "type": "string",
-          "description": "The node's name as its host names it: the join key to its curves (by the leaf after the last ':'). The node a curve plays on is its proxy's parent wherever the file carries the proxy; only a track with no proxy joins a node by this name, the exact name first, then the one node of its leaf, a tie never guessed."
-        },
-        "channels": {
-          "type": "array",
-          "items": {
-            "type": "string"
-          },
-          "description": "The channels the node carries, each a curve on the transport: 'visibility' (stepped: shown at 1, hidden at 0), 'opacity' (the subtree's materials' alpha, 0..1) and 'highlight' (an added glow, 0..1)."
+          "description": "The node's name as its host names it, as its curves' 'target' names it: a reader joins a node by it, the exact name first, then the one node of its leaf (after the last ':'), a tie never guessed."
         },
         "highlight_color": {
           "type": "array",
@@ -1544,24 +1537,16 @@
         }
       },
       "required": [
-        "node",
-        "channels"
+        "node"
       ]
     },
     "RenderEffectsMaterial": {
       "type": "object",
-      "description": "One material whose emission is animated: the channels name it, each curve rides the transport (a weight 0..1; a tint channel 0 or more).",
+      "description": "One material's emission settings: what its curves (a weight 0..1; a tint channel 0 or more) and its named states scale.",
       "properties": {
         "material": {
           "type": "string",
           "description": "The material's name, as the delivered material is named (the 'materials' record's entry); where an import drops the namespace, the name after the last ':' joins."
-        },
-        "channels": {
-          "type": "array",
-          "items": {
-            "type": "string"
-          },
-          "description": "The material's animated channels: 'emission', its emission's weight 0..1; 'tint_r', 'tint_g', 'tint_b', the tint its emission color is multiplied by (the three together, linear RGB)."
         },
         "states": {
           "type": "array",
@@ -1610,8 +1595,7 @@
         }
       },
       "required": [
-        "material",
-        "channels"
+        "material"
       ]
     },
     "RenderEffectsState": {
@@ -1650,9 +1634,40 @@
         "weight"
       ]
     },
+    "RenderEffectsCurve": {
+      "type": "object",
+      "description": "One channel's curve in one take: its keys in seconds from the take's start, pinned at both of the take's ends.",
+      "properties": {
+        "clip": {
+          "type": "string",
+          "description": "The take that plays it, as an audio cue names its clip: the file's take of that name, matched ignoring case; '' in a file with no shots, whose one take is the clip."
+        },
+        "target": {
+          "type": "string",
+          "description": "What it animates: a node, as its host names it, for a node channel; a material, as the delivered material is named, for a material channel. Joined by name: the exact name first, then the one of its leaf (after the last ':'), a tie never guessed."
+        },
+        "channel": {
+          "type": "string",
+          "description": "The channel: a node's 'visibility' (shown at 1, hidden at 0), 'opacity' (its subtree's materials' alpha, 0..1) or 'highlight' (an added glow, 0..1); a material's 'emission' (its emission's weight, 0..1) or 'tint_r', 'tint_g', 'tint_b' (the tint its emission color is multiplied by, linear RGB)."
+        },
+        "keys": {
+          "type": "array",
+          "items": {
+            "type": "array"
+          },
+          "description": "[seconds from the take's start, value, interpolation] per key, in time order from 0: the interpolation, 'step' or 'linear', is the segment's after the key (the value held, or met linearly at the next key); two keys at one time are a jump. The first key is at 0 and the last at the take's end."
+        }
+      },
+      "required": [
+        "clip",
+        "target",
+        "channel",
+        "keys"
+      ]
+    },
     "RenderEffectsRecord": {
       "type": "object",
-      "description": "The ``render_effects`` record's payload: which nodes and materials carry an animated effect, and the colors their curves scale.",
+      "description": "The ``render_effects`` record's payload: each channel's curve per take, and the settings those curves scale.",
       "properties": {
         "version": {
           "type": "integer",
@@ -1663,14 +1678,21 @@
           "items": {
             "$ref": "#/$defs/RenderEffectsTrack"
           },
-          "description": "One per node that carries an animated effect."
+          "description": "One per node whose effects have settings (a highlight's color stops)."
         },
         "materials": {
           "type": "array",
           "items": {
             "$ref": "#/$defs/RenderEffectsMaterial"
           },
-          "description": "One per material whose emission is animated; absent when none is."
+          "description": "One per material whose emission has settings; absent when none has."
+        },
+        "curves": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/RenderEffectsCurve"
+          },
+          "description": "Each channel's curve, take by take in the order of the takes: a channel no take in play states is at rest (visibility 1, opacity 1, highlight 0, emission and tint the material's own)."
         }
       },
       "required": [
@@ -1823,12 +1845,13 @@
           ]
         },
         "audio": {
-          "description": "the scene's sounds cut into cues per clip: each the sound (the delivered audio file's name), when it starts and stops in seconds from the clip's start, and where in the sound it starts; the cues are the source's, and what a Unity user adds in the model importer's Events tab is Unity's",
+          "description": "the scene's sounds cut into cues per clip: each the sound (the delivered audio file's name), when it starts and stops in seconds from the clip's start, and where in the sound it starts",
           "$ref": "#/$defs/AudioRecord",
           "x-version": 3,
           "x-readers": [
             "unity",
-            "glb"
+            "glb",
+            "usd"
           ]
         },
         "lightmaps": {
@@ -1859,13 +1882,14 @@
           ]
         },
         "render_effects": {
-          "description": "which nodes carry an animated render effect -- 'visibility', 'opacity', 'highlight' with its color stops 'highlight_color' and 'highlight_color_dim' -- and which materials an animated 'emission'; each curve rides the file's animated-value transport, per clip",
+          "description": "each animated render effect's curve per take -- a node's 'visibility', 'opacity' and 'highlight', a material's 'emission' and tint -- and the settings they scale: a highlight's color stops 'highlight_color' and 'highlight_color_dim', a material's emission color, strength, tint and named states",
           "$ref": "#/$defs/RenderEffectsRecord",
-          "x-version": 2,
+          "x-version": 3,
           "x-readers": [
             "unity",
             "glb",
-            "verifier"
+            "verifier",
+            "usd"
           ]
         },
         "rendering": {

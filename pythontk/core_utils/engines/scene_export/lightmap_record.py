@@ -3,7 +3,7 @@
 """The ``lightmaps`` record: what a bake publishes, declared once.
 
 Both hosts' bakers publish the record (mayatk's and blendertk's
-``LightmapRecords``) and every reader takes it (the GLB build, unitytk's
+``LightmapRecords``) and every reader takes it (the GLB build, an engine's
 importer, the WebXR viewer). :meth:`LightmapRecord.payload` is what a
 producer publishes; a reader reads the current schema alone
 (``SceneRecords.LIGHTMAPS.is_current``).

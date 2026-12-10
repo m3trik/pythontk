@@ -8,6 +8,7 @@ Run with:
 """
 
 import json
+import logging
 import unittest
 
 import pythontk as ptk
@@ -22,6 +23,10 @@ class _Target:
     @staticmethod
     def method(value):
         return f"stock:{value}"
+
+    @staticmethod
+    def grown(value, extra=0):
+        return f"stock:{value}:{extra}"
 
     @classmethod
     def made_by(cls):
@@ -150,6 +155,29 @@ class UpstreamPatchTest(BaseTestCase):
             self.assertFalse(active)
             self.assertEqual(_Target.method("x"), "stock:x")
 
+    def test_a_target_whose_shape_changed_runs_as_it_is(self):
+        """Upstream gave the attribute another parameter, or took one away: the
+        replacement would raise inside upstream's own call, where the stock
+        attribute works. It is left alone, and that is said once. The names of
+        the parameters may differ: upstream's calls pass them by place."""
+        cases = {
+            "test:more": (lambda original, value: "ours", False),  # upstream passes two
+            "test:fewer": (lambda original, value, extra, third: "ours", False),
+            "test:renamed": (lambda original, v, e=0: "ours", True),
+            "test:any": (lambda original, *args: "ours", True),
+        }
+        for name, (replacement, fits) in cases.items():
+            patch = _patch(name, target=f"{_HERE}:_Target.grown")
+            patch.replaces(replacement)
+            with self.subTest(name):
+                with self.assertLogs("pythontk.core_utils.upstream_patch", "WARNING") as said:
+                    logging.getLogger("pythontk.core_utils.upstream_patch").warning("so the block holds one")
+                    for _ in range(2):
+                        with patch.applied() as active:
+                            self.assertEqual(active, fits)
+                            self.assertEqual(_Target.grown(1, 2), "ours" if fits else "stock:1:2")
+                self.assertEqual(sum(name in line for line in said.output), 0 if fits else 1)
+
     def test_the_probe_answers_whether_upstream_still_has_the_defect(self):
         """What retires a patch. The sweep test asserts this is True; the release
         that fixes the defect upstream makes it False, which fails that sweep and
@@ -233,27 +261,54 @@ class PythontksOwnPatchesTest(BaseTestCase):
     def test_each_is_still_needed_where_its_target_is_here(self):
         from pythontk.core_utils import upstream_patches
 
-        swept = 0
+        swept, absent = 0, []
         for name in upstream_patches.__all__:
             patch = getattr(upstream_patches, name)
             if not patch.available:
+                absent.append(f"{patch.name}: its target is not here")
+                continue
+            try:
+                needed = patch.still_needed()
+            except FileNotFoundError as error:  # the tool its probe asks is not installed
+                absent.append(f"{patch.name}: {error}")
                 continue
             swept += 1
             with self.subTest(patch.name):
                 self.assertTrue(
-                    patch.still_needed(),
+                    needed,
                     f"{patch.name}: upstream ships it now -- DELETE the stand-in: {patch.reason}",
                 )
         if not swept:
-            self.skipTest("no patch's target is here (no USD library)")
+            self.skipTest("; ".join(absent))
 
     def test_a_stand_in_replaces_nothing(self):
         """A gap upstream, not a defect: ours fills it until upstream does, so
         nothing of upstream's is swapped."""
-        from pythontk.core_utils.upstream_patches import OPENUSD_TAKES
+        from pythontk.core_utils import upstream_patches
 
-        with OPENUSD_TAKES.applied() as active:
-            self.assertFalse(active)
+        for name in upstream_patches.__all__:
+            with self.subTest(name), getattr(upstream_patches, name).applied() as active:
+                self.assertFalse(active)
+
+    def test_the_sound_probe_reads_which_extensions_the_validator_cannot_check(self):
+        """The validator says an extension is beyond it by its index in
+        ``extensionsUsed``; any other message, or a pointer elsewhere, is not
+        that."""
+        from pythontk.core_utils.upstream_patches import _unvalidated
+
+        used = ["KHR_audio_emitter", "KHR_audio", "KHR_materials_unlit"]
+        report = {
+            "issues": {
+                "messages": [
+                    {"code": "UNSUPPORTED_EXTENSION", "pointer": "/extensionsUsed/0"},
+                    {"code": "UNSUPPORTED_EXTENSION", "pointer": "/extensionsUsed/1"},
+                    {"code": "UNSUPPORTED_EXTENSION", "pointer": "/extensionsUsed/7"},
+                    {"code": "NODE_EMPTY", "pointer": "/nodes/0"},
+                ]
+            }
+        }
+        self.assertEqual(_unvalidated(report, used), {"KHR_audio_emitter", "KHR_audio"})
+        self.assertEqual(_unvalidated({}, used), set())
 
     def test_the_takes_probe_flags_a_name_openusd_did_not_hold_before(self):
         """What OpenUSD holds today names value clips (which compose into the

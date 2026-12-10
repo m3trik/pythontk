@@ -15,6 +15,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import struct
 from collections.abc import Mapping
 from contextlib import contextmanager
@@ -28,6 +29,12 @@ logger = logging.getLogger(__name__)
 #: resolved at runtime -- it exists so the signatures say which of the two they
 #: take.
 GlbTarget = Union[str, os.PathLike, "GlbEdit"]
+
+#: A channel's keys: ``(seconds, a tuple a key, interpolation)``.
+Track = Tuple[Sequence[float], Sequence[Tuple[float, ...]], str]
+
+#: The pointer a node's presence is animated by.
+_VISIBLE_POINTER = re.compile(r"^/nodes/(\d+)/extensions/KHR_node_visibility/visible$")
 
 
 class GlbEdit:
@@ -1085,6 +1092,51 @@ class GlbEdit:
         extras = owner.get("extras") if isinstance(owner, Mapping) else None
         return extras if isinstance(extras, Mapping) else {}
 
+    @staticmethod
+    def pointed_node(target: Any) -> Optional[int]:
+        """The node a ``KHR_animation_pointer`` channel *target* animates
+        (``/nodes/<index>/...``), else ``None``."""
+        pointer = (((target or {}).get("extensions") or {}).get("KHR_animation_pointer") or {}).get("pointer")
+        parts = str(pointer or "").split("/")
+        return int(parts[2]) if len(parts) > 2 and parts[1] == "nodes" and parts[2].isdigit() else None
+
+    @staticmethod
+    def shown_node(target: Any) -> Optional[int]:
+        """The node whose ``KHR_node_visibility`` a channel *target* animates
+        (``/nodes/<index>/extensions/KHR_node_visibility/visible``), else
+        ``None``."""
+        pointer = (((target or {}).get("extensions") or {}).get("KHR_animation_pointer") or {}).get("pointer")
+        found = _VISIBLE_POINTER.match(str(pointer or ""))
+        return int(found.group(1)) if found else None
+
+    @staticmethod
+    def is_presence_gate(node: Mapping[str, Any], scale: Track, shown: Optional[Track]) -> bool:
+        """Whether *node*'s *scale* track only says what its *shown* one
+        (``KHR_node_visibility``) says: stepped with it, the node's own scale or
+        nothing. A GLB of ours states presence both ways, for the viewers that
+        read one. A track is ``(times, values, interpolation)``, a value a
+        tuple."""
+        times, values, interpolation = scale
+        if shown is None or interpolation != "STEP" or list(times) != list(shown[0]):
+            return False
+        rest = node.get("scale") or (1.0, 1.0, 1.0)
+        return all(
+            abs(value - (base if on[0] else 0.0)) <= 1e-5 * max(1.0, abs(base))
+            for row, on in zip(values, shown[1])
+            for value, base in zip(row, rest)
+        )
+
+    @classmethod
+    def repoint_node(cls, target: Any, remap: Mapping[int, int]) -> None:
+        """Renumber the node a pointer channel *target* animates by *remap*
+        (``{old index: new}``), as a node removal renumbers ``target.node``."""
+        index = cls.pointed_node(target)
+        if index is not None and index in remap:
+            ext = target["extensions"]["KHR_animation_pointer"]
+            parts = ext["pointer"].split("/")
+            parts[2] = str(remap[index])
+            ext["pointer"] = "/".join(parts)
+
     @classmethod
     def user_property(cls, node: Any, key: str) -> Any:
         """One user property off a node's extras, in either on-disk shape:
@@ -1357,8 +1409,9 @@ class _SamplerBatch:
     append: the shape every channel writer here shares (the presence gates,
     the take holds, the pointer channels).
 
-    Plan first -- each sampler's times and values a float payload
-    (:meth:`slot`), an identical payload stored once -- then :meth:`commit`
+    Plan first -- each sampler's times and values a payload (:meth:`slot`:
+    float32, or unsigned bytes for a bool channel), an identical payload
+    stored once -- then :meth:`commit`
     the payloads in one :meth:`GlbEdit.append_bin_views`, and add each
     sampler (:meth:`sampler`): its accessors are built then, one per payload
     and type, shared by every sampler that reads the same one. An internal
@@ -1366,22 +1419,31 @@ class _SamplerBatch:
     """
 
     def __init__(self) -> None:
-        #: The float32 payloads planned, in slot order.
+        #: The payloads planned, in slot order.
         self.payloads: List[bytes] = []
-        self._slots: Dict[bytes, int] = {}
+        self._slots: Dict[Tuple[int, bytes], int] = {}
         self._values: List[List[float]] = []
+        self._components: List[int] = []
         self._views: List[int] = []
         self._built: Dict[Tuple[int, str], int] = {}
         self._gltf: Optional[Dict[str, Any]] = None
 
-    def slot(self, values: Sequence[float]) -> int:
-        """The payload slot holding *values* as float32, planned once."""
-        raw = struct.pack(f"<{len(values)}f", *values)
-        if raw not in self._slots:
-            self._slots[raw] = len(self.payloads)
+    #: The accessor component types a payload is written as: FLOAT, and
+    #: UNSIGNED_BYTE -- what ``KHR_animation_pointer`` requires of a bool
+    #: channel, 0 false and 1 true.
+    FLOAT, UNSIGNED_BYTE = 5126, 5121
+
+    def slot(self, values: Sequence[float], component: int = FLOAT) -> int:
+        """The payload slot holding *values* as float32, or as unsigned bytes
+        (*component* :attr:`UNSIGNED_BYTE`), planned once."""
+        form = "B" if component == self.UNSIGNED_BYTE else "f"
+        raw = struct.pack(f"<{len(values)}{form}", *(int(v) if form == "B" else v for v in values))
+        if (component, raw) not in self._slots:
+            self._slots[(component, raw)] = len(self.payloads)
             self.payloads.append(raw)
             self._values.append([float(v) for v in values])
-        return self._slots[raw]
+            self._components.append(component)
+        return self._slots[(component, raw)]
 
     def commit(self, edit: "GlbEdit") -> bool:
         """Append every planned payload to *edit*'s BIN, in one write;
@@ -1419,7 +1481,7 @@ class _SamplerBatch:
         if key not in self._built:
             entry: Dict[str, Any] = {
                 "bufferView": self._views[slot],
-                "componentType": 5126,  # FLOAT
+                "componentType": self._components[slot],
                 "count": count,
                 "type": kind,
             }

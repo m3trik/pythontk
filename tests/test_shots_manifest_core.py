@@ -2391,7 +2391,7 @@ class TestShotPairing(_EngineCase):
 
     def test_a_split_off_shot_is_linked_to_its_step_never_paired(self):
         """Bug: a shot split off a step's shot had no relation to that step,
-        so nothing could say which section it was in (Unity read a null
+        so nothing could say which section it was in (an engine read a null
         section for 8 of a production scene's 28 clips).  The split's link
         -- or, for a tail split before it wrote one, its ``<step>_<n>`` name
         -- now links it; it stays an orphan, the step's shot unchanged.

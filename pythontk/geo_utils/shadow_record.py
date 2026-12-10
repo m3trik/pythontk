@@ -23,7 +23,7 @@ ramp lengths in meters (:attr:`ShadowRecord.GROUND_LIFT`,
 They are typed :class:`~pythontk.SchemaSpec` declarations, so this one
 definition validates a payload (``ShadowRecord.validate(payload)``),
 publishes its JSON Schema, and is what ``m3trik/scripts/sync_scene_records.py``
-generates the WebXR runtime's JSDoc typedefs and unitytk's C# record types
+generates the WebXR runtime's JSDoc typedefs and the C# record types
 from -- a field renamed here fails their checks until they are regenerated.
 Every plane field is required unless it says otherwise: both rigs write each
 one, in meters. Change a field together with its producers (mayatk's and blendertk's

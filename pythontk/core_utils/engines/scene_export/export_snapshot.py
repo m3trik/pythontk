@@ -76,6 +76,10 @@ class ExportContext:
             so nothing is dropped from a deliverable silently (the shots
             producer names the stale shots it did not declare).  One
             assembly's, like :attr:`records`.
+        left_out: What a record ships less than the scene holds by rule, by
+            record key, a sentence each (:meth:`leave_out`): the note's
+            ``left_out`` says it to a reader holding the file alone. Unlike
+            :attr:`notes`, no problem to report. One assembly's.
         scope: The export set, as the host spells its nodes -- the roots an
             export or a hand-off writes; ``None`` is the whole scene (an
             authoring publish, a raw export).  The producer of an
@@ -133,39 +137,44 @@ class ExportContext:
             exporter's restore (:meth:`ExportSnapshot.commit`), a producer
             reading it reads none, and nothing is noted -- the choice is the
             user's, no problem to report.
+        reported: Whether the exporter says this write's :attr:`notes` in a
+            report of its own (the Scene Exporter's log, each with the link
+            to the panel that acts on it: ``SceneTasks._log_snapshot_notes``,
+            from :attr:`ExportSnapshot.noted`): the snapshot then logs none
+            of them itself, so none is said twice. False -- a caller with no
+            report (a raw export's hook, a hand-off) -- the snapshot logs
+            each as a warning.
     """
 
-    #: Each writer's effective meters per scene unit, stated once: ``{(host,
-    #: format): rule}``, a rule taking the scene's meters per unit and the
-    #: write's own options (the writer's keyword arguments) and answering the
-    #: meters one scene unit is in the file it writes. Where both hosts'
-    #: writers reach it; a new writer is one row.
+    #: Each writer's effective meters per scene unit: ``{(host, format):
+    #: rule}``, a rule taking the scene's meters per unit and the write's own
+    #: options (the writer's keyword arguments) and answering the meters one
+    #: scene unit is in the file it writes. The base declares the shape and
+    #: states no host's rows: each host library registers its own writers'
+    #: (:meth:`register_writer_units`) as the module reading its scene's
+    #: unit is imported, which every reader of them imports first; a new
+    #: writer is one row there.
     WRITER_UNITS: ClassVar[
         Dict[Tuple[str, str], Callable[[float, Mapping[str, Any]], float]]
-    ] = {
-        # Maya's writers write the scene's unit and say so in the file (the
-        # FBX UnitScaleFactor, USD's metersPerUnit): a converted unit changes
-        # the numbers, never the meters.
-        ("maya", "fbx"): lambda scene, options: scene,
-        ("maya", "usd"): lambda scene, options: scene,
-        # io_scene_fbx scales by scale_length only with apply_unit_scale on
-        # (its default), and by global_scale always: off, one BU is one meter.
-        ("blender", "fbx"): lambda scene, options: (
-            (scene if options.get("apply_unit_scale", True) else 1.0)
-            * float(options.get("global_scale", 1.0))
-        ),
-        # Blender's native glTF and USD writers ignore scale_length: one BU
-        # is one meter (measured: a 1 BU = 1 cm scene's node at 100 BU wrote
-        # 100 to the glTF, 2026-10-17, and 100 m to the USD under every
-        # convert_scene_units, its metersPerUnit and root scale agreeing,
-        # 2026-10-31). The host library's USD export converts from the scene's
-        # unit (apply_unit_scale, on by default): its file holds one BU as
-        # scale_length meters under every convert_scene_units.
-        ("blender", "gltf"): lambda scene, options: 1.0,
-        ("blender", "usd"): lambda scene, options: (
-            scene if options.get("apply_unit_scale", True) else 1.0
-        ),
-    }
+    ] = {}
+
+    @classmethod
+    def register_writer_units(
+        cls,
+        host: str,
+        rules: Mapping[str, Callable[[float, Mapping[str, Any]], float]],
+    ) -> None:
+        """State *host*'s writers' units (:attr:`WRITER_UNITS`): *rules* maps
+        each writer (``"fbx"``, ``"usd"``) to its rule.
+
+        A second registration under *host* is its library imported again (a
+        reload, or a harness purging it): it replaces that host's rows, a
+        writer it no longer states going, and leaves every other host's.
+        """
+        table = ExportContext.WRITER_UNITS
+        for key in [key for key in table if key[0] == host]:
+            del table[key]
+        table.update({(host, writer): rule for writer, rule in rules.items()})
 
     @classmethod
     def writer_unit(
@@ -185,8 +194,9 @@ class ExportContext:
             rule = cls.WRITER_UNITS[(host, writer)]
         except KeyError:
             raise KeyError(
-                f"No unit is stated for the {host} {writer!r} writer; add its "
-                "row to ExportContext.WRITER_UNITS."
+                f"No unit is stated for the {host} {writer!r} writer; its host "
+                "library states its writers' rows (ExportContext."
+                "register_writer_units)."
             ) from None
         return float(rule(float(scene_unit), dict(options or {})))
 
@@ -205,6 +215,7 @@ class ExportContext:
     rendering: Dict[str, Any] = field(default_factory=dict)
     records: Dict[str, Optional[Record]] = field(default_factory=dict)
     notes: List[str] = field(default_factory=list)
+    left_out: Dict[str, List[str]] = field(default_factory=dict)
     scope: Optional[Tuple[str, ...]] = None
     nodes: Optional[FrozenSet[str]] = None
     unit_scale: Optional[float] = None
@@ -212,18 +223,23 @@ class ExportContext:
     take_window: Optional[Tuple[float, float]] = None
     withheld: Dict[str, str] = field(default_factory=dict)
     excluded: FrozenSet[str] = frozenset()
+    reported: bool = False
     #: :attr:`nodes` as a reader matches them, built on first use.
     _names: Optional[NodeNames] = field(
         default=None, init=False, repr=False, compare=False
     )
 
     def ships(self, name: Any) -> bool:
-        """Whether the node *name* ships (:attr:`nodes`): matched as a reader
-        binds a record to its node -- a name exactly, else its leaf (a DAG
-        path's last part, a namespace's) -- so a producer asks in its host's
-        own spelling. Every node ships when :attr:`nodes` is ``None``."""
+        """Whether the node *name* ships (:attr:`nodes`), so a producer asks in
+        its host's own spelling: a DAG path is where the host keeps the node,
+        which the file names by its last name, matched through what that
+        states (:class:`NodeNames`: a bare name by its leaf, a namespaced one
+        only a node of that name). Every node ships when :attr:`nodes` is
+        ``None``."""
         names = self._node_names()
-        return True if names is None else name in names
+        if names is None:
+            return True
+        return isinstance(name, str) and name.rsplit("|", 1)[-1] in names
 
     def narrowed(self, spec: RecordSpec, payload: Any) -> Any:
         """*payload* of *spec* narrowed to the nodes the write ships
@@ -244,6 +260,10 @@ class ExportContext:
     def note(self, text: str) -> None:
         """Record one sentence for the report."""
         self.notes.append(text)
+
+    def leave_out(self, spec: Union[RecordSpec, str], why: str) -> None:
+        """State what the record *spec* leaves out by rule (:attr:`left_out`)."""
+        self.left_out.setdefault(SceneRecords.resolve(spec).key, []).append(why)
 
     def record(
         self, spec: Union[RecordSpec, str], store=None, default: Any = None
@@ -377,8 +397,9 @@ class ExportSnapshot:
         still runs.  A producer may return records for keys other than its
         own; those ride the snapshot like any other.  *ctx* holds ONE assembly's records and
         notes: a reused context starts empty, so no producer reads what an
-        earlier assembly produced.  Each note is logged as a warning, and
-        stays on ``snapshot.ctx`` for an exporter's own report.
+        earlier assembly produced.  Each note stays on ``snapshot.ctx`` (and
+        :attr:`noted`, by record) for an exporter's own report, and is logged
+        as a warning unless that report says it (:attr:`ExportContext.reported`).
 
         Returns:
             The snapshot, not yet committed.
@@ -390,6 +411,7 @@ class ExportSnapshot:
         ctx = ctx or ExportContext()
         ctx.records.clear()
         ctx.notes.clear()
+        ctx.left_out.clear()
         snapshot = cls(ctx)
         table = dict(zip(SceneRecords.check_producers(producers), producers.values()))
         wanted = None if only is None else {SceneRecords.resolve(k).key for k in only}
@@ -440,8 +462,11 @@ class ExportSnapshot:
                 if record is not own:
                     snapshot.produced[record.spec.key] = record
                     ctx.records[record.spec.key] = record
-        for note in ctx.notes:
+        for note in () if ctx.reported else ctx.notes:
             logger.warning(note)
+        for key, lines in ctx.left_out.items():
+            for line in lines:
+                logger.info("%s: %s.", key, line)
         if ctx.scope is not None or ctx.nodes is not None:
             snapshot._assemble_scene_wide(table, selected)
         for key, record in snapshot.produced.items():
@@ -628,6 +653,19 @@ class ExportSnapshot:
         snapshot.commit(store)
         return snapshot
 
+    def published(self, record: Union[RecordSpec, str]) -> Optional[str]:
+        """The text the commit stored for *record* (a spec or key): ``None``
+        where it cleared the record, or refused it -- a payload JSON cannot
+        carry, a store that refused the write -- the refusal said once by
+        :meth:`commit`, the record left as stored.
+
+        What a tool's authoring publish returns (``snapshot.published(spec)``
+        on what :meth:`publish` returned), never its record's ``text``: that
+        encodes the payload again, and raises for the very number the commit
+        refused, out of the bake or the export that published it.
+        """
+        return self.written.get(SceneRecords.resolve(record).key)
+
     # ------------------------------------------------------------------ commit
     def commit(self, store) -> Dict[str, Optional[str]]:
         """Write every produced record to *store* in one pass, then stamp the
@@ -647,7 +685,9 @@ class ExportSnapshot:
         and the rest are still written. A store that refuses the write whole
         (``SceneStoreBase.WriteRefused``: the scene's carrier would be
         another's) is said ONCE, its fix and no traceback, and noted under
-        the first record it refused (:attr:`noted`), for the exporter.
+        the first record it refused (:attr:`noted`), for the exporter -- by
+        the exporter's report alone where it says the notes
+        (:attr:`ExportContext.reported`).
 
         A write that names the nodes it ships (``ctx.nodes``) ships every
         export-scoped record narrowed to them, the ones this assembly did not
@@ -675,6 +715,23 @@ class ExportSnapshot:
             try:
                 # Encoded here, so a payload JSON cannot carry fails alone.
                 text = record.text if record is not None else None
+            except ValueError as why:
+                # A refusal (a number that is not finite), its reason named:
+                # said once, with no traceback.
+                logger.warning(
+                    "Scene record %r was not written; left as stored: %s", spec.key, why
+                )
+                self.failed.add(spec.key)
+                return
+            except Exception:  # noqa: BLE001 -- a key JSON cannot carry: a fault
+                logger.warning(
+                    "Scene record %r was not written; left as stored.",
+                    spec.key,
+                    exc_info=True,
+                )
+                self.failed.add(spec.key)
+                return
+            try:
                 spec.write_text(store, text)
             except StoreWriteRefused as why:  # said once, below
                 refused.setdefault(str(why), []).append(spec.key)
@@ -708,23 +765,21 @@ class ExportSnapshot:
             spec = record.spec if record is not None else SceneRecords.resolve(key)
             write(spec, record)
         for why, keys in refused.items():
-            logger.warning(
-                "Scene records not written (%s): %s", ", ".join(sorted(keys)), why
-            )
+            if not self.ctx.reported:  # else the exporter's report says it
+                logger.warning(
+                    "Scene records not written (%s): %s", ", ".join(sorted(keys)), why
+                )
             self.noted.setdefault(keys[0], []).append(why)
         self._state_the_lighting(store)
         return self.written
-
-    #: Why a record the exporter's settings leave out is not in the file
-    #: (:attr:`ExportContext.excluded`), as the note's ``left_out`` says it.
-    EXCLUDED = "excluded by the exporter's settings"
 
     def _state_the_lighting(self, store) -> None:
         """Write the ``rendering`` record -- the export's choices
         (:attr:`ExportContext.rendering`) over the recipe, as the records the
         write ships use it -- then the note from what the carrier then holds
-        (``HandoffRecord.block``): each record by size, and each the scene
-        held that the write ships none of, with why. A carrier holding no
+        (``HandoffRecord.block``): each record by size, each the scene
+        held that the write ships none of, with why, and what a producer left
+        out by rule (:attr:`ExportContext.left_out`). A carrier holding no
         other record has nothing to light or describe: neither is written,
         a stale copy of each cleared, and no carrier made to hold one. The
         payloads, not just the keys: each row states what its record calls
@@ -744,9 +799,12 @@ class ExportSnapshot:
                 rendering.write_text(store, text)
                 self.written[rendering.key] = text
                 left_out = [
-                    f"{key}: {self.ctx.withheld.get(key) or self.EXCLUDED}"
+                    f"{key}: {self.ctx.withheld.get(key) or HandoffRecord.EXCLUDED}"
                     for key in self.scene_wide
                     if key in self.ctx.withheld or key in self.ctx.excluded
+                ]
+                left_out += [
+                    f"{key}: {why}" for key, lines in self.ctx.left_out.items() for why in lines
                 ]
                 note = HandoffRecord.block(
                     "fbx",

@@ -1171,6 +1171,54 @@ class TestContains(_RootedBase):
         self.assertFalse(TempArtifacts.contains("bad\x00path"))
 
 
+class TestReclaim(_RootedBase):
+    """``reclaim``: scratch removed by the process that read it, which minted none.
+
+    A push's payload was read by the app it launched and left for the age sweep:
+    the file, the script beside it and what an importer unpacked from it
+    (2026-12-06)."""
+
+    def test_a_payload_goes_with_everything_written_beside_it_under_its_name(self):
+        store = TempArtifacts("push", policy="detached")
+        payload = self.touch(store.path(extension=".fbx"))
+        other = self.touch(store.path(extension=".fbx"))
+        stem = os.path.splitext(payload)[0]
+        self.touch(stem + ".py")
+        self.touch(payload + ".manifest.json")
+        os.makedirs(stem + ".fbm")
+        self.touch(os.path.join(stem + ".fbm", "wall.png"))
+        self.assertTrue(TempArtifacts.reclaim(payload))
+        left = [n for n in os.listdir(os.path.dirname(payload)) if not n.startswith(".")]
+        self.assertEqual(left, [os.path.basename(other)])
+
+    def test_a_file_that_is_no_scratch_stays(self):
+        """A template run on a file the user keeps is handed that file's path."""
+        mine = self.touch(os.path.join(self.dir, "hero.fbx"))
+        self.assertFalse(TempArtifacts.reclaim(mine))
+        self.assertTrue(os.path.isfile(mine))
+        self.assertFalse(TempArtifacts.reclaim(TempArtifacts.root()))
+
+    def test_a_payload_its_reader_still_reads_stays_whole(self):
+        """A scene streaming its points from the payload, or naming an image
+        unpacked beside it, needs it until it is saved elsewhere."""
+        store = TempArtifacts("push", policy="detached")
+        payload = self.touch(store.path(extension=".usd"))
+        stem = os.path.splitext(payload)[0]
+        script = self.touch(stem + ".py")
+        os.makedirs(stem + ".media")
+        image = self.touch(os.path.join(stem + ".media", "wall.png"))
+        other = self.touch(os.path.join(self.dir, "kept.png"))
+        for used in (payload.replace(os.sep, "/"), image):
+            self.assertFalse(TempArtifacts.reclaim(payload, still_read=[other, used]))
+            self.assertTrue(all(os.path.isfile(p) for p in (payload, script, image)))
+        self.assertTrue(TempArtifacts.reclaim(payload, still_read=[other, "", stem]))
+        self.assertFalse(os.path.exists(image))
+
+    def test_nothing_there_is_not_an_error(self):
+        self.assertFalse(TempArtifacts.reclaim(TempArtifacts("push", policy="detached").path()))
+        self.assertFalse(TempArtifacts.reclaim(""))
+
+
 class TestUniqueTags(TempArtifactsBase):
     """Two processes in one clock tick never mint one path.
 

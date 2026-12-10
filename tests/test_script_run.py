@@ -89,6 +89,54 @@ class TestSuccess(ScriptRunBase):
         self.assertEqual(result.returncode, 9)
         self.assertTrue(os.path.isfile(result.artifact))
 
+    def test_a_truncated_save_fails(self):
+        """The exit code is advisory, so "the artifact exists" must mean "the save
+        finished": a save template writes a sibling and renames it last
+        (``ScriptRunDeliverer``'s ``__OUT_PART__``). An app that dies part way
+        through its save then leaves no artifact, and the run fails; one that
+        dies in teardown after the rename still succeeds. The runner's rule is
+        unchanged: the contract is the template's. Added: 2026-12-09"""
+        part = os.path.join(self.dir, "out.part.bin")
+        dies_mid_save = (
+            "import os\n"
+            f"open({part!r}, 'wb').write(b'x' * 20)\n"
+            "os._exit(3)\n"
+            f"os.replace({part!r}, {self.artifact!r})\n"
+        )
+        with self.assertRaises(RuntimeError) as ctx:
+            self.run_script(dies_mid_save)
+        self.assertEqual(ctx.exception.returncode, 3)
+        self.assertFalse(os.path.exists(self.artifact))
+        dies_after = (
+            "import os\n"
+            f"open({part!r}, 'wb').write(b'x' * 20)\n"
+            f"os.replace({part!r}, {self.artifact!r})\n"
+            "os._exit(3)\n"
+        )
+        self.assertEqual(self.run_script(dies_after).returncode, 3)
+
+    def test_a_part_is_cleared_before_a_run_and_after_a_failed_one(self):
+        """Every script that writes an artifact writes it through its part
+        (:meth:`ScriptRunner.part_path`, the one rule ``ScriptRunDeliverer``'s
+        ``__OUT_PART__`` and the conversions' share) and renames it last. The
+        part a run that died left is cleared before the next run, and a
+        failed run leaves none beside the artifact. Added: 2026-12-09"""
+        part = ScriptRunner.part_path(self.artifact)
+        self.assertEqual(part, os.path.join(self.dir, "out.part.bin"))
+        with open(part, "wb") as fh:
+            fh.write(b"a dead run's")
+        dies_mid_write = (
+            "import os\n"
+            f"assert not os.path.exists({part!r}), 'a dead run part kept'\n"
+            f"open({part!r}, 'wb').write(b'x' * 20)\n"
+            "os._exit(3)\n"
+        )
+        with self.assertRaises(RuntimeError) as ctx:
+            self.run_script(dies_mid_write)
+        self.assertEqual(ctx.exception.returncode, 3, ctx.exception.output)
+        self.assertFalse(os.path.exists(part), "a failed run left its part")
+        self.assertFalse(os.path.exists(self.artifact))
+
     def test_launch_args_shape_the_argv(self):
         # The default runs a Python interpreter off its env; a custom mapper must win.
         script = f"open({self.artifact!r}, 'wb').write(b'x')\n"

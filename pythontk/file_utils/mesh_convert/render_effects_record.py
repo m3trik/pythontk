@@ -4,27 +4,28 @@
 
 :attr:`pythontk.SceneRecords.VISIBILITY` names :class:`RenderEffectsRecord` as
 its shape: what both DCCs' render effects publish through
-``MeshConvert.build_visibility_tracks`` -- per node the effect channels it
-carries, per material the channels its emission is animated by -- and what
-the GLB build and every importer read back.
+``MeshConvert.build_visibility_tracks`` -- each channel's curve per take, and
+the settings those curves scale (a highlight's color stops, a material's
+emission color, strength, tint and states) -- and what every reader plays.
 
-The record names channels; it holds no curve. Each curve rides the file's
-animated-value transport (:attr:`pythontk.SceneRecords.TRANSPORT`): in an FBX
-a curve-proxy transform per channel, in each take the shot plays, and in a
-GLB a ``KHR_animation_pointer`` (or, for presence, a stepped ``scale``)
-channel per clip. So a curve scopes to its clip by construction, and no
-frame number or rate leaves the DCC. A track's channel names are
-``SceneRecords.TRANSPORT``'s node channels and a material entry's its
-material channels, held to that table by the tests.
+The curves ride the record, in every format alike, one per channel per take:
+``keys`` ``[[seconds from the take's start, value, "step" | "linear"], ...]``,
+each key's word the segment that follows it (glTF's ``STEP`` and ``LINEAR``,
+OpenUSD's held and linear spline knots), two keys at one time a jump. That is
+the curve form the hosts' effect producers, the per-take cutter
+(``MeshConvert.clip_effect_curves``) and the GLB pointer writer share. Each
+format's own form (a GLB's ``KHR_animation_pointer`` channels, a USD's time
+samples) is written FROM the record for tools that are not ours, never read
+back. No frame number or rate leaves the DCC: every time is relative to its
+take.
 
-Version 2 (2026-11-05): v1's ramps (``[[frame, value], ...]`` per channel),
-its ``fps`` and its whole-timeline placement retired; v1 is refused, its fix
-a re-export. Added to it (2026-11-24, optional): a material's tint channels
-(``tint_r``, ``tint_g``, ``tint_b``) and its named ``states``.
+Version 3 (2026-12-06): the curves moved from the file's curve proxies into the
+record, and the ``channels`` lists went (the curves name them). Version 2 (the
+curves on proxies) and 1 (ramps in frames) are refused: re-export.
 """
 
 from dataclasses import dataclass
-from typing import List, Tuple
+from typing import Any, List, Tuple
 
 from pythontk.core_utils.schema_spec import SchemaSpec
 
@@ -53,6 +54,28 @@ def _names_in(allowed: Tuple[str, ...]):
     return check
 
 
+def _keys_problems(value) -> List[str]:
+    """A curve's ``keys``: ``[time, value, "step" | "linear"]`` each, times
+    from 0 and never going back."""
+    if not isinstance(value, list) or not value:
+        return ["expected a list of keys"]
+    errors: List[str] = []
+    last = 0.0
+    for index, key in enumerate(value):
+        if (
+            not isinstance(key, (list, tuple))
+            or len(key) != 3
+            or not all(isinstance(n, (int, float)) and not isinstance(n, bool) for n in key[:2])
+            or key[2] not in ("step", "linear")
+        ):
+            errors.append(f"key {index}: expected [seconds, value, 'step' or 'linear']")
+            continue
+        if key[0] < last:
+            errors.append(f"key {index} at {key[0]} s is before the key ahead of it, or before 0")
+        last = max(last, float(key[0]))
+    return errors
+
+
 def _transport():
     """The transport declaration, whose channel tables the names are held to
     (read at validation: ``scene_records`` resolves this module lazily)."""
@@ -63,33 +86,19 @@ def _transport():
 
 @dataclass
 class RenderEffectsTrack(SchemaSpec):
-    """One node's effects: which channels its subtree carries, and the
-    highlight's color stops."""
+    """One node's effect settings: the highlight's color stops. A node whose
+    curves need no setting has no entry."""
 
     TYPED = True
 
     node: str = _field(
         help=(
-            "The node's name as its host names it: the join key to its curves "
-            "(by the leaf after the last ':'). The node a curve plays on is its "
-            "proxy's parent wherever the file carries the proxy; only a track "
-            "with no proxy joins a node by this name, the exact name first, "
-            "then the one node of its leaf, a tie never guessed."
+            "The node's name as its host names it, as its curves' 'target' "
+            "names it: a reader joins a node by it, the exact name first, then "
+            "the one node of its leaf (after the last ':'), a tie never guessed."
         ),
         required=True,
         example="SIGN",
-    )
-    channels: List[str] = _field(
-        help=(
-            "The channels the node carries, each a curve on the transport: "
-            "'visibility' (stepped: shown at 1, hidden at 0), 'opacity' (the "
-            "subtree's materials' alpha, 0..1) and 'highlight' (an added glow, "
-            "0..1)."
-        ),
-        required=True,
-        example=["opacity", "highlight"],
-        default_factory=list,
-        validate=lambda value: _names_in(_transport().node_channels)(value),
     )
     highlight_color: _Colour = _field(
         help="The highlight's color at 1.0, linear RGB; absent for the default (white).",
@@ -130,8 +139,8 @@ class RenderEffectsState(SchemaSpec):
 
 @dataclass
 class RenderEffectsMaterial(SchemaSpec):
-    """One material whose emission is animated: the channels name it, each
-    curve rides the transport (a weight 0..1; a tint channel 0 or more)."""
+    """One material's emission settings: what its curves (a weight 0..1; a
+    tint channel 0 or more) and its named states scale."""
 
     TYPED = True
 
@@ -143,17 +152,6 @@ class RenderEffectsMaterial(SchemaSpec):
         ),
         required=True,
         example="screen_mat",
-    )
-    channels: List[str] = _field(
-        help=(
-            "The material's animated channels: 'emission', its emission's "
-            "weight 0..1; 'tint_r', 'tint_g', 'tint_b', the tint its emission "
-            "color is multiplied by (the three together, linear RGB)."
-        ),
-        required=True,
-        example=["emission"],
-        default_factory=list,
-        validate=lambda value: _names_in(_transport().material_channels)(value),
     )
     states: List[RenderEffectsState] = _field(
         help=(
@@ -187,24 +185,85 @@ class RenderEffectsMaterial(SchemaSpec):
 
 
 @dataclass
+class RenderEffectsCurve(SchemaSpec):
+    """One channel's curve in one take: its keys in seconds from the take's
+    start, pinned at both of the take's ends."""
+
+    TYPED = True
+
+    clip: str = _field(
+        help=(
+            "The take that plays it, as an audio cue names its clip: the "
+            "file's take of that name, matched ignoring case; '' in a file "
+            "with no shots, whose one take is the clip."
+        ),
+        required=True,
+        example="A01",
+    )
+    target: str = _field(
+        help=(
+            "What it animates: a node, as its host names it, for a node "
+            "channel; a material, as the delivered material is named, for a "
+            "material channel. Joined by name: the exact name first, then the "
+            "one of its leaf (after the last ':'), a tie never guessed."
+        ),
+        required=True,
+        example="DOOR",
+    )
+    channel: str = _field(
+        help=(
+            "The channel: a node's 'visibility' (shown at 1, hidden at 0), "
+            "'opacity' (its subtree's materials' alpha, 0..1) or 'highlight' "
+            "(an added glow, 0..1); a material's 'emission' (its emission's "
+            "weight, 0..1) or 'tint_r', 'tint_g', 'tint_b' (the tint its "
+            "emission color is multiplied by, linear RGB)."
+        ),
+        required=True,
+        example="opacity",
+        validate=lambda value: _names_in(_transport().channels)([value]),
+    )
+    keys: List[List[Any]] = _field(
+        help=(
+            "[seconds from the take's start, value, interpolation] per key, "
+            "in time order from 0: the interpolation, 'step' or 'linear', is "
+            "the segment's after the key (the value held, or met linearly at "
+            "the next key); two keys at one time are a jump. The first key "
+            "is at 0 and the last at the take's end."
+        ),
+        required=True,
+        example=[[0.0, 1.0, "linear"], [0.5, 0.0, "step"], [2.0, 0.0, "linear"]],
+        default_factory=list,
+        validate=lambda value: _keys_problems(value),
+    )
+
+
+@dataclass
 class RenderEffectsRecord(SchemaSpec):
-    """The ``render_effects`` record's payload: which nodes and materials
-    carry an animated effect, and the colors their curves scale."""
+    """The ``render_effects`` record's payload: each channel's curve per take,
+    and the settings those curves scale."""
 
     TYPED = True
 
     version: int = _field(
         help="The record's schema version (SceneRecords.VISIBILITY.version).",
         required=True,
-        example=2,
+        example=3,
     )
     tracks: List[RenderEffectsTrack] = _field(
-        help="One per node that carries an animated effect.",
+        help="One per node whose effects have settings (a highlight's color stops).",
         required=True,
         nested=[RenderEffectsTrack],
         default_factory=list,
     )
     materials: List[RenderEffectsMaterial] = _field(
-        help="One per material whose emission is animated; absent when none is.",
+        help="One per material whose emission has settings; absent when none has.",
         nested=[RenderEffectsMaterial],
+    )
+    curves: List[RenderEffectsCurve] = _field(
+        help=(
+            "Each channel's curve, take by take in the order of the takes: a "
+            "channel no take in play states is at rest (visibility 1, opacity "
+            "1, highlight 0, emission and tint the material's own)."
+        ),
+        nested=[RenderEffectsCurve],
     )

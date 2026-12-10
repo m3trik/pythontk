@@ -17,14 +17,16 @@ surface area -- and its ``colorTemperature`` is USD's own blackbody
 host states rides in ``attrs``, under the host's name.
 
 The conversion from each host's light to the statement and back is the factor
-table's (``ptk.LightFactors``, ``light_factors.py``).
+table's (``ptk.LightFactors``, ``light_factors.py``). A format with no UsdLux
+states a light in its punctual form (:meth:`LightStatement.punctual`): lux and
+candela by UsdLux's own definition, the one conversion each such writer reads.
 
 No USD library is imported here, at any time.
 """
 
 import math
 from dataclasses import dataclass
-from typing import Any, ClassVar, Dict, Tuple
+from typing import Any, ClassVar, Dict, Mapping, Optional, Tuple
 
 from pythontk.core_utils.schema_spec import SchemaSpec, ValidationResult
 
@@ -103,6 +105,11 @@ class LightStatement(SchemaSpec):
         "DiskLight": ("radius",),
         "CylinderLight": ("radius", "length"),
     }
+    #: A punctual spot's limits (``KHR_lights_punctual``): its widest half
+    #: angle in degrees, and how far below its outer angle an inner one is
+    #: kept, as a share of it (glTF takes no inner angle at its outer).
+    PUNCTUAL_WIDEST = 90.0
+    PUNCTUAL_CONE_EDGE = 1e-6
 
     type: str = _field(help="The UsdLux type.", required=True, choices=TYPES)
     intensity: float = _field(help="Intensity, nits.")
@@ -185,6 +192,109 @@ class LightStatement(SchemaSpec):
         """The USD attribute *key* states: ``inputs:<key>``, or the key itself
         where USD holds it as a plain attribute (``treatAsPoint``)."""
         return key if key in cls.ATTRIBUTES else f"inputs:{key}"
+
+    @classmethod
+    def is_point(cls, statement: Mapping[str, Any]) -> bool:
+        """Whether *statement* is a point: a SphereLight with ``treatAsPoint``
+        on (UsdLux's zero-radius point) or a radius of 0. A point has no
+        surface, so ``normalize`` changes nothing of it: every format draws it
+        as the normalized sphere's limit (:meth:`punctual`).
+
+        Example:
+            >>> LightStatement.is_point({"type": "SphereLight", "radius": 0.0})
+            True
+        """
+        resolved = cls.resolved(dict(statement))
+        return resolved["type"] == "SphereLight" and bool(
+            resolved["treatAsPoint"] or float(resolved["radius"]) == 0.0
+        )
+
+    @classmethod
+    def punctual(cls, statement: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
+        """*statement* as a punctual light -- a sun, a point or a spot, with no
+        size -- in the terms and units of glTF's ``KHR_lights_punctual``: what a
+        format with no UsdLux states of a light, each of its writers converting
+        from this one form.
+
+        By UsdLux's definition a light's luminance is its intensity times 2 to
+        the exposure (times its color, and its blackbody where
+        ``enableColorTemperature`` is on), divided by its surface area where
+        ``normalize`` is on. So a DistantLight is ``directional`` at that
+        illuminance in lux (not normalized: times what its disk subtends, pi
+        sin^2 of half its angle), and a SphereLight a ``point`` -- a ``spot``
+        where the statement states a cone -- at its radiant intensity in
+        candela: its luminance times its projected area, pi r^2 (normalized,
+        a quarter of its intensity whatever its radius). A point
+        (:meth:`is_point`) has no surface to normalize by, so it is the
+        normalized sphere's limit as its radius goes to 0 -- a quarter of its
+        intensity whatever ``normalize`` says, the one finite answer, where
+        the literal definition gives a radius of 0 no light. A cone is glTF's two
+        half angles in radians: the outer the cone's angle (glTF holds none
+        past 90 degrees), the inner its hard part, ``angle * (1 - softness)``,
+        kept below the outer as glTF requires. The color is linear Rec.709
+        within 0 to 1: what passes 1 is folded into the intensity, and a
+        negative component (a color outside Rec.709) is no light.
+
+        What a punctual light has no place for is not in it: a sphere's
+        radius, the diffuse and specular multipliers, whether it casts
+        shadows.
+
+        Parameters:
+            statement: A light statement (a key left out is UsdLux's fallback).
+
+        Returns:
+            ``{"type", "color", "intensity"}`` and, for a spot, ``"spot"``
+            (``innerConeAngle``, ``outerConeAngle``); ``None`` for a light
+            with a surface, which no punctual light states (a RectLight, a
+            DiskLight, a CylinderLight), and for one of negative intensity,
+            which takes light away: a renderer's device that glTF, whose
+            intensity has a minimum of 0, has no form for. Not clamped to 0,
+            which would ship a light that does nothing in place of saying the
+            file's light is not there.
+
+        Example:
+            >>> LightStatement.punctual({"type": "SphereLight", "intensity": 4.0, "normalize": True})
+            {'type': 'point', 'color': [1.0, 1.0, 1.0], 'intensity': 1.0}
+        """
+        resolved = cls.resolved(dict(statement))
+        light_type = resolved["type"]
+        if light_type in cls.AREAS:
+            return None
+        level = float(resolved["intensity"]) * 2.0 ** float(resolved["exposure"])
+        if level < 0.0:  # a light that takes light away: glTF's intensity has a minimum of 0
+            return None
+        color = [float(c) for c in resolved["color"]]
+        if resolved["enableColorTemperature"]:
+            from pythontk.img_utils._img_utils import ImgUtils
+
+            warm = ImgUtils.blackbody_rgb(float(resolved["colorTemperature"]))
+            color = [c * w for c, w in zip(color, warm)]
+        color = [max(0.0, c) for c in color]
+        peak = max(color)
+        if peak > 1.0:
+            level, color = level * peak, [c / peak for c in color]
+        if light_type == "DistantLight":
+            if not resolved["normalize"]:
+                level *= math.pi * math.sin(math.radians(float(resolved["angle"])) / 2.0) ** 2
+            return {"type": "directional", "color": color, "intensity": level}
+        if resolved["normalize"] or cls.is_point(resolved):
+            level /= 4.0
+        else:
+            level *= math.pi * float(resolved["radius"]) ** 2
+        if "shaping:cone:angle" not in statement:
+            return {"type": "point", "color": color, "intensity": level}
+        angle = float(resolved["shaping:cone:angle"])
+        outer = math.radians(min(angle, cls.PUNCTUAL_WIDEST))
+        inner = math.radians(angle * (1.0 - float(resolved["shaping:cone:softness"])))
+        return {
+            "type": "spot",
+            "color": color,
+            "intensity": level,
+            "spot": {
+                "innerConeAngle": min(inner, outer * (1.0 - cls.PUNCTUAL_CONE_EDGE)),
+                "outerConeAngle": outer,
+            },
+        }
 
     @classmethod
     def validate(cls, data: Any) -> ValidationResult:

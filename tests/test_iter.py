@@ -377,6 +377,17 @@ class IterTest(BaseTestCase):
         """Test indices finding None values."""
         self.assertEqual(tuple(IterUtils.indices([None, 1, None], None)), (0, 2))
 
+    def test_map_at_changes_the_values_at_a_path_in_a_copy(self):
+        payload = {"objects": [{"name": "a", "n": 1}, {"name": "b"}, {}, 3], "name": "a"}
+        mapped = IterUtils.map_at(payload, ("objects", "*", "name"), str.upper)
+        self.assertEqual(mapped, {"objects": [{"name": "A", "n": 1}, {"name": "B"}, {}, 3], "name": "a"})
+        self.assertEqual(payload["objects"][0]["name"], "a", "the given structure is left as it was")
+        self.assertEqual(IterUtils.map_at({"a": ["x", "y"]}, ("a", "*"), str.upper), {"a": ["X", "Y"]})
+        # A step that does not apply finds nothing there, as values_at.
+        for path in (("absent",), ("objects", "name"), ("name", "*")):
+            self.assertIs(IterUtils.map_at(payload, path, str.upper), payload, path)
+        self.assertIsNone(IterUtils.map_at(None, ("a",), str.upper))
+
     def test_values_at_walks_keys_and_fans_out_over_lists(self):
         """One walker for a payload path (the scene records' node entries,
         FbxMedia's dependency fields). Added: 2026-11-01"""

@@ -25,10 +25,12 @@ The pure half of both DCC Scene Exporters, layered model -> planner -> hooks:
   (:class:`HierarchyBaselineStore`).
 - :mod:`~pythontk.core_utils.engines.scene_export.scene_exporter` is the
   exporter's orchestration shell (:class:`SceneExporterBase`: progress stream,
-  check override, run config) and
+  check override, run config),
+  :mod:`~pythontk.core_utils.engines.scene_export.scene_tasks` the tasks and
+  checks that name no host (:class:`SceneTasksBase`) and
   :mod:`~pythontk.core_utils.engines.scene_export.scene_data_sidecar` the
   scene-data sidecar's file format (:class:`SceneDataSidecarBase`); mayatk and
-  blendertk bind both to their host and override nothing: the sidecar's
+  blendertk bind each to their host and override nothing: the sidecar's
   ``HOST`` adapter (a :class:`SidecarHost`), the exporter's ``STORE`` (the
   host's :class:`SceneStoreBase`).
 

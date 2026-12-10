@@ -29,7 +29,7 @@ export const SHADOWS = Object.freeze({ key: 'shadows', version: 4, since: 'pytho
 /** The `articulation` record. @type {Readonly<GlbRecord>} */
 export const ARTICULATION = Object.freeze({ key: 'articulation', version: 2, since: '' });
 /** The `render_effects` record. @type {Readonly<GlbRecord>} */
-export const VISIBILITY = Object.freeze({ key: 'render_effects', version: 2, since: '' });
+export const VISIBILITY = Object.freeze({ key: 'render_effects', version: 3, since: 'pythontk 0.31.0' });
 /** The `rendering` record. @type {Readonly<GlbRecord>} */
 export const RENDERING = Object.freeze({ key: 'rendering', version: 1, since: '' });
 /** Every record a GLB carries on its data_export node (CARRIER).
@@ -44,27 +44,45 @@ export const RELEASED_LIGHTING = Object.freeze({ key: 'handoff', version: 3, sin
  * nothing reads (SceneRecords.RETIRED_BLOCKS): a file holding one is
  * re-exported. @type {ReadonlyArray<string>} */
 export const RETIRED_BLOCK_KEYS = Object.freeze(['animation_web', 'lightmap_web', 'shadow_web', 'articulation_web', 'scene_sidecar']);
-/** The node a GLB's records ride, each as JSON text in its extras: the
- * one named `name` at the root of the file's hierarchy, a converter's
- * root (`converterRoot`) standing for its children
- * (SceneRecords.glb_carrier). A file written before holds them in its
- * root extras. @type {Readonly<{name: string, converterRoot: string}>} */
-export const CARRIER = Object.freeze({ name: 'data_export', converterRoot: 'RootNode' });
+/** The nodes a GLB's records ride, each as JSON text in its extras:
+ * the scene's own, named `name` at the root of the file's hierarchy (a
+ * converter's root, `converterRoot`, standing for its children), wins
+ * record by record; any other node whose name, its namespace aside, is
+ * `name` alone or with the number an import adds (`number`, a RegExp
+ * source) is a module's, read where the scene's holds no such record,
+ * the first in node order (SceneStoreBase.reader_values). `since` is the
+ * release whose writer first put a GLB's records on these nodes, the
+ * cure named to a file written before, which no reader reads.
+ * @type {Readonly<{name: string, converterRoot: string, number: string, since: string}>} */
+export const CARRIER = Object.freeze({ name: 'data_export', converterRoot: 'RootNode', number: '[0-9]+|\\.[0-9]+', since: 'pythontk 0.30.0' });
 /**
  * The files the lightmaps record names (its maps, its probe and the probe's
  * highlight copies), those the shadows record names (each plane's horizon
  * map, silhouette and atlas) and the sounds the audio record's cues play
  * ride a GLB that carries the record, each as the bufferView whose glTF
- * `name` is the file's name. A reader joins the record's name to that view
- * by file name, both lower-cased (str.lower, toLowerCase); two views that
- * join one name hold neither. The bufferView's `extras.mimeType` states its
- * bytes -- the file itself where a glTF reader reads its format, else a web
- * encoding of it: an HDR lightmap as 8-bit sRGB (`image/png`, `image/webp`,
- * `image/ktx2`) whose decoded linear texels times `extras.scale` (a finite
- * positive number) are the map. An HDR probe or highlight copy rides as
- * OpenEXR (`image/x-exr`: RGB, half float); a file written before states
- * Radiance RGBE (`image/vnd.radiance`), which a reader still decodes. An FBX
- * embeds each file itself, under the same name.
+ * `name` is the file's name, in buffer 0 (the engine reader reads no other).
+ * A reader joins the record's name to that view by file name, ignoring case;
+ * two views that join one name hold neither. The bufferView's
+ * `extras.mimeType` states its bytes -- the file itself where a glTF reader
+ * reads its format, else a web encoding of it: an HDR lightmap as 8-bit sRGB
+ * (`image/png`, `image/webp`, `image/ktx2`) whose decoded linear texels
+ * times `extras.scale` (a finite positive number) are the map. That picture
+ * rides under the HDR map's own file name (the record's, an `.exr`) whatever
+ * its bytes, and a view holding the named file itself states no scale (the
+ * browser viewer binds it at 1); of those encodings the engine reader makes
+ * the map of a PNG alone, and reports a picture in another or under another
+ * name. An HDR probe or highlight copy rides as OpenEXR (`image/x-exr`: RGB,
+ * half float); a file written before states Radiance RGBE
+ * (`image/vnd.radiance`), which a reader still decodes. A sound states its
+ * media type by its extension (`audio/wav` .wav, `audio/aiff` .aif .aiff,
+ * `audio/mpeg` .mp3, `audio/ogg` .ogg, `audio/mp4` .m4a, `audio/flac`
+ * .flac). An FBX embeds each file itself, under the same name: an image as
+ * the `Content` of a Video object, a sound as that of an Audio object. The
+ * file's name is the last segment of the object's `RelativeFilename` (a
+ * Video) or of its `RelPath` property (an Audio), never the object's own
+ * name, and an object that only refers to a file another embeds holds no
+ * `Content`; a reader joins the record's name to it as to a view, and two
+ * objects whose files join one name hold neither, their bytes alike or not.
  * The fields are SceneRecords.GLB_MEDIA's, camel-cased.
  * @type {Readonly<{name: string, mimeType: string, scale: string, hdrWeb: ReadonlyArray<string>, exr: string, radiance: string}>}
  */
@@ -292,30 +310,29 @@ export const LIGHTMAP_UV_SET = 1;
 /* ------------ the `RenderEffectsRecord` block, declared in pythontk ------------ */
 
 /**
- * The `render_effects` record's payload: which nodes and materials carry an
- * animated effect, and the colors their curves scale.
+ * The `render_effects` record's payload: each channel's curve per take, and
+ * the settings those curves scale.
  * @typedef {object} RenderEffectsRecord
  * @property {number} version The record's schema version (SceneRecords.VISIBILITY.version).
- * @property {RenderEffectsTrack[]} tracks One per node that carries an animated effect.
- * @property {RenderEffectsMaterial[]} [materials] One per material whose emission is animated; absent when none is.
+ * @property {RenderEffectsTrack[]} tracks One per node whose effects have settings (a highlight's color stops).
+ * @property {RenderEffectsMaterial[]} [materials] One per material whose emission has settings; absent when none has.
+ * @property {RenderEffectsCurve[]} [curves] Each channel's curve, take by take in the order of the takes: a channel no take in play states is at rest (visibility 1, opacity 1, highlight 0, emission and tint the material's own).
  */
 
 /**
- * One node's effects: which channels its subtree carries, and the
- * highlight's color stops.
+ * One node's effect settings: the highlight's color stops. A node whose
+ * curves need no setting has no entry.
  * @typedef {object} RenderEffectsTrack
- * @property {string} node The node's name as its host names it: the join key to its curves (by the leaf after the last ':'). The node a curve plays on is its proxy's parent wherever the file carries the proxy; only a track with no proxy joins a node by this name, the exact name first, then the one node of its leaf, a tie never guessed.
- * @property {string[]} channels The channels the node carries, each a curve on the transport: 'visibility' (stepped: shown at 1, hidden at 0), 'opacity' (the subtree's materials' alpha, 0..1) and 'highlight' (an added glow, 0..1).
+ * @property {string} node The node's name as its host names it, as its curves' 'target' names it: a reader joins a node by it, the exact name first, then the one node of its leaf (after the last ':'), a tie never guessed.
  * @property {[number, number, number]} [highlight_color] The highlight's color at 1.0, linear RGB; absent for the default (white).
  * @property {[number, number, number]} [highlight_color_dim] The highlight's color at 0.0, linear RGB; absent for the default (black).
  */
 
 /**
- * One material whose emission is animated: the channels name it, each curve
- * rides the transport (a weight 0..1; a tint channel 0 or more).
+ * One material's emission settings: what its curves (a weight 0..1; a tint
+ * channel 0 or more) and its named states scale.
  * @typedef {object} RenderEffectsMaterial
  * @property {string} material The material's name, as the delivered material is named (the 'materials' record's entry); where an import drops the namespace, the name after the last ':' joins.
- * @property {string[]} channels The material's animated channels: 'emission', its emission's weight 0..1; 'tint_r', 'tint_g', 'tint_b', the tint its emission color is multiplied by (the three together, linear RGB).
  * @property {RenderEffectsState[]} [states] The emission's named states (a tint and a weight each), for a runtime that switches them by name; absent when it has none.
  * @property {[number, number, number]} [emission_color] The emission's color at weight 1, linear RGB; absent: the material's own emissive color.
  * @property {number} [emission_strength] The emission's strength at weight 1 (a multiplier of the color, above 1 for a glow brighter than white); absent: the material's own.
@@ -329,6 +346,16 @@ export const LIGHTMAP_UV_SET = 1;
  * @property {string} name The state's name, as a runtime switches to it.
  * @property {[number, number, number]} tint The color the material's emission color (or map) is multiplied by in this state, linear RGB; white keeps the material's own.
  * @property {number} weight The emission's weight in this state, 0..1 (0: off).
+ */
+
+/**
+ * One channel's curve in one take: its keys in seconds from the take's
+ * start, pinned at both of the take's ends.
+ * @typedef {object} RenderEffectsCurve
+ * @property {string} clip The take that plays it, as an audio cue names its clip: the file's take of that name, matched ignoring case; '' in a file with no shots, whose one take is the clip.
+ * @property {string} target What it animates: a node, as its host names it, for a node channel; a material, as the delivered material is named, for a material channel. Joined by name: the exact name first, then the one of its leaf (after the last ':'), a tie never guessed.
+ * @property {string} channel The channel: a node's 'visibility' (shown at 1, hidden at 0), 'opacity' (its subtree's materials' alpha, 0..1) or 'highlight' (an added glow, 0..1); a material's 'emission' (its emission's weight, 0..1) or 'tint_r', 'tint_g', 'tint_b' (the tint its emission color is multiplied by, linear RGB).
+ * @property {*[][]} keys [seconds from the take's start, value, interpolation] per key, in time order from 0: the interpolation, 'step' or 'linear', is the segment's after the key (the value held, or met linearly at the next key); two keys at one time are a jump. The first key is at 0 and the last at the take's end.
  */
 
 /* ------------ the `RenderingRecord` block, declared in pythontk ------------ */

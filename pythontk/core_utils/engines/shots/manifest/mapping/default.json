@@ -109,7 +109,7 @@
             "field": "columns.object_name_rule",
             "default": "legal",
             "choices": {
-                "legal": {"label": "Legal (Red_Door)", "tooltip": "Every non-alphanumeric becomes _, one for one -- the Maya and Qt name rule."},
+                "legal": {"label": "Legal (Red_Door)", "tooltip": "Every non-alphanumeric becomes _, one for one -- the name rule a DCC node and a Qt object share."},
                 "sanitized": {"label": "Sanitized (Red_Door)", "tooltip": "Each run of non-alphanumerics becomes one _, trailing ones dropped."},
                 "filename": {"label": "File-safe (Red Door)", "tooltip": "Only characters no file name may hold are removed; spaces stay."},
                 "keep": {"label": "As written (Red Door)", "tooltip": "The text as the doc spells it."}

@@ -29,7 +29,7 @@ With the identity anchor (``a.t = 0``, ``a.q = (0, 0, 0, 1)``) that is::
     translation = t + q . (tx, ty, tz)
 
 which is Maya's ``[R][JO][T]`` for a joint whose ``jointOrient`` is ``q`` --
-and, identically, the local TRS the FBX hop delivers (Unity folds the orient
+and, identically, the local TRS the FBX hop delivers (an engine folds the orient
 into ``localRotation``, FBX2glTF into the node's ``rotation``). The model takes
 that path for an identity anchor, so it poses, reads and solves such a rig bit
 for bit as it did before anchors (version 1). An anchor lets a part turn about
@@ -57,8 +57,8 @@ and back, and solves the state that brings a grabbed point to a target:
 Prior art for the anchor frame (CODE_STANDARD §15), weighed before it was
 declared: USD Physics joints state each body's joint frame as a point and an
 orientation in that body's space (``UsdPhysicsJoint`` ``localPos0`` /
-``localRot0``, ``localPos1`` / ``localRot1``), their axis named in it; Unity's
-``ArticulationBody`` the same (``anchorPosition`` / ``anchorRotation``, with
+``localRot0``, ``localPos1`` / ``localRot1``), their axis named in it; an engine's
+articulation body the same (``anchorPosition`` / ``anchorRotation``, with
 the parent's ``parentAnchorPosition`` / ``parentAnchorRotation``); glTF's
 ``KHR_physics_rigid_bodies`` (a draft) a joint's frames as nodes it connects.
 FBX has a pivot POINT (``RotationPivot`` / ``RotationOffset``) and pre- and
@@ -71,8 +71,8 @@ mass): what an importer of either fills one from (ArticulationBody stays a
 later door).
 
 Every runtime runs a PORT of this module and is pinned against it by golden
-cases (pythontk ``test_articulated_rig_web.py``, unitytk
-``test_articulated_rig_runtime.py``), so it is written to port: plain
+cases (pythontk ``test_articulated_rig_web.py``, and each
+port's own runtime test), so it is written to port: plain
 3-vectors and ``(x, y, z, w)`` quaternions, one 3 x 3 solve, no numpy. A
 constant or a step changed here is a change in every port.
 """
@@ -245,7 +245,7 @@ class ArticulationModel(_ArticulationModelInternal):
     ``grab`` is the runtimes' business and read here only by
     :meth:`from_record`. A rig is the shape the record declares
     (``ArticulationRig``) or no rig: what it leaves out is not defaulted, so
-    this reference and every runtime (unitytk's C# model refuses the same)
+    this reference and every runtime (the C# port refuses the same)
     pose one rig alike. A rig handed without its ``grab`` -- the hosts' IK
     solvers build the model from a rig's joints alone -- is read as grabbing
     nothing: the model reads no grab.

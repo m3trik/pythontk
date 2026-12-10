@@ -91,7 +91,7 @@ class TestPbr(unittest.TestCase):
     def test_an_opacity_colour_reads_as_its_channels_mean(self):
         """The one opacity rule, in the model: a color's channels' mean
         (the hosts' producers and the record-less FBX read each wrote it, and
-        the Unity importer took the lowest channel). Added: 2026-10-31"""
+        an engine's importer took the lowest channel). Added: 2026-10-31"""
         tinted = MaterialFamilies.entry("pbr", "a", {"opacity": (0.25, 0.5, 0.75)})
         self.assertEqual(round(tinted["baseColorFactor"][3], 6), 0.5)
         self.assertEqual(tinted["alphaMode"], "BLEND")
@@ -1073,6 +1073,36 @@ class TestLocate(unittest.TestCase):
         })
         self.assertEqual(missing, ["twin.png", "gone.png"])
         self.assertEqual(twins, {"twin.png": 2})
+
+    def test_a_statements_path_is_the_last_resort_and_never_a_guess(self):
+        """The latest write's statements give a map's path: it answers a name
+        nothing else found, a tie under the walk root included, and no name
+        two statements give two files. Added: 2026-12-09"""
+        from pythontk.core_utils.engines.scene_export.export_snapshot import ExportContext
+
+        root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, root, True)
+        paths = {}
+        for rel in ("w/a/twin.png", "w/b/twin.png", "w/x/two.png", "w/y/two.png", "far/twin.png", "far/lone.png"):
+            paths[rel] = os.path.join(root, rel)
+            os.makedirs(os.path.dirname(paths[rel]), exist_ok=True)
+            with open(paths[rel], "wb") as fh:
+                fh.write(b"x")
+        MaterialFamilies.export_record(
+            ExportContext(),
+            [
+                MaterialFamilies.entry("pbr", "A", {}, {"baseColor": paths["far/twin.png"], "normal": paths["w/x/two.png"]}),
+                MaterialFamilies.entry("pbr", "B", {}, {"baseColor": paths["far/lone.png"], "normal": paths["w/y/two.png"]}),
+            ],
+            lambda: [],
+            pack=MaterialFamilies.pack_metallic_roughness,
+        )
+        found, missing, twins = MaterialFamilies.locate(
+            ["twin.png", "lone.png", "two.png"], [], os.path.join(root, "w")
+        )
+        self.assertEqual(found["lone.png"], paths["far/lone.png"])
+        self.assertEqual(found["twin.png"], paths["far/twin.png"], "the statement breaks the tie")
+        self.assertEqual((missing, twins), (["two.png"], {"two.png": 2}))
 
 
 class TestFromGltf(unittest.TestCase):

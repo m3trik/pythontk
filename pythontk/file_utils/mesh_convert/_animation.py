@@ -115,13 +115,13 @@ class _Animation:
 
         Every take a shot names (:meth:`_shot_takes`) -- FBX2glTF writes
         none for a take that holds still, glTF forbidding an empty clip --
-        and every clip a build's overlay states
-        (``MeshConvert.take_preview_curves``: an animation-off push names the
-        takes an animated one would split): one empty clip per name in
+        and every clip a record's curves play in that the file lacks
+        (``_Visibility.record_clips``: a write with no animation carries
+        none): one empty clip per name in
         *names* the file lacks, each placed among the clips it has in
         *names*' order (after the clip of the name before it), so the page
         lists the takes in take order. ``None`` gives a clip-less file the one
-        clip a file with no shots carries, for a preview's curves.
+        clip a file with no shots carries, for a record's curves.
         :meth:`_hold_take_spans` holds a clip to its take's end;
         :meth:`prune_glb_animations` drops one that stays hollow.
 
@@ -168,8 +168,8 @@ class _Animation:
     def take_clip_spans(self, fbx: Any, bake_fps: Optional[float] = None) -> Dict[str, float]:
         """``{take: seconds}`` each take's clip must span from its t=0, in take
         order: from where FBX2glTF puts the clip's t=0 -- the take's first key
-        over all its curves, floored to the bake grid (*bake_fps*), as
-        ``MeshConvert.render_effect_curves`` places its curves; the window's
+        over all its curves, floored to the bake grid (*bake_fps*), where the
+        record's curves are shifted to (``_Fbx2Gltf._clip_offsets``); the window's
         start for a take that keys nothing -- to the end of the window the
         take declares (``FbxFile.take_windows``, the span
         ``FbxMedia.fit_take_windows`` writes). ``{}`` for a file that declares
@@ -204,11 +204,11 @@ class _Animation:
         if not isinstance(record, dict):
             return []
         clips = {
-            str(s["clip"]).casefold()
+            str(s["clip"]).lower()
             for s in record.get("shots") or ()
             if isinstance(s, dict) and s.get("clip")
         }
-        return [take for take in takes if take.casefold() in clips]
+        return [take for take in takes if take.lower() in clips]
 
     #: A hold's paths, in the order one is taken: the first the clip leaves
     #: free on its node, with glTF's rest for it. Translation first -- a
@@ -243,7 +243,7 @@ class _Animation:
         for animation in gltf.get("animations") or []:
             by_name.setdefault(str(animation.get("name") or ""), animation)
         roots = self._hold_roots(gltf)
-        still = {str(name).casefold() for name in shots}
+        still = {str(name).lower() for name in shots}
         batch = _SamplerBatch()
         planned = []
         unheld = []
@@ -251,7 +251,7 @@ class _Animation:
             clip = by_name.get(name)
             if clip is None:
                 continue
-            if not clip.get("channels") and name.casefold() not in still:
+            if not clip.get("channels") and name.lower() not in still:
                 continue
             end = self._animation_time_span(edit, clip)[1]
             if end is not None and end >= seconds - 1e-6:
@@ -665,13 +665,13 @@ class _Animation:
             ``[(old name, new name)]`` for each animation renamed.
         """
         held = {a.get("name") for a in animations if isinstance(a.get("name"), str)}
-        folded = {clip.casefold(): clip for clip in clips}
+        folded = {clip.lower(): clip for clip in clips}
         renamed: List[Tuple[str, str]] = []
         for animation in animations:
             name = animation.get("name")
             if not isinstance(name, str) or name in clips:
                 continue
-            clip = folded.get(name.casefold())
+            clip = folded.get(name.lower())
             if clip is None or clip in held:
                 continue
             animation["name"] = clip

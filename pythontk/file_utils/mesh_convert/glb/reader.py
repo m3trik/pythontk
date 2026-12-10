@@ -15,10 +15,15 @@ world positions to under 2 mm across a 2,480-node assembly, and caught a
 7.5 cm export defect the DCC's own log never mentioned.
 """
 
+import math
 import struct
-from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple, Union
+from bisect import bisect_left
+from collections import Counter
+from functools import partial
+from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence, Tuple, Union
 
-from pythontk.file_utils.mesh_convert.glb.edit import GlbEdit
+from pythontk.file_utils.mesh_convert._take_setups import Take, TakeSetups
+from pythontk.file_utils.mesh_convert.glb.edit import GlbEdit, Track
 from pythontk.math_utils.quaternion import Quaternion
 
 
@@ -98,6 +103,42 @@ class _GlbReaderInternal:
             last -= 1
         return (first, last) if first < last else None
 
+    @staticmethod
+    def _sampler(
+        times: Sequence[float],
+        values: Sequence[Tuple[float, ...]],
+        interpolation: str,
+        path: str,
+    ) -> Callable[[float], Tuple[float, ...]]:
+        """The channel of *path* as a function of time in seconds: one value a
+        key (a cubic spline's value row), as :meth:`GlbReader.sample` reads
+        it."""
+
+        def at(time: float) -> Tuple[float, ...]:
+            if time <= times[0]:
+                return tuple(values[0])
+            if time >= times[-1]:
+                return tuple(values[-1])
+            hi = bisect_left(times, time)
+            # Key times are stored as float32 while callers compute *time* in
+            # double (``(frame - zero) / fps``), so a sample landing exactly ON
+            # a key can fall a few ULPs short of it -- measured at 6.4e-08 s for
+            # frame 356 of a 30 fps clip. An exact compare then holds the
+            # PREVIOUS key, which on a STEP channel (how visibility ships, as
+            # zero-scale keys) reads as a one-frame pop that is not in the file.
+            # The tolerance is relative because float32 keeps ~7 significant
+            # digits, so the absolute error grows with the clip length.
+            on_key = abs(times[hi] - time) <= 1e-6 + abs(time) * 1e-6
+            if on_key or interpolation == "STEP":
+                return tuple(values[hi if on_key else hi - 1])
+            lo = hi - 1
+            u = (time - times[lo]) / (times[hi] - times[lo])
+            if path == "rotation":
+                return Quaternion.slerp(values[lo], values[hi], u)
+            return tuple(a + (b - a) * u for a, b in zip(values[lo], values[hi]))
+
+        return at
+
     # ---- matrix math ------------------------------------------------------
     #
     # Convention: a matrix is four row-lists, world = local x parentWorld,
@@ -152,6 +193,9 @@ class GlbReader(_GlbReaderInternal):
         (-0.554, 1.054, 2.174)
     """
 
+    #: What a take moves of a node: its transform, and its presence.
+    TAKE_PATHS = ("translation", "rotation", "scale", "visible")
+
     def __init__(self, edit: "GlbEdit"):
         """Wrap an already-open :class:`GlbEdit` session.
 
@@ -165,6 +209,7 @@ class GlbReader(_GlbReaderInternal):
         self.path: Optional[str] = getattr(edit, "path", None)
         self._parents: Optional[Dict[int, int]] = None
         self._names: Optional[Dict[str, int]] = None
+        self._repeats: Optional[Counter] = None
 
     @classmethod
     def load(cls, path: str) -> "GlbReader":
@@ -294,20 +339,19 @@ class GlbReader(_GlbReaderInternal):
         so it is safe on a file whose geometry never loads.
         """
         out: Dict[str, Tuple[float, float, int]] = {}
-        accessors = self.gltf.get("accessors") or []
         for i, anim in enumerate(self.gltf.get("animations") or []):
-            lows: List[float] = []
-            highs: List[float] = []
-            for sampler in anim.get("samplers") or []:
-                acc = accessors[sampler["input"]] if "input" in sampler else {}
-                if acc.get("min"):
-                    lows.append(acc["min"][0])
-                if acc.get("max"):
-                    highs.append(acc["max"][0])
-            low = min(lows) if lows else 0.0
-            high = max(highs) if highs else 0.0
+            low, high = self._span(anim)
             out[anim.get("name") or str(i)] = (low, high, round(high * fps))
         return out
+
+    def _span(self, anim: Dict[str, Any]) -> Tuple[float, float]:
+        """*anim*'s first and last key times, in seconds, as its inputs state
+        them."""
+        accessors = self.gltf.get("accessors") or []
+        inputs = [accessors[s["input"]] for s in anim.get("samplers") or [] if "input" in s]
+        lows = [a["min"][0] for a in inputs if a.get("min")]
+        highs = [a["max"][0] for a in inputs if a.get("max")]
+        return min(lows, default=0.0), max(highs, default=0.0)
 
     def motion_span(
         self, key: Union[int, str], tolerance: float = 1e-3
@@ -430,31 +474,138 @@ class GlbReader(_GlbReaderInternal):
                 values = values[1::3]
             if len(values) != len(flat):
                 return None
-            if time <= flat[0]:
-                return tuple(values[0])
-            if time >= flat[-1]:
-                return tuple(values[-1])
-            hi = 0
-            while flat[hi] < time:
-                hi += 1
-            # Key times are stored as float32 while callers compute *time* in
-            # double (``(frame - zero) / fps``), so a sample landing exactly ON
-            # a key can fall a few ULPs short of it -- measured at 6.4e-08 s for
-            # frame 356 of a 30 fps clip. An exact compare then holds the
-            # PREVIOUS key, which on a STEP channel (how visibility ships, as
-            # zero-scale keys) reads as a one-frame pop that is not in the file.
-            # The tolerance is relative because float32 keeps ~7 significant
-            # digits, so the absolute error grows with the clip length.
-            on_key = abs(flat[hi] - time) <= 1e-6 + abs(time) * 1e-6
-            if on_key or interpolation == "STEP":
-                at = hi if on_key else hi - 1
-                return tuple(values[at])
-            lo = hi - 1
-            u = (time - flat[lo]) / (flat[hi] - flat[lo])
-            if path == "rotation":
-                return Quaternion.slerp(values[lo], values[hi], u)
-            return tuple(a + (b - a) * u for a, b in zip(values[lo], values[hi]))
+            return self._sampler(flat, values, interpolation, path)(time)
         return None
+
+    # ---- takes ------------------------------------------------------------
+
+    def _clip_tracks(self, anim: Dict[str, Any]) -> Dict[Tuple[int, str], Track]:
+        """*anim*'s channels of a node's transform and presence, as ``{(node,
+        path): (times, values, interpolation)}``: *path* ``translation``,
+        ``rotation``, ``scale`` (a presence gate's left out) or ``visible``."""
+        nodes = self.gltf.get("nodes") or []
+        samplers = anim.get("samplers") or []
+        tracks: Dict[Tuple[int, str], Track] = {}
+        for channel in anim.get("channels") or []:
+            target = channel.get("target") or {}
+            node, path = target.get("node"), target.get("path")
+            if path == "pointer":
+                node, path = GlbEdit.shown_node(target), "visible"
+            if not isinstance(node, int) or not 0 <= node < len(nodes) or path not in self.TAKE_PATHS:
+                continue
+            sampler = samplers[channel.get("sampler", 0)]
+            times, values = self.accessor(sampler.get("input")), self.accessor(sampler.get("output"))
+            interpolation = str(sampler.get("interpolation") or "LINEAR")
+            rows = self._sampler_frames(times, values, interpolation) if times and values else None
+            if rows is None:
+                raise ValueError(f"{anim.get('name') or 'a clip'}: the {path} keys of {self.label(node)} cannot be read")
+            tracks[(node, path)] = ([t[0] for t in times], rows, interpolation)
+        return {
+            (node, path): track
+            for (node, path), track in tracks.items()
+            if path != "scale" or not GlbEdit.is_presence_gate(nodes[node], track, tracks.get((node, "visible")))
+        }
+
+    def label(self, node: int) -> str:
+        """The name node *node* is told by: its own, ``name#index`` where more
+        than one node carries it."""
+        name = (self.gltf.get("nodes") or [])[node].get("name") or str(node)
+        if self._repeats is None:
+            self._repeats = Counter(n.get("name") for n in self.gltf.get("nodes") or [])
+        return f"{name}#{node}" if self._repeats[name] > 1 else name
+
+    def moving_nodes(self, key: Union[int, str], tolerance: float = 1e-5) -> List[int]:
+        """The nodes a clip moves, shows or hides: each with a keyed transform,
+        or ``KHR_node_visibility``, whose values differ.
+
+        Parameters:
+            key: Animation index or clip name.
+            tolerance: Below this a value did not change: meters of the world
+                for a translation, else a component's own.
+
+        Raises:
+            ValueError: A channel's keys cannot be read.
+        """
+
+        def signed(values: Sequence[Sequence[float]]) -> List[Sequence[float]]:
+            """Turns by the quaternion on the first one's side: one and its
+            negative are the same rotation."""
+            first = values[0]
+            return [q if sum(a * b for a, b in zip(q, first)) >= 0.0 else [-v for v in q] for q in values]
+
+        found = [
+            node
+            for (node, path), (_times, values, _held) in self._clip_tracks(self.animation(key) or {}).items()
+            if any(
+                (max(column) - min(column)) * self._meters(node, path) > tolerance
+                for column in zip(*(signed(values) if path == "rotation" else values))
+            )
+        ]
+        return list(dict.fromkeys(found))
+
+    def _meters(self, node: int, path: str) -> float:
+        """What a unit of *node*'s *path* is in the world, at rest: a
+        translation's the scale of what it stands under, in meters; 1 of any
+        other."""
+        above = self.parent_of(node) if path == "translation" else None
+        if above is None:
+            return 1.0
+        return max(math.hypot(*row[:3]) for row in self.world_matrix(above)[:3])
+
+    def take_setup_jumps(self, fps: float = 30.0, hold: float = 1.0, tolerance: float = 1e-3) -> List[Dict[str, Any]]:
+        """The clips that end on the NEXT clip's setup, as
+        :meth:`FbxFile.take_setup_jumps` says it of an FBX's takes: the clips
+        in the file's order, a node the next clip leaves alone starting it at
+        rest.
+
+        Parameters:
+            fps: The rate the clips were keyed at (the ``animation`` record's).
+            hold: The longest a jumped-to pose may show, in seconds, and still
+                be read as the next clip's setup.
+            tolerance: Below this, in centimeters, degrees or scale, a value
+                did not change.
+
+        Returns:
+            One ``{take, next, target, frame, shown, properties}`` per clip and
+            node: *target* the node's :meth:`label`, *frame* counted from the
+            clip's start, *properties* ``translation`` / ``rotation`` /
+            ``scale``.
+
+        Raises:
+            ValueError: *hold* is negative, or a channel's keys cannot be read.
+        """
+        if hold < 0:
+            raise ValueError(f"hold is a duration in seconds, got {hold}")
+        nodes = self.gltf.get("nodes") or []
+        animations = self.gltf.get("animations") or []
+        tracks = [
+            {key: track for key, track in self._clip_tracks(anim).items() if key[1] != "visible"} for anim in animations
+        ]
+        used = sorted({key for clip in tracks for key in clip})
+        units = {(self.label(node), path): self._meters(node, path) for node, path in used}
+        rest = {"translation": (0.0, 0.0, 0.0), "rotation": (0.0, 0.0, 0.0, 1.0), "scale": (1.0, 1.0, 1.0)}
+
+        def framed(index: int) -> Take:
+            channels = {}
+            for node, path in used:
+                track = tracks[index].get((node, path))
+                if track is None:
+                    value = tuple(nodes[node].get(path) or rest[path])
+                    read = partial(lambda held, _frame: held, value)
+                else:
+                    sample = self._sampler(*track, path)
+                    read = partial(lambda at, frame: at(frame / fps), sample)
+                channels[(self.label(node), path, "")] = read
+            return Take(self.animations()[index], int(round(self._span(animations[index])[1] * fps)), channels)
+
+        def differs(channel, a, b) -> bool:
+            if channel[1] == "rotation":
+                turn = Quaternion.multiply(a, Quaternion.conjugate(b))
+                return math.degrees(2.0 * math.asin(min(1.0, math.hypot(*turn[:3])))) > tolerance
+            unit = units[channel[:2]] * (100.0 if channel[1] == "translation" else 1.0)
+            return any(abs(x - y) * unit > tolerance for x, y in zip(a, b))
+
+        return TakeSetups.jumps([framed(i) for i in range(len(animations))], int(round(hold * fps)), differs)
 
     def nan_findings(self, huge: float = 1e7, deep: bool = False) -> List[str]:
         """Animation outputs that are NaN or beyond *huge* world units.

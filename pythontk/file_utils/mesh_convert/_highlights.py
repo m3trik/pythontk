@@ -58,7 +58,7 @@ fifth.
 import logging
 import math
 import os
-from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
 import numpy as np
 
@@ -431,35 +431,19 @@ class _Highlights:
         logger: Optional[logging.Logger] = None,
     ) -> List[str]:
         from pythontk.file_utils.mesh_convert.fbx_media import FbxMedia
-        from pythontk.file_utils.temp_artifacts import TempArtifacts
 
         log = logger or logging.getLogger(__name__)
         drawn_lights = self._mc.drawn_lights(lights)
         if not drawn_lights:
             return []  # nothing to draw: the record is not read
-        spec = SceneRecords.LIGHTMAPS
-        key = spec.key
+        key = SceneRecords.LIGHTMAPS.key
         try:
             record = FbxMedia.record(fbx, key)
         except (OSError, ValueError) as error:
             log.warning("FBX highlight copies: %s not read (%s).", fbx, error)
             return []
-        record, refusal = SceneRecords.accepted(spec, record, shape=False)
-        if refusal:
-            log.warning("%s: %s", os.path.basename(fbx), refusal)
-            return []
-        if not self._wants_highlights(record, drawn_lights):
-            return []
-        dirs = [d for d in search_dirs if d]
-        dirs.append(os.path.dirname(os.path.abspath(fbx)))
-        store = TempArtifacts("fbx_highlights", policy="scoped")
-        try:
-            source = glb
-            if source is None:
-                source = self._fbx_geometry(fbx, store)
-            drawn = self._deliverable_probes(source, record, drawn_lights, dirs, log)
-            if not drawn:
-                return []
+
+        def ship(drawn: Dict[str, Any], store: Any) -> None:
             files = []
             for name, data in drawn["files"]:
                 path = os.path.join(store.dir_path(), name)
@@ -467,30 +451,104 @@ class _Highlights:
                     fh.write(data)
                 files.append((name, path))
             FbxMedia.set_record(fbx, key, drawn["record"], files=files)
+
+        drawn = self._draw_deliverable(
+            "FBX", fbx, record, drawn_lights, lambda store: glb or self._fbx_geometry(fbx, store), search_dirs, log, ship
+        )
+        return [name for name, _data in drawn["files"]] if drawn else []
+
+    def usd_highlight_probes(
+        self,
+        usd_path: str,
+        record: Any,
+        *,
+        lights: Optional[Sequence[Mapping[str, Any]]] = None,
+        search_dirs: Sequence[str] = (),
+        logger: Optional[logging.Logger] = None,
+    ) -> Optional[Dict[str, Any]]:
+        from pythontk.file_utils.mesh_convert._usd2glb import _UsdToGlb
+
+        log = logger or logging.getLogger(__name__)
+        drawn_lights = self._mc.drawn_lights(lights)
+        if not drawn_lights:
+            return None
+
+        def geometry(store: Any) -> str:
+            return _UsdToGlb.still(self._mc, usd_path, os.path.join(store.dir_path(), "highlights.glb"))
+
+        return self._draw_deliverable("USD", usd_path, record, drawn_lights, geometry, search_dirs, log)
+
+    def _draw_deliverable(
+        self,
+        kind: str,
+        source: str,
+        record: Any,
+        lights: Sequence[Dict[str, Any]],
+        geometry: Callable[[Any], str],
+        search_dirs: Sequence[str],
+        log: logging.Logger,
+        ship: Optional[Callable[[Dict[str, Any], Any], None]] = None,
+    ) -> Optional[Dict[str, Any]]:
+        """What a deliverable's highlight pass does whatever its format
+        (*kind*): the ``lightmaps`` *record* of the file at *source* checked
+        (:meth:`_wants_highlights`), *lights* (:meth:`drawn_lights`' form)
+        drawn (:meth:`_deliverable_probes`) for the GLB *geometry* names,
+        handed the pass's scoped store, then *ship* what was drawn. Said, and
+        never the deliverable's cost: ``None`` where nothing was drawn or a
+        step failed, which is warned."""
+        from pythontk.file_utils.temp_artifacts import TempArtifacts
+
+        record, refusal = SceneRecords.accepted(SceneRecords.LIGHTMAPS, record, shape=False)
+        if refusal:
+            log.warning("%s: %s", os.path.basename(source), refusal)
+            return None
+        if not self._wants_highlights(record, lights):
+            return None
+        dirs = [d for d in search_dirs if d]
+        dirs.append(os.path.dirname(os.path.abspath(source)))
+        store = TempArtifacts(f"{kind.lower()}_highlights", policy="scoped")
+        try:
+            drawn = self._deliverable_probes(geometry(store), record, lights, dirs, log)
+            if not drawn:
+                return None
+            if ship is not None:
+                ship(drawn, store)
         except Exception as error:  # noqa: BLE001 -- never the deliverable's cost
-            log.warning("FBX highlight copies not shipped: %s", error)
-            log.debug("FBX highlight copies failed.", exc_info=True)
-            return []
+            log.warning("%s highlight copies not shipped: %s", kind, error)
+            log.debug("%s highlight copies failed.", kind, exc_info=True)
+            return None
         finally:
             store.cleanup()
         probe = drawn["record"]["probe"]
         copies = probe.get("highlights") or []
         log.info(
-            "FBX probe highlights: %d light(s) drawn into %s and %d complete "
+            "%s probe highlights: %d light(s) drawn into %s and %d complete "
             "copy(ies) (%s).",
+            kind,
             drawn["lights"],
             probe["map"],
             len(copies),
             ", ".join(f"{len(c['objects'])} object(s)" for c in copies) or "none",
         )
-        return [name for name, _data in drawn["files"]]
+        return drawn
 
     def _fbx_geometry(self, fbx: str, store) -> str:
         """A GLB of *fbx*'s scene at rest (:meth:`_fbx_static_scene`), built
-        into *store* the way a GLB export builds one, less its lightmap pass:
-        the geometry the copies are drawn for, which the record's files do
-        not change."""
+        into *store* the way a GLB export builds one, less its lightmap pass
+        and its cues: the geometry the copies are drawn for, which the
+        record's files do not change."""
         source = self._mc._fbx_static_scene(fbx, store)
+        # No cue to play in it: the sound pass would warn that the sounds
+        # ride no bufferView of a file nobody receives (an FBX export runs
+        # this before its own pass embeds them).
+        overlay: Dict[str, Any] = {SceneRecords.AUDIO.key: None}
+        if source != fbx:
+            # A copy without its takes has no shots to cut: the clip pass
+            # would warn that the export was written with animation off.
+            overlay[SceneRecords.SHOTS.key] = None
+        # No light in it (the copies are drawn for the export's own, in
+        # memory), and its report is dropped: what it leaves out reaches
+        # no file anyone receives.
         return self._mc.fbx_to_glb(
             source,
             os.path.join(store.dir_path(), "highlights.glb"),
@@ -498,9 +556,9 @@ class _Highlights:
             auto_install=False,
             prompt=False,
             lightmaps=False,
-            # A copy without its takes has no shots to cut: the clip pass
-            # would warn that the export was written with animation off.
-            data_export={SceneRecords.SHOTS.key: None} if source != fbx else None,
+            data_export=overlay,
+            strip_lights=True,
+            report={},
         )
 
     def _wants_highlights(self, record: Any, lights: Optional[Sequence[Dict[str, Any]]]) -> bool:
@@ -804,24 +862,32 @@ class _Highlights:
 
     def _highlight_eye(self, edit) -> Optional[List[float]]:
         """The start camera's world position (:attr:`HIGHLIGHT_EYE_NODE`, a
-        namespaced one too), or ``None``."""
+        namespaced one too), or ``None``: its node found by the format's one
+        rule (``_Media.resolve_node``). A tie -- several nodes of the name, or
+        of its leaf -- is never guessed: no eye, said in the log."""
         from pythontk.file_utils.mesh_convert.glb.reader import GlbReader
 
         name = self._mc.HIGHLIGHT_EYE_NODE
-        nodes = edit.gltf.get("nodes") or []
-        index = next(
-            (i for i, n in enumerate(nodes) if n.get("name") == name),
-            next(
-                (
-                    i
-                    for i, n in enumerate(nodes)
-                    if str(n.get("name") or "").rsplit(":", 1)[-1] == name
-                ),
-                None,
-            ),
-        )
-        if index is None:
+        media = self._mc._media
+        by_name, leaves, _users, _lineage = media.node_index(edit.gltf, meshes=False)
+        found, status, tied = media.resolve_node(name, by_name, leaves)
+        if not found:
+            if status == "ambiguous":
+                logger.warning(
+                    "Highlights: no eye is taken from %s, which share the name %s.",
+                    ", ".join(tied),
+                    name,
+                )
             return None
+        if len(found) > 1:
+            logger.warning(
+                "Highlights: no eye is taken from the %d nodes named %s.",
+                len(found),
+                found[0].get("name"),
+            )
+            return None
+        nodes = edit.gltf.get("nodes") or []
+        index = next(i for i, node in enumerate(nodes) if node is found[0])
         position = GlbReader(edit).world_position(index)
         return list(position) if position else None
 

@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { locomotion } from './locomotion.js';
 import { current, frameCamera } from './model.js';
+import { indexNames, resolveName } from './resolve.js';
 import { rig } from './rig.js';
 import { camera, controls, DEFAULT_FOV, GRID_BOX, settleView } from './scene.js';
 import { surfaces } from './surfaces.js';
@@ -12,25 +13,73 @@ import { surfaces } from './surfaces.js';
 // it looks (stepStart). Where the viewer goes from there is locomotion's
 // business; with locomotion off, they stay.
 
-export let startNode = null;  // the current model's start node, or null
+// The current model's start: its start node's own camera (ownCamera), else
+// the node itself; null without one.
+export let startNode = null;
 // The name the server says views start at (`manifest.userPos`); null: none.
 let startName = null;
 
-// Matched on the name the file carries rather than three.js's sanitised copy,
-// which drops the ':' a Maya namespace hangs on; a namespaced one
-// ("set:user_pos") answers when no node has the name exactly. Null when the
-// model has none.
-function findStartNode(root, name) {
-  if (!root || !name) return null;
-  let exact = null;
-  let spaced = null;
-  root.traverse((node) => {
-    const own = node.userData.name ?? node.name;
-    if (exact || typeof own !== 'string') return;
-    if (own === name) exact = node;
-    else if (!spaced && own.slice(own.lastIndexOf(':') + 1) === name) spaced = node;
+// What the FBX conversion names the child a camera rides when its node holds
+// a child or a rotation key, after the node (`_Fbx2Gltf.CAMERA_SUFFIX`): turned
+// to glTF's axes, so the node keeps its own transform, children and keys.
+// Numbered past a name the file already has: `_camera2`, `_camera3`...
+const CAMERA_SUFFIX = '_camera';
+const NUMBERED = /^(?:[2-9]|[1-9]\d+)?$/;
+
+const nameOf = (node) => node.userData.name ?? node.name;
+
+// A node's own camera: itself when it is one, else the child the conversion
+// moved it onto -- a camera named the node's name plus CAMERA_SUFFIX, maybe
+// numbered, and no other camera below. The node itself when it has neither: a
+// start that places only the headset.
+function ownCamera(node) {
+  if (!node || node.isCamera) return node;
+  const held = `${nameOf(node)}${CAMERA_SUFFIX}`;
+  const child = node.children.find((c) => {
+    const own = nameOf(c);
+    return c.isCamera && typeof own === 'string' && own.startsWith(held) && NUMBERED.test(own.slice(held.length));
   });
-  return exact || spaced;
+  return child ?? node;
+}
+
+// Matched on the name the file carries rather than three.js's sanitised copy,
+// which drops the ':' a Maya namespace hangs on, by the one rule every reader
+// binds a name by (resolveName): a namespaced one ("set:user_pos") answers
+// when no node has the name exactly. A tie -- several nodes of the name, or
+// of its leaf -- is never guessed: no start, and an issue into *issues*
+// (tieIssue). Its own camera (ownCamera) is the start. Null when the model
+// has none.
+function findStartNode(root, name, issues) {
+  if (!root || !name) return null;
+  const nodes = [];
+  root.traverse((node) => nodes.push(node));
+  const index = indexNames(nodes, nameOf);
+  const found = resolveName(index, name);
+  if (found.nodes?.length === 1) return ownCamera(found.nodes[0]);
+  const tied = found.nodes || found.leaves.flatMap((leaf) => index.byName.get(leaf) || []);
+  if (tied.length) issues.push(tieIssue(root, name, tied));
+  return null;
+}
+
+// The issue of a start *name* the *tied* nodes of *root* answer alike: each
+// named, after the part it is in when the model is several (parts.js), whose
+// names are unique within a file alone.
+function tieIssue(root, name, tied) {
+  const several = (root.userData.parts?.length ?? 0) > 1;
+  const partOf = (node) => {
+    for (let up = node; up && up !== root; up = up.parent) {
+      if (typeof up.userData.part === 'string') return up.userData.part;
+    }
+    return null;
+  };
+  return {
+    level: 'warning',
+    text: `no view starts at ${name}: ${tied.length} nodes answer it alike`,
+    names: tied.map((node) => {
+      const part = several ? partOf(node) : null;
+      return part ? `${part}: ${nameOf(node)}` : nameOf(node);
+    }),
+  };
 }
 
 const viewRay = new THREE.Raycaster();
@@ -40,8 +89,8 @@ const viewRay = new THREE.Raycaster();
 // way it looks, and its HORIZONTAL field of view -- the one Maya (film gate
 // fill) and Blender (sensor fit auto) both hold for a landscape frame, and the
 // one the file keeps faithfully (the vertical it stores assumes the sensor's
-// 3:2, not the render's aspect; the clip planes arrive in the wrong units and
-// are not used). The orbit then turns about what the camera looks at. A start
+// 3:2, not the render's aspect; its clip planes are not used: the view's own
+// fit the model). The orbit then turns about what the camera looks at. A start
 // node that is not a camera places only the headset: a marker on the floor is
 // no place to put an eye.
 export function homeView() {
@@ -144,19 +193,23 @@ export function recenter() {
   if (!locomotion.enabled || atStart()) returnToStart();
 }
 
-// The current model's start node, found again -- a load's, once its model is
-// laid out.
-export function findStart() {
-  startNode = findStartNode(current, startName);
+// The current model's start node, found again -- a load's, *issues* its
+// issues, which a tie joins.
+export function findStart(issues) {
+  startNode = findStartNode(current, startName, issues);
 }
 
 // The server's start name (`manifest.userPos`). Live: a new name finds its node
 // for the NEXT session without a publish, while the desktop view and a session
-// under way stay where they are.
+// under way stay where they are. No load is under way to report a tie: the
+// console says it.
 export function setStartName(name) {
   if (name === startName) return;
   startName = name;
-  if (current) startNode = findStartNode(current, startName);
+  if (!current) return;
+  const issues = [];
+  startNode = findStartNode(current, startName, issues);
+  for (const issue of issues) console.warn(`preview: ${issue.text}: ${issue.names.join(', ')}`);
 }
 
 // A session begins: its start is due on its first frame with a head.

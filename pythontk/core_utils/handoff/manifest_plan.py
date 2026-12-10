@@ -3,7 +3,7 @@
 """Ordered, gated replay of the steps a hand-off manifest asks for.
 
 A conversion payload (an FBX or USD intermediate) lands in the receiving app and
-the :class:`~pythontk.HandoffManifest` beside it says what else has to be rebuilt
+the :class:`~pythontk.HandoffManifest` in it says what else has to be rebuilt
 -- materials, instances, lights, the clock, the shots, the rig.  Each consumer
 used to sequence those appliers by hand, so the *order*, the *gate* ("only when
 the producer sent that section"), the *error policy* ("a fidelity step logs, the
@@ -94,7 +94,7 @@ class _ManifestPlanInternal(object):
             return False
         try:
             return bool(manifest.get(section))
-        except AttributeError:  # not a mapping -- a malformed sidecar
+        except AttributeError:  # not a mapping -- a malformed document
             return False
 
     def _tick(

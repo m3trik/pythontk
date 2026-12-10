@@ -1,20 +1,85 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://opensource.org/licenses/MIT)
 [![PyPI](https://img.shields.io/pypi/v/pythontk.svg)](https://pypi.org/project/pythontk/)
 [![Python](https://img.shields.io/badge/Python-3.9+-blue.svg)](https://www.python.org/)
-[![Tests](https://img.shields.io/badge/Tests-10388%20passed-brightgreen.svg)](../tests/)
+[![Tests](https://img.shields.io/badge/Tests-10950%20passed-brightgreen.svg)](../tests/)
 ![Platform](https://img.shields.io/badge/Platform-Windows%2C%20Linux-lightgrey.svg)
 
 # pythontk
 
-<!-- short_description_start -->
-*Composable Python primitives for files, strings, iteration, math, geometry, images, video, audio, and networking — the DCC-agnostic foundation of a game-art tooling ecosystem.*
-<!-- short_description_end -->
+**A pure-Python library of the building blocks custom pipeline tools are made from. It runs wherever Python does, with no host application.**
 
-Pure Python: no Qt, no DCC imports, two hard dependencies (`numpy`, `Pillow`). Everything heavier — FFmpeg, OpenCV, rembg, PyMeshLab — is optional and feature-gated, so the core runs identically in `mayapy`, Blender's Python, a CI runner, or a bare venv.
+- **Materials and textures**: a shading graph read into one glTF material that FBX, GLB and USD files carry alike; 50 map types told apart by file name, converted between workflows (specular-gloss to metal-rough, bump to normal, DirectX to OpenGL) and packed as Unity, Unreal, glTF and Godot expect.
+- **Meshes and files**: FBX, glTF, USD and STEP converted with no app open; meshes repaired, decimated and cut into LODs measured against the original; UVs unwrapped, packed and transferred.
+- **Animation and rigs**: key curves, quaternions and easing; shot timelines whose ripple edits are planned before they apply; a prop's hinges, slides and ball joints proposed from its parts, and the grab solver that poses them.
+- **Light**: baked light layers mixed to match a reference image; each light stated once in UsdLux terms, converted to and from each host's own by measured factors.
+- **Capture and media**: the sharpest frame of each second of video, near duplicates dropped, exposure evened across shoots, backgrounds masked; audio converted, composited and narrated offline.
 
-## Why
+Python 3.9 and later: numpy and Pillow are its only requirements, everything heavier an optional extra.
 
-pythontk is the bottom of the ecosystem: everything above imports it; it imports nothing above it. The environment-independent part of every tool lives here — in effect, the ecosystem's standard library.
+## For any Python tool
+
+A package root imports each module only on first use and tells old code where a moved name went (`bootstrap_package`). `LoggingMixin` gives a class its own logger: extra levels, tables, a file tee, a ring buffer, and a repeated error logged once per window with a count of the rest. `listify` lets a function take one item or a list, threaded on request, and one wildcard filter serves lists, dicts and folders. A cancel reaches a tool from any thread at its own checkpoints (`CancelScope`); temporary files are swept even when their process dies (`TempArtifacts`), and no reader sees a write half done. One dataclass gives a file format its validation, skeleton and docs (`SchemaSpec`), and a retired name or a patch to someone else's code fails a test the day it should go (`Deprecation`, `UpstreamPatch`).
+
+## What's in it
+
+| Package | What it holds |
+|---|---|
+| `audio_utils` | FFmpeg conversion, WAV compositing, silence trimming, waveforms; `Narrator`, lines voiced on this machine ([guide](https://github.com/m3trik/pythontk/blob/main/docs/narration.md)) |
+| [`core_utils`](https://github.com/m3trik/pythontk/blob/main/pythontk/core_utils/README.md) | Operations and their MCP server, `AppLauncher` and `HandoffBridge`, presets, `DocAudit`, the public-API reader, and most of the section above |
+| [`file_utils`](https://github.com/m3trik/pythontk/blob/main/pythontk/file_utils/README.md) | `MeshConvert` (FBX, glTF, USD), `CadImport` and `UsdAsset` (STEP, IGES), `MeshOps` (repair, decimation, LODs), USDZ, UV unwrapping, project workspaces |
+| `geo_utils` | Polylines, point clouds, rail surfaces, cloth drape, UV packing and transfer, ground shadows, probe and camera placement, a rig proposed from a prop's parts |
+| `img_utils` | Channel packing, atlases, KTX2, exposure equalizing, near-duplicate curation, background masks |
+| `iter_utils` | Flatten, dedupe, wildcard include and exclude filters, integer runs collapsed |
+| `math_utils` | Vectors, quaternions, key curves, easing, noise, morph weights, safe expressions |
+| [`net_utils`](https://github.com/m3trik/pythontk/blob/main/pythontk/net_utils/README.md) | SSH, credentials, a JSON-RPC pair for driving a running app, URL reads (a shared Google Sheet as CSV), the live WebXR preview ([guide](https://github.com/m3trik/pythontk/blob/main/docs/webxr_preview.md)) |
+| `str_utils` | Batch rename, fuzzy matching, hotkey parsing, reports, tooltips |
+| `vid_utils` | Frame rates, compression, sharpest-frame extraction, image-sequence encoding |
+| `engines/shots` | A shot timeline whose ripple edits are planned before they apply; the build-sheet reader ([format](https://github.com/m3trik/pythontk/blob/main/docs/build_sheets.md)) |
+| `engines/scene_export` | Every scene record declared once ([format guide](https://github.com/m3trik/pythontk/blob/main/pythontk/core_utils/engines/scene_export/DELIVERABLE_FORMAT.md)); an export computed whole, then committed |
+| `engines/textures` | Map types and their file-name spellings, conversions, workflow packing, compositing, optimization, export presets |
+| `engines/lighting` | Light layers mixed and predicted, look match to a reference image ([guide](https://github.com/m3trik/pythontk/blob/main/docs/look_match.md)), lights in UsdLux terms |
+| `engines/rig_graph` | Rig intent: a rig planned onto a target, each loss reported, the result measured against the source |
+| `engines/instancing` | Repeated assemblies found among separated parts, and how to instance each |
+| `engines/key_stash` | Keyframe clips parked outside the working animation until retrieved |
+
+## Install
+
+<!-- embed:docs/USER_GUIDE.md#quick-start -->
+```bash
+pip install pythontk
+```
+
+Extras add one feature each: `[mesh]` (`MeshOps`), `[cad]` (`CadImport`, Python 3.11+), `[usd]` (the USD layers, USD to GLB), `[mcp]` (the MCP server, Python 3.10+).
+<!-- /embed -->
+
+## For scripts and agents
+
+Every class is at the package root (`ptk.MeshOps`), as are the `*_utils` classes' methods (`ptk.filter_list`). Its operations are typed functions with a dry run and one result shape, called alike from the command line (`python -m pythontk ops`) or by an agent over MCP, where `api_search` finds any public function by its words and `api_describe` reads it, importing nothing.
+
+```bash
+pip install "pythontk[mcp]"
+claude mcp add ops -- python -m pythontk ops mcp
+claude mcp add ops-apply -- python -m pythontk ops mcp --apply
+```
+
+A package of your own declares its operations the same way (`operations.init`). Other clients: the [agent setup](https://github.com/m3trik/m3trik/blob/main/docs/AGENT_INSTRUCTIONS.md#elsewhere).
+
+## Examples
+
+Each linked to its guide:
+
+- **[Look match](https://github.com/m3trik/pythontk/blob/main/docs/look_match.md)**: region by region, each light baked once as a layer and any mix of them predicted in milliseconds; the match becomes a light rig to bake for real.
+- **[Narration](https://github.com/m3trik/pythontk/blob/main/docs/narration.md)**: lines voiced into WAV files by an open-source engine on this machine. No text leaves it, and an edited script re-voices only the lines that changed.
+- **[Live WebXR preview](https://github.com/m3trik/pythontk/blob/main/docs/webxr_preview.md)**: a GLB served to a page that swaps in each new version without a reload. On localhost the page is a secure context, so a tethered headset gets a real immersive session with no certificate.
+- **[CAD to USD](https://github.com/m3trik/pythontk/blob/main/docs/USER_GUIDE.md#cad-to-usd)**: STEP or IGES to a mesh per part, each measured against its exact surfaces and tessellated again until within budget, then one layered USD asset with LOD variants and color zones.
+- **[FBX, glTF and USD with no app](https://github.com/m3trik/pythontk/blob/main/docs/USER_GUIDE.md#fbx-gltf-and-usd-with-no-app)**: FBX to GLB, repaired where the converter falls short (normal maps flipped on mirrored UVs, skins nothing binds); glTF back to FBX with its skins, blend shapes, lights and clips; USD to GLB with its LOD groups and a clip per shot.
+- **[LODs to a budget](https://github.com/m3trik/pythontk/blob/main/docs/USER_GUIDE.md#lods-to-a-budget)**: each level a decimation of the original, measured against it and bisected until it meets its deviation budget, UVs and textures kept.
+
+## Links
+
+- **[User guide](https://github.com/m3trik/pythontk/blob/main/docs/USER_GUIDE.md)**: the quick start, installing into a host application's own Python, and the tools without a guide of their own.
+- **[Deliverable format](https://github.com/m3trik/pythontk/blob/main/pythontk/core_utils/engines/scene_export/DELIVERABLE_FORMAT.md)** and **[build sheets](https://github.com/m3trik/pythontk/blob/main/docs/build_sheets.md)**: the two file formats declared here, for anyone writing a reader.
+- **[Contributing](https://github.com/m3trik/pythontk/blob/main/AGENTS.md)**, the **[changelog](https://github.com/m3trik/pythontk/blob/main/CHANGELOG.md)** and the **[issues](https://github.com/m3trik/pythontk/issues)**.
 
 <!-- diagram:ecosystem/pythontk -->
 <!-- Generated by m3trik/scripts/generate_readme_diagrams.py from the workspace's declarations: change those and re-run it, never this block. -->
@@ -23,233 +88,6 @@ pythontk is the bottom of the ecosystem: everything above imports it; it imports
 </p>
 <!-- /diagram:ecosystem/pythontk -->
 
-Three rules shape it:
-
-- **Primitives are placed by data type, not domain.** Sharpest-frame extraction lives in `vid_utils`, perceptual-hash curation in `img_utils` — not in a "photogrammetry" package — so each stays independently reusable.
-- **A domain pipeline lives here once more than one host needs it**, under `core_utils/engines/`: texture conversion, the shot timeline, the scene export, rig intent, the light layers behind look match, instancing and the key stash. A pipeline only one host will ever use belongs in that host's toolkit.
-- **Shared code moves down.** When two downstream tools need the same helper, it moves here and becomes the single source of truth — Maya and Blender panels share one calculator engine, one material-report formatter, one point-clustering routine, instead of drifting copies.
-
-## Install
-
-```bash
-pip install pythontk
-```
-
-**Installing into a DCC.** Both floors are declared without a ceiling, so installing into the host's own interpreter (`mayapy -m pip install pythontk`) leaves whatever `numpy` the host already has untouched. Installing into a `--target` directory does not, because `--target` plans a full standalone closure: use `ptk.PackageManager.install_targeted`, which plans against the host interpreter instead.
-
-**Optional dependencies**, each gating one feature; nothing else breaks without them:
-
-- `FFmpeg` (on PATH) — audio conversion / compositing, video compression
-- `OpenCV` — video frame extraction, image curation, exposure equalization, a few `ImgUtils` ops
-- `rembg` — background mask generation (`MaskGenerator`)
-- `PyMeshLab` — file-level mesh measure/repair/remesh/decimate/bake/deviation (`MeshOps`; the `pythontk[mesh]` extra)
-- `OpenCascade` — STEP / IGES to per-part meshes and an assembled GLB (`CadImport`; the `pythontk[cad]` extra)
-- `usd-core` — layered USD assets, LOD variant sets, glTF materials in USD, USD to GLB (`UsdLayers`, `UsdAsset`, `UsdMaterials`; the `pythontk[usd]` extra; inside a DCC its own USD serves)
-- `xatlas` — UV island packing (`UvPack`)
-- `toktx` (KTX-Software binary) — KTX2 / Basis Universal encoding (`Ktx2Encoder`)
-- `paramiko` — SSH client · `keyring` — credential storage (falls back to Windows Credential Manager, then environment variables)
-
-## Packages
-
-Everything is exposed at the package root, bare or class-qualified:
-
-```python
-import pythontk as ptk
-
-ptk.filter_list(...)                # bare form — wildcard-exposed
-ptk.ImgUtils.pack_channels(...)     # class-qualified — explicit, collision-proof
-```
-
-| Package | What it covers |
-|---|---|
-| `audio_utils` | FFmpeg-backed conversion, composite WAV building, silence trimming, waveform envelopes |
-| [`core_utils`](../pythontk/core_utils/README.md) | The infrastructure layer: mixins (`LoggingMixin`, `HelpMixin`), the public-API reader (`ApiSurface`), operations and their command-line and MCP front ends, app orchestration (`AppLauncher`, `HandoffBridge`), cancellation (`CancelScope`), config and template stores, QC gates, hierarchy diffing — plus the domain engines both hosts share (`shots`, `scene_export`, `textures`, `rig_graph`, `lighting`, …) |
-| [`file_utils`](../pythontk/file_utils/README.md) | Filtered directory traversal, atomic writes, policy-scoped temp artifacts (`TempArtifacts`), cloud-placeholder detection, FBX→GLB conversion + glTF repair (`MeshConvert`), zero-dependency USD/USDZ authoring, UV unwrapping, project workspaces, embedded metadata |
-| `geo_utils` | Pure geometry — `Polyline` (order/resample/smooth/simplify), `PointCloud` (PCA, clustering), `RailSurface`, `PlateEmitter`, and UV layout in `geo_utils/uv/` (`UvPack`, `UvBudget`, `UvCombine`, `UvTransfer`, `CylinderSeams`) |
-| `img_utils` | Pillow-backed image ops, channel packing, atlas layout/assembly, KTX2 encoding (`Ktx2Encoder`), exposure equalization, image curation, mask generation |
-| `iter_utils` | Flatten, dedupe, wildcard filtering of lists/dicts, integer-sequence collapse |
-| `math_utils` | Vectors, clustering, remap/lerp/clamp, rotation math in one convention (`Quaternion`), easing curves (`ProgressionCurves`), band-limited noise, morph-weight math (`Weights`), safe expression evaluation |
-| [`net_utils`](../pythontk/net_utils/README.md) | SSH client, both ends of the plugin-hosted JSON-RPC protocol + DCC plugin installer, credentials, port/RDP helpers, URL file reads (`RemoteFile`, Google Sheets share links), [live WebXR preview server](webxr_preview.md) |
-| `str_utils` | Sanitizing, batch rename, affix handling, `FuzzyMatcher`, hotkey-token parsing |
-| `vid_utils` | Frame rate probing, compression, sharpest-frame extraction |
-
-Full public surface: `python -m pythontk ops run api.search "query=<words>"`, or `python -m pythontk --index`.
-
----
-
-## Tour
-
-### Texture maps — pack, convert, identify
-
-```python
-import pythontk as ptk
-
-# Pack grayscale maps into RGBA channels for game engines
-ptk.ImgUtils.pack_channels(
-    channel_files={"R": "ao.png", "G": "roughness.png", "B": "metallic.png"},
-    output_path="packed_ORM.png",
-)
-
-# Spec/Gloss → Metal/Rough PBR conversion
-base_color, metallic, roughness = ptk.MapFactory.convert_spec_gloss_to_pbr(
-    specular_map="specular.png", glossiness_map="gloss.png", diffuse_map="diffuse.png",
-)
-
-# Bump/height → normal map
-ptk.MapFactory.convert_bump_to_normal("height.png", output_format="opengl", intensity=1.5)
-
-# Identify map types from filenames (50 types under 100+ naming conventions)
-ptk.MapFactory.resolve_map_type("character_Normal_DirectX.png")  # "Normal_DirectX"
-ptk.MapFactory.resolve_map_type("material_BC.tga")               # "Base_Color"
-# ...every OpenPBR lobe too; MapRegistry.LOBE_TYPE_CHANNELS names the shader input
-ptk.MapFactory.resolve_map_type("car_Coat_Roughness.png")        # "Clearcoat_Roughness"
-# ...and a batch read as one set: a set NAMED for a lobe word keeps its base maps
-ptk.MapFactory.resolve_map_types(["Hero_Coat_BaseColor.png", "Hero_Coat_Roughness.png"])
-# {"Hero_Coat_BaseColor.png": "Base_Color", "Hero_Coat_Roughness.png": "Roughness"}
-```
-
-New map types, workflow handlers and conversions register without touching the engine ([worked example](../examples/texture_factory_extensibility_example.py)). The panels over these engines are [extapps](https://github.com/m3trik/extapps)' Map Converter, Map Packer and Map Compositor.
-
-### Capture ingest — sharpest-frame extraction & image curation
-
-Video-to-photogrammetry primitives. Fixed-step frame extraction wastes frames when the camera is still and starves overlap when it moves — sharpest-of-window picks the best frame from every part of the timeline instead. Then perceptual-hash curation collapses near-duplicates:
-
-```python
-frames = ptk.FrameExtractor().extract_frames_sharpest(
-    "capture.mp4", "frames/", window_sec=1.0,   # sharpest frame per second of footage
-)
-
-curated_dirs = ptk.ImageCurator().curate(
-    ["frames/"], "curated/",
-    hash_threshold=5,                 # Hamming distance on dHash — near-dupes cluster
-    sharpness_floor_percentile=10,    # drop the blurriest tenth of the survivors
-)
-```
-
-### One filtering language
-
-The same include/exclude wildcard language runs through the whole library — lists, dicts, directory traversal, image sets:
-
-```python
-ptk.filter_list(
-    ["mesh_main", "mesh_backup", "mesh_LOD0", "cube_old"],
-    inc=["mesh_*", "cube_*"],
-    exc=["*_backup", "*_old"],
-)
-# ['mesh_main', 'mesh_LOD0']
-
-files = ptk.get_dir_contents(
-    "/path/to/project",
-    content="filepath",              # file | filename | filepath | dir | dirpath
-    recursive=True,
-    inc_files=["*.py", "*.pyw"],
-    exc_files=["*test*", "*_backup*"],
-    exc_dirs=["__pycache__", ".git", "venv"],
-)
-```
-
-### LoggingMixin
-
-Structured logging for any class — custom levels, spam prevention, file tee, ring-buffer dump:
-
-```python
-class MyProcessor(ptk.LoggingMixin):
-    def process(self):
-        self.logger.info("Starting process")
-        self.logger.success("Task completed")      # custom level
-        self.logger.error_once("Connection failed") # logs once per 5 min, not per retry
-        self.logger.log_box("Summary", ["Files: 10", "Errors: 0"])
-
-MyProcessor.logger.setLevel("DEBUG")
-MyProcessor.set_log_file("process.log")             # continuous tee
-MyProcessor.enable_log_buffer(2000)                 # O(1) ring buffer, dump on demand
-```
-
-### @listify
-
-Make any function accept a single item or a list, with optional multi-threading:
-
-```python
-@ptk.CoreUtils.listify(threading=True)
-def process_texture(filepath):
-    return expensive_operation(filepath)
-
-process_texture("texture.png")                  # single result
-process_texture(["a.png", "b.png", "c.png"])    # list, parallelized
-```
-
-### Batch rename & fuzzy matching
-
-```python
-ptk.find_str_and_format(["mesh_old", "cube_old"], to="*_new", fltr="*_old")
-# ['mesh_new', 'cube_new']
-
-matches, matched_missing, matched_extra = ptk.FuzzyMatcher.find_trailing_digit_matches(
-    missing_paths=["group1|mesh_01", "group1|mesh_02"],
-    extra_paths=["group1|mesh_03", "group1|mesh_05"],
-)
-```
-
-### Geometry & math
-
-```python
-from pythontk import Polyline, ProgressionCurves
-
-ordered = Polyline.order_points(scattered_points, closed_path=True)
-smoothed = Polyline.smooth(ordered, window_size=3)
-
-factor = ProgressionCurves.ease_in_out(0.5)      # also: bounce, elastic, weighted, ...
-```
-
-### Long-running task escape hatch
-
-```python
-@ptk.ExecutionMonitor.execution_monitor(threshold=30, message="Processing")
-def batch_process():
-    ...  # shows an abort dialog if it runs past 30s
-```
-
-### Plugin discovery
-
-```python
-plugins = ptk.get_classes_from_path(
-    "plugins/", returned_type=["classobj", "filepath"], inc=["*Plugin"], exc=["*Base"],
-)
-```
-
----
-
-## Infrastructure the ecosystem is built on
-
-`core_utils` supplies the machinery the layers above are built on ([module map](../pythontk/core_utils/README.md)):
-
-- **`bootstrap_package`** — the lazy-loading package root every ecosystem package exposes its surface through.
-- **`PresetStore` / `TemplateSet` / `SchemaSpec` / `UserConfig`** — Qt-free named-preset and schema-validated-template stores with built-in + user tiers; uitk's `PresetManager` is a GUI over them.
-- **`PresetLibrary`** — every `PresetStore` at once: lock presets, group them into collections, and export / import one bundle format for backups and sharing; uitk's `PresetEditor` is the GUI over it.
-- **`AppLauncher` / `AppInstaller` / `HandoffBridge`** — find, launch, and hand work to external applications; the base of the ecosystem's Maya/Blender/Marmoset/Substance bridges.
-- **`CancelScope` / `ExecutionMonitor`** — one cooperative cancellation object shared by every cancel affordance, plus dialogs and watchdogs for long-running operations.
-- **`RpcClient` + `RpcPlugin`** — both ends of the plugin-hosted JSON-RPC protocol, shipped together so the wire format cannot drift ([`net_utils/README.md`](../pythontk/net_utils/README.md)).
-- **`QcLog` / `QcGate`** — structured run logs and threshold-based acceptance gates for batch pipelines.
-- **Hierarchy toolkit** — delimited-path indexing, exact / tail-path / fuzzy matching, moved-item detection, and JSON-serializable diffs.
-- **`ApiSurface` / `HelpMixin`** — `ApiSurface` reads a package's public API from source, importing nothing (it backs the `api.search` / `api.describe` operations); `HelpMixin` adds `.help()`, `.source()` and `.signature()` to any class. From a shell: `python -m pythontk <dotted.path> [member]`.
-- **`Operation` / `OperationCatalog`** — named, typed actions that people and agents call alike, whatever language declares them: an id (`sheet.check`), an effect and a dry run, returning an `Outcome`. A package commits the catalog built from its operations, which every front end reads: `python -m pythontk ops list | describe | search | run | apply` (`run` plans, `apply` changes), or `python -m pythontk ops mcp` for an agent (extra `pythontk[mcp]`). An operation that names a host (`maya.python.exec`) runs in an instance of that application launched for it.
-- **`AgentInstructions`** — a codebase's agent instructions as a checked tree: `AGENTS.md` rules with a `CLAUDE.md` stub, shared packs vendored and drift-checked; `check`, `sync`, `measure`, `duplicates`.
-- **`DocAudit`** — the documentation rot gate: extracts fenced code blocks from markdown and validates every attribute chain and keyword argument against the live package. This README's examples are gated by it, their outputs included: an API rename fails the suite, not a user's session.
-
-## Guides
-
-- **[Look match](look_match.md)** — light a baked scene to match a reference image.
-- **[Narration](narration.md)** — lines of text spoken into WAV files by an open-source engine installed on first use.
-- **[Build sheets](build_sheets.md)** — the procedure sheet every reader takes the same way.
-- **[Live WebXR preview](webxr_preview.md)** — the shared DCC → glTF → headset pipeline, and what survives the trip.
-
-## Links
-
-- **Changelog:** [`CHANGELOG.md`](../CHANGELOG.md)
-- **Contributor / AI-agent guide:** [`AGENTS.md`](../AGENTS.md)
-- **PyPI:** https://pypi.org/project/pythontk/
-- **Issues:** https://github.com/m3trik/pythontk/issues
-
 ## License
 
-MIT — see [LICENSE](../LICENSE).
+MIT: see [LICENSE](https://github.com/m3trik/pythontk/blob/main/LICENSE). One vendored table keeps OpenUSD's license: [THIRD_PARTY_NOTICES.md](https://github.com/m3trik/pythontk/blob/main/THIRD_PARTY_NOTICES.md).

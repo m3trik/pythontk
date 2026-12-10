@@ -256,6 +256,39 @@ class TestTheRecordIsWhatTheStorePublishes(_ShotsCase):
             [s["clip"] for s in payload["shots"]],
         )
 
+    def test_the_sheets_narration_stays_out_of_the_files_sounds(self):
+        """A step's line plays from the sheet's file (the user, 2026-12-06:
+        "The sheet's file only"), so the sounds a delivery carries are the
+        timeline's less the clips a sheet's build placed: each recorded on its
+        shot, joined as the host names its tracks, and named on the context.
+        Added: 2026-12-06"""
+        store = _store()
+        first, second = store.sorted_shots()[:2]
+        first.metadata = {
+            "behaviors": [
+                {"name": "A01_Welcome", "behavior": "set_clip", "kind": "audio"},
+                {"name": "door_geo", "behavior": "show", "kind": "scene"},
+            ]
+        }
+        second.metadata = {
+            "behaviors": [{"name": "A02_Open", "behavior": "set_clip", "source_path": "C:/vo/x.wav"}]
+        }
+        self._produced(store)
+        sounds = [
+            {"sound": name, "start": 1, "stop": 9}
+            for name in ("a01_welcome.wav", "click.wav", "a02_open.mp3", "door_geo.wav")
+        ]
+        ctx = ExportContext()
+        kept = ShotStore.without_narration(sounds, ctx)
+        self.assertEqual([s["sound"] for s in kept], ["click.wav", "door_geo.wav"])
+        self.assertEqual(list(ctx.left_out), ["audio"])
+        self.assertIn("a01_welcome.wav, a02_open.mp3", ctx.left_out["audio"][0])
+        # A host that names its tracks by a rule of its own joins by it.
+        dashed = [{"sound": "A01-Welcome.wav", "start": 1, "stop": 9}]
+        rule = lambda name: name.lower().replace("-", "_")  # noqa: E731
+        self.assertEqual(ShotStore.without_narration(dashed, ExportContext(), rule), [])
+        self.assertEqual(ShotStore.without_narration(dashed, ExportContext()), dashed)
+
     def test_every_declared_key_is_one_the_store_writes(self):
         """Every key but a USD's ranges, which the writer of a file that
         holds no takes states (:class:`TestWhereTheFileHoldsNoTakes`)."""
@@ -301,15 +334,16 @@ class TestWhereTheFileHoldsNoTakes(_ShotsCase):
         )
 
     def test_only_a_reader_of_a_usd_is_handed_the_ranges(self):
-        """An extension (``x-readers``): the generated Unity and web types,
-        whose files hold takes, carry neither."""
+        """An extension (``x-readers``): an engine's types carry them where it
+        opens a USD as well, the generated web types, whose files hold takes,
+        never."""
         whole = AnimationShot.json_schema()["properties"]
         self.assertEqual(whole["start"]["x-readers"], ["usd"])
         self.assertEqual(whole["end"]["x-readers"], ["usd"])
-        for reader in ("unity", "glb"):
+        for reader, carried in ((("glb", "usd"), {"start", "end"}), ("verifier", set()), ("glb", set())):
             with self.subTest(reader):
                 shot = AnimationRecord.json_schema(reader=reader)["$defs"]["AnimationShot"]
-                self.assertFalse({"start", "end"} & set(shot["properties"]))
+                self.assertEqual({"start", "end"} & set(shot["properties"]), carried)
 
     def test_the_ranges_name_the_stand_in_that_retires_them(self):
         from pythontk.core_utils.upstream_patches import OPENUSD_TAKES
@@ -486,7 +520,7 @@ class TestThePublishedForms(unittest.TestCase):
 
     def test_each_json_schema_builds_with_its_nested_types(self):
         """``AnimationShot``: the C# generator strips the root's family, so it
-        reads ``AnimationRecord.Shot`` -- no UnityEngine or System type's
+        reads ``AnimationRecord.Shot`` -- no engine API or System type's
         name."""
         for spec, nested in self.SHAPES:
             with self.subTest(spec.__name__):

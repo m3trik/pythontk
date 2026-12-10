@@ -10,8 +10,8 @@ the same wherever it is asked about:
   (:meth:`ApiSurface.read_csharp`, :mod:`._csharp_reader`: no editor, nothing
   compiled). :meth:`ApiSurface.search` and :meth:`ApiSurface.describe` answer
   from both (the ``api.search`` and ``api.describe`` operations), each row
-  naming the operation that runs code calling it (``maya.python.exec``,
-  ``unity.csharp.exec``), and ``m3trik/scripts/check_api_surface.py`` checks
+  naming the operation that runs code calling it (``<host>.python.exec``,
+  ``<host>.csharp.exec``), and ``m3trik/scripts/check_api_surface.py`` checks
   both against the last release.
 * **live** (:meth:`ApiSurface.members`, :meth:`ApiSurface.record`, ...): a
   loaded class's members as Python resolves them -- its MRO, members a
@@ -172,7 +172,7 @@ class _ApiSurfaceInternal(_SourceReader, _CSharpReader):
     def _found_rows(cls, package: str) -> Iterator[Tuple[str, Any, Optional[str], str]]:
         """``(target, symbol, host, language)`` for every public symbol of
         *package*, Python then C#. Its host runs its C# when it declares C#
-        (Unity runs no Python), else its Python."""
+        (a C# host runs no Python), else its Python."""
         host = cls.host(package)
         csharp = cls.csharp_root(package) is not None
         for target, symbol in cls._rows(package):
@@ -398,7 +398,7 @@ class _ApiSurfaceInternal(_SourceReader, _CSharpReader):
     @staticmethod
     def _exec(host: Optional[str], language: str) -> Optional[str]:
         """The operation that runs code calling a symbol in *language*: its
-        host's console for it (``maya.python.exec``, ``unity.csharp.exec``),
+        host's console for it (``<host>.python.exec``, ``<host>.csharp.exec``),
         a plain Python's for a Python symbol no application owns."""
         if host:
             return f"{host}.{language}.exec"
@@ -841,8 +841,8 @@ class ApiSurface(_ApiSurfaceInternal):
             ``"Ns.Type.Member"``, an overload's with its parameter types),
             ``kind``, ``signature``, ``summary``, the ``host`` application it
             runs in when it needs one, ``exec``: the operation that runs code
-            calling it (``python.exec``, ``maya.python.exec``,
-            ``unity.csharp.exec``), ``call`` for a static C# member (the line
+            calling it (``python.exec``, ``<host>.python.exec``,
+            ``<host>.csharp.exec``), ``call`` for a static C# member (the line
             of code that calls it), and ``deprecated`` / ``remove_in`` for a
             retired one.
 
@@ -890,8 +890,8 @@ class ApiSurface(_ApiSurfaceInternal):
 
         Parameters:
             target: A public symbol as :meth:`search` lists it
-                (``"mayatk.mat_utils._mat_utils:MatUtils.get_mat_info"``; a C#
-                one by its full name, ``"M3trik.Unitytk.Core.Json.Parse"``).
+                (``"pkg.mat_utils._mat_utils:MatUtils.get_mat_info"``; a C#
+                one by its full name, ``"Pkg.Core.Json.Parse"``).
 
         Returns:
             Its ``target``, ``kind``, ``signature``, ``summary``, ``doc`` (the

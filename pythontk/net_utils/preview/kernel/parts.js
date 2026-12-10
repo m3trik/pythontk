@@ -21,6 +21,7 @@
 
 import * as THREE from 'three';
 import { download } from './dom.js';
+import { clipKey } from './extras.js';
 import { menuFor } from './menus.js';
 import { SHOTS } from './records.js';
 import { readExtras } from './scene.js';
@@ -101,10 +102,10 @@ function retarget(clip, partRoot) {
   }
 }
 
-// The parts' `animation` records as one: each shot kept once (the parts of
-// one scene state the same shots), joined by name to whichever part's clip
-// carries it, and the frame rate taken from the first part that states one.
-// Null when no part has one.
+// The parts' `animation` records as one: each shot kept once, by its clip
+// ignoring case (the parts of one scene state the same shots; clipKey),
+// joined by name to whichever part's clip carries it, and the frame rate
+// taken from the first part that states one. Null when no part has one.
 function mergedShots(loaded) {
   let merged = null;
   for (const { gltf } of loaded) {
@@ -114,7 +115,7 @@ function mergedShots(loaded) {
       if (!merged) merged = { ...record, shots: [] };
       if (merged.fps === undefined && record.fps !== undefined) merged.fps = record.fps;
       for (const shot of record.shots || []) {
-        if (!merged.shots.some((kept) => kept.clip === shot.clip)) merged.shots.push(shot);
+        if (!merged.shots.some((kept) => clipKey(kept.clip) === clipKey(shot.clip))) merged.shots.push(shot);
       }
     }
   }

@@ -304,13 +304,15 @@ class AudioUtils(HelpMixin):
         to the microsecond.
 
         Weighed: FBX's own audio (``FbxAudio`` / ``FbxAudioLayer``, SDK 2017)
-        is written by neither DCC's exporter and read by no engine importer;
+        is how an FBX delivery places these cues and carries their sounds
+        (``FbxMedia``), but it exists in FBX alone and no engine importer
+        reads it, so the cues are stated once here and written to it;
         OpenTimelineIO models clips and markers on an editorial timeline, not
         sounds timed inside an animation clip, and no reader of the delivery
         reads it; glTF's ``KHR_audio_emitter`` places emitters on nodes and
-        times nothing per animation; Unity's ``AnimationEvent`` (a time, a
+        times nothing per animation; an engine's animation event (a time, a
         function, an object) is the shape adopted: each cue is what one
-        ``PlayAudio`` / ``StopAudio`` event pair holds, and a Unity user with
+        ``PlayAudio`` / ``StopAudio`` event pair holds, and an engine's user with
         no DCC authors the same events.
 
         Parameters:
@@ -389,7 +391,7 @@ class AudioUtils(HelpMixin):
         the delivery's own. So it is digested from the bytes the delivery
         carries, never a source that may not be in it: the FBX dependency
         pass writes it from what it embedded (``FbxMedia.embed_dependencies``),
-        and Unity extracts those bytes byte for byte, so both hash one string
+        and an importer extracts those bytes byte for byte, so both hash one string
         of bytes.
 
         A cue's file is the audio file (:attr:`SOURCE_EXTENSIONS`) of its
@@ -407,13 +409,13 @@ class AudioUtils(HelpMixin):
         by_name: Dict[str, List[bytes]] = {}
         for file_name, data in files.items():
             if os.path.splitext(file_name)[1].lower() in cls.SOURCE_EXTENSIONS:
-                by_name.setdefault(file_name.casefold(), []).append(data)
+                by_name.setdefault(file_name.lower(), []).append(data)
         media: Dict[str, str] = {}
         for cue in cues:
             sound = cue.get("sound") if isinstance(cue, Mapping) else None
             if not isinstance(sound, str) or not sound or sound in media:
                 continue
-            found = by_name.get(sound.casefold(), [])
+            found = by_name.get(sound.lower(), [])
             if len(found) == 1:
                 media[sound] = hashlib.sha256(found[0]).hexdigest()
         return media
@@ -479,9 +481,11 @@ class AudioUtils(HelpMixin):
         """
         names = list(names)
         stems = list(dict.fromkeys(os.path.splitext(n)[0] for n in names))
-        sources = {name.casefold(): source for name, source in track_files(stems)}
-        found = [(n, sources[n.casefold()]) for n in names if n.casefold() in sources]
-        return found, [n for n in names if n.casefold() not in sources]
+        # Joined as a reader joins a cue's sound, lower-cased by ``str.lower``
+        # (``SceneRecords.GLB_MEDIA.fold``, a layer above this one).
+        sources = {name.lower(): source for name, source in track_files(stems)}
+        found = [(n, sources[n.lower()]) for n in names if n.lower() in sources]
+        return found, [n for n in names if n.lower() not in sources]
 
     @classmethod
     def build_composite_wav(

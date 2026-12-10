@@ -787,22 +787,22 @@ class PreviewServerTestCase(unittest.TestCase):
         changed in two places at once and a regex tripwire was all that held
         them together. The read path is what removes the duplication, so it is
         pinned here by the fields it actually walks -- the ``rendering`` record
-        the converter carries, else a file written before's note.
+        the converter carries, and no note of a file written before (rule 6).
         """
         self._serve()
         page = _served_page(self.root)
         self.assertIn("function readRenderingPolicy(gltf)", page)
         self.assertIn("export function renderingOf(gltf)", page)
-        self.assertIn(
-            "readBlock(held, RENDERING) ?? readBlock(held, RELEASED_LIGHTING)?.rendering", page
-        )
+        self.assertIn("return readBlock(recordsOf(gltf.parser?.json), RENDERING);", page)
+        self.assertNotIn("readBlock(held, RELEASED_LIGHTING)", page)
         # ONE read for every block the page reads (rendering, lightmaps,
         # animation, the rigs): the records the file holds -- its data_export
-        # node's, else the root extras of a file released before the node
-        # held them (recordsOf, SceneRecords.glb_held's twin) -- under the
-        # record's key, in the schema the page reads: a block of another
-        # schema is read by no branch of its own, and the load says so once
-        # per block.
+        # carriers' (recordsOf, SceneRecords.glb_held's twin over them) --
+        # under the record's key, in the schema the page reads: a block of
+        # another schema is read by no branch of its own, and the load says
+        # so once per block. A file stating records of ours in its root extras
+        # (written before the node held them) is read by none, and the load
+        # says so once (rootIssues).
         self.assertEqual(page.count("export function readBlock("), 1)
         self.assertEqual(page.count("export function recordsOf("), 1)
         self.assertIn("value.version === block.version", page)
@@ -810,12 +810,15 @@ class PreviewServerTestCase(unittest.TestCase):
         self.assertIn("is not the v${block.version} this page reads -- ${cure}", page)
         # A past version's cure names the release that writes the one read (rule 6).
         self.assertIn("`export the delivery again${block.since ? ` with ${block.since} or later` : ''}`", page)
-        # A block key a record was renamed from is said too, from the
-        # declarations' own list (records.js), never a silent unlit load.
+        # The root's keys of ours -- every record's, the retired blocks' and
+        # the note's -- from the declarations' own lists (records.js), never a
+        # silent unlit load.
         self.assertIn(
-            "import { CARRIER, GLB_MEDIA, RECORDS, RETIRED_BLOCK_KEYS } from './records.js';", page
+            "import { CARRIER, GLB_MEDIA, RECORDS, RELEASED_LIGHTING, RETIRED_BLOCK_KEYS } from './records.js';",
+            page,
         )
-        self.assertIn("is a retired block -- re-export the file", page)
+        self.assertIn("issues.push(...rootIssues(part.gltf.parser?.json));", page)
+        self.assertNotIn("is a retired block", page)
         # The page's table of blocks is the declarations' own (records.js),
         # and the note version a file written before states its lighting in.
         for spec in SceneRecords.glb_records():
@@ -1054,7 +1057,7 @@ class PreviewServerTestCase(unittest.TestCase):
         )
         animation = page[page.index("export function setupAnimation(") :]
         self.assertIn("buildSequence(entries, manifest)", animation)
-        self.assertIn("shots.get(name)", page)
+        self.assertIn("shots.get(clipKey(name))", page)
         self.assertIn("(manifest?.shots || [])", page)
         for retired in ("default_clip", "zero_frame", "start_frame", "manifest?.clips"):
             self.assertNotIn(retired, page, retired)
@@ -2034,6 +2037,24 @@ class PreviewDelivererTestCase(unittest.TestCase):
             "the parts' folder is searched",
         )
 
+    def test_a_file_push_takes_every_usd_form(self):
+        """A delivered package or a layer is previewed as an FBX is, through
+        the USD converter."""
+        from pythontk.file_utils.usd._usd import USD_EXTENSIONS
+        from pythontk.net_utils.preview.bridge import FilePreviewBridge
+
+        bridge = FilePreviewBridge()
+        bridge.deliverer = PreviewDeliverer(server=self.server, open_browser=False)
+        folder = Path(self.temp.dir_path())
+        files = [folder / f"part{i}{ext}" for i, ext in enumerate(USD_EXTENSIONS)]
+        for path in files:
+            path.write_bytes(b"a stand-in stage")
+        target = "pythontk.file_utils.mesh_convert._mesh_convert.MeshConvert.usd_to_glb"
+        with unittest.mock.patch(target, side_effect=self._fake_convert):
+            result = bridge.push(objects=[str(path) for path in files])
+        self.assertEqual([p["name"] for p in result["parts"]], [path.name for path in files])
+        self.assertTrue(all(path.is_file() for path in files), "a user's file was moved")
+
     def test_a_file_push_refuses_every_file_before_building_any(self):
         """A missing third file must not cost the first two their build."""
         from pythontk.net_utils.preview.bridge import FilePreviewBridge
@@ -2457,20 +2478,24 @@ class PreviewDelivererTestCase(unittest.TestCase):
             ("KTX2", 4096, True),
         )
 
-    def test_untouched_rows_are_the_exports_untouched_rows(self):
-        """Saying nothing is the Scene Exporter's defaults -- the same texture
-        pass an export with its rows untouched runs: the web container, every
-        map at its own resolution (Optimize Textures is OFF)."""
+    def test_untouched_rows_are_where_a_push_starts(self):
+        """Saying nothing is where a GLB made alone starts
+        (``ExportProfile.glb_defaults``): the web container, small on the
+        wire, every map at its own resolution (Optimize Textures is OFF).
+        Original, chosen, is the texture pass an export with its rows
+        untouched runs."""
         from pythontk.core_utils.engines.scene_export.export_profile import ExportRun
 
         self.bridge.deliverer = PreviewDeliverer(server=self.server, open_browser=False)
         calls, resolves = self._optimize_calls({})
+        self.assertEqual(calls[0]["image_format"], MeshConvert.WEB_DELIVERY_FORMAT)
+        self.assertEqual(calls[0]["max_size"], 0, "OFF resizes nothing")
+        self.assertEqual(resolves, 0, "WebP needs no encoder")
+        calls, _ = self._optimize_calls({"glb_options": {"texture_file_type": ""}})
         exported = ExportRun.from_tasks({"output_format": "glb"})[
             0
         ].glb_texture_params()
         self.assertEqual({key: calls[0][key] for key in exported}, exported)
-        self.assertEqual(calls[0]["max_size"], 0, "OFF resizes nothing")
-        self.assertEqual(resolves, 0, "WebP needs no encoder")
 
     def test_a_request_row_overrides_the_deliverers_row_by_row(self):
         """A caller that configured the deliverer's container once keeps it on a
@@ -2530,23 +2555,22 @@ class PreviewDelivererTestCase(unittest.TestCase):
         self.assertEqual(formats, ["KTX2"])
         self.assertEqual(resolves, 1)
 
-    def test_a_falsy_container_still_optimizes(self):
-        """Every empty spelling of the container lands on the policy's (WEBP),
-        never on an empty format id -- which fails every image's encode and
-        ships the GLB unoptimized (the 94.7MB -> ~15MB pass is the whole point
-        of the step)."""
-        for default in (
-            None,
-            {},
-            {"texture_file_type": None},
-            {"texture_file_type": ""},
+    def test_a_container_left_out_is_the_webs_and_original_is_each_images_own(self):
+        """A container left out, however that is spelled, is where a push
+        starts (WEBP); the row's Original, chosen, keeps each image its own.
+        Neither is ever an empty format id, which fails every image's encode."""
+        for default, expected in (
+            (None, "WEBP"),
+            ({}, "WEBP"),
+            ({"texture_file_type": None}, "WEBP"),
+            ({"texture_file_type": ""}, MeshConvert.ORIGINAL_IMAGE_FORMAT),
         ):
             with self.subTest(instance_default=default):
                 self.bridge.deliverer = PreviewDeliverer(
                     server=self.server, open_browser=False, glb_options=default
                 )
                 formats, _ = self._optimize_formats({})
-                self.assertEqual(formats, ["WEBP"])
+                self.assertEqual(formats, [expected])
 
     def test_push_forwards_the_rows_as_a_request_knob_not_an_export_param(self):
         """`push(**params)` sweeps unknown kwargs into the *export* params, so
@@ -2679,89 +2703,25 @@ class PreviewDelivererTestCase(unittest.TestCase):
         self.assertIsNone(self.converted[-1].get("data_export"))
         self.assertEqual(result["data_export"], [])
 
-    def test_an_animation_off_push_states_the_scenes_effect_curves(self):
-        """Bug: a push with Include Animation off (the default) played no
-        render effect once the curves rode the takes alone. Fixed: 2026-11-05
-        -- the push asks the host for the scene's curves (``_effect_curves``,
-        in frames) and states them, in seconds from the range's start, in the
-        build's preview overlay. A push that exports animation carries them in
-        its takes and asks nothing; a caller's own effect overlay (the Render
-        Effects panel's Preview) is its own statement and stands as given."""
-
-        class _Effects(_StubPreviewBridge):
-            asked = 0
-
-            def _effect_curves(self, objects):
-                type(self).asked += 1
-                return {
-                    "curves": [
-                        {"target": "HL", "channel": "highlight", "keys": [[12, 0.0, "linear"], [24, 1.0, "linear"]]}
-                    ],
-                    "start": 0,
-                    "fps": 24.0,
-                }
-
-        bridge = _Effects()
+    def test_a_push_states_only_the_callers_overlay(self):
+        """A push with Include Animation off (the default) adds nothing to
+        its build: the write states the take it plays in its own records (the
+        export context's ``take_window``), and the build makes it the
+        file's one clip (``_Visibility.record_clips``). A caller's overlay
+        (the Render Effects panel's Preview) goes as given. Since 2026-12-06:
+        before, the push stated the scene's curves in an overlay of its own,
+        which carried no sound."""
+        bridge = _StubPreviewBridge()
         with unittest.mock.patch.object(bridge, "send", return_value={}) as send:
             bridge.push(objects=["a"])
-            stated = send.call_args.kwargs["data_export"]
-            (curve,) = stated[MeshConvert.EFFECT_PREVIEW_KEY]["curves"]
-            self.assertEqual(curve["target"], "HL")
-            self.assertEqual(curve["keys"], [[0.5, 0.0, "linear"], [1.0, 1.0, "linear"]])
-            self.assertEqual(set(stated), {MeshConvert.EFFECT_PREVIEW_KEY}, "the record is the file's")
-
-            bridge.push(objects=["a"], INCLUDE_ANIMATION=True)
             self.assertIsNone(send.call_args.kwargs["data_export"])
-            self.assertEqual(_Effects.asked, 1, "an animated push carries them in its takes")
-
             panel = MeshConvert.effect_preview_channels(["HL"], "opacity", [(0, 0.0), (10, 1.0)])
             bridge.push(objects=["a"], data_export=panel)
             self.assertIs(send.call_args.kwargs["data_export"], panel)
-            self.assertEqual(_Effects.asked, 1, "the panel's preview is its own statement")
-
-            other = {SceneRecords.SHOTS.key: None}
-            bridge.push(objects=["a"], data_export=other)
-            merged = send.call_args.kwargs["data_export"]
-            self.assertIn(MeshConvert.EFFECT_PREVIEW_KEY, merged)
-            self.assertIn(SceneRecords.SHOTS.key, merged)
-            self.assertEqual(other, {SceneRecords.SHOTS.key: None}, "the caller's dict is not edited")
-
-        quiet = _StubPreviewBridge()
-        with unittest.mock.patch.object(quiet, "send", return_value={}) as send:
-            quiet.push(objects=["a"])
-        self.assertIsNone(send.call_args.kwargs["data_export"], "no effect keyed, no overlay")
-
-    def test_an_animation_off_push_of_shots_states_one_clip_per_take(self):
-        """Bug: an animation-off push of a scene with declared shots gave the
-        page one clip where HEAD gave one per declared take (the picker's
-        shots, their sequence). Fixed: 2026-11-07 -- the host names the takes
-        an animated write of the push would split (``_declared_takes``, in
-        frames) and the overlay states one clip per take, named as it, its
-        curves in seconds from the take's start."""
-
-        class _Shots(_StubPreviewBridge):
-            def _effect_curves(self, objects):
-                return {
-                    "curves": [
-                        {"target": "HL", "channel": "opacity", "keys": [[1, 0.0, "linear"], [49, 1.0, "linear"]]}
-                    ],
-                    "start": 1,
-                    "fps": 24.0,
-                }
-
-            def _declared_takes(self):
-                return [{"name": "ShotA", "start": 1, "end": 25}, {"name": "ShotB", "start": 25, "end": 49}]
-
-        bridge = _Shots()
-        with unittest.mock.patch.object(bridge, "send", return_value={}) as send:
-            bridge.push(objects=["a"])
-        stated = send.call_args.kwargs["data_export"][MeshConvert.EFFECT_PREVIEW_KEY]
-        self.assertEqual([c["name"] for c in stated["clips"]], ["ShotA", "ShotB"])
-        (a,) = stated["clips"][0]["curves"]
-        (b,) = stated["clips"][1]["curves"]
-        self.assertEqual(a["keys"], [[0.0, 0.0, "linear"], [1.0, 0.5, "linear"]])
-        self.assertEqual(b["keys"], [[0.0, 0.5, "linear"], [1.0, 1.0, "linear"]])
-        self.assertEqual(_StubPreviewBridge()._declared_takes(), [], "no host, no take")
+        self.assertFalse(
+            hasattr(bridge, "_effect_curves") or hasattr(bridge, "_declared_takes"),
+            "the bridge asks its host for no curve: the write states them",
+        )
 
     def test_push_names_the_overlay_as_a_request_knob_not_an_export_param(self):
         bridge = _StubPreviewBridge()

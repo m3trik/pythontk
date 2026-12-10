@@ -8,8 +8,8 @@ importing this package loads none of its modules.
 - :mod:`~pythontk.geo_utils.articulation.model` -- :class:`ArticulationModel`:
   the joint model a rig ships (rest frames, per-joint channels, limits) and the
   grab solver that poses it. The single source of truth the runtimes port:
-  unitytk's ``ArticulationModel.cs`` (``Features/ArticulatedRig/Model/``), the WebXR preview's
-  ``articulated_rig.js`` and the mayatk grab tool.
+  an engine package's C# port, the WebXR preview's
+  ``articulated_rig.js`` and a host's grab tool.
 - :mod:`~pythontk.geo_utils.articulation.analysis` --
   :class:`ArticulationAnalysis`: which parts move together, where they pivot
   and how, proposed from the parts' geometry alone.

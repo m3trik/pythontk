@@ -1,11 +1,11 @@
 // ===========================================================================
 //  shadow_horizon.glsl -- the height-field shadow march.
 //
-//  SINGLE SOURCE OF TRUTH. Every consumer -- the WebXR viewer's GLSL, Unity's
-//  HLSL, Maya's .ogsfx/.fx and Blender's gpu shader -- runs THIS text. A
+//  SINGLE SOURCE OF TRUTH. Every consumer -- the WebXR viewer's GLSL, an
+//  engine's HLSL, a DCC's .ogsfx/.fx or gpu shader -- runs THIS text. A
 //  consumer that is a Python process when it needs the shader assembles it
-//  through ShadowHorizon.shader_source(); one that is not (a browser, a
-//  Unity project) carries a generated mirror that sync_shadow_shaders.py
+//  through ShadowHorizon.shader_source(); one that is not (a browser, an
+//  engine project) carries a generated mirror that sync_shadow_shaders.py
 //  writes and --check guards. NEVER hand-edit a mirror.
 //
 //  The normative behaviour is HeightFieldMap.alpha in shadow_horizon.py:
@@ -27,7 +27,7 @@
 //                               (0, 0) its top-left, the frame's (a0, b0)
 //                               corner (row 0 = ib 0). The body never
 //                               computes a texture address: glTF's top-left
-//                               origin, Unity's double row flip and Maya's own
+//                               origin, an engine's double row flip and a DCC's own
 //                               convention are irreducibly per-engine, and
 //                               this is where that divergence belongs.
 //
@@ -356,9 +356,9 @@ float ShMarch(ShField g, vec2 o, vec2 d, float slope, float rho, float cosEl,
 //  origin, axisA, axisB, axisUp are the contact frame in WORLD space:
 //  its origin and its three axes rotated by whatever transform carries the
 //  prop. Working through them rather than a world-to-contact matrix keeps
-//  every binding a vec3 -- which is all a Maya .ogsfx uniform, a Blender
-//  push constant and a Unity instanced property are all proven to carry --
-//  and takes a float4x4 out of Unity's instancing buffer.
+//  every binding a vec3 -- which is all a DCC's .ogsfx uniform, a DCC's
+//  push constant and an engine's instanced property are all proven to carry --
+//  and takes a float4x4 out of an engine's instancing buffer.
 //
 //  source.w selects the kind: 1 = source.xyz is a world position, 0 =
 //  it is the direction the source SHINES (the reference's vocabulary; the

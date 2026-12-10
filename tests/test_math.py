@@ -976,7 +976,7 @@ class MathTest(BaseTestCase):
         self.assertEqual(knots[-(degree + 1) :], [6.0] * (degree + 1))
         self.assertEqual(sorted(knots), knots)  # non-decreasing
 
-    def test_bspline_basis_partition_of_unity_and_end_pinning(self):
+    def test_bspline_basis_sums_to_one_and_end_pinning(self):
         import bisect
 
         stations = [0.0, 1.0, 3.0, 6.0, 10.0]
@@ -1623,6 +1623,67 @@ class MathTest(BaseTestCase):
         self.assertEqual(keep, sorted(set(keep)))
         self.assertEqual(len(in_s), len(keep))
         self.assertEqual(len(out_s), len(keep))
+
+    def test_fit_spans_puts_back_the_keys_a_curve_was_sampled_from(self):
+        """Each span between two kept samples is one cubic of its own: an ease,
+        a straight run, a hold and a tangent that breaks at a key come back
+        exactly, and no key is added. Added: 2026-12-07"""
+        keys = (0, 10, 20, 30, 45)
+        spans = (  # value at the start, at the end, out slope, in slope
+            (0.0, 4.0, 0.0, 0.0),  # an ease
+            (4.0, 9.0, 0.5, 0.5),  # straight
+            (9.0, 9.0, 0.0, 0.0),  # a hold
+            (9.0, -2.0, 1.0, -3.0),  # leaves and arrives at slopes of its own
+        )
+        times = [float(t) for t in range(46)]
+        values = []
+        for t in times:
+            i = min(sum(t >= k for k in keys[1:]), 3)
+            t0, dt = keys[i], keys[i + 1] - keys[i]
+            v0, v1, m0, m1 = spans[i]
+            s = (t - t0) / dt
+            values.append(
+                (2 * s**3 - 3 * s**2 + 1) * v0
+                + (s**3 - 2 * s**2 + s) * dt * m0
+                + (3 * s**2 - 2 * s**3) * v1
+                + (s**3 - s**2) * dt * m1
+            )
+        keep, into, out = MathUtils.fit_spans(times, values, keys, max_error=1e-6)
+        self.assertEqual(keep, list(keys))
+        for i, (_v0, _v1, m0, m1) in enumerate(spans):
+            self.assertAlmostEqual(out[i], m0, places=6)
+            self.assertAlmostEqual(into[i + 1], m1, places=6)
+
+    def test_fit_spans_splits_a_span_no_one_cubic_holds(self):
+        """A span past the bound is cut into the longest runs a cubic holds:
+        the keys given, and only what they need."""
+        import math
+
+        times = [float(t) for t in range(41)]
+        values = [math.sin(t * 0.4) for t in times]
+        keep, into, out = MathUtils.fit_spans(times, values, (0, 40), max_error=1e-3)
+        self.assertLess(len(keep), 20)
+        fitted = MathUtils.evaluate_hermite(times, values, keep, into, out)
+        self.assertLessEqual(max(abs(a - b) for a, b in zip(fitted, values)), 1e-3)
+        # The ends are always kept, and a run of two is as it is.
+        self.assertEqual(MathUtils.fit_spans([0, 1], [0, 1], (), 0.1), ([0, 1], [1.0, 1.0], [1.0, 1.0]))
+
+    def test_reduce_samples_plays_a_gap_in_the_samples_straight(self):
+        """A bake whose still frames were dropped leaves thousands of frames between
+        two samples, with a steep move beside them. The key there took the move's slope
+        on both sides, and the curve swung 30,000 off between them (a production
+        scene). Fixed: 2026-12-07."""
+        np = __import__("numpy")
+        ease = [0.5 - 0.5 * np.cos(np.pi * i / 10) for i in range(11)]
+        times = [*range(11), 5000, 5001, *range(5002, 5012)]
+        values = [1 + e for e in ease] + [2.006, 48.0] + [48.0 + 3 * e for e in ease[1:]]
+        keep, into, out = MathUtils.reduce_samples(times, values, 1e-5, max_error=0.01)
+        at = np.arange(0.0, 5012.0)
+        got = MathUtils.evaluate_hermite(times, values, keep, into, out, at=at)
+        self.assertLess(np.abs(got - np.interp(at, times, values)).max(), 0.011)
+        held = (at >= 10) & (at <= 5000)
+        self.assertLess(np.abs(got[held] - np.interp(at[held], times, values)).max(), 1e-9)
+        self.assertLess(len(keep), len(times) - 4)
 
     def test_reduce_samples_bound_and_disable(self):
         import math

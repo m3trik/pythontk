@@ -34,7 +34,8 @@ from typing import (
     Union,
 )
 
-# Eager: the channel keys below are the registry's and the handoff's own,
+# Eager: the channel keys below are the registry's and the handoff's own, and
+# the node stamps a record restates are the bake's and the rig plan's, all
 # read at class definition.
 from pythontk.core_utils.engines.scene_export.handoff_record import HandoffRecord
 from pythontk.core_utils.engines.scene_export.scene_records import (
@@ -43,7 +44,9 @@ from pythontk.core_utils.engines.scene_export.scene_records import (
     SceneRecords,
 )
 from pythontk.core_utils.engines.scene_export.scene_store import SceneStoreBase
+from pythontk.file_utils.mesh_convert._lightmaps import _Lightmaps
 from pythontk.file_utils.mesh_convert.glb.edit import GlbEdit, GlbTarget
+from pythontk.geo_utils.articulation.plan import ArticulationPlan
 
 logger = logging.getLogger(__name__)
 
@@ -89,24 +92,24 @@ class _Sidecar:
             return copy.deepcopy(dict(nested))
         return HandoffRecord.block("glb", None, given.get("source"))
 
-    def _fbx_note(self, gltf: dict, fbx: Optional[str] = None) -> Optional[Dict[str, Any]]:
-        """The GLB note the FBX's own note implies: read off the converted
+    def _source_note(self, gltf: dict, src: Optional[str] = None) -> Optional[Dict[str, Any]]:
+        """The GLB note its source's own note implies: read off the converted
         file's carrier in the version and shape it declares
-        (:meth:`glb_record`), where the export's commit writes it, else --
-        an FBX finished before it was converted -- off the head of *fbx*
-        (``FbxMedia.note``). Its source and ``left_out`` kept, and each record
-        the FBX holds named by key alone, its size not known yet:
+        (:meth:`glb_record`), where the export's commit writes it, else -- a
+        file finished before it was converted -- off the head of *src*
+        (``FbxMedia.note``, ``UsdDelivery.note``). Its source and ``left_out``
+        kept, and each record the file holds named by key alone, its size not
+        known yet:
         :meth:`_finish_glb_handoff` states the GLB's, and names among what
         was left out each this file holds in no form. ``None`` for a file
         with no note -- a raw export claims no approved scene -- or one of
         another version or shape, which is said."""
         note = self.glb_record(gltf, SceneRecords.HANDOFF)
-        if note is None and fbx:
-            from pythontk.file_utils.mesh_convert.fbx_media import FbxMedia
-
+        reader = self._mc._media.reader(src) if note is None and src else None
+        if reader is not None:
             try:
-                found = FbxMedia.note(fbx)
-            except (OSError, ValueError):  # no binary FBX: no head to read
+                found = reader.note(src)
+            except (OSError, ValueError):  # no head this reader can read
                 found = None
             if found is not None:
                 note, refusal = SceneRecords.accepted(SceneRecords.HANDOFF, found)
@@ -125,7 +128,7 @@ class _Sidecar:
     def strip_fbx_records(self, gltf: dict) -> int:
         def ours(key: str, carrier: bool) -> bool:
             return (
-                key == self._mc.LIGHTMAP_INFO_KEY
+                key in self.RESTATED_PROPERTIES
                 or key in self._mc.HOST_PROPERTIES
                 or (carrier and key in self._RECORD_KEYS)
             )
@@ -172,16 +175,30 @@ class _Sidecar:
         # The scene's own carrier stays while the session holds records: the
         # file holds them there (GlbEdit.write: SceneRecords.glb_dump).
         home = SceneRecords.glb_carrier(gltf) if SceneRecords.glb_held(gltf) else None
-        bare = {
-            index
-            for index, node in enumerate(gltf.get("nodes") or [])
-            if index != home
-            and SceneStoreBase.is_carrier(node.get("name"))
-            and not any(k in node for k in ("mesh", "camera", "skin", "children"))
-        }
+        bare = self._bare_carriers(gltf, keep=home)
         if bare:
             self._mc._remove_glb_nodes(gltf, bare)
         return len(changed | bare) + notes
+
+    @staticmethod
+    def _bare_carriers(gltf: Dict[str, Any], keep: Optional[int] = None) -> Set[int]:
+        """The carrier nodes with nothing of the scene's on or under them,
+        *keep* aside: a carrier under a carrier is content of neither."""
+        bare: Set[int] = set()
+        while True:
+            more = {
+                index
+                for index, node in enumerate(gltf.get("nodes") or [])
+                if index not in bare
+                and index != keep
+                and SceneStoreBase.is_carrier(node.get("name"))
+                and not any(k in node for k in ("mesh", "camera", "skin"))
+                and "KHR_lights_punctual" not in (node.get("extensions") or {})
+                and not set(node.get("children") or ()) - bare
+            }
+            if not more:
+                return bare
+            bare |= more
 
     #: Every channel a carrier can hold, read from the declarations: what a
     #: native glTF export's top-level node extras name on a carrier
@@ -191,6 +208,17 @@ class _Sidecar:
     #: never an artist's: Maya's current UV set, 3ds Max's object handle.
     #: Every other user property is content (:meth:`strip_fbx_records`).
     HOST_PROPERTIES = frozenset({"currentUVSet", "MaxHandle"})
+    #: The node stamps a record states whole, in a host's own form: a baked
+    #: object's marker (its ``lightmaps`` entry) and an articulated rig's
+    #: plan (its ``articulation`` record). No reader of the format reads
+    #: them, and neither host's own import builds a working rig from the
+    #: plan (measured 2026-12-09), so a delivery leaves both out: the GLB
+    #: (:meth:`strip_fbx_records`) as the FBX
+    #: (``MeshConvert.finish_fbx_deliverable``). A host's other node
+    #: attributes stay: its own import reads them back.
+    RESTATED_PROPERTIES = frozenset(
+        {_Lightmaps.LIGHTMAP_INFO_KEY, ArticulationPlan.DATA_ATTR}
+    )
 
     def finish_glb(
         self,
@@ -204,7 +232,7 @@ class _Sidecar:
             # (a native export's carrier states the FBX's).
             self._mc._media.restate_sounds(edit)
             changed = edit.dirty or changed
-            note = self._fbx_note(edit.gltf)
+            note = self._source_note(edit.gltf)
             if note:
                 self._mc._write_glb_handoff(edit, note)
                 changed = True
@@ -311,6 +339,42 @@ class _Sidecar:
         where = FbxMedia.set_note(fbx, note)
         return changed or note != stated or where == "header"
 
+    def drop_records(self, path: str) -> List[str]:
+        """An FBX's carriers and their files out of it (``FbxMedia.
+        drop_records``); a GLB's: each record and carrier node, and each file
+        a record names (``SceneRecords.GLB_MEDIA``)."""
+        if path.lower().endswith(".fbx"):
+            from pythontk.file_utils.mesh_convert.fbx_media import FbxMedia
+
+            return FbxMedia.drop_records(path)
+        with self._mc.open_glb(path) as edit:
+            gltf = edit.gltf
+            nodes = gltf.get("nodes") or []
+            carriers = {i for i, node in enumerate(nodes) if SceneStoreBase.is_carrier(node.get("name"))}
+            held = SceneRecords.glb_held(gltf)
+            keys = {spec.key for spec in SceneRecords.deliverable()}
+            dropped = set(held) | {key for i in carriers for key in GlbEdit.extras_of(nodes[i]) if key in keys}
+            if not (dropped or carriers):
+                return []
+            media = SceneRecords.GLB_MEDIA
+            for view in gltf.get("bufferViews") or []:
+                if media.name in view and media.mime_type in GlbEdit.extras_of(view):
+                    del view[media.name]  # held by that name alone: compact_bin takes it
+            for holder in (gltf, *(nodes[i] for i in carriers)):
+                extras = GlbEdit.extras_of(holder)
+                for key in dropped & set(extras):
+                    del extras[key]
+                if not extras:
+                    holder.pop("extras", None)
+            self._mc._remove_glb_nodes(gltf, self._bare_carriers(gltf))
+            dropped.discard(HandoffRecord.KEY)
+            note = HandoffRecord.glb_note(gltf)
+            if note is not None:
+                HandoffRecord.put_glb_note(gltf, HandoffRecord.plain("glb", note, dropped))
+            GlbEdit.compact_bin(edit)
+            edit.dirty = True
+        return sorted(dropped)
+
     #: Why a record the source's note names is not in the GLB built from it,
     #: as the GLB's note says it (``left_out``).
     NOT_CARRIED = "not carried by this conversion"
@@ -332,11 +396,16 @@ class _Sidecar:
         states natively, its materials, lights nothing here alone): a file
         holding records states the lighting its content uses, as the FBX
         export states it (``ExportSnapshot``), which is how a host's own GLB
-        of a lightmapped scene gets the rules its lightmaps need. The note
+        of a lightmapped scene gets the rules its lightmaps need. None, too,
+        for a file that claims no approved scene -- no note, no lighting of
+        its own -- unless the build hands in its *rendering*: an engine reader
+        applies each section a file states, so a GLB of another producer's
+        file was lit where its source is not, by a record nothing named
+        (measured 2026-12-09 on a sample FBX with no note). The note
         (``HandoffRecord.glb_note``), where the file holds one: restated in
         the current version (:meth:`HandoffRecord.block`), its source kept --
         its rows and each record's size, and among what was left out each
-        record its source held (named by key alone, :meth:`_fbx_note`) that
+        record its source held (named by key alone, :meth:`_source_note`) that
         this file holds in no form (:attr:`NOT_CARRIED`). A pass that adds a record
         after the note is written calls this again, so the note never names
         one the file lacks, nor omits one it has. A file written before the
@@ -357,8 +426,11 @@ class _Sidecar:
         }
         stated = extras.get(spec.key)
         approved = HandoffRecord.glb_rendering(gltf)
+        # A file with no note claims no approved scene, so no lighting it was
+        # approved under: its conversion adds none, unless the build states one.
+        claimed = HandoffRecord.glb_note(gltf) is not None or bool(rendering)
         lighting = None
-        if held or approved is not None:
+        if approved is not None or (held and claimed):
             overrides = HandoffRecord.overrides(approved)
             for section, fields in (rendering or {}).items():
                 overrides.setdefault(section, {}).update(fields)
@@ -675,7 +747,9 @@ class _Sidecar:
         and shape it declares (:meth:`glb_record`: another is refused,
         said -- once in a conversion, where a pass that applies the record
         has said it already, :meth:`said_once`), so the GLB never states what
-        the FBX's record did not.
+        the FBX's record did not. One holding a number JSON cannot carry
+        (``1e400`` reads as Infinity) is refused alone, said, and the rest
+        are carried.
         Before :meth:`strip_fbx_records` takes the carrier away. A key in
         *skip* is not carried (a build told to leave its files out names none
         of them).
@@ -700,7 +774,11 @@ class _Sidecar:
                 for field, value in copy.deepcopy(record).items()
                 if field not in self.GLB_CONTAINER_FIELDS.get(spec.key, ())
             }
-            SceneRecords.put_glb_block(gltf, spec, carried_record)
+            try:
+                SceneRecords.put_glb_block(gltf, spec, carried_record)
+            except ValueError as why:  # a number JSON cannot carry: this record alone
+                self._say(f"{why} It is not carried.")
+                continue
             extras = gltf.get("extras")
             carried.append(spec.key)
         return carried
@@ -827,7 +905,7 @@ class _Sidecar:
         and a module's ``handoff`` never (it describes that module, not the
         file: the FBX handoff's own rule) -- ``SceneStoreBase.reader_values``,
         the one statement of it every reader of a written file calls.
-        unitytk's importers apply the same rule (``CarrierImport``), so the two
+        an engine's importers apply the same rule, so the two
         deliverables of one export read the same record.
         """
         rows = []

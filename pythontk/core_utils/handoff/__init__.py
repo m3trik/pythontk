@@ -11,7 +11,7 @@ One family, formerly five flat ``core_utils`` modules:
   slots and their declared modes (``SEND_TO`` / ``SAVE_AS`` / ``ROUND_TRIP``).
 * :mod:`.script_run` -- ``ScriptRunner`` / ``ScriptRunResult`` / ``ProgressRelay``:
   run a script, collect its artifact.
-* :mod:`.manifest` -- ``HandoffManifest``: the ``<payload>.manifest.json`` sidecar.
+* :mod:`.manifest` -- ``HandoffManifest``: what a payload's format has no form for, at its head.
 * :mod:`.manifest_plan` -- ``ManifestPlan``: ordered, gated replay of its sections.
 * :mod:`.handoff_scope` -- ``HandoffScope``: the Scope words (``selected`` / ``all`` /
   ``visible``) and their precedence, over lookups each host supplies.

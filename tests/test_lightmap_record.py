@@ -3,7 +3,7 @@
 """``LightmapRecord``: the ``lightmaps`` record's model, written in one shape.
 
 Both hosts' bakers publish the record and every reader takes it (the GLB
-build, unitytk's importer), so its shape is declared once. Version 4
+build, an engine's importer), so its shape is declared once. Version 4
 (2026-12-05) is in the frame: every length in meters, +Y up, no
 ``unit_scale``; it carries no light list (the highlight pass takes the
 export's lights in memory) and its probe names the environment-only map

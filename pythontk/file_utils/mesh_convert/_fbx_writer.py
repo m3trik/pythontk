@@ -5,7 +5,7 @@
 :class:`FbxFile` reads Kaydara's binary container; this writes one. A document
 is a tree of :class:`FbxNode` records -- a name, typed properties, children --
 serialized in the 7.4 layout (32-bit record offsets), which every importer the
-ecosystem feeds reads: Maya's plug-in, Unity, Blender, FBX2glTF.
+ecosystem feeds reads: the DCCs' importers, an engine's, FBX2glTF.
 
 Typing is explicit where Python's is ambiguous. A bare ``bool`` is ``C``, an
 ``int`` is ``I`` (``L`` past 32 bits), a ``float`` ``D``, a ``str`` ``S`` and
@@ -97,6 +97,9 @@ class FbxWriter(object):
 
     VERSION = FBX_VERSION
     TICKS_PER_SECOND = FBX_TICKS_PER_SECOND
+    #: The width, in the file's units, of an orthographic view whose
+    #: ``OrthoZoom`` is 1: the FBX SDK's.
+    ZOOM_WIDTH = 30.0
 
     # ------------------------------------------------------------ typed values
     @staticmethod
@@ -156,6 +159,10 @@ class FbxWriter(object):
         ):
             stamp.add(key, value)
         ext.add("Creator", creator)
+        info = ext.add("SceneInfo", "GlobalInfo\x00\x01SceneInfo", "UserData")
+        info.add("Type", "UserData")
+        info.add("Version", 100)
+        info.add("Properties70").p("Original|ApplicationName", "KString", "", "", creator)
         return [
             ext,
             FbxNode("FileId", cls.raw(_FILE_ID)),

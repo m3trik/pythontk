@@ -4,8 +4,8 @@
 
 The reusable backbone the ecosystem's app hand-off bridges share. It is built around
 **two orthogonal extension axes** so a single, stable skeleton supports every bridge
-shape -- script-launch (Maya / Blender / RizomUV), copy-to-project (Unity), and
-launch-or-attach + RPC round-trip (Substance Painter / Marmoset Toolbag):
+shape -- script-launch (a DCC, a UV tool), copy-to-project (an engine), and
+launch-or-attach + RPC round-trip (a texturing app, a baker):
 
 * **Template-Method** -- :meth:`HandoffBridge.send` owns the invariant flow:
   ``resolve objects -> preflight -> produce a payload -> deliver -> ingest``. It knows
@@ -20,8 +20,8 @@ launch-or-attach + RPC round-trip (Substance Painter / Marmoset Toolbag):
   two: :class:`ScriptLaunchDeliverer` (render a template, launch a **fresh** app on it,
   return immediately) and its blocking sibling :class:`ScriptRunDeliverer` (run the
   target headlessly and keep the artifact it wrote -- what makes ``save_as`` a native
-  file of the *target* app possible). Other deliverers (Unity copy-to-Assets,
-  Painter/Toolbag RPC) live with their app glue and plug into the same seam.
+  file of the *target* app possible). Other deliverers (an engine's copy-to-Assets,
+  an app's RPC) live with their app glue and plug into the same seam.
 * **Per-mode strategies** -- :attr:`HandoffBridge.deliverers` maps a request *mode* to
   a deliverer, so one bridge supports both shapes (``send_to`` -> launch, ``save_as``
   -> run) off one export pipeline, with no branch in the skeleton.
@@ -222,6 +222,11 @@ class Deliverer:
     (already-logged) failure.
     """
 
+    #: Whether the payload has been read when :meth:`deliver` returns: the run
+    #: then removes it (:meth:`HandoffBridge._release_payload`). A launched
+    #: app's is read later, and goes from there (``TempArtifacts.reclaim``).
+    consumes: bool = False
+
     def preflight(self, bridge: "HandoffBridge", request: HandoffRequest) -> bool:
         """Validate *request* before producing the payload. Default: always proceed."""
         return True
@@ -282,14 +287,6 @@ class HandoffBridge(LoggingMixin):
     # twin is ``uitk.ParamPanelSlots.TRANSIENT_OUTPUT_MODES``, which stops the
     # same run inheriting a durable Output Dir it would then delete.
     scoped_scratch_modes: Tuple[str, ...] = ()
-
-    # Files/folders written beside the payload, named from its stem, that
-    # :meth:`_release_payload` must take with it. ``.fbm`` is the FBX SDK's
-    # embedded-media folder -- the textures the FBX embedded, extracted again
-    # by whatever imports it through the SDK, so roughly payload-sized.
-    # Declared as data because the set is a property of the carrier rather than
-    # of any one bridge.
-    PAYLOAD_SIDECARS: Tuple[str, ...] = (".fbm",)
 
     # ``HandoffRequest.extras`` keys the run scratch rides on. Underscored and
     # documented as private: no deliverer reads them, and a bridge stamping its
@@ -463,6 +460,9 @@ class HandoffBridge(LoggingMixin):
             # failure anywhere above -- including a return leg that reports one
             # by returning ``None`` -- leaves the scratch on disk to inspect.
             self._discard_scratch(request, ingested)
+            deliverer = self._deliverer_for(request)
+            if deliverer is not None and deliverer.consumes:
+                self._release_payload(payload.primary)
         return ingested
 
     def _deliverer_for(self, request: HandoffRequest) -> Optional[Deliverer]:
@@ -519,12 +519,11 @@ class HandoffBridge(LoggingMixin):
     def _release_payload(self, path: Optional[str]) -> bool:
         """Delete a payload THIS bridge minted, once its consumer is done with it.
 
-        The counterpart of :meth:`_make_payload_path`, for the one hand-off
-        shape the detached policy cannot serve: a blocking round trip that
-        consumes its own payload inside a single call (the WebXR preview
-        converts the FBX to GLB and publishes it, after which nothing reads the
-        FBX again). Every other bridge launches an app that reads the payload
-        AFTER we return, which is why nothing deletes by default.
+        The counterpart of :meth:`_make_payload_path`, for the hand-offs the
+        detached policy cannot serve: a blocking run consumes its own payload
+        inside a single call (:attr:`Deliverer.consumes`; the WebXR preview
+        converts the FBX to GLB and publishes it). Every other bridge launches
+        an app that reads the payload AFTER we return.
 
         Refuses anything this bridge did not allocate, so a deliverer -- a
         pluggable strategy holding a path it did not create -- cannot delete a
@@ -532,18 +531,12 @@ class HandoffBridge(LoggingMixin):
         the store stays this class's business: a bridge that allocates
         differently overrides both halves together.
 
-        Takes the carrier's own sidecars with it (:attr:`PAYLOAD_SIDECARS`).
-        An FBX SDK import writes ``<stem>.fbm`` beside the embedded-media FBX
-        it reads (measured: Maya's own export writes none, FBX2glTF's import
-        did), holding the textures the FBX embedded EXTRACTED AGAIN -- so it is
-        roughly the size of the payload, and releasing only the ``.fbx``
-        reclaimed about half of what the push cost. Measured on a production
-        assembly: the 324 MB payload went and a 314 MB ``.fbm`` stayed.
-        :meth:`MeshConvert.fbx_to_glb` extracts into a store of its own, so this
-        is for any other SDK reader. Each is
-        adopted into the store before removal, so the ownership rule still
-        holds -- the path is derived from one this bridge minted, and nothing
-        else can be reached through it.
+        Takes everything beside it under its name (``TempArtifacts.family``).
+        An FBX SDK import writes ``<stem>.fbm``, the textures the FBX embedded
+        EXTRACTED AGAIN, so roughly the size of the payload: measured on a
+        production assembly, the 324 MB payload went and a 314 MB ``.fbm``
+        stayed. Each is adopted into the store before removal, so the ownership
+        rule still holds -- the path is derived from one this bridge minted.
 
         Returns:
             True when the payload was this bridge's and is now gone.
@@ -551,11 +544,8 @@ class HandoffBridge(LoggingMixin):
         store = getattr(self, "_payload_artifacts", None)
         if not path or store is None or not store.release(path):
             return False
-        stem = os.path.splitext(path)[0]
-        for suffix in self.PAYLOAD_SIDECARS:
-            sidecar = stem + suffix
-            if os.path.exists(sidecar):
-                store.release(store.register(sidecar))
+        for beside in store.family(path):
+            store.release(store.register(beside))
         return True
 
     # ------------------ Run scratch -----------------------------------------
@@ -831,7 +821,7 @@ class HandoffBridge(LoggingMixin):
         selected" from "the scene is empty" from "the export failed", and those
         three want three different messages. On the base rather than on one
         kind of bridge, since every panel that sends a host's scope -- a preview
-        push, a Unity send -- asks it the same question.
+        push, an engine send -- asks it the same question.
 
         ``"selected"`` is the default AND the fallback for any unknown value:
         an unrecognized scope must never silently WIDEN a send to the whole
@@ -1099,8 +1089,10 @@ class ScriptRunDeliverer(ScriptLaunchDeliverer):
     code is advisory: a DCC that crashes in teardown after saving still succeeded).
 
     The artifact path rides on :attr:`HandoffRequest.extras` under ``"output"``; the
-    rendered template writes it at ``__OUT_FILE__`` (a hidden staging sibling, promoted
-    on success: :meth:`deliver`) and reads its own name as ``__ARTIFACT_FILE__``, for
+    rendered template writes it at ``__OUT_PART__`` and renames that to ``__OUT_FILE__``
+    (a hidden staging sibling, promoted on success: :meth:`deliver`) as its last step,
+    so an app that dies part way through its save leaves no artifact and the run
+    fails (:meth:`_partial_path`); it reads its own name as ``__ARTIFACT_FILE__``, for
     whatever it names after the file the user gets. That is what turns a one-way
     "send" into "write me a file" -- and the file's *destination* is what distinguishes
     the two modes this serves. ``save_as`` hands it to the user (the target app's native
@@ -1116,6 +1108,7 @@ class ScriptRunDeliverer(ScriptLaunchDeliverer):
     """
 
     strict_modes = True
+    consumes = True
 
     def _exe(self, bridge: HandoffBridge) -> Optional[str]:
         """The HEADLESS executable (``mayapy`` where the GUI target is ``maya.exe``)."""
@@ -1131,6 +1124,11 @@ class ScriptRunDeliverer(ScriptLaunchDeliverer):
         output = request.get("output")
         staged = self._staging_path(output) if output else ""
         context["OUT_FILE"] = script_template.ScriptTemplate.child_path(staged)
+        # What the save writes before it renames to OUT_FILE: "exists" then
+        # means "finished" (:meth:`_partial_path`).
+        context["OUT_PART"] = script_template.ScriptTemplate.child_path(
+            self._partial_path(staged) if staged else ""
+        )
         # The file the user gets: what a script names something after (the
         # folder its media goes to), where the staging sibling's name would do.
         context["ARTIFACT_FILE"] = script_template.ScriptTemplate.child_path(output)
@@ -1147,6 +1145,23 @@ class ScriptRunDeliverer(ScriptLaunchDeliverer):
         """
         path = Path(artifact)
         return str(path.with_name(f".{path.stem}.saving{path.suffix}"))
+
+    @staticmethod
+    def _partial_path(staged: str) -> str:
+        """Where a save template writes before it renames to *staged*
+        (``__OUT_PART__``): a sibling with the SAME extension, for
+        :meth:`_staging_path`'s reasons.
+
+        The runner judges a run by its artifact (the exit code is advisory), so
+        the artifact must exist only once the save finished: an app that dies
+        part way through its save leaves this file and no artifact, the run
+        fails, and the user's file stands. Cleared before a run and after a
+        failed one. The runner's one rule (``ScriptRunner.part_path``), which
+        every script that writes an artifact follows.
+        """
+        from pythontk.core_utils.handoff.script_run import ScriptRunner
+
+        return ScriptRunner.part_path(staged)
 
     # Seam for tests: stub the headless run without patching pythontk internals.
     @staticmethod
@@ -1194,6 +1209,11 @@ class ScriptRunDeliverer(ScriptLaunchDeliverer):
         # same-filesystem replace; the extension is preserved because templates branch
         # on it (``.mb`` -> mayaBinary).
         staging = self._staging_path(artifact)
+        partial = self._partial_path(staging)
+        try:
+            os.remove(partial)  # a killed run's: the template must start clean
+        except OSError:
+            pass
         try:
             result = self.run(
                 self._exe(bridge),
@@ -1207,10 +1227,11 @@ class ScriptRunDeliverer(ScriptLaunchDeliverer):
             # A killed (timeout) or half-finished child can leave a partial file, and
             # an EMPTY one is a failure the runner reports without removing. Neither
             # may be left sitting in the user's output folder.
-            try:
-                os.remove(staging)
-            except OSError:
-                pass
+            for leftover in (staging, partial):
+                try:
+                    os.remove(leftover)
+                except OSError:
+                    pass
             bridge.logger.error(
                 f"{self.spec.app.name} did not produce {artifact}: {error}"
             )

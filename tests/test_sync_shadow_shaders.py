@@ -4,9 +4,9 @@
 
 ``pythontk/geo_utils/shadow_horizon.glsl`` is the one implementation of the
 height-field shadow march, and ``HeightFieldMap.alpha`` beside it is the
-numeric oracle it is written against. Maya and Blender assemble it at runtime
-through :meth:`ShadowHorizon.shader_source`; the WebXR viewer and Unity cannot
-(a browser and a Unity project have no Python), so they carry generated
+numeric oracle it is written against. A DCC assembles it at runtime
+through :meth:`ShadowHorizon.shader_source`; the WebXR viewer and an engine cannot
+(a browser and an engine project have no Python), so they carry generated
 mirrors. A copy is only safe while it is provably identical, so the copies are
 generated (``m3trik/scripts/sync_shadow_shaders.py``) and this pins them — the
 same contract the API registries and the staged RPC cores use.
@@ -90,10 +90,10 @@ class TestShaderSourceSurface(unittest.TestCase):
         self.assertNotIn("${", body)
 
     def test_an_engine_is_not_a_language(self):
-        """``shader_source("unity")`` would put the per-engine fork back in the
+        """An engine's name for ``shader_source`` would put the per-engine fork back in the
         one place that exists to remove it."""
         with self.assertRaises(ValueError):
-            ShadowHorizon.shader_source("unity")
+            ShadowHorizon.shader_source("engine")
 
 
 class TestMirrorsInSync(unittest.TestCase):

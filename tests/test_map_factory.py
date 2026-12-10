@@ -95,8 +95,8 @@ class TestMapFactoryRefactored(unittest.TestCase):
         self.assertTrue(any("Roughness" in n for n in result_names))
         self.assertTrue(any("Normal_OpenGL" in n for n in result_names))
 
-    def test_prepare_maps_unity_urp(self):
-        """Test Unity URP workflow (Metallic+Smoothness)."""
+    def test_prepare_maps_urp(self):
+        """Test the URP workflow (Metallic+Smoothness)."""
         config = {"metallic_smoothness": True}
         results = MapFactory.prepare_maps(
             self.texture_paths,
@@ -113,8 +113,8 @@ class TestMapFactoryRefactored(unittest.TestCase):
         # Wait, Metallic_SmoothnessHandler consumes Metallic, Roughness, Smoothness.
         # So they should not appear in output if marked used.
 
-    def test_prepare_maps_unity_hdrp(self):
-        """Test Unity HDRP workflow (Mask Map/MSAO)."""
+    def test_prepare_maps_hdrp(self):
+        """Test the HDRP workflow (Mask Map/MSAO)."""
         config = {"mask_map": True}
         results = MapFactory.prepare_maps(
             self.texture_paths,
@@ -132,7 +132,7 @@ class TestMapFactoryRefactored(unittest.TestCase):
             any("_AO." in n or "_Ambient_Occlusion." in n for n in result_names)
         )
 
-    def test_prepare_maps_unity_hdrp_rgb_layout(self):
+    def test_prepare_maps_hdrp_rgb_layout(self):
         """MSAO workflow honors mask_map_layout='rgb' end-to-end."""
         config = {"mask_map": True, "mask_map_layout": "rgb"}
         results = MapFactory.prepare_maps(
@@ -1122,7 +1122,7 @@ class TestTextureProcessorLogic(unittest.TestCase):
         flattened away before the write.
 
         Flattening is defensible -- a base-color alpha means transparency in
-        glTF/Unreal/Painter but SMOOTHNESS under Unity's Standard shader, so
+        glTF/Unreal/Painter but SMOOTHNESS under an engine's Standard shader, so
         no single reclassification is right for every consumer. Doing it in
         SILENCE is the part nobody can defend: ``ImgUtils.dropped_channels``
         already exists and nothing consulted it before enforcing the mode.
@@ -1855,7 +1855,7 @@ class TestMapFactoryCancellation(unittest.TestCase):
         batch does not take the count with it.
         """
 
-        def fake(textures, config, output_dir=None, logger=None):
+        def fake(textures, config, output_dir=None, logger=None, **_run):
             self.processed.append(textures[0])
             if on_set is not None:
                 on_set(len(self.processed))
@@ -1928,6 +1928,174 @@ class TestMapFactoryCancellation(unittest.TestCase):
         self.assertEqual(len(seen), self.SETS)
 
 
+class TestSetsThatShareNames(unittest.TestCase):
+    """Two materials may read different maps under one file name, from two
+    folders, beside maps they share. Both converted to one output, so one of
+    them wore the other's metal and roughness, and which one varied from run to
+    run (2026-12-07)."""
+
+    #: ``{folder: {map: gray}}``: the second folder holds its own metal,
+    #: roughness and occlusion, and no base color.
+    MAPS = {
+        "rock": {"Base_Color": 90, "Metallic": 10, "Roughness": 60, "Ambient_Occlusion": 250},
+        "rock/worn": {"Metallic": 200, "Roughness": 140, "Ambient_Occlusion": 30},
+    }
+
+    def setUp(self):
+        from PIL import Image
+
+        self.root = tempfile.mkdtemp(prefix="map_factory_shared_names_")
+        self.addCleanup(shutil.rmtree, self.root, True)
+        self.files = {}
+        for folder, maps in self.MAPS.items():
+            os.makedirs(os.path.join(self.root, folder), exist_ok=True)
+            for map_type, gray in maps.items():
+                path = os.path.join(self.root, *folder.split("/"), f"rock_{map_type}.png")
+                color = map_type == "Base_Color"
+                Image.new("RGB" if color else "L", (16, 16), (gray,) * 3 if color else gray).save(path)
+                self.files[(folder, map_type)] = path
+        base = self.files[("rock", "Base_Color")]
+        own = {f: [p for (folder, _), p in self.files.items() if folder == f] for f in self.MAPS}
+        self.sets = {"clean": own["rock"], "worn": [base] + own["rock/worn"]}
+        self.out = os.path.join(self.root, "out")
+
+    def _prepare(self, source, **kwargs):
+        config = dict(ptk.MapRegistry().resolve_config("glTF 2.0"), rename=True)
+        config.update(kwargs)
+        return MapFactory.prepare_maps(source, output_dir=self.out, **config)
+
+    def _named(self, paths):
+        return {MapFactory.resolve_map_type(p): os.path.basename(p) for p in paths}
+
+    def _orm(self, paths):
+        from PIL import Image
+
+        path = next(p for p in paths if MapFactory.resolve_map_type(p) == "ORM")
+        with Image.open(path) as image:
+            return image.convert("RGB").getpixel((4, 4))
+
+    def test_each_set_is_made_from_its_own_files(self):
+        for workers in (1, 4):
+            with self.subTest(workers=workers):
+                shutil.rmtree(self.out, ignore_errors=True)
+                made = self._prepare(self.sets, max_workers=workers)
+                self.assertEqual(list(made), ["clean", "worn"])
+                self.assertEqual(self._orm(made["clean"]), (250, 60, 10))
+                self.assertEqual(self._orm(made["worn"]), (30, 140, 200))
+                # The second is named for its folder, its map type still last,
+                # and the map both read is one file.
+                self.assertEqual(
+                    self._named(made["clean"]),
+                    {"Base_Color": "rock_Base_Color.png", "ORM": "rock_ORM.png"},
+                )
+                self.assertEqual(
+                    self._named(made["worn"]),
+                    {"Base_Color": "rock_Base_Color.png", "ORM": "worn_rock_ORM.png"},
+                )
+
+    def test_a_set_of_its_own_is_one_asset_whatever_its_names(self):
+        made = self._prepare({"only": self.sets["clean"]})
+        self.assertEqual(list(made), ["only"])
+        self.assertEqual(self._orm(made["only"]), (250, 60, 10))
+
+    def test_a_name_comes_from_a_map_not_from_a_stray_file(self):
+        from PIL import Image
+
+        stray = os.path.join(self.root, "a_noise.png")
+        Image.new("L", (16, 16), 5).save(stray)
+        made = self._prepare({"only": [stray] + self.sets["clean"]})
+        self.assertIn("rock_ORM.png", [os.path.basename(p) for p in made["only"]])
+
+    def test_files_picked_from_two_folders_are_two_sets(self):
+        """A batch grouped by name alone kept one of the two and dropped the rest."""
+        files = list(self.files.values())
+        self.assertEqual(
+            {k: len(v) for k, v in MapFactory.group_textures_by_set(files).items()},
+            {"rock": 4, "worn_rock": 3},
+        )
+        made = self._prepare(files)
+        self.assertEqual(self._orm(made["rock"]), (250, 60, 10))
+        self.assertEqual(self._orm(made["worn_rock"]), (30, 140, 200))
+
+    def test_in_place_no_set_writes_over_anothers_file(self):
+        """A set writes beside its first map, so one that shares a base color
+        wrote its ORM over the other's own, and both then read it."""
+        from PIL import Image
+
+        sets = {}
+        for look, color in (("worn", (30, 140, 200)), ("clean", (250, 60, 10))):
+            folder = os.path.join(self.root, "rock", "" if look == "clean" else look)
+            orm = os.path.join(folder, "rock_ORM.png")
+            Image.new("RGB", (16, 16), color).save(orm)
+            sets[look] = [self.files[("rock", "Base_Color")], orm]
+        config = dict(ptk.MapRegistry().resolve_config("glTF 2.0"), rename=True, max_size=8)
+        for workers in (1, 4):
+            with self.subTest(workers=workers):
+                made = MapFactory.prepare_maps(sets, max_workers=workers, **config)
+                self.assertEqual(self._orm(sets["clean"]), (250, 60, 10))
+                self.assertEqual(self._orm(made["clean"]), (250, 60, 10))
+                self.assertEqual(self._orm(made["worn"]), (30, 140, 200))
+
+    def test_a_file_read_elsewhere_is_never_written_over(self):
+        """The caller says what others read: a run over one of two materials
+        took the plain name back from the other's map."""
+        self._prepare(self.sets)
+        others = os.path.join(self.out, "rock_ORM.png")
+        made = self._prepare({"worn": self.sets["worn"]}, held=ptk.FileDependencies.holding([others]))
+        self.assertEqual(self._orm([others]), (250, 60, 10))
+        self.assertEqual(self._orm(made["worn"]), (30, 140, 200))
+
+    def test_the_names_are_the_same_however_many_workers(self):
+        from PIL import Image
+
+        other = os.path.join(self.root, "other", "worn_rock_ORM.png")
+        os.makedirs(os.path.dirname(other))
+        Image.new("RGB", (16, 16), (1, 2, 3)).save(other)
+        named = []
+        for workers in (1, 4):
+            shutil.rmtree(self.out, ignore_errors=True)
+            made = self._prepare({**self.sets, "other": [other]}, max_workers=workers)
+            named.append({key: sorted(map(os.path.basename, paths)) for key, paths in made.items()})
+        self.assertEqual(named[0], named[1])
+
+    def test_grouping_goes_by_the_folders_not_by_the_order_given(self):
+        files = list(self.files.values())
+        group = MapFactory.group_textures_by_set
+        there, back = group(files), group(files[::-1])
+        self.assertEqual({k: sorted(v) for k, v in there.items()}, {k: sorted(v) for k, v in back.items()})
+        self.assertEqual(there["rock"], files[:4])  # in the order given
+        # One file spelled two ways is in one folder.
+        spelled = os.path.join(self.root, "rock", ".", "rock_Metallic.png")
+        self.assertEqual(list(group([self.files[("rock", "Metallic")], spelled])), ["rock"])
+
+    def test_a_missing_map_is_found_beside_the_sets_own_first(self):
+        from PIL import Image
+
+        for (folder, _), gray in {("rock", 0): 40, ("rock/worn", 0): 180}.items():
+            Image.new("RGB", (16, 16), (gray, 128, 255)).save(
+                os.path.join(self.root, *folder.split("/"), "rock_Normal_OpenGL.png")
+            )
+        for source in (list(self.files.values()), self.sets):
+            with self.subTest(source=type(source).__name__):
+                shutil.rmtree(self.out, ignore_errors=True)
+                made = self._prepare(source, discover_dir=self.root)
+                for key, gray in zip(made, (40, 180)):
+                    normal = next(p for p in made[key] if "Normal" in os.path.basename(p))
+                    with Image.open(normal) as image:
+                        self.assertEqual(image.convert("RGB").getpixel((4, 4))[0], gray, key)
+
+    def test_a_shared_source_is_archived_once_every_set_has_read_it(self):
+        made = self._prepare(
+            {
+                "clean": self.sets["clean"],
+                "worn": [self.files[("rock", "Metallic")]] + self.sets["worn"][2:],
+            },
+            old_files_folder=os.path.join(self.root, "old"),
+        )
+        self.assertEqual(self._orm(made["worn"]), (30, 140, 10))
+        self.assertFalse(os.path.isfile(self.files[("rock", "Metallic")]))
+
+
 class TestMapFactoryParallelBatch(unittest.TestCase):
     """The parallel branch collected sets in COMPLETION order.
 
@@ -1944,7 +2112,7 @@ class TestMapFactoryParallelBatch(unittest.TestCase):
 
         files = [f"asset_{i}_Base_color.png" for i in range(self.SETS)]
 
-        def fake(textures, config, output_dir=None, logger=None):
+        def fake(textures, config, output_dir=None, logger=None, **_run):
             index = int(os.path.basename(textures[0]).split("_")[1])
             time.sleep(0.03 * (self.SETS - index))  # the first set finishes last
             return list(textures)

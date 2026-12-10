@@ -2353,7 +2353,7 @@ class ImgUtils(
 
         Turns per-item importance *weights* into ``(scaleX, scaleY, offsetX,
         offsetY)`` rects in normalized [0, 1] texture space -- exactly the form a
-        texture atlas needs, and exactly Unity's ``Renderer.lightmapScaleOffset``
+        texture atlas needs, and exactly an engine's ``lightmapScaleOffset``
         convention: ``uv' = uv * (scaleX, scaleY) + (offsetX, offsetY)`` places
         an item's 0-1 UVs into its sub-rect. Each item's rect *area* is
         proportional to its weight, so a large object can be given more atlas
@@ -2605,7 +2605,7 @@ class ImgUtils(
 
         Parameters:
             rects: ``(scaleX, scaleY, offsetX, offsetY)`` rects in [0, 1] UV
-                space (:meth:`compute_atlas_layout` / Unity ``lightmapScaleOffset``).
+                space (:meth:`compute_atlas_layout` / an engine's ``lightmapScaleOffset``).
             size: Atlas pixel size -- ``int`` for square, or ``(width, height)``.
 
         Returns:
@@ -2621,7 +2621,7 @@ class ImgUtils(
         """A ``[sx, sy, ox, oy]`` atlas rect, V-flipped between UV conventions.
 
         The scaleOffset rects this module produces are bottom-left-origin UV
-        space (Unity ``lightmapScaleOffset``); glTF texture space runs top-down
+        space (an engine's ``lightmapScaleOffset``); glTF texture space runs top-down
         (``v' = 1 - v``), so a rect published into a glTF texture transform
         (``KHR_texture_transform``) keeps its scales and flips only the V
         offset: ``oy' = 1 - sy - oy``. Involutory -- applying it twice returns
@@ -2976,7 +2976,7 @@ class ImgUtils(
         Pairs each image with its ``(scaleX, scaleY, offsetX, offsetY)`` rect (from
         :meth:`compute_atlas_layout`) and resizes it into that sub-rectangle of a
         single atlas canvas. The rect is in UV space (origin bottom-left -- the
-        convention :meth:`compute_atlas_layout` and Unity's ``lightmapScaleOffset``
+        convention :meth:`compute_atlas_layout` and an engine's ``lightmapScaleOffset``
         use), so placement applies the standard vertical flip into image-row space
         (row 0 == top == v 1): an item later bound with the *same* scaleOffset
         samples exactly the pixels written here.

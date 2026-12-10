@@ -403,7 +403,7 @@ class TestApplyGlbArticulation(unittest.TestCase):
         chain, each root's chain in the space its root hangs in, and no
         channel spans two roots -- so a rig whose roots hang under different
         nodes needs no one space, and nothing is said of it (it was refused
-        by the build, the page and unitytk's controller since 2026-10-10)."""
+        by the build, the page and the C# port's controller since 2026-10-10)."""
         record = _rig_record()
         record["joints"][1]["parent"] = None  # the elbow: a second root
         nodes = _arm_nodes(record)
@@ -543,32 +543,21 @@ class TestApplyGlbArticulation(unittest.TestCase):
         self.assertEqual(result["findings"], [], "the head part is its joint's own")
 
     def test_a_node_strip_leaves_the_record_naming_its_nodes(self):
-        """The conversion strips render-effect curve proxies AFTER this pass,
-        renumbering every node behind one. The record names its nodes, so
-        nothing follows the renumber: it stands as carried, and every joint
-        and part still resolves (the index-bound block's renumber pass,
-        ``GlbBlock.node_fields``, retired with it)."""
+        """The conversion removes nodes AFTER this pass (a bare carrier,
+        ``_remove_glb_nodes``), renumbering every node behind one. The record
+        names its nodes, so nothing follows the renumber: it stands as
+        carried, and every joint and part still resolves (the index-bound
+        block's renumber pass, ``GlbBlock.node_fields``, retired with it)."""
         record = _rig_record()
         nodes = _arm_nodes(record)
         for node in nodes:
             if "children" in node:
                 node["children"] = [i + 1 for i in node["children"]]
-        proxy = {
-            "name": "Fx__highlight",
-            "extras": {
-                "fromFBX": {
-                    "userProperties": {
-                        MeshConvert.CURVE_PROXY_MARKER: {
-                            "type": "eFbxBool",
-                            "value": True,
-                        }
-                    }
-                }
-            },
-        }
-        path = self._glb([proxy] + nodes)
+        path = self._glb([{"name": "Spare"}] + nodes)
         carried = MeshConvert.apply_glb_articulation(path)
-        MeshConvert.strip_glb_curve_proxies(path)
+        with MeshConvert.open_glb(path) as edit:
+            self.assertEqual(MeshConvert._remove_glb_nodes(edit.gltf, {0}), ["Spare"])
+            edit.dirty = True
         self.assertEqual(_extras(path)[ptk.SceneRecords.ARTICULATION.key], carried)
         self.assertEqual(_findings(path), [])
         self.assertFalse(hasattr(MeshConvert, "_renumber_block_nodes"))

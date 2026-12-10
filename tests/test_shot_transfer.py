@@ -543,7 +543,7 @@ class TestMerge(unittest.TestCase):
 
     def test_an_incoming_name_the_scene_already_has_is_numbered(self):
         """Each store is unique on its own; merged, ``Intro`` and ``intro``
-        would be one clip (Unity joins ignoring case) -- so the arrival is
+        would be one clip (an engine joins ignoring case) -- so the arrival is
         numbered, as the scene's own tools would have had it named."""
         existing = ShotStore()
         existing.define_shot("intro", 0.0, 30.0)

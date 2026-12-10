@@ -66,10 +66,12 @@ class PreviewDeliverer(Deliverer):
             (the texture rows ``texture_file_type``, ``optimize_textures``,
             ``secondary_max_size`` and ``uastc_rdo``),
             each value exactly as that row's combo holds it. An absent row is
-            the Scene Exporter's default, so ``None`` -- the default -- builds
-            the GLB an export with untouched rows ships (the web container,
-            WebP, every map at its own resolution, the lighting recipe as
-            declared). These are *defaults*; a single push overrides them row
+            the row where a GLB made alone starts it
+            (:meth:`ExportProfile.glb_defaults`), so ``None`` -- the default --
+            builds the web container (WebP), every map at its own resolution,
+            the lighting recipe as declared; ``{"texture_file_type": ""}``
+            (Original) keeps each image's own container, as an export's
+            untouched row does. These are *defaults*; a single push overrides them row
             by row -- ``bridge.push(glb_options={"optimize_textures": 4096})``
             -- so one high-fidelity push costs the next quick-iteration one
             nothing. KTX2 needs the ``toktx`` encoder (see

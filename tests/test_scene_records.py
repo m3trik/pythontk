@@ -84,6 +84,29 @@ class TestRegistry(SceneRecordsCase):
             self.assertNotIn((spec.scope, spec.key), seen, spec.key)
             seen.add((spec.scope, spec.key))
 
+    def test_every_node_a_record_lists_is_among_the_names_it_states(self):
+        """What a record is narrowed by is a name the file spells, so a format
+        that respells names reaches it. Added: 2026-12-06"""
+        listed = [s for s in SR.deliverable() if s.nodes]
+        self.assertTrue(listed)
+        for spec in listed:
+            field, name = spec.nodes
+            path = (field, "*", *((name,) if isinstance(name, str) else name))
+            self.assertIn(path, spec.names, spec.key)
+
+    def test_a_records_names_are_respelled_and_nothing_else_is(self):
+        payload = {
+            "version": 2,
+            "rigs": [{"name": "a:rig", "joints": [{"name": "a:hip", "axis": "a:x"}], "grab": [{"node": "|a:grp|a:lid"}]}],
+        }
+        spec = SR.ARTICULATION
+        renamed = spec.renamed(payload, lambda name: name.replace("a:", ""))
+        self.assertEqual(
+            renamed["rigs"],
+            [{"name": "a:rig", "joints": [{"name": "hip", "axis": "a:x"}], "grab": [{"node": "|grp|lid"}]}],
+        )
+        self.assertIs(spec.renamed(payload, str), payload, "nothing changed: the payload itself")
+
     def test_every_dependency_names_a_declared_record(self):
         keys = {s.key for s in SR.all()}
         for spec in SR.all():
@@ -173,7 +196,7 @@ class TestRegistry(SceneRecordsCase):
         ``animation`` record itself -- its version and shape the FBX's, under
         its key in the root ``extras`` -- rather than a block bound to the
         file's animation indices, and states the frame rate glTF cannot hold
-        (``fps``), which a reader with a native rate (Unity, off the FBX)
+        (``fps``), which a reader with a native rate (an engine, off the FBX)
         passes over. The retired block's types are moved names."""
         import pythontk
 
@@ -750,6 +773,50 @@ class TestContracts(SceneRecordsCase):
         self.assertEqual(gltf["nodes"][0]["extras"], {SR.LIGHTMAPS.key: "not json"})
         self.assertEqual(SR.glb_held({"extras": {SR.SHADOWS.key: old}}), {SR.SHADOWS.key: old})
 
+    def test_a_modules_carrier_stands_in_where_the_scenes_holds_none(self):
+        """One precedence in every file kind (``SceneStoreBase.CARRIER_TEXT``,
+        ``reader_values``): the scene's own carrier wins record by record,
+        then the root's copy (a file written before the node held them, or
+        an edit session's), then a module's carrier -- ``NS:data_export``, an
+        import's numbered copy, a ``data_export`` under a group -- the first
+        in file order; a module's ``handoff`` never. Bug: a GLB's readers read
+        the scene's own carrier alone. Fixed: 2026-12-08"""
+
+        def text(spec, source):
+            return json.dumps({"version": spec.version, "source": source})
+
+        gltf = {
+            "scenes": [{"nodes": [0, 1, 2, 4]}],
+            "nodes": [
+                {"name": "NS:data_export", "extras": {
+                    SR.LIGHTMAPS.key: text(SR.LIGHTMAPS, "module"),
+                    SR.SHOTS.key: text(SR.SHOTS, "first module"),
+                    SR.RENDERING.key: text(SR.RENDERING, "module"),
+                    SR.HANDOFF.key: text(SR.HANDOFF, "module"),
+                }},
+                {"name": "data_export", "extras": {SR.LIGHTMAPS.key: text(SR.LIGHTMAPS, "scene")}},
+                {"name": "Group", "children": [3]},
+                {"name": "data_export", "extras": {
+                    SR.SHOTS.key: text(SR.SHOTS, "second module"),
+                    SR.SHADOWS.key: text(SR.SHADOWS, "grouped"),
+                }},
+                {"name": "data_export.001", "extras": {SR.AUDIO.key: text(SR.AUDIO, "numbered")}},
+            ],
+            "extras": {SR.RENDERING.key: {"version": SR.RENDERING.version, "source": "root"}},
+        }
+        keys = [spec.key for spec in SR.glb_records()] + [SR.HANDOFF.key]
+        held = {key: record["source"] for key, record in SR.glb_held(gltf, keys).items()}
+        self.assertEqual(
+            held,
+            {
+                SR.LIGHTMAPS.key: "scene",
+                SR.SHOTS.key: "first module",
+                SR.SHADOWS.key: "grouped",
+                SR.AUDIO.key: "numbered",
+                SR.RENDERING.key: "root",
+            },
+        )
+
     def test_put_glb_block_refuses_a_number_that_is_not_finite(self):
         """As ``RecordSpec.encode`` does: the GLB's JSON chunk is read by
         ``JSON.parse``, which refuses the whole file for one. The document is
@@ -843,16 +910,17 @@ class TestContracts(SceneRecordsCase):
         said = f"the delivery's {spec.key} record"
         only = f"and this reads version {v} only: nothing of it is read; "
         again = "export the delivery again"
+        past = f"{again} with {spec.since} or later"  # the release it declares (the next test)
         cases = {
             "newer": (
                 dict(current, version=v + 1),
                 f"{said} is version {v + 1} {only}update pythontk to read it",
             ),
-            "older": (dict(current, version=v - 1), f"{said} is version {v - 1} {only}{again}"),
-            "versionless": ({"tracks": []}, f"{said} states no version {only}{again}"),
-            "no object": (["a"], f"{said} states no version {only}{again}"),
-            "no whole number": (dict(current, version=v + 0.5), f"{said} is version {v + 0.5} {only}{again}"),
-            "spelled": (dict(current, version=str(v)), f'{said} is version "{v}" {only}{again}'),
+            "older": (dict(current, version=v - 1), f"{said} is version {v - 1} {only}{past}"),
+            "versionless": ({"tracks": []}, f"{said} states no version {only}{past}"),
+            "no object": (["a"], f"{said} states no version {only}{past}"),
+            "no whole number": (dict(current, version=v + 0.5), f"{said} is version {v + 0.5} {only}{past}"),
+            "spelled": (dict(current, version=str(v)), f'{said} is version "{v}" {only}{past}'),
             "not JSON": (
                 '{"version": %d, "tracks": [' % v,
                 f"{said} is not JSON: nothing of it is read; {again}",
@@ -883,7 +951,7 @@ class TestContracts(SceneRecordsCase):
         self.assertEqual(SR.accepted(spec, shapeless, shape=False), (shapeless, None))
         self.assertEqual(
             SR.accepted(spec, dict(shapeless, version=v - 1), shape=False),
-            (None, f"{said} is version {v - 1} {only}{again}"),
+            (None, f"{said} is version {v - 1} {only}{past}"),
         )
 
     def test_a_past_version_names_the_release_that_writes_the_read_one(self):
@@ -911,7 +979,9 @@ class TestContracts(SceneRecordsCase):
         for declared in (SR.LIGHTMAPS, SR.SHADOWS):
             with self.subTest(record=declared.key):
                 self.assertEqual(declared.since, "pythontk 0.29.0")
-        self.assertEqual(SR.VISIBILITY.since, "", "a record that declares none says none")
+        # Version 3 refuses 2 and 1 (2026-12-09: it named no release to export with).
+        self.assertEqual(SR.VISIBILITY.since, "pythontk 0.31.0")
+        self.assertEqual(SR.AUDIO.since, "", "a record that declares none says none")
 
     def test_a_whole_number_written_as_a_float_is_that_number(self):
         """JSON Schema's own rule: a number whose fractional part is zero is
@@ -1956,7 +2026,7 @@ class TestSnapshot(SceneRecordsCase):
     def test_a_handoff_ships_the_audio_its_scene_plays_now(self):
         """The audio events are read off the keyed tracks / sound strips an
         artist moves between one push and the next, like the visibility
-        curves: a hand-off refreshes them. Authored, a Unity-bridge FBX
+        curves: a hand-off refreshes them. Authored, an engine-bridge FBX
         shipped the last Scene Exporter run's events (measured: a track
         added since was missing) or none at all."""
         ran = []
@@ -1967,7 +2037,7 @@ class TestSnapshot(SceneRecordsCase):
     def test_a_handoff_ships_the_shots_its_scene_holds_now(self):
         """The shot store is the one authority on the shots record, and the
         record depends on the live scene (which shots are stale). Authored, a
-        WebXR or Unity push shipped the shots as the last Scene Exporter run
+        WebXR or engine push shipped the shots as the last Scene Exporter run
         left them, or none at all: measured 2026-10-21, a fresh scene's Maya
         push and Blender send carried no shot record -- and the audio record,
         derived, scoped its events against that stale copy."""
@@ -2638,6 +2708,11 @@ class _CarrierStore(DictStore):
     def _delete_carrier(cls, carrier):
         cls.deleted.append(carrier)
 
+    @classmethod
+    def _drop_carrier_channels(cls, carrier, keys):
+        for key in keys:
+            carrier.pop(key, None)
+
 
 class TestStoreCrossings(unittest.TestCase):
     """``SceneStoreBase``'s crossing surface: written once, over the few carrier
@@ -2700,6 +2775,53 @@ class TestStoreCrossings(unittest.TestCase):
     def test_nothing_given_is_nothing_done(self):
         ctx = _CarrierStore.merge_carriers({})
         self.assertEqual((ctx.notes, _CarrierStore.deleted), ([], []))
+
+    @staticmethod
+    def _one_unreadable():
+        """A module's carriers: a private one holding a record that merges and
+        one this build cannot read (a newer build wrote it), and a
+        deliverable one, which merges whole."""
+        private = {
+            SR.AUDIO_FILE_MAP.key: json.dumps({"2": "b.wav"}),
+            SR.LIGHT_RIGS.key: "{written by a newer build",
+        }
+        deliverable = {SR.LIGHTMAPS.key: json.dumps({"objects": [1]})}
+        return private, deliverable
+
+    def test_a_record_that_does_not_merge_stays_on_its_carrier(self):
+        """A merge deleted every carrier once it ran, a record that failed to
+        merge with it: the note was the only sign (BACKLOG 2026-12-04). The
+        merge reports what failed; that carrier keeps it alone, for a later
+        merge or discard, and nothing merged arrives twice; a carrier that
+        merged whole goes."""
+        private, deliverable = self._one_unreadable()
+        ctx = _CarrierStore.merge_carriers(
+            {Scope.PRIVATE: private, Scope.DELIVERABLE: deliverable}, source="MOD"
+        )
+        self.assertEqual(SR.AUDIO_FILE_MAP.load(_CarrierStore), {"2": "b.wav"})
+        self.assertEqual(ctx.failed, [(Scope.PRIVATE, SR.LIGHT_RIGS.key)])
+        self.assertEqual(_CarrierStore.deleted, [deliverable])
+        self.assertEqual(list(private), [SR.LIGHT_RIGS.key])
+        self.assertTrue(
+            any("MOD" in n and SR.LIGHT_RIGS.key in n and "kept" in n for n in ctx.notes),
+            ctx.notes,
+        )
+
+    def test_a_store_that_cannot_drop_a_channel_keeps_the_carrier_whole(self):
+        private, _deliverable = self._one_unreadable()
+        with mock.patch.object(
+            _CarrierStore, "_drop_carrier_channels", side_effect=NotImplementedError
+        ):
+            ctx = _CarrierStore.merge_carriers({Scope.PRIVATE: private})
+        self.assertEqual(_CarrierStore.deleted, [])
+        self.assertEqual(len(private), 2, "never deleted while a record did not merge")
+        self.assertTrue(any("whole" in n for n in ctx.notes), ctx.notes)
+
+    def test_a_discard_still_removes_a_carrier_it_cannot_read(self):
+        """Discarding is the user's answer: nothing on it was to merge."""
+        private, _deliverable = self._one_unreadable()
+        _CarrierStore.discard_carriers({Scope.PRIVATE: private})
+        self.assertEqual(_CarrierStore.deleted, [private])
 
     def test_deliverables_are_produced_again_once_the_carriers_are_gone(self):
         """They are produced from what the scene keeps.  Produced while the
@@ -3690,7 +3812,9 @@ class TestPublishedContract(SceneRecordsCase):
         self.assertEqual(doc["x-frame"]["length"], "meter")
         self.assertEqual(doc["x-frame"]["up"], "+Y")
         self.assertEqual(doc["x-frame"]["time"], "second")
-        self.assertEqual(doc["x-transport"]["marker"], "curveProxy")
+        self.assertEqual(doc["x-transport"]["glb"], "KHR_animation_pointer")
+        self.assertIn("emission", doc["x-transport"]["material_channels"])
+        self.assertNotIn("marker", doc["x-transport"], "no curve rides a proxy: the record states it")
         json.dumps(doc)
 
     def test_the_frame_states_radians_and_linear_rec709_color(self):
@@ -3746,11 +3870,16 @@ class TestPublishedContract(SceneRecordsCase):
         self.assertIn("UsdPreviewSurface", SR.MATERIALS.usd)
         self.assertIn("variant set", SR.LODS.usd)
         self.assertIn("time samples", SR.SHOTS.usd)
-        for spec in (SR.LIGHTMAPS, SR.SHADOWS, SR.HANDOFF, SR.VISIBILITY):
+        for spec in (SR.LIGHTMAPS, SR.SHADOWS, SR.HANDOFF):
             with self.subTest(the_record_alone=spec.key):
                 self.assertEqual(spec.usd, "")
         self.assertIn("UsdPhysics", SR.ARTICULATION.usd)
-        self.assertIn("UsdMedia", SR.AUDIO.usd)
+        # Timed data is written in USD's own terms FROM its record, never read
+        # back (2026-12-06): a cue as a SpatialAudio prim, a curve as time
+        # samples.
+        self.assertIn("SpatialAudio", SR.AUDIO.usd)
+        self.assertNotIn("when a consumer reads it", SR.AUDIO.usd)
+        self.assertIn("time samples", SR.VISIBILITY.usd)
 
     def test_the_handoff_is_a_glb_extras_property(self):
         extras = SR.json_schema()["$defs"]["GlbExtras"]["properties"]
@@ -3844,11 +3973,6 @@ class TestPublishedContract(SceneRecordsCase):
         with self.assertRaises(ValueError):
             self._contract_of({"a": One, "b": Two})
 
-    def test_the_producers_and_the_converter_mark_proxies_by_the_declared_transport(self):
-        from pythontk.file_utils.mesh_convert._mesh_convert import MeshConvert
-
-        self.assertEqual(MeshConvert.CURVE_PROXY_MARKER, SR.TRANSPORT.marker)
-
     def test_the_viewer_reads_pointer_channels_by_the_declared_transport(self):
         """The viewer's ``kernel/animation.js`` cannot import the declaration,
         so the extension it reads each pointer channel through is held to
@@ -3911,6 +4035,56 @@ class TestGlbMedia(unittest.TestCase):
         gltf = {"bufferViews": [{"name": "strasse.exr"}]}
         self.assertIsNone(SR.GLB_MEDIA.view(gltf, "Stra\u00dfe.exr"))
 
+    #: The modules that join names the guide matches ignoring case (a take's,
+    #: a media file's), each with the case folds it makes of files on a disk,
+    #: which stay the file system's: ``(innermost function, the expression)``.
+    GUIDE_JOINS = {
+        "file_utils/usd/delivery.py": {
+            ("package", "layer_arc.casefold"),  # a package's arc, staged on disk
+            ("package", "root_arc.casefold"),
+            # extract's files beside a bare layer join as its package's do
+            # (2026-12-09: the two branches folded apart).
+        },
+        "file_utils/mesh_convert/fbx/_embedded.py": set(),
+        "file_utils/mesh_convert/fbx/_surgery.py": {
+            ("key", 'text.replace("\\\\", "/").casefold'),  # a Video's source path
+        },
+        "file_utils/mesh_convert/_media.py": set(),
+        "file_utils/mesh_convert/_lightmaps.py": set(),
+        "file_utils/mesh_convert/_shadow_rigs.py": set(),
+        "audio_utils/_audio_utils.py": set(),
+        "file_utils/mesh_convert/fbx/_takes.py": set(),  # a take kept for its shot
+        "file_utils/mesh_convert/fbx/_records.py": set(),  # a Video a texture samples
+    }
+
+    def test_every_join_of_the_guides_names_folds_as_a_reader_does(self):
+        """REGRESSION (2026-12-09): joins of the guide's names folded by
+        ``casefold`` beside readers that fold by ``str.lower`` (a take kept
+        its keys apart, a sound was reported embedded that no reader found).
+        Pinned by source, module by module: a behavior test holds one join,
+        and the drift was a second fold spelled in a module that joins them.
+        Added: 2026-12-09"""
+        import ast
+
+        import pythontk
+
+        root = pathlib.Path(pythontk.__file__).parent
+        for module, disk in self.GUIDE_JOINS.items():
+            source = (root / module).read_text(encoding="utf-8")
+            found = set()
+
+            def walk(node, scope):
+                for child in ast.iter_child_nodes(node):
+                    if isinstance(child, ast.Attribute) and child.attr == "casefold":
+                        found.add((scope, ast.get_source_segment(source, child)))
+                    named = isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef))
+                    walk(child, child.name if named else scope)
+
+            walk(ast.parse(source), "")
+            with self.subTest(module):
+                self.assertEqual(found - disk, set(), "fold as readers do: SceneRecords.GLB_MEDIA.fold")
+                self.assertEqual(disk - found, set(), "a disk match listed here is gone: drop it")
+
     def test_its_extras_state_the_bytes(self):
         """``mimeType`` always; ``scale`` only for an 8-bit web encoding of
         an HDR map, whose decoded linear texels times it are the map."""
@@ -3940,7 +4114,7 @@ class TestGlbMedia(unittest.TestCase):
         for part in (
             "bufferView",
             "`name`",
-            "lower-cased (str.lower, toLowerCase)",
+            "by file name, ignoring case",
             "hold neither",
             "the sounds the audio record's cues play",
             "`extras.mimeType`",
@@ -3953,6 +4127,13 @@ class TestGlbMedia(unittest.TestCase):
         ):
             with self.subTest(part=part):
                 self.assertIn(part, text)
+        # What ignoring case means is stated once, in the name rule every record shares.
+        from pythontk.core_utils.engines.scene_export.scene_records import NodeNames
+
+        self.assertIn(
+            "lower-cased as Python's `str.lower` and JavaScript's `toLowerCase`", NodeNames.TEXT
+        )
+        self.assertNotIn("str.lower", text)
 
     def test_the_published_schema_states_it(self):
         import dataclasses
@@ -4012,6 +4193,64 @@ class TestNodeNames(unittest.TestCase):
         self.assertFalse(NodeNames.ends("SPARE|ROOM|RACK|SOLENOID_LOC|PCB_LIGHTS_GRP", lineage), "longer than the path")
         self.assertFalse(NodeNames.ends("", lineage))
         self.assertEqual(NodeNames.hierarchy_score(["X", "SOLENOID_LOC", "PCB_LIGHTS_GRP"], lineage), 2)
+
+    def test_a_scoped_export_keeps_no_entry_of_a_node_that_does_not_ship(self):
+        """Exporting ``a:Crate`` alone kept the entries of ``b:Crate`` and
+        ``|grp2|Crate`` too, by their leaf: the file held one ``Crate`` and two
+        entries a reader could take for it, one another node's lightmap
+        (BACKLOG 2026-12-04). A namespaced or pathed name names a node only
+        through what it states; a bare name falls to its leaf."""
+        from pythontk.core_utils.engines.scene_export.scene_records import NodeNames
+
+        entries = ["a:Crate", "b:Crate", "|grp2|Crate", "Crate"]
+        payload = {"version": 1, "objects": [{"name": n} for n in entries]}
+        kept = SR.LIGHTMAPS.narrowed(payload, ["a:Crate"])
+        self.assertEqual([e["name"] for e in kept["objects"]], ["a:Crate", "Crate"])
+        shipped = NodeNames(["|grp1|a:Crate", "MOD:x:Lamp", "Box"])
+        for name in ("a:Crate", "grp1|a:Crate", "|grp1|Crate", "Crate", "x:Lamp", "Lamp", "Box"):
+            self.assertIn(name, shipped, "a namespace added in front still names it")
+        for name in ("b:Crate", "|grp2|Crate", "|top|grp1|a:Crate", "y:Lamp", "ns:Box", "|grp|Box"):
+            self.assertNotIn(name, shipped)
+
+    def test_a_producer_asks_in_its_hosts_spelling(self):
+        """A DAG path is where a host keeps its node, the file names it by its
+        last name: ``ExportContext.ships`` asks by that name."""
+        ctx = ExportContext(nodes=frozenset({"a:Crate"}))
+        self.assertTrue(ctx.ships("|grp1|a:Crate"))
+        self.assertFalse(ctx.ships("|grp1|b:Crate"))
+
+
+class TestWhatAReaderOwesARecord(unittest.TestCase):
+    """What a reader owes a record is declared with it (``RecordSpec.nature``,
+    a behavior's ``RecordSpec.floor``), and a declaration that states half of
+    it is refused."""
+
+    def test_every_deliverable_declares_its_nature_and_a_private_record_none(self):
+        from pythontk.core_utils.engines.scene_export.scene_records import Nature, SceneRecords
+
+        for spec in SceneRecords.deliverable():
+            with self.subTest(record=spec.key):
+                self.assertIsInstance(spec.nature, Nature)
+                self.assertEqual(bool(spec.floor), spec.nature is Nature.BEHAVIOR)
+        for spec in SceneRecords.private():
+            with self.subTest(record=spec.key):
+                self.assertIsNone(spec.nature)
+
+    def test_a_half_stated_declaration_is_refused(self):
+        from pythontk.core_utils.engines.scene_export.scene_records import (
+            Nature,
+            RecordSpec,
+            Scope,
+        )
+
+        for kwargs, scope, said in (
+            ({"nature": Nature.BEHAVIOR}, Scope.DELIVERABLE, "floor"),
+            ({"nature": Nature.FACT, "floor": "a picture"}, Scope.DELIVERABLE, "floor"),
+            ({"floor": "a picture"}, Scope.DELIVERABLE, "floor"),
+            ({"nature": Nature.FACT}, Scope.PRIVATE, "private"),
+        ):
+            with self.subTest(kwargs=kwargs), self.assertRaisesRegex(ValueError, said):
+                RecordSpec("x", scope, 1, "t", "d", **kwargs)
 
 
 if __name__ == "__main__":

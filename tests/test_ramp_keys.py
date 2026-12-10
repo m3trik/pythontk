@@ -181,5 +181,27 @@ class RampKeysDipTest(unittest.TestCase):
         )
 
 
+class RampKeysSwitchTest(unittest.TestCase):
+    """The on/off keys that go with a fade: an object fading in was off until
+    the fade's end, so it popped in whole. Added: 2026-12-07"""
+
+    def test_a_rise_is_on_from_the_frame_after_it_begins(self):
+        self.assertEqual(RampKeys.switch([(10, 0.0), (40, 1.0)]), [(10.0, False), (11.0, True), (40.0, True)])
+
+    def test_a_fall_is_on_up_to_its_end(self):
+        self.assertEqual(RampKeys.switch([(10, 1.0), (40, 0.0)]), [(10.0, True), (40.0, False)])
+
+    def test_a_held_zero_and_a_stepped_one_stay_off(self):
+        self.assertEqual(
+            RampKeys.switch([(0, 1.0), (10, 0.0), (20, 0.0), (30, 1.0)]),
+            [(0.0, True), (10.0, False), (20.0, False), (21.0, True), (30.0, True)],
+        )
+        self.assertEqual(RampKeys.switch([(0, 0.0, "step"), (30, 1.0, "step")]), [(0.0, False), (30.0, True)])
+
+    def test_a_rise_no_longer_than_a_step_needs_no_key_of_its_own(self):
+        self.assertEqual(RampKeys.switch([(10, 0.0), (11, 1.0)]), [(10.0, False), (11.0, True)])
+        self.assertEqual(RampKeys.switch([(0.0, 0.0), (1.0, 1.0)], step=0.5), [(0.0, False), (0.5, True), (1.0, True)])
+
+
 if __name__ == "__main__":
     unittest.main()

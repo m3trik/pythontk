@@ -18,7 +18,7 @@ import unittest
 from unittest.mock import MagicMock
 
 from pythontk import ImgUtils
-from pythontk.core_utils.engines.textures.map_registry import MapRegistry, MapType
+from pythontk.core_utils.engines.textures.map_registry import WF, MapRegistry, MapType
 from pythontk.core_utils.engines.textures.map_factory import (
     MapFactory,
     TextureProcessor,
@@ -451,7 +451,7 @@ class TestPackOrmWarnsOnForeignPacking(unittest.TestCase):
         self.assertEqual(orm.getpixel((0, 0)), (60, 155, 200))
         message = "\n".join(captured.output)
         self.assertIn("MSAO", message)
-        self.assertIn("Unity HDRP", message)
+        self.assertIn(WF.HDRP, message)
 
     def test_an_orm_source_is_silent(self):
         """ORM in, ORM out — nothing to report, and the values round-trip."""
@@ -543,7 +543,7 @@ class TestForeignPackings(unittest.TestCase):
         )
         self.assertEqual(
             MapFactory.foreign_packings(
-                ["/t/a_MSAO.png", "/t/b_ORM.png"], workflow="Unity HDRP"
+                ["/t/a_MSAO.png", "/t/b_ORM.png"], workflow=WF.HDRP
             ),
             {"/t/b_ORM.png": "ORM"},
         )

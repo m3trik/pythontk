@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import bisect
 import math
-from typing import Callable, List, Optional, Sequence, Tuple, Union
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, Union
 
 from pythontk.math_utils._math_utils import MathUtils
 
@@ -575,6 +575,117 @@ class Polyline:
                 stack.append((i, idx))
                 stack.append((idx, j))
         return [i for i in range(n) if keep[i]]
+
+    # ------------------------------------------------------------- filling
+
+    @staticmethod
+    def triangulate(points: Sequence[Vec]) -> List[Tuple[int, int, int]]:
+        """The triangles that cover the closed outline *points* and nothing else,
+        wound as it is: its fan from the first point where that covers it (a
+        convex outline), else its ears cut off one by one.
+
+        The outline is read in the plane it lies in (Newell's normal), so a
+        warped one is filled as it looks from there. A hole is an outline of its
+        own, joined to the outer one by a cut there and back.
+
+        Prior art: an application's own triangulation, which needs its scene, and
+        ``mapbox-earcut``, a compiled dependency for the few small outlines this
+        is asked for.
+
+        Parameters:
+            points (Sequence[Vec]): The outline's 3D points in order, the last
+                joined to the first.
+
+        Returns:
+            (list) ``len(points) - 2`` triangles of indices into *points*; an
+            outline that crosses itself or has no area still gives as many.
+        """
+        count = len(points)
+        if count < 4:
+            return [(0, 1, 2)] if count == 3 else []
+        # Newell's normal, from the first point: far from the origin the products lose the outline's own size.
+        origin = points[0]
+        local = [[p[axis] - origin[axis] for axis in range(3)] for p in points]
+        normal = [0.0, 0.0, 0.0]
+        for p, q in zip(local, local[1:] + local[:1]):
+            for axis in range(3):
+                i, j = (axis + 1) % 3, (axis + 2) % 3
+                normal[axis] += p[i] * q[j] - p[j] * q[i]
+        # Flattened along the normal's longest axis, the winding kept.
+        axis = max(range(3), key=lambda a: abs(normal[a]))
+        i, j = (axis + 1) % 3, (axis + 2) % 3
+        if normal[axis] < 0:
+            i, j = j, i
+        flat = [(p[i], p[j]) for p in local]
+
+        def turn(a: int, b: int, c: int) -> float:
+            (ax, ay), (bx, by), (cx, cy) = flat[a], flat[b], flat[c]
+            return (bx - ax) * (cy - ay) - (by - ay) * (cx - ax)
+
+        fan = [(0, k, k + 1) for k in range(1, count - 1)]
+        if all(turn(*triangle) >= 0 for triangle in fan):
+            return fan
+
+        left = list(range(count))
+        triangles: List[Tuple[int, int, int]] = []
+        while len(left) > 3:
+            ring = len(left)
+            corners = [(left[at - 1], left[at], left[(at + 1) % ring]) for at in range(ring)]
+            turns = [turn(*corner) for corner in corners]
+            inward = [corner[1] for corner, turned in zip(corners, turns) if turned <= 0]
+
+            def is_ear(at: int) -> bool:
+                a, b, c = corners[at]
+                held = (flat[a], flat[b], flat[c])  # a cut's point lies on both its sides
+                return turns[at] > 0 and not any(
+                    flat[p] not in held and turn(a, b, p) >= 0 and turn(b, c, p) >= 0 and turn(c, a, p) >= 0 for p in inward
+                )
+
+            # None: it crosses itself or lies in a line; the corner that turns the most still ends it.
+            at = next((at for at in range(ring) if is_ear(at)), None)
+            if at is None:
+                at = max(range(ring), key=turns.__getitem__)
+            triangles.append(corners[at])
+            del left[at]
+        triangles.append(tuple(left))
+        return triangles
+
+    @classmethod
+    def concave_faces(cls, points: Any, counts: Any, indices: Any) -> Dict[int, List[Tuple[int, int, int]]]:
+        """The faces of a mesh that turn inward at a corner, each with the
+        triangles it is (:meth:`triangulate`). A reader that draws a face as the
+        fan from its first corner covers more than such a face does. Needs NumPy.
+
+        Parameters:
+            points: The mesh's points, ``(P, 3)``.
+            counts: How many corners each face has.
+            indices: The point of each corner, face by face.
+
+        Returns:
+            ``{face: [(corner, corner, corner)]}``, each corner counted from its face's first.
+        """
+        import numpy as np
+
+        counts = np.asarray(counts, np.int64)
+        starts = np.cumsum(counts) - counts
+        many = np.flatnonzero(counts > 3)
+        if not len(many):
+            return {}
+        held = np.asarray(points, float).reshape(-1, 3)[np.asarray(indices, np.int64)]
+        face = np.repeat(np.arange(len(many)), counts[many])
+        first = np.cumsum(counts[many]) - counts[many]
+        place = np.arange(len(face)) - first[face]
+        size = counts[many][face]
+        corner = starts[many][face]
+        here = held[corner + place] - held[corner]
+        after = held[corner + (place + 1) % size] - held[corner]
+        before = held[corner + (place - 1) % size] - held[corner]
+        normal = np.add.reduceat(np.cross(here, after), first)[face]
+        inward = np.einsum("ij,ij->i", np.cross(here - before, after - here), normal)
+        reach = np.linalg.norm(here - before, axis=1) * np.linalg.norm(after - here, axis=1) * np.linalg.norm(normal, axis=1)
+        # A ten-thousandth of a radian: less is a straight edge's rounding.
+        turned = many[np.unique(face[inward < -1e-4 * reach])]
+        return {int(at): cls.triangulate(held[starts[at] : starts[at] + counts[at]].tolist()) for at in turned}
 
     # ------------------------------------------------------------- framing
 

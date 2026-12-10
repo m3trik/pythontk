@@ -8,10 +8,14 @@ is read through and hands that job's calls to:
 
 - ``_fbx2gltf``    -- the FBX2glTF CLI driver (:meth:`~MeshConvert.fbx_to_glb`)
   and the repairs of what the converter writes
+- ``_delivery``    -- what a delivered file carries, stated on the GLB converted
+  from it: the one sequence an FBX's GLB and a USD's both take
 - ``_sidecar``     -- the GLB's handoff block, the ``data_export`` channels,
   ``verify_glb``
 - ``_media``       -- what every record whose files ride a GLB shares: its
   entries resolved to the file's nodes, its files carried as bufferViews
+- ``_lights``      -- an FBX's lights by one convention, and a GLB's converted
+  from them
 - ``_lightmaps``   -- a host DCC's committed bake, bound for the web viewer
 - ``_highlights``  -- the bake's lights drawn into copies of its reflection
   probe, for the GLB and its FBX twin
@@ -24,6 +28,7 @@ is read through and hands that job's calls to:
   materials, read into the record's families) applied to a GLB
 - ``_textures``    -- the web-delivery texture pass and its policy
 - ``_images``      -- image embedding, de-duplication and pruning
+- ``_units``       -- a written GLB's length unit, changed at its roots
 - ``_gltf2fbx``    -- the reverse direction with no DCC: glTF -> FBX and its
   manifest (:meth:`~MeshConvert.gltf_to_fbx`), on its builder ``_GltfToFbx``
 - ``_usd2glb``     -- USD -> GLB with no DCC (:meth:`~MeshConvert.usd_to_glb`),
@@ -65,6 +70,7 @@ from pythontk.core_utils.engines.scene_export.scene_records import RecordSpec
 from pythontk.core_utils.help_mixin import HelpMixin
 from pythontk.file_utils.mesh_convert._animation import _Animation
 from pythontk.file_utils.mesh_convert._articulation import _Articulation
+from pythontk.file_utils.mesh_convert._delivery import _Delivery
 from pythontk.file_utils.mesh_convert._fbx_materials import FbxSource, _FbxMaterials
 from pythontk.file_utils.mesh_convert._fbx2gltf import (  # noqa: F401
     FBX2GLTF_PLATFORMS,  # published extapps <= 0.2.2 imports these from HERE;
@@ -79,11 +85,13 @@ from pythontk.file_utils.mesh_convert._gltf2fbx import (
 from pythontk.file_utils.mesh_convert._highlights import _Highlights
 from pythontk.file_utils.mesh_convert._images import _Images
 from pythontk.file_utils.mesh_convert._lightmaps import _Lightmaps
+from pythontk.file_utils.mesh_convert._lights import _Lights
 from pythontk.file_utils.mesh_convert._materials import _Materials
 from pythontk.file_utils.mesh_convert._media import _Media
 from pythontk.file_utils.mesh_convert._shadow_rigs import _ShadowRigs
 from pythontk.file_utils.mesh_convert._sidecar import _Sidecar
 from pythontk.file_utils.mesh_convert._textures import _Textures
+from pythontk.file_utils.mesh_convert._units import _Units
 from pythontk.file_utils.mesh_convert._visibility import _Visibility
 from pythontk.file_utils.mesh_convert.glb.edit import GlbEdit, GlbTarget
 
@@ -129,9 +137,11 @@ class MeshConvert(HelpMixin):
     # Each job's part, built on the class it is read through (this one or a
     # subclass) and handed that job's calls.
     _fbx2gltf = ClassProperty(_Fbx2Gltf)
+    _delivery = ClassProperty(_Delivery)
     _sidecar = ClassProperty(_Sidecar)
     _media = ClassProperty(_Media)
     _lightmaps = ClassProperty(_Lightmaps)
+    _lights = ClassProperty(_Lights)
     _highlights = ClassProperty(_Highlights)
     _shadow_rigs = ClassProperty(_ShadowRigs)
     _articulation = ClassProperty(_Articulation)
@@ -141,6 +151,7 @@ class MeshConvert(HelpMixin):
     _fbx_materials = ClassProperty(_FbxMaterials)
     _textures = ClassProperty(_Textures)
     _images = ClassProperty(_Images)
+    _units = ClassProperty(_Units)
 
     @classmethod
     def open_glb(cls, glb: GlbTarget):
@@ -178,7 +189,7 @@ class MeshConvert(HelpMixin):
         """The passes a written FBX deliverable takes, so it reads as its GLB twin does.
 
         The one sequence every host's FBX hand-off runs (the Scene Exporters,
-        the Unity bridges), on the written file and after the GLB built from
+        the engine bridges), on the written file and after the GLB built from
         it, whose copies it can share:
 
         1. :meth:`embed_fbx_highlight_probes` -- the export's *lights* drawn
@@ -196,14 +207,18 @@ class MeshConvert(HelpMixin):
            written onto its FBX material's legacy properties, so a stock
            reader sees the color the record states (an openPBR surface
            reaches the file as a gray placeholder);
-        6. :meth:`FbxMedia.drop_redundant_properties` -- each baked object's
-           ``lightmapInfo`` marker, which its ``lightmaps`` entry
-           states whole, and the carrier's empty channels: the file states
-           each thing once;
-        7. :meth:`_Sidecar._finish_fbx_handoff` -- the handoff stated again from the
+        6. :meth:`FbxMedia.state_presence` -- each object's ``Visibility``, the
+           one property every FBX reader plays, shows it while the
+           ``render_effects`` record does;
+        7. :meth:`FbxMedia.drop_redundant_properties` -- each node stamp a
+           record states whole (``_Sidecar.RESTATED_PROPERTIES``: a baked
+           object's ``lightmapInfo``, its ``lightmaps`` entry; a rig's
+           ``articulatedRigData``, its ``articulation`` record) and the
+           carrier's empty channels: the file states each thing once;
+        8. :meth:`_Sidecar._finish_fbx_handoff` -- the handoff stated again from the
            records as the passes left them (the copies change what the
            lightmaps row says);
-        8. :meth:`FbxMedia.strip_machine_paths` -- the folders of the machine
+        9. :meth:`FbxMedia.strip_machine_paths` -- the folders of the machine
            that wrote the file leave it (the header's document URLs, each
            embedded map's source path), after every pass that adds media.
 
@@ -229,7 +244,7 @@ class MeshConvert(HelpMixin):
 
         Returns:
             ``{"instances", "host_lighting", "highlights", "dependencies",
-            "materials", "redundant", "handoff", "paths"}`` -- each pass's
+            "materials", "presence", "redundant", "handoff", "paths"}`` -- each pass's
             report (``highlights`` the copies' names, ``handoff`` whether it
             changed), ``None`` for a pass that failed; ``{"paths"}`` alone for
             an ASCII FBX, ``{}`` for a file that is no FBX.
@@ -251,9 +266,8 @@ class MeshConvert(HelpMixin):
                 )
             if paths.get("audio"):
                 log.info(
-                    "FBX: its audio layer names %d sound(s) by a path beside the "
-                    "file, the absolute one removed (%s); the delivery's own audio "
-                    "is its audio record.",
+                    "FBX: its audio layers name %d sound(s) it does not carry by a "
+                    "path beside the file, the absolute one removed (%s).",
                     len(paths["audio"]),
                     ", ".join(paths["audio"]),
                 )
@@ -307,10 +321,11 @@ class MeshConvert(HelpMixin):
                 ),
             ),
             ("materials", lambda: FbxMedia.state_materials(fbx)),
+            ("presence", lambda: FbxMedia.state_presence(fbx)),
             (
                 "redundant",
                 lambda: FbxMedia.drop_redundant_properties(
-                    fbx, markers=(cls.LIGHTMAP_INFO_KEY,)
+                    fbx, markers=sorted(_Sidecar.RESTATED_PROPERTIES)
                 ),
             ),
             ("handoff", lambda: cls._sidecar._finish_fbx_handoff(fbx)),
@@ -356,7 +371,6 @@ class MeshConvert(HelpMixin):
     TIMEOUT_SECONDS_PER_NODE_FRAME = _Fbx2Gltf.TIMEOUT_SECONDS_PER_NODE_FRAME
     CONVERSION_BAKE_FPS = _Fbx2Gltf.CONVERSION_BAKE_FPS
     AUTO_TIMEOUT = _Fbx2Gltf.AUTO_TIMEOUT
-    CURVE_PROXY_MARKER = _Fbx2Gltf.CURVE_PROXY_MARKER
 
     @classmethod
     def conversion_timeout(cls, src: str, fbx: Optional["FbxFile"] = None) -> float:
@@ -455,7 +469,7 @@ class MeshConvert(HelpMixin):
         report: Optional[Dict[str, Any]] = None,
         hdr_codec: Any = None,
         lights: Optional[Sequence[Mapping[str, Any]]] = None,
-        strip_lights: bool = True,
+        strip_lights: bool = False,
         track_files: Optional[Callable[[List[str]], Iterable[Tuple[str, str]]]] = None,
     ) -> str:
         """Convert an FBX file to a binary glTF 2.0 (GLB) file.
@@ -526,13 +540,13 @@ class MeshConvert(HelpMixin):
                            takes them), forwarded to :meth:`apply_glb_lightmaps`:
                            drawn into the probe and its copies where the FBX's
                            record names a probe not drawn yet.
-            strip_lights:  Leave out every ``KHR_lights_punctual`` light, and
-                           the channels animating one, each node kept
-                           (:meth:`strip_glb_baked_lights`): a delivery GLB
-                           states no light (the default; every exporter's and
-                           :class:`GlbPipeline`'s build). ``False`` keeps the
-                           converter's lights, for a general conversion that
-                           is no delivery.
+            strip_lights:  Leave every light out of this GLB, and the
+                           channels animating one, each node kept
+                           (:meth:`strip_glb_baked_lights`). Off by default:
+                           a GLB carries the lights its FBX was exported
+                           with, as glTF means them
+                           (:meth:`state_glb_lights`), and an export that
+                           wants none exports none.
             track_files:   The host's resolver of the sounds the ``audio``
                            record's cues play (``AudioUtils.track_files``:
                            track ids in, ``(track id + extension, path)``
@@ -559,11 +573,13 @@ class MeshConvert(HelpMixin):
                            -- what the manifest wanted of THIS file against
                            what bound) and ``"data_export"`` (the channel keys
                            the overlay replaced; set when one was given),
-                           ``"lights_left_out"`` (the nodes whose light the
-                           GLB does not carry, :meth:`strip_glb_baked_lights`:
-                           the caller names them, :attr:`LIGHTS_LEFT_OUT`;
-                           without a report this call does; empty with
-                           *strip_lights* off), ``"sounds"`` (what
+                           ``"lights_left_out"`` (the lights the GLB does
+                           not carry: those glTF cannot state and those
+                           of a source that could not be read,
+                           :meth:`state_glb_lights`, which the caller names,
+                           :attr:`LIGHTS_LEFT_OUT`, and without a report
+                           this call does; with *strip_lights*, every
+                           light's node), ``"sounds"`` (what
                            :meth:`embed_glb_sounds` returns) and
                            ``"timings"`` -- seconds spent in ``"fbx2gltf"``
                            (staging the input, the converter, placing its
@@ -603,31 +619,6 @@ class MeshConvert(HelpMixin):
             strip_lights=strip_lights,
             track_files=track_files,
         )
-
-    @classmethod
-    def strip_glb_curve_proxies(cls, glb: GlbTarget) -> List[str]:
-        """Remove every curve-proxy node (and its channels) from a GLB.
-
-        The proxy is an FBX-side transport artifact: Unity flattens animated
-        custom properties onto the root Animator with empty paths, so the DCC
-        stages a child transform per keyed channel whose ``scale.x`` carries
-        the curve, and the Unity importer rebinds and deletes it. FBX2glTF
-        carries that child through as a node with a ``scale`` channel --
-        measured: ``hlCube__highlight`` arrived with its 0->1 scale intact --
-        which in the GLB is a stray animated node under the object. The GLB
-        plays the curve on the property itself (the presence gate, the
-        ``KHR_animation_pointer`` channels, both built from the FBX's own
-        curves), so the node is removed here, BEFORE any pass counts its
-        channel as content -- with the samplers and accessors only it read,
-        whose span would otherwise outlast the clip it no longer plays in.
-
-        Nodes are identified by the :attr:`CURVE_PROXY_MARKER` user property,
-        never by name, so an artist's own ``foo__bar`` transform is safe.
-
-        Returns:
-            The removed node names, in file order.
-        """
-        return cls._fbx2gltf.strip_glb_curve_proxies(glb)
 
     @classmethod
     def prune_glb_unused_skins(cls, glb: GlbTarget) -> Dict[str, int]:
@@ -832,8 +823,10 @@ class MeshConvert(HelpMixin):
         a repeat, and a record of another file: the note it held describes
         the FBX. Run last, once every pass has read them.
 
-        Removes every record of a carrier node and the marker from every
-        other node, and the converter's own notes with them -- what a host
+        Removes every record of a carrier node and, from every other node,
+        each stamp a record states whole (``_Sidecar.RESTATED_PROPERTIES``:
+        the bake marker, a rig's ``articulatedRigData``), and the
+        converter's own notes with them -- what a host
         writes on every node of its own accord (:attr:`HOST_PROPERTIES`) and
         FBX2glTF's flags beside the user properties and a material's
         ``fromFBX`` (its shading model and ``isTruePBR``): nothing reads them
@@ -891,6 +884,21 @@ class MeshConvert(HelpMixin):
             handoff: The block. A copy is written: the caller's stays theirs.
         """
         return cls._sidecar.embed_glb_handoff(edit, handoff)
+
+    @classmethod
+    def drop_records(cls, path: str) -> List[str]:
+        """Take the scene's records out of a finished FBX or GLB, in place:
+        the ``data_export`` node (every module's with it) and the files only a
+        record names, the note then saying they were left out. What the file
+        states in its own terms -- its materials, takes, sounds -- is as it
+        was: what a Scene Exporter run with the data node off delivers. A USD
+        delivery is written so (``UsdDelivery.package``'s *plain*).
+
+        Returns:
+            The keys of the records dropped, sorted; a file holding no such
+            node is left as it is.
+        """
+        return cls._sidecar.drop_records(path)
 
     @classmethod
     def read_glb_handoff(cls, glb: GlbTarget) -> Optional[Dict[str, Any]]:
@@ -1139,24 +1147,177 @@ class MeshConvert(HelpMixin):
         """
         return cls._lightmaps.lit_nodes(gltf)
 
-    #: How a GLB build names the lights it left out, once per file
-    #: (``{names}``): :meth:`fbx_to_glb` in its report, else its log.
-    LIGHTS_LEFT_OUT = _Lightmaps.LIGHTS_LEFT_OUT
+    #: How a GLB build names the lights its format cannot state, once per
+    #: file (``{names}``): :meth:`fbx_to_glb` in its report, else its log.
+    LIGHTS_LEFT_OUT = _Lights.LEFT_OUT
+    #: How a delivered FBX states a light, in one statement.
+    FBX_LIGHT_CONVENTION = _Lights.FBX_CONVENTION
+
+    @classmethod
+    def state_glb_lights(cls, glb: GlbTarget, fbx: str) -> List[str]:
+        """Make the lights of a GLB converted from the FBX *fbx* glTF's own,
+        and name the FBX's lights glTF cannot state.
+
+        A light is stated once (``ptk.LightStatement``) and each format's
+        writer converts from it, as each converts a length to its file's
+        unit: an FBX by :attr:`FBX_LIGHT_CONVENTION`, a GLB in
+        ``KHR_lights_punctual``'s lux and candela. The FBX converter copies
+        an FBX light's numbers as they are, so this pass converts them: a
+        point's or a spot's intensity by the FBX's unit, a spot's whole cone
+        angles to half angles, and the light onto a child of its node
+        (``<node>_light``) turned from the FBX's -Y to glTF's -Z, the node
+        itself untouched. Run once, on the converter's output
+        (:meth:`fbx_to_glb` does).
+
+        Parameters:
+            glb: The GLB, a path or an open edit.
+            fbx: The binary FBX it was converted from; read only when it or
+                the GLB holds a light.
+
+        Returns:
+            The names of the FBX's lights with a surface (an area light)
+            and of negative intensity, which no GLB carries (the second
+            taken out of it): said by the caller, once per file
+            (:attr:`LIGHTS_LEFT_OUT`).
+        """
+        return cls._lights.state_glb_lights(glb, fbx)
+
+    @classmethod
+    def state_written_glb_lights(
+        cls,
+        glb: GlbTarget,
+        entries: Sequence[Mapping[str, Any]],
+        meters_per_unit: float = 1.0,
+        logger: Optional[logging.Logger] = None,
+    ) -> Dict[str, List[str]]:
+        """Set each light of a GLB a host's own glTF writer wrote from its
+        statement, so it holds the light the GLB converted from the FBX of
+        the same scene holds (:meth:`state_glb_lights`). Run on the written
+        file, before anything reads it; the scene is not touched.
+
+        Such a writer puts each light on its own node, turned so its -Z is
+        the light's, in its own numbers (measured 2026-12-08 on one host's: by
+        default 683 times the statement's candela and lux, a color
+        temperature unfolded past glTF's range, a spot with no soft edge at
+        an inner angle equal to its outer one). So each light becomes its
+        statement's punctual light (``ptk.LightStatement.punctual``) on a
+        ``<node>_light`` child turned to glTF's -Z, as every delivery's GLB
+        holds one: the node's own frame is turned to shine along its -Y, as an
+        FBX's light node does, its children, rest pose and keys turned back so
+        nothing moves (a cubic spline's tangents with its values). A spot's
+        inner angle stays its writer's where the statement leaves the edge to
+        the host, as in an FBX. What the statement does not state (a range)
+        is not kept, and the light is named, as :meth:`gltf_to_fbx` names it.
+
+        A node a statement joins holds its writer's light, whatever it is
+        named; nodes sharing the statement's name are one name, each stated.
+        All or nothing per light: a light with a surface or one that takes
+        light away (glTF states neither), a light no statement joins, and
+        one whose node cannot be turned without moving what it holds or
+        plays (a mesh on it, a pointer channel into it or a child, keys that
+        are not floats) ships no light, never its writer's numbers, and is
+        named once, by its reason; a value its writer animated is stated at
+        rest, and named. A light no statement joins on its node's own
+        ``<node>_light`` child (this pass's, or an FBX-built GLB's) is passed
+        over unsaid, so a second run changes nothing.
+
+        Parameters:
+            glb: The GLB, a path or an open edit.
+            entries: ``ptk.LightTransfer.entry`` per light: its node's path,
+                root to node, and its statement. A hidden light ships none.
+            meters_per_unit: The meters one of the file's lengths is: 1 by
+                glTF's definition, the scene's unit for a writer that writes a
+                scene unit as a meter whatever it is. A point's or a spot's
+                candela are divided by its square, so it lights the file's
+                geometry as the statement lights the scene.
+            logger: Where each light left out, stated at rest or stated
+                with no range is named, one line a reason; this package's
+                otherwise.
+
+        Returns:
+            ``{"stated", "left_out", "animated"}``: the names of the nodes
+            whose light was stated; of those that ship none, by reason
+            (``_Lights.WRITTEN_LEFT``'s order); and of those stated at rest.
+
+        Raises:
+            ValueError: A light's keys must be turned and the file's buffer
+                is external; the GLB is left as it was.
+        """
+        return cls._lights.state_written_glb_lights(glb, entries, meters_per_unit, logger)
+
+    @classmethod
+    def state_fbx_lights(
+        cls,
+        fbx: str,
+        entries: Sequence[Mapping[str, Any]],
+        logger: Optional[logging.Logger] = None,
+    ) -> Dict[str, List[str]]:
+        """Set each light of a written FBX from its statement, by
+        :attr:`FBX_LIGHT_CONVENTION`, so every reader of the file and the GLB
+        converted from it (:meth:`state_glb_lights`) show the light the USD of
+        the same scene states. Run on the written file, before anything reads
+        it; the scene is not touched.
+
+        For a host whose FBX writer does not follow the convention, in whole
+        or in part (measured 2026-12-08: one host's writer states a point
+        light as its watts times 100, which a reader that takes the file's
+        unit into account shows about 800 times too dim on a centimeter
+        file; another's states a plain light's intensity by it, but ignores
+        a renderer's exposure and color temperature and writes no ``Color``
+        or ``DecayType`` row). A spot's inner angle is set only where the
+        statement states its edge (``shaping:cone:softness``).
+
+        Parameters:
+            fbx: The binary FBX, rewritten in place.
+            entries: ``ptk.LightTransfer.entry`` per light: its node's path
+                in the file, root to node, and its statement. A hidden light
+                is left as written.
+            logger: Where each light left as written is named, once a
+                reason; this package's otherwise.
+
+        Returns:
+            ``{"stated", "unstated", "ambiguous", "animated"}`` -- the lights
+            set, each by its path (``"|grp|Lamp"``); those left as written
+            because their statement has no punctual form (a light with a
+            surface: an FBX states no unit for one); those that join no
+            light because several of the file's hold their path or else
+            their name, which are left as written (a tie is never guessed);
+            and those left as written because the file animates them
+            (``FbxMedia.state_lights``). A file that is no binary FBX (an
+            ASCII write) is left alone.
+        """
+        return cls._lights.state_fbx_lights(fbx, entries, logger)
+
+    @classmethod
+    def fbx_light_values(
+        cls, light: Mapping[str, Any], meters_per_unit: float, shadows: bool = True
+    ) -> Dict[str, Any]:
+        """The FBX properties of a punctual light on a file whose length unit
+        is *meters_per_unit* (:attr:`FBX_LIGHT_CONVENTION`).
+
+        Parameters:
+            light: A punctual light (``ptk.LightStatement.punctual``).
+            meters_per_unit: The file's length unit in meters (a centimeter
+                file: 0.01).
+            shadows: Whether it casts shadows.
+
+        Returns:
+            ``LightType``, ``Color``, ``Intensity``, ``DecayType`` and
+            ``CastShadows``; a spot's ``InnerAngle`` and ``OuterAngle`` too.
+        """
+        return cls._lights.fbx_values(light, meters_per_unit, shadows)
 
     @classmethod
     def strip_glb_baked_lights(cls, glb: GlbTarget) -> List[str]:
         """Drop every ``KHR_lights_punctual`` light from a GLB, the channels
         animating them with them; the nodes stay.
 
-        A delivery GLB states no light (the scene data design's decision):
-        the extension would state each light a second time, in the
-        exporter's units, with no area light, exposure or color temperature,
-        and nothing reads it -- the viewer lights by the lightmaps, Unity
-        reads the FBX's native lights. A lightmapped file's light also lands
-        on its own bake, without a shadow: twelve bake spots reached a moody
-        room's GLB through a saved FBX preset with lights on, and the floor
-        under the table read 3x its baked value in WebXR (2026-10-16). Said
-        by the caller, once per file (:attr:`LIGHTS_LEFT_OUT`).
+        A caller's own choice, never a conversion's: a file carries the
+        lights it was exported with (:meth:`state_glb_lights`), and an export
+        that wants none exports none. A reader that lights a baked scene by
+        its lightmaps leaves the file's own lights off over the bake (the
+        WebXR viewer does), so a light that ships beside its bake is not
+        counted twice.
 
         Returns:
             The names of the nodes that carried a light, in file order.
@@ -1443,6 +1604,43 @@ class MeshConvert(HelpMixin):
             fbx, glb, lights=lights, search_dirs=search_dirs, logger=logger
         )
 
+    @classmethod
+    def usd_highlight_probes(
+        cls,
+        usd_path: str,
+        record: Any,
+        *,
+        lights: Optional[Sequence[Mapping[str, Any]]] = None,
+        search_dirs: Sequence[str] = (),
+        logger: Optional[logging.Logger] = None,
+    ) -> Optional[Dict[str, Any]]:
+        """Draw the export's lights into the probe a USD delivery ships, and
+        its copies: the files :meth:`embed_fbx_highlight_probes` puts in an
+        FBX of the same scene, for the stage at *usd_path* at rest. Nothing is
+        written: the package takes them in as it is made
+        (``UsdDelivery.package``'s ``highlights``).
+
+        Parameters:
+            usd_path: The layer the host's exporter wrote.
+            record: Its ``lightmaps`` record, each object named as the layer
+                names its prim.
+            lights: The export's lights, as :meth:`drawn_lights` takes them.
+            search_dirs: Where the bake's probe image is; the layer's own
+                folder after them.
+            logger: Where the outcome is said; the ``_highlights`` module's
+                logger otherwise.
+
+        Returns:
+            ``{"record", "files", "lights"}``: the record naming the files,
+            ``[(name, OpenEXR bytes)]`` (the lit probe, the environment, then
+            each copy) and how many lights were drawn. ``None`` with no light
+            to draw, for a record with no placed probe or one drawn already,
+            and for a failure, which is warned: never the delivery's cost.
+        """
+        return cls._highlights.usd_highlight_probes(
+            usd_path, record, lights=lights, search_dirs=search_dirs, logger=logger
+        )
+
     # Read beyond the facade (its tests, sibling modules): the part's own.
     _fbx_static_scene = staticmethod(_Highlights._fbx_static_scene)
     _probe_place = staticmethod(_Highlights._probe_place)
@@ -1548,6 +1746,37 @@ class MeshConvert(HelpMixin):
             carries none in the current schema.
         """
         return cls._shadow_rigs.apply_glb_shadows(glb, search_dirs=search_dirs)
+
+    # ------------------------------------- _units.py: a written GLB's length unit
+
+    @classmethod
+    def scale_glb_roots(cls, glb: GlbTarget, factor: float) -> int:
+        """Change a written GLB's length unit by *factor*, as the FBX route's
+        writer puts a scene's unit on the export's root: each root node (one
+        no node lists as a child) and each key of a channel that moves or
+        scales one, times *factor*; everything under a root rides it.
+
+        For a writer that writes one unit of its scene as glTF's meter
+        whatever that unit is: *factor* is the meters one of the scene's
+        units is over those the writer wrote it as. A light's values ignore
+        its node's scale (``KHR_lights_punctual``), so the caller states them
+        in meters; a camera's view takes its node's rotation and translation
+        alone (glTF 2.0, "View Matrix"). A channel through
+        ``KHR_animation_pointer`` is not read.
+
+        Parameters:
+            glb: ``.glb`` path (modified in place) or an open :class:`GlbEdit`.
+            factor: The scale, applied about the origin; 1 leaves the file
+                as written.
+
+        Returns:
+            How many roots were scaled (0: none).
+
+        Raises:
+            ValueError: A root's keys the pass cannot rewrite (an external,
+                interleaved or non-float buffer); nothing is written.
+        """
+        return cls._units.scale_glb_roots(glb, factor)
 
     # ------------------------------ _articulation.py: the articulation record
 
@@ -1817,7 +2046,6 @@ class MeshConvert(HelpMixin):
     # ------------------------ _visibility.py: render effects, curves, previews
 
     VISIBILITY_TRACK_DIGITS = _Visibility.VISIBILITY_TRACK_DIGITS
-    EFFECT_PREVIEW_KEY = _Visibility.EFFECT_PREVIEW_KEY
     EFFECT_STEP_SECONDS = _Visibility.EFFECT_STEP_SECONDS
 
     @classmethod
@@ -1836,13 +2064,10 @@ class MeshConvert(HelpMixin):
         *keys* on *channel*, the scene's own effects are replaced rather than
         merged (an object's existing fade would otherwise play over the
         highlight being judged), and the shot record is cleared, the effect
-        being nobody's shot. The record names the channel; the curve, which
-        no FBX of the scene carries, rides the overlay for this build alone
-        (:attr:`EFFECT_PREVIEW_KEY`, in seconds: :meth:`take_preview_curves`
-        reads it and takes it off the file), on every clip of the file from
-        its start, or on one clip in a file that has none. The passes then
-        build exactly what they would from the curve proxies had the keys
-        been authored.
+        being nobody's shot. The ``render_effects`` record states the curve
+        itself, on the file's one take (clip ``""``: its one clip, made in a
+        file that has none), so the passes build exactly what they would had
+        the keys been authored.
 
         Parameters:
             nodes: The GLB node names (the DCC's leaf names), deduplicated.
@@ -1854,8 +2079,7 @@ class MeshConvert(HelpMixin):
             fps: The rate *keys* are quoted in.
 
         Returns:
-            ``{render_effects: record, animation: None, EFFECT_PREVIEW_KEY:
-            curves}``.
+            ``{render_effects: record, shots: None}``.
 
         Raises:
             KeyError: For a channel no node carries as a pointer row.
@@ -1866,106 +2090,31 @@ class MeshConvert(HelpMixin):
         )
 
     @classmethod
-    def effect_preview_curves(
-        cls,
-        curves: Sequence[Dict[str, Any]],
-        start: float,
-        fps: float,
-        clips: Optional[Sequence[Dict[str, Any]]] = None,
-    ) -> Dict[str, Any]:
-        """The :meth:`overlay_data_export` channel stating a scene's OWN
-        render-effect curves for one build of a file that carries none.
-
-        What a push exported with animation off states: such a file has no
-        take, so its proxies carry no curve (:meth:`render_effect_curves`),
-        and its effects would play nowhere. Its record is the file's and stays as it
-        is (it names the channels and their colors); only the curves ride
-        the overlay (:attr:`EFFECT_PREVIEW_KEY`), in seconds from the
-        exported range's *start* -- the frame an animated write of the same
-        scene puts at its clip's t=0 -- and play on the file's one clip
-        exactly as a panel's preview does (:meth:`take_preview_curves`).
-        A scene with shots states *clips* instead: one per take an animated
-        write would split, named as that take (the shot's clip), each curve
-        in seconds from the take's start and pinned at both of its ends, so
-        each clip spans its shot and the page offers the shots.
+    def record_curves(
+        cls, record: Optional[Dict[str, Any]], offsets: Optional[Dict[str, float]] = None
+    ) -> Dict[str, Dict[Tuple[str, str], List[List[Any]]]]:
+        """A ``render_effects`` record's curves, take by take, as the GLB
+        passes take them.
 
         Parameters:
-            curves: ``[{"target", "channel", "keys": [[frame, value,
-                interpolation?], ...]}]`` -- the curves the scene's curve
-                proxies would carry (``RenderEffects.effect_curves``), each
-                key its segment's interpolation (``"step"`` / ``"linear"``,
-                the default; a cubic segment sampled at each frame).
-            start: The frame the clip's t=0 stands for; a key before it gives
-                way to the value the curve holds there.
-            fps: The rate the frames are quoted in.
-            clips: ``[{"name", "start", "end"}]`` frames, in timeline order
-                -- the takes an animated write splits; ``None`` or empty
-                states the one clip.
+            record: The record's payload (``FbxMedia.record``,
+                :meth:`glb_record`); ``None`` states none.
+            offsets: ``{take: seconds}`` each take's curves shift by, where a
+                file's clip puts its t=0 before the take's start (FBX2glTF
+                opens a clip on its first key floored to its grid).
 
         Returns:
-            ``{EFFECT_PREVIEW_KEY: {"curves": [...]}}``, or with *clips*
-            ``{EFFECT_PREVIEW_KEY: {"clips": [{"name", "curves"}]}}``; ``{}``
-            when no curve has a key.
-
-        Raises:
-            ValueError: For no rate.
+            ``{take: {(target leaf, channel): [[seconds, value,
+            interpolation], ...]}}``, ``""`` a file's one take; ``{}`` for no
+            curve.
         """
-        return cls._visibility.effect_preview_curves(curves, start, fps, clips)
-
-    @classmethod
-    def take_preview_curves(
-        cls, gltf: Dict[str, Any]
-    ) -> Dict[str, Dict[Tuple[str, str], List[List[Any]]]]:
-        """The curves a preview overlay states for this build, taken off the
-        file (:attr:`EFFECT_PREVIEW_KEY`), as :meth:`render_effect_curves`
-        shapes them -- on every clip of *gltf*, one synthesized for them in a
-        file that has none; an overlay stating clips, each on its clip, made
-        where the file lacks it. ``{}`` when it states none.
-
-        Parameters:
-            gltf: The parsed glTF, edited in place (the key leaves the
-                carrier; a clip may be added).
-        """
-        return cls._visibility.take_preview_curves(gltf)
-
-    @classmethod
-    def render_effect_curves(
-        cls, fbx: Any, bake_fps: Optional[float] = None
-    ) -> Dict[str, Dict[Tuple[str, str], List[List[Any]]]]:
-        """Every render-effect curve an FBX carries, take by take.
-
-        The animated-value transport's FBX half (``SceneRecords.TRANSPORT``): a
-        curve proxy -- a Model marked ``curveProxy`` and named
-        ``<target>__<channel>`` -- carries its curve in its ``scale.x``, in each
-        take it plays in. Read off the file itself (``FbxFile.take_keys``),
-        because FBX2glTF does not carry them (measured 2026-11-05 on Maya 2025
-        and Blender 5.1 exports, FBX2glTF 0.13.1: every proxy resampled on its
-        1/30 s grid, a step become a 1/30 s ramp, a sub-frame key and a take's
-        last key lost, a channel held at the node's static value dropped).
-
-        Times are seconds from the clip's t=0, where FBX2glTF puts it: the
-        take's first key over all its curves, floored to its bake grid
-        (*bake_fps*, :attr:`CONVERSION_BAKE_FPS` by default). Each key keeps
-        its segment's interpolation -- ``"step"`` or ``"linear"``; a cubic
-        segment arrives as the curve's own values at each of the file's frames
-        inside it, linear between.
-
-        Parameters:
-            fbx: An FBX path or a loaded :class:`FbxFile`.
-            bake_fps: The converter's bake rate (its ``--anim-framerate``).
-
-        Returns:
-            ``{take: {(target, channel): [[seconds, value, interpolation],
-            ...]}}``; ``{}`` for a file carrying no proxy.
-        """
-        return cls._visibility.render_effect_curves(fbx, bake_fps)
+        return cls._visibility.record_curves(record, offsets)
 
     @classmethod
     def apply_glb_visibility(
         cls,
         glb: GlbTarget,
         curves: Optional[Dict[str, Any]] = None,
-        carriers: Optional[Dict[Tuple[str, str], List[str]]] = None,
     ) -> Optional[Dict[str, Any]]:
         """Realize presence as STEP ``scale`` channels every glTF viewer plays.
 
@@ -1989,15 +2138,9 @@ class MeshConvert(HelpMixin):
 
         Parameters:
             glb: ``.glb`` path (modified in place) or an open :class:`GlbEdit`.
-            curves: The file's curves, per clip (:meth:`render_effect_curves`
-                of the FBX it was converted from, or a preview's
-                :meth:`take_preview_curves`); ``None`` writes nothing -- the
-                record names channels and holds no curve.
-            carriers: Where each node channel's curve proxy sat in the GLB
-                (``GlbFades.carriers``, read before
-                :meth:`strip_glb_curve_proxies`); ``None`` reads them off the
-                GLB itself. A curve plays on its proxy's parent; a track with
-                no proxy joins a node by name -- exact, then a unique leaf --
+            curves: The curves, per clip (:meth:`record_curves`, shifted to
+                each clip's t=0); ``None`` reads the record's as they stand. A
+                curve joins its node by name -- exact, then a unique leaf --
                 and a tie is warned, never guessed
                 (``SceneRecords.TRANSPORT.join``).
 
@@ -2006,37 +2149,81 @@ class MeshConvert(HelpMixin):
             written, or ``None`` when there was nothing to write (a record of
             another version is refused, warned: re-export).
         """
-        return cls._visibility.apply_glb_visibility(glb, curves, carriers)
+        return cls._visibility.apply_glb_visibility(glb, curves)
 
     @classmethod
     def build_visibility_tracks(
         cls,
         tracks: Sequence[Dict[str, Any]],
         materials: Optional[Sequence[Dict[str, Any]]] = None,
+        curves: Optional[Sequence[Dict[str, Any]]] = None,
     ) -> Optional[Dict[str, Any]]:
-        """The versioned ``render_effects`` record of *tracks* and *materials*.
+        """The versioned ``render_effects`` record of *tracks*, *materials*
+        and *curves*.
 
         The one place that record is built. Both DCC packages publish through
         it rather than shaping the dict themselves, so what every reader reads
         cannot fork between the toolkit that wrote it and the one that did
-        not. A track is ``{"node", "channels", "highlight_color"?,
-        "highlight_color_dim"?}``, a material entry ``{"material",
-        "channels", "emission_color"?, "emission_strength"?}``
-        (``RenderEffectsRecord``); the curves ride the transport, never the
-        record. Every float is rounded to :attr:`VISIBILITY_TRACK_DIGITS`
-        places.
+        not. A track is a node's settings, ``{"node", "highlight_color"?,
+        "highlight_color_dim"?}``; a material entry a material's,
+        ``{"material", "emission_color"?, "emission_strength"?, "tint"?,
+        "states"?}``; a curve ``{"clip", "target", "channel", "keys"}``, one
+        per channel per take (:meth:`clip_effect_curves`)
+        (``RenderEffectsRecord``). Every float is rounded to
+        :attr:`VISIBILITY_TRACK_DIGITS` places.
 
         Returns ``None`` when there is nothing to publish, which is the
         producers' signal to CLEAR the channel rather than stamp an empty one.
         """
-        return cls._visibility.build_visibility_tracks(tracks, materials)
+        return cls._visibility.build_visibility_tracks(tracks, materials, curves)
+
+    @classmethod
+    def clip_effect_curves(
+        cls,
+        curves: Sequence[Dict[str, Any]],
+        takes: Sequence[Dict[str, Any]],
+        fps: float,
+        window: Optional[Tuple[float, float]] = None,
+    ) -> List[Dict[str, Any]]:
+        """Cut each effect curve on the timeline into the curves of the takes
+        that play it: the ``render_effects`` record's ``curves``
+        (``SceneRecords.VISIBILITY``), one rule for every DCC's producer, as
+        :meth:`AudioUtils.clip_cues <pythontk.AudioUtils.clip_cues>` cuts
+        sounds into cues.
+
+        A take is one the file declares: one per shot (*takes*), or, in a
+        file with no shots, its one take (``clip: ""``) over *window*. Each
+        curve is stated in every take, in seconds from the take's start and
+        pinned at both of its ends -- a key before the take gives way to the
+        value the curve holds there -- so a take no key falls in still states
+        the value it holds (a split take drops a held value it does not key).
+        A key its neighbors' segments say without it is left out.
+
+        Parameters:
+            curves: ``[{"target", "channel", "keys": [[frame, value,
+                interpolation?], ...]}]`` -- the scene's curves as its host
+                reads them (``RenderEffects.effect_curves``), each key its
+                segment's interpolation (``"step"`` / ``"linear"``, the
+                default; a cubic segment sampled at each frame).
+            takes: ``{"name", "start", "end"}`` entries, timeline frames.
+            fps: The scene's frame rate.
+            window: For a file with no usable take, the ``(start, end)``
+                frames its one take declares; None, and it has no take.
+
+        Returns:
+            ``[{"clip", "target", "channel", "keys"}]``, take by take in
+            *takes*' order, each key ``[seconds, value, interpolation]``.
+
+        Raises:
+            ValueError: *fps* is not above 0.
+        """
+        return cls._visibility.clip_effect_curves(curves, takes, fps, window)
 
     @classmethod
     def apply_glb_fades(
         cls,
         glb: GlbTarget,
         curves: Optional[Dict[str, Any]] = None,
-        carriers: Optional[Dict[Tuple[str, str], List[str]]] = None,
     ) -> Optional[Dict[str, Any]]:
         """Realize animated material values as ``KHR_animation_pointer`` channels.
 
@@ -2053,13 +2240,12 @@ class MeshConvert(HelpMixin):
         Parameters:
             glb: ``.glb`` path (modified in place) or an open :class:`GlbEdit`.
             curves: As :meth:`apply_glb_visibility`.
-            carriers: As :meth:`apply_glb_visibility`.
 
         Returns:
             ``{"nodes", "materials", "channels", "by_channel"}``, or ``None``
             when there was nothing to write.
         """
-        return cls._visibility.apply_glb_fades(glb, curves, carriers)
+        return cls._visibility.apply_glb_fades(glb, curves)
 
     # ----------------------- _materials.py: checks and the normal-scale writer
 
@@ -2152,7 +2338,7 @@ class MeshConvert(HelpMixin):
             The material carries an ORM binding that the envelope never
             described, so nothing in this pipeline checked its channel
             semantics. This is the case a whiteness test cannot see: a mask map
-            packed for another engine (Unity's MaskMap is R=Metallic,
+            packed for another engine (an HDRP MaskMap is R=Metallic,
             G=Occlusion, B=Detail) that reaches the GLB unrepaired is read as
             ORM and misinterpreted channel for channel, while looking like
             perfectly ordinary image data. Reported only when the caller says
@@ -2323,6 +2509,7 @@ class MeshConvert(HelpMixin):
 
     WEB_DELIVERY_MAX_SIZE = _Textures.WEB_DELIVERY_MAX_SIZE
     WEB_DELIVERY_FORMAT = _Textures.WEB_DELIVERY_FORMAT
+    ORIGINAL_IMAGE_FORMAT = _Textures.ORIGINAL_IMAGE_FORMAT
     WEB_DELIVERY_KTX2_FALLBACK = _Textures.WEB_DELIVERY_KTX2_FALLBACK
     WEB_DELIVERY_SECONDARY_MAX_SIZE = _Textures.WEB_DELIVERY_SECONDARY_MAX_SIZE
     WEB_DELIVERY_UASTC_RDO = _Textures.WEB_DELIVERY_UASTC_RDO
@@ -2452,6 +2639,13 @@ class MeshConvert(HelpMixin):
         resample". An artist approves the first and hands a developer the
         second; nothing in either log says they differ.
 
+        The container this policy names is a web push's. A file delivered to
+        any pipeline starts instead at :attr:`ORIGINAL_IMAGE_FORMAT` (the Scene
+        Exporter's Original): measured 2026-12-08, a stock glTF importer
+        without WebP reads no texture of a GLB delivered in this policy's, so
+        the untouched export keeps glTF's own PNG and JPEG and the row, shown
+        in both panels, says which a GLB took.
+
         Every parameter distinguishes *unspecified* from *chosen*: ``None``
         takes the policy, and any other value -- ``0`` for "keep every pixel"
         included -- is the caller's decision. That matters because the callers
@@ -2473,7 +2667,8 @@ class MeshConvert(HelpMixin):
                 file extension (``"jpg"``, the vocabulary of the Scene
                 Exporter's Texture File Type row) -- returned as the id
                 :meth:`optimize_glb_textures` needs. ``None``/empty takes
-                :attr:`WEB_DELIVERY_FORMAT`.
+                :attr:`WEB_DELIVERY_FORMAT`; :attr:`ORIGINAL_IMAGE_FORMAT`
+                names none, each image keeping its own.
             max_size: Longest-edge ceiling in pixels; ``None`` takes
                 :attr:`WEB_DELIVERY_MAX_SIZE`, ``0`` skips resizing.
             ktx2_fallback: Whether each KTX2 image also carries a PNG/JPEG
@@ -2529,7 +2724,12 @@ class MeshConvert(HelpMixin):
         conversions stay byte-stable.
 
         Every embedded image (bufferView-backed or data URI) is decoded,
-        resized so its longest edge is *max_size*, and re-encoded. WebP is the
+        resized so its longest edge is *max_size*, and re-encoded.
+        ``image_format="ORIGINAL"`` (:attr:`ORIGINAL_IMAGE_FORMAT`) names no
+        container: each image keeps the one it has, so a GLB made from a scene
+        stays in glTF's own PNG and JPEG, which every reader opens. An image a
+        ceiling resamples is re-encoded in its own container (one a GLB cannot
+        carry becomes PNG), and one within the ceiling keeps its bytes. WebP is the
         default, and because nothing core-readable survives that pass (the
         image IS the WebP), ``EXT_texture_webp`` lands in ``extensionsRequired``
         -- the file says it needs a WebP-capable reader instead of handing a
@@ -2594,7 +2794,7 @@ class MeshConvert(HelpMixin):
           resized PNG/JPEG twin per converted image, bound as the texture's
           plain ``source`` -- the escape hatch the spec defines -- so the
           extension stays in ``extensionsUsed`` and a stock glTF importer
-          (Blender, Unreal, Unity) still opens the file. That premium is a
+          (a DCC's, an engine's) still opens the file. That premium is a
           second copy, not a modest one: UASTC-class images (normals,
           metallic-roughness/occlusion) fall back to PNG, about the size of
           their KTX2, and ETC1S color to JPEG at *quality* (PNG when it
@@ -2615,8 +2815,8 @@ class MeshConvert(HelpMixin):
         Parameters:
             glb: Path to a .glb, modified in place, or an open session.
             max_size: Longest edge kept after resize. 0/None skips resizing.
-            image_format: ``"WEBP"`` (default), ``"KTX2"``, or any PIL-writable
-                format.
+            image_format: ``"WEBP"`` (default), ``"KTX2"``, ``"ORIGINAL"``
+                (each image its own) or any PIL-writable format.
             quality: Lossy quality for WEBP/JPEG, and the ETC1S quality dial in
                 KTX2 mode (UASTC's tier is fixed by the encoder). Also the
                 JPEG quality of KTX2-mode fallback images.
@@ -2810,7 +3010,7 @@ class MeshConvert(HelpMixin):
         texture_dir: Optional[str] = None,
         include_animation: bool = True,
         fps: Optional[float] = None,
-        manifest: bool = True,
+        manifest: Optional[bool] = None,
         overwrite: bool = False,
         report: Optional[Dict[str, Any]] = None,
         records: bool = False,
@@ -2819,8 +3019,8 @@ class MeshConvert(HelpMixin):
 
         Writes the payload a host imports a glTF through when it has no glTF
         importer (see the module docstring for what crosses and what does not):
-        the FBX, the material images as files in *texture_dir*, and -- with
-        *manifest* -- the ``.manifest.json`` sidecar beside the FBX.
+        the FBX, with *manifest* holding the :class:`HandoffManifest` a host
+        replays, and the material images as files in *texture_dir*.
 
         Parameters:
             src: The glTF container.
@@ -2830,20 +3030,24 @@ class MeshConvert(HelpMixin):
                 KTX2 images are decoded to PNG through KTX-Software's ``ktx``
                 (:meth:`Ktx2Encoder.decode`); without it they are skipped and
                 reported, and the geometry still converts.
-            include_animation: Convert the first animation's translation /
-                rotation / scale channels.
+            include_animation: Write each animation as a take, the first the
+                current one.
             fps: The rate keys are resampled at where they must be (cubic
                 splines; slerped rotation between sparse keys), and the clock the
                 manifest records. ``None`` reads it off the key spacing, else 24.
-            manifest: Write the :class:`HandoffManifest` sidecar.
+            manifest: Put the :class:`HandoffManifest` in the FBX. ``None``: yes,
+                unless *records* makes it a delivery, which no host replays.
             overwrite: Replace an existing *dst*.
-            report: Filled with counts: nodes, meshes, materials, textures,
-                textures_missing, skins, animation, fps, keys, skipped.
-            records: State the glTF's materials as the ``materials`` record on
-                a root ``data_export`` carrier and embed the files its maps
-                were written to: the FBX an engine importer of the scene
-                records reads (a USD's door to it: :meth:`usd_to_glb`, then
-                this).
+            report: Filled with counts (nodes, meshes, materials, textures,
+                textures_missing, skins, keys, lod_groups), ``animation`` (the
+                current take), ``takes`` (each name), ``fps`` and ``skipped``
+                (what was not carried, by kind).
+            records: Write the delivery the glTF is, as a Scene Exporter's own
+                FBX: every record the glTF holds, its materials as the
+                ``materials`` record beside them, the note, every file a record
+                names embedded, the nodes' custom properties, and objects and
+                takes under the glTF's own names. A USD's way to an FBX is
+                :meth:`usd_to_glb`, then this.
 
         Returns:
             The FBX path.
@@ -2868,7 +3072,23 @@ class MeshConvert(HelpMixin):
         )
 
     @classmethod
-    def usd_to_glb(cls, src: str, dst: Optional[str] = None, *, lods: bool = True) -> str:
+    def usd_to_glb(
+        cls,
+        src: str,
+        dst: Optional[str] = None,
+        *,
+        lods: bool = True,
+        sidecar: Optional[Dict[str, Any]] = None,
+        rendering: Optional[Mapping[str, Mapping[str, Any]]] = None,
+        data_export: Optional[Dict[str, Any]] = None,
+        lightmaps: bool = True,
+        lightmap_dirs: Sequence[str] = (),
+        shadow_dirs: Sequence[str] = (),
+        report: Optional[Dict[str, Any]] = None,
+        hdr_codec: Any = None,
+        lights: Optional[Sequence[Mapping[str, Any]]] = None,
+        track_files: Optional[Callable[[List[str]], Iterable[Tuple[str, str]]]] = None,
+    ) -> str:
         """Write the USD stage at *src* as a GLB -- no DCC involved.
 
         What the stage composes, as glTF states it: meters and +Y up (the
@@ -2879,10 +3099,22 @@ class MeshConvert(HelpMixin):
         origin, an instance's mesh written once and reused, a transform holding
         one unmoved mesh as that mesh's node, and each ``LOD`` variant set a
         ``MSFT_lod`` group. The materials are the ones its meshes wear, as
-        ``UsdMaterials`` reads them, their maps embedded. Static, and meshes
-        only: time samples, skeletons, point instancers, other shapes, lights,
-        cameras and ``userProperties`` attributes are not carried, and said once
-        per file (each light and attribute by its path).
+        ``UsdMaterials`` reads them, their maps embedded.
+
+        What moves is a clip per shot the stage's ``animation`` record ranges,
+        each starting at 0, else one clip over the stage's range
+        (:attr:`DEFAULT_CLIP_NAME`): transforms, skeletons and blend shapes.
+        Cameras are carried, each ``userProperties:`` value as its node's
+        ``extras``, and a delivered package's records, sounds and maps as its
+        FBX's GLB carries them (the passes :meth:`fbx_to_glb` runs). Each
+        light is glTF's ``KHR_lights_punctual`` light by the one rule
+        (``LightStatement.punctual``), held as the GLB converted from the
+        scene's FBX holds it: on a ``<node>_light`` child turned from its
+        node's -Y to glTF's -Z. A light glTF has no form for (one with a
+        surface, a dome, one of negative intensity) is named, once per file, by its path
+        (:attr:`LIGHTS_LEFT_OUT`). Not carried, and said once per file: point
+        instancers, shapes that are no mesh, subdivision, and a value that
+        changes over time any other way (a light's too).
         Needs ``pxr`` (``pythontk[usd]``, or a host's own).
 
         Parameters:
@@ -2890,6 +3122,11 @@ class MeshConvert(HelpMixin):
             dst: The GLB's path (default: beside *src*, ``<stem>.glb``).
             lods: Expand each ``LOD`` variant set into a ``MSFT_lod`` group;
                 off, the selected variant alone is written.
+            sidecar, rendering, data_export, lightmaps, lightmap_dirs,
+            shadow_dirs, report, hdr_codec, lights, track_files: What the
+                delivery's passes take, as :meth:`fbx_to_glb` does. *report*
+                also names the lights left out (``lights_left_out``), which
+                are then not logged.
 
         Returns:
             The GLB's path.
@@ -2900,4 +3137,19 @@ class MeshConvert(HelpMixin):
         """
         from pythontk.file_utils.mesh_convert._usd2glb import _UsdToGlb
 
-        return _UsdToGlb.usd_to_glb(src, dst, lods=lods)
+        return _UsdToGlb.usd_to_glb(
+            cls,
+            src,
+            dst,
+            lods=lods,
+            report=report,
+            sidecar=sidecar,
+            rendering=rendering,
+            data_export=data_export,
+            lightmaps=lightmaps,
+            lightmap_dirs=lightmap_dirs,
+            shadow_dirs=shadow_dirs,
+            hdr_codec=hdr_codec,
+            lights=lights,
+            track_files=track_files,
+        )

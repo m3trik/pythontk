@@ -222,5 +222,81 @@ class QuaternionTest(unittest.TestCase):
             Q.look_rotation((0.0, 0.0, 0.0))
 
 
+class DecomposeTest(unittest.TestCase):
+    """``decompose``: transforms in time order as translation, rotation, scale."""
+
+    def setUp(self):
+        try:
+            import numpy as np
+        except ImportError:
+            self.skipTest("numpy is not installed")
+        self.np = np
+        self.rng = random.Random(7)
+
+    def _matrix(self, t, q, s):
+        m = self.np.eye(4)
+        m[:3, :3] = self.np.array(Q.to_matrix(q)) * self.np.array(s, float)
+        m[:3, 3] = t
+        return m
+
+    def test_each_transform_comes_back_from_its_parts(self):
+        np = self.np
+        rows, parts = [], []
+        for order in ORDERS * 8:
+            t = [self.rng.uniform(-5, 5) for _ in range(3)]
+            q = Q.from_euler(order, [self.rng.uniform(-180, 180) for _ in range(3)])
+            s = [self.rng.uniform(0.1, 4) for _ in range(3)]
+            rows.append(self._matrix(t, q, s))
+            parts.append((t, q, s))
+        t, q, s, shear = Q.decompose(rows)
+        self.assertLess(shear, 1e-12)
+        for i, (wt, wq, ws) in enumerate(parts):
+            np.testing.assert_allclose(t[i], wt, atol=1e-12)
+            np.testing.assert_allclose(s[i], ws, atol=1e-12)
+            self.assertLess(turn(tuple(q[i]), wq), 1e-6)
+
+    def test_rotations_in_time_order_keep_one_sign(self):
+        """A full turn in steps: no step runs the long way round."""
+        np = self.np
+        rows = [self._matrix((0, 0, 0), Q.from_euler("xyz", (0, a, 0)), (1, 1, 1)) for a in range(0, 721, 15)]
+        _t, q, _s, _shear = Q.decompose(rows)
+        self.assertGreater(q[0][3], 0)
+        self.assertTrue((np.sum(q[1:] * q[:-1], axis=1) > 0).all())
+
+    def test_a_mirror_is_a_negative_scale(self):
+        np = self.np
+        m = self._matrix((1, 2, 3), Q.from_euler("xyz", (10, 20, 30)), (2, 1, -1))
+        (t,), (q,), (s,), _shear = Q.decompose([m])
+        self.assertLess(np.prod(s), 0)
+        np.testing.assert_allclose(self._matrix(t, q, s), m, atol=1e-12)
+
+    def test_a_transform_flat_on_one_axis_keeps_its_rotation(self):
+        np = self.np
+        q = Q.from_euler("xyz", (25, -40, 70))
+        (_t,), (got,), (s,), shear = Q.decompose([self._matrix((0, 0, 0), q, (2, 0, 3))])
+        self.assertLess(turn(tuple(got), q), 1e-6)
+        np.testing.assert_allclose(s, (2, 0, 3), atol=1e-12)
+        self.assertLess(shear, 1e-12)
+
+    def test_a_transform_scaled_away_holds_the_rotation_beside_it(self):
+        q0, q1 = Q.from_euler("xyz", (0, 30, 0)), Q.from_euler("xyz", (0, 90, 0))
+        gone = (0, 0, 0)
+        rows = [self._matrix(gone, q0, gone), self._matrix(gone, q0, (1, 1, 1)), self._matrix(gone, q1, gone), self._matrix(gone, q1, (1, 1, 1))]
+        _t, q, s, _shear = Q.decompose(rows)
+        for got, want in zip(q, (q0, q0, q0, q1)):
+            self.assertLess(turn(tuple(got), want), 1e-6)
+        self.assertEqual(s[0].tolist(), [0, 0, 0])
+        (only,) = Q.decompose([self._matrix(gone, q1, gone)])[1]
+        self.assertEqual(tuple(only), Q.IDENTITY)
+
+    def test_shear_is_measured_and_the_rotation_stays_one(self):
+        np = self.np
+        m = np.eye(4)
+        m[0, 1] = 0.5
+        _t, (q,), _s, shear = Q.decompose([m])
+        self.assertGreater(shear, 0.4)
+        self.assertAlmostEqual(float(np.linalg.norm(q)), 1.0)
+
+
 if __name__ == "__main__":
     unittest.main()

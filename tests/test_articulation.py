@@ -118,7 +118,7 @@ class TestModelForward(unittest.TestCase):
 
     def test_a_rig_its_shape_refuses_is_refused_naming_its_problems(self):
         """The model builds only from a rig its declared shape admits
-        (``ArticulationRig``), as unitytk's C# model does: a reference and a
+        (``ArticulationRig``), as the C# port does: a reference and a
         runtime that defaulted what the other refused would pose one rig two
         ways. A channel with no ``weight``, a joint with no ``parent``, a grab
         that is no object -- each is a ValueError naming its problem, never

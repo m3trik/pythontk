@@ -999,7 +999,7 @@ class TestApplyGlbShadows(unittest.TestCase):
 
     def test_a_glb_built_from_a_finished_fbx_rides_the_maps_it_embeds(self):
         """A delivered FBX ships nothing beside it (every map the record names
-        embedded, ``FbxMedia.DEPENDENCY_FIELDS``): a GLB built from it reads
+        embedded, ``RecordSpec.files``): a GLB built from it reads
         each file out of the FBX itself, with no folder searched.
         Added: 2026-11-07"""
         from test_fbx_media import build_carrier_fbx
@@ -1308,6 +1308,60 @@ HORIZON_CACHED_SAMPLES_JS = (
     + _HORIZON_READBACK_JS
 )
 
+#: The color the horizon plane draws in: the plane alone from straight above
+#: over its whole quad (64 x 64, a private layer) onto a gray
+#: clear -- the clear's own value, how many pixels the plane made lighter or
+#: darker than it, and the mean of the pixels it changed.
+HORIZON_COLOR_JS = """
+      {
+        const renderer = viewer.renderer;
+        const scene = viewer.scene;
+        const plane = session.planes.find((p) => p.mode === 1);
+        const size = 64;
+        const target = new THREE.WebGLRenderTarget(size, size);
+        const box = new THREE.Box3().setFromObject(plane.mesh);
+        const middle = box.getCenter(new THREE.Vector3());
+        const half = Math.max(box.max.x - box.min.x, box.max.z - box.min.z) / 2;
+        const camera = new THREE.OrthographicCamera(-half, half, half, -half, 0.001, 50);
+        camera.layers.set(7);
+        plane.mesh.layers.enable(7);
+        camera.position.set(middle.x, box.max.y + 1, middle.z);
+        camera.up.set(0, 0, -1);
+        camera.lookAt(middle.x, box.max.y, middle.z);
+        camera.updateMatrixWorld();
+        const background = scene.background;
+        const clear = new THREE.Color();
+        renderer.getClearColor(clear);
+        const clearAlpha = renderer.getClearAlpha();
+        scene.background = null;
+        renderer.setRenderTarget(target);
+        renderer.setClearColor(new THREE.Color(0.5, 0.5, 0.5), 1);
+        renderer.clear();
+        const base = new Uint8Array(4);
+        renderer.readRenderTargetPixels(target, 0, 0, 1, 1, base);
+        renderer.render(scene, camera);
+        const pixels = new Uint8Array(size * size * 4);
+        renderer.readRenderTargetPixels(target, 0, 0, size, size, pixels);
+        let lighter = 0, darker = 0;
+        const sum = [0, 0, 0];
+        for (let i = 0; i < size * size; i += 1) {
+          const delta = pixels[i * 4] + pixels[i * 4 + 1] + pixels[i * 4 + 2] - base[0] - base[1] - base[2];
+          if (Math.abs(delta) < 6) continue;
+          if (delta > 0) lighter += 1; else darker += 1;
+          for (let k = 0; k < 3; k += 1) sum[k] += pixels[i * 4 + k];
+        }
+        const changed = lighter + darker;
+        report.drawn = {
+          base: Array.from(base.slice(0, 3)), lighter, darker,
+          mean: changed ? sum.map((s) => s / changed) : null,
+        };
+        renderer.setRenderTarget(null);
+        renderer.setClearColor(clear, clearAlpha);
+        scene.background = background;
+        target.dispose();
+      }
+"""
+
 
 @unittest.skipUnless(
     _runtime_available(), "needs playwright + an installed Edge/Chrome channel"
@@ -1545,10 +1599,14 @@ class TestShadowRigLive(unittest.TestCase):
         source_size=0.0,
         source_angle=0.0,
         z_up=False,
+        picture=None,
+        material=None,
     ):
         """``(hmap, glb)`` -- the post's map on disk (baked: the very bytes the
         page will sample), the map decoding them, and a GLB whose one horizon
-        plane samples them.
+        plane samples them. Its material is *material* (a glTF material),
+        default a white factor over *picture* (PNG bytes; default the
+        silhouette a DCC writes: black RGB).
 
         *source_node* is the light's glTF node: a ``translation`` for a
         positional source, a ``rotation`` for a directional one. *mirror*
@@ -1599,7 +1657,8 @@ class TestShadowRigLive(unittest.TestCase):
                 contact,
                 _data_export_node(_payload([record])),
             ],
-            materials=[_plane_material("Box_horizon_MAT")],
+            materials=[material or _plane_material("Box_horizon_MAT")],
+            images=[{"name": "shadow_atlas", "uri": _data_uri(picture)}] if picture else None,
             search_dirs=[maps],
             z_up=z_up,
         )
@@ -2434,6 +2493,37 @@ class TestShadowRigLive(unittest.TestCase):
         found = self._load(glb, action=raise_model + HORIZON_SAMPLES_JS, points=points)
         self._assert_tracks_reference(found, expected, points)
 
+    def test_a_marched_plane_draws_black_whatever_its_material(self):
+        """A marched (horizon) shadow is black in every reader, whatever the
+        plane's material: a DCC rig's white factor over the black silhouette, a
+        white factor over a red picture, a bare white factor, a bare red one.
+        Drawn in the material's color it was WHITE on a tool-made plane: both
+        horizon planes of the ShadowPlane sample's GLB lightened the ground.
+        Added: 2026-12-08"""
+        azimuth, _, _, _ = _pole_geometry_frame()
+        source = {"name": "shadow_source", "translation": [2.0 * math.cos(azimuth), 3.0, 2.0 * math.sin(azimuth)]}
+        red = np.zeros((8, 8, 4), np.uint8)
+        red[..., 0] = 255
+        red[..., 3] = 255
+        red_factor = dict(
+            _bare_material("Box_horizon_MAT"),
+            pbrMetallicRoughness={"baseColorFactor": [1.0, 0.0, 0.0, 1.0]},
+        )
+        cases = {
+            "white over the black silhouette": (None, None),
+            "white over a red picture": (_png_bytes(red), None),
+            "a bare white factor": (None, _bare_material("Box_horizon_MAT")),
+            "a bare red factor": (None, red_factor),
+        }
+        for case, (picture, material) in cases.items():
+            with self.subTest(case):
+                _, glb = self._pole_fixture(source, picture=picture, material=material)
+                drawn = self._load(glb, action=HORIZON_COLOR_JS)["drawn"]
+                self.assertGreater(drawn["darker"], 0, f"the plane drew no shadow: {drawn}")
+                self.assertEqual(drawn["lighter"], 0, f"a black shadow lightens nothing: {drawn}")
+                mean = drawn["mean"]
+                self.assertLessEqual(max(mean) - min(mean), 1.0, f"a black shadow tints nothing: {drawn}")
+
     def test_a_directional_source_shadows_along_the_way_it_shines(self):
         """The other half of the source contract, and the half a sign error
         hides in.
@@ -2443,7 +2533,7 @@ class TestShadowRigLive(unittest.TestCase):
         sign puts the shadow on the light's side of the pole and every
         positional test still passes. Nothing rendered this path before: the
         viewer's directional coverage was the projected rig's PLACEMENT, and
-        Unity's horizon tests are all positional.
+        the C# port's horizon tests are all positional.
 
         The direction is the one that shines from where the positional fixture
         puts its light, so the shadow lies along the same bearing -- but with a
@@ -2586,7 +2676,7 @@ class TestShadowRigLive(unittest.TestCase):
         the same record lands mirrored across the bearing between them (here
         0.34 m apart): the page reads a Y-up quad's sides as written and a
         Z-up quad's swapped, told off the quad itself (``quadExtent``) -- as
-        unitytk's importer does in Unity's mirrored frame. Added: 2026-11-08"""
+        an engine's importer does in its mirrored frame. Added: 2026-11-08"""
         canvas = [-0.3, 1.1, -0.55, 0.35]
         # Maya: the rig's world corners (cm), its source and contact (cm); its
         # lift (0.01 cm) is the record's (0.0001 m).
@@ -2783,7 +2873,7 @@ export default function probe() {
 )
 class TestShadowModelConformance(unittest.TestCase):
     """The JavaScript port against the reference's golden cases
-    (``ptk.Conformance.cases("shadow_projection")``) -- unitytk's C# port runs
+    (``ptk.Conformance.cases("shadow_projection")``) -- the C# port runs
     the same document."""
 
     def test_the_js_model_matches_every_conformance_case(self):

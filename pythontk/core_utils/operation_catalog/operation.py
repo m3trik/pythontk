@@ -76,7 +76,7 @@ class OperationEntry(SchemaSpec):
     id: str = _field(
         help=(
             "'<area>.<action>' in lower case, led by its host when it names one "
-            "('maya.mesh.mirror'): what every front end calls it by."
+            "('<host>.mesh.mirror'): what every front end calls it by."
         ),
         required=True,
         example="mesh.mirror",
@@ -102,7 +102,7 @@ class OperationEntry(SchemaSpec):
         example="state",
     )
     host: str = _field(
-        help="The application it runs in ('maya', 'blender', 'unity'); absent: any Python.",
+        help="The application it runs in, by the key its library registers; absent: any Python.",
         example="maya",
     )
     target: str = _field(
@@ -357,8 +357,8 @@ class Operation(_OperationInternal):
         effect: :attr:`READ`, :attr:`STATE`, :attr:`FILES` or :attr:`CODE`:
             the widest change it may make.
         title: The label a menu or palette shows; defaults to the summary.
-        host: The application it must run in (``"maya"``, ``"blender"``,
-            ``"unity"``), in an instance the tooling owns; ``None`` runs in
+        host: The application it must run in, by the key its library
+            registers, in an instance the tooling owns; ``None`` runs in
             any Python process.
 
     Raises:

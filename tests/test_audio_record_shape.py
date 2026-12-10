@@ -315,13 +315,13 @@ class TestWhatNoProducerWritesIsRefused(unittest.TestCase):
 
 
 class TestThePublishedForms(unittest.TestCase):
-    """The JSON Schema unitytk's types are generated from, and the reference
+    """The JSON Schema the C# types are generated from, and the reference
     and skeleton an external reader is handed."""
 
     def test_the_json_schema_builds_with_its_one_nested_type(self):
         """``AudioCue``: the C# generator strips the root's family, so it
         reads ``AudioRecord.Cue`` -- not ``Event``, a C# contextual keyword
-        and UnityEngine's IMGUI type."""
+        and an engine's IMGUI type."""
         doc = AudioRecord.json_schema()
         json.dumps(doc)
         self.assertEqual(doc["$schema"], AudioRecord.JSON_SCHEMA_DIALECT)
@@ -353,11 +353,13 @@ class TestThePublishedForms(unittest.TestCase):
         self.assertIn(spec, SceneRecords.glb_records())
 
     def test_the_record_says_who_owns_the_cues(self):
-        """The source owns the delivered cues; what the engine's user adds in
-        its importer's Events tab is the engine's."""
+        """The source owns the delivered cues; a reader keeps what its own
+        user adds apart from them. Said of any reader: the format names none."""
         text = " ".join([SceneRecords.AUDIO.description, SceneRecords.AUDIO.assembly])
-        self.assertIn("source", text)
-        self.assertIn("Events tab", text)
+        self.assertIn("The cues are the source's", text)
+        self.assertIn("what its own user adds apart", text)
+        for reader in SceneRecords.AUDIO.consumers:  # a reader's name, as prose
+            self.assertNotIn(reader.capitalize(), SceneRecords.AUDIO.description)
 
 
 if __name__ == "__main__":

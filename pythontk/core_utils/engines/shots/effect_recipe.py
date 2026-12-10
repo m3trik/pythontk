@@ -112,7 +112,7 @@ class EffectRecipe(_EffectRecipeInternal):
     #: (the default): as long as it shows. A sheet row's ``pulses`` sets its own.
     pulse_count: int = -1
     #: The pulse's bright color, read at intensity 1 -- LINEAR light, the
-    #: space the attribute, the glTF factor and the Unity controller share.
+    #: space the attribute, the glTF factor and an engine's controller share.
     #: The linear value OF #0054DD (the production blue, adopted 2026-09-13),
     #: at the 6 decimals an 8-bit color editor hands back, and what the
     #: channel's attribute preset seeds -- the DCC tests hold the three equal.

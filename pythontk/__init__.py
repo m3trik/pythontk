@@ -5,7 +5,7 @@ import os as _os
 from pythontk.core_utils.module_resolver import bootstrap_package
 
 __package__ = "pythontk"
-__version__ = "0.30.0"
+__version__ = "0.31.0"
 
 """Expose toolkit utilities with explicit resolver include maps for clarity."""
 
@@ -92,6 +92,10 @@ DEFAULT_INCLUDE = {
     "file_utils.usd.asset": ["UsdAsset"],
     # glTF materials (the materials record) as UsdPreviewSurface networks, and back.
     "file_utils.usd.materials": ["UsdMaterials"],
+    # What hangs on a joint: a rigid prop's joints as a hierarchy, parts beside a skin's skeleton.
+    "file_utils.usd.joints": ["UsdJoints"],
+    # An object and its data kept one object: folded, or marked in the file and joined for a host's import.
+    "file_utils.usd.objects": ["UsdObjects"],
     # Each light of an exported layer made the light its statement states.
     "file_utils.usd.lights": ["UsdLightPass"],
     # A USD delivery as one .usdz package: the scene's records on data_export
@@ -292,6 +296,7 @@ DEFAULT_INCLUDE = {
         "PureSidecarHost",
     ],
     "core_utils.engines.scene_export.scene_exporter": ["SceneExporterBase", "SceneExportHandoff"],
+    "core_utils.engines.scene_export.scene_tasks": "SceneTasksBase",
     # Shots engine — DCC-agnostic shot model core shared by mayatk / blendertk
     "core_utils.engines.shots.shot_model": [
         "ShotStore",
@@ -366,7 +371,7 @@ DEFAULT_INCLUDE = {
     # The factor table between each host's light and the statement (both
     # hosts' light adapters and the rig's upgrade read it).
     "core_utils.engines.lighting.light_factors": ["LightFactors"],
-    # The hand-off sidecar's lights section: each light's statement by its node's path.
+    # The hand-off manifest's lights section: each light's statement by its node's path.
     "core_utils.engines.lighting.light_transfer": ["LightTransfer", "LightMatch"],
     # The light rig engine both hosts bind (``mtk.LightRig``, ``btk.LightRig``).
     "core_utils.engines.lighting.light_rig": [
@@ -397,8 +402,6 @@ DEFAULT_INCLUDE = {
         "STANDARD_TRANSFORM_ATTRS",
         "ShotDetection",
     ],
-    # The Shots panels' one-line summaries (sequence stats, trim/pad deltas).
-    "core_utils.engines.shots.shot_report": "ShotReport",
     # The sequencer's ripple-editing orchestration; mayatk / blendertk
     # ``ShotSequencer`` subclass it and supply the scene I/O hooks.
     "core_utils.engines.shots.shot_sequencer": [
@@ -609,11 +612,10 @@ DEFAULT_INCLUDE = {
     # (a game engine's project, a hot folder): the deliverer an app shapes, and
     # the bridge for a file already on disk.
     "core_utils.handoff.folder_delivery": ["FolderDeliverer", "FileDeliveryBridge"],
-    # The `<payload>.manifest.json` sidecar every conversion ships beside its
-    # FBX / USD intermediate: the suffix, the section vocabulary and the
-    # read/write rules, so both producers and both consumers spell one contract
-    # instead of eighty string literals. A section's CONTENTS stay with the
-    # codec that owns them (e.g. ShotTransfer for `shots`).
+    # The document a transfer's FBX / USD payload carries at its head, what the
+    # format has no form for: where it rides, the section vocabulary and the
+    # read/write rules. A section's CONTENTS stay with the codec that owns them
+    # (e.g. ShotTransfer for `shots`).
     "core_utils.handoff.manifest": ["HandoffManifest"],
     # The Scope words (selected / all / visible) and their precedence: every
     # bridge panel, the preview push and the bakers resolve through the one
@@ -858,7 +860,7 @@ MOVED_NAMES = {
     "EmissiveGroupsHost.mesh": ("pythontk.EmissiveGroupsHost.material", "0.21.0"),
     "EmissiveGroupsHost.merge_stores": ("pythontk.EmissiveGroupsHost.copies", "0.21.0"),
     "EmissiveGroupsHost.discard_stores": ("pythontk.EmissiveGroupsHost.remove_legacy", "0.21.0"),
-    "EmissiveGroupsHost.publish": ("pythontk.EmissiveGroupsHost.stage_emission_proxy", "0.21.0"),
+    "EmissiveGroupsHost.publish": ("pythontk.EmissiveGroupsModel.render_effect_materials", "0.21.0"),
     "PureEmissiveGroupsHost.add_members": ("pythontk.PureEmissiveGroupsHost.assign", "0.21.0"),
     "PureEmissiveGroupsHost.remove_members": ("pythontk.PureEmissiveGroupsHost.delete_material", "0.21.0"),
     "PureEmissiveGroupsHost.members": ("pythontk.PureEmissiveGroupsHost.material_faces", "0.21.0"),
@@ -878,7 +880,7 @@ MOVED_NAMES = {
     "PureEmissiveGroupsHost.mesh": ("pythontk.PureEmissiveGroupsHost.material", "0.21.0"),
     "PureEmissiveGroupsHost.merge_stores": ("pythontk.PureEmissiveGroupsHost.copies", "0.21.0"),
     "PureEmissiveGroupsHost.discard_stores": ("pythontk.PureEmissiveGroupsHost.remove_legacy", "0.21.0"),
-    "PureEmissiveGroupsHost.publish": ("pythontk.PureEmissiveGroupsHost.stage_emission_proxy", "0.21.0"),
+    "PureEmissiveGroupsHost.publish": ("pythontk.EmissiveGroupsModel.render_effect_materials", "0.21.0"),
     "ENCODING_CHANNELS": ("pythontk.EmissiveGroupsModel.convert_legacy", "0.21.0"),
     "ENCODING_ID": ("pythontk.EmissiveGroupsModel.convert_legacy", "0.21.0"),
     "ENCODING_VERTEX_COLOR": ("pythontk.EmissiveGroupsModel.convert_legacy", "0.21.0"),
@@ -1046,6 +1048,70 @@ MOVED_NAMES = {
         "pythontk.LightStatement (an export's light, handed to the highlight pass in memory)",
         "0.29.0",
     ),
+    # render_effects is version 3 (2026-12-06): the record states each curve
+    # per take, in seconds, so no curve proxy is staged in a scene, written
+    # into an FBX, read off it or stripped from a GLB, and no build overlay
+    # states a still write's curves: the write states the take it plays.
+    "Transport.parse": ("pythontk.SceneRecords.TRANSPORT.target_name (a curve names its target)", "0.31.0"),
+    "Transport.proxy_name": ("pythontk.SceneRecords.VISIBILITY (a curve names its target)", "0.31.0"),
+    "Transport.marker": ("pythontk.SceneRecords.VISIBILITY (no proxy rides a file)", "0.31.0"),
+    "Transport.separator": ("pythontk.SceneRecords.VISIBILITY (no proxy rides a file)", "0.31.0"),
+    "EmissiveGroupsModel.stage_export_proxies": (
+        "pythontk.EmissiveGroupsModel.render_effect_materials (the record states each copy)",
+        "0.31.0",
+    ),
+    "EmissiveGroupsModel.scope_export_proxies": (
+        "pythontk.EmissiveGroupsModel.render_effect_materials (the record states each copy)",
+        "0.31.0",
+    ),
+    "EmissiveGroupsModel.remove_export_proxies": (
+        "pythontk.EmissiveGroupsModel.render_effect_materials (no proxy is staged)",
+        "0.31.0",
+    ),
+    "EmissiveGroupsHost.stage_emission_proxy": (
+        "pythontk.EmissiveGroupsModel.render_effect_materials (no proxy is staged)",
+        "0.31.0",
+    ),
+    "EmissiveGroupsHost.emission_proxies": (
+        "pythontk.EmissiveGroupsModel.render_effect_materials (no proxy is staged)",
+        "0.31.0",
+    ),
+    "EmissiveGroupsHost.remove_emission_proxies": (
+        "pythontk.EmissiveGroupsModel.render_effect_materials (no proxy is staged)",
+        "0.31.0",
+    ),
+    "PureEmissiveGroupsHost.stage_emission_proxy": (
+        "pythontk.EmissiveGroupsModel.render_effect_materials (no proxy is staged)",
+        "0.31.0",
+    ),
+    "PureEmissiveGroupsHost.emission_proxies": (
+        "pythontk.EmissiveGroupsModel.render_effect_materials (no proxy is staged)",
+        "0.31.0",
+    ),
+    "PureEmissiveGroupsHost.remove_emission_proxies": (
+        "pythontk.EmissiveGroupsModel.render_effect_materials (no proxy is staged)",
+        "0.31.0",
+    ),
+    # Which fields of a record name a file is the record's own (2026-12-06): a
+    # GLB's and a USD's files are found by it as an FBX's are.
+    "FbxMedia.DEPENDENCY_FIELDS": ("pythontk.SceneRecords.with_files (each record's RecordSpec.files)", "0.31.0"),
+    "FbxMedia.named_files": ("pythontk.SceneRecords.named_files", "0.31.0"),
+    "MeshConvert.render_effect_curves": ("pythontk.MeshConvert.record_curves", "0.31.0"),
+    "MeshConvert.take_preview_curves": ("pythontk.MeshConvert.record_curves", "0.31.0"),
+    "MeshConvert.effect_preview_curves": (
+        "pythontk.MeshConvert.clip_effect_curves (a still write states its take: ExportContext.take_window)",
+        "0.31.0",
+    ),
+    "MeshConvert.strip_glb_curve_proxies": ("pythontk.MeshConvert.record_curves (no proxy rides a file)", "0.31.0"),
+    "MeshConvert.EFFECT_PREVIEW_KEY": ("pythontk.SceneRecords.VISIBILITY (a preview states a record)", "0.31.0"),
+    "MeshConvert.CURVE_PROXY_MARKER": ("pythontk.SceneRecords.VISIBILITY (no proxy rides a file)", "0.31.0"),
+    "GlbFades.carriers": ("pythontk.SceneRecords.TRANSPORT.join", "0.31.0"),
+    "ExportSnapshot.EXCLUDED": ("pythontk.HandoffRecord.EXCLUDED", "0.31.0"),
+    # A payload goes with everything beside it under its name (2026-12-06).
+    "HandoffBridge.PAYLOAD_SIDECARS": ("pythontk.TempArtifacts.reclaim", "0.31.0"),
+    # An engine works on its own: panel wording goes to its panels (2026-12-09).
+    "ShotReport": ("tentacle.slots.tools._shots.report.ShotReport", "0.31.0"),
+    "core_utils.engines.shots.EPSILON": ("removed: the report's own tolerance, gone with ShotReport", "0.31.0"),
 }
 
 bootstrap_package(globals(), include=DEFAULT_INCLUDE, moved=MOVED_NAMES)

@@ -11,9 +11,12 @@ and every file either names, in one file::
                        ``data_export`` under the default prim, each scene
                        record a ``custom string userProperties:<key>`` holding
                        the JSON text an FBX holds as that node's user property
-        <stem>.usdc    the host's layer, as its exporter wrote it (a copy of
-                       it where it names a file outside its folder, naming
-                       that file where it rides)
+        <stem>.usdc    the host's layer, written anew with what it states (a
+                       file it names outside its folder, named where that
+                       file rides; a face that turns inward, the triangles it
+                       is: USD's renderers draw a face as a fan; an opacity
+                       read off a picture's alpha, a gray map of its own:
+                       an importer may keep no picture's alpha)
         textures/      the files the layer names, at the paths it names them
                        by (a tile set's ``<UDIM>`` path, each of its files),
                        and each file only a record names
@@ -48,16 +51,19 @@ API USD 23.11 and 26 share.
 import json
 import logging
 import os
+import posixpath
 import re
+import zipfile
 from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 from pythontk.audio_utils._audio_utils import AudioUtils
+from pythontk.core_utils.engines.rig_graph.rig_machinery import RigMachinery
+from pythontk.core_utils.engines.scene_export._effect_keys import EffectKeys
 from pythontk.core_utils.engines.scene_export.handoff_record import HandoffRecord
 from pythontk.core_utils.engines.scene_export.material_record import MaterialFamilies
 from pythontk.core_utils.engines.scene_export.scene_records import SceneRecords, Scope
 from pythontk.core_utils.engines.scene_export.scene_store import SceneStoreBase
 from pythontk.core_utils.help_mixin import HelpMixin
-from pythontk.file_utils.mesh_convert.fbx_media import FbxMedia
 from pythontk.file_utils.temp_artifacts import TempArtifacts
 from pythontk.file_utils.usd._usd import USD_EXTENSIONS, UsdzPackager
 from pythontk.file_utils.usd.layers import UsdLayers
@@ -65,24 +71,6 @@ from pythontk.file_utils.usd.layers import UsdLayers
 
 class _UsdDeliveryInternal:
     """The package's parts, each gathered apart from the write."""
-
-    @staticmethod
-    def _open(usd_path: str):
-        """The layer at *usd_path* as it is on disk now (a layer this session
-        already holds is read again: its writer just replaced the file)."""
-        from pxr import Sdf, Tf
-
-        try:
-            layer = Sdf.Layer.Find(usd_path)
-            if layer is not None:
-                layer.Reload(True)  # forced: an unforced reload trusts the file's time stamp
-            else:
-                layer = Sdf.Layer.FindOrOpen(usd_path)
-        except Tf.ErrorException:
-            layer = None
-        if layer is None:
-            raise ValueError(f"{usd_path} is not a USD layer that can be opened.")
-        return layer
 
     @staticmethod
     def _carrier_path(host: Any) -> str:
@@ -102,10 +90,9 @@ class _UsdDeliveryInternal:
 
         A path that names a tile set (``<UDIM>``) places each of its files.
 
-        Returns ``(copy, unresolved)``: a copy of the layer naming each file
-        where it now rides (``None`` when every path holds inside the package
-        as written, so the host's own file is packaged), and each path that is
-        no file on disk, left as written. An asset array's empty entries keep
+        Returns ``(layer, unresolved)``: a copy of the layer naming each file
+        where it now rides, and each path that is no file on disk, left as
+        written. An asset array's empty entries keep
         their places (:meth:`_keep_empty_entries`).
 
         Raises:
@@ -118,7 +105,6 @@ class _UsdDeliveryInternal:
         copy.TransferContent(host)  # the host's layer is read, never edited
         seen: Dict[str, Tuple[str, Dict[str, str], str]] = {}
         brought: Dict[str, str] = {}
-        renamed: List[str] = []
         composed: List[str] = []
         unresolved: List[str] = []
 
@@ -160,7 +146,6 @@ class _UsdDeliveryInternal:
                 inside = brought[source]
             elif not os.path.isabs(authored):
                 return authored
-            renamed.append(authored)
             return "./" + inside
 
         arrays = cls._empty_entries(copy)
@@ -180,7 +165,187 @@ class _UsdDeliveryInternal:
             )
         if any(files and (not inside or os.path.isabs(authored)) for authored, (_, files, inside) in seen.items()):
             visit(place)
-        return (copy if renamed else None), unresolved
+        return copy, unresolved
+
+    @staticmethod
+    def _concave_faces(layer: Any) -> Dict[Any, Dict[int, List[Tuple[int, int, int]]]]:
+        """``{mesh path: its faces that turn inward}`` (``Polyline.concave_faces``)
+        of each mesh of *layer* a reader draws as it is: one it subdivides, or
+        whose faces change over time, is left."""
+        from pxr import Sdf
+
+        from pythontk.geo_utils.polyline import Polyline
+
+        found: Dict[Any, Dict[int, List[Tuple[int, int, int]]]] = {}
+
+        def visit(path: Any) -> None:
+            spec = layer.GetPrimAtPath(path) if path.IsPrimPath() or path.IsPrimVariantSelectionPath() else None
+            if spec is None or spec.typeName != "Mesh":
+                return
+            held = {name: spec.attributes.get(name) for name in ("points", "faceVertexCounts", "faceVertexIndices")}
+            scheme = spec.attributes.get("subdivisionScheme")
+            if scheme is None or scheme.default != "none" or any(attr is None for attr in held.values()):
+                return
+            counts, indices = held["faceVertexCounts"], held["faceVertexIndices"]
+            if any(layer.GetNumTimeSamplesForPath(attr.path) or attr.default is None for attr in (counts, indices)):
+                return
+            times = layer.ListTimeSamplesForPath(held["points"].path)
+            points = held["points"].default
+            if points is None and times:
+                points = layer.QueryTimeSample(held["points"].path, times[0])
+            if points:
+                concave = Polyline.concave_faces(points, counts.default, indices.default)
+                if concave:
+                    found[path] = concave
+
+        layer.Traverse(Sdf.Path.absoluteRootPath, visit)
+        return found
+
+    @classmethod
+    def _split_faces(cls, layer: Any, found: Mapping[Any, Mapping[int, List[Tuple[int, int, int]]]]) -> None:
+        """Write each face *found* names (:meth:`_concave_faces`) as its
+        triangles, in place of it, with all its corners hold: each value per
+        corner follows its corner, each per face its face, and each list of
+        faces (a subset's, the holes') names the triangles."""
+        import numpy as np
+
+        def rewrite(attr: Any, pick: Callable[[Any], Any]) -> None:
+            """*attr*'s every value as *pick* makes it, its default's and each time's."""
+            if attr.default is not None:
+                attr.default = pick(attr.default)
+            for time in layer.ListTimeSamplesForPath(attr.path):
+                layer.SetTimeSample(attr.path, time, pick(layer.QueryTimeSample(attr.path, time)))
+
+        def taken(attr: Any, rows: Any, width: int = 1) -> None:
+            """Keep of *attr* its *rows* alone, each *width* values."""
+            entries = (rows[:, None] * width + np.arange(width)).reshape(-1)
+
+            def pick(value: Any) -> Any:
+                if len(value) <= entries.max():
+                    return value  # too few for its faces: as unreadable as it was
+                if hasattr(type(value), "FromNumpy"):
+                    return type(value).FromNumpy(np.asarray(value)[entries])
+                return type(value)([value[at] for at in entries.tolist()])  # tokens, strings
+
+            rewrite(attr, pick)
+
+        for path, concave in found.items():
+            mesh = layer.GetPrimAtPath(path)
+            counts = np.asarray(mesh.attributes["faceVertexCounts"].default, np.int64)
+            starts = np.cumsum(counts) - counts
+            parts = np.ones_like(counts)
+            parts[list(concave)] = [len(triangles) for triangles in concave.values()]
+            faces = np.repeat(np.arange(len(counts)), parts)  # the face each new one was
+            sizes = np.where(parts[faces] > 1, 3, counts[faces])
+            first = np.cumsum(sizes) - sizes
+            corners = np.arange(sizes.sum()) + np.repeat(starts[faces] - first, sizes)  # the corner each was
+            for face, triangles in concave.items():
+                at = first[np.searchsorted(faces, face)]
+                corners[at : at + 3 * len(triangles)] = starts[face] + np.ravel(triangles)
+            mesh.attributes["faceVertexCounts"].default = type(mesh.attributes["faceVertexCounts"].default)(sizes.tolist())
+            taken(mesh.attributes["faceVertexIndices"], corners)
+            for name, attr in mesh.attributes.items():
+                rows = {"faceVarying": corners, "uniform": faces}.get(attr.GetInfo("interpolation"))
+                if rows is None or not (name == "normals" or name.startswith("primvars:")):
+                    continue
+                indexed = mesh.attributes.get(f"{name}:indices")
+                if indexed is not None:
+                    taken(indexed, rows)
+                else:
+                    taken(attr, rows, attr.GetInfo("elementSize") or 1)
+
+            listed = [mesh.attributes.get("holeIndices")]
+            for child in mesh.nameChildren:
+                kind = child.attributes.get("elementType")
+                if child.typeName == "GeomSubset" and (kind is None or kind.default in (None, "face")):
+                    listed.append(child.attributes.get("indices"))
+            for attr in filter(None, listed):  # the faces they are now
+                rewrite(attr, lambda value, now=faces: type(value)(np.flatnonzero(np.isin(now, np.asarray(value))).tolist()))
+
+    @classmethod
+    def _own_opacity(cls, layer: Any, entries: Dict[str, str], folder: str) -> None:
+        """Give each surface of *layer* that reads its opacity off a picture's
+        alpha a gray map of its own, the alpha written into *folder* and placed
+        in *entries*: every reader reads a gray map, where an importer may keep
+        no picture's alpha (one drew a soft shadow as an even gray sheet,
+        measured 2026-12-07). The picture stays, the color reading it; named in
+        the gray map's custom data (``UsdMaterials.ALPHA_OF``), the two read
+        back as the one image they are."""
+        from pxr import Sdf, Usd, UsdShade
+
+        from pythontk.file_utils.usd.materials import UsdMaterials
+
+        made: Dict[str, Optional[str]] = {}
+        readers: Dict[Any, Any] = {}
+        stage = Usd.Stage.Open(layer)
+        for prim in list(stage.Traverse()):
+            surface = UsdShade.Shader(prim) if prim.IsA(UsdShade.Shader) else None
+            opacity = surface.GetInput("opacity") if surface and surface.GetIdAttr().Get() == "UsdPreviewSurface" else None
+            source = opacity.GetConnectedSource() if opacity and opacity.HasConnectedSource() else None
+            texture = UsdShade.Shader(source[0].GetPrim()) if source and str(source[1]) == "a" else None
+            if not texture or texture.GetIdAttr().Get() != "UsdUVTexture":
+                continue
+            at = texture.GetPath()
+            if at not in readers:
+                held = texture.GetInput("file").GetValueProducingAttributes() if texture.GetInput("file") else ()
+                authored = held[0].Get().path if held and held[0].Get() else ""
+                if authored not in made:
+                    made[authored] = cls._alpha_map(authored, entries, folder)
+                if not made[authored] or layer.GetPrimAtPath(at) is None:
+                    continue
+                name, number = f"{at.name}_opacity", 1
+                while stage.GetPrimAtPath(at.ReplaceName(name)):
+                    name, number = f"{at.name}_opacity{number}", number + 1
+                Sdf.CopySpec(layer, at, layer, at.ReplaceName(name))  # its wrap modes, and the UVs it reads
+                reader = UsdShade.Shader(stage.GetPrimAtPath(at.ReplaceName(name)))
+                for output in reader.GetOutputs():
+                    reader.GetPrim().RemoveProperty(output.GetFullName())
+                reader.CreateInput("file", Sdf.ValueTypeNames.Asset).ClearSources()
+                reader.GetInput("file").Set(Sdf.AssetPath("./" + made[authored]))
+                reader.CreateInput("sourceColorSpace", Sdf.ValueTypeNames.Token).Set("raw")
+                for key in ("scale", "bias"):  # the alpha's, which the gray map's red now is
+                    value = texture.GetInput(key).Get() if texture.GetInput(key) else None
+                    if value is not None:
+                        reader.GetInput(key).Set(type(value)(value[3], value[3], value[3], value[3]))
+                reader.GetPrim().SetCustomDataByKey("gltf", {UsdMaterials.ALPHA_OF: authored})
+                readers[at] = reader.CreateOutput("r", Sdf.ValueTypeNames.Float)
+            opacity.ConnectToSource(readers[at])
+
+    @classmethod
+    def _alpha_map(cls, authored: str, entries: Dict[str, str], folder: str) -> Optional[str]:
+        """Where the alpha of the picture a layer names *authored* rides as a
+        gray map, written into *folder* and placed in *entries* (a tile set's,
+        each tile's); None where it holds none, or is no picture read here."""
+        try:
+            from PIL import Image
+        except ImportError:  # its alpha stays where it is
+            return None
+        from pythontk.img_utils._img_utils import ImgUtils
+
+        name = posixpath.normpath(authored.replace("\\", "/"))
+        tile = re.compile(re.escape(name).replace(re.escape(cls._UDIM), r"(?P<tile>\d{4})"))
+        alphas: Dict[str, Any] = {}
+        for inside, source in entries.items():
+            found = tile.fullmatch(inside)
+            if not found:
+                continue
+            try:
+                with ImgUtils.allow_large_images(), Image.open(source) as picture:
+                    if "A" not in picture.getbands() and "transparency" not in picture.info:
+                        return None
+                    alphas[found.groupdict().get("tile", "")] = picture.convert("RGBA").getchannel("A")
+            except OSError:  # an EXR, whose alpha PIL does not read
+                return None
+        if not alphas:
+            return None
+        stem = posixpath.splitext(posixpath.basename(name))[0]
+        stem = re.sub(rf"([._]?{re.escape(cls._UDIM)})?$", lambda m: "_opacity" + (m.group(1) or ""), stem, count=1)
+        placed = cls._arcname(f"{stem}.png", entries, alphas)
+        for number, alpha in alphas.items():
+            inside = placed.replace(cls._UDIM, number)
+            entries[inside] = os.path.join(folder, posixpath.basename(inside))
+            alpha.save(entries[inside])
+        return placed
 
     @staticmethod
     def _empty_entries(layer: Any) -> Dict[Tuple[str, Optional[float]], List[str]]:
@@ -270,6 +435,22 @@ class _UsdDeliveryInternal:
         return arc
 
     @staticmethod
+    def _respelled(host: Any, records: Mapping[str, str], payloads: Dict[str, Any]) -> Dict[str, str]:
+        """*records* with each node and material named as *host* spells its
+        prim (``RecordSpec.names``: "as the file spells it"), *payloads* with
+        them: a prim's name cannot hold ``ns:lid.001``, which a host writes as
+        ``ns_lid_001``, or ``lid_001`` with its namespace stripped. A name the
+        layer holds in no spelling stays."""
+        spell = UsdLayers._speller(host)
+        texts = dict(records)
+        for spec in SceneRecords.deliverable():
+            if spec.names and spec.key in payloads:
+                stated = spec.renamed(payloads[spec.key], spell)
+                if stated is not payloads[spec.key]:
+                    payloads[spec.key], texts[spec.key] = stated, json.dumps(stated)
+        return texts
+
+    @staticmethod
     def _payloads(records: Mapping[str, str]) -> Dict[str, Any]:
         """Each of *records* that is JSON text, decoded."""
         payloads: Dict[str, Any] = {}
@@ -288,14 +469,322 @@ class _UsdDeliveryInternal:
             return str(item[0]), str(item[1])
         return os.path.basename(str(item)), str(item)
 
+    @staticmethod
+    def _targets(prim: Any) -> List[str]:
+        """The paths of the prims the relationships and connections of *prim* name."""
+        found = [target for rel in prim.GetRelationships() for target in rel.GetTargets()]
+        found += [source for attr in prim.GetAttributes() if attr.HasAuthoredConnections() for source in attr.GetConnections()]
+        return [str(path.GetPrimPath()) for path in found]
+
+    #: Where a step lands before its jump, in time codes: USD interpolates a
+    #: color linearly between samples, so a held value is sampled again
+    #: just before the next.
+    _JUMP = 1e-3
+
+    @classmethod
+    def _author_timed(
+        cls, root: Any, host: Any, payloads: Mapping[str, Any], entries: Mapping[str, str], log: Any
+    ) -> Dict[str, int]:
+        """State the records that count from a take's start on *root*'s one
+        timeline, over the prims of *host* (the host's layer): each take at
+        the range the ``animation`` record states for it, ``""`` (a file with
+        no shots) at the layer's own start. Each ``audio`` cue becomes a
+        ``SpatialAudio`` prim under ``<default prim>/Audio``; the
+        ``render_effects`` curves become time samples on each node's
+        ``visibility`` (its presence: visibility on and opacity above 0, as a
+        GLB's gate) and on each material entry's surface
+        ``inputs:emissiveColor`` (its color times strength, weight and
+        tint), a take that states no curve of a target holding its rest.
+        ``opacity`` and ``highlight`` blends, which no USD reader plays
+        without a material of its own per node, are the record's alone.
+
+        Returns:
+            ``{"cues", "nodes", "materials", "unplaced"}``: what was stated,
+            and the takes with no range to place them at.
+        """
+        from pxr import Gf, Sdf, Usd, UsdGeom, UsdShade
+
+        rate = float(root.timeCodesPerSecond or root.framesPerSecond or 24.0)
+        # Each shot's take by its clip, matched ignoring case: (name, start, end).
+        starts: Dict[str, Tuple[str, float, float]] = {}
+        animation = payloads.get(SceneRecords.SHOTS.key)
+        for shot in (animation or {}).get("shots") or () if isinstance(animation, Mapping) else ():
+            if isinstance(shot, Mapping) and shot.get("clip") and all(
+                isinstance(shot.get(k), (int, float)) and not isinstance(shot.get(k), bool) for k in ("start", "end")
+            ):
+                clip = str(shot["clip"])
+                starts[clip.lower()] = (clip, float(shot["start"]), float(shot["end"]))
+        first = float(root.startTimeCode) / rate if root.HasStartTimeCode() else 0.0
+        last = float(root.endTimeCode) / rate if root.HasEndTimeCode() else first
+        unplaced: set = set()
+
+        def window(clip: str) -> Optional[Tuple[float, float]]:
+            if not clip:
+                return (first, last)
+            found = starts.get(clip.lower())
+            if found is None:
+                unplaced.add(clip)
+                return None
+            return found[1:]
+
+        stage = Usd.Stage.Open(host)
+        default = str(host.defaultPrim or "").strip("/")
+        stated = {"cues": 0, "nodes": 0, "materials": 0}
+
+        # The cues: one SpatialAudio prim each, its sound the package's copy.
+        audio, refusal = SceneRecords.accepted(SceneRecords.AUDIO, payloads.get(SceneRecords.AUDIO.key))
+        if refusal:
+            log.warning("USD delivery: %s", refusal)
+        cues = (audio or {}).get("cues") or ()
+        sounds = {os.path.basename(arc).lower(): arc for arc in entries if arc.startswith(UsdDelivery.AUDIO + "/")}
+        if cues:
+            scope = Sdf.Path(f"/{default}/Audio" if default else "/Audio")
+            spec = Sdf.CreatePrimInLayer(root, scope)
+            spec.specifier, spec.typeName = Sdf.SpecifierDef, "Scope"
+        for index, cue in enumerate(cues):
+            if not isinstance(cue, Mapping):
+                continue
+            span = window(str(cue.get("clip") or ""))
+            arc = sounds.get(str(cue.get("sound") or "").lower())
+            if span is None or arc is None:
+                continue
+            stem = re.sub(r"\W", "_", os.path.splitext(str(cue["sound"]))[0]) or "sound"
+            prim = Sdf.CreatePrimInLayer(root, scope.AppendChild(f"cue{index}_{stem}"))
+            prim.specifier, prim.typeName = Sdf.SpecifierDef, "SpatialAudio"
+            for name, kind, value in (
+                ("filePath", Sdf.ValueTypeNames.Asset, Sdf.AssetPath("./" + arc)),
+                ("auralMode", Sdf.ValueTypeNames.Token, "nonSpatial"),
+                ("playbackMode", Sdf.ValueTypeNames.Token, "onceFromStartToEnd"),
+                ("startTime", Sdf.ValueTypeNames.TimeCode, Sdf.TimeCode(round((span[0] + float(cue["time"])) * rate, 6))),
+                ("endTime", Sdf.ValueTypeNames.TimeCode, Sdf.TimeCode(round((span[0] + float(cue["stop"])) * rate, 6))),
+                ("mediaOffset", Sdf.ValueTypeNames.Double, float(cue.get("offset") or 0.0)),
+            ):
+                Sdf.AttributeSpec(prim, name, kind, Sdf.VariabilityUniform).default = value
+            stated["cues"] += 1
+
+        # The effects, take by take, each target joined by name.
+        effects = payloads.get(SceneRecords.VISIBILITY.key)
+        if isinstance(effects, Mapping):
+            effects, refusal = SceneRecords.accepted(SceneRecords.VISIBILITY, effects, shape=False)
+            if refusal:
+                log.warning("USD delivery: %s", refusal)
+        curves = (effects or {}).get("curves") or () if isinstance(effects, Mapping) else ()
+        if curves:
+            transport = SceneRecords.TRANSPORT
+            prims = [p for p in stage.Traverse()]
+            objects = [p.GetPath() for p in prims if p.IsA(UsdGeom.Xformable)]
+            paths = [str(path).replace("/", "|") for path in objects]
+            by_target: Dict[Tuple[str, str], Dict[str, List[Any]]] = {}
+            for curve in curves:
+                if isinstance(curve, Mapping) and curve.get("target"):
+                    keys = [tuple(k) for k in curve.get("keys") or () if isinstance(k, (list, tuple)) and len(k) >= 3]
+                    by_target.setdefault((str(curve["target"]), str(curve.get("channel"))), {})[
+                        str(curve.get("clip") or "")
+                    ] = keys
+            # Every take of a target's curves, and every shot's -- in which a
+            # target no curve states holds its rest -- each once.
+            named = {c.lower(): c for per in by_target.values() for c in per}
+            clips = [*named.values(), *(n for k, (n, _s, _e) in starts.items() if k not in named)]
+            spans = {c: s for c in clips if (s := window(c)) is not None}
+            for per in by_target.values():  # each take as the spans name it
+                for clip in [c for c in per if c not in spans and c.lower() in named]:
+                    per[named[clip.lower()]] = per.pop(clip)
+
+            def held(keys, at):
+                return EffectKeys.at(keys, at)[0] if keys else None
+
+            # Presence: a node's visibility, on while its visibility is on and
+            # its opacity above 0; a take that states neither holds it visible.
+            # A name several objects share is each of them (one under another
+            # inherits it), as a GLB's gate and an FBX's visibility take it.
+            for target in sorted({t for (t, ch) in by_target if ch in ("visibility", "opacity")}):
+                nodes, status = transport.join(target, paths)
+                if not nodes:
+                    log.warning("USD delivery: %s's presence plays on no one node (%s).", target, status)
+                    continue
+                shown: Dict[float, str] = {}
+                for clip, (start, _end) in spans.items():
+                    vis = by_target.get((target, "visibility"), {}).get(clip)
+                    opa = by_target.get((target, "opacity"), {}).get(clip)
+                    for at, on in EffectKeys.presence(vis, opa) or [(0.0, 1)]:
+                        shown[round((start + max(0.0, at)) * rate, 6)] = "inherited" if on else "invisible"
+                named_paths = [objects[index] for index in nodes]
+                for path in named_paths:
+                    if any(path != other and path.HasPrefix(other) for other in named_paths):
+                        continue
+                    attr = Sdf.AttributeSpec(Sdf.CreatePrimInLayer(root, path), "visibility", Sdf.ValueTypeNames.Token)
+                    attr.default = "inherited"
+                    for code, token in shown.items():
+                        root.SetTimeSample(attr.path, code, token)
+                    stated["nodes"] += 1
+
+            # Emission: a material's surface color, its weight times tint
+            # times color times strength; a take that states none holds its
+            # rest (weight 1, the entry's tint).
+            entries_by_name = {str(m.get("material")): m for m in (effects.get("materials") or ()) if isinstance(m, Mapping)}
+            material_prims = [p for p in prims if p.IsA(UsdShade.Material)]
+            material_paths = ["|" + str(p.GetName()) for p in material_prims]
+            for target in sorted({t for (t, ch) in by_target if ch in transport.material_channels}):
+                found, status = transport.join(target, material_paths)
+                surface = None
+                if len(found) == 1:
+                    source = UsdShade.Material(material_prims[found[0]]).ComputeSurfaceSource()
+                    surface = source[0] if source and source[0] else None
+                emissive = surface.GetInput("emissiveColor") if surface else None
+                if surface is None or (emissive and emissive.HasConnectedSource()):
+                    log.warning(
+                        "USD delivery: %s's emission plays on no surface whose emissiveColor is a value (%s).",
+                        target,
+                        status if surface is None else "a map drives it",
+                    )
+                    continue
+                entry = entries_by_name.get(target) or next(
+                    (m for n, m in entries_by_name.items() if transport.target_name(n) == transport.target_name(target)), {}
+                )
+                color = [float(c) for c in (entry.get("emission_color") or (1.0, 1.0, 1.0))[:3]]
+                strength = float(entry.get("emission_strength", 1.0))
+                rest_tint = [float(c) for c in (entry.get("tint") or (1.0, 1.0, 1.0))[:3]]
+                attr = Sdf.AttributeSpec(
+                    Sdf.CreatePrimInLayer(root, surface.GetPath()), "inputs:emissiveColor", Sdf.ValueTypeNames.Color3f
+                )
+                for clip, (start, _end) in spans.items():
+                    own = {ch: by_target.get((target, ch), {}).get(clip) for ch in transport.material_channels}
+                    times = sorted({float(k[0]) for keys in own.values() if keys for k in keys} | {0.0})
+                    jumps = [at - cls._JUMP / rate for keys in own.values() if keys for at, _v in EffectKeys.jumps(keys)]
+                    for at in sorted(set(times) | set(jumps)):
+                        weight = held(own["emission"], at)
+                        weight = 1.0 if weight is None else weight
+                        tint = [
+                            rest if (v := held(own[ch], at)) is None else v
+                            for ch, rest in zip(transport.tint_channels, rest_tint)
+                        ]
+                        value = [c * strength * weight * t for c, t in zip(color, tint)]
+                        root.SetTimeSample(attr.path, round((start + at) * rate, 6), Gf.Vec3f(*value))
+                stated["materials"] += 1
+        if unplaced:
+            log.warning(
+                "USD delivery: %d take(s) the records name have no range in the animation record (%s): "
+                "what they cue and animate is the records' alone here.",
+                len(unplaced),
+                ", ".join(sorted(map(repr, unplaced))),
+            )
+        return {**stated, "unplaced": len(unplaced)}
+
 
 class UsdDelivery(HelpMixin, _UsdDeliveryInternal):
     """A USD delivery: written as one ``.usdz`` package (:meth:`package`) and
-    its scene records read back (:meth:`records`); the module docstring draws
-    the package."""
+    its scene records and files read back (:meth:`records`, :meth:`extract`);
+    the module docstring draws the package. :meth:`drop_apparatus` takes the rig
+    helpers out of a layer before it is packaged."""
 
     #: Where a file the layer does not place itself rides inside the package.
     TEXTURES, AUDIO = "textures", "audio"
+
+    #: The prim types that draw nothing a render shows and hold no content of
+    #: their own: what :meth:`drop_apparatus` may remove, as
+    #: ``FbxMedia.INERT_MODEL_CLASSES`` for an FBX.
+    INERT_PRIM_TYPES = ("", "Scope", "Xform", "BasisCurves", "NurbsCurves", "SkelRoot", "SkelAnimation")
+
+    @classmethod
+    def drop_apparatus(
+        cls, usd_path: str, *, section: Mapping[str, str], separator: str = "|"
+    ) -> Dict[str, Any]:
+        """Remove the rig apparatus *section* names from the layer at
+        *usd_path*, in place: ``FbxMedia.drop_apparatus`` for a USD, by the one
+        rule (:meth:`RigMachinery.select`), so an export's USD holds the nodes
+        its FBX does.
+
+        A named prim goes with its whole subtree, and is refused, by name,
+        where this layer says something needs it: a prim of any type but
+        :attr:`INERT_PRIM_TYPES` below it (a mesh, a light), a scene record on
+        it, or a relationship or connection of a prim that stays. A joint
+        chain is one prim, its ``Skeleton``: it goes where *section* names
+        every joint of it, else it stays whole.
+
+        Parameters:
+            usd_path: A layer (no package).
+            section: ``{producer path: kind}``: the apparatus, as
+                ``RigMachinery.classify`` / ``unambiguous`` returned it, each
+                name as the scene spells it.
+            separator: The hierarchy separator of *section*'s paths.
+
+        Returns:
+            ``{"models", "kinds", "refused"}``: how many prims were removed,
+            ``{kind: count}`` over them, the named prims kept (sorted). Where
+            nothing qualifies the layer is not written.
+
+        Raises:
+            ValueError: *usd_path* is no layer pxr opens, or one it cannot write in place (a package).
+        """
+        report: Dict[str, Any] = {"models": 0, "kinds": {}, "refused": []}
+        if not section:
+            return report
+        layer = UsdLayers._editable(usd_path)
+        from pxr import Sdf, Usd
+
+        spell = UsdLayers._speller(layer)
+        wanted = {spell(str(path).rsplit(separator, 1)[-1]): str(kind) for path, kind in section.items()}
+        stage = Usd.Stage.Open(layer)
+        prims = {str(prim.GetPath()): prim for prim in stage.TraverseAll()}
+        roots: Dict[str, List[Any]] = {}
+        for prim in prims.values():
+            if prim.GetName() in wanted:
+                roots.setdefault(prim.GetName(), []).append(prim)
+        # Each named prim's subtree by path, so a prim that only shares a name
+        # with one of its children is nothing of it.
+        families = {
+            name: {str(p.GetPath()) for root in held for p in Usd.PrimRange.AllPrims(root)}
+            for name, held in roots.items()
+        }
+        records = [UsdLayers.record_property(spec.key) for spec in SceneRecords.all()]
+        leaves = [str(path).rsplit(separator, 1)[-1] for path in section]
+        joints = {UsdLayers.spelled(each) for leaf in leaves for each in (leaf, leaf.rsplit(":", 1)[-1])}
+
+        def inert(prim: Any) -> bool:
+            if prim.GetTypeName() == "Skeleton":  # its joints' paths, '/' between
+                chain = prim.GetAttribute("joints").Get() or ()
+                return bool(chain) and all(str(joint).rsplit("/", 1)[-1] in joints for joint in chain)
+            return prim.GetTypeName() in cls.INERT_PRIM_TYPES
+
+        protected = {
+            path
+            for path, prim in prims.items()
+            if not inert(prim) or any(name and prim.HasAttribute(name) for name in records)
+        }
+        doomed, refused = RigMachinery.select(
+            wanted, {name: [name, *family] for name, family in families.items()}, protected=protected, separator=separator
+        )
+        pointed = {path: cls._targets(prim) for path, prim in prims.items()}
+        going = {name for name in roots if name in doomed}
+        kept = set(refused)
+        while True:  # what stays may point at what would go, and then that stays too
+            gone = set().union(*(families[name] for name in going))
+            needed = {target for path, targets in pointed.items() if path not in gone for target in targets} & gone
+            named = {name for name in going if families[name] & needed}
+            if not named:
+                break
+            going -= named
+            kept |= named
+        report["refused"] = sorted(kept)
+        if not gone:
+            return report
+        kinds = {}
+        for path in gone:  # its own kind where the section names it, else its nearest named parent's
+            own = Sdf.Path(path)
+            while own.name not in wanted:
+                own = own.GetParentPath()
+            kinds[path] = wanted[own.name]
+        report["models"], report["kinds"] = len(gone), RigMachinery.tally(kinds)
+        paths = [root.GetPath() for name in going for root in roots[name]]
+        prims.clear(), roots.clear()
+        del stage
+        with Sdf.ChangeBlock():
+            for path in paths:
+                spec = layer.GetPrimAtPath(path)
+                if spec is not None:  # gone already with a named parent
+                    del spec.nameParent.nameChildren[spec.name]
+        layer.Save()
+        return report
 
     @classmethod
     def package(
@@ -308,6 +797,9 @@ class UsdDelivery(HelpMixin, _UsdDeliveryInternal):
         walk_root: str = "",
         files: Iterable[Any] = (),
         track_files: Optional[Callable[[List[str]], Iterable[Tuple[str, str]]]] = None,
+        take_window: Optional[Tuple[float, float]] = None,
+        highlights: Optional[Callable[[Dict[str, Any]], Optional[Dict[str, Any]]]] = None,
+        plain: bool = False,
         logger: Any = None,
     ) -> Dict[str, Any]:
         """Package the layer at *layer_path* as the delivery at *output_path*:
@@ -329,8 +821,9 @@ class UsdDelivery(HelpMixin, _UsdDeliveryInternal):
             output_path: The ``.usdz`` to write (``.usdz`` appended if missing).
             records: ``{record key: JSON text}``, each as a reader of the
                 scene's FBX applies it: what that file holds as the user
-                properties of ``data_export``. ``None`` or empty writes no
-                such prim.
+                properties of ``data_export``, each node and material then
+                named as the layer spells its prim. ``None`` or empty writes
+                no such prim.
             search_dirs: Folders to resolve a record's file names against, in
                 priority order.
             walk_root: The folder a name those miss is searched for under,
@@ -340,14 +833,37 @@ class UsdDelivery(HelpMixin, _UsdDeliveryInternal):
             track_files: The host's resolver of the ``audio`` record's sounds
                 (track ids in, ``(track id + extension, path)`` out, a track
                 with no file left out); ``None`` carries no sound.
+            take_window: The ``(first, last)`` frames the records of a file
+                with no shots count from and to (the hosts'
+                ``FbxUtils._take_window``): the stage's own range then, which
+                a host that samples only the frames that move states
+                narrower. Unused where a shot has a range, and where nothing
+                is timed.
+            highlights: What draws the run's lights into the bake's probe,
+                as an FBX's finishing pass does: handed the ``lightmaps``
+                record as the package states it, it returns the record and the
+                files drawn (``MeshConvert.usd_highlight_probes``), or
+                ``None``. Without one the probe rides as captured.
+            plain: Leave the records out: what *records* state on the stage's
+                timeline is there, the node is not, nor a file only a record
+                names, and the note says so (``HandoffRecord.plain``).
             logger: Where the outcome goes; this module's logger otherwise.
+
+        The records that count from a take's start are stated on the stage's
+        one timeline too, in the root layer, each take at the range the
+        ``animation`` record states for it (a file with no shots: the layer's
+        own range): each ``audio`` cue a ``SpatialAudio`` prim, and the
+        ``render_effects`` curves as time samples on each node's
+        ``visibility`` and each material's surface ``inputs:emissiveColor``
+        (:meth:`_author_timed`).
 
         Returns:
             ``{"path", "records", "named", "packaged", "missing",
-            "unresolved"}``: the package written, the record keys on its node,
-            the file names the records give, each path inside the package in
-            order, the named files and sounds found nowhere, and the paths the
-            layer names that are no file on disk.
+            "unresolved", "timed"}``: the package written, the record keys on
+            its node, the file names the records give, each path inside the
+            package in order, the named files and sounds found nowhere, the
+            paths the layer names that are no file on disk, and what the
+            timeline states (``{"cues", "nodes", "materials", "unplaced"}``).
 
         Raises:
             ValueError: *layer_path* is no layer pxr opens, or composes another
@@ -375,19 +891,28 @@ class UsdDelivery(HelpMixin, _UsdDeliveryInternal):
                 SceneStoreBase.name(Scope.DELIVERABLE),
                 ", ".join(map(repr, unnamed)),
             )
-        host = cls._open(layer_path)
+        host = UsdLayers._layer(layer_path)
 
         entries: Dict[str, str] = {}
-        relocated, unresolved = cls._place_files(host, folder, entries)
+        placed, unresolved = cls._place_files(host, folder, entries)
+        cls._split_faces(placed, cls._concave_faces(placed))
 
         # The files only a record names, and the sounds its cues play.
         payloads = cls._payloads(records)
-        named = FbxMedia.named_files({key: [value] for key, value in payloads.items()})
-        inside = {os.path.basename(arc).casefold() for arc in entries}
+        records = cls._respelled(host, records, payloads)
+        drawn: Dict[str, bytes] = {}
+        lightmaps = SceneRecords.LIGHTMAPS.key
+        if highlights is not None and not plain and isinstance(payloads.get(lightmaps), dict):
+            lit = highlights(payloads[lightmaps])
+            if lit:
+                drawn = dict(lit["files"])
+                payloads[lightmaps], records[lightmaps] = lit["record"], json.dumps(lit["record"])
+        named = [] if plain else SceneRecords.named_files(payloads)
+        inside = {os.path.basename(arc).lower() for arc in entries} | {name.lower() for name in drawn}
         walk_root = walk_root if walk_root and os.path.isdir(walk_root) else ""
         dirs = [d for d in search_dirs if d] + [folder, os.path.join(folder, cls.TEXTURES)]
         located, missing, twins = MaterialFamilies.locate(
-            [name for name in named if name.casefold() not in inside], dirs, walk_root
+            [name for name in named if name.lower() not in inside], dirs, walk_root
         )
         carried = list(located.items())
         audio = payloads.get(SceneRecords.AUDIO.key)
@@ -401,8 +926,8 @@ class UsdDelivery(HelpMixin, _UsdDeliveryInternal):
             missing += silent
         carried += [cls._named(item) for item in files]
         for name, source in carried:
-            if name.casefold() not in inside:
-                inside.add(name.casefold())
+            if name.lower() not in inside:
+                inside.add(name.lower())
                 entries[cls._arcname(name, entries)] = source
         if isinstance(audio, Mapping):
             sounds = {}
@@ -433,6 +958,11 @@ class UsdDelivery(HelpMixin, _UsdDeliveryInternal):
                 ],
             )
 
+            if plain:
+                note = HandoffRecord.plain("usd", note, records)
+        if plain:
+            records = {}
+
         root_arc = f"{stem}.usda"
         layer_arc = os.path.basename(layer_path)
         if layer_arc.casefold() == root_arc.casefold():
@@ -440,6 +970,11 @@ class UsdDelivery(HelpMixin, _UsdDeliveryInternal):
         UsdzPackager.check_types(entries)  # refused before anything is staged
         with TempArtifacts("ptk_usd_delivery", policy="scoped") as store:
             scratch = store.dir_path()
+            for name, data in drawn.items():  # EXRs, a type a package takes
+                source = os.path.join(scratch, name)
+                with open(source, "wb") as fh:
+                    fh.write(data)
+                entries[cls._arcname(name, entries)] = source
             root_path = os.path.join(scratch, root_arc)
             root = Sdf.Layer.CreateNew(root_path)
             # The stage's own facts, which USD reads from the root layer alone.
@@ -448,7 +983,8 @@ class UsdDelivery(HelpMixin, _UsdDeliveryInternal):
                 root.customLayerData = dict(
                     root.customLayerData, **{HandoffRecord.KEY: json.dumps(note)}
                 )
-            cls._cover_shots(root, payloads.get(SceneRecords.SHOTS.key))
+            cls._cover_takes(root, payloads, take_window)
+            timed = cls._author_timed(root, host, payloads, entries, log)
             root.subLayerPaths.append("./" + layer_arc)
             carrier = cls._carrier_path(host)
             if records and carrier.count("/") > 1:  # its parent, an over of the host's prim
@@ -456,10 +992,11 @@ class UsdDelivery(HelpMixin, _UsdDeliveryInternal):
             root.Save()
             if records:
                 UsdLayers.author_records(root_path, carrier, records)
-            layer_source = layer_path
-            if relocated is not None:
-                layer_source = os.path.join(scratch, "layer" + os.path.splitext(layer_path)[1])
-                relocated.Export(layer_source)
+            cls._own_opacity(placed, entries, scratch)
+            # Written anew, not copied: a binary layer saved in place keeps
+            # every value the passes over it replaced.
+            layer_source = os.path.join(scratch, "layer" + os.path.splitext(layer_path)[1])
+            placed.Export(layer_source)
             packed = [(root_path, root_arc), (layer_source, layer_arc)]
             packed += [(source, arc) for arc, source in entries.items()]
             UsdzPackager.package(packed, output_path, default_layer=root_arc)
@@ -472,6 +1009,7 @@ class UsdDelivery(HelpMixin, _UsdDeliveryInternal):
             "packaged": [arc for _source, arc in packed],
             "missing": missing,
             "unresolved": unresolved,
+            "timed": timed,
         }
         log.info(
             "USD delivery: %s, %d record(s) on %s, %d file(s) inside.",
@@ -512,35 +1050,25 @@ class UsdDelivery(HelpMixin, _UsdDeliveryInternal):
         Raises:
             ValueError: *usd_path* is no stage pxr opens.
         """
-        UsdLayers.resolve()
-        from pxr import Tf, Usd
-
-        try:
-            stage = Usd.Stage.Open(str(usd_path))
-        except Tf.ErrorException:
-            stage = None
-        if not stage:
-            raise ValueError(f"{usd_path} is not a USD stage that can be opened.")
-        text = stage.GetRootLayer().customLayerData.get(HandoffRecord.KEY)
-        if isinstance(text, str):
-            try:
-                found = json.loads(text)
-            except ValueError:
-                found = None
-            if isinstance(found, dict):
-                return found
+        found = UsdLayers.document(usd_path, HandoffRecord.KEY)
+        if isinstance(found, dict):
+            return found
         held = cls.records(usd_path, keys=[HandoffRecord.KEY]).get(HandoffRecord.KEY)
         return held if isinstance(held, dict) else None
 
     @staticmethod
-    def _cover_shots(root: Any, animation: Any) -> None:
-        """Widen *root*'s time range over every shot's range the *animation*
+    def _cover_takes(
+        root: Any, payloads: Mapping[str, Any], take_window: Optional[Tuple[float, float]] = None
+    ) -> None:
+        """State *root*'s time range over every shot's range the ``animation``
         record states (seconds: ``AnimationShot.start``), as an FBX's takes
         span their declared frames: a host samples only the frames that move,
-        and an importer sets its timeline from this range. Nothing changes
-        where the record states no range."""
-        if not isinstance(animation, Mapping):
-            return
+        and an importer sets its timeline from this range. With no shot it is
+        *take_window*, the frames the records of the file's one take count
+        from, where the layer moves or a record is timed: a reader finds the
+        take's start at the stage's."""
+        animation = payloads.get(SceneRecords.SHOTS.key)
+        animation = animation if isinstance(animation, Mapping) else {}
 
         def seconds(value: Any) -> bool:
             return isinstance(value, (int, float)) and not isinstance(value, bool)
@@ -550,9 +1078,17 @@ class UsdDelivery(HelpMixin, _UsdDeliveryInternal):
             for shot in animation.get("shots") or []
             if isinstance(shot, Mapping) and seconds(shot.get("start")) and seconds(shot.get("end"))
         ]
-        if not spans:
-            return
         rate = root.timeCodesPerSecond
+        if not spans:
+            timed = root.HasStartTimeCode() or any(
+                (payloads.get(spec.key) or {}).get(field)
+                for spec, field in ((SceneRecords.AUDIO, "cues"), (SceneRecords.VISIBILITY, "curves"))
+                if isinstance(payloads.get(spec.key), Mapping)
+            )
+            if take_window and timed:
+                frame = rate / (root.framesPerSecond or rate)
+                root.startTimeCode, root.endTimeCode = (round(float(f) * frame, 6) for f in take_window)
+            return
         start = round(min(span[0] for span in spans) * rate, 6)
         end = round(max(span[1] for span in spans) * rate, 6)
         if root.HasStartTimeCode():
@@ -618,6 +1154,72 @@ class UsdDelivery(HelpMixin, _UsdDeliveryInternal):
                 rows.append((name, root_level, key, payload))
         chosen = SceneStoreBase.reader_values(rows)
         return {key: payload for key, (payload, _own) in chosen.items()}
+
+    @classmethod
+    def extract(
+        cls, usd_path: str, dst_dir: str, names: Optional[Iterable[str]] = None
+    ) -> Dict[str, str]:
+        """Write each of *names* the delivery at *usd_path* carries into
+        *dst_dir*, byte for byte: ``FbxMedia.extract``'s twin. A package's
+        files are its own, wherever inside they ride; a bare layer's are the
+        ones beside it (its folder, ``textures`` and ``audio``). Each goes out
+        under the spelling asked for, joined as a reader joins a record's name
+        (``GlbMedia.fold``: the file name, lower-cased); one the delivery does
+        not carry is left out.
+
+        Parameters:
+            usd_path: A ``.usdz`` package or a layer.
+            dst_dir: An existing folder; same-named files there are replaced.
+            names: The file names to write; ``None`` takes the records'
+                (``SceneRecords.named_files``).
+
+        Returns:
+            ``{file name: path written}``, in *names*' order.
+
+        Raises:
+            ValueError: *usd_path* is no stage pxr opens (*names* ``None``),
+                or a ``.usdz`` that is no package.
+            OSError: A file could not be read or written.
+        """
+        source = os.path.abspath(str(usd_path))
+        if names is None:
+            names = SceneRecords.named_files(cls.records(source, [spec.key for spec in SceneRecords.with_files()]))
+        wanted = [name for name in dict.fromkeys(map(str, names)) if name and os.path.basename(name) == name]
+        written: Dict[str, str] = {}
+
+        def put(name: str, data: bytes) -> None:
+            path = os.path.join(dst_dir, name)
+            with open(path, "wb") as out:
+                out.write(data)
+            written[name] = path
+
+        if not wanted:
+            return written
+        fold = SceneRecords.GLB_MEDIA.fold
+        if source.lower().endswith(".usdz"):
+            try:
+                package = zipfile.ZipFile(source)
+            except zipfile.BadZipFile as error:
+                raise ValueError(f"{usd_path} is not a .usdz package: {error}") from error
+            with package:
+                inside: Dict[str, str] = {}
+                for arc in package.namelist():
+                    inside.setdefault(fold(arc), arc)
+                for name in wanted:
+                    if fold(name) in inside:
+                        put(name, package.read(inside[fold(name)]))
+            return written
+        folder = os.path.dirname(source)
+        beside: Dict[str, str] = {}
+        for each in (folder, os.path.join(folder, cls.TEXTURES), os.path.join(folder, cls.AUDIO)):
+            for entry in os.scandir(each) if os.path.isdir(each) else ():
+                if entry.is_file():
+                    beside.setdefault(fold(entry.name), entry.path)
+        for name in wanted:
+            if fold(name) in beside:
+                with open(beside[fold(name)], "rb") as fh:
+                    put(name, fh.read())
+        return written
 
     @classmethod
     def report(cls, usd_path: str) -> List[str]:

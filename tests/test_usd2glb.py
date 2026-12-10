@@ -111,11 +111,46 @@ def _worlds(gltf):
     return out
 
 
-def _usd_world(prim):
+def _usd_world(prim, time=None):
     from pxr import Usd, UsdGeom
 
-    m = UsdGeom.Xformable(prim).ComputeLocalToWorldTransform(Usd.TimeCode.Default())
+    m = UsdGeom.Xformable(prim).ComputeLocalToWorldTransform(Usd.TimeCode.Default() if time is None else time)
     return np.array(m, float).T
+
+
+def _posed(gltf, blob, clip, seconds):
+    """*gltf* with each node as its clip *clip* holds it *seconds* in, the way
+    a glTF player reads it (LINEAR, a rotation's shorter arc; STEP)."""
+    import copy
+
+    out = copy.deepcopy(gltf)
+    (animation,) = [a for a in gltf.get("animations", []) if a["name"] == clip]
+    for channel in animation["channels"]:
+        sampler = animation["samplers"][channel["sampler"]]
+        times = _accessor(gltf, blob, sampler["input"])[:, 0].astype(float)
+        values = _accessor(gltf, blob, sampler["output"]).astype(float)
+        target = channel["target"]
+        if target["path"] not in ("translation", "rotation", "scale", "weights"):
+            continue
+        if target["path"] == "weights":
+            values = values.reshape(len(times), -1)
+        i = int(np.clip(np.searchsorted(times, seconds + 1e-7, side="right") - 1, 0, len(times) - 1))
+        value = values[i]
+        if sampler.get("interpolation", "LINEAR") == "LINEAR" and i + 1 < len(times) and seconds > times[i]:
+            u = (seconds - times[i]) / (times[i + 1] - times[i])
+            if target["path"] == "rotation":
+                value = np.array(ptk.Quaternion.slerp(values[i], values[i + 1], u))
+            else:
+                value = values[i] + (values[i + 1] - values[i]) * u
+        out["nodes"][target["node"]][target["path"]] = value.tolist()
+    return out
+
+
+def _span(gltf, blob, clip):
+    """``(first, last)`` key time of the clip *clip*."""
+    (animation,) = [a for a in gltf["animations"] if a["name"] == clip]
+    times = [_accessor(gltf, blob, s["input"])[:, 0] for s in animation["samplers"]]
+    return min(float(t[0]) for t in times), max(float(t[-1]) for t in times)
 
 
 @unittest.skipUnless(_HAVE, "pxr is not importable (pythontk[usd])")
@@ -233,6 +268,49 @@ class TestStage(unittest.TestCase):
         mesh = self._mesh_of("box")
         names = sorted(self.gltf["materials"][p["material"]]["name"] for p in mesh["primitives"])
         self.assertEqual(names, ["painted", "plain"])
+
+    def test_a_face_that_turns_inward_covers_no_more_than_it_does(self):
+        # A fan from a window frame's first corner filled its window (2026-12-07).
+        from pxr import Usd, UsdGeom
+
+        for orientation in ("rightHanded", "leftHanded"):
+            with self.subTest(orientation):
+                path = os.path.join(self.out, f"frame_{orientation}.usda")
+                stage = Usd.Stage.CreateNew(path)
+                UsdGeom.SetStageMetersPerUnit(stage, 1.0)
+                mesh = UsdGeom.Mesh.Define(stage, "/frame")
+                mesh.CreatePointsAttr(
+                    [(0, 0, 0), (4, 0, 0), (4, 4, 0), (0, 4, 0), (1, 3, 0), (3, 3, 0), (3, 1, 0), (1, 1, 0), (9, 0, 0), (9, 4, 0)]
+                )
+                mesh.CreateFaceVertexCountsAttr([4, 8])
+                mesh.CreateFaceVertexIndicesAttr([1, 8, 9, 2, 0, 1, 2, 3, 4, 5, 6, 7])
+                mesh.CreateOrientationAttr(orientation)
+                stage.GetRootLayer().Save()
+                gltf, held = _read_glb(ptk.MeshConvert.usd_to_glb(path, os.path.splitext(path)[0] + ".glb"))
+                primitive = gltf["meshes"][0]["primitives"][0]
+                points = np.array(_accessor(gltf, held, primitive["attributes"]["POSITION"]), float)
+                a, b, c = points[np.array(_accessor(gltf, held, primitive["indices"])).reshape(-1, 3)].transpose(1, 0, 2)
+                areas = np.cross(b - a, c - a) @ [0, 0, -0.5 if orientation == "leftHanded" else 0.5]
+                self.assertGreaterEqual(areas.min(), -1e-9)
+                self.assertAlmostEqual(areas.sum(), 20 + 9, places=5)
+
+    def test_the_first_uv_set_is_known_by_the_names_it_goes_by(self):
+        # USD keeps no order: sorted by name, a set "lightmap" came before the "map1" every map is read through.
+        from pxr import Gf, Sdf, Usd, UsdGeom
+
+        path = os.path.join(self.out, "sets.usda")
+        stage = Usd.Stage.CreateNew(path)
+        mesh = UsdGeom.Mesh.Define(stage, "/wall")
+        mesh.CreatePointsAttr([(0, 0, 0), (1, 0, 0), (0, 1, 0)])
+        mesh.CreateFaceVertexCountsAttr([3])
+        mesh.CreateFaceVertexIndicesAttr([0, 1, 2])
+        for name, u in (("lightmap", 0.75), ("map1", 0.25)):
+            UsdGeom.PrimvarsAPI(mesh).CreatePrimvar(name, Sdf.ValueTypeNames.TexCoord2fArray, UsdGeom.Tokens.vertex).Set([Gf.Vec2f(u, 0)] * 3)
+        stage.GetRootLayer().Save()
+        gltf, held = _read_glb(ptk.MeshConvert.usd_to_glb(path, os.path.join(self.out, "sets.glb")))
+        attributes = gltf["meshes"][0]["primitives"][0]["attributes"]
+        firsts = [float(_accessor(gltf, held, attributes[f"TEXCOORD_{n}"])[0][0]) for n in (0, 1)]
+        self.assertEqual(firsts, [0.25, 0.75])
 
     def test_uvs_are_flipped_to_gltfs_top_left_origin(self):
         mesh = self._mesh_of("box")
@@ -486,6 +564,30 @@ class TestStage(unittest.TestCase):
         plain = next(m for m in self.gltf["materials"] if m["name"] == "plain")
         np.testing.assert_allclose(plain["pbrMetallicRoughness"]["baseColorFactor"], [0.1, 0.2, 0.3, 1.0], atol=1e-6)
 
+    def test_a_mesh_a_scene_names_keeps_its_node(self):
+        """A lone mesh is written as its transform's own only where its name
+        says nothing the transform's does not (a shape's: ``mesh``, the
+        transform's name, that name and ``Shape``). A group holding one named
+        object lost the object, and a record or a sheet naming it found
+        nothing. Added: 2026-12-06"""
+        from pxr import Usd, UsdGeom
+
+        path = os.path.join(self.out, "named.usda")
+        stage = Usd.Stage.CreateNew(path)
+        UsdGeom.SetStageUpAxis(stage, UsdGeom.Tokens.y)
+        UsdGeom.SetStageMetersPerUnit(stage, 1.0)
+        for holder, child in (("a", "mesh"), ("b", "b"), ("c", "cShape"), ("d", "Geom"), ("door", "door_panel"), ("grp", "lid")):
+            UsdGeom.Xform.Define(stage, f"/{holder}")
+            mesh = UsdGeom.Mesh.Define(stage, f"/{holder}/{child}")
+            mesh.CreatePointsAttr([(0, 0, 0), (1, 0, 0), (0, 1, 0)])
+            mesh.CreateFaceVertexCountsAttr([3])
+            mesh.CreateFaceVertexIndicesAttr([0, 1, 2])
+        stage.GetRootLayer().Save()
+        gltf, _ = _read_glb(ptk.MeshConvert.usd_to_glb(path, os.path.join(self.out, "named.glb")))
+        drawn = [n["name"] for n in gltf["nodes"] if "mesh" in n]
+        self.assertEqual(drawn, ["a", "b", "c", "d", "door_panel", "lid"])
+        self.assertTrue({"door", "grp"} <= {n["name"] for n in gltf["nodes"]})
+
     def test_a_hidden_mesh_under_its_own_transform_is_not_drawn(self):
         """The fold of a lone mesh into its transform reads the mesh's own
         visibility, as a mesh met on the walk is read."""
@@ -504,6 +606,127 @@ class TestStage(unittest.TestCase):
         stage.GetRootLayer().Save()
         gltf, _ = _read_glb(ptk.MeshConvert.usd_to_glb(path, os.path.join(self.out, "hidden.glb")))
         self.assertFalse(gltf.get("meshes"))
+
+    def test_a_mesh_named_for_its_transform_is_the_transforms_own_beside_others(self):
+        """A part with parts under it is one object, as an FBX holds it: its mesh
+        stood a level below it, where nothing naming the part found it.
+        Fixed: 2026-12-07."""
+        from pxr import Usd, UsdGeom
+
+        path = os.path.join(self.out, "parts.usda")
+        stage = Usd.Stage.CreateNew(path)
+        UsdGeom.SetStageUpAxis(stage, UsdGeom.Tokens.y)
+        UsdGeom.SetStageMetersPerUnit(stage, 1.0)
+        meshes = ("body/bodyShape", "body/lid", "pCube1/pCubeShape1", "pCube1/knob", "Can/Can", "Can/tab")
+        for where in meshes + ("grp/mesh", "grp/other"):  # the last two: objects of their own
+            UsdGeom.Xform.Define(stage, "/" + where.split("/")[0])
+            mesh = UsdGeom.Mesh.Define(stage, "/" + where)
+            mesh.CreatePointsAttr([(0, 0, 0), (1, 0, 0), (0, 1, 0)])
+            mesh.CreateFaceVertexCountsAttr([3])
+            mesh.CreateFaceVertexIndicesAttr([0, 1, 2])
+        stage.GetRootLayer().Save()
+        gltf, _ = _read_glb(ptk.MeshConvert.usd_to_glb(path, os.path.join(self.out, "parts.glb")))
+        held = {n["name"]: ("mesh" in n, [gltf["nodes"][c]["name"] for c in n.get("children", ())]) for n in gltf["nodes"]}
+        self.assertEqual(
+            held,
+            {
+                "body": (True, ["lid"]),
+                "lid": (True, []),
+                "pCube1": (True, ["knob"]),
+                "knob": (True, []),
+                "Can": (True, ["tab"]),
+                "tab": (True, []),
+                "grp": (False, ["mesh", "other"]),
+                "mesh": (True, []),
+                "other": (True, []),
+            },
+        )
+
+    def test_data_the_file_says_is_its_parents_is_one_node_with_it(self):
+        """Whatever it is named, a mesh, and a camera with something on it, as an FBX of the scene holds both."""
+        from pxr import Usd, UsdGeom
+
+        path = os.path.join(self.out, "stated.usda")
+        stage = Usd.Stage.CreateNew(path)
+        UsdGeom.SetStageUpAxis(stage, UsdGeom.Tokens.y)
+        UsdGeom.SetStageMetersPerUnit(stage, 1.0)
+        for holder in ("Crate", "Eye"):
+            UsdGeom.Xform.Define(stage, f"/{holder}")
+            UsdGeom.Xform.Define(stage, f"/{holder}/{holder}_tab")
+        mesh = UsdGeom.Mesh.Define(stage, "/Crate/Cube_001")
+        mesh.CreatePointsAttr([(0, 0, 0), (1, 0, 0), (0, 1, 0)])
+        mesh.CreateFaceVertexCountsAttr([3])
+        mesh.CreateFaceVertexIndicesAttr([0, 1, 2])
+        UsdGeom.Camera.Define(stage, "/Eye/lens")
+        stage.GetRootLayer().Save()
+        ptk.UsdObjects.mark(path, ["/Crate/Cube_001", "/Eye/lens"])
+        gltf, _ = _read_glb(ptk.MeshConvert.usd_to_glb(path, os.path.join(self.out, "stated.glb")))
+        held = {n["name"]: ("mesh" in n, "camera" in n) for n in gltf["nodes"]}
+        self.assertEqual(
+            held, {"Crate": (True, False), "Crate_tab": (False, False), "Eye": (False, True), "Eye_tab": (False, False)}
+        )
+
+    def test_a_mesh_that_lights_keeps_its_own_axes(self):
+        """A light's node is turned (below); geometry that lights, a mesh light, is its points, and they are in its axes."""
+        from pxr import Usd, UsdGeom, UsdLux
+
+        path = os.path.join(self.out, "panel.usda")
+        stage = Usd.Stage.CreateNew(path)
+        UsdGeom.SetStageUpAxis(stage, UsdGeom.Tokens.y)
+        UsdGeom.SetStageMetersPerUnit(stage, 1.0)
+        mesh = UsdGeom.Mesh.Define(stage, "/panel")
+        mesh.CreatePointsAttr([(0, 0, 0), (1, 0, 0), (1, 0, 1), (0, 0, 1)])
+        mesh.CreateFaceVertexCountsAttr([4])
+        mesh.CreateFaceVertexIndicesAttr([0, 1, 2, 3])
+        mesh.CreateSubdivisionSchemeAttr("none")
+        UsdLux.MeshLightAPI.Apply(mesh.GetPrim())
+        stage.GetRootLayer().Save()
+        gltf, _ = _read_glb(ptk.MeshConvert.usd_to_glb(path, os.path.join(self.out, "panel.glb")))
+        (node,) = gltf["nodes"]
+        self.assertIn("mesh", node)
+        self.assertNotIn("rotation", node)
+
+    def test_a_lights_node_shines_along_its_own_minus_y_as_an_fbxs_does(self):
+        """Which is how a delivered GLB's readers take one (a shadow record names its sun by node), the light itself
+        on its ``<node>_light`` child, turned to glTF's -Z, as a GLB converted from an FBX holds it.
+        What hangs under the light stands where it did, moving or not."""
+        from pxr import Gf, Usd, UsdGeom, UsdLux
+
+        path = os.path.join(self.out, "sun.usda")
+        stage = Usd.Stage.CreateNew(path)
+        UsdGeom.SetStageUpAxis(stage, UsdGeom.Tokens.z)
+        UsdGeom.SetStageMetersPerUnit(stage, 0.01)
+        stage.SetTimeCodesPerSecond(24)
+        stage.SetStartTimeCode(0)
+        stage.SetEndTimeCode(24)
+        turn = UsdGeom.Xform.Define(stage, "/sun").AddRotateXYZOp()
+        for time, angle in ((0, 0.0), (24, 40.0)):
+            turn.Set(Gf.Vec3f(-50, 35, angle), time)
+        UsdLux.DistantLight.Define(stage, "/sun/sunData")
+        held = UsdGeom.Xform.Define(stage, "/sun/held")
+        held.AddTranslateOp().Set(Gf.Vec3d(1, 2, 3))
+        spin = held.AddRotateXYZOp()
+        for time, angle in ((0, 0.0), (24, 90.0)):
+            spin.Set(Gf.Vec3f(10, angle, 30), time)
+        UsdGeom.Xform.Define(stage, "/sun/held/tip").AddTranslateOp().Set(Gf.Vec3d(0, 5, 0))
+        stage.GetRootLayer().Save()
+        ptk.UsdObjects.mark(path, ["/sun/sunData"])
+        gltf, blob = _read_glb(ptk.MeshConvert.usd_to_glb(path, os.path.join(self.out, "sun.glb")))
+        self.assertEqual({n["name"] for n in gltf["nodes"]}, {"sun", "sun_light", "held", "tip"})
+        (clip,) = (a["name"] for a in gltf["animations"])
+        for time in (0, 12, 24):  # 12 is filled in between keys, a turn its own way in each format
+            near = 0.02 if time == 12 else 1e-5
+            worlds = _worlds(_posed(gltf, blob, clip, time / 24.0))
+            for name, prim in (("sun", "/sun"), ("sun_light", "/sun"), ("held", "/sun/held"), ("tip", "/sun/held/tip")):
+                (_, got), = worlds[name]
+                want = _TO_GLTF @ _usd_world(stage.GetPrimAtPath(prim), time)
+                np.testing.assert_allclose(got[:3, 3], want[:3, 3], atol=near * 0.1, err_msg=f"{name} at {time}")
+                if name.startswith("sun"):
+                    axis = (0, -1, 0) if name == "sun" else (0, 0, -1)
+                    got, want = got[:3, :3] @ axis, want[:3, :3] @ (0, 0, -1)
+                    np.testing.assert_allclose(got / np.linalg.norm(got), want / np.linalg.norm(want), atol=near)
+                else:
+                    np.testing.assert_allclose(got[:3, :3], want[:3, :3], atol=near, err_msg=f"{name} at {time}")
 
     def _card_package(self, name):
         """``(package, map bytes)``: a ``.usdz`` of one card wearing one map,
@@ -685,30 +908,39 @@ class TestWhatTheStageStates(unittest.TestCase):
         self.assertEqual(len(lines), 1, said.output)
         self.assertIn("control cage", lines[0])
 
-    def test_each_light_and_record_left_out_is_named_once(self):
-        """The GLB carries no light and no record (a ``userProperties:``
-        value): each is named by its path, once per conversion -- a light
-        under a scope that draws nothing included (2026-12-04: a light was
-        said only by its kind, one under such a scope and every record not
-        at all)."""
+    def test_each_light_left_out_is_named_once(self):
+        """A light glTF has no form for (one with a surface, a dome) is named
+        by its path, once per conversion -- one under a scope that draws
+        nothing included (2026-12-04: a light was said only by its kind, and
+        one under such a scope not at all); a light it states is not
+        (2026-12-08: every light was left out). A ``userProperties:`` value
+        is the node's own."""
         from pxr import Sdf, UsdGeom, UsdLux
 
-        stage, path = self._stage("lights_records")
+        stage, path = self._stage("lights")
         self._mesh(stage, "/root/box")
         UsdLux.SphereLight.Define(stage, "/root/key")
+        UsdLux.DomeLight.Define(stage, "/root/sky")
         UsdGeom.Scope.Define(stage, "/lights")
         UsdLux.DistantLight.Define(stage, "/lights/sun")
-        carrier = UsdGeom.Xform.Define(stage, "/data_export").GetPrim()
-        carrier.CreateAttribute("userProperties:shots", Sdf.ValueTypeNames.String).Set("{}")
+        UsdLux.RectLight.Define(stage, "/lights/panel")
         stage.GetPrimAtPath("/root/box").CreateAttribute("userProperties:part_id", Sdf.ValueTypeNames.Int).Set(7)
         stage.GetRootLayer().Save()
-        with self.assertLogs("pythontk.file_utils.mesh_convert._usd2glb", "WARNING") as said:
-            self._convert(path, "lights_records")
+        with self.assertLogs("pythontk.file_utils.mesh_convert._usd2glb", "INFO") as said:
+            gltf, _ = _read_glb(self._convert(path, "lights"))
         text = "\n".join(said.output)
-        for name in ("/root/key", "/lights/sun", "/data_export.userProperties:shots", "/root/box.userProperties:part_id"):
+        for name in ("/root/sky", "/lights/panel"):
             self.assertEqual(text.count(name), 1, f"{name}: {said.output}")
-        self.assertIn("SphereLight", text)
-        self.assertIn("DistantLight", text)
+        for name in ("/root/key", "/lights/sun"):
+            self.assertNotIn(name, text)
+        self.assertIn("DomeLight", text)
+        self.assertIn("RectLight", text)
+        self.assertNotIn("part_id", text)
+        self.assertEqual(
+            sorted(light["name"] for light in gltf["extensions"]["KHR_lights_punctual"]["lights"]), ["key", "sun"]
+        )
+        (box,) = [n for n in gltf["nodes"] if n.get("name") == "box"]
+        self.assertEqual(box["extras"], {"part_id": 7})
 
     def test_the_expanded_copy_of_a_layered_stage_is_removed(self):
         """Each conversion of a stage with LOD sets left the whole expanded copy
@@ -740,6 +972,829 @@ class TestWhatTheStageStates(unittest.TestCase):
         folder = os.path.dirname(expanded)
         if os.path.isdir(folder):
             self.assertEqual([n for n in os.listdir(folder) if n.startswith(os.path.basename(stem))], [])
+
+
+class _StageCase(unittest.TestCase):
+    """A stage built by hand, its GLB, and the two held against each other."""
+
+    def setUp(self):
+        import tempfile
+
+        self.out = tempfile.mkdtemp(prefix="usd_glb_motion_")
+        self.addCleanup(shutil.rmtree, self.out, ignore_errors=True)
+
+    def _stage(self, name="scene", rate=24.0, span=(0, 48), unit=0.01, up="Z"):
+        from pxr import Usd, UsdGeom
+
+        path = os.path.join(self.out, f"{name}.usda")
+        stage = Usd.Stage.CreateNew(path)
+        UsdGeom.SetStageUpAxis(stage, up)
+        UsdGeom.SetStageMetersPerUnit(stage, unit)
+        stage.SetTimeCodesPerSecond(rate)
+        stage.SetFramesPerSecond(rate)
+        if span:
+            stage.SetStartTimeCode(span[0])
+            stage.SetEndTimeCode(span[1])
+        stage.SetDefaultPrim(UsdGeom.Xform.Define(stage, "/root").GetPrim())
+        return stage, path
+
+    _mesh = staticmethod(TestWhatTheStageStates._mesh)
+
+    @staticmethod
+    def _records(stage, **records):
+        from pxr import Sdf, UsdGeom
+
+        carrier = UsdGeom.Xform.Define(stage, "/root/data_export").GetPrim()
+        for key, value in records.items():
+            carrier.CreateAttribute(f"userProperties:{key}", Sdf.ValueTypeNames.String).Set(json.dumps(value))
+
+    def _shots(self, **shots):
+        """An ``animation`` record of ``name=(start, end)`` frames at 24 fps."""
+        return {
+            "version": ptk.SceneRecords.SHOTS.version,
+            "fps": 24.0,
+            "shots": [
+                {"clip": name, "description": "", "metadata": {}, "start": a / 24.0, "end": b / 24.0}
+                for name, (a, b) in shots.items()
+            ],
+        }
+
+    def _glb(self, stage, path, **kwargs):
+        stage.GetRootLayer().Save()
+        glb = ptk.MeshConvert.usd_to_glb(path, os.path.splitext(path)[0] + ".glb", **kwargs)
+        self.glb = glb
+        return _read_glb(glb)
+
+    def _valid(self):
+        # A skinned mesh stays under the parts it belongs to, as an FBX's GLB
+        # keeps it: a player leaves its parents' transforms out, so it stands right.
+        report = ptk.GltfValidator.validate(self.glb, executable=gltf_validator())
+        said = [m for m in ptk.GltfValidator.messages(report) if "NODE_SKINNED_MESH" not in m]
+        self.assertEqual(said, [])
+
+    def _follows(self, gltf, blob, stage, clip, codes, prims, atol=1e-5, space=_TO_GLTF):
+        """Each of *prims* stands in *clip* where the stage puts it at each of
+        *codes* (the clip starts at the first)."""
+        rate = stage.GetTimeCodesPerSecond()
+        for code in codes:
+            worlds = _worlds(_posed(gltf, blob, clip, (code - codes[0]) / rate))
+            for path in prims:
+                prim = stage.GetPrimAtPath(path)
+                (_, world), = worlds[prim.GetName()]
+                np.testing.assert_allclose(world, space @ _usd_world(prim, code), atol=atol, err_msg=f"{path} at {code}")
+
+
+@unittest.skipUnless(_HAVE, "pxr is not importable (pythontk[usd])")
+class TestMotion(_StageCase):
+    """What moves: each shot a clip of its name starting at 0, every node where
+    the stage puts it at that time."""
+
+    def test_each_shot_is_a_clip_of_its_name_from_zero(self):
+        from pxr import Gf, UsdGeom
+
+        stage, path = self._stage()
+        arm = UsdGeom.Xform.Define(stage, "/root/arm")
+        slide, turn = arm.AddTranslateOp(), arm.AddRotateXYZOp()
+        for code, x, r in ((0, 0, (0, 0, 0)), (10, 50, (0, 170, 40)), (24, 50, (90, 170, 40)), (48, 10, (200, -60, 0))):
+            slide.Set(Gf.Vec3d(x, 5, 0), code)
+            turn.Set(Gf.Vec3f(*r), code)
+        self._mesh(stage, "/root/arm/hand").AddTranslateOp().Set(Gf.Vec3d(0, 0, 30))
+        self._records(stage, animation=self._shots(Open=(0, 24), Close=(24, 48)))
+        gltf, blob = self._glb(stage, path)
+        self.assertEqual([a["name"] for a in gltf["animations"]], ["Open", "Close"])
+        for clip, codes in (("Open", range(0, 25)), ("Close", range(24, 49))):
+            first, last = _span(gltf, blob, clip)
+            self.assertEqual(first, 0.0)
+            self.assertAlmostEqual(last, 1.0, places=6)
+            self._follows(gltf, blob, stage, clip, list(codes), ["/root/arm", "/root/arm/hand"])
+        # The animation record is the GLB's own: a clip has no place on a timeline.
+        record = ptk.SceneRecords.glb_block(ptk.MeshConvert.GlbEdit.read(self.glb).gltf, ptk.SceneRecords.SHOTS)
+        self.assertEqual([s["clip"] for s in record["shots"]], ["Open", "Close"])
+        self.assertFalse({"start", "end"} & {key for shot in record["shots"] for key in shot})
+        self._valid()
+
+    def test_a_shot_ends_on_the_frame_its_seconds_round_to(self):
+        """A record states seconds: 1022 frames at 30 a second are 1022.0000000000001
+        back, a hair past the sample at 1022, and the clip ended on two keys at one
+        time (12 of the validator's errors on a real delivery). Added: 2026-12-06"""
+        from pxr import Gf, UsdGeom
+
+        stage, path = self._stage(rate=30.0, span=(982, 1022))
+        slide = UsdGeom.Xform.Define(stage, "/root/arm").AddTranslateOp()
+        for code in (982, 1000, 1022):
+            slide.Set(Gf.Vec3d(code - 982, 0, 0), code)
+        shots = self._shots(Open=(982, 1022))
+        shots["fps"], shots["shots"][0]["start"], shots["shots"][0]["end"] = 30.0, 982 / 30.0, 1022 / 30.0
+        self._records(stage, animation=shots)
+        gltf, blob = self._glb(stage, path)
+        (sampler,) = gltf["animations"][0]["samplers"]
+        self.assertEqual(gltf["accessors"][sampler["input"]]["count"], 3)
+        self._valid()
+
+    def test_samples_closer_than_the_file_can_tell_apart_are_one_key(self):
+        """A GLB states time as a 32-bit float: half an hour in, two samples a
+        ten-thousandth of a frame apart are one time, the later its state."""
+        from pxr import Gf, UsdGeom
+
+        stage, path = self._stage(span=(0, 50000))
+        slide = UsdGeom.Xform.Define(stage, "/root/arm").AddTranslateOp()
+        for code, x in ((0, 0), (47999.9999, 5), (48000, 80), (50000, 80)):
+            slide.Set(Gf.Vec3d(x, 0, 0), code)
+        gltf, blob = self._glb(stage, path)
+        self._valid()
+        self._follows(gltf, blob, stage, ptk.MeshConvert.DEFAULT_CLIP_NAME, [0, 48000, 50000], ["/root/arm"])
+
+    def test_a_prim_that_takes_no_parents_transform_stands_where_it_says(self):
+        """``!resetXformStack!``: what a host writes for an object that inherits no
+        transform. glTF has no such node, so it stands at the scene's root."""
+        from pxr import Gf, UsdGeom
+
+        stage, path = self._stage()
+        carry = UsdGeom.Xform.Define(stage, "/root/carry").AddTranslateOp()
+        carry.Set(Gf.Vec3d(100, 0, 0), 0)
+        carry.Set(Gf.Vec3d(300, 50, 0), 48)
+        free = self._mesh(stage, "/root/carry/free")
+        free.SetResetXformStack(True)
+        slide = free.AddTranslateOp()
+        slide.Set(Gf.Vec3d(5, 6, 7), 0)
+        slide.Set(Gf.Vec3d(9, 6, 7), 48)
+        self._mesh(stage, "/root/carry/free/on_it").AddTranslateOp().Set(Gf.Vec3d(0, 0, 10))
+        gltf, blob = self._glb(stage, path)
+        self._follows(
+            gltf, blob, stage, ptk.MeshConvert.DEFAULT_CLIP_NAME, [0, 20, 48], ["/root/carry", "/root/carry/free", "/root/carry/free/on_it"]
+        )
+
+    def test_a_scale_over_a_slide_moves_as_the_stage_does_between_samples(self):
+        """An animated scale outside an animated translate (or scale) is their
+        product, which no straight line between two samples is. Added: 2026-12-06"""
+        from pxr import Gf
+
+        stage, path = self._stage()
+        for name, inner in (("slid", "AddTranslateOp"), ("sized", "AddScaleOp")):
+            part = self._mesh(stage, f"/root/{name}")
+            outer, op = part.AddScaleOp(opSuffix="outer"), getattr(part, inner)()
+            kind = Gf.Vec3d if inner == "AddTranslateOp" else Gf.Vec3f
+            for code, size, value in ((0, 1, 1), (24, 3, 5), (48, 3, 2)):
+                outer.Set(Gf.Vec3f(size, size, size), code)
+                op.Set(kind(value, 1, 1), code)
+        gltf, blob = self._glb(stage, path)
+        self._follows(
+            gltf, blob, stage, ptk.MeshConvert.DEFAULT_CLIP_NAME, [0, 5, 12, 24, 30, 48], ["/root/slid", "/root/sized"]
+        )
+        self._valid()
+
+    def test_a_stage_with_no_shots_is_one_clip_over_its_range(self):
+        from pxr import Gf
+
+        stage, path = self._stage(span=(10, 34))
+        part = self._mesh(stage, "/root/part")
+        slide = part.AddTranslateOp()
+        slide.Set(Gf.Vec3d(0, 0, 0), 10)
+        slide.Set(Gf.Vec3d(100, 0, 0), 34)
+        gltf, blob = self._glb(stage, path)
+        (clip,) = gltf["animations"]
+        self.assertEqual(clip["name"], ptk.MeshConvert.DEFAULT_CLIP_NAME)
+        self.assertAlmostEqual(_span(gltf, blob, clip["name"])[1], 1.0, places=6)
+        self._follows(gltf, blob, stage, clip["name"], [10, 16, 22, 34], ["/root/part"])
+        self._valid()
+
+    def test_a_still_shot_keeps_its_clip_and_its_length(self):
+        from pxr import Gf
+
+        stage, path = self._stage()
+        slide = self._mesh(stage, "/root/part").AddTranslateOp()
+        for code, x in ((0, 0), (12, 10), (48, 10)):
+            slide.Set(Gf.Vec3d(x, 0, 0), code)
+        self._records(stage, animation=self._shots(Move=(0, 12), Still=(12, 48)))
+        gltf, blob = self._glb(stage, path)
+        self.assertEqual([a["name"] for a in gltf["animations"]], ["Move", "Still"])
+        self.assertAlmostEqual(_span(gltf, blob, "Still")[1], 1.5, places=6)
+        self._follows(gltf, blob, stage, "Still", [12, 30, 48], ["/root/part"])
+        self._valid()
+
+    def test_a_still_stage_has_no_clip(self):
+        stage, path = self._stage()
+        self._mesh(stage, "/root/part")
+        gltf, _ = self._glb(stage, path)
+        self.assertNotIn("animations", gltf)
+
+    def test_a_node_scaled_flat_keeps_turning(self):
+        from pxr import Gf
+
+        stage, path = self._stage(span=(0, 4))
+        part = self._mesh(stage, "/root/part")
+        turn, size = part.AddRotateYOp(), part.AddScaleOp()
+        for code in range(5):
+            turn.Set(30.0 * code, code)
+            size.Set(Gf.Vec3f(1, 0 if code in (1, 2) else 1, 1), code)
+        gltf, blob = self._glb(stage, path)
+        self._follows(gltf, blob, stage, ptk.MeshConvert.DEFAULT_CLIP_NAME, range(5), ["/root/part"])
+        self._valid()
+
+    def test_a_sheared_node_is_named(self):
+        from pxr import Gf, UsdGeom
+
+        stage, path = self._stage()
+        outer = UsdGeom.Xform.Define(stage, "/root/outer")
+        shear = Gf.Matrix4d(1.0)
+        shear.SetRow(1, Gf.Vec4d(0.5, 1, 0, 0))
+        op = outer.AddTransformOp()
+        op.Set(shear, 0)
+        op.Set(Gf.Matrix4d(1.0), 48)
+        self._mesh(stage, "/root/outer/part")
+        with self.assertLogs("pythontk.file_utils.mesh_convert._usd2glb", "WARNING") as said:
+            self._glb(stage, path)
+        self.assertTrue(any("/root/outer" in line and "shear" in line for line in said.output), said.output)
+
+    def test_a_part_shown_only_at_some_times_is_gated_there(self):
+        """Its ``visibility`` samples become the ``render_effects`` record a
+        delivery states, where the stage carries none."""
+        stage, path = self._stage()
+        part = self._mesh(stage, "/root/part")
+        self._mesh(stage, "/root/other")
+        shown = part.CreateVisibilityAttr()
+        for code, word in ((0, "invisible"), (12, "inherited"), (36, "invisible")):
+            shown.Set(word, code)
+        gltf, _ = self._glb(stage, path)
+        self.assertIn("part", [n.get("name") for n in gltf["nodes"]])
+        record = ptk.SceneRecords.glb_block(ptk.MeshConvert.GlbEdit.read(self.glb).gltf, ptk.SceneRecords.VISIBILITY)
+        (curve,) = record["curves"]
+        self.assertEqual((curve["clip"], curve["target"], curve["channel"]), ("", "part", "visibility"))
+        self.assertEqual(curve["keys"][:3], [[0.0, 0, "step"], [0.5, 1, "step"], [1.5, 0, "step"]])
+        (clip,) = gltf["animations"]
+        self.assertTrue(clip["channels"])
+        self._valid()
+
+    def test_a_camera_is_one(self):
+        from pxr import Gf, UsdGeom
+
+        stage, path = self._stage()
+        self._mesh(stage, "/root/part")
+        eye = UsdGeom.Camera.Define(stage, "/root/eye")
+        eye.AddTranslateOp().Set(Gf.Vec3d(0, -300, 50))
+        eye.AddRotateXOp().Set(90.0)
+        eye.CreateFocalLengthAttr(35.0)
+        eye.CreateHorizontalApertureAttr(36.0)
+        eye.CreateVerticalApertureAttr(20.25)
+        eye.CreateClippingRangeAttr(Gf.Vec2f(10, 10000))
+        flat = UsdGeom.Camera.Define(stage, "/root/flat")
+        flat.CreateProjectionAttr(UsdGeom.Tokens.orthographic)
+        flat.CreateHorizontalApertureAttr(2000.0)  # tenths of a unit: 200 cm
+        flat.CreateVerticalApertureAttr(1000.0)
+        flat.CreateClippingRangeAttr(Gf.Vec2f(1, 1000))
+        gltf, _ = self._glb(stage, path)
+        (index, world), = _worlds(gltf)["eye"]
+        np.testing.assert_allclose(world, _TO_GLTF @ _usd_world(stage.GetPrimAtPath("/root/eye")), atol=1e-9)
+        camera = gltf["cameras"][gltf["nodes"][index]["camera"]]
+        self.assertEqual(camera["type"], "perspective")
+        lens = camera["perspective"]
+        self.assertAlmostEqual(lens["yfov"], 2 * np.arctan(20.25 / 70.0), places=6)
+        self.assertAlmostEqual(lens["aspectRatio"], 16 / 9, places=6)
+        self.assertAlmostEqual(lens["znear"], 0.1, places=6)
+        self.assertAlmostEqual(lens["zfar"], 100.0, places=4)
+        (index, _), = _worlds(gltf)["flat"]
+        lens = gltf["cameras"][gltf["nodes"][index]["camera"]]["orthographic"]
+        self.assertAlmostEqual(lens["xmag"], 1.0, places=6)  # half of 2 m
+        self.assertAlmostEqual(lens["ymag"], 0.5, places=6)
+        self._valid()
+
+
+@unittest.skipUnless(_HAVE, "pxr is not importable (pythontk[usd])")
+class TestSkeleton(_StageCase):
+    """A skeleton bends its mesh in the GLB as ``UsdSkel`` bends it."""
+
+    JOINTS = ("hip", "hip/knee", "hip/knee/foot")
+
+    def _leg(self, mesh_joints=None, influences=2, method=None, shapes=False):
+        from pxr import Gf, Sdf, UsdGeom, UsdSkel, Vt
+
+        stage, path = self._stage()
+        UsdGeom.Xform(stage.GetPrimAtPath("/root")).AddTranslateOp().Set(Gf.Vec3d(0, 100, 0))
+        root = UsdSkel.Root.Define(stage, "/root/leg")
+        skeleton = UsdSkel.Skeleton.Define(stage, "/root/leg/rig")
+
+        def at(z):
+            return Gf.Matrix4d().SetTranslate(Gf.Vec3d(0, 0, z))
+
+        skeleton.CreateJointsAttr(self.JOINTS)
+        skeleton.CreateBindTransformsAttr(Vt.Matrix4dArray([at(0), at(10), at(20)]))
+        skeleton.CreateRestTransformsAttr(Vt.Matrix4dArray([at(0), at(10), at(10)]))
+        animation = UsdSkel.Animation.Define(stage, "/root/leg/rig/walk")
+        animation.CreateJointsAttr(self.JOINTS)
+        turns = animation.CreateRotationsAttr()
+        moves = animation.CreateTranslationsAttr()
+        sizes = animation.CreateScalesAttr()
+        sizes.Set(Vt.Vec3hArray([Gf.Vec3h(1, 1, 1)] * 3))
+        still = Gf.Quatf(1, 0, 0, 0)
+        for code, degrees in ((0, 0), (24, 60), (48, -30)):
+            bent = Gf.Quatf(Gf.Rotation(Gf.Vec3d(1, 0, 0), degrees).GetQuat())
+            turns.Set(Vt.QuatfArray([still, bent, bent]), code)
+            moves.Set(Vt.Vec3fArray([Gf.Vec3f(0, 0, degrees / 10.0), Gf.Vec3f(0, 0, 10), Gf.Vec3f(0, 0, 10)]), code)
+        UsdSkel.BindingAPI.Apply(skeleton.GetPrim()).CreateAnimationSourceRel().SetTargets([animation.GetPath()])
+
+        points = [(x, 0, z) for z in (0, 10, 20, 30) for x in (-1, 1)]
+        mesh = self._mesh(
+            stage, "/root/leg/skin", points=points, counts=(4, 4, 4), indices=(0, 1, 3, 2, 2, 3, 5, 4, 4, 5, 7, 6)
+        )
+        mesh.AddTranslateOp().Set(Gf.Vec3d(3, 0, 0))  # no part of a skinned mesh's place
+        binding = UsdSkel.BindingAPI.Apply(mesh.GetPrim())
+        binding.CreateSkeletonRel().SetTargets([skeleton.GetPath()])
+        binding.CreateGeomBindTransformAttr(Gf.Matrix4d().SetTranslate(Gf.Vec3d(0, 2, 0)))
+        order = list(mesh_joints or self.JOINTS)
+        if mesh_joints:
+            binding.CreateJointsAttr(order)
+        indices, weights = [], []
+        for _x, _y, z in points:
+            row = {0: [(0, 1.0)], 10: [(0, 0.5), (1, 0.5)], 20: [(1, 0.25), (2, 0.75)], 30: [(2, 1.0)]}[z]
+            row = [(order.index(self.JOINTS[j]), w) for j, w in row if self.JOINTS[j] in order] or [(0, 1.0)]
+            total = sum(w for _j, w in row)
+            row = [(j, w / total) for j, w in row] + [(0, 0.0)] * (influences - len(row))
+            indices += [j for j, _w in row]
+            weights += [w for _j, w in row]
+        binding.CreateJointIndicesPrimvar(False, influences).Set(Vt.IntArray(indices))
+        binding.CreateJointWeightsPrimvar(False, influences).Set(Vt.FloatArray(weights))
+        if method:
+            mesh.GetPrim().CreateAttribute("primvars:skel:skinningMethod", Sdf.ValueTypeNames.Token).Set(method)
+        if shapes:
+            animation.CreateBlendShapesAttr(["other", "wide"])
+            weigh = animation.CreateBlendShapeWeightsAttr()
+            weigh.Set(Vt.FloatArray([0.3, 0.0]), 0)
+            weigh.Set(Vt.FloatArray([0.3, 1.0]), 24)
+            wide = UsdSkel.BlendShape.Define(stage, "/root/leg/skin/wide")
+            wide.CreateOffsetsAttr([(4, 0, 0), (0, 4, 0)])
+            wide.CreatePointIndicesAttr([1, 7])
+            wide.CreateNormalOffsetsAttr([(0, 0, 0), (0, 0, 0)])
+            binding.CreateBlendShapesAttr(["wide"])
+            binding.CreateBlendShapeTargetsRel().SetTargets([wide.GetPath()])
+        stage.GetRootLayer().Save()
+        return stage, path, root, mesh, skeleton
+
+    def _usd_points(self, stage, root, mesh, skeleton, code, shapes=False):
+        """Where ``UsdSkel`` puts the mesh's points at *code*, in glTF's space."""
+        from pxr import Gf, Usd, UsdSkel, Vt
+
+        cache = UsdSkel.Cache()
+        cache.Populate(root, Usd.PrimDefaultPredicate)
+        query = cache.GetSkelQuery(skeleton)
+        skinning = cache.GetSkinningQuery(mesh.GetPrim())
+        points = Vt.Vec3fArray([Gf.Vec3f(*p) for p in mesh.GetPointsAttr().Get()])
+        if shapes:
+            weight = query.GetAnimQuery().ComputeBlendShapeWeights(code)[1]
+            listed = np.array(points, float)
+            listed[1] += np.array((4, 0, 0)) * weight
+            listed[7] += np.array((0, 4, 0)) * weight
+            points = Vt.Vec3fArray([Gf.Vec3f(*map(float, p)) for p in listed])
+        self.assertTrue(skinning.ComputeSkinnedPoints(query.ComputeSkinningTransforms(code), points, code))
+        world = _TO_GLTF @ _usd_world(skeleton.GetPrim(), code)
+        return (world @ np.column_stack([np.array(points, float), np.ones(len(points))]).T).T[:, :3]
+
+    @staticmethod
+    def _glb_points(gltf, blob, clip, seconds):
+        """Where a glTF player puts the skinned mesh's vertices."""
+        posed = _posed(gltf, blob, clip, seconds)
+        worlds = {index: world for rows in _worlds(posed).values() for index, world in rows}
+        (node,) = [n for n in posed["nodes"] if "skin" in n]
+        skin = gltf["skins"][node["skin"]]
+        acc = gltf["accessors"][skin["inverseBindMatrices"]]
+        view = gltf["bufferViews"][acc["bufferView"]]
+        start = view.get("byteOffset", 0) + acc.get("byteOffset", 0)
+        inverse = np.frombuffer(blob, np.float32, acc["count"] * 16, start).reshape(-1, 4, 4).transpose(0, 2, 1).astype(float)
+        mesh = gltf["meshes"][node["mesh"]]
+        (primitive,) = mesh["primitives"]
+        read = {k: _accessor(gltf, blob, v).astype(float) for k, v in primitive["attributes"].items()}
+        points = read["POSITION"]
+        for weight, target in zip(node.get("weights") or mesh.get("weights") or [], primitive.get("targets") or []):
+            points = points + weight * _accessor(gltf, blob, target["POSITION"])
+        palette = np.array([worlds[j] @ inverse[i] for i, j in enumerate(skin["joints"])])
+        bent = np.einsum("vi,vijk->vjk", read["WEIGHTS_0"], palette[read["JOINTS_0"].astype(int)])
+        return np.einsum("vjk,vk->vj", bent, np.column_stack([points, np.ones(len(points))]))[:, :3]
+
+    def _bends_alike(self, gltf, blob, stage, root, mesh, skeleton, codes=(0, 12, 24, 37, 48), shapes=False):
+        (clip,) = gltf["animations"]
+        for code in codes:
+            want = self._usd_points(stage, root, mesh, skeleton, code, shapes)
+            got = self._glb_points(gltf, blob, clip["name"], code / 24.0)
+            gaps = np.linalg.norm(want[:, None] - got[None], axis=2)
+            self.assertLess(gaps.min(axis=1).max(), 2e-5, f"at {code}: a point of the stage no vertex stands on")
+            self.assertLess(gaps.min(axis=0).max(), 2e-5, f"at {code}: a vertex off every point of the stage")
+
+    def test_a_skinned_mesh_bends_as_the_stage_bends_it(self):
+        stage, path, root, mesh, skeleton = self._leg()
+        gltf, blob = self._glb(stage, path)
+        names = [gltf["nodes"][j]["name"] for j in gltf["skins"][0]["joints"]]
+        self.assertEqual(names, ["hip", "knee", "foot"])
+        self._bends_alike(gltf, blob, stage, root, mesh, skeleton)
+        self._valid()
+
+    def test_a_binds_rounding_is_no_perspective(self):
+        """A host's bind matrix holds its own rounding where an affine one is 0:
+        glTF takes an inverse bind whose last row is 0, 0, 0, 1 and no other (3 of
+        the validator's errors on a real delivery). Added: 2026-12-06"""
+        from pxr import Vt
+
+        stage, path, root, mesh, skeleton = self._leg()
+        binds = list(skeleton.GetBindTransformsAttr().Get())
+        binds[1][0, 3], binds[1][1, 3] = 8.67361738e-19, -1.08420217e-19
+        skeleton.GetBindTransformsAttr().Set(Vt.Matrix4dArray(binds))
+        gltf, blob = self._glb(stage, path)
+        self._bends_alike(gltf, blob, stage, root, mesh, skeleton)
+        self._valid()
+
+    def test_a_skinned_meshs_own_motion_is_not_written(self):
+        """Its joints place it: glTF plays no transform of a skinned mesh's node, so
+        a channel for one says nothing (120 of them on a real delivery)."""
+        from pxr import Gf
+
+        stage, path, root, mesh, skeleton = self._leg()
+        slide = mesh.GetOrderedXformOps()[0]
+        slide.Set(Gf.Vec3d(3, 0, 0), 0)
+        slide.Set(Gf.Vec3d(30, 0, 0), 48)
+        gltf, blob = self._glb(stage, path)
+        moved = {c["target"]["node"] for a in gltf["animations"] for c in a["channels"]}
+        self.assertTrue(moved)
+        self.assertFalse({i for i in moved if "skin" in gltf["nodes"][i]})
+        self._bends_alike(gltf, blob, stage, root, mesh, skeleton)
+
+    def test_a_mesh_naming_its_own_joints_takes_those(self):
+        stage, path, root, mesh, skeleton = self._leg(mesh_joints=("hip/knee/foot", "hip/knee"))
+        gltf, blob = self._glb(stage, path)
+        self.assertEqual([gltf["nodes"][j]["name"] for j in gltf["skins"][0]["joints"]], ["foot", "knee"])
+        self._bends_alike(gltf, blob, stage, root, mesh, skeleton)
+        self._valid()
+
+    def test_more_influences_than_gltf_holds_keep_the_strongest(self):
+        stage, path, root, mesh, skeleton = self._leg(influences=6)
+        gltf, blob = self._glb(stage, path)
+        self._bends_alike(gltf, blob, stage, root, mesh, skeleton)
+        self._valid()
+
+    def _held(self, *slots):
+        """The GLB of a triangle each point of which *slots* ``(joint, weight)``
+        hold, and ``{joint name: weight}`` of its first point."""
+        from pxr import Gf, UsdGeom, UsdSkel, Vt
+
+        stage, path = self._stage(span=None)
+        UsdSkel.Root.Define(stage, "/root/held")
+        skeleton = UsdSkel.Skeleton.Define(stage, "/root/held/rig")
+        names = [f"j{i}" for i in range(5)]
+        still = Vt.Matrix4dArray([Gf.Matrix4d(1)] * 5)
+        skeleton.CreateJointsAttr(names)
+        skeleton.CreateBindTransformsAttr(still)
+        skeleton.CreateRestTransformsAttr(still)
+        mesh = self._mesh(stage, "/root/held/skin")
+        binding = UsdSkel.BindingAPI.Apply(mesh.GetPrim())
+        binding.CreateSkeletonRel().SetTargets([skeleton.GetPath()])
+        points = len(UsdGeom.Mesh(mesh).GetPointsAttr().Get())
+        binding.CreateJointIndicesPrimvar(False, len(slots)).Set(Vt.IntArray([j for j, _w in slots] * points))
+        binding.CreateJointWeightsPrimvar(False, len(slots)).Set(Vt.FloatArray([w for _j, w in slots] * points))
+        gltf, blob = self._glb(stage, path)
+        attributes = gltf["meshes"][0]["primitives"][0]["attributes"]
+        order = [gltf["nodes"][j]["name"] for j in gltf["skins"][0]["joints"]]
+        joints, weights = (_accessor(gltf, blob, attributes[k])[0] for k in ("JOINTS_0", "WEIGHTS_0"))
+        return gltf, {order[int(j)]: float(w) for j, w in zip(joints, weights) if w > 0.0}
+
+    def test_a_fifth_joint_of_a_point_is_left_out_and_said(self):
+        """The file was written with four and nothing said. Added: 2026-12-06"""
+        with self.assertLogs("pythontk.file_utils.mesh_convert._usd2glb", "WARNING") as said:
+            _gltf, held = self._held((0, 0.3), (1, 0.25), (2, 0.2), (3, 0.15), (4, 0.1))
+        self.assertEqual(sorted(held), ["j0", "j1", "j2", "j3"])
+        self.assertAlmostEqual(held["j0"], 0.3 / 0.9, places=5)
+        self.assertTrue(any("/root/held/skin" in line and "four" in line for line in said.output), said.output)
+
+    def test_a_joint_listed_twice_is_one_before_the_strongest_are_kept(self):
+        """Of five slots on three joints the fifth was dropped, and its joint
+        with it. Added: 2026-12-06"""
+        with self.assertNoLogs("pythontk.file_utils.mesh_convert._usd2glb", "WARNING"):
+            _gltf, held = self._held((0, 0.25), (1, 0.2), (0, 0.2), (1, 0.2), (2, 0.15))
+        self.assertEqual({k: round(v, 5) for k, v in held.items()}, {"j0": 0.45, "j1": 0.4, "j2": 0.15})
+
+    def test_a_still_joint_keeps_its_shear(self):
+        """glTF animates no matrix, but a joint nothing moves holds one: it was
+        written without its shear, and nothing said so. Added: 2026-12-06"""
+        from pxr import Gf, UsdSkel, Vt
+
+        stage, path = self._stage(span=None)
+        UsdSkel.Root.Define(stage, "/root/held")
+        skeleton = UsdSkel.Skeleton.Define(stage, "/root/held/rig")
+        sheared = Gf.Matrix4d(1, 0, 0, 0, 0.5, 1, 0, 0, 0, 0, 1, 0, 2, 0, 0, 1)
+        skeleton.CreateJointsAttr(["lean"])
+        skeleton.CreateBindTransformsAttr(Vt.Matrix4dArray([sheared]))
+        skeleton.CreateRestTransformsAttr(Vt.Matrix4dArray([sheared]))
+        gltf, _ = self._glb(stage, path)
+        (node,) = [n for n in gltf["nodes"] if n.get("name") == "lean"]
+        np.testing.assert_allclose(np.array(node["matrix"]).reshape(4, 4), np.array(sheared), atol=1e-9)
+
+    def test_a_dual_quaternion_skin_is_said(self):
+        stage, path, *_ = self._leg(method="dualQuaternion")
+        with self.assertLogs("pythontk.file_utils.mesh_convert._usd2glb", "WARNING") as said:
+            self._glb(stage, path)
+        self.assertTrue(any("/root/leg/rig" in line and "linear" in line for line in said.output), said.output)
+
+    def test_a_blend_shape_is_a_morph_target_its_weight_animated(self):
+        stage, path, root, mesh, skeleton = self._leg(shapes=True)
+        gltf, blob = self._glb(stage, path)
+        (entry,) = gltf["meshes"]
+        self.assertEqual(entry["extras"]["targetNames"], ["wide"])
+        self._bends_alike(gltf, blob, stage, root, mesh, skeleton, shapes=True)
+        self._valid()
+
+
+@unittest.skipUnless(_HAVE, "pxr is not importable (pythontk[usd])")
+class TestDelivery(_StageCase):
+    """A delivered USD says the same in its GLB as its FBX does: its records on
+    ``data_export``, its files inside, its note at the head."""
+
+    def _delivered(self):
+        from pxr import Gf, Sdf, UsdGeom, UsdLux
+
+        stage, path = self._stage("host")
+        part = self._mesh(stage, "/root/part")
+        slide = part.AddTranslateOp()
+        slide.Set(Gf.Vec3d(0, 0, 0), 0)
+        slide.Set(Gf.Vec3d(100, 0, 0), 24)
+        part.GetPrim().CreateAttribute("userProperties:part_id", Sdf.ValueTypeNames.Int).Set(7)
+        UsdLux.SphereLight.Define(stage, "/root/key")
+        UsdLux.RectLight.Define(stage, "/root/panel")
+        module = UsdGeom.Xform.Define(stage, "/root/module")
+        own = UsdGeom.Xform.Define(stage, "/root/module/data_export").GetPrim()
+        own.CreateAttribute("userProperties:kept", Sdf.ValueTypeNames.String).Set('{"mine": 1}')
+        self.assertTrue(module)
+        stage.GetRootLayer().Save()
+        self.sound = os.path.join(self.out, "beep.wav")
+        with open(self.sound, "wb") as fh:
+            fh.write(b"RIFF....WAVE")
+        self.audio = {
+            "version": ptk.SceneRecords.AUDIO.version,
+            "cues": [{"clip": "Open", "sound": "beep.wav", "time": 0.5, "offset": 0.0, "stop": 1.0}],
+        }
+        self.effects = {
+            "version": ptk.SceneRecords.VISIBILITY.version,
+            "tracks": [],
+            "curves": [{"clip": "Open", "target": "part", "channel": "opacity", "keys": [[0, 0, "linear"], [1.0, 1, "linear"]]}],
+        }
+        records = {
+            "animation": self._shots(Open=(0, 24)),
+            "audio": self.audio,
+            "render_effects": self.effects,
+            "handoff": ptk.HandoffRecord.block("fbx", {}, {"scene": "leg"}, ["lights: key"]),
+        }
+        package = os.path.join(self.out, "leg.usdz")
+        ptk.UsdDelivery.package(
+            path, package, {key: json.dumps(value) for key, value in records.items()},
+            track_files=lambda ids: [("beep.wav", self.sound)],
+        )
+        return package
+
+    def test_its_records_sounds_and_note_are_the_glbs(self):
+        package = self._delivered()
+        report = {}
+        glb = ptk.MeshConvert.usd_to_glb(package, os.path.join(self.out, "leg.glb"), report=report)
+        raw, blob = _read_glb(glb)
+        # On the one node at the file's root, as the FBX's GLB holds them.
+        roots = [raw["nodes"][i] for i in raw["scenes"][0]["nodes"]]
+        (carrier,) = [n for n in roots if n.get("name") == "data_export"]
+        # (``rendering`` is what every delivered GLB states of its light.)
+        stated = ["animation", "audio", "render_effects", "rendering"]
+        self.assertEqual(sorted(carrier["extras"]), stated)
+        edit = ptk.MeshConvert.GlbEdit.read(glb)
+        audio = ptk.SceneRecords.glb_block(edit.gltf, ptk.SceneRecords.AUDIO)
+        self.assertEqual(audio["cues"], self.audio["cues"])
+        self.assertEqual(report["sounds"], {"carried": ["beep.wav"], "missing": []})
+        (view,) = [v for v in raw["bufferViews"] if v.get("name") == "beep.wav"]
+        self.assertEqual(blob[view["byteOffset"] : view["byteOffset"] + view["byteLength"]], b"RIFF....WAVE")
+        effects = ptk.SceneRecords.glb_block(edit.gltf, ptk.SceneRecords.VISIBILITY)
+        self.assertEqual(effects["curves"], self.effects["curves"])
+        note = raw["asset"]["extras"]["handoff"]
+        self.assertEqual(note["left_out"], ["lights: key"])
+        self.assertEqual(sorted(note["records"]), stated)
+        # The artist's own value stays on its own node.
+        (part,) = [n for n in raw["nodes"] if n.get("name") == "part"]
+        self.assertEqual(part["extras"]["part_id"], 7)
+        self.assertEqual([a["name"] for a in raw["animations"]], ["Open"])
+
+    def test_a_light_left_out_is_named_once(self):
+        """In the report a caller says it from, else once in the log; the
+        light glTF states is carried, never named (2026-12-08: it was left
+        out)."""
+        package = self._delivered()
+        report = {}
+        glb = os.path.join(self.out, "leg.glb")
+        ptk.MeshConvert.usd_to_glb(package, glb, report=report)
+        self.assertEqual(report["lights_left_out"], ["/root/panel"])
+        with self.assertLogs("pythontk.file_utils.mesh_convert._usd2glb", "INFO") as said:
+            ptk.MeshConvert.usd_to_glb(package, glb)
+        self.assertEqual(str(said.output).count("/root/panel"), 1, said.output)
+        self.assertNotIn("/root/key", str(said.output))
+        raw, _blob = _read_glb(glb)
+        self.assertEqual([light["name"] for light in raw["extensions"]["KHR_lights_punctual"]["lights"]], ["key"])
+
+
+@unittest.skipUnless(_HAVE, "pxr is not importable (pythontk[usd])")
+class TestAGlbFromAUsdStatesItsLights(_StageCase):
+    """Each light the stage states is the GLB's ``KHR_lights_punctual`` light,
+    by the one rule (``LightStatement.punctual``), on a ``<node>_light`` child
+    of its node turned to glTF's -Z: as a GLB converted from an FBX holds one.
+    A light glTF has no form for is named. Added: 2026-12-08"""
+
+    KEY = "KHR_lights_punctual"
+    #: glTF's turn from a node's -Y to its child's -Z (x, y, z, w).
+    TURN = [-np.sqrt(0.5), 0.0, 0.0, np.sqrt(0.5)]
+    #: Each light by its prim's name: its statement.
+    STATED = {
+        "key": {"type": "SphereLight", "intensity": 40.0, "normalize": True},
+        "bulb": {"type": "SphereLight", "intensity": 2000.0, "exposure": 1.0, "radius": 0.05, "color": [1.0, 0.5, 0.25]},
+        "spot": {
+            "type": "SphereLight",
+            "intensity": 500.0,
+            "radius": 0.1,
+            "color": [2.0, 1.0, 0.5],
+            "shaping:cone:angle": 30.0,
+            "shaping:cone:softness": 0.5,
+        },
+        "sun": {"type": "DistantLight", "intensity": 3.0, "angle": 0.53},
+    }
+    #: Each prim: its path, translation and rotation (a rig above it scaled 2).
+    PLACES = {
+        "key": ("/root/key", (10, 20, 30), (0, 0, 0)),
+        "bulb": ("/root/rig/bulb", (5, 0, 0), (0, 45, 0)),
+        "spot": ("/root/spot", (0, 50, 100), (-60, 20, 10)),
+        "sun": ("/root/sun", (0, 0, 0), (-50, 35, 0)),
+        "panel": ("/root/panel", (0, 0, 200), (90, 0, 0)),
+    }
+    #: The lights glTF has no form for, by prim path: three with a surface, a
+    #: dome, and a light that takes light away (glTF's minimum intensity is 0).
+    UNSTATED = {
+        "/root/panel": "RectLight",
+        "/root/sky": "DomeLight",
+        "/lamps/disc": "DiskLight",
+        "/lamps/tube": "CylinderLight",
+        "/lamps/sink": "SphereLight",
+    }
+
+    def _lit(self, name, unit=0.01, up="Z", samples=None, **kwargs):
+        """``(stage, gltf, blob)``: a stage holding :attr:`STATED` (written by
+        ``UsdLightPass``, *samples* ``{light: {key: [[time, value]]}}``) and
+        :attr:`UNSTATED`, and its GLB."""
+        from pxr import Gf, UsdGeom, UsdLux
+
+        stage, path = self._stage(name, unit=unit, up=up)
+        UsdGeom.Xform.Define(stage, "/root/rig").AddScaleOp().Set(Gf.Vec3f(2, 2, 2))
+        for prim, at, turn in self.PLACES.values():
+            xform = UsdGeom.Xform.Define(stage, prim)
+            xform.AddTranslateOp().Set(Gf.Vec3d(*at))
+            xform.AddRotateXYZOp().Set(Gf.Vec3f(*turn))
+        samples = samples or {}
+        entries = [
+            ptk.LightTransfer.entry(
+                self.PLACES[light][0].strip("/").split("/"),
+                statement,
+                samples=samples.get(light),
+            )
+            for light, statement in self.STATED.items()
+        ]
+        entries.append(
+            ptk.LightTransfer.entry(
+                ["root", "panel"], {"type": "RectLight", "width": 1.0, "height": 0.5}
+            )
+        )
+        self.assertEqual(ptk.UsdLightPass.author(stage, entries), [])
+        UsdLux.DomeLight.Define(stage, "/root/sky")
+        UsdGeom.Scope.Define(stage, "/lamps")
+        UsdLux.DiskLight.Define(stage, "/lamps/disc")
+        UsdLux.CylinderLight.Define(stage, "/lamps/tube")
+        UsdLux.SphereLight.Define(stage, "/lamps/sink").CreateIntensityAttr(-1.0)
+        gltf, blob = self._glb(stage, path, **kwargs)
+        return stage, gltf, blob
+
+    def _held(self, gltf):
+        """``{node name: (its light's child, the light)}``."""
+        nodes, lights = gltf["nodes"], gltf["extensions"][self.KEY]["lights"]
+        held = {}
+        for node in nodes:
+            for child in node.get("children", []):
+                stated = (nodes[child].get("extensions") or {}).get(self.KEY)
+                if stated:
+                    held[node["name"]] = (nodes[child], lights[stated["light"]])
+        return held
+
+    def _same_light(self, got, statement):
+        want = ptk.LightStatement.punctual(statement)
+        self.assertEqual(got["type"], want["type"])
+        np.testing.assert_allclose(got["color"], want["color"], rtol=1e-6, atol=1e-7)
+        self.assertAlmostEqual(got["intensity"] / want["intensity"], 1.0, places=5)
+        self.assertEqual("spot" in got, "spot" in want)
+        for key, value in (want.get("spot") or {}).items():
+            self.assertAlmostEqual(got["spot"][key], value, places=6, msg=key)
+
+    def test_each_light_is_its_statement_as_gltf_states_it(self):
+        """On a centimeter stage, Z up, and a meter one, Y up: a point,
+        a sphere with a radius under a scaled rig, a spot and a sun."""
+        for unit, up in ((0.01, "Z"), (1.0, "Y")):
+            with self.subTest(unit=unit, up=up):
+                _stage, gltf, _blob = self._lit(f"lit_{up}", unit, up)
+                self.assertIn(self.KEY, gltf["extensionsUsed"])
+                held = self._held(gltf)
+                self.assertEqual(sorted(held), sorted(self.STATED))
+                for name, statement in self.STATED.items():
+                    child, light = held[name]
+                    self.assertEqual((child["name"], light["name"]), (f"{name}_light", name))
+                    self._same_light(light, statement)
+                self._valid()
+
+    def test_each_light_shines_where_its_prim_does(self):
+        """The node is the prim, shining along its own -Y as an FBX's does;
+        its ``<node>_light`` child is turned from that to glTF's -Z."""
+        for unit, up, space in ((0.01, "Z", _TO_GLTF), (1.0, "Y", np.eye(4))):
+            with self.subTest(unit=unit, up=up):
+                stage, gltf, _blob = self._lit(f"placed_{up}", unit, up)
+                worlds = _worlds(gltf)
+                for name in self.STATED:
+                    (_, node), = worlds[name]
+                    (_, light), = worlds[f"{name}_light"]
+                    usd = space @ _usd_world(stage.GetPrimAtPath(self.PLACES[name][0]))
+                    want = usd[:3, :3] @ (0, 0, -1)
+                    for got in (light[:3, :3] @ (0, 0, -1), node[:3, :3] @ (0, -1, 0)):
+                        np.testing.assert_allclose(got / np.linalg.norm(got), want / np.linalg.norm(want), atol=1e-6)
+                    np.testing.assert_allclose(light[:3, 3], usd[:3, 3], atol=1e-6)
+                    child, _light = self._held(gltf)[name]
+                    np.testing.assert_allclose(child["rotation"], self.TURN, atol=1e-12)
+
+    def test_a_mesh_under_a_light_stands_where_the_stage_puts_it(self):
+        """A light's node is turned for the light alone: a mesh child named as
+        a shape (``geom``, ``<light>Shape``) is not folded onto it, where it
+        stood turned 90 degrees, but stands as its own node. Added: 2026-12-08"""
+        from pxr import Gf, UsdLux
+
+        for name in ("geom", "lampShape"):
+            with self.subTest(child=name):
+                stage, path = self._stage(f"fixture_{name}", unit=1.0, up="Y")
+                lamp = UsdLux.SphereLight.Define(stage, "/root/lamp")
+                lamp.AddTranslateOp().Set(Gf.Vec3d(1, 2, 3))
+                lamp.AddRotateXYZOp().Set(Gf.Vec3f(10, 20, 30))
+                mesh = self._mesh(stage, f"/root/lamp/{name}")
+                gltf, _blob = self._glb(stage, path)
+                held = [
+                    world
+                    for worlds in _worlds(gltf).values()
+                    for index, world in worlds
+                    if "mesh" in gltf["nodes"][index]
+                ]
+                self.assertEqual(len(held), 1)
+                np.testing.assert_allclose(
+                    held[0], _usd_world(mesh.GetPrim()), atol=1e-6
+                )
+
+    def test_a_light_gltf_has_no_form_for_is_named_once(self):
+        """A light with a surface, a dome and a light that takes light away,
+        those under a scope that draws nothing included: by its path, in the
+        report, else once in the log; the GLB passes its validator."""
+        report = {}
+        self._lit("named", report=report)
+        self.assertEqual(sorted(report["lights_left_out"]), sorted(self.UNSTATED))
+        self._valid()
+        with self.assertLogs(
+            "pythontk.file_utils.mesh_convert._usd2glb", "INFO"
+        ) as said:
+            self._lit("named_said")
+        text = "\n".join(said.output)
+        for path, kind in self.UNSTATED.items():
+            self.assertEqual(text.count(path), 1, said.output)
+            self.assertIn(f"{path} ({kind})", text)
+        for name in self.STATED:
+            self.assertNotIn(self.PLACES[name][0] + " ", text)
+
+    def test_an_animated_value_is_written_at_rest_and_said(self):
+        """glTF animates a light's value only through a pointer channel; its
+        value is the stage's at rest, said as every value read once is."""
+        with self.assertLogs("pythontk.file_utils.mesh_convert._usd2glb", "WARNING") as said:
+            _stage, gltf, _blob = self._lit("animated", samples={"key": {"intensity": [[0, 10.0], [24, 80.0]]}})
+        self._same_light(self._held(gltf)["key"][1], self.STATED["key"])
+        self.assertIn("/root/key.inputs:intensity", "\n".join(said.output))
+
+    @unittest.skipUnless(
+        ptk.MeshConvert.resolve_binary(required=False, auto_install=False), "FBX2glTF is not installed"
+    )
+    def test_its_fbx_converts_back_to_the_same_lights(self):
+        """The GLB an FBX of the same scene converts to (``gltf_to_fbx``, then
+        ``fbx_to_glb``) holds each light as this one does: on the node of the
+        same name and place, in a ``<node>_light`` child turned the same way,
+        with the same numbers."""
+        _stage, gltf, _blob = self._lit("agree")
+        fbx = ptk.MeshConvert.gltf_to_fbx(self.glb, os.path.join(self.out, "agree.fbx"))
+        back, _ = _read_glb(ptk.MeshConvert.fbx_to_glb(fbx, os.path.join(self.out, "agree_back.glb")))
+        mine, theirs = _worlds(gltf), _worlds(back)
+        held = self._held(back)
+        self.assertEqual(sorted(held), sorted(self.STATED))
+        for name, statement in self.STATED.items():
+            child, light = held[name]
+            self.assertEqual((child["name"], light["name"]), (f"{name}_light", name))
+            np.testing.assert_allclose(child["rotation"], self.TURN, atol=1e-6)
+            for which in (name, f"{name}_light"):
+                (_, want), = mine[which]
+                (_, got), = theirs[which]
+                np.testing.assert_allclose(got, want, atol=1e-4, err_msg=which)
+            self._same_light(light, statement)
+
 
 
 @unittest.skipUnless(_HAVE, "pxr is not importable (pythontk[usd])")
@@ -788,17 +1843,20 @@ class TestMetallicRoughness(unittest.TestCase):
         reader.CreateInput("varname", Sdf.ValueTypeNames.String).Set("st")
         st = reader.CreateOutput("result", Sdf.ValueTypeNames.Float2)
         for input_name, wired in wiring.items():
-            if isinstance(wired, tuple):
-                file, output = wired
+            kind = Sdf.ValueTypeNames.Color3f if input_name == "diffuseColor" else Sdf.ValueTypeNames.Float
+            if isinstance(wired, tuple) and isinstance(wired[0], str):
+                file, output, *read = wired
                 texture = UsdShade.Shader.Define(stage, f"/root/Looks/Look/{input_name}_map")
                 texture.CreateIdAttr("UsdUVTexture")
                 texture.CreateInput("file", Sdf.ValueTypeNames.Asset).Set(file)
                 texture.CreateInput("sourceColorSpace", Sdf.ValueTypeNames.Token).Set("raw")
                 texture.CreateInput("st", Sdf.ValueTypeNames.Float2).ConnectToSource(st)
-                texture.CreateOutput(output, Sdf.ValueTypeNames.Float)
-                surface.CreateInput(input_name, Sdf.ValueTypeNames.Float).ConnectToSource(texture.ConnectableAPI(), output)
+                for key, held in zip(("scale", "bias"), read):
+                    texture.CreateInput(key, Sdf.ValueTypeNames.Float4).Set(held)
+                texture.CreateOutput(output, Sdf.ValueTypeNames.Float3 if output == "rgb" else Sdf.ValueTypeNames.Float)
+                surface.CreateInput(input_name, kind).ConnectToSource(texture.ConnectableAPI(), output)
             else:
-                surface.CreateInput(input_name, Sdf.ValueTypeNames.Float).Set(wired)
+                surface.CreateInput(input_name, kind).Set(wired)
         material.CreateSurfaceOutput().ConnectToSource(surface.ConnectableAPI(), "surface")
         UsdShade.MaterialBindingAPI.Apply(mesh.GetPrim()).Bind(material)
         stage.GetRootLayer().Save()
@@ -829,6 +1887,53 @@ class TestMetallicRoughness(unittest.TestCase):
             with Image.open(io.BytesIO(blob[start : start + view["byteLength"]])) as im:
                 _, g, b = (c / 255.0 for c in im.convert("RGB").getpixel((0, 0)))
         return pbr.get("roughnessFactor", 1.0) * g, pbr.get("metallicFactor", 1.0) * b
+
+    def _color(self, glb):
+        """``((r, g, b, a), alphaMode)`` a glTF viewer draws at the texel, the
+        color's channels as the image holds them, times each factor."""
+        import io
+
+        from PIL import Image
+
+        gltf, blob = _read_glb(glb)
+        (material,) = gltf["materials"]
+        pbr = material["pbrMetallicRoughness"]
+        texel = (1.0,) * 4
+        if "baseColorTexture" in pbr:
+            image = gltf["images"][gltf["textures"][pbr["baseColorTexture"]["index"]]["source"]]
+            view = gltf["bufferViews"][image["bufferView"]]
+            start = view.get("byteOffset", 0)
+            with Image.open(io.BytesIO(blob[start : start + view["byteLength"]])) as im:
+                texel = [c / 255.0 for c in im.convert("RGBA").getpixel((0, 0))]
+        drawn = [round(f * t, 2) for f, t in zip(pbr.get("baseColorFactor", (1.0,) * 4), texel)]
+        return drawn, material.get("alphaMode", "OPAQUE")
+
+    def test_an_opacity_stated_beside_the_color_is_its_alpha(self):
+        """glTF reads opacity from the color image's alpha and its factor, and
+        nowhere else: a map or a value of its own was dropped, and a map over a
+        plain color raised (2026-12-07)."""
+        color = self._map("color.png", (255, 102, 0, 255))
+        mask = self._map("mask.png", (51, 255, 255, 153))
+        leaf = self._map("leaf.png", (255, 102, 0, 153))
+        green = (0.25, 0.5, 0.75)
+        for name, wiring, expected in (
+            ("own map", {"diffuseColor": (color, "rgb"), "opacity": (mask, "r")}, [1.0, 0.4, 0.0, 0.2]),
+            ("its scale", {"diffuseColor": (color, "rgb"), "opacity": (mask, "r", (0.5, 1, 1, 1))}, [1.0, 0.4, 0.0, 0.1]),
+            ("its inverse", {"diffuseColor": (color, "rgb"), "opacity": (mask, "r", (-1, -1, -1, -1), (1, 1, 1, 1))}, [1.0, 0.4, 0.0, 0.8]),
+            ("another map's alpha", {"diffuseColor": (color, "rgb"), "opacity": (mask, "a")}, [1.0, 0.4, 0.0, 0.6]),
+            ("over a plain color", {"diffuseColor": green, "opacity": (mask, "r")}, [0.25, 0.5, 0.75, 0.2]),
+            ("a value", {"diffuseColor": (color, "rgb"), "opacity": 0.25}, [1.0, 0.4, 0.0, 0.25]),
+            ("the color's own alpha", {"diffuseColor": (leaf, "rgb"), "opacity": (leaf, "a")}, [1.0, 0.4, 0.0, 0.6]),
+            # glTF multiplies its factor by the color image's alpha, which no part of this surface reads.
+            ("a value over a picture with an alpha", {"diffuseColor": (leaf, "rgb"), "opacity": 0.25}, [1.0, 0.4, 0.0, 0.25]),
+            ("a scale glTF holds none of", {"diffuseColor": (color, "rgb"), "opacity": (mask, "r", (3, 1, 1, 1))}, [1.0, 0.4, 0.0, 0.6]),
+            ("its own by such a scale", {"diffuseColor": (leaf, "rgb"), "opacity": (leaf, "a", (1, 1, 1, 1.5))}, [1.0, 0.4, 0.0, 0.9]),
+        ):
+            with self.subTest(name):
+                glb = self._look(name.replace(" ", "_"), **wiring)
+                self.assertEqual(self._color(glb), (expected, "BLEND"))
+                factor = _read_glb(glb)[0]["materials"][0]["pbrMetallicRoughness"].get("baseColorFactor", [1.0])
+                self.assertLessEqual(max(factor), 1.0)
 
     def test_separate_roughness_and_metallic_maps_are_packed_into_one(self):
         rough = self._map("rough.png", (64, 0, 255, 255))  # read through r

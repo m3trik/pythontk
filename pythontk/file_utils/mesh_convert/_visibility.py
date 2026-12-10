@@ -2,11 +2,9 @@
 # coding=utf-8
 """Animated render effects, realized as channels the GLB can play.
 
-The ``render_effects`` record (v2) names which nodes carry which effect
-channels and which materials an animated emission; the curves are the file's
-own -- each take's curve proxies (``SceneRecords.TRANSPORT``), read off the FBX
-(:meth:`_Visibility.render_effect_curves`), in seconds from the clip's start --
-never the record's. Presence (``visibility``, and ``opacity`` at 0) becomes a
+The ``render_effects`` record (version 3) states each effect's curve per take,
+in seconds from the take's start (:meth:`_Visibility.record_curves`), and the
+settings they scale. Presence (``visibility``, and ``opacity`` at 0) becomes a
 STEP ``scale`` channel per clip; every material value becomes a
 ``KHR_animation_pointer`` channel per clip (:class:`GlbFades`).
 
@@ -14,12 +12,14 @@ One job of :class:`MeshConvert`, composed in ``_mesh_convert.py``; it reaches
 the other passes through the facade it holds (``self._mc``).
 """
 
+import itertools
 import logging
 import math
-from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
 # Eager: the channel keys below are SceneRecords' own, read at class
 # definition.
+from pythontk.core_utils.engines.scene_export._effect_keys import EffectKeys
 from pythontk.core_utils.engines.scene_export.scene_records import SceneRecords
 from pythontk.file_utils.mesh_convert.glb.edit import GlbTarget, _SamplerBatch
 from pythontk.file_utils.mesh_convert.glb.fades import STEP_SECONDS
@@ -31,18 +31,14 @@ EffectCurves = Dict[str, Dict[Tuple[str, str], List[List[Any]]]]
 
 
 class _Visibility:
-    """Presence gates, pointer channels, the curve reader and the preview.
+    """Presence gates, pointer channels and the record's curves.
 
     A private part of :class:`MeshConvert`; call it through the facade.
     """
 
-    #: The ``data_export`` key a preview states its curves under, for ONE
-    #: build: a build input, never a record (no FBX carries it, and the pass
-    #: that reads it takes it off the file). ``{"curves": [{"target",
-    #: "channel", "keys": [[seconds, value, interpolation?], ...],
-    #: "interpolation"?}]}`` -- what a panel previews, or a push's scene keys,
-    #: in a file that carries no curve of it.
-    EFFECT_PREVIEW_KEY = "render_effects_preview"
+    #: The glTF extension a node's presence is also stated by, beside its
+    #: stepped scale: ``extensionsUsed`` only, so every viewer opens the file.
+    NODE_VISIBILITY = "KHR_node_visibility"
     #: How long a cut is given in a pointer channel's LINEAR sampler, seconds.
     EFFECT_STEP_SECONDS = STEP_SECONDS
     #: Decimal places a record's floats (its colors) are published at.
@@ -56,8 +52,9 @@ class _Visibility:
         self,
         tracks: Sequence[Dict[str, Any]],
         materials: Optional[Sequence[Dict[str, Any]]] = None,
+        curves: Optional[Sequence[Dict[str, Any]]] = None,
     ) -> Optional[Dict[str, Any]]:
-        if not tracks and not materials:
+        if not tracks and not materials and not curves:
             return None
         digits = self.VISIBILITY_TRACK_DIGITS
         payload: Dict[str, Any] = {
@@ -66,7 +63,55 @@ class _Visibility:
         }
         if materials:
             payload["materials"] = self._rounded(list(materials), digits)
+        if curves:
+            payload["curves"] = self._rounded(list(curves), digits)
         return payload
+
+    def clip_effect_curves(
+        self,
+        curves: Sequence[Dict[str, Any]],
+        takes: Sequence[Dict[str, Any]],
+        fps: float,
+        window: Optional[Tuple[float, float]] = None,
+    ) -> List[Dict[str, Any]]:
+        if not fps or float(fps) <= 0:
+            raise ValueError("Effect curves need the rate their frames are quoted in.")
+        rate = float(fps)
+        clips = [
+            (str(t["name"]), float(t["start"]), float(t["end"]))
+            for t in takes or ()
+            if t.get("name") is not None and t.get("start") is not None and t.get("end") is not None
+        ]
+        if not clips and window:
+            clips = [("", float(window[0]), float(window[1]))]
+        framed = [
+            (
+                str(entry["target"]),
+                str(entry.get("channel")),
+                [
+                    (float(k[0]), float(k[1]), str(k[2]) if len(k) > 2 else "linear")
+                    for k in entry.get("keys") or ()
+                    if isinstance(k, (list, tuple)) and len(k) >= 2
+                ],
+            )
+            for entry in curves or ()
+            if isinstance(entry, dict) and entry.get("target")
+        ]
+        out: List[Dict[str, Any]] = []
+        for name, first, last in clips:
+            span = (last - first) / rate
+            for target, channel, keys in framed:
+                cut = self._needed(EffectKeys.cut([((t - first) / rate, v, i) for t, v, i in keys], span))
+                if cut:
+                    out.append(
+                        {
+                            "clip": name,
+                            "target": target,
+                            "channel": channel,
+                            "keys": [[round(t, 6) + 0.0, v, i] for t, v, i in cut],
+                        }
+                    )
+        return out
 
     def _rounded(self, value: Any, digits: int) -> Any:
         """*value* with every float rounded to *digits* places, containers
@@ -80,70 +125,92 @@ class _Visibility:
             return [self._rounded(v, digits) for v in value]
         return value
 
-    # ------------------------------------------------------------- the curves
-    def render_effect_curves(self, fbx: Any, bake_fps: Optional[float] = None) -> EffectCurves:
-        from pythontk.file_utils.mesh_convert.fbx_file import FbxFile
-
-        if not isinstance(fbx, FbxFile):
-            fbx = FbxFile.load(
-                str(fbx), decode_arrays=FbxFile.CURVE_ARRAYS, raw_payloads=False
-            )
-        transport = SceneRecords.TRANSPORT
-        proxies: Dict[str, Tuple[str, str]] = {}
-        for owner, name, value in fbx.user_property_items("Model"):
-            if name != transport.marker or not owner:
-                continue
-            try:
-                marked = bool(float(value[0] if isinstance(value, tuple) else value))
-            except (TypeError, ValueError, IndexError):
-                marked = bool(value)
-            parsed = transport.parse(owner)
-            if marked and parsed:
-                proxies[owner] = parsed
-        if not proxies:
-            return {}
-
-        rate = float(bake_fps or self._mc.CONVERSION_BAKE_FPS)
-        ticks_per_second = FbxFile.TICKS_PER_SECOND
-        zeros = {
-            take: self._clip_zero(first, rate, ticks_per_second)
-            for take, (first, _last) in fbx.take_ticks().items()
-        }
-        frame = 1.0 / float(fbx._fps() or rate)
-        keyed = fbx.take_keys(properties=("Lcl Scaling",))
-        samplers = None
+    # ------------------------------------------------------ the record's view
+    @staticmethod
+    def record_curves(
+        record: Optional[Dict[str, Any]], offsets: Optional[Dict[str, float]] = None
+    ) -> EffectCurves:
+        """A ``render_effects`` record's curves as the GLB writers take them:
+        ``{clip: {(target, channel): keys}}``, each key ``[seconds, value,
+        interpolation]`` -- shifted by *offsets*' seconds for its clip, where
+        the file's clip puts its t=0 before its take's start (FBX2glTF opens a
+        clip on its first key floored to its grid). The target is named as the
+        record names it; the writers join it to a node or a material
+        (``SceneRecords.TRANSPORT.join``)."""
+        shifts = {str(clip).lower(): float(seconds) for clip, seconds in (offsets or {}).items()}
         curves: EffectCurves = {}
-        for take, channels in keyed.items():
-            zero = zeros.get(take)
-            if zero is None:
+        for entry in (record or {}).get("curves") or ():
+            if not isinstance(entry, dict) or not entry.get("target"):
                 continue
-            for (label, _prop, component), keys in channels.items():
-                parsed = proxies.get(str(label).split("#", 1)[0])
-                if parsed is None or component != "d|X" or not keys:
-                    continue
-                absolute = [
-                    (int(t) / ticks_per_second, float(v), str(i)) for t, v, i in keys
-                ]
-                if any(i == "smooth" for _t, _v, i in absolute[:-1]):
-                    if samplers is None:
-                        samplers = fbx.take_samplers(properties=("Lcl Scaling",))
-                    sample = samplers[take][(label, _prop, component)]
-                    absolute = self._sampled(absolute, sample, frame, ticks_per_second)
-                by_target = curves.setdefault(take, {})
-                if parsed in by_target:
-                    logger.warning(
-                        "Render effects: two curve proxies carry %s's %s in %s "
-                        "-- the first is read.",
-                        *parsed,
-                        take,
-                    )
-                    continue
-                by_target[parsed] = [
-                    [round(t - zero, 9) + 0.0, round(v, 6) + 0.0, i]
-                    for t, v, i in absolute
-                ]
+            clip = str(entry.get("clip") or "")
+            shift = shifts.get(clip.lower(), 0.0)
+            keys = [
+                [round(float(k[0]) + shift, 9) + 0.0, float(k[1]), str(k[2])]
+                for k in entry.get("keys") or ()
+                if isinstance(k, (list, tuple)) and len(k) >= 3
+            ]
+            if keys:
+                curves.setdefault(clip, {})[(str(entry["target"]), str(entry.get("channel")))] = keys
         return curves
 
+    @staticmethod
+    def in_takes(curves: EffectCurves, takes: Iterable[str]) -> EffectCurves:
+        """*curves* under the names the file gives its *takes*: a clip is the
+        take of its name, matched ignoring case, and ``""`` (a file with no
+        shots) its one take. A clip that is none of them keeps its name."""
+        names = [str(take) for take in takes]
+        own = {name.lower(): name for name in reversed(names)}
+        if len(names) == 1:
+            own.setdefault("", names[0])
+        out: EffectCurves = {}
+        for clip in sorted(curves, key=lambda clip: clip not in names):  # the exact name's own first
+            placed = out.setdefault(clip if clip in names else own.get(clip.lower(), clip), {})
+            for key, keys in curves[clip].items():
+                placed.setdefault(key, keys)
+        return out
+
+    @staticmethod
+    def _clip_names(gltf: Dict[str, Any]) -> List[str]:
+        return [str(a.get("name") or "") for a in gltf.get("animations") or ()]
+
+    @staticmethod
+    def channels_view(record: Optional[Dict[str, Any]], curves: EffectCurves) -> Optional[Dict[str, Any]]:
+        """The per-target plan the GLB writers build from: each target
+        *curves* animate (in any clip) an entry naming the ``channels`` it
+        plays, its settings the *record*'s entry of its name -- an entry made
+        for a target with curves and no settings. ``None`` for no record."""
+        if not isinstance(record, dict):
+            return None
+        transport = SceneRecords.TRANSPORT
+
+        def settings(entry: Dict[str, Any]) -> Dict[str, Any]:
+            return {k: v for k, v in entry.items() if k != "channels"}
+
+        tracks = {
+            str(t["node"]): settings(t) for t in record.get("tracks") or () if isinstance(t, dict) and t.get("node")
+        }
+        materials = {
+            str(m["material"]): settings(m)
+            for m in record.get("materials") or ()
+            if isinstance(m, dict) and m.get("material")
+        }
+        for target, channel in (key for per_clip in curves.values() for key in per_clip):
+            if channel in transport.node_channels:
+                held = tracks.setdefault(target, {"node": target})
+            elif channel in transport.material_channels:
+                held = materials.setdefault(target, {"material": target})
+            else:
+                continue
+            named = held.setdefault("channels", [])
+            if channel not in named:
+                named.append(channel)
+        view = dict(record)
+        view["tracks"] = list(tracks.values())
+        if materials:
+            view["materials"] = list(materials.values())
+        return view
+
+    # ------------------------------------------------------------- the clips
     @staticmethod
     def _clip_zero(first: int, rate: float, ticks_per_second: int) -> float:
         """The instant, in seconds, a take's clip puts at t=0: its first key
@@ -156,50 +223,62 @@ class _Visibility:
             return (int(first) // int(grid)) * int(grid) / ticks_per_second
         return math.floor(int(first) / grid) * grid / ticks_per_second
 
-    @staticmethod
-    def _sampled(keys, sample, frame: float, ticks_per_second: int):
-        """*keys* with each cubic segment replaced by the curve's own values
-        at each of the file's frames inside it, read by *sample* (``ticks ->
-        value``), every key then linear: the pass's samplers are LINEAR, and a
-        chord between a cubic segment's ends is not the curve."""
-        out = []
-        for index, (time, value, interpolation) in enumerate(keys):
-            if interpolation != "smooth" or index + 1 >= len(keys):
-                last = index + 1 >= len(keys) and interpolation == "smooth"
-                out.append((time, value, "linear" if last else interpolation))
-                continue
-            out.append((time, value, "linear"))
-            following = keys[index + 1][0]
-            step = math.floor(time / frame + 1e-9) + 1
-            while step * frame < following - 1e-9:
-                at = step * frame
-                out.append(
-                    (at, float(sample(round(at * ticks_per_second))), "linear")
-                )
-                step += 1
-        return out
+    def record_clips(
+        self, gltf: Dict[str, Any], curves: EffectCurves
+    ) -> Tuple[EffectCurves, Dict[str, float]]:
+        """Each clip *curves* play in made a clip of *gltf*, and how long it
+        spans: a record states the takes it plays in, and a file written
+        without animation carries none of them (a still push the page plays
+        as one clip, a shot that holds still). A named clip the file lacks is
+        made, empty, in the record's order (``_Animation._synthesize_clips``);
+        a file's one take (``""``) is the file's one clip, made when it has
+        none. Each curve is pinned at both ends of its take, so its last key
+        is its take's end: that is the span a made clip is held to
+        (``_Animation._hold_take_spans``).
+
+        Returns:
+            *curves* under the names of the clips they play in
+            (:meth:`in_takes`), and ``{clip: seconds}`` for each clip made.
+        """
+        animation = self._mc._animation
+        have = self._clip_names(gltf)
+        curves = self.in_takes(curves, have)
+        named = [clip for clip in curves if clip]
+        made = [clip for clip in named if clip not in have]
+        if made:
+            animation._synthesize_clips(gltf, named)
+        if "" in curves and not gltf.get("animations"):
+            made.append(str(animation._synthesize_clips(gltf)[0]["name"]))
+        curves = self.in_takes(curves, self._clip_names(gltf))
+        spans = {
+            clip: max(keys[-1][0] for keys in curves.get(clip, {}).values())
+            for clip in made
+            if curves.get(clip)
+        }
+        return curves, spans
 
     # -------------------------------------------------------------- presence
     def apply_glb_visibility(
         self,
         glb: GlbTarget,
         curves: Optional[EffectCurves] = None,
-        carriers: Optional[Dict[Tuple[str, str], List[str]]] = None,
     ) -> Optional[Dict[str, Any]]:
         from pythontk.file_utils.mesh_convert.glb.fades import GlbFades
 
         with self._mc.open_glb(glb) as edit:
             gltf = edit.gltf
             record = self._mc.glb_record(gltf, SceneRecords.VISIBILITY)
+            if curves is None:
+                curves = self.record_curves(record)
+            curves = self.in_takes(curves or {}, self._clip_names(gltf))
+            record = self.channels_view(record, curves)
             if record is None or not curves:
                 return None
             animations = gltf.get("animations") or []
             nodes = gltf.get("nodes") or []
             paths = GlbFades._paths(gltf)
-            if carriers is None:
-                carriers = GlbFades.carriers(gltf)
             batch = _SamplerBatch()
-            planned: List[Tuple[Dict[str, Any], int, int, int]] = []
+            planned: List[Tuple[Dict[str, Any], int, int, int, int]] = []
             missing: Set[str] = set()
             tied: Set[str] = set()
             conflicted: Set[str] = set()
@@ -220,28 +299,18 @@ class _Visibility:
                     if not isinstance(track, dict) or not track.get("node"):
                         continue
                     node = str(track["node"])
-                    # The record names the node as its host does; its curves
-                    # go by the transport's name, and the node they play on is
-                    # their proxy's parent, else the one the name states
+                    # The record names the node as its host does, and the
+                    # node its curves play on is the one the name states
                     # (``SceneRecords.TRANSPORT.join``).
-                    joined = SceneRecords.TRANSPORT.target_name(node)
                     named = presence & set(track.get("channels") or ())
-                    visibility = per_clip.get((joined, "visibility")) if "visibility" in named else None
-                    opacity = per_clip.get((joined, "opacity")) if "opacity" in named else None
+                    visibility = per_clip.get((node, "visibility")) if "visibility" in named else None
+                    opacity = per_clip.get((node, "opacity")) if "opacity" in named else None
                     if not visibility and not opacity:
                         continue
-                    runs = GlbFades._both(
-                        GlbFades._stepped_runs(visibility) if visibility else [],
-                        GlbFades._positive_runs(opacity) if opacity else [],
-                    )
+                    runs = EffectKeys.presence(visibility, opacity)
                     if not runs or all(on for _t, on in runs):
                         continue  # present for the whole clip: the default
-                    indices, status = GlbFades._resolve(
-                        node,
-                        [c for c, curve in (("visibility", visibility), ("opacity", opacity)) if curve],
-                        carriers,
-                        paths,
-                    )
+                    indices, status = SceneRecords.TRANSPORT.join(node, paths)
                     if not indices:
                         (tied if status == "ambiguous" else missing).add(node)
                         continue
@@ -252,7 +321,7 @@ class _Visibility:
                     if tail > runs[-1][0]:
                         runs = runs + [(tail, runs[-1][1])]
                     times = [max(0.0, t) for t, _v in runs]
-                    placed = GlbFades._strictly_increasing(
+                    placed = EffectKeys.increasing(
                         list(zip(times, [v for _t, v in runs]))
                     )
                     for index in indices:
@@ -274,7 +343,8 @@ class _Visibility:
                         for _t, on in placed:
                             output.extend(float(base[axis]) * on for axis in range(3))
                         stamps = [t for t, _v in placed]
-                        planned.append((animation, index, batch.slot(stamps), batch.slot(output)))
+                        flags = batch.slot([1 if on else 0 for _t, on in placed], batch.UNSIGNED_BYTE)
+                        planned.append((animation, index, batch.slot(stamps), batch.slot(output), flags))
                         gated.add(node)
                         clips.add(clip)
             self._report_skips(missing, conflicted, baked, tied)
@@ -286,11 +356,33 @@ class _Visibility:
                     "nowhere to live -- presence not applied."
                 )
                 return None
-            for animation, index, in_slot, out_slot in planned:
+            # Each gate twice: a stepped scale, which every viewer plays, and
+            # KHR_node_visibility's own flag (a STEP channel of unsigned
+            # bytes, as KHR_animation_pointer requires of a bool), which a
+            # viewer that reads it plays without the scale.
+            for animation, index, in_slot, out_slot, flag_slot in planned:
                 sampler = batch.sampler(animation, in_slot, out_slot, "VEC3", "STEP")
-                animation.setdefault("channels", []).append(
-                    {"sampler": sampler, "target": {"node": index, "path": "scale"}}
+                flagged = batch.sampler(animation, in_slot, flag_slot, "SCALAR", "STEP")
+                node_extensions = nodes[index].setdefault("extensions", {})
+                node_extensions.setdefault(self.NODE_VISIBILITY, {"visible": True})
+                animation.setdefault("channels", []).extend(
+                    [
+                        {"sampler": sampler, "target": {"node": index, "path": "scale"}},
+                        {
+                            "sampler": flagged,
+                            "target": {
+                                "path": "pointer",
+                                "extensions": {
+                                    "KHR_animation_pointer": {
+                                        "pointer": f"/nodes/{index}/extensions/{self.NODE_VISIBILITY}/visible"
+                                    }
+                                },
+                            },
+                        },
+                    ]
                 )
+            used = gltf.setdefault("extensionsUsed", [])
+            used += [name for name in (self.NODE_VISIBILITY, "KHR_animation_pointer") if name not in used]
             edit.dirty = True
             logger.info(
                 "Visibility: %d node(s) gated across %d clip(s) via %d STEP scale "
@@ -308,10 +400,9 @@ class _Visibility:
         """Name every node that asked for a gate and did not get one."""
         if tied:
             logger.warning(
-                "Visibility: %d keyed node(s) name a node several nodes share, and "
-                "no curve proxy says which (%s) -- never guessed, no gate written. "
-                "Give each node its own name, or re-export so each curve rides "
-                "its node's proxy.",
+                "Visibility: %d keyed node(s) name a node several nodes share "
+                "(%s) -- never guessed, no gate written. Give each node its own "
+                "name.",
                 len(tied),
                 ", ".join(sorted(tied)),
             )
@@ -343,15 +434,18 @@ class _Visibility:
         self,
         glb: GlbTarget,
         curves: Optional[EffectCurves] = None,
-        carriers: Optional[Dict[Tuple[str, str], List[str]]] = None,
     ) -> Optional[Dict[str, Any]]:
         from pythontk.file_utils.mesh_convert.glb.fades import GlbFades
 
         with self._mc.open_glb(glb) as edit:
             record = self._mc.glb_record(edit.gltf, SceneRecords.VISIBILITY)
+            if curves is None:
+                curves = self.record_curves(record)
+            curves = self.in_takes(curves or {}, self._clip_names(edit.gltf))
+            record = self.channels_view(record, curves)
             if record is None or not curves:
                 return None
-            return GlbFades.apply_curves(edit, record, curves, carriers)
+            return GlbFades.apply_curves(edit, record, curves)
 
     # ---------------------------------------------------------------- preview
     def effect_preview_channels(
@@ -375,193 +469,50 @@ class _Visibility:
             raise ValueError("An effect preview needs at least one node.")
         if not fps or float(fps) <= 0:
             raise ValueError("An effect preview needs the rate its keys are quoted in.")
-        ramp = [
-            [round(float(frame) / float(fps), 9) + 0.0, float(value)]
-            for frame, value in keys
-        ]
+        ramp = [(float(frame) / float(fps), float(value), "linear") for frame, value in keys]
         if len(ramp) < 2:
             raise ValueError("An effect preview needs a ramp of at least two keys.")
+        ramp = EffectKeys.cut(ramp, max(t for t, _v, _i in ramp))
         tracks = []
         for name in names:
-            track: Dict[str, Any] = {"node": name, "channels": [channel]}
+            track: Dict[str, Any] = {"node": name}
             if spec.color_stops is not None:
                 for key, rgb in zip(spec.color_stops.keys, colors or ()):
                     if rgb is not None:
                         track[key] = [float(c) for c in list(rgb)[:3]]
-            tracks.append(track)
+            if len(track) > 1:
+                tracks.append(track)
+        curves = [
+            {"clip": "", "target": name, "channel": channel, "keys": [list(k) for k in ramp]}
+            for name in names
+        ]
         return {
-            SceneRecords.VISIBILITY.key: self._mc.build_visibility_tracks(tracks),
+            SceneRecords.VISIBILITY.key: self._mc.build_visibility_tracks(tracks, curves=curves),
             SceneRecords.SHOTS.key: None,
-            self.EFFECT_PREVIEW_KEY: {
-                "curves": [
-                    {"target": name, "channel": channel, "keys": ramp} for name in names
-                ]
-            },
         }
 
-    def effect_preview_curves(
-        self,
-        curves: Sequence[Dict[str, Any]],
-        start: float,
-        fps: float,
-        clips: Optional[Sequence[Dict[str, Any]]] = None,
-    ) -> Dict[str, Any]:
-        if not fps or float(fps) <= 0:
-            raise ValueError("Effect curves need the rate their frames are quoted in.")
-        rate = float(fps)
-        framed = [
-            (
-                str(entry["target"]),
-                str(entry.get("channel")),
-                [
-                    (float(k[0]), float(k[1]), str(k[2]) if len(k) > 2 else "linear")
-                    for k in entry.get("keys") or ()
-                    if isinstance(k, (list, tuple)) and len(k) >= 2
-                ],
-            )
-            for entry in curves or ()
-            if isinstance(entry, dict) and entry.get("target")
-        ]
-
-        def stated(origin: float, end: Optional[float]) -> List[Dict[str, Any]]:
-            out = []
-            for target, channel, keys in framed:
-                cut = self._windowed(
-                    [((t - origin) / rate, v, i) for t, v, i in keys], end
-                )
-                if cut:
-                    out.append(
-                        {
-                            "target": target,
-                            "channel": channel,
-                            "keys": [[round(t, 9) + 0.0, v, i] for t, v, i in cut],
-                        }
-                    )
-            return out
-
-        windows = [
-            (str(c["name"]), float(c["start"]), float(c["end"]))
-            for c in clips or ()
-            if isinstance(c, dict) and c.get("name") is not None
-            and c.get("start") is not None and c.get("end") is not None
-        ]
-        if windows:
-            if not framed:
-                return {}
-            # Every clip, whatever its curves do in it: a shot in which no
-            # effect moves still spans its shot (its duration, held).
-            per_clip = [
-                {
-                    "name": name,
-                    "duration": round((last - first) / rate, 9) + 0.0,
-                    "curves": stated(first, (last - first) / rate),
-                }
-                for name, first, last in windows
-            ]
-            return {self.EFFECT_PREVIEW_KEY: {"clips": per_clip}}
-        flat = stated(float(start), None)
-        return {self.EFFECT_PREVIEW_KEY: {"curves": flat}} if flat else {}
-
-    @staticmethod
-    def _value_at(keys: List[Tuple[float, float, str]], time: float) -> Tuple[float, str]:
-        """``(value, interpolation)`` the time-ordered *keys* hold at *time*:
-        the last key at or before it (ties: the later), its segment's
-        interpolation carried; a step's value held, else interpolated toward
-        the next key; the first key's value before it, the last's after."""
-        prev = None
-        for key in keys:
-            if key[0] <= time:
-                prev = key
-                continue
-            if prev is None:
-                return key[1], "linear"
-            if prev[2] == "step":
-                return prev[1], prev[2]
-            span = key[0] - prev[0]
-            return prev[1] + (key[1] - prev[1]) * (time - prev[0]) / span, prev[2]
-        return prev[1], prev[2]
-
     @classmethod
-    def _windowed(
-        cls, keys: List[Tuple[float, float, str]], end: Optional[float] = None
-    ) -> List[Tuple[float, float, str]]:
-        """*keys* (seconds, from the window's start) cut to ``[0, end]``.
+    def _needed(cls, keys: List[Tuple[float, float, str]]) -> List[Tuple[float, float, str]]:
+        """*keys* less each one the segments around it say without it: on the
+        line between its neighbors, or a held value held again. A host samples
+        an eased segment each frame, its straight stretches with it. A jump (two
+        keys at one time) and both ends stay; every value the curve plays is kept
+        to the record's own places (:attr:`VISIBILITY_TRACK_DIGITS`)."""
+        from pythontk.file_utils.mesh_convert.glb.key_reduction import GlbKeyReduction
 
-        A key before 0 gives way to one at 0 holding the curve's value there
-        (glTF has no time before 0). With an *end* -- a clip of a shot, which
-        spans its shot -- both ends are pinned at the value the curve holds
-        there, so the curve covers the clip whatever it keys inside it; with
-        none the curve keeps its own extent after 0, as an animated write's
-        one take carries it."""
-        keys = sorted(keys, key=lambda k: k[0])
-        if not keys:
-            return []
-        out = [k for k in keys if k[0] >= 0.0 and (end is None or k[0] <= end)]
-        pin = end is not None or keys[0][0] < 0.0
-        if pin and not (out and out[0][0] == 0.0):
-            out.insert(0, (0.0, *cls._value_at(keys, 0.0)))
-        if end is not None and out[-1][0] < end:
-            out.append((float(end), cls._value_at(keys, end)[0], "linear"))
-        return out
+        def kind(i: int) -> str:
+            return "jump" if keys[i + 1][0] == keys[i][0] else keys[i][2]
 
-    @staticmethod
-    def _curve_map(entries: Any) -> Dict[Tuple[str, str], List[List[Any]]]:
-        """An overlay's ``curves`` list as ``{(target, channel): keys}``, each
-        target by the transport's name (``SceneRecords.TRANSPORT.target_name``),
-        as the file's own curves are keyed: a host states it as it names it."""
-        curve_map: Dict[Tuple[str, str], List[List[Any]]] = {}
-        for entry in entries if isinstance(entries, list) else ():
-            if not isinstance(entry, dict) or not entry.get("target"):
-                continue
-            interpolation = str(entry.get("interpolation") or "linear")
-            keys = [
-                [float(k[0]), float(k[1]), str(k[2]) if len(k) > 2 else interpolation]
-                for k in entry.get("keys") or ()
-                if isinstance(k, (list, tuple)) and len(k) >= 2
-            ]
-            if keys:
-                target = SceneRecords.TRANSPORT.target_name(entry["target"])
-                curve_map[(target, str(entry.get("channel")))] = keys
-        return curve_map
-
-    def take_preview_curves(self, gltf: Dict[str, Any]) -> EffectCurves:
-        return self.take_preview(gltf)[0]
-
-    def take_preview(self, gltf: Dict[str, Any]) -> Tuple[EffectCurves, Dict[str, float]]:
-        """:meth:`take_preview_curves`, and ``{clip: seconds}`` each clip an
-        overlay states must span (its ``duration``) -- what the build holds a
-        clip to when nothing in it moves (``_Animation._hold_take_spans``);
-        ``{}`` for an overlay of curves alone."""
-        stated = self._mc.data_export_channel(gltf, self.EFFECT_PREVIEW_KEY)
-        if stated is None:
-            return {}, {}
-        self._mc._sidecar._drop_data_export_channel(gltf, self.EFFECT_PREVIEW_KEY)
-        if isinstance(stated, dict) and isinstance(stated.get("clips"), list):
-            named = [
-                clip
-                for clip in stated["clips"]
-                if isinstance(clip, dict) and clip.get("name") is not None
-            ]
-            per_clip = {
-                str(clip["name"]): curve_map
-                for clip in named
-                if (curve_map := self._curve_map(clip.get("curves")))
-            }
-            spans = {
-                str(clip["name"]): float(clip["duration"])
-                for clip in named
-                if isinstance(clip.get("duration"), (int, float)) and clip["duration"] > 0
-            }
-            names = list(dict.fromkeys(str(clip["name"]) for clip in named))
-            if names:
-                self._mc._animation._synthesize_clips(gltf, names)
-            return per_clip, spans
-        entries = stated.get("curves") if isinstance(stated, dict) else None
-        if not isinstance(entries, list):
-            logger.warning("Render effects: an unreadable preview was ignored.")
-            return {}, {}
-        curve_map = self._curve_map(entries)
-        if not curve_map:
-            return {}, {}
-        animations = gltf.get("animations") or self._mc._animation._synthesize_clips(gltf)
-        return {str(a.get("name") or ""): dict(curve_map) for a in animations}, {}
+        keep = {0, len(keys) - 1} if keys else set()
+        for how, run in itertools.groupby(range(len(keys) - 1), kind):
+            segments = list(run)
+            lo = segments[0]
+            span = keys[lo : segments[-1] + 2]
+            values = [(v,) for _t, v, _i in span]
+            if how == "linear":
+                tolerance = 10.0**-cls.VISIBILITY_TRACK_DIGITS
+                kept = GlbKeyReduction._keep_linear([t for t, _v, _i in span], values, False, tolerance)
+            else:
+                kept = GlbKeyReduction._keep_step(values) if how == "step" else range(len(span))
+            keep.update(lo + i for i in kept)
+        return [keys[i] for i in sorted(keep)]

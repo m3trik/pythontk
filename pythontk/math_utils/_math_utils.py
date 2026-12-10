@@ -1295,8 +1295,8 @@ class MathUtils(
             s (float): Parameter value.
 
         Returns:
-            (list) ``degree + 1`` basis values; they sum to 1 (partition of
-            unity) inside the domain.
+            (list) ``degree + 1`` basis values; they sum to 1 everywhere
+            inside the domain.
         """
         N = [1.0] + [0.0] * degree
         left = [0.0] * (degree + 1)
@@ -1961,8 +1961,9 @@ class MathUtils(
         A segment whose samples all sit within *flat_tolerance* of its start
         value is a hold: the two slopes facing into it are pinned to zero
         (so the hold never drifts) and the key's tangent is broken -- its
-        other side stays fitted.  Everywhere else a key's in and out slopes
-        are unified.  A key the samples cannot constrain (its neighbors are
+        other side stays fitted.  A gap in the samples (two kept neighbors well
+        past the usual step apart) is straight, pinned the same way to its own
+        slope.  Everywhere else a key's in and out slopes are unified.  A key the samples cannot constrain (its neighbors are
         adjacent samples) falls back to the sampled finite difference.
 
         Parameters:
@@ -2013,6 +2014,34 @@ class MathUtils(
         )
 
     @staticmethod
+    def fit_spans(
+        times: Sequence[float],
+        values: Sequence[float],
+        keep_indices: Sequence[int],
+        max_error: float,
+    ) -> Tuple[List[int], List[float], List[float]]:
+        """Put back the keys a curve was sampled from: one cubic per span.
+
+        For samples whose own keys are known (*keep_indices*), where
+        :meth:`reduce_samples` finds keys of its own. Each span between two of
+        them is fitted alone, so a tangent that breaks at a key, a straight run
+        and a hold come back as they were; a span no one cubic holds within
+        *max_error* is cut into the longest runs one does.
+
+        Parameters:
+            times: Sample times, ascending.
+            values: Sample values, same length.
+            keep_indices: The samples that are keys; the first and the last
+                always are.
+            max_error: Largest allowed |curve - sample|, in value units.
+
+        Returns:
+            ``(keep_indices, in_slopes, out_slopes)``, as :meth:`reduce_samples`'
+            and for :meth:`evaluate_hermite`.
+        """
+        return _MathCurveFitInternal.fit_spans(times, values, keep_indices, max_error)
+
+    @staticmethod
     def reduce_samples(
         times: Sequence[float],
         values: Sequence[float],
@@ -2033,6 +2062,9 @@ class MathUtils(
         animated parent) does not: measured 6% of amplitude on plain
         constraint bakes, 293 of 1063 curves over 5%. Refinement brings
         every curve inside the bound at the cost of a few keys each.
+
+        Where samples are missing (a bake's still frames, dropped), the curve is
+        the straight line between the two beside them, which both become keys.
 
         Parameters:
             times: Dense sample times, ascending.

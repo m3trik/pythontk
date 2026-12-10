@@ -53,7 +53,7 @@ class _AppLauncherInternal(object):
     def _loggable(cls, cmd) -> list:
         """*cmd* as a log may show it: the value after a flag that names a secret
         (``-password x``, ``--token=x``; :attr:`_SECRET_WORDS`) masked as ``***``.
-        A launcher passing a license on the command line (Unity's batch mode)
+        A launcher passing a license on the command line (an engine's batch mode)
         would otherwise leave it in every DEBUG log."""
         def secret(flag: str) -> bool:
             name = flag.lstrip("-").lower()

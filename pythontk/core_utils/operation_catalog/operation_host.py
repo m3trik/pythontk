@@ -5,7 +5,7 @@
 :class:`~pythontk.OperationCatalog` validates a call and decides dry run or
 live; an :class:`OperationHost` runs it. An entry whose ``host`` is unset runs
 in this Python process (:class:`PureOperationHost`). An entry naming an
-application (``"maya"``, ``"blender"``, ``"unity"``) runs through the host that
+application (by its key) runs through the host that
 application's library registers under the ``pythontk.operation_hosts``
 entry-point group. Such a runner's contract is to never reach an instance a
 person opened: it runs the call in an instance the tooling launched and owns

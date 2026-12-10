@@ -285,16 +285,20 @@ class _FbxMaterials:
         build's scratch folder. Copied by :meth:`apply_glb_materials` with
         each map's bytes taken from the FBX itself -- the deliverable's own
         copy, not whatever a disk holds under the name -- and, for a map it
-        does not embed, from the pack store (the packed image the export's
-        producer wrote: ``MaterialFamilies.packed_file``), then from
-        *search_dirs* (the host's live folders). Then
+        does not embed, as the delivery resolves a record's maps
+        (``MaterialFamilies.locate``): from the pack store (the packed image
+        the export's producer wrote), then from *search_dirs* (the host's
+        live folders), then from *fbx*'s own folder, where a plain export
+        leaves the maps it names, then from the path the export's statement
+        gives it (a map the scene keeps outside those folders). Then
         the record leaves the GLB's node extras: the GLB's materials are the
         record now, and a second account of them could only drift.
 
         Parameters:
             edit: The open GLB session.
             fbx: The FBX the GLB was converted from.
-            search_dirs: Where a map the FBX does not embed is looked for.
+            search_dirs: Where a map the FBX does not embed is looked for
+                before *fbx*'s own folder.
             read: The FBX's own materials' statements (:meth:`_read_statements`
                 of *fbx*), when a caller parsed it already; read here
                 otherwise.
@@ -303,7 +307,6 @@ class _FbxMaterials:
             ``(record, written)`` -- the record stated and
             :meth:`apply_glb_materials`' report.
         """
-        from pythontk.file_utils.mesh_convert.fbx_media import FbxMedia
         from pythontk.file_utils.temp_artifacts import TempArtifacts
 
         carried = self._readable(
@@ -320,21 +323,17 @@ class _FbxMaterials:
                 if name and MaterialFamilies.file_name(name) not in names:
                     names.append(MaterialFamilies.file_name(name))
         store = TempArtifacts("glb_material_maps", policy="scoped")
+        # Where the embedding pass looks too (``FbxMedia.embed_dependencies``):
+        # the caller's folders, then the file's own, where a plain export
+        # (no embedded media, no record) leaves the maps it names.
+        folders = [d for d in search_dirs if d]
+        folders.append(os.path.dirname(os.path.abspath(fbx)))
         try:
-            found = FbxMedia.extract(fbx, store.dir_path(), names) if names else {}
-            for name in names:
-                if name in found:
-                    continue
-                path = MaterialFamilies.packed_file(name) or next(
-                    (
-                        os.path.join(folder, name)
-                        for folder in search_dirs
-                        if folder and os.path.isfile(os.path.join(folder, name))
-                    ),
-                    None,
-                )
-                if path:
-                    found[name] = path
+            found = self._mc._media.taken(fbx, store.dir_path(), names) if names else {}
+            located, _missing, _twins = MaterialFamilies.locate(
+                [name for name in names if name not in found], folders
+            )
+            found.update(located)
             lookup = {name.casefold(): path for name, path in found.items()}
 
             def pack(

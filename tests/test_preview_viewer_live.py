@@ -188,7 +188,7 @@ export default function probe(viewer) {
       report.lights = [];
       viewer.scene.traverse((n) => {
         if (n.isLight) {
-          report.lights.push({ type: n.type, intensity: n.intensity });
+          report.lights.push({ type: n.type, intensity: n.intensity, visible: n.visible });
         }
       });
       // The session's environment, on the SCENE: it lights every un-baked
@@ -1287,14 +1287,34 @@ class TestPreviewViewerLive(unittest.TestCase):
         self.assertEqual(found["inShotB"]["description"], self.SHOT_B_DESCRIPTION)
         self.assertEqual(found["single"]["description"], self.SHOT_B_DESCRIPTION)
 
+    def test_a_shot_joins_its_clip_ignoring_case(self):
+        """A clip name is matched ignoring case, as the audio and render
+        effects records' clips are and a shot's clip is unique so: a file
+        whose takes are spelled in another case than its record's shots
+        (another producer's) still plays them as its sequence, each shot's
+        description read. Bug: the page matched the name exactly, as its
+        sounds did not. Fixed: 2026-12-08"""
+        path = self._shots_glb(described=True)
+        with ptk.MeshConvert.open_glb(path) as edit:
+            record = ptk.SceneRecords.glb_block(edit.gltf, ptk.SceneRecords.SHOTS)
+            for shot in record["shots"]:
+                shot["clip"] = shot["clip"].lower()
+            edit.dirty = True
+        found = self._load(path, probe=self._sequence_probe())
+
+        self.assertEqual(found["errors"], [])
+        self.assertEqual(found["labels"], ["FULL SEQUENCE  (2 shots)", "SHOT_A", "SHOT_B"])
+        self.assertEqual(found["inShotB"]["description"], self.SHOT_B_DESCRIPTION)
+        self.assertEqual(found["single"]["description"], self.SHOT_B_DESCRIPTION)
+
     def test_an_animation_off_push_offers_its_shots_as_an_animated_one_does(self):
         """Bug: a push with animation off of a scene with shots gave the page
         one ``Take 001`` -- no shot in the picker, no sequence -- where HEAD
         gave one clip per declared take. Fixed: 2026-11-07 -- the push states
-        one clip per take an animated write splits
-        (``MeshConvert.effect_preview_curves`` *clips*), each spanning its
-        shot, and the build makes them: a clip-less file (what such an FBX
-        converts to) built with that overlay offers the FULL SEQUENCE first,
+        one clip per take an animated write splits (the ``render_effects``
+        record's curves, per take), each spanning its shot, and the build
+        makes them: a clip-less file (what such an FBX converts to) whose
+        record states them offers the FULL SEQUENCE first,
         opens on SHOT_A, plays the shots in the record's order with each cut
         held one frame, and reads each shot's description by its clip -- as
         the animated shot deliverable above does."""
@@ -1367,8 +1387,7 @@ class TestPreviewViewerLive(unittest.TestCase):
         """What an animation-off push of two shots (SHOT_A frames 1-61, SHOT_B
         61-121 at :attr:`FPS`, each two seconds) builds: the converter's file
         has no clip -- the FBX had no take -- and its carrier holds the shot
-        record and a highlight on ``cube``; the push's overlay states the
-        cube's curve per take. Built through ``fbx_to_glb`` with the converter
+        record and a highlight on ``cube``, its curve stated per take. Built through ``fbx_to_glb`` with the converter
         stubbed to that file, so every pass after it is the real one."""
         gltf = {
             "asset": {"version": "2.0"},
@@ -1387,7 +1406,12 @@ class TestPreviewViewerLive(unittest.TestCase):
             ],
         }
         effects = ptk.MeshConvert.build_visibility_tracks(
-            [{"node": "cube", "channels": ["highlight"], "highlight_color": [1.0, 0.0, 0.0]}]
+            [{"node": "cube", "highlight_color": [1.0, 0.0, 0.0]}],
+            curves=ptk.MeshConvert.clip_effect_curves(
+                [{"target": "cube", "channel": "highlight", "keys": [[1, 0.0], [61, 1.0], [121, 0.0]]}],
+                [{"name": "SHOT_A", "start": 1, "end": 61}, {"name": "SHOT_B", "start": 61, "end": 121}],
+                self.FPS,
+            ),
         )
         gltf["nodes"][1]["extras"] = {
             "fromFBX": {
@@ -1401,12 +1425,6 @@ class TestPreviewViewerLive(unittest.TestCase):
             }
         }
         converted = self._write(gltf)
-        overlay = ptk.MeshConvert.effect_preview_curves(
-            [{"target": "cube", "channel": "highlight", "keys": [[1, 0.0], [61, 1.0], [121, 0.0]]}],
-            start=1,
-            fps=self.FPS,
-            clips=[{"name": "SHOT_A", "start": 1, "end": 61}, {"name": "SHOT_B", "start": 61, "end": 121}],
-        )
         src = self.temp.path(extension=".fbx")
         with open(src, "wb") as fh:
             fh.write(b"fbx")
@@ -1421,7 +1439,7 @@ class TestPreviewViewerLive(unittest.TestCase):
             ptk.MeshConvert, "resolve_binary", return_value="FBX2glTF"
         ), unittest.mock.patch("subprocess.run", side_effect=_run):
             return ptk.MeshConvert.fbx_to_glb(
-                src, overwrite=True, prompt=False, lightmaps=False, data_export=overlay
+                src, overwrite=True, prompt=False, lightmaps=False
             )
 
     def test_a_single_clip_readout_is_not_labelled(self):
@@ -2469,7 +2487,10 @@ class TestPreviewViewerLive(unittest.TestCase):
             gltf["accessors"].append(
                 {"bufferView": 3, "componentType": 5126, "count": 3, "type": "VEC2"}
             )
-        json_bytes = json.dumps(gltf).encode("utf-8")
+        # The records a fixture states in the root extras ride the
+        # data_export node, as a delivered GLB holds them (glb_dump): the
+        # root is a past version's place, which the page refuses.
+        json_bytes = json.dumps(ptk.SceneRecords.glb_dump(gltf)).encode("utf-8")
         json_bytes += b" " * ((4 - len(json_bytes) % 4) % 4)
         blob += b"\0" * ((4 - len(blob) % 4) % 4)
         total = 12 + 8 + len(json_bytes) + 8 + len(blob)
@@ -2703,10 +2724,12 @@ class TestPreviewViewerLive(unittest.TestCase):
         scripts=(),
         host=None,
         init=None,
+        touch=False,
     ):
         """Serve *glb*, open it in the real page, return the probe's findings.
 
         *init* is a script the page runs before its own (a device to emulate).
+        *touch* gives the page a touch screen (``page.touchscreen``).
 
         A list of files is published as the parts of one scene
         (``PreviewServer.publish_parts``).
@@ -2752,7 +2775,7 @@ class TestPreviewViewerLive(unittest.TestCase):
                     # a viewer bug rather than a missing device.
                     args=["--enable-unsafe-swiftshader"],
                 )
-                page = browser.new_page()
+                page = browser.new_page(has_touch=touch)
                 serve_cdn_from_cache(page)
                 if init:
                     page.add_init_script(init)
@@ -2980,8 +3003,9 @@ class TestPreviewViewerLive(unittest.TestCase):
 
     def test_a_retired_block_is_said_not_left_to_read_as_a_bad_bake(self):
         """A file published before its record was renamed carries the old
-        block key (``lightmap_web``): nothing reads it, and the load says so
-        in words -- never a silently unlit room. Added: 2026-10-24"""
+        block key (``lightmap_web``) in its root extras: nothing reads it, and
+        the load says so in words, as of every key of ours at the root
+        (``rootIssues``) -- never a silently unlit room. Added: 2026-10-24"""
         gltf = {
             "asset": {"version": "2.0"},
             "scenes": [{"nodes": [0]}],
@@ -2993,7 +3017,8 @@ class TestPreviewViewerLive(unittest.TestCase):
         found = self._load(self._write(gltf))
 
         self.assertIn(
-            "'lightmap_web' is a retired block -- re-export the file",
+            "the file states 'lightmap_web' in its root extras, where a GLB written before its "
+            "records rode the data_export node holds them -- export the delivery again",
             found["issueLine"] or "",
         )
 
@@ -3516,6 +3541,39 @@ class TestPreviewViewerLive(unittest.TestCase):
         ]
         self.assertEqual(keys, [], f"a baked scene kept a key light: {found['lights']}")
 
+    @staticmethod
+    def _with_a_light(glb):
+        """*glb* carrying a ``KHR_lights_punctual`` point light of its own."""
+        with ptk.MeshConvert.open_glb(glb) as edit:
+            gltf = edit.gltf
+            gltf.setdefault("extensionsUsed", []).append("KHR_lights_punctual")
+            gltf.setdefault("extensions", {})["KHR_lights_punctual"] = {
+                "lights": [{"name": "LAMP", "type": "point", "intensity": 5.0}]
+            }
+            gltf["nodes"].append({"name": "LAMP", "extensions": {"KHR_lights_punctual": {"light": 0}}})
+            gltf["scenes"][gltf.get("scene", 0)]["nodes"].append(len(gltf["nodes"]) - 1)
+            edit.dirty = True
+        return glb
+
+    def test_a_baked_scene_leaves_the_files_own_lights_OFF(self):
+        """A file carries the lights it was exported with, and a bake holds
+        their light already: lit again by them, a floor read 3x its baked
+        value (2026-10-16). Added: 2026-12-08 (a conversion stripped them)"""
+        found = self._load(self._with_a_light(self._lightmapped_glb()))
+        own = [light for light in found["lights"] if light["type"] == "PointLight"]
+        self.assertEqual([light["visible"] for light in own], [False], found["lights"])
+
+    def test_an_UNBAKED_scene_is_lit_by_its_own_lights_too(self):
+        """With no bake, the file's lights light it beside the key light.
+        Added: 2026-12-08"""
+        found = self._load(self._with_a_light(self._animated_glb()))
+        own = [light for light in found["lights"] if light["type"] == "PointLight"]
+        self.assertEqual([(light["visible"], light["intensity"] > 0) for light in own], [(True, True)], found["lights"])
+        self.assertTrue(
+            any(light["type"] == "DirectionalLight" and light["intensity"] > 0 for light in found["lights"]),
+            found["lights"],
+        )
+
     def test_an_UNBAKED_scene_keeps_its_key_light(self):
         """The other half, and the reason the gate cannot simply be removed:
         geometry carrying no bake has no lighting of its own."""
@@ -3792,14 +3850,19 @@ class TestPreviewViewerLive(unittest.TestCase):
                 [views, names],
             )
 
-        # The records a file holds (recordsOf, SceneRecords.glb_held's twin):
-        # its scene carrier's -- at the scene's root, a converter's RootNode
-        # standing for its children, never a module's under a group -- each
-        # parsed from its text, else the root's of a file written before; a
-        # handoff on the node is no record, so the root's handoff stands.
+        # The records a file holds (recordsOf, SceneRecords.glb_held's twin
+        # over the file's carriers): each its scene carrier's -- at the
+        # scene's root, a converter's RootNode standing for its children --
+        # parsed from its text, else a module's carrier's (one under a group,
+        # a namespace's, an import's numbered copy: the first in file order);
+        # a handoff on a node is no record. The root extras of a file written
+        # before the node held the records are read by no branch: rootIssues
+        # refuses them (rule 6), and glb_held reads its root only for an edit
+        # session's lifted records.
         records = ptk.SceneRecords.glb_records()
         shot = {"version": ptk.SceneRecords.SHOTS.version, "shots": []}
         lit = {"version": ptk.SceneRecords.LIGHTMAPS.version, "objects": []}
+        module_shot = dict(shot, shots=[{"clip": "module"}])
         handoff = {"version": 3, "instructions": "Read me."}
         docs = [
             {  # converted: RootNode's child, beside a module's grouped carrier
@@ -3808,7 +3871,9 @@ class TestPreviewViewerLive(unittest.TestCase):
                     {"name": "RootNode", "children": [1, 2]},
                     {"name": "Module", "children": [3]},
                     {"name": "data_export", "extras": {"animation": json.dumps(shot)}},
-                    {"name": "data_export", "extras": {"lightmaps": json.dumps(lit)}},
+                    {"name": "data_export", "extras": {
+                        "lightmaps": json.dumps(lit), "animation": json.dumps(module_shot),
+                    }},
                 ],
             },
             {  # native: the node over a released root copy, its handoff no record
@@ -3820,9 +3885,23 @@ class TestPreviewViewerLive(unittest.TestCase):
             },
             {"nodes": [{"name": "box"}], "extras": {"lightmaps": lit}},  # released
             {"nodes": [{"name": "NS:data_export", "extras": {"animation": json.dumps(shot)}}]},
+            {  # modules alone: the first in file order, under the root's copy
+                "nodes": [
+                    {"name": "data_export.001", "extras": {
+                        "animation": json.dumps(shot), "lightmaps": json.dumps(dict(lit, objects=[{}])),
+                        "handoff": json.dumps(handoff),
+                    }},
+                    {"name": "data_export1", "extras": {"animation": json.dumps(module_shot)}},
+                ],
+                "extras": {"lightmaps": lit},
+            },
         ]
         expected_records = [
-            {k: v for k, v in ptk.SceneRecords.glb_held(doc).items() if k in {s.key for s in records}}
+            {
+                k: v
+                for k, v in ptk.SceneRecords.glb_held({k: v for k, v in doc.items() if k != "extras"}).items()
+                if k in {s.key for s in records}
+            }
             for doc in docs
         ]
 
@@ -3841,18 +3920,59 @@ class TestPreviewViewerLive(unittest.TestCase):
                 [docs, [s.key for s in records]],
             )
 
+        # A block of another version is refused with a warning, as the guide
+        # says: never an error.
+        def stale(_server, page):
+            return page.evaluate(
+                """async () => {
+                  const m = await import(new URL('kernel/extras.js', document.baseURI).href);
+                  const r = await import(new URL('kernel/records.js', document.baseURI).href);
+                  const extras = { [r.SHOTS.key]: { version: r.SHOTS.version + 1 },
+                                   [r.LIGHTMAPS.key]: { version: 1 } };
+                  return m.staleBlocks(extras, r.RECORDS).map((issue) => issue.level);
+                }"""
+            )
+
+        # A file stating records of ours in its root extras (a record, a
+        # retired block, the note) is a past version: one warning, and none
+        # of it read (rule 6). Another tool's keys are no concern of the
+        # page's, one of our words among them that holds no versioned object
+        # as every block of ours does: the page warned of a vendor file's
+        # root 'animation'. Fixed: 2026-12-09
+        def past(_server, page):
+            return page.evaluate(
+                """async (docs) => {
+                  const m = await import(new URL('kernel/extras.js', document.baseURI).href);
+                  const r = await import(new URL('kernel/records.js', document.baseURI).href);
+                  const retired = { nodes: [], extras: { [r.RETIRED_BLOCK_KEYS[0]]: { version: 1 } } };
+                  const foreign = { nodes: [], extras: { author: 'another tool' } };
+                  const vendor = { nodes: [], extras: { animation: 'walk', audio: { tracks: [] }, handoff: 'notes' } };
+                  return [...docs, retired, foreign, vendor].map((doc) => m.rootIssues(doc).map((issue) => issue.level));
+                }""",
+                docs,
+            )
+
         found = self._load(
             self._lightmapped_glb(),
             then=lambda server, page: {
                 **resolve(server, page), "media": media(server, page), "held": held(server, page),
+                "stale": stale(server, page), "past": past(server, page),
             },
         )
         self.assertEqual([h["records"] for h in found["held"]], expected_records)
         self.assertEqual(
             expected_records,
-            [{"animation": shot}, {"animation": shot, "lightmaps": "not json"}, {"lightmaps": lit}, {}],
+            [
+                {"animation": shot, "lightmaps": lit},
+                {"animation": shot, "lightmaps": "not json"},
+                {},
+                {"animation": shot},
+                {"animation": shot, "lightmaps": dict(lit, objects=[{}])},
+            ],
         )
-        self.assertEqual(found["held"][1]["handoff"], handoff)
+        self.assertIsNone(found["held"][1]["handoff"])
+        self.assertEqual(found["stale"], ["warning"] * 2)
+        self.assertEqual(found["past"], [[], ["warning"], ["warning"], [], ["warning"], ["warning"], [], []])
         self.assertEqual(found["resolved"], expected)
         # The media join too: by file name on both sides, lower-cased, a tie
         # holding neither (GlbMedia.view).
@@ -3938,6 +4058,37 @@ class TestPreviewViewerLive(unittest.TestCase):
         self.assertEqual(
             issues.get("1 lightmap the file carries could not be read"),
             ["wall_Lightmap.exr"],
+            issues,
+        )
+        self.assertEqual(found["console_errors"], [], "a warning, not an error")
+
+    def test_a_map_whose_scale_is_not_finite_and_positive_is_refused_and_named(self):
+        """A picture of an HDR map times its view's ``extras.scale`` is the
+        map, the scale a finite positive number (``GlbMedia``): a view
+        stating zero or less, or no number, is refused as an unreadable map
+        and named, never drawn black or negative. A view stating none binds
+        at 1. Bug: the page took any finite scale. Fixed: 2026-12-08"""
+        stated = {"wall_Lightmap.exr": 0, "door_Lightmap.exr": -2.0, "lid_Lightmap.exr": "4"}
+
+        def spoil_the_scales(gltf):
+            media = ptk.SceneRecords.GLB_MEDIA
+            for name, scale in stated.items():
+                gltf["bufferViews"][media.view(gltf, name)]["extras"][media.scale] = scale
+
+        glb = self._rewire(
+            self._baked_room_glb(
+                [("floor", [0], "room_Lightmap.exr")]
+                + [(name.split("_")[0], [i + 1], name) for i, name in enumerate(stated)],
+                maps={name: 2 * self.BAKE_VALUE for name in stated},
+            ),
+            spoil_the_scales,
+        )
+        found = self._load(glb)
+        self.assertEqual(sorted(found["specs"]["lightmaps"]["unlit"]), ["door", "lid", "wall"])
+        issues = {i["text"]: i.get("names") for i in found["specs"]["issues"]}
+        self.assertEqual(
+            sorted(issues.get("3 lightmaps the file carries could not be read") or []),
+            sorted(stated),
             issues,
         )
         self.assertEqual(found["console_errors"], [], "a warning, not an error")
@@ -5179,6 +5330,173 @@ class TestPreviewViewerLive(unittest.TestCase):
         self.assertIn(["Clip descriptions", ""], found["items"])
         self.assertEqual(found["shown"], self.SHOT_B_DESCRIPTION)
 
+    #: What the page asks of Web Audio: each source started, and how many stopped.
+    HEARD_JS = """
+      window.__heard = [];
+      window.__stopped = 0;
+      const { start, stop } = AudioBufferSourceNode.prototype;
+      AudioBufferSourceNode.prototype.start = function (when, offset, duration) {
+        window.__heard.push({ offset, duration, length: this.buffer.duration });
+        return start.call(this, when, offset, duration);
+      };
+      AudioBufferSourceNode.prototype.stop = function () { window.__stopped += 1; return stop.call(this); };
+    """
+
+    def _sounding_glb(self, cues):
+        """The two-shot deliverable carrying one sound, ``knock.wav`` (two
+        seconds), as a delivery does, played by *cues*."""
+        import io
+        import wave
+
+        data = io.BytesIO()
+        with wave.open(data, "wb") as wav:
+            wav.setnchannels(1)
+            wav.setsampwidth(2)
+            wav.setframerate(8000)
+            wav.writeframes(struct.pack("<16000h", *(int(9000 * math.sin(i / 4)) for i in range(16000))))
+        path = self._shots_only_glb()
+        with ptk.MeshConvert.open_glb(path) as edit:
+            spec = ptk.SceneRecords.AUDIO
+            edit.gltf.setdefault("extras", {})[spec.key] = {"version": spec.version, "cues": cues}
+            (view,) = edit.append_bin_views(edit, [data.getvalue()])
+            edit.gltf["bufferViews"][view].update(name="knock.wav", extras={"mimeType": "audio/wav"})
+            edit.dirty = True
+        return path
+
+    def test_the_files_sounds_play_where_the_playhead_stands(self):
+        """A delivery's cues, off its ``audio`` record: the page was silent, and
+        a sound could be judged in the engine alone. A cue starts where the
+        playhead stands in it, ends with it, and is silent while paused, once
+        switched off, and in a clip that has none."""
+        cue = {"clip": "shot_b", "sound": "knock.wav", "time": 0.5, "offset": 0.25, "stop": 1.75}
+
+        def drive(server, page):
+            at = "(seconds) => { window.__api.setPlaying(false); window.__api.poseAt(seconds); window.__api.setPlaying(true); }"
+            sounding = "() => window.__api.sounds.playing.length === 1"
+            quiet = "() => window.__api.sounds.playing.length === 0"
+            found = {"items": self._menu_items(page, "View")}  # a press: the page may sound
+            page.evaluate("() => window.__api.playClip('SHOT_A')")
+            page.evaluate(at, 0.8)
+            page.wait_for_timeout(300)
+            found["other"] = page.evaluate("() => window.__heard.length")
+            page.evaluate("() => window.__api.playClip('SHOT_B')")
+            page.evaluate(at, 1.0)
+            page.wait_for_function(sounding, timeout=30_000)
+            found["joined"] = page.evaluate("() => window.__heard.at(-1)")
+            page.evaluate("() => window.__api.setPlaying(false)")
+            page.wait_for_function(quiet, timeout=30_000)
+            found["stopped"] = page.evaluate("() => window.__stopped")
+            page.evaluate(at, 0.2)  # plays into the cue, and out of it
+            page.wait_for_function(sounding, timeout=30_000)
+            found["reached"] = page.evaluate("() => window.__heard.at(-1)")
+            page.wait_for_function(quiet, timeout=30_000)
+            self._press(page, "View", "Sounds")
+            page.keyboard.press("Escape")
+            heard = page.evaluate("() => window.__heard.length")
+            page.evaluate(at, 1.0)
+            page.wait_for_timeout(300)
+            found["off"] = page.evaluate("() => window.__heard.length") - heard
+            return found
+
+        found = self._load(self._sounding_glb([cue]), then=drive, init=self.HEARD_JS)
+        self.assertEqual(found["console_errors"], [])
+        self.assertIn(["Sounds", ""], found["items"])
+        self.assertEqual((found["other"], found["off"]), (0, 0))
+        self.assertGreaterEqual(found["stopped"], 1)
+        joined, reached = found["joined"], found["reached"]
+        self.assertAlmostEqual(joined["length"], 2.0, places=2)
+        self.assertAlmostEqual(joined["offset"], 0.75, delta=0.2)
+        self.assertAlmostEqual(reached["offset"], 0.25, delta=0.2)
+        for start in (joined, reached):  # each to the cue's stop
+            self.assertAlmostEqual(start["offset"] + start["duration"], 0.25 + 1.25, places=5)
+
+    def test_a_sound_the_file_lacks_is_an_issue_of_the_load(self):
+        cue = {"clip": "SHOT_B", "sound": "gone.wav", "time": 0.0, "offset": 0.0, "stop": 1.0}
+        found = self._load(
+            self._sounding_glb([cue]),
+            then=lambda server, page: {
+                "issues": page.evaluate("() => window.__api.specs.issues.map((i) => i.text)"),
+                "items": self._menu_items(page, "View"),
+            },
+        )
+        self.assertTrue(any("gone.wav" in text for text in found["issues"]), found["issues"])
+        self.assertNotIn(["Sounds", ""], found["items"])
+
+    def test_the_parts_of_a_scene_sound_each_cue_once(self):
+        """The ``audio`` record is the timeline's, shipped whole by every
+        write (never ``RecordSpec.export_scoped``), so each part of one scene
+        carries the same cues: the page sounded each cue once per part, two
+        voices of one sound, and said a sound no part carries once per part.
+        Fixed: 2026-12-09"""
+        cue = {"clip": "shot_b", "sound": "knock.wav", "time": 0.5, "offset": 0.25, "stop": 1.75}
+        gone = {"clip": "shot_b", "sound": "gone.wav", "time": 0.0, "offset": 0.0, "stop": 1.0}
+
+        def drive(server, page):
+            self._menu_items(page, "View")  # a press: the page may sound
+            page.evaluate("() => window.__api.playClip('SHOT_B')")
+            page.evaluate(
+                "() => { const api = window.__api; api.setPlaying(false); api.poseAt(1.0); api.setPlaying(true); }"
+            )
+            # The voices of the first frame that sounds: every copy of a cue
+            # starts in that one frame.
+            voices = page.wait_for_function(
+                "() => window.__api.sounds.playing.length", timeout=30_000
+            ).json_value()
+            issues = page.evaluate("() => window.__api.specs.issues.map((i) => i.text)")
+            return {"voices": voices, "issues": issues}
+
+        parts = [self._sounding_glb([cue, gone]) for _ in range(2)]
+        found = self._load(parts, then=drive, init=self.HEARD_JS)
+        self.assertEqual([e for e in found["console_errors"] if "gone.wav" not in e], [])
+        self.assertEqual(found["voices"], 1, "a cue sounded once per part")
+        self.assertEqual(sum("gone.wav" in text for text in found["issues"]), 1, found["issues"])
+
+    #: The browser's rule for when a page may sound, made exact: a context
+    #: stays suspended until resumed inside an activation-triggering input
+    #: event (the HTML standard's list: a keydown, a mousedown, a mouse's
+    #: pointerdown, any other pointer's pointerup, a touchend). The browser's
+    #: own policy cannot tell a tap's landing from its lift here: the test's
+    #: ``page.evaluate`` calls count as gestures to it.
+    GATED_AUDIO_JS = """
+      const Real = window.AudioContext;
+      const triggers = (e) => Boolean(e && e.isTrusted) && (
+        e.type === 'keydown' || e.type === 'mousedown' || e.type === 'touchend'
+        || (e.type === 'pointerdown' && e.pointerType === 'mouse')
+        || (e.type === 'pointerup' && e.pointerType !== 'mouse'));
+      window.AudioContext = class extends Real {
+        #allowed = false;
+        get state() { return this.#allowed ? super.state : 'suspended'; }
+        resume() {
+          if (triggers(window.event)) this.#allowed = true;
+          return super.resume();
+        }
+      };
+    """
+
+    def test_a_touch_screens_first_tap_wakes_the_sounds(self):
+        """A touch activates a page as it lifts (pointerup, touchend), never
+        as it lands: the page woke its sounds on a press alone, so a phone's
+        first tap left them silent until a second. Fixed: 2026-12-09"""
+        from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
+
+        cue = {"clip": "shot_b", "sound": "knock.wav", "time": 0.5, "offset": 0.25, "stop": 1.75}
+
+        def drive(server, page):
+            page.touchscreen.tap(5, 300)  # the canvas
+            page.evaluate("() => window.__api.playClip('SHOT_B')")
+            page.evaluate(
+                "() => { const api = window.__api; api.setPlaying(false); api.poseAt(0.6); api.setPlaying(true); }"
+            )
+            try:
+                page.wait_for_function("() => window.__api.sounds.playing.length > 0", timeout=15_000)
+            except PlaywrightTimeoutError:
+                return {"sounded": False}
+            return {"sounded": True}
+
+        found = self._load(self._sounding_glb([cue]), then=drive, init=self.GATED_AUDIO_JS, touch=True)
+        self.assertEqual(found["console_errors"], [])
+        self.assertTrue(found["sounded"], "one tap left the sounds asleep")
+
     def test_the_probes_capture_point_and_box_are_drawn_on_request(self):
         """Where the bake put its probe, over the model: the check that it can
         see the room. Drawn in the model's frame but never part of the model
@@ -5530,7 +5848,11 @@ class TestPreviewViewerLive(unittest.TestCase):
                 "version": ptk.SceneRecords.VISIBILITY.version,
                 # Visibility is constant-ON, so no gate is written and the only
                 # thing moving the material is the curve under test.
-                "tracks": [{"node": "FADER", "channels": ["visibility", "opacity"]}],
+                "curves": self._curve_rows(
+                    ("FADER", "visibility", [[0.0, 1.0, "step"], [2.0, 1.0, "step"]]),
+                    ("FADER", "opacity", [[0.0, 0.0, "linear"], [2.0, 1.0, "linear"]]),
+                ),
+                "tracks": [],
             },
         }
         gltf["nodes"][2]["extras"] = {
@@ -5542,18 +5864,11 @@ class TestPreviewViewerLive(unittest.TestCase):
             }
         }
         path = self._write(gltf)
-        # The real post-conversion chain, in its real order, over the curves
-        # the FBX's proxies carry (``MeshConvert.render_effect_curves``): the
-        # gate, then the fade, then the manifest. What the page loads is what
-        # the exporter ships.
-        curves = {
-            "SHOT": {
-                ("FADER", "visibility"): [[0.0, 1.0, "step"], [2.0, 1.0, "step"]],
-                ("FADER", "opacity"): [[0.0, 0.0, "linear"], [2.0, 1.0, "linear"]],
-            }
-        }
-        ptk.MeshConvert.apply_glb_visibility(path, curves=curves)
-        ptk.MeshConvert.apply_glb_fades(path, curves=curves)
+        # The real post-conversion chain, in its real order, over the record's
+        # curves: the gate, then the fade, then the manifest. What the page
+        # loads is what the exporter ships.
+        ptk.MeshConvert.apply_glb_visibility(path)
+        ptk.MeshConvert.apply_glb_fades(path)
         ptk.MeshConvert.apply_glb_animations(path)
         if legacy:
             with ptk.MeshConvert.open_glb(path) as session:
@@ -5646,6 +5961,15 @@ export default function probe(viewer) {
 }
 """
 
+    @staticmethod
+    def _curve_rows(*rows):
+        """``render_effects`` curves in the fixtures' one take, ``SHOT``, of
+        each ``(target, channel, keys)``."""
+        return [
+            {"clip": "SHOT", "target": target, "channel": channel, "keys": keys}
+            for target, channel, keys in rows
+        ]
+
     def _highlighted_glb(self, mapped=False):
         """One node on a shared material, named by a HIGHLIGHT ramp only.
 
@@ -5683,22 +6007,21 @@ export default function probe(viewer) {
                 }
             ],
         }
+        curve = (
+            [[0.0, 0.0, "linear"], [0.5, 0.0, "linear"], [1.0, 1.0, "linear"], [1.5, 0.0, "linear"], [2.0, 0.0, "linear"]]
+            if mapped
+            else [[0.0, 0.0, "linear"], [2.0, 1.0, "linear"]]
+        )
         channels = {
             "animation": {
                 "version": ptk.SceneRecords.SHOTS.version,
                 "fps": self.FPS,
                 "shots": [{"clip": "SHOT"}],
             },
-            "render_effects": {
-                "version": ptk.SceneRecords.VISIBILITY.version,
-                "tracks": [
-                    {
-                        "node": "GLOWER",
-                        "channels": ["highlight"],
-                        "highlight_color": [0.2, 0.5, 1.0],
-                    }
-                ],
-            },
+            "render_effects": ptk.MeshConvert.build_visibility_tracks(
+                [{"node": "GLOWER", "highlight_color": [0.2, 0.5, 1.0]}],
+                curves=self._curve_rows(("GLOWER", "highlight", curve)),
+            ),
         }
         gltf["nodes"][2]["extras"] = {
             "fromFBX": {
@@ -5717,14 +6040,8 @@ export default function probe(viewer) {
             gltf["images"] = [{"uri": _PNG_PIXEL}]
             gltf["meshes"][0]["primitives"][0]["attributes"]["TEXCOORD_0"] = 3
         path = self._write(gltf, uvs=mapped)
-        curve = (
-            [[0.0, 0.0, "linear"], [0.5, 0.0, "linear"], [1.0, 1.0, "linear"], [1.5, 0.0, "linear"], [2.0, 0.0, "linear"]]
-            if mapped
-            else [[0.0, 0.0, "linear"], [2.0, 1.0, "linear"]]
-        )
-        curves = {"SHOT": {("GLOWER", "highlight"): curve}}
-        ptk.MeshConvert.apply_glb_visibility(path, curves=curves)
-        ptk.MeshConvert.apply_glb_fades(path, curves=curves)
+        ptk.MeshConvert.apply_glb_visibility(path)
+        ptk.MeshConvert.apply_glb_fades(path)
         ptk.MeshConvert.apply_glb_animations(path)
         return path
 
@@ -5785,9 +6102,9 @@ export default function probe(viewer) {
         plain material beside its base ``glowMat``, the copy's emission a
         ``render_effects`` material entry whose weight rises 0 -> 1 over the
         clip (exactly ``clip_time / 2``), the colour (0.2, 0.5, 1.0) at
-        strength 1 -- or *entry* and its *curves*. Built through the GLB pass
-        from the curves, as a file's proxies carry them -- never a
-        hand-written channel."""
+        strength 1 -- or *entry* and its *curves* (``{channel: keys}``). Built
+        through the GLB pass from the record's curves -- never a hand-written
+        channel."""
         gltf = {
             "asset": {"version": "2.0"},
             "scenes": [{"nodes": [0, 1, 2]}],
@@ -5829,11 +6146,18 @@ export default function probe(viewer) {
                     entry
                     or {
                         "material": "glowMat_signal",
-                        "channels": ["emission"],
                         "emission_color": [0.2, 0.5, 1.0],
                         "emission_strength": 1.0,
                     }
                 ],
+                self._curve_rows(
+                    *(
+                        ("glowMat_signal", channel, keys)
+                        for channel, keys in (
+                            curves or {"emission": [[0.0, 0.0, "linear"], [2.0, 1.0, "linear"]]}
+                        ).items()
+                    )
+                ),
             ),
         }
         gltf["nodes"][2]["extras"] = {
@@ -5845,9 +6169,8 @@ export default function probe(viewer) {
             }
         }
         path = self._write(gltf)
-        curves = curves or {"SHOT": {("glowMat_signal", "emission"): [[0.0, 0.0, "linear"], [2.0, 1.0, "linear"]]}}
-        ptk.MeshConvert.apply_glb_visibility(path, curves=curves)
-        ptk.MeshConvert.apply_glb_fades(path, curves=curves)
+        ptk.MeshConvert.apply_glb_visibility(path)
+        ptk.MeshConvert.apply_glb_fades(path)
         ptk.MeshConvert.apply_glb_animations(path)
         return path
 
@@ -5894,7 +6217,6 @@ export default function probe(viewer) {
         s = "step"
         entry = {
             "material": "glowMat_signal",
-            "channels": ["emission", "tint_r", "tint_g", "tint_b"],
             "emission_color": [1.0, 1.0, 1.0],
             "emission_strength": 1.0,
             "tint": [1.0, 1.0, 1.0],
@@ -5905,8 +6227,7 @@ export default function probe(viewer) {
             "tint_g": [[0.0, 1.0, s], [0.5, 1.0, s], [1.5, 0.5, s]],
             "tint_b": [[0.0, 1.0, s], [0.5, 0.0, s], [1.5, 0.0, s]],
         }
-        curves = {"SHOT": {("glowMat_signal", c): k for c, k in keys.items()}}
-        found = self._load(self._grouped_glb(entry, curves), probe=probe)
+        found = self._load(self._grouped_glb(entry, keys), probe=probe)
 
         self.assertEqual(found["errors"], [])
         samples = {round(s_["t"], 3): s_ for s_ in found["samples"]}
@@ -5948,7 +6269,6 @@ export default function probe(viewer) {
         s = "step"
         entry = {
             "material": "glowMat_signal",
-            "channels": ["emission", "tint_r", "tint_g", "tint_b"],
             "emission_color": [1.0, 1.0, 1.0],
             "emission_strength": 1.0,
             "tint": [1.0, 1.0, 1.0],
@@ -5963,8 +6283,7 @@ export default function probe(viewer) {
             "tint_g": [[0.0, 1.0, s], [0.5, 1.0, s]],
             "tint_b": [[0.0, 1.0, s], [0.5, 0.0, s]],
         }
-        curves = {"SHOT": {("glowMat_signal", c): k for c, k in keys.items()}}
-        path = self._grouped_glb(entry, curves)
+        path = self._grouped_glb(entry, keys)
         # In the root extras, where a delivery's record-carry pass puts it.
         with ptk.MeshConvert.open_glb(path) as edit:
             edit.gltf.setdefault("extras", {})[ptk.SceneRecords.VISIBILITY.key] = (
@@ -5983,6 +6302,97 @@ export default function probe(viewer) {
         for got, value in zip(lit["colour"], [0.0, 1.0, 0.0]):
             self.assertAlmostEqual(got, value, places=3)
         self.assertGreaterEqual(lit["pixels"], 8 - 0.01, "never under MIN_PIXELS across")
+
+    def test_the_page_never_guesses_a_tie_of_names(self):
+        """``kernel/start.js`` took the first node of the start name's leaf,
+        and ``kernel/indicators.js`` every material of an indicator's leaf:
+        each joined a tie the format's rule never guesses. Both read
+        ``kernel/resolve.js``'s ladder (``resolveName``), held here to
+        ``NodeNames.resolve``'s answers. Fixed: 2026-12-09
+
+        And a tie is the load's issue, never the console's alone: the parts
+        of one scene that each ship the start camera started no view, the
+        warning line silent. Fixed: 2026-12-09"""
+        from pythontk.core_utils.engines.scene_export.scene_records import NodeNames
+
+        names = ["user_pos", "a:cam", "b:cam", "c:solo", "twin", "twin"]
+        queries = ["user_pos", "cam", "x:solo", "solo", "a:cam", "twin", "gone", ""]
+        by_name, leaf_index = {}, {}
+        for i, name in enumerate(names):
+            by_name.setdefault(name, []).append(i)
+        for name in by_name:
+            leaf_index.setdefault(name.rsplit(":", 1)[-1], []).append(name)
+        expected = [list(NodeNames.resolve(q, by_name, leaf_index)[:2]) for q in queries]
+        states = [
+            {"name": "off", "tint": [1.0, 1.0, 1.0], "weight": 0.0},
+            {"name": "on", "tint": [0.0, 1.0, 0.0], "weight": 1.0},
+        ]
+        indicator = {"emission_color": [1.0, 1.0, 1.0], "emission_strength": 1.0, "tint": [1.0, 1.0, 1.0], "states": states}
+        record = ptk.MeshConvert.build_visibility_tracks(
+            [], [dict(indicator, material="Glow"), dict(indicator, material="Lamp")]
+        )
+
+        def probe(_server, page):
+            return page.evaluate(
+                """async ([names, queries, key, record]) => {
+                  const url = (path) => new URL(path, document.baseURI).href;
+                  const r = await import(url('kernel/resolve.js'));
+                  const s = await import(url('kernel/start.js'));
+                  const m = await import(url('kernel/model.js'));
+                  const ind = await import(url('kernel/indicators.js'));
+                  const THREE = await import('three');
+                  const issue = (i) => [i.text, i.names || []];
+                  const loaded = window.__api.specs.issues.map(issue);
+                  const index = r.indexNames(names.map((name, i) => ({ name, i })), (item) => item.name);
+                  const ladder = queries.map((q) => {
+                    const found = r.resolveName(index, q);
+                    return [found.nodes ? found.nodes.map((item) => item.i) : null, found.status];
+                  });
+                  const starts = ['a:probe_start', 'b:probe_start'].map((name) => {
+                    const node = new THREE.Object3D();
+                    node.userData.name = name;
+                    m.current.add(node);
+                    return node;
+                  });
+                  const start = () => {
+                    s.setStartName(null);
+                    s.setStartName('probe_start');
+                    return s.startNode ? s.startNode.userData.name : null;
+                  };
+                  const tied = start();
+                  starts[1].removeFromParent();
+                  const alone = start();
+                  starts[0].removeFromParent();
+                  const scene = new THREE.Group();
+                  for (const name of ['A:Glow', 'B:Glow', 'C:Lamp']) {
+                    const mesh = new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshStandardMaterial({ name }));
+                    mesh.name = name;
+                    scene.add(mesh);
+                  }
+                  const json = { scenes: [{ nodes: [0] }], nodes: [{ name: 'data_export', extras: { [key]: JSON.stringify(record) } }] };
+                  const holder = new THREE.Group();
+                  const issues = [];
+                  ind.setupIndicators([{ gltf: { scene, parser: { json } } }], holder, issues);
+                  const cards = holder.children.map((card) => card.name).sort();
+                  ind.clearIndicators();
+                  return { ladder, tied, alone, cards, loaded, unglowing: issues.map(issue) };
+                }""",
+                [names, queries, ptk.SceneRecords.VISIBILITY.key, record],
+            )
+
+        # Two parts, each shipping the start camera: names are unique only
+        # within a file, so nothing tells the two apart.
+        found = self._load([self._camera_only_glb(), self._camera_only_glb()], then=probe)
+        self.assertEqual(found["ladder"], expected)
+        self.assertIsNone(found["tied"], "two start nodes of the leaf: none")
+        self.assertEqual(found["alone"], "a:probe_start", "the one of the leaf")
+        self.assertEqual(found["cards"], ["C:Lamp glow"], "Glow's leaf names two materials: neither")
+        self.assertEqual(
+            [names for text, names in found["loaded"] if text.startswith("no view starts at user_pos")],
+            [["camera_only.glb: user_pos", "camera_only (2).glb: user_pos"]],
+            found["loaded"],
+        )
+        self.assertEqual([names for _text, names in found["unglowing"]], [["Glow"]], found["unglowing"])
 
     def test_an_authored_highlight_drives_the_materials_emissive(self):
         """The second channel of the pointer table plays like the first.
@@ -6408,7 +6818,7 @@ export default function probe(viewer) {
     # headset, but the rig's behavior is all in that step, on plain values.
     # One page serves every scenario (`_locomotion`), the rig reset between.
 
-    def _walkable_glb(self, start=False):
+    def _walkable_glb(self, start=False, moved=False):
         """A floor to walk on, a 0.3 m step, a 1 m ledge and a wall facing +z.
 
         Authored away from the origin and off the floor (every point shifted
@@ -6417,11 +6827,17 @@ export default function probe(viewer) {
 
         *start* adds the nodes a view starts at, as the DCCs deliver them: a
         camera ``user_pos`` 1.6 m above the platform, looking back along -x
-        and 20 degrees down, its clip planes in the wrong units the way a
-        Blender one arrives; and, under a group, a namespaced
+        and 20 degrees down, its clip planes ones no view of this
+        model would open with; and, under a group, a namespaced
         ``set:spawn_empty`` on the floor the way a Blender Empty arrives --
         turned -90 degrees about x and scaled 100, so its -z points down and
         its +y, Blender's forward, along its heading of -45 degrees.
+
+        *moved* holds the ``user_pos`` camera as the FBX conversion holds one
+        whose node has a child (``_Fbx2Gltf._hold_cameras``): the node keeps
+        its rest with the turn taken off, the camera rides
+        ``user_pos_camera``, turned, the same view; and a camera child named
+        past that (``user_pos_camera_lens``), listed first, looks elsewhere.
         """
 
         def facing_z(x0, x1, y0, y1, z):
@@ -6471,9 +6887,21 @@ export default function probe(viewer) {
                 },
             ]
             gltf["scenes"][0]["nodes"] += [first, first + 1]
-        return self._pack_glb(
-            gltf, blob, "walkable_start.glb" if start else "walkable.glb"
-        )
+        if moved:
+            from pythontk.file_utils.mesh_convert._fbx2gltf import _Fbx2Gltf
+            from pythontk.math_utils.quaternion import Quaternion
+
+            node, turn = gltf["nodes"][first], _Fbx2Gltf.CAMERA_TURN
+            back = Quaternion.conjugate(turn)
+            node["rotation"] = list(Quaternion.multiply(node["rotation"], back))
+            held, count = node.pop("camera"), len(gltf["nodes"])
+            node["children"] = [count, count + 1]
+            gltf["nodes"] += [
+                {"name": f"user_pos{_Fbx2Gltf.CAMERA_SUFFIX}_lens", "camera": held, "translation": [0, 0, -2]},
+                {"name": f"user_pos{_Fbx2Gltf.CAMERA_SUFFIX}", "camera": held, "rotation": list(turn)},
+            ]
+        name = "walkable_moved.glb" if moved else "walkable_start.glb"
+        return self._pack_glb(gltf, blob, name if start else "walkable.glb")
 
     @staticmethod
     def _parts_gltf(parts, shift=(0.0, 0.0, 0.0)):
@@ -6520,7 +6948,8 @@ export default function probe(viewer) {
         """
         if blob:
             gltf["buffers"] = [{"byteLength": len(blob)}]
-        json_bytes = json.dumps(gltf).encode("utf-8")
+        # As _write: the records ride the data_export node (glb_dump).
+        json_bytes = json.dumps(ptk.SceneRecords.glb_dump(gltf)).encode("utf-8")
         json_bytes += b" " * ((4 - len(json_bytes) % 4) % 4)
         blob += b"\0" * ((4 - len(blob) % 4) % 4)
         chunks = struct.pack("<I4s", len(json_bytes), b"JSON") + json_bytes
@@ -6878,6 +7307,29 @@ export default function probe(viewer) {
         self.assertAlmostEqual(
             math.atan2(-facing[0], -facing[2]), math.pi / 2, places=6
         )
+
+    def test_a_start_camera_on_a_child_of_its_own_is_the_start(self):
+        """A start camera whose node holds a child rides a turned child of
+        its own, ``<node>_camera`` (the FBX conversion's): the desktop view
+        opens through it and a session faces where it looks, as with the
+        camera on its node; a camera child of another name is no start.
+        Before, the start was the plain node: the view framed the whole
+        model and a session faced 90 degrees off. Added: 2026-12-09"""
+        found = self._load(
+            self._walkable_glb(start=True, moved=True),
+            then=lambda server, page: {"first": page.evaluate(START_JS)},
+        )
+        desktop, start = found["first"]["desktop"], found["first"]["start"]
+
+        self.assertEqual(found["console_errors"], [])
+        for got, want in zip(desktop["position"], (3, 1.9, 0)):
+            self.assertAlmostEqual(got, want, places=4)
+        down = math.radians(20)
+        for got, want in zip(desktop["look"], (-math.cos(down), -math.sin(down), 0)):
+            self.assertAlmostEqual(got, want, places=4)
+        for got, want in zip(start["point"], (3, 0.3, 0)):
+            self.assertAlmostEqual(got, want, places=5)
+        self.assertAlmostEqual(start["heading"], math.pi / 2, places=6)
 
     def test_switched_off_mid_session_the_viewer_is_taken_back_to_the_start(self):
         """Locomotion off keeps a session where it started -- also when the

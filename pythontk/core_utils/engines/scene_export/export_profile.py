@@ -79,7 +79,8 @@ class ExportProfile:
         its widget key from *values* -- ``{objectName: value}``, as the panel
         read its rows -- derive the coupled entries (an optimize choice sets the
         size cap; each task in :attr:`VERIFYING_CHECKS` arms the check that
-        verifies it), drop what is off, add :attr:`ALWAYS_CHECKS` -- which
+        verifies it), drop what is off -- but the data node row, whose off is a
+        choice of its own (:attr:`ExportRun.plain`) -- add :attr:`ALWAYS_CHECKS`, which
         Override Checks keeps -- wrap ``ignore_groups`` with its match mode,
         and lift the scope out of the tasks.
 
@@ -112,7 +113,9 @@ class ExportProfile:
             if task_params.get(task):
                 check_params.setdefault(check, task_params[task])
 
-        task_params = {k: v for k, v in task_params.items() if v}
+        task_params = {
+            k: v for k, v in task_params.items() if v or k == "export_data_node"
+        }
         check_params = (
             {} if override_checks else {k: v for k, v in check_params.items() if v}
         )
@@ -175,9 +178,11 @@ class ExportProfile:
         the check (:attr:`VERIFYING_CHECKS`), a check row off beside its fix
         on gains it, a Baked Reflections level other than the recipe's own
         stops shipping, an Animation Clips mode (retired 2026-11-05) is one
-        take per shot whatever it says, and a writability check turned off
-        runs anyway (:attr:`ALWAYS_CHECKS`). A row this panel still offers, or a fix it
-        never had, is not retired here and says nothing.
+        take per shot whatever it says, a working unit chosen on a panel
+        without the Units row (:attr:`RETIRED_UNITS_ROW`) is the scene's own,
+        and a writability check turned off runs anyway (:attr:`ALWAYS_CHECKS`).
+        A row this panel still offers, or a fix it never had, is not retired
+        here and says nothing.
 
         Parameters:
             stored: The preset's ``{objectName: value}`` -- or the panel's own
@@ -259,6 +264,20 @@ class ExportProfile:
                     "and the LODs row decides what ships.",
                 )
             )
+        units = stored.get(cls.RETIRED_UNITS_ROW)
+        if (
+            units not in (None, "", 0, False, "OFF")
+            and cls.RETIRED_UNITS_ROW not in task_definitions
+        ):
+            notes.append(
+                (
+                    "info",
+                    "it sets Units: the row is retired here, and the export runs "
+                    "in the scene's own working unit. The delivery is the same "
+                    "size in any; a check in scene units (Max Depth Below Floor) "
+                    "reads the scene's.",
+                )
+            )
         for check in cls.ALWAYS_CHECKS:
             if check in stored and not stored[check] and check not in check_definitions:
                 label = check[len("check_") :].replace("_", " ").title()
@@ -287,7 +306,8 @@ class ExportProfile:
         Returns:
             The retired keys, in :attr:`VERIFYING_CHECKS` order, then Baked
             Reflections, then Animation Clips (:attr:`RETIRED_CLIPS_ROW`),
-            then :attr:`ALWAYS_CHECKS`.
+            then the LOD suffix check (:attr:`RETIRED_LOD_ROW`), then Units
+            (:attr:`RETIRED_UNITS_ROW`), then :attr:`ALWAYS_CHECKS`.
         """
         keys = [
             check
@@ -300,6 +320,8 @@ class ExportProfile:
             keys.append(cls.RETIRED_CLIPS_ROW)
         if cls.RETIRED_LOD_ROW not in check_definitions:
             keys.append(cls.RETIRED_LOD_ROW)
+        if cls.RETIRED_UNITS_ROW not in task_definitions:
+            keys.append(cls.RETIRED_UNITS_ROW)
         keys += [c for c in cls.ALWAYS_CHECKS if c not in check_definitions]
         return tuple(keys)
 
@@ -620,7 +642,8 @@ class ExportProfile:
     #: task sits where it does. A task not listed here runs after the listed
     #: ones, alphabetically (``TaskFactory._order_tasks``).
     TASK_ORDER: List[str] = [
-        # Phase 1 -- Environment setup
+        # Phase 1 -- Environment setup. The working unit only where a host's
+        # writers follow it (RETIRED_UNITS_ROW): scoped away elsewhere.
         "set_workspace",
         "set_linear_unit",
         # Phase 2 -- Object filtering
@@ -649,6 +672,9 @@ class ExportProfile:
         "convert_to_relative_paths",
         "convert_textures",
         "optimize_textures",
+        # A name of its own for each map, on every export (armed by
+        # ExportRun.from_tasks): last, so it reads the files that will ship.
+        "name_textures_apart",
         # Phase 4 -- Animation (flatten THEN bake THEN optimize THEN snap/tie
         # THEN split THEN set range). Flatten first: smart_bake and the FBX
         # write must see the export-representable hierarchy.
@@ -683,6 +709,7 @@ class ExportProfile:
         "convert_to_relative_paths",
         "convert_textures",
         "optimize_textures",
+        "name_textures_apart",
     )
     #: Tasks that edit anim curves. ``flatten_sheared_chains`` belongs here as
     #: well as in the hierarchy set: it re-wraps a chain's local matrices, and
@@ -727,8 +754,9 @@ class ExportProfile:
         + ("conform_shape_names", "flatten_sheared_chains", "smart_bake"),
         "check_mangled_names": OBJECT_SET_TASKS
         + ("conform_shape_names", "flatten_sheared_chains"),
-        # set_linear_unit rescales every translate the check reads against
-        # identity; flatten can bake a root's local matrix away.
+        # set_linear_unit (where a host has it) rescales every translate the
+        # check reads against identity; flatten can bake a root's local
+        # matrix away.
         "check_root_default_transforms": ("set_linear_unit",)
         + OBJECT_SET_TASKS
         + ("flatten_sheared_chains",),
@@ -751,7 +779,8 @@ class ExportProfile:
         "check_hidden_geometry": OBJECT_SET_TASKS + ("smart_bake",),
         "check_overlapping_duplicate_mesh": OBJECT_SET_TASKS,
         # The floor tolerance is in SCENE UNITS and the bbox is world-space:
-        # set_linear_unit rescales both sides, smart_bake can move the object.
+        # set_linear_unit (where a host has it) rescales both sides,
+        # smart_bake can move the object.
         "check_objects_below_floor": ("set_linear_unit",)
         + OBJECT_SET_TASKS
         + ("smart_bake",),
@@ -804,6 +833,12 @@ class ExportProfile:
     #: and lists what it finds, and the LODs row decides what ships, so a
     #: preset that turned the listing off is told so once.
     RETIRED_LOD_ROW = "check_geometry_lod_suffix"
+    #: The Units row, retired 2026-12-09 on a host whose delivery is the same
+    #: size in any working unit (its writers convert every length): a named
+    #: setting that changes nothing delivered is not shown. A host whose
+    #: writers follow the unit keeps the row and the task; a preset that chose
+    #: a unit on a panel without it is told once (:meth:`retired_row_notes`).
+    RETIRED_UNITS_ROW = "set_linear_unit"
     #: LODs -- what an export ships of the scene's LOD groups (``<base>`` with
     #: children ``<base>_LOD0..n``, :class:`pythontk.LodChain`). The value is the
     #: :attr:`ExportRun.lods` mode. APPEND-ONLY: the combo persists by index.
@@ -1071,8 +1106,8 @@ class ExportProfile:
 
         - **Texture File Type** keeps Original and the containers a GLB can
           carry (:attr:`MeshConvert.GLB_IMAGE_FORMATS`, plus KTX2 with its
-          twin). A scene-side type (TGA, EXR ...) only ever means the web
-          default inside a GLB.
+          twin). A scene-side type (TGA, EXR ...) only ever means Original
+          inside a GLB.
         - **Optimize Textures** drops Template Budget. The budget is the
           export's Texture Template row's, and that row re-authors the
           materials -- export work a GLB-only producer does not do. Pick the
@@ -1101,11 +1136,20 @@ class ExportProfile:
 
     @classmethod
     def glb_defaults(cls) -> Dict[str, Any]:
-        """``{row key: value}`` -- where each :attr:`GLB_ROWS` row starts in
-        the Scene Exporter, so a producer mirroring the rows starts at the same
-        settings: index 0 of its table, the off state."""
+        """``{row key: value}`` -- where each :attr:`GLB_ROWS` row starts for a
+        producer that makes the GLB alone, and what a row it leaves out is
+        (:meth:`ExportRun.for_glb`).
+
+        Index 0 of its table, the Scene Exporter's off state, but the
+        container: a GLB made alone is a push to a browser, so it starts in the
+        web's (:attr:`MeshConvert.WEB_DELIVERY_FORMAT`, small on the wire),
+        where an export starts at Original, a file any importer reads. The
+        row says which, in both panels."""
+        from pythontk.file_utils.mesh_convert._mesh_convert import MeshConvert
+
         return {
-            row: next(iter(table.values())) for row, table in cls.glb_options().items()
+            **{row: next(iter(table.values())) for row, table in cls.glb_options().items()},
+            "texture_file_type": MeshConvert.WEB_DELIVERY_FORMAT.lower(),
         }
 
     @classmethod
@@ -1198,10 +1242,10 @@ class ExportRun:
     #: The Verify The Written File row: re-open the deliverables after the
     #: write and run the file-level gates.
     verify_deliverables: bool = False
-    #: The Exclude Rig Helpers row: the written FBX -- and so the GLB built
-    #: from it -- drops the apparatus of the rig it baked (the DCC's census,
-    #: removed by ``FbxMedia.drop_apparatus``). FBX only: a USD is written
-    #: as the scene samples.
+    #: The Exclude Rig Helpers row: the written file -- an FBX, and so the GLB
+    #: built from it, or a USD layer -- drops the apparatus of the rig it baked
+    #: (the DCC's census, removed by ``FbxMedia.drop_apparatus`` or
+    #: ``UsdDelivery.drop_apparatus``; or the writer's own deform-only mode).
     drop_rig_apparatus: bool = False
     #: The Exclude Audio row: no deliverable carries the scene's audio -- its
     #: ``audio`` record (:attr:`excluded_records`), so none of the sounds the
@@ -1209,6 +1253,14 @@ class ExportRun:
     #: host's writer adds of its own (each host turns that off). The scene
     #: keeps its tracks and its record.
     exclude_audio: bool = False
+    #: The Export Scene Data Node row, off: no deliverable holds the scene's
+    #: records. They are published all the same, since what they state reaches
+    #: the file's own terms (its materials, takes, sounds and presence), and
+    #: each finished file then lets go of them: an FBX and a GLB as it is
+    #: placed (``MeshConvert.drop_records``), a USD as it is packaged
+    #: (``UsdDelivery.package``'s *plain*). Every importer builds the format's
+    #: scene alone.
+    plain: bool = False
     #: The LODs row (:attr:`ExportProfile.LOD_OPTIONS`): ``"authored"`` ships
     #: each LOD group as one, ``"lod0"`` its most detailed level alone,
     #: ``"generate"`` authored groups as authored and a generated group for
@@ -1305,14 +1357,17 @@ class ExportRun:
     def excluded_records(self) -> FrozenSet[str]:
         """The scene records this run's deliverables carry none of, by key:
         what each host's publish hands ``ExportContext.excluded`` -- the
-        ``audio`` record under :attr:`exclude_audio`."""
-        if not self.exclude_audio:
+        ``audio`` record under :attr:`exclude_audio`, and under :attr:`plain`
+        the ``lightmaps``: no format has a term for a bake, and a material
+        keeps the occlusion map its bake would stand for."""
+        if not (self.exclude_audio or self.plain):
             return frozenset()
         from pythontk.core_utils.engines.scene_export.scene_records import (
             SceneRecords,
         )
 
-        return frozenset({SceneRecords.AUDIO.key})
+        left = ((self.exclude_audio, SceneRecords.AUDIO), (self.plain, SceneRecords.LIGHTMAPS))
+        return frozenset(spec.key for out, spec in left if out)
 
     @property
     def rendering(self) -> Dict[str, Dict[str, Any]]:
@@ -1388,10 +1443,13 @@ class ExportRun:
         policy; none restates it:
 
         - **Container** -- Texture File Type, when it names something a GLB can
-          carry (:attr:`MeshConvert.GLB_IMAGE_FORMATS`). Anything else, and
-          Original, takes the policy's container: a GLB IS the web deliverable,
-          so a scene-side type (TGA, EXR) cannot be what it carries. ``KTX2 +
-          PNG/JPEG`` is the KTX2 container plus :attr:`ktx2_fallback`.
+          carry (:attr:`MeshConvert.GLB_IMAGE_FORMATS`). Original names none:
+          each image keeps the container it has
+          (:attr:`MeshConvert.ORIGINAL_IMAGE_FORMAT`), glTF's own PNG and JPEG
+          from a scene, so the untouched row delivers a file any importer
+          reads. A scene-side type (TGA, EXR) is the scene's maps', never a
+          GLB's, and means Original here. ``KTX2 + PNG/JPEG`` is the KTX2
+          container plus :attr:`ktx2_fallback`.
         - **Ceiling** -- Optimize Textures (:meth:`glb_max_size`), the same size
           rule every scene map goes through. OFF sets no ceiling: the row says
           no optimization, so nothing is resampled to fit one, whatever size
@@ -1418,12 +1476,12 @@ class ExportRun:
         if file_type and not carrier and logger is not None:
             logger.info(
                 f"GLB textures: {file_type.upper()} is not a container a GLB can "
-                f"carry, so the GLB takes {MeshConvert.WEB_DELIVERY_FORMAT}."
+                "carry, so each of its images keeps the one it has."
             )
         # OFF keeps every pixel (0); with the pass on, no ceiling named is None.
         ceiling = (self.glb_max_size(logger) or None) if self.optimize_textures else 0
         return MeshConvert.web_delivery_texture_params(
-            image_format=carrier or None,
+            image_format=carrier or MeshConvert.ORIGINAL_IMAGE_FORMAT,
             max_size=ceiling,
             ktx2_fallback=self.ktx2_fallback or None,
             secondary_max_size=self.secondary_max_size or None,
@@ -1447,7 +1505,8 @@ class ExportRun:
         without a GLB to carry it is inert), the two write-back flags (a
         preset saved before the rename carries
         ``optimize_textures_write_back``), the verification row, the rig-helper
-        row (inert on a USD run, with a note), the audio row, the size
+        row (inert on a USD run, with a note), the audio row, the data node
+        row turned off (:attr:`plain`; its task stays armed), the size
         dial and the three GLB optimization dials (secondary map size, UASTC
         RDO, key reduction -- each None when off; the key reduction rides
         Optimize Keys and is inert without it). The retired Baked Reflections
@@ -1598,18 +1657,12 @@ class ExportRun:
             tasks.pop("apply_declared_takes", None)  # a USD layer has no takes
         else:
             tasks["apply_declared_takes"] = True
+        # Read, not popped: a real task, which a plain run needs too. Absent is
+        # no choice: a headless caller's run is as it was.
+        plain = not tasks.get("export_data_node", True)
+        if plain:
+            tasks["export_data_node"] = True
         drop_rig_apparatus = bool(tasks.pop("drop_rig_apparatus", False))
-        if drop_rig_apparatus and output_format == "usd":
-            # The pass edits a written FBX; a USD layer has none, and its
-            # writer samples the live scene, so nothing reaches it. Inert.
-            notes.append(
-                (
-                    "info",
-                    "Exclude Rig Helpers ignored: it edits the written FBX, and "
-                    "the output format is USD.",
-                )
-            )
-            drop_rig_apparatus = False
         # Every export reads its LOD groups -- the listing the retired Check
         # Geometry LOD Suffix row gave, and what Most Detailed Only drops --
         # so the task is armed with the mode, as the take split is above.
@@ -1624,6 +1677,9 @@ class ExportRun:
             )
             lods = "authored"
         tasks["prepare_lods"] = lods
+        # Every deliverable knows its maps by file name, so every export gives
+        # two different maps of one name a name each.
+        tasks["name_textures_apart"] = True
         if lods == "generate":
             tasks["generate_lods"] = True
         else:
@@ -1660,6 +1716,7 @@ class ExportRun:
             verify_deliverables=bool(tasks.pop("verify_deliverables", False)),
             drop_rig_apparatus=drop_rig_apparatus,
             exclude_audio=bool(tasks.pop("exclude_audio", False)),
+            plain=plain,
             lods=lods,
             lod_write_back=bool(tasks.pop("lod_write_back", False)),
         )
@@ -1678,8 +1735,9 @@ class ExportRun:
         :meth:`ExportProfile.optimize_textures_tasks` as the export button does),
         and read through :meth:`from_tasks` -- the parse both exporters use --
         so :meth:`glb_texture_params` and :attr:`rendering` answer the preview
-        and the export alike. An absent row is the row at its Scene Exporter
-        default.
+        and the export alike. An absent row, or one given as ``None``, is the
+        row where such a producer starts it (:meth:`ExportProfile.glb_defaults`);
+        Original is the Texture File Type row's own value, ``""``.
 
         This is a one-way street on purpose: the preview reads the exporter's
         rules, and nothing an export needs is ever read back from a preview.
@@ -1693,7 +1751,10 @@ class ExportRun:
             otherwise leave its setting at the default with nothing saying
             why). An ``"error"`` note means the values cannot be honored.
         """
-        values = dict(values or {})
+        values = {
+            **ExportProfile.glb_defaults(),
+            **{row: v for row, v in (values or {}).items() if v is not None},
+        }
         unknown = sorted(set(values) - set(ExportProfile.GLB_ROWS))
         notes: List[Tuple[str, str]] = []
         if unknown:

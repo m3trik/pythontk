@@ -7,7 +7,7 @@
 encoding, the version envelope, tolerant decoding and clear-on-empty live on
 the record (:class:`~.scene_records.RecordSpec`), so the two DCC mirrors cannot
 diverge on semantics.  The inspection surface (``dump`` / ``format_dump``), the
-project-relative path spelling and the scene crossings (a hand-off's sidecar
+project-relative path spelling and the scene crossings (a hand-off manifest's
 sections, another scene's carriers merged or discarded through
 :class:`~.record_transfer.RecordTransfer`) are written once, here.
 
@@ -18,6 +18,7 @@ import contextlib
 import json
 import logging
 import os
+import re
 from typing import (
     Any,
     Callable,
@@ -60,7 +61,7 @@ class SceneStoreBase:
     the "Scene Metadata" viewer and the sidecar snapshot read every mirror the
     same way.  Records never call anything else on a store.
 
-    So are the crossings -- a hand-off's sidecar sections
+    So are the crossings -- a hand-off manifest's sections
     (:meth:`transfer_sections` / :meth:`receive_sections`) and another scene's
     carriers merged or discarded (:meth:`merge_carriers`), each record by its
     rule (:class:`RecordTransfer`).  A DCC supplies its record owners
@@ -74,25 +75,68 @@ class SceneStoreBase:
         Scope.DELIVERABLE: "data_export",
     }
 
+    #: Which node of a written file a reader takes each record from, in one
+    #: statement for the generated references: :meth:`is_carrier`,
+    #: :meth:`is_scene_carrier` and :meth:`reader_values`' precedence, as
+    #: every reader of an FBX, a GLB and a USD applies it (the sidecar, the
+    #: verifier, the FBX codec, the USD delivery, ``SceneRecords.glb_held``
+    #: and its twin, the WebXR viewer's ``recordsOf``, which reads the
+    #: module carrier's name by :attr:`CARRIER_NUMBER`, the engine reader's
+    #: own port).
+    CARRIER_TEXT: str = (
+        f"Each record rides the node named exactly "
+        f"'{NAMES[Scope.DELIVERABLE]}' at the root of the file's hierarchy "
+        f"(in a GLB, a converter's '{SceneRecords.GLB_CONVERTER_ROOT}' "
+        "standing for its children), its value a JSON string, which a reader "
+        "also takes as a JSON object (the note in a GLB's `asset.extras` is "
+        "one); that node is the scene's own and wins, record by record. "
+        "A node's name is the last '|' segment of what names it (a '|' "
+        f"separates a path's nodes: 'Module|{NAMES[Scope.DELIVERABLE]}' is "
+        f"named '{NAMES[Scope.DELIVERABLE]}'). "
+        f"Any other node whose name, its namespace aside, is "
+        f"'{NAMES[Scope.DELIVERABLE]}' alone or with the number an import "
+        f"adds ('{NAMES[Scope.DELIVERABLE]}1', '{NAMES[Scope.DELIVERABLE]}.001', "
+        f"'NS:{NAMES[Scope.DELIVERABLE]}', one under a group) is a carrier "
+        "too: a record on it is "
+        "a module's and counts only where the scene's own holds none, the "
+        f"first in file order; a module's '{SceneRecords.HANDOFF.key}' never "
+        "describes the file. A key no reader knows is another tool's record, "
+        "which a reader ignores, and a user property of any other node is "
+        "its host's own, not part of the format: what that host reads back "
+        "on its own import (a shadow rig's settings, an effect's animated "
+        "channel, the current UV set), which a reader leaves alone; a "
+        "delivery leaves out each one a record states whole (a baked "
+        "object's marker, a rig's plan)"
+    )
+
     @classmethod
     def name(cls, scope: Scope) -> str:
         """The carrier name *scope* reports under (:attr:`NAMES`)."""
         return cls.NAMES[Scope(scope)]
+
+    #: The number an import adds to the name of a carrier it copies, as each
+    #: host numbers one (``data_export1``, ``data_export.001``): a regular
+    #: expression Python's ``re`` and JavaScript's ``RegExp`` read alike, so
+    #: :meth:`is_carrier` and the WebXR viewer's ``recordsOf`` (through the
+    #: generated ``records.js``) read one rule.
+    CARRIER_NUMBER: str = r"[0-9]+|\.[0-9]+"
+    #: The release whose writer first put a GLB's records on its carrier node
+    #: rather than its root extras: the cure a reader names to a file that
+    #: still states them there (the WebXR viewer's ``CARRIER.since``, through
+    #: the generated ``records.js``), as the scene-data design's rule 6 asks
+    #: of a past version.
+    CARRIER_SINCE: str = "pythontk 0.30.0"
 
     @classmethod
     def is_carrier(cls, node_name: Any, scope: Scope = Scope.DELIVERABLE) -> bool:
         """Whether a node named *node_name* is a carrier of *scope* in a
         written file: the scene's own (:meth:`name`), a referenced module's
         (``NS:data_export``), or a copy an import numbered as its host does
-        (Maya ``data_export1``, Blender ``data_export.001``) -- a DAG path and
-        a namespace aside."""
+        (:attr:`CARRIER_NUMBER`) -- a DAG path and a namespace aside."""
         base = str(node_name or "").rsplit("|", 1)[-1].rsplit(":", 1)[-1]
         own = cls.name(scope)
-        if not base.startswith(own):
-            return False
-        number = base[len(own) :]
-        return not number or number.isdigit() or (
-            number[:1] == "." and number[1:].isdigit()
+        return base.startswith(own) and (
+            re.fullmatch(f"(?:{cls.CARRIER_NUMBER})?", base[len(own) :]) is not None
         )
 
     @classmethod
@@ -627,9 +671,9 @@ class SceneStoreBase:
     def transfer_sections(
         cls, spell: Optional[Callable[[str], str]] = None, objects=None
     ) -> Dict[str, Any]:
-        """What a hand-off producer adds to its sidecar: every portable record
+        """What a hand-off producer adds to its manifest: every portable record
         this scene holds (:meth:`RecordTransfer.sections`), names spelled by
-        *spell* -- the carrier's spelling, the one the sidecar's other
+        *spell* -- the carrier's spelling, the one the manifest's other
         sections use -- and scoped to *objects* where an owner scopes
         (memberships, ledger claims).  ``{}`` when there is nothing to send; a
         record that could not be sent is logged, never fatal."""
@@ -651,7 +695,7 @@ class SceneStoreBase:
         source: str = "",
         **adapters: Any,
     ) -> "TransferContext":
-        """Land a hand-off sidecar's records in this scene
+        """Land a hand-off manifest's records in this scene
         (:meth:`RecordTransfer.receive`): each to its owner's ``transfer_in``,
         else merged by its rule.  *resolve* maps the carrier's spelling to the
         imported object; *adapters* are what an owner asks for by name
@@ -722,9 +766,11 @@ class SceneStoreBase:
         (:attr:`OWNERS`) carries over what sits beside its record.  Then the
         carriers go, so nothing is left holding records no tool reads, and
         the deliverables they held are produced again from the merged scene
-        (:meth:`_rederive`).  A carrier that IS this scene's own (the import
-        adopted it: this scene had none) is left alone.  The importer calls
-        :meth:`flush_owners` before the other scene's nodes land.
+        (:meth:`_rederive`).  A carrier holding a record that did not merge
+        (``TransferContext.failed``) stays, holding those alone
+        (:meth:`_keep_unmerged`).  A carrier that IS this scene's own (the
+        import adopted it: this scene had none) is left alone.  The importer
+        calls :meth:`flush_owners` before the other scene's nodes land.
 
         Parameters:
             carriers: ``{scope: carrier}`` of the other scene's carriers.
@@ -825,14 +871,45 @@ class SceneStoreBase:
                 except Exception as error:  # noqa: BLE001 - one owner never costs the rest
                     logger.warning("%s: %s failed.", key, hook_name, exc_info=True)
                     ctx.note(f"{key}: its scene state was not settled ({error}).")
-            for carrier in live.values():
-                cls._delete_carrier(carrier)
+            for scope, carrier in live.items():
+                unmerged = sorted({key for at, key in ctx.failed if at is scope})
+                if unmerged:
+                    cls._keep_unmerged(carrier, scope, unmerged, ctx)
+                else:
+                    cls._delete_carrier(carrier)
             # From what the scene keeps: while the other carriers stood, one a
             # discard adopted as the scene's own still held the dropped records.
             if plan.rederive:
                 cls._rederive(plan.rederive, ctx)
         cls._log_notes(ctx)
         return ctx
+
+    @classmethod
+    def _keep_unmerged(
+        cls, carrier: Any, scope: Scope, unmerged: List[str], ctx: "TransferContext"
+    ) -> None:
+        """Leave another scene's *carrier* holding the channels *unmerged* --
+        the records a merge could not bring in -- and nothing else
+        (:meth:`_drop_carrier_channels`), so a later merge or discard settles
+        them and nothing merged arrives twice.  A store that cannot drop a
+        channel keeps the carrier whole: it is never deleted while a record
+        on it did not merge."""
+        merged = [key for key in cls._carrier_values(carrier) if key not in unmerged]
+        held = ", ".join(unmerged)
+        source = ctx.source or "The other scene"
+        try:
+            cls._drop_carrier_channels(carrier, merged)
+        except Exception:  # noqa: BLE001 - kept whole, never lost
+            logger.warning("%s: merged channels were not dropped.", held, exc_info=True)
+            ctx.note(
+                f"{source}: its {cls.name(scope)} was kept whole, holding {held}, "
+                "which did not merge -- merge or discard it again."
+            )
+            return
+        ctx.note(
+            f"{source}: its {cls.name(scope)} was kept, holding {held}, which "
+            "did not merge -- merge or discard it again."
+        )
 
     @staticmethod
     def _log_notes(ctx: "TransferContext") -> None:
@@ -880,6 +957,13 @@ class SceneStoreBase:
     @classmethod
     def _delete_carrier(cls, carrier: Any) -> None:
         """Remove another scene's settled *carrier*."""
+        raise NotImplementedError
+
+    @classmethod
+    def _drop_carrier_channels(cls, carrier: Any, keys: List[str]) -> None:
+        """Remove the values *keys* from another scene's *carrier* -- what a
+        merge brought in -- so it holds only the records that did not merge
+        (default: a store that cannot raises, and the carrier stays whole)."""
         raise NotImplementedError
 
     @classmethod

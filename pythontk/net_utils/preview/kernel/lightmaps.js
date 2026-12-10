@@ -3,9 +3,9 @@
 // policy that turns on how much of the model is baked.
 
 import * as THREE from 'three';
-import { mediaOf, unfound } from './extras.js';
+import { goodScale, mediaOf, unfound } from './extras.js';
 import { plural } from './format.js';
-import { materialsOf } from './model.js';
+import { current, materialsOf } from './model.js';
 import { probeEnvironment, syncProbeCopies } from './probe.js';
 import { LIGHTMAPS, LIGHTMAP_UV_SET } from './records.js';
 import { resolveEntries } from './resolve.js';
@@ -221,8 +221,11 @@ function patchBakedShader(material) {
 
 // A map's texture, decoded off the file's own buffer as the loader decodes an
 // image (`parser.textureLoader`, or its KTX2 loader for `image/ktx2`), in
-// glTF's texture space (no flip), sampled clamped; null when it cannot be read.
+// glTF's texture space (no flip), sampled clamped; null when it cannot be
+// read, a view stating a scale no reader reads (goodScale) among them: drawn,
+// that map would be black or negative.
 async function mapTexture(parser, media) {
+  if (!goodScale(media.scale)) throw new Error(`its view states scale ${JSON.stringify(media.scale)}, not a finite positive number`);
   const mimeType = media.mimeType || 'image/png';
   const loader = mimeType === 'image/ktx2' ? parser.options?.ktx2Loader : parser.textureLoader;
   if (!loader) throw new Error(`no decoder for ${mimeType}`);
@@ -580,4 +583,10 @@ export function applyLighting() {
   // Layers are also per OBJECT while a bake is per MATERIAL, so a mesh with
   // mixed materials would need a conservative rule regardless.
   keyLight.intensity = lightmapped ? 0 : policy.keyIntensity;
+  // The file's own lights (KHR_lights_punctual) by the same rule: a bake
+  // holds their light already, and lit again by them a floor read 3x its
+  // baked value. With no bake they light the scene beside the key light.
+  current?.traverse((node) => {
+    if (node.isLight) node.visible = !lightmapped;
+  });
 }
