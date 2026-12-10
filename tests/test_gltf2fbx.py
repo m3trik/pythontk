@@ -1254,6 +1254,263 @@ class TestEveryTake(_ConvertCase):
         plan = attributes[models["Plan_camera"]["props"][0]]
         self.assertEqual((self._p70(plan, "CameraProjectionType"), self._p70(plan, "OrthoZoom")), ([1], [20.0]))
 
+    def test_a_camera_folds_back_only_where_the_conversion_moved_it(self):
+        """REGRESSION (2026-12-09): ``_Fbx2Gltf._hold_cameras`` moves a camera
+        onto a turned ``<node>_camera`` only where its node has a child or a
+        rotation key, but any camera-only child of that name and turn folded
+        back: an authored ``shot01_camera`` vanished from the FBX. And an
+        unnamed node's ``node<i>_camera`` never folded back, its base read
+        off no name. Added: 2026-12-09"""
+        from pythontk.file_utils.mesh_convert._fbx2gltf import _Fbx2Gltf
+
+        builder = scene_builder(animated=False)
+        builder.gltf["cameras"] = [{"type": "perspective", "perspective": {"yfov": 0.7, "aspectRatio": 1.5, "znear": 0.1}}]
+        nodes = builder.gltf["nodes"]
+        base, turn = len(nodes), list(_Fbx2Gltf.CAMERA_TURN)
+        nodes += [
+            {"name": "shot01", "children": [base + 1]},
+            {"name": "shot01_camera", "rotation": turn, "camera": 0},
+            {"name": "rig", "children": [base + 3, base + 4]},
+            {"name": "rig_camera", "rotation": turn, "camera": 0},
+            {"name": "rig_part"},
+            {"children": [base + 6, base + 7]},
+            {"name": f"node{base + 5}_camera", "rotation": turn, "camera": 0},
+            {"name": "loose_part"},
+        ]
+        builder.gltf["scenes"][0]["nodes"] += [base, base + 2, base + 5]
+        _, fbx, _, _ = self._convert(builder)
+        kinds = {name: model["props"][2] for name, model in self._models(fbx).items()}
+        with self.subTest("shot01"):  # authored: the camera's own node stays, under its Null
+            self.assertEqual((kinds.get("shot01"), kinds.get("shot01_camera")), (b"Null", b"Camera"))
+            self.assertEqual(self._parent(fbx, "shot01_camera"), "shot01")
+        # Moved by the conversion: the camera is its node's again.
+        unnamed = f"node{base + 5}"
+        for name in ("rig", unnamed):
+            with self.subTest(name):
+                self.assertEqual(kinds.get(name), b"Camera")
+                self.assertNotIn(f"{name}_camera", kinds)
+
+
+class TestAnFbxFromAGlbStatesItsLights(_ConvertCase):
+    """Each ``KHR_lights_punctual`` light is an FBX light by
+    ``MeshConvert.FBX_LIGHT_CONVENTION``, shining where the glTF one does,
+    and the FBX converts back to the same lights. Added: 2026-12-08"""
+
+    KEY = "KHR_lights_punctual"
+    #: glTF's turn from a node's -Y to its child's -Z (x, y, z, w).
+    TURN = [-math.sqrt(0.5), 0.0, 0.0, math.sqrt(0.5)]
+    LIGHTS = [
+        {"type": "point", "name": "Bulb", "color": [1.0, 0.5, 0.25], "intensity": 12.5},
+        {"type": "spot", "intensity": 300.0, "spot": {"innerConeAngle": 0.2, "outerConeAngle": 0.6}},
+        {"type": "directional", "color": [0.9, 0.95, 1.0], "intensity": 2.5},
+        {"type": "point"},
+    ]
+    #: What glTF means by each of :attr:`LIGHTS`: its own defaults filled in.
+    MEANT = [
+        {"type": "point", "color": [1.0, 0.5, 0.25], "intensity": 12.5},
+        {
+            "type": "spot",
+            "color": [1.0, 1.0, 1.0],
+            "intensity": 300.0,
+            "spot": {"innerConeAngle": 0.2, "outerConeAngle": 0.6},
+        },
+        {"type": "directional", "color": [0.9, 0.95, 1.0], "intensity": 2.5},
+        {"type": "point", "color": [1.0, 1.0, 1.0], "intensity": 1.0},
+    ]
+    #: Each FBX light by its model: the glTF node holding its light, and the light.
+    MODELS = {"Lamp": ("Lamp", 0), "Rig_light": ("Rig", 1), "KEY": ("KEY_light", 2), "Glow_light": ("Glow", 3)}
+
+    def _lit(self):
+        """The scene, and: a light alone on its node, one on a node holding
+        another, one as this pipeline places it (a ``<node>_light`` child
+        turned by :attr:`TURN`), and one on a mesh's node."""
+        b = scene_builder(animated=False)
+        b.gltf["extensionsUsed"] = [self.KEY]
+        b.gltf["extensions"] = {self.KEY: {"lights": json.loads(json.dumps(self.LIGHTS))}}
+        nodes = b.gltf["nodes"]
+        n = len(nodes)
+        tilt = [math.sin(0.4), 0.0, 0.0, math.cos(0.4)]
+        nodes += [
+            {
+                "name": "Lamp",
+                "translation": [1, 2, 3],
+                "rotation": [0.0, math.sin(0.3), 0.0, math.cos(0.3)],
+                "extensions": {self.KEY: {"light": 0}},
+            },
+            {"name": "Rig", "translation": [0, 3, 0], "rotation": tilt, "children": [n + 2], "extensions": {self.KEY: {"light": 1}}},
+            {"name": "Held", "translation": [0, 0, 1]},
+            {
+                "name": "KEY",
+                "translation": [4, 5, 6],
+                "rotation": list(Quaternion.from_euler("xyz", (30.0, -20.0, 45.0))),
+                "children": [n + 4],
+            },
+            {"name": "KEY_light", "rotation": list(self.TURN), "extensions": {self.KEY: {"light": 2}}},
+            {"name": "Glow", "mesh": 0, "translation": [0, 0, -2], "rotation": tilt, "extensions": {self.KEY: {"light": 3}}},
+        ]
+        b.gltf["scenes"][0]["nodes"] += [n, n + 1, n + 3, n + 5]
+        return b
+
+    def _same(self, got, want):
+        """*got* holds every value of the FBX or glTF light *want*, to float tolerance."""
+        for key, value in want.items():
+            if isinstance(value, dict):
+                self._same(got[key], value)
+            elif isinstance(value, (list, tuple)):
+                self.assertEqual(len(got[key]), len(value), key)
+                for a, b in zip(got[key], value):
+                    self.assertAlmostEqual(a, b, places=6, msg=key)
+            elif isinstance(value, str):
+                self.assertEqual(got[key], value, key)
+            elif isinstance(value, int):  # a bool too: an enum or a switch is an integer in the file
+                self.assertEqual(got[key], int(value), key)
+                self.assertIsInstance(got[key], int, key)
+            else:
+                self.assertAlmostEqual(got[key] / value, 1.0, places=5, msg=key)
+
+    def _fbx_turn(self, fbx, name):
+        """Model *name*'s world rotation as an FBX reader composes it: each
+        model's ``Lcl Rotation``, its ``PostRotation`` undone, up its parents."""
+        models, turn = self._models(fbx), list(Quaternion.IDENTITY)
+        while name is not None:
+            model = models[name]
+            rows = {c["props"][0]: c["props"][4:] for c in self._child(model, "Properties70")["children"]}
+            own = Quaternion.from_euler("xyz", rows[b"Lcl Rotation"])
+            post = Quaternion.from_euler("xyz", rows.get(b"PostRotation", [0.0, 0.0, 0.0]))
+            turn = Quaternion.multiply(Quaternion.multiply(own, Quaternion.conjugate(post)), turn)
+            name = self._parent(fbx, name)
+        return turn
+
+    @staticmethod
+    def _gltf_turn(nodes, name):
+        """Node *name*'s world rotation."""
+        parents = {c: i for i, node in enumerate(nodes) for c in node.get("children", [])}
+        index = next(i for i, node in enumerate(nodes) if node.get("name") == name)
+        turn = list(Quaternion.IDENTITY)
+        while index is not None:
+            turn = Quaternion.multiply(nodes[index].get("rotation", Quaternion.IDENTITY), turn)
+            index = parents.get(index)
+        return turn
+
+    def test_each_light_is_an_fbx_light_by_the_convention(self):
+        """``MeshConvert.fbx_light_values`` of what glTF means by it, on a
+        centimeter file; an enum and a switch as integers."""
+        dst, _fbx, _manifest, report = self._convert(self._lit())
+        self.assertEqual(report["skipped"], {})
+        held = {light["name"]: light["rows"] for light in FbxFile.load(dst).lights()}
+        self.assertEqual(sorted(held), sorted(self.MODELS))
+        for model, (_holder, index) in self.MODELS.items():
+            want = MeshConvert.fbx_light_values(self.MEANT[index], 0.01)
+            self.assertEqual(sorted(held[model]), sorted(want), model)
+            self._same(held[model], want)
+
+    def test_each_light_is_its_nodes_own_where_nothing_else_takes_its_turn(self):
+        """A light alone on its node is the node's model, turned from glTF's
+        -Z to FBX's -Y by its ``PostRotation``; a node holding a mesh or
+        other nodes keeps it on a ``<node>_light`` child, which takes the
+        turn alone; a light this pipeline placed on a turned child is its
+        node's own, unturned, under the node's name."""
+        _dst, fbx, manifest, _report = self._convert(self._lit())
+        models = self._models(fbx)
+        kinds = {name: models[name]["props"][2] for name in ("Lamp", "Rig", "Rig_light", "KEY", "Glow", "Glow_light")}
+        self.assertEqual(
+            kinds,
+            {"Lamp": b"Light", "Rig": b"Null", "Rig_light": b"Light", "KEY": b"Light", "Glow": b"Mesh", "Glow_light": b"Light"},
+        )
+        self.assertNotIn("KEY_light", models)
+        for name in ("Lamp", "Rig_light", "Glow_light"):
+            self.assertEqual(self._p70(models[name], "PostRotation"), [-90.0, 0.0, 0.0], name)
+        with self.assertRaises(StopIteration):
+            self._p70(models["KEY"], "PostRotation")
+        self.assertEqual((self._parent(fbx, "Rig_light"), self._parent(fbx, "Held")), ("Rig", "Rig"))
+        self.assertEqual(self._parent(fbx, "Glow_light"), "Glow")
+        self.assertNotIn("Lamp", [e["name"] for e in manifest.get(HandoffManifest.EMPTIES) or []])
+
+    def test_each_light_shines_where_the_gltf_light_does(self):
+        """Down its model's -Y, as every reader of the convention takes it,
+        the way the glTF light shines down its node's -Z."""
+        b = self._lit()
+        _dst, fbx, _manifest, _report = self._convert(b)
+        for model, (holder, _index) in self.MODELS.items():
+            got = Quaternion.rotate(self._fbx_turn(fbx, model), (0.0, -1.0, 0.0))
+            want = Quaternion.rotate(self._gltf_turn(b.gltf["nodes"], holder), (0.0, 0.0, -1.0))
+            for a, w in zip(got, want):
+                self.assertAlmostEqual(a, w, places=6, msg=model)
+
+    def test_the_fbx_read_as_its_converter_reads_it_states_the_same_lights(self):
+        """The loop closed with no converter at hand: the FBX's rows read as
+        the FBX converter reads them (its ``Intensity`` over 100, its angles
+        in radians), then made glTF's (``state_glb_lights``)."""
+        dst = self._convert(self._lit())[0]
+        types = {0: "point", 1: "directional", 2: "spot"}
+        lights, nodes = [], []
+        for light in FbxFile.load(dst).lights():
+            rows = light["rows"]
+            read = {"type": types[rows["LightType"]], "color": list(rows["Color"]), "intensity": rows["Intensity"] / 100.0}
+            if read["type"] == "spot":
+                read["spot"] = {k: math.radians(rows[a]) for k, a in (("innerConeAngle", "InnerAngle"), ("outerConeAngle", "OuterAngle"))}
+            nodes.append({"name": light["name"], "extensions": {self.KEY: {"light": len(lights)}}})
+            lights.append(read)
+        converted = GltfBuilder()
+        converted.gltf.update(
+            scene=0, scenes=[{"nodes": list(range(len(nodes)))}], nodes=nodes,
+            extensionsUsed=[self.KEY], extensions={self.KEY: {"lights": lights}},
+        )
+        glb = converted.write_glb(os.path.join(self.dir, "read.glb"))
+        self.assertEqual(MeshConvert.state_glb_lights(glb, dst), [])
+        with MeshConvert.open_glb(glb) as edit:
+            stated = edit.gltf["extensions"][self.KEY]["lights"]
+            names = [n["name"] for n in edit.gltf["nodes"]]
+        for model, (_holder, index) in self.MODELS.items():
+            self._same(stated[names.index(model)], self.MEANT[index])
+
+    @unittest.skipUnless(
+        MeshConvert.resolve_binary(required=False, auto_install=False), "FBX2glTF is not installed"
+    )
+    def test_each_light_converts_back_to_the_same_light(self):
+        """Through the FBX converter: the same numbers, shining the same way
+        from the same place; the light placed on a turned child comes back
+        so placed, on the node of its name."""
+        dst = self._convert(self._lit())[0]
+        source = GlbReader.load(os.path.join(self.dir, "scene.glb"))
+        back = GlbReader.load(MeshConvert.fbx_to_glb(dst, os.path.join(self.dir, "lit_back.glb")))
+        lights = back.gltf["extensions"][self.KEY]["lights"]
+        for model, (holder, index) in self.MODELS.items():
+            child = back.node_index(f"{model}_light")
+            self.assertIsNotNone(child, model)
+            node = back.gltf["nodes"][child]
+            for a, b in zip(node["rotation"], self.TURN):
+                self.assertAlmostEqual(a, b, places=6)
+            self._same(lights[node["extensions"][self.KEY]["light"]], self.MEANT[index])
+            for got, want in zip(back.world_matrix(child)[2][:3], source.world_matrix(holder)[2][:3]):
+                self.assertAlmostEqual(got, want, places=4, msg=model)
+            for got, want in zip(back.world_position(child), source.world_position(holder)):
+                self.assertAlmostEqual(got, want, places=4, msg=model)
+        self.assertEqual(back.node_index("KEY_light_light"), None)
+
+    def test_what_an_fbx_light_has_no_place_for_is_named(self):
+        """A light's range, and a node naming no light the file holds."""
+        b = self._lit()
+        b.gltf["extensions"][self.KEY]["lights"][0]["range"] = 25.0
+        b.gltf["nodes"][-1]["extensions"][self.KEY]["light"] = 9
+        _dst, fbx, _manifest, report = self._convert(b)
+        self.assertEqual(report["skipped"], {"light ranges (KHR_lights_punctual)": ["Lamp"], "lights": ["Glow"]})
+        self.assertEqual(self._models(fbx)["Lamp"]["props"][2], b"Light")
+        self.assertNotIn("Glow_light", self._models(fbx))
+
+    def test_an_animated_light_value_is_named_where_a_record_plays_the_rest(self):
+        """A delivery's records play its materials' animated values; none
+        plays a light's, so its channel is named all the same."""
+        b = self._lit()
+        curves = [{"clip": "Glow", "target": "Marker", "channel": "visibility", "keys": [[0.0, 1.0, "step"], [0.5, 0.0, "step"]]}]
+        record = {"version": SceneRecords.VISIBILITY.version, "tracks": [], "curves": curves}
+        b.gltf["nodes"].append({"name": "data_export", "extras": {SceneRecords.VISIBILITY.key: json.dumps(record)}})
+        b.gltf["scenes"][0]["nodes"].append(len(b.gltf["nodes"]) - 1)
+        pointer = f"/extensions/{self.KEY}/lights/0/intensity"
+        self._clip(b, "Glow", None, "pointer", [0.0, 1.0], [10.0, 20.0], kind="SCALAR", pointer=pointer)
+        report = self._convert(b, records=True)[3]
+        self.assertEqual(report["skipped"].get("animated properties (KHR_animation_pointer)"), [pointer])
+
 
 class TestDeliveredGlb(_ConvertCase):
     """``records=True``: the FBX is the delivery the GLB is, whole."""

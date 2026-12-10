@@ -34,7 +34,8 @@ from typing import (
     Union,
 )
 
-# Eager: the channel keys below are the registry's and the handoff's own,
+# Eager: the channel keys below are the registry's and the handoff's own, and
+# the node stamps a record restates are the bake's and the rig plan's, all
 # read at class definition.
 from pythontk.core_utils.engines.scene_export.handoff_record import HandoffRecord
 from pythontk.core_utils.engines.scene_export.scene_records import (
@@ -43,7 +44,9 @@ from pythontk.core_utils.engines.scene_export.scene_records import (
     SceneRecords,
 )
 from pythontk.core_utils.engines.scene_export.scene_store import SceneStoreBase
+from pythontk.file_utils.mesh_convert._lightmaps import _Lightmaps
 from pythontk.file_utils.mesh_convert.glb.edit import GlbEdit, GlbTarget
+from pythontk.geo_utils.articulation.plan import ArticulationPlan
 
 logger = logging.getLogger(__name__)
 
@@ -125,7 +128,7 @@ class _Sidecar:
     def strip_fbx_records(self, gltf: dict) -> int:
         def ours(key: str, carrier: bool) -> bool:
             return (
-                key == self._mc.LIGHTMAP_INFO_KEY
+                key in self.RESTATED_PROPERTIES
                 or key in self._mc.HOST_PROPERTIES
                 or (carrier and key in self._RECORD_KEYS)
             )
@@ -205,6 +208,17 @@ class _Sidecar:
     #: never an artist's: Maya's current UV set, 3ds Max's object handle.
     #: Every other user property is content (:meth:`strip_fbx_records`).
     HOST_PROPERTIES = frozenset({"currentUVSet", "MaxHandle"})
+    #: The node stamps a record states whole, in a host's own form: a baked
+    #: object's marker (its ``lightmaps`` entry) and an articulated rig's
+    #: plan (its ``articulation`` record). No reader of the format reads
+    #: them, and neither host's own import builds a working rig from the
+    #: plan (measured 2026-12-09), so a delivery leaves both out: the GLB
+    #: (:meth:`strip_fbx_records`) as the FBX
+    #: (``MeshConvert.finish_fbx_deliverable``). A host's other node
+    #: attributes stay: its own import reads them back.
+    RESTATED_PROPERTIES = frozenset(
+        {_Lightmaps.LIGHTMAP_INFO_KEY, ArticulationPlan.DATA_ATTR}
+    )
 
     def finish_glb(
         self,
@@ -382,7 +396,12 @@ class _Sidecar:
         states natively, its materials, lights nothing here alone): a file
         holding records states the lighting its content uses, as the FBX
         export states it (``ExportSnapshot``), which is how a host's own GLB
-        of a lightmapped scene gets the rules its lightmaps need. The note
+        of a lightmapped scene gets the rules its lightmaps need. None, too,
+        for a file that claims no approved scene -- no note, no lighting of
+        its own -- unless the build hands in its *rendering*: an engine reader
+        applies each section a file states, so a GLB of another producer's
+        file was lit where its source is not, by a record nothing named
+        (measured 2026-12-09 on a sample FBX with no note). The note
         (``HandoffRecord.glb_note``), where the file holds one: restated in
         the current version (:meth:`HandoffRecord.block`), its source kept --
         its rows and each record's size, and among what was left out each
@@ -407,8 +426,11 @@ class _Sidecar:
         }
         stated = extras.get(spec.key)
         approved = HandoffRecord.glb_rendering(gltf)
+        # A file with no note claims no approved scene, so no lighting it was
+        # approved under: its conversion adds none, unless the build states one.
+        claimed = HandoffRecord.glb_note(gltf) is not None or bool(rendering)
         lighting = None
-        if held or approved is not None:
+        if approved is not None or (held and claimed):
             overrides = HandoffRecord.overrides(approved)
             for section, fields in (rendering or {}).items():
                 overrides.setdefault(section, {}).update(fields)
@@ -725,7 +747,9 @@ class _Sidecar:
         and shape it declares (:meth:`glb_record`: another is refused,
         said -- once in a conversion, where a pass that applies the record
         has said it already, :meth:`said_once`), so the GLB never states what
-        the FBX's record did not.
+        the FBX's record did not. One holding a number JSON cannot carry
+        (``1e400`` reads as Infinity) is refused alone, said, and the rest
+        are carried.
         Before :meth:`strip_fbx_records` takes the carrier away. A key in
         *skip* is not carried (a build told to leave its files out names none
         of them).
@@ -750,7 +774,11 @@ class _Sidecar:
                 for field, value in copy.deepcopy(record).items()
                 if field not in self.GLB_CONTAINER_FIELDS.get(spec.key, ())
             }
-            SceneRecords.put_glb_block(gltf, spec, carried_record)
+            try:
+                SceneRecords.put_glb_block(gltf, spec, carried_record)
+            except ValueError as why:  # a number JSON cannot carry: this record alone
+                self._say(f"{why} It is not carried.")
+                continue
             extras = gltf.get("extras")
             carried.append(spec.key)
         return carried
@@ -877,7 +905,7 @@ class _Sidecar:
         and a module's ``handoff`` never (it describes that module, not the
         file: the FBX handoff's own rule) -- ``SceneStoreBase.reader_values``,
         the one statement of it every reader of a written file calls.
-        unitytk's importers apply the same rule (``CarrierImport``), so the two
+        an engine's importers apply the same rule, so the two
         deliverables of one export read the same record.
         """
         rows = []

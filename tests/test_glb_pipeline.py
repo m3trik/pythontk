@@ -164,8 +164,8 @@ class GlbPipelineTestCase(unittest.TestCase):
         self.assertIsNone(self.calls[-2][3]["lights"])
 
     def test_each_light_the_glb_leaves_out_is_named_once_in_the_callers_log(self):
-        """A delivery GLB states no light: the conversion reports the ones it
-        took out, and the build names them once, where the caller reads its
+        """The conversion reports each light the GLB does not carry, and
+        the build names them once, where the caller reads its
         log (an exporter's panel). Added: 2026-12-05"""
 
         def convert(src, dst=None, **kwargs):

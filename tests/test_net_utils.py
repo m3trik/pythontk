@@ -39,7 +39,7 @@ class TestCredentials(unittest.TestCase):
     def test_keyring_keeps_the_username(self, mock_keyring):
         """A keyring store keeps the username it was given beside the password:
         it kept only the password, so every read named ``keyring_user`` and a
-        caller that needs the account (Unity's ``-username``) could not get it.
+        caller that needs the account (an engine's ``-username``) could not get it.
         Added: 2026-11-04"""
         store = {}
         mock_keyring.set_password.side_effect = lambda s, n, v: store.__setitem__((s, n), v)

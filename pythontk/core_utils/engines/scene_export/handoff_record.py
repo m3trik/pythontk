@@ -30,6 +30,7 @@ from dataclasses import dataclass
 from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Tuple, Union
 
 from pythontk.core_utils.engines.scene_export.scene_records import (
+    _LIGHTMAP_TEXEL,
     Clause,
     SceneRecords,
     Scope,
@@ -395,8 +396,7 @@ class HandoffRecord:
         "'position' is where it was captured and 'box' ({{min, max}}, or null "
         "for an open scene) the box its reflections project onto, both in "
         "{units}. It holds radiance and plays as captured ('probeIntensity', "
-        "1). A lightmap texel is a white card's radiance (irradiance / pi), "
-        "drawn as stored: a surface's baked diffuse is texel x albedo, as an "
+        f"1). {_LIGHTMAP_TEXEL}, as an "
         "engine's lightmap path and the renderer that baked it draw it and as "
         "the approved look does (three.js, which reads a lightmap as "
         "irradiance, binds it at pi times its scale). Every lookup is made in "
@@ -425,7 +425,8 @@ class HandoffRecord:
             "data": ["{rendering}.environment", "{lightmaps}"],
             "spec": (
                 "The scene's only ambient and reflected light: a neutral studio "
-                "room ('fallback', three.js RoomEnvironment) at 'intensity', "
+                "room ('fallback', three.js RoomEnvironment) at 'intensity' (a "
+                "factor on its radiance), "
                 "blurred by 'prefilterBlur' (radians) and prefiltered as "
                 "'prefilter' says (PMREM: three.js r169's GGX-prefiltered cube-UV "
                 "mip chain, a level per roughness). Every unbaked surface takes "
@@ -455,8 +456,10 @@ class HandoffRecord:
             "part": "key_light",
             "data": ["{rendering}.keyLight"],
             "spec": (
-                "One white directional light ('type', 'color') at 'intensity', "
-                "shining from 'position' toward the origin. The approved scene "
+                "One white directional light ('type', 'color', linear RGB) at "
+                "'intensity' (the irradiance it gives a surface facing it, as "
+                "three.js r169 counts it), shining from 'position' (a point, "
+                "only its direction counting) toward the origin. The approved scene "
                 "has no other: no node the file carries lights it, a shadow's "
                 "source included."
             ),
@@ -484,7 +487,7 @@ class HandoffRecord:
                     "them and reads as a washed-out bake -- and no realtime "
                     "light. It keeps the environment's "
                     "specular ('envMapTerms'), the reflection-probe role a native "
-                    "lightmap path such as Unity's gives a lightmapped renderer, "
+                    "lightmap path (an engine's) gives a lightmapped renderer, "
                     "at 'envMapIntensity' times the environment's own intensity -- "
                     "the studio's level, the export's choice; an asset's own probe "
                     "reflects at its own level, 'probeIntensity', undimmed -- "
@@ -541,7 +544,7 @@ class HandoffRecord:
     #: only the file actually dropped on a delivered assembly: WHICH carrier
     #: (an assembly ships one ``data_export`` per referenced module beside the
     #: scene's own, each that module's records as it was last exported alone;
-    #: ``_Sidecar._data_export_carrier`` and unitytk's ``CarrierImport``
+    #: ``_Sidecar._data_export_carrier`` and an engine's importer
     #: resolve them alike, and the text states the rule), and CASE (a module
     #: spelled a map ``_LightMap`` where the embedded copy is ``_Lightmap``).
     #: Its load-bearing sentence is the one about the files the records name:
@@ -550,7 +553,7 @@ class HandoffRecord:
     #: delivered file embeds as media of their own (``FbxMedia.
     #: embed_dependencies``). Delivered, not every: the block rides every
     #: carrier-bearing write (a File > Export restamps it too) while only the
-    #: Scene Exporters and unitytk's delivery embed, so the sentence says what
+    #: Scene Exporters and an engine hand-off embed, so the sentence says what
     #: a name joins to where the file holds no copy.
     CARRIERS: Dict[str, HandoffCarrier] = {
         "fbx": HandoffCarrier(
@@ -578,14 +581,12 @@ class HandoffRecord:
                 "a delivered file embeds each as media of its own (an image "
                 "in a Video object's Content, a sound in an Audio object's), "
                 "the name "
-                "the join token to that embedded copy, matched without regard "
-                "to case, or, where the file holds no copy, to one provided "
+                "the join token to that embedded copy, matched ignoring case, "
+                "or, where the file holds no copy, to one provided "
                 "with it. A record in glTF 2.0's frame (meters, +Y up, "
                 "right-handed: its schema's x-in-frame) states every length "
-                "so, whatever the file's own units and axes; any other's "
-                "lengths times its 'unit_scale' are meters, in the file's "
-                "axes; angles are in degrees unless a field says radians, "
-                "frames at the record's 'fps'."
+                "so, whatever the file's own units and axes; any other states "
+                "its units in its own row."
             ),
             own=(
                 {
@@ -704,14 +705,12 @@ class HandoffRecord:
             rules=(
                 "Records name files by FILE NAME, never by folder: the package "
                 "holds each as a file of that name, the name the join token, "
-                "matched without regard to case, or, where the package holds "
+                "matched ignoring case, or, where the package holds "
                 "no copy, to one provided with it. A record in glTF 2.0's "
                 "frame (meters, +Y up, right-handed: its schema's x-in-frame) "
                 "states every length so, whatever the stage's own "
-                "metersPerUnit and upAxis; any other's lengths times its "
-                "'unit_scale' are meters, in the stage's axes; angles are in "
-                "degrees unless a field says radians, frames at the record's "
-                "'fps'. The textures its materials name are inside the "
+                "metersPerUnit and upAxis; any other states its units in its "
+                "own row. The textures its materials name are inside the "
                 "package: an importer that writes a package's textures out "
                 "only when asked must be asked, or its materials name files "
                 "that are not there."
@@ -1212,7 +1211,7 @@ class HandoffRecord:
         such as ``"ACESFilmic"``). What a runtime reads and an export can
         choose; a value of another kind is left out, so a block passes its
         settings, never a sentence, to another (``GlbPipeline``), and the C#
-        constants unitytk compiles are generated from this
+        constants an engine package compiles are generated from this
         (``sync_scene_records.py``: ``RenderingPolicy.g.cs``)."""
 
         def kind(value: Any) -> Any:

@@ -896,7 +896,7 @@ class TestStageMaps(_TextureFixture):
         sub = os.path.join(self.test_dir, "other")
         os.makedirs(sub)
         first = self._bloated("wood_BaseColor.png")
-        second = self._bloated(os.path.join("other", "wood_BaseColor.png"))
+        second = self._bloated(os.path.join("other", "wood_BaseColor.png"), color=(10, 200, 30))
         staging = os.path.join(self.test_dir, "staged")
         report = MapOptimizer.stage_maps(
             {"a": {"path": first}, "b": {"path": second}},
@@ -907,8 +907,52 @@ class TestStageMaps(_TextureFixture):
         )
         self.assertEqual(report["optimized"], 2)
         written = [r["written"] for r in report["results"]]
-        self.assertEqual(len(set(map(os.path.normcase, written))), 2)
-        self.assertTrue(any(os.sep + "alt1" + os.sep in w for w in written), written)
+        # One name, one content: a delivered file knows a map by its file name alone, so two
+        # folders' maps of one name are told apart in the name, never by a folder of their own.
+        self.assertEqual(
+            sorted(os.path.relpath(w, staging) for w in written),
+            ["other_wood_BaseColor.png", "wood_BaseColor.png"],
+        )
+
+    def test_one_content_under_one_name_in_two_folders_stages_once(self):
+        sub = os.path.join(self.test_dir, "copy")
+        os.makedirs(sub)
+        first = self._bloated("wood_BaseColor.png")
+        second = os.path.join(sub, "wood_BaseColor.png")
+        shutil.copyfile(first, second)
+        staging = os.path.join(self.test_dir, "staged")
+        report = MapOptimizer.stage_maps(
+            {"a": {"path": first}, "b": {"path": second}},
+            self._assess(),
+            staging_dir=staging,
+            temp_staging=True,
+            logger=MagicMock(),
+        )
+        self.assertEqual(report["optimized"], 2)
+        self.assertEqual(report["failed"], 0)
+        written = {os.path.relpath(r["written"], staging) for r in report["results"]}
+        self.assertEqual(written, {"wood_BaseColor.png"})
+
+    def test_two_sources_headed_for_one_name_stage_under_two(self):
+        """Two names one output name stands for (a suffix spelled two ways, a container changed)."""
+        first = self._bloated("rock_BC.png")
+        second = self._bloated("rock_BaseColor.png", color=(10, 200, 30))
+
+        def assess(path):
+            return {"needed": True, "output_type": None, "predicted_name": "rock_BaseColor.png"}
+
+        staging = os.path.join(self.test_dir, "staged")
+        report = MapOptimizer.stage_maps(
+            {"a": {"path": first}, "b": {"path": second}},
+            assess,
+            staging_dir=staging,
+            temp_staging=True,
+            logger=MagicMock(),
+        )
+        self.assertEqual((report["optimized"], report["failed"]), (2, 0))
+        written = [r["written"] for r in report["results"]]
+        self.assertEqual({os.path.dirname(w) for w in written}, {staging})
+        self.assertEqual(len({os.path.basename(w).lower() for w in written}), 2)
 
     def test_a_failing_map_ships_as_is_and_costs_no_other_map(self):
         good = self._bloated("good_BaseColor.png")

@@ -972,7 +972,7 @@ class TestMemberIdentity(_ShotTest):
         class _Scene(shot_model.PureShotsHost):
             NODES = {"lid": ["|a|lid", "|b|lid"], "door": ["|AC:door"],
                      # A group whose mesh inside it carries its name: one object, the group (2026-11-25, a
-                     # production button; Unity's delivery reader already reads such a chain as one).
+                     # production button; an engine's delivery reader already reads such a chain as one).
                      "button": ["|panel|button", "|panel|button|geo|button"]}
 
             def member_nodes(self, name):
@@ -2434,7 +2434,7 @@ class TestShotNames(_ShotTest):
     on the way out (2026-09-18: names typed as "Step 9.1" shipped as
     "Step_9_1", and a second "Shot 1" as "Shot_1_1")."""
 
-    #: Each would reach the FBX take / Unity clip / join key as something else.
+    #: Each would reach the FBX take / engine clip / join key as something else.
     ILLEGAL = ("Shot 1", "Step 9.1", "Fade-In!", "café", "a/b", "")
 
     def _clips(self, store):
@@ -2458,7 +2458,7 @@ class TestShotNames(_ShotTest):
         self.assertEqual((shot.name, shot.start, shot.description), ("Intro", 0, "d"))
 
     def test_names_must_differ_by_more_than_case(self):
-        """Unity joins clip names ignoring case: Intro and intro are one clip."""
+        """An engine joins clip names ignoring case: Intro and intro are one clip."""
         s = _store([])
         intro = s.define_shot("Intro", 0, 10)
         with self.assertRaises(ValueError):

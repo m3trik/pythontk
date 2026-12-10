@@ -22,5 +22,6 @@ The principles this codebase is built on, whatever its language, one line each. 
 ## Work
 - **Issue-driven TDD**: reproduce the bug, write the failing test (red first), fix, verify; the test stays. After a change, run the affected tests and report the real result.
 - **Findings: fix now.** A mechanical or minor finding is fixed in the turn that found it; a genuine deferral is logged in the backlog, never left in chat. Fix every sibling copy of a repeated shape, or log each.
+- **Evidence reopens a decision**: once a design is built and tested, each decision behind it is held against what was measured; one a simpler or more general design would serve is replaced, and the verdict is written where the decision is.
 - **Instructions stay small and stable**: actionable rules only; no work history, dates or counts (churn defeats prompt caching).
 - **English only**, American spelling, test data included. **Public-repo hygiene**: no client names or paths.

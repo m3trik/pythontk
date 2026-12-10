@@ -25,6 +25,7 @@ import numpy as np
 from PIL import Image
 
 from pythontk.core_utils.engines.textures import map_compositor as mc_module
+from pythontk.core_utils.engines.textures.map_registry import WF
 from pythontk.core_utils.engines.textures.map_compositor import (
     BatchResult,
     MapCompositor,
@@ -487,9 +488,9 @@ class TestOutputTemplate(unittest.TestCase, _LoggerCaptureMixin):
         self.assertFalse(any(n.endswith("_MSAO.png") for n in files))
         self.assertFalse(any(n.endswith("_ORM.png") for n in files))
 
-    def test_unity_hdrp_template_emits_msao(self):
+    def test_hdrp_template_emits_msao(self):
         engine = MapCompositor()
-        engine.output_template = "Unity HDRP"
+        engine.output_template = WF.HDRP
         sorted_images = self._stage()
         result = engine.process_batch(sorted_images, self.tmp, name="mat")
         self.assertIs(result, BatchResult.SUCCESS)
@@ -519,7 +520,7 @@ class TestOutputTemplate(unittest.TestCase, _LoggerCaptureMixin):
 
     def test_apply_output_template_invalid_dir_warns(self):
         engine = MapCompositor()
-        engine.output_template = "Unity HDRP"
+        engine.output_template = WF.HDRP
         cap = self.attach_capture(engine)
         result = engine.apply_output_template(os.path.join(self.tmp, "does_not_exist"))
         self.assertEqual(result, [])
@@ -580,7 +581,7 @@ class TestOutputTemplateScoping(unittest.TestCase, _LoggerCaptureMixin):
     def test_template_ignores_preexisting_sets_in_output_dir(self):
         planted = self._plant_foreign_set()
         engine = MapCompositor()
-        engine.output_template = "Unity HDRP"
+        engine.output_template = WF.HDRP
 
         result = engine.process_batch(self._stage_sources(), self.out, name="mat")
         self.assertIs(result, BatchResult.SUCCESS)
@@ -629,7 +630,7 @@ class TestOutputTemplateScoping(unittest.TestCase, _LoggerCaptureMixin):
             before = f.read()
 
         engine = MapCompositor()
-        engine.output_template = "Unity HDRP"
+        engine.output_template = WF.HDRP
         engine.process_batch(self._stage_sources(), self.out, name="mat")
 
         with open(stale, "rb") as f:
@@ -664,7 +665,7 @@ class TestOutputTemplateScoping(unittest.TestCase, _LoggerCaptureMixin):
 
     def test_explicit_files_argument_overrides_tracking(self):
         engine = MapCompositor()
-        engine.output_template = "Unity HDRP"
+        engine.output_template = WF.HDRP
         for typ, mode, color in self._MAPS:
             Image.new(mode, (4, 4), color).save(
                 os.path.join(self.out, f"solo_{typ}.png")
@@ -678,7 +679,7 @@ class TestOutputTemplateScoping(unittest.TestCase, _LoggerCaptureMixin):
     def test_standalone_call_still_scans_dir(self):
         """No batch run + no explicit files → back-compat directory scan."""
         engine = MapCompositor()
-        engine.output_template = "Unity HDRP"
+        engine.output_template = WF.HDRP
         for typ, mode, color in self._MAPS:
             Image.new(mode, (4, 4), color).save(
                 os.path.join(self.out, f"legacy_{typ}.png")

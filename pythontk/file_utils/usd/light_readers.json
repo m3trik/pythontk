@@ -28,7 +28,7 @@
         "A normalized SphereLight draws a radiant intensity equal to its intensity (E = 1.0 at 1 m for intensity 1), four times UsdLux's definition: it normalizes by the projected disk (pi r^2), not the surface (4 pi r^2).",
         "treatAsPoint draws a point of radius 0 whatever the radius and normalize, so a SphereLight with treatAsPoint draws like a normalized point.",
         "A SphereLight of radius 0 not normalized draws like a normalized one (UsdLux's definition gives it no light).",
-        "A DiskLight draws its radius unscaled by its prim's transform: radius 1 under a scale of 25 on a centimeter stage drew E = 0.99990, a disk of 1 cm, against 0.941176 for the 0.25 m disk it is (measured 2026-12-05; a RectLight's scale applies).",
+        "A DiskLight and a SphereLight draw their radius unscaled by the prim's transform, its own scale or a parent's: a disk of radius 1 under a scale of 25 on a centimeter stage drew E = 0.99990, a disk of 1 cm, against 0.941176 for the 0.25 m disk it is (measured 2026-12-05); on a meter stage a disk of radius 1 under a scale of 0.25, on the prim or on its parent, drew 0.49995 (a 1 m disk), and a sphere of radius 0.0125 not normalized under a scale of 4 drew 0.000490 (pi 0.0125^2) against 0.007848 for the 0.05 m sphere it is (measured 2026-12-09). A RectLight's scale applies, on the prim or its parent; a CylinderLight's nearly (radius 0.0125 and length 0.125 under a scale of 4 drew 0.97 of the 0.05 m by 0.5 m cylinder). So UsdLightPass stands each light with a size at world scale 1, where every reading agrees: the pass's 0.25 m disk on a prim scaled 25, or under a parent scaled 25, drew 0.940731 (measured 2026-12-09).",
         "A light's color is read as numbers in the rendering space, its colorSpace metadata unread: (1, 0.1, 0) stated lin_rec709_scene drew the same pixels in its default ACEScg rendering space as in Rec.709 (measured 2026-12-05), so render in Rec.709 to compare colors."
       ],
       "agrees_with_usdlux": "RectLight (0.5 m normalized: 0.92330 drawn, 0.92334 by the definition), DiskLight (1 / 1.0625 = 0.941176, exact), a SphereLight of radius 0.05 m not normalized (pi 0.05^2 = 0.0078540) and DistantLight (E = intensity)."
@@ -39,6 +39,15 @@
       "departs_from_usdlux": [
         "A SphereLight imports as a point light of energy pi times intensity with normalize off: four times UsdLux's definition, as the reference reader draws it.",
         "A DistantLight imports as a sun of strength 4 times its intensity."
+      ]
+    },
+    {
+      "reader": "Unity 6000.3 USD Importer 1.0.0-pre.2",
+      "stage_units": "differs: it reads each light's intensity as written, whatever metersPerUnit is (measured 2026-12-08 on two centimeter stages: a normalized point SphereLight of intensity 4 imported as a Point light of intensity 4, and one of 3.183099 as 3.183099, where the convention and UsdLux's definition make them 0.0001 and 0.0000796 cd, the numbers the same scenes' FBX and GLB imported at), so a point the pass scaled on a centimeter stage imports 40,000 times its statement: 10,000 for the unit, 4 for the reading below",
+      "departs_from_usdlux": [
+        "A normalized point SphereLight imports at a radiant intensity equal to its intensity, four times UsdLux's definition, as the reference reader draws it.",
+        "A DistantLight of intensity 10 imported as a Directional light of intensity 1, as one of intensity 1 did (measured 2026-12-08).",
+        "A light with no authored inputs:shadow:enable imports casting no shadow (measured 2026-12-07: one sun and one point light, shadows None without the attribute, Soft with it at true); UsdLux's fallback is true. The pass states it for every light."
       ]
     }
   ]

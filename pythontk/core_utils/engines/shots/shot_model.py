@@ -550,7 +550,7 @@ class ShotBlock:
 
 
 # ---------------------------------------------------------------------------
-# Export-view helpers (shot → FBX takes + Unity metadata)
+# Export-view helpers (shot → FBX takes + engine metadata)
 # ---------------------------------------------------------------------------
 
 CLIP_NAME_STRATEGIES: Dict[str, Callable[[int, "ShotBlock"], str]] = {
@@ -770,7 +770,7 @@ class _ShotStoreInternal(object):
 
         Compared this way -- not raw -- a legal name cannot be accepted beside
         a legacy one that EXPORTS as it (``Shot_1`` beside ``"Shot 1"``), and
-        ``Intro`` / ``intro`` are the one clip Unity's case-insensitive join
+        ``Intro`` / ``intro`` are the one clip an engine's case-insensitive join
         makes them.
         """
         return _ShotStoreInternal._sanitize_clip_name(str(name)).casefold()
@@ -826,9 +826,9 @@ class ShotStore(_ShotStoreInternal):
     # :meth:`ShotsHost.legacy_prefs`.
     _prefs_dir_override: ClassVar[Optional[str]] = None
     #: What a shot name may hold.  The name IS the clip every carrier writes --
-    #: the FBX take, the Unity AnimationClip, the glTF animation and the
+    #: the FBX take, an engine's animation clip, the glTF animation and the
     #: ``animation`` record's ``clip`` join key -- and this is the set all of them keep
-    #: verbatim (proven through Unity by unitytk's clip-name contract test).
+    #: verbatim (proven through an engine by its package's clip-name contract test).
     #: The store refuses anything else rather than let an export respell it.
     #: It is the ecosystem's one legal-name rule
     #: (``StrUtils.LEGAL_NAME_PATTERN``), so a field validating a shot name as
@@ -945,7 +945,7 @@ class ShotStore(_ShotStoreInternal):
         # the key reads the names as before.
         self.member_ids: Dict[str, str] = {}
         # Export-view projection (opt-in).  When True, every save publishes the
-        # FBX-takes + Unity-metadata channels via the ``publish_export_view``
+        # FBX-takes + engine-metadata channels via the ``publish_export_view``
         # hook so any DCC export can carry them.  Off by default.
         self.auto_publish_export: bool = False
         self.clip_name_strategy: str = "name"
@@ -2560,8 +2560,8 @@ class ShotStore(_ShotStoreInternal):
 
         A shot's name is its clip name on every carrier, so it has to be
         written as it will arrive: non-empty, :attr:`NAME_PATTERN` only, and
-        unique among the other shots IGNORING CASE -- Unity joins a shot to
-        its take's clips ignoring case (unitytk's ``ShotsImporter``), so
+        unique among the other shots IGNORING CASE -- an engine joins a shot to
+        its take's clips ignoring case (its shots importer), so
         ``Intro`` and ``intro`` would be one take there.  :meth:`define_shot` and
         :meth:`update_shot` refuse what this refuses; a UI asks it first to
         say why.
@@ -3417,7 +3417,7 @@ class ShotStore(_ShotStoreInternal):
         )
 
     def to_export_view(self, strategy: str = "name") -> Dict[str, Any]:
-        """Build the FBX/Unity export view from the current shots.
+        """Build the FBX/engine export view from the current shots.
 
         Returns ``{SceneRecords.SHOTS.key: {...}}``: one entry per shot -- its
         clip name (the FBX take and the ``clip`` join key, from a single
@@ -3750,7 +3750,7 @@ class ShotStore(_ShotStoreInternal):
         its key edits is the user's, so a shot listener credits none of them
         to a shot (:meth:`in_transient_edit`).
 
-        Measured 2026-10-05 (blendertk, a Unity bridge send): the send's
+        Measured 2026-10-05 (a host's engine-bridge send): the send's
         Action burst banked every animated object, and the Shot Sequencer's
         keying refresh added a non-member keyed in the active shot's frames
         to its members -- after the send had restored the scene.  Re-entrant;
@@ -4491,7 +4491,7 @@ class ShotStore(_ShotStoreInternal):
         """Resolve ``[(clip_name, start, end), …]`` — the single source of truth for
         clip naming.  A legal, unique name passes VERBATIM (every name the store
         accepts is one); a legacy one is respelled and de-duplicated -- ignoring
-        case, as Unity joins clips -- *in the given order*, so callers pass
+        case, as an engine joins clips -- *in the given order*, so callers pass
         ``sorted_shots()`` for deterministic, stable results.
         """
         fn = CLIP_NAME_STRATEGIES.get(strategy, CLIP_NAME_STRATEGIES["name"])

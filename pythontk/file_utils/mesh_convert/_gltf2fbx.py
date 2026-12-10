@@ -30,10 +30,18 @@ take, the first the current one -- translation, rotation, scale, a morph target'
 weight, and what ``KHR_node_visibility`` shows and hides as ``Visibility``; and
 LOD groups (``MSFT_lod``: the levels back in the node tree as ``<base>_LOD<n>``
 under a ``<base>`` LodGroup at the file's switch heights, :meth:`GlbLods.expand`:
-the names engines read and the attribute DCCs read). Not carried, and reported by
-name: lights, an animated property of a material or a light, and point / line
-primitives. A file that requires a geometry-compression extension (Draco, meshopt)
-is refused: decoding those needs a DCC.
+the names engines read and the attribute DCCs read). Each ``KHR_lights_punctual``
+light is an FBX light by :attr:`MeshConvert.FBX_LIGHT_CONVENTION` (from the one
+rule, ``MeshConvert.fbx_light_values``): one a delivery's GLB holds on a turned
+``<node>_light`` child (``_Lights.place``) is its node's own, as the FBX the
+GLB was converted from held it; any other is its node's, turned from glTF's -Z
+to FBX's -Y by a ``PostRotation`` as a camera is, or a ``<node>_light`` child's
+where that turn would turn what the node holds. A camera a delivery's GLB
+holds on a turned ``<node>_camera`` child (``_Fbx2Gltf.held_camera``) is its
+node's own in the same way, unturned. Not carried, and reported by
+name: a light's range, an animated property of a material or a light, and
+point / line primitives. A file that requires a geometry-compression extension
+(Draco, meshopt) is refused: decoding those needs a DCC.
 
 glTF places a skinned mesh's vertices by its joints alone, ignoring the mesh
 node's own transform, so that mesh lands at the FBX root at identity. Its
@@ -56,7 +64,7 @@ import os
 import struct
 import subprocess
 from array import array
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
 from urllib.parse import unquote
 
 from pythontk.file_utils.mesh_convert._fbx_writer import (
@@ -67,6 +75,7 @@ from pythontk.file_utils.mesh_convert._fbx_writer import (
 from pythontk.core_utils.engines.scene_export.material_reading import MaterialReading
 from pythontk.core_utils.engines.scene_export.material_record import MaterialFamilies
 from pythontk.file_utils.lod_chain import LodChain
+from pythontk.file_utils.mesh_convert._lights import _Lights
 from pythontk.file_utils.mesh_convert.glb.edit import GlbEdit
 from pythontk.file_utils.mesh_convert.glb.lods import GlbLods
 from pythontk.math_utils.quaternion import Quaternion
@@ -93,6 +102,7 @@ _UNDERSTOOD_EXTENSIONS = frozenset(
         "KHR_materials_emissive_strength",
         "KHR_node_visibility",
         "KHR_animation_pointer",
+        "KHR_lights_punctual",
         GlbLods.EXTENSION,
     }
 )
@@ -474,6 +484,8 @@ class _GltfToFbx(object):
         self.joints = {
             j for skin in self.gltf.get("skins") or [] for j in skin.get("joints") or []
         }
+        self.lit = self._lights_held(nodes)
+        self.viewed = self._cameras_held(nodes)
         taken: set = set()
         self.names: Dict[int, str] = {}
         for i in self.order:
@@ -539,6 +551,87 @@ class _GltfToFbx(object):
             skipped={k: list(v) for k, v in self.skipped.items()},
             lod_groups=sum(1 for i in self.lod_groups if i in self.model_ids),
         )
+
+    def _lights_held(self, nodes: List[dict]) -> Dict[int, Tuple[dict, bool]]:
+        """``{node: (what it states of its light, turned)}`` for each node of
+        the scene a light is: its own light, turned from glTF's -Z to FBX's -Y
+        (:meth:`_model`); or, for a node holding no mesh, camera, joint or LOD
+        group, the light a child placed it (``_Lights.placed``), unturned:
+        the FBX's light shines along its node's -Y, as the FBX a delivery's
+        GLB was converted from holds it. That child is then no node of the
+        FBX's (one a clip or a skin names stays one)."""
+        lit: Dict[int, Tuple[dict, bool]] = {}
+        for i in self.order:
+            own = self._extension(nodes[i], _Lights.GLTF_LIGHTS)
+            if own:
+                lit[i] = (own, True)
+        placed = self._fold(nodes, _Lights.placed, skip=set(lit))
+        lit.update((i, (stated, False)) for i, stated in placed.items())
+        return lit
+
+    def _cameras_held(self, nodes: List[dict]) -> Dict[int, int]:
+        """``{node: camera}`` for each node of the scene, but a lit one, whose
+        camera a turned child holds (``_Fbx2Gltf.held_camera``) where the
+        FBX-to-GLB conversion would have moved it there: the node keeps
+        another child or a rotation key (``_Fbx2Gltf._hold_cameras``). The
+        FBX's camera is the node's own again, unturned, looking down the
+        node's +X with its children and keys as the FBX a delivery's GLB was
+        converted from holds them. That child is then no node of the FBX's
+        (one a clip or a skin names stays one). A camera-only child on a node
+        with neither is the file's own node, as authored, and stays."""
+        from pythontk.file_utils.mesh_convert._fbx2gltf import _Fbx2Gltf
+
+        keyed = _Fbx2Gltf.rotation_keyed(self.gltf)
+        unmoved = {i for i, node in enumerate(nodes) if i not in keyed and len(node.get("children") or ()) < 2}
+        return self._fold(nodes, _Fbx2Gltf.held_camera, skip=set(self.lit) | unmoved)
+
+    def _fold(self, nodes: List[dict], held: Callable[[dict, dict, int], Any], skip: Set[int]) -> Dict[int, Any]:
+        """``{node: what *held* finds}`` for each node of the scene, but
+        *skip*'s and one holding a mesh, camera, joint or LOD group, with
+        exactly one child no clip or skin names in which ``held(node, child,
+        node's index)`` finds something (not None); that child leaves the
+        scene's order: it is no node of the FBX's."""
+        named = {
+            (channel.get("target") or {}).get("node")
+            for anim in self.gltf.get("animations") or []
+            for channel in anim.get("channels") or []
+        } | self.joints
+        found: Dict[int, Any] = {}
+        folded = set()
+        for i in self.order:
+            node = nodes[i]
+            if i in skip or any(node.get(key) is not None for key in ("mesh", "camera")):
+                continue
+            if i in self.joints or i in self.lod_groups:
+                continue
+            hits = [
+                (c, held(node, nodes[c], i))
+                for c in node.get("children") or []
+                if isinstance(c, int) and 0 <= c < len(nodes) and c not in named
+            ]
+            hits = [(c, what) for c, what in hits if what is not None]
+            if len(hits) == 1:
+                found[i] = hits[0][1]
+                folded.add(hits[0][0])
+        if folded:
+            self.order = [i for i in self.order if i not in folded]
+            for child in folded:
+                self.parent.pop(child, None)
+        return found
+
+    def _light_of(self, stated: dict, name: str) -> Optional[Dict[str, Any]]:
+        """The punctual light *stated* names (``_Lights.gltf_punctual``), or
+        None, the node *name* reported, where the file holds none it names.
+        What it states an FBX light has no place for (a range) is reported."""
+        held = ((self.gltf.get("extensions") or {}).get(_Lights.GLTF_LIGHTS) or {}).get("lights") or []
+        which = stated.get("light")
+        light = held[which] if isinstance(which, int) and 0 <= which < len(held) and isinstance(held[which], dict) else {}
+        punctual = _Lights.gltf_punctual(light)
+        if punctual is None:
+            self._skip("lights", name)
+        elif light.get("range") is not None:
+            self._skip(f"light ranges ({_Lights.GLTF_LIGHTS})", name)
+        return punctual
 
     def _check_extensions(self) -> None:
         required = set(self.gltf.get("extensionsRequired") or [])
@@ -1314,13 +1407,19 @@ class _GltfToFbx(object):
         user=None,
         camera=None,
         visible=True,
+        light=None,
+        turned=True,
     ) -> int:
-        """A *kind* (Mesh / LimbNode / Null / LodGroup / Camera) ``Model`` at
-        local ``t, euler, s``, linked under *parent_id* (0: the root), with the
-        node attribute any but a Mesh carries (a LodGroup's: its *heights* as
-        percent thresholds, a DCC's own writer's spelling, measured 2026-11-10;
-        a Camera's: the glTF *camera*), and *user*'s ``{name: value}`` as user
-        properties, as a DCC writes a custom attribute. Returns the model's id."""
+        """A *kind* (Mesh / LimbNode / Null / LodGroup / Camera / Light)
+        ``Model`` at local ``t, euler, s``, linked under *parent_id* (0: the
+        root), with the node attribute any but a Mesh carries (a LodGroup's:
+        its *heights* as percent thresholds, a DCC's own writer's spelling,
+        measured 2026-11-10; a Camera's: the glTF *camera*, *turned* from a
+        glTF node's -Z to its own +X unless the node already looks down its
+        +X; a Light's: the punctual *light*, *turned* from a glTF node's -Z to
+        its own -Y unless the node already shines along its -Y), and *user*'s ``{name: value}``
+        as user properties, as a DCC writes a custom attribute. Returns the
+        model's id."""
         model_id = self._id()
         model = self._object(
             FbxNode("Model", FbxWriter.i64(model_id), f"{name}\x00\x01Model", kind),
@@ -1334,10 +1433,15 @@ class _GltfToFbx(object):
         props.p("Lcl Translation", "Lcl Translation", "", "A", *[float(v) for v in t])
         props.p("Lcl Rotation", "Lcl Rotation", "", "A", *[float(v) for v in euler])
         props.p("Lcl Scaling", "Lcl Scaling", "", "A", *[float(v) for v in s])
-        if kind == "Camera":
+        if kind == "Camera" and turned:
             # An FBX camera looks down its own +X, a glTF one down -Z; the turn
             # between them is the camera's, so its rotation stays the node's.
             props.p("PostRotation", "Vector3D", "Vector", "", 0.0, -90.0, 0.0)
+        elif kind == "Light" and turned:
+            # An FBX light shines along its own -Y, a glTF one along -Z: the
+            # turn a GLB's light child takes from the one to the other.
+            post = Quaternion.matrix_euler("xyz", Quaternion.to_matrix(_Lights.TURN))
+            props.p("PostRotation", "Vector3D", "Vector", "", *(round(v, 9) + 0.0 for v in post))
         if not visible:
             props.p("Visibility", "Visibility", "", "A", 0.0)
         for key, value in (user or {}).items():
@@ -1356,9 +1460,12 @@ class _GltfToFbx(object):
         if kind == "Mesh":
             return model_id
         attr_id = self._id()
+        # A light's is named for its model, as a host's writer names it for its
+        # shape: the FBX converter takes two of one name and type for one light.
+        label = _unique(name, self.light_names) if kind == "Light" else ""
         attr = self._object(
             FbxNode(
-                "NodeAttribute", FbxWriter.i64(attr_id), "\x00\x01NodeAttribute", kind
+                "NodeAttribute", FbxWriter.i64(attr_id), f"{label}\x00\x01NodeAttribute", kind
             ),
             "NodeAttribute",
         )
@@ -1373,6 +1480,8 @@ class _GltfToFbx(object):
                 lod.p(*row)
         elif kind == "Camera":
             self._camera(attr, camera or {})
+        elif kind == "Light":
+            self._light(attr, light)
         else:
             attr.add("TypeFlags", "Null")
             self.empties.append({"name": name, "display_type": "PLAIN_AXES"})
@@ -1415,6 +1524,22 @@ class _GltfToFbx(object):
         props.p("FieldOfView", "FieldOfView", "", "A", across)
         props.p("FocalLength", "Number", "", "A", focal)
         attr.add("TypeFlags", "Camera")
+        attr.add("GeometryVersion", 124)
+
+    @staticmethod
+    def _light(attr: FbxNode, light: Dict[str, Any]) -> None:
+        """The punctual *light* as the ``Light`` attribute *attr*, by
+        :attr:`MeshConvert.FBX_LIGHT_CONVENTION` on this centimeter file, each
+        row as the FBX SDK declares it (``FbxMedia.LIGHT_ROWS``)."""
+        from pythontk.file_utils.mesh_convert._mesh_convert import MeshConvert
+        from pythontk.file_utils.mesh_convert.fbx_media import FbxMedia
+
+        props = attr.add("Properties70")
+        for key, value in MeshConvert.fbx_light_values(light, 1.0 / _UNIT).items():
+            values = value if isinstance(value, tuple) else (value,)
+            # An enum and a switch are integers in the file, as the FBX SDK writes them.
+            props.p(key, *FbxMedia.LIGHT_ROWS[key], *(int(v) if isinstance(v, int) else float(v) for v in values))
+        attr.add("TypeFlags", "Light")
         attr.add("GeometryVersion", 124)
 
     def _carrier(self) -> None:
@@ -1484,6 +1609,7 @@ class _GltfToFbx(object):
         self.model_ids: Dict[int, int] = {}
         self.pivot_ids: Dict[int, int] = {}
         self.empties: List[Dict[str, str]] = []
+        self.light_names: set = set()
         self.skinned_nodes = {
             i
             for i, key in self.node_geometry.items()
@@ -1497,11 +1623,17 @@ class _GltfToFbx(object):
             name = self.names[i]
             heights = None
             node = nodes[i]
-            camera = node.get("camera")
+            held = self.viewed.get(i)  # its camera, a turned child's, folded back
+            camera = node.get("camera") if held is None else held
             camera = cameras[camera] if isinstance(camera, int) and 0 <= camera < len(cameras) else None
             # What else the node states is the node's: under a camera's own turn
-            # (``_model``) its children would be turned too.
-            alone = camera is not None and node.get("mesh") is None and i not in has_children | self.joints
+            # (``_model``) its children would be turned too. A folded one takes none.
+            alone = camera is not None and (
+                held is not None or node.get("mesh") is None and i not in has_children | self.joints
+            )
+            light, turned = None, held is None
+            if i in self.lit:
+                light, turned = self._light_of(self.lit[i][0], name), self.lit[i][1]
             stated = {
                 "visible": self._extension(node, "KHR_node_visibility").get("visible") is not False,
                 "user": self._user(node) if self.carry_records else None,
@@ -1512,8 +1644,12 @@ class _GltfToFbx(object):
                 kind = "LimbNode"
             elif i in self.lod_groups:
                 kind, heights = "LodGroup", self.lod_groups[i]
+            elif alone:
+                kind = "Camera"
+            elif light is not None and camera is None and not (turned and i in has_children):
+                kind = "Light"  # as a camera: a light's turn would turn the node's children
             else:
-                kind = "Camera" if alone else "Null"
+                kind = "Null"
             parent = self.parent.get(i)
             parent_id = 0 if parent is None else self._transform_model(parent)
             if i in self.skinned_nodes:
@@ -1523,7 +1659,7 @@ class _GltfToFbx(object):
                 model_id = self._model(name, kind, 0, *identity, **stated)
             else:
                 model_id = self._model(
-                    name, kind, parent_id, *self._rest(i), heights=heights, camera=camera, **stated
+                    name, kind, parent_id, *self._rest(i), heights=heights, camera=camera, light=light, turned=turned, **stated
                 )
             self.model_ids[i] = model_id
             if kind == "Mesh":
@@ -1541,12 +1677,16 @@ class _GltfToFbx(object):
                 self.pivot_ids[i] = self._model(
                     pivot, "Null", parent_id, *self._rest(i)
                 )
+            identity = ((0.0, 0.0, 0.0), (0.0, 0.0, 0.0), (1.0, 1.0, 1.0))
             if camera is not None and not alone:
-                identity = ((0.0, 0.0, 0.0), (0.0, 0.0, 0.0), (1.0, 1.0, 1.0))
                 holder = self._transform_model(i) or model_id
                 self._model(_unique(f"{name}_camera", taken), "Camera", holder, *identity, camera=camera)
-            if self._extension(node, "KHR_lights_punctual"):
-                self._skip("lights", name)
+            if light is not None and kind != "Light":
+                holder = self._transform_model(i) or model_id
+                child = _unique(f"{name}{_Lights.CHILD_SUFFIX}", taken)
+                self._model(
+                    child, "Light", holder, *identity, light=light, turned=turned
+                )
 
     @staticmethod
     def _extension(node: dict, name: str) -> dict:
@@ -1751,8 +1891,9 @@ class _GltfToFbx(object):
                     if track[0]:
                         shown[switch] = track
                         times_seen.update(track[0])
-                elif switch is None and not self._played_by_record():
-                    # A material's or a light's property: no curve is written for it.
+                elif switch is None and (not self._played_by_record() or pointer.startswith("/extensions/KHR_lights_punctual/")):
+                    # A material's or a light's property: no curve is written for
+                    # it, and no record plays a light's.
                     self._skip("animated properties (KHR_animation_pointer)", pointer)
                 continue
             if node not in self.model_ids or path not in ("translation", "rotation", "scale", "weights"):

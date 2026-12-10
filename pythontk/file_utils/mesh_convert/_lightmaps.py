@@ -196,12 +196,6 @@ class _Lightmaps:
             "out_of_scope": len(coverage.get("absent", [])),
         }
 
-    #: How a GLB build names the lights it left out, once per file.
-    LIGHTS_LEFT_OUT = (
-        "GLB: carries no light; left out {names} (a delivery GLB states none: "
-        "the lightmaps carry their light, the FBX its native lights)."
-    )
-
     def strip_glb_baked_lights(self, glb: GlbTarget) -> List[str]:
         with self._mc.open_glb(glb) as edit:
             gltf = edit.gltf

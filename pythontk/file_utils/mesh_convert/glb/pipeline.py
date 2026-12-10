@@ -20,7 +20,7 @@ shows X but the export ships Y" of the last month was a gap between those two.
                  folders and a *report*: one edit session running the alpha
                  repair, image dedupe, the materials record, the handoff the
                  FBX's own record implies, the dead-texture sweep, lightmaps,
-                 shadow rigs, curve-proxy strip, visibility gates,
+                 shadow rigs, visibility gates,
                  fades, the skin and tangent repairs and the animation
                  manifest, in the order their own docstrings justify;
     reduce    -- ``MeshConvert.reduce_glb_animations`` when the caller names a
@@ -240,7 +240,7 @@ class GlbPipeline(LoggingMixin):
             # The files the source's records name that it carries itself, read
             # out for the appliers: a delivery ships nothing beside it.
             "dependencies": [],
-            # The lights the GLB does not carry (a delivery GLB states none),
+            # The lights the GLB does not carry (those its conversion could not state),
             # named once here, where the caller reads its log.
             "lights_left_out": [],
             # Seconds per stage, as they ran. Recorded rather than left to a
@@ -388,8 +388,10 @@ class GlbPipeline(LoggingMixin):
                         glb, key_tolerance
                     )
 
-            carrier = params.get("image_format") or "WEBP"
-            _say(f"GLB: {carrier} texture pass…")
+            carrier = str(params.get("image_format") or "WEBP")
+            # Original names no container, so the line names none.
+            named = "" if carrier.upper() == MeshConvert.ORIGINAL_IMAGE_FORMAT else f"{carrier} "
+            _say(f"GLB: {named}texture pass…")
             with cls._timed(timings, "textures"):
                 summary = MeshConvert.optimize_glb_textures(glb, **params)
             report["textures"] = summary

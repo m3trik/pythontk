@@ -821,7 +821,7 @@ class HandoffScopeObjectsTest(unittest.TestCase):
     """``HandoffBridge.scope_objects``: every hand-off resolves the shared scope
     words through its host hooks -- not only a preview, since a panel that
     sends a host's scope through any bridge asks it the same question. Added:
-    2026-10-31 (the Unity Workflow app's Current Scene source)."""
+    2026-10-31 (an engine workflow app's Current Scene source)."""
 
     class _Host(HandoffBridge):
         payload_prefix = "ptk_scope_test"
@@ -857,7 +857,7 @@ class HandoffWithoutDeliveryTest(unittest.TestCase):
     """A bridge with neither a deliverer nor a ``_deliver`` of its own refuses
     BEFORE it produces: the export is the expensive step, and paying for it
     only to raise in the delivery left a payload nobody reads. A bridge whose
-    delivery a caller attaches (the Unity hosts' halves) says what is missing.
+    delivery a caller attaches (an engine hand-off's host halves) says what is missing.
     Added: 2026-10-31"""
 
     def _bridge(self):
@@ -1364,6 +1364,51 @@ class HandoffSaveAsTest(unittest.TestCase):
         app_handoff.ScriptRunDeliverer.run = staticmethod(_half_written)
         self.assertIsNone(br.save_as(str(out)))
         self.assertFalse(staging.exists(), "staging file left in the output folder")
+
+    def test_a_save_is_written_beside_its_output_and_renamed_last(self):
+        """An app that died part way through its save left a non-empty staging
+        file: the run counted as finished, and the user's scene was replaced by a
+        truncated one (the exit code is advisory: a DCC crashes in teardown after
+        a good save). The template writes ``__OUT_PART__``, a sibling with the
+        same extension, and renames it to ``__OUT_FILE__`` last, so the artifact
+        exists only once the save finished. Added: 2026-12-09"""
+        import re
+
+        (self.tmp / "_save_scene.py").write_text(
+            "BRIDGE_MODES = ('save_as',)\n"
+            'OUT = r"__OUT_FILE__"\n'
+            'PART = r"__OUT_PART__"\n',
+            encoding="utf-8",
+        )
+        br = self._bridge()
+        out = self.tmp / "asset.stub"
+        br.save_as(str(out))
+        deliverer = br.deliverers[SAVE_AS]
+        part = deliverer._partial_path(deliverer._staging_path(str(out)))
+        self.assertEqual(Path(part).parent, out.parent)
+        self.assertTrue(part.endswith(".stub"), "templates branch on the extension")
+        body = self.runs[0]["script"]
+        self.assertIn(f'PART = r"{part.replace(chr(92), "/")}"', body)
+        self.assertFalse(re.findall(r"__[A-Z][A-Z0-9_]*__", body))
+
+    def test_a_run_that_dies_mid_save_keeps_the_users_file_and_no_part(self):
+        """The child wrote part of its save and died before the rename: no
+        artifact, so the run failed, the user's file stands, and the part is
+        not left in the output folder. Added: 2026-12-09"""
+        br = self._bridge()
+        out = self.tmp / "asset.stub"
+        out.write_text("PRECIOUS", encoding="utf-8")
+        deliverer = br.deliverers[SAVE_AS]
+        part = Path(deliverer._partial_path(deliverer._staging_path(str(out))))
+
+        def _died_mid_save(app_exe, script_text, *, artifact, **kw):
+            part.write_bytes(b"x" * 20)
+            raise RuntimeError("did not produce the expected artifact (exit code 3)")
+
+        app_handoff.ScriptRunDeliverer.run = staticmethod(_died_mid_save)
+        self.assertIsNone(br.save_as(str(out)))
+        self.assertEqual(out.read_text(encoding="utf-8"), "PRECIOUS")
+        self.assertFalse(part.exists(), "a partial save left in the output folder")
 
     def test_a_failed_promotion_keeps_the_result(self):
         """If only the RENAME fails, the scene is written -- discarding it would throw

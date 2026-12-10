@@ -9,10 +9,11 @@ from __future__ import annotations
 
 import os
 import re
-from typing import Any, Dict, Iterable, List, Optional, Tuple, Union
+from typing import Any, Dict, Iterable, List, Optional, Set, Tuple, Union
 
 from pythontk.img_utils._img_utils import ImgUtils
 from pythontk.file_utils._file_utils import FileUtils
+from pythontk.file_utils.file_dependencies import FileDependencies
 from pythontk.file_utils.tiled_path import TiledPath
 from pythontk.iter_utils._iter_utils import IterUtils
 from pythontk.str_utils._str_utils import StrUtils
@@ -355,9 +356,39 @@ class _TextureSetInternal:
     ) -> Dict[str, List[str]]:
         """Body of :meth:`MapFactory.group_textures_by_set`."""
         paths = list(image_paths)
-        return cls._group_by_reading(
+        groups = cls._group_by_reading(
             paths, cls.classify_textures(paths, prefix=prefix, suffix=suffix)
         )
+        texture_sets: Dict[str, List[str]] = {}
+        for key, files in groups.items():
+            folders: Dict[str, List[str]] = {}
+            for path in files:
+                folder = os.path.dirname(os.path.abspath(str(path)))
+                folders.setdefault(os.path.normcase(folder), []).append(path)
+            # By folder, so the same files make the same sets in any order.
+            kept: List[str] = []
+            taken: Set[str] = set()
+            apart: Dict[str, List[str]] = {}
+            for _folder, paths in sorted(folders.items()):
+                names = {os.path.basename(str(path)).lower() for path in paths}
+                if not names & taken:
+                    taken |= names
+                    kept.extend(paths)
+                    continue
+                label = FileDependencies.folder_apart([str(paths[0])], [str(kept[0])])
+                name, number = f"{label}_{key}" if label else f"2_{key}", 1
+                while name in groups or name in texture_sets or name in apart:
+                    number += 1
+                    name = f"{label}_{number}_{key}" if label else f"{number}_{key}"
+                apart[name] = paths
+            if apart:
+                held = set(map(str, kept))
+                kept = [path for path in files if str(path) in held]
+            else:
+                kept = files
+            texture_sets[key] = kept
+            texture_sets.update(apart)
+        return texture_sets
 
     @classmethod
     def _group_by_reading(
@@ -480,7 +511,20 @@ class _TextureSetInternal:
         for base_name, files in texture_sets.items():
             siblings = dir_by_set.get(base_name)
             if not siblings:
+                # A set told apart by its folder goes by its maps' own name there.
+                readings = cls.classify_textures(files, prefix=prefix, suffix=suffix)
+                siblings = dir_by_set.get(next(iter(cls._group_by_reading(files, readings))))
+            if not siblings:
                 continue
+            # From the folder most of the set's own maps are in first: another
+            # may hold another asset's map of the name.
+            own = [os.path.normcase(os.path.dirname(os.path.abspath(f))) for f in files]
+            siblings = sorted(
+                siblings,
+                key=lambda f: -own.count(
+                    os.path.normcase(os.path.dirname(os.path.abspath(f)))
+                ),
+            )
 
             present_types = set(cls.resolve_map_types(files).values())
             present_paths = {os.path.normcase(os.path.abspath(f)) for f in files}

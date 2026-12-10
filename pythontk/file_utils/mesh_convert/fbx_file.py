@@ -1399,6 +1399,47 @@ class FbxFile(_FbxFileInternal):
             )
         return found
 
+    def meters_per_unit(self) -> float:
+        """The file's length unit in meters: its ``UnitScaleFactor`` is
+        centimeters per unit, 1 where it states none."""
+        settings = self.section("GlobalSettings") or {}
+        for block in settings.get("children", ()):
+            if block["name"] != "Properties70":
+                continue
+            for row in block["children"]:
+                if len(row["props"]) > 4 and row["props"][0] == b"UnitScaleFactor":
+                    return float(row["props"][4]) / 100.0
+        return 0.01
+
+    def lights(self) -> List[Dict[str, Any]]:
+        """Each light the file holds, in file order: ``{"name": its Model's
+        name, "type": its ``LightType`` (0 a point, 1 a sun, 2 a spot, 3 an
+        area, 4 a volume), "rows": {property: value or values, as stated}}``.
+        A property left out means the FBX SDK's default (a point light)."""
+        models = self._model_names()
+        holds = {
+            child: models[parent]
+            for kind, child, parent, _prop in self.connections()
+            if kind == "OO" and parent in models
+        }
+        found = []
+        for record in self.iter_objects():
+            props = record["props"]
+            if record["name"] != "NodeAttribute" or len(props) < 3 or props[2] != b"Light":
+                continue
+            rows: Dict[str, Any] = {}
+            for block in record["children"]:
+                if block["name"] != "Properties70":
+                    continue
+                for row in block["children"]:
+                    values = list(row["props"][4:])
+                    if values:
+                        rows[bytes(row["props"][0]).decode("utf-8", "replace")] = (
+                            values[0] if len(values) == 1 else tuple(values)
+                        )
+            found.append({"name": holds.get(props[0], ""), "type": int(rows.get("LightType", 0)), "rows": rows})
+        return found
+
     def film_aspects(self) -> Dict[str, float]:
         """``{Model name: film width over height}`` of each camera that states
         both."""

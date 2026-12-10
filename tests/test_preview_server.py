@@ -787,22 +787,22 @@ class PreviewServerTestCase(unittest.TestCase):
         changed in two places at once and a regex tripwire was all that held
         them together. The read path is what removes the duplication, so it is
         pinned here by the fields it actually walks -- the ``rendering`` record
-        the converter carries, else a file written before's note.
+        the converter carries, and no note of a file written before (rule 6).
         """
         self._serve()
         page = _served_page(self.root)
         self.assertIn("function readRenderingPolicy(gltf)", page)
         self.assertIn("export function renderingOf(gltf)", page)
-        self.assertIn(
-            "readBlock(held, RENDERING) ?? readBlock(held, RELEASED_LIGHTING)?.rendering", page
-        )
+        self.assertIn("return readBlock(recordsOf(gltf.parser?.json), RENDERING);", page)
+        self.assertNotIn("readBlock(held, RELEASED_LIGHTING)", page)
         # ONE read for every block the page reads (rendering, lightmaps,
         # animation, the rigs): the records the file holds -- its data_export
-        # node's, else the root extras of a file released before the node
-        # held them (recordsOf, SceneRecords.glb_held's twin) -- under the
-        # record's key, in the schema the page reads: a block of another
-        # schema is read by no branch of its own, and the load says so once
-        # per block.
+        # carriers' (recordsOf, SceneRecords.glb_held's twin over them) --
+        # under the record's key, in the schema the page reads: a block of
+        # another schema is read by no branch of its own, and the load says
+        # so once per block. A file stating records of ours in its root extras
+        # (written before the node held them) is read by none, and the load
+        # says so once (rootIssues).
         self.assertEqual(page.count("export function readBlock("), 1)
         self.assertEqual(page.count("export function recordsOf("), 1)
         self.assertIn("value.version === block.version", page)
@@ -810,12 +810,15 @@ class PreviewServerTestCase(unittest.TestCase):
         self.assertIn("is not the v${block.version} this page reads -- ${cure}", page)
         # A past version's cure names the release that writes the one read (rule 6).
         self.assertIn("`export the delivery again${block.since ? ` with ${block.since} or later` : ''}`", page)
-        # A block key a record was renamed from is said too, from the
-        # declarations' own list (records.js), never a silent unlit load.
+        # The root's keys of ours -- every record's, the retired blocks' and
+        # the note's -- from the declarations' own lists (records.js), never a
+        # silent unlit load.
         self.assertIn(
-            "import { CARRIER, GLB_MEDIA, RECORDS, RETIRED_BLOCK_KEYS } from './records.js';", page
+            "import { CARRIER, GLB_MEDIA, RECORDS, RELEASED_LIGHTING, RETIRED_BLOCK_KEYS } from './records.js';",
+            page,
         )
-        self.assertIn("is a retired block -- re-export the file", page)
+        self.assertIn("issues.push(...rootIssues(part.gltf.parser?.json));", page)
+        self.assertNotIn("is a retired block", page)
         # The page's table of blocks is the declarations' own (records.js),
         # and the note version a file written before states its lighting in.
         for spec in SceneRecords.glb_records():
@@ -1054,7 +1057,7 @@ class PreviewServerTestCase(unittest.TestCase):
         )
         animation = page[page.index("export function setupAnimation(") :]
         self.assertIn("buildSequence(entries, manifest)", animation)
-        self.assertIn("shots.get(name)", page)
+        self.assertIn("shots.get(clipKey(name))", page)
         self.assertIn("(manifest?.shots || [])", page)
         for retired in ("default_clip", "zero_frame", "start_frame", "manifest?.clips"):
             self.assertNotIn(retired, page, retired)
@@ -2475,20 +2478,24 @@ class PreviewDelivererTestCase(unittest.TestCase):
             ("KTX2", 4096, True),
         )
 
-    def test_untouched_rows_are_the_exports_untouched_rows(self):
-        """Saying nothing is the Scene Exporter's defaults -- the same texture
-        pass an export with its rows untouched runs: the web container, every
-        map at its own resolution (Optimize Textures is OFF)."""
+    def test_untouched_rows_are_where_a_push_starts(self):
+        """Saying nothing is where a GLB made alone starts
+        (``ExportProfile.glb_defaults``): the web container, small on the
+        wire, every map at its own resolution (Optimize Textures is OFF).
+        Original, chosen, is the texture pass an export with its rows
+        untouched runs."""
         from pythontk.core_utils.engines.scene_export.export_profile import ExportRun
 
         self.bridge.deliverer = PreviewDeliverer(server=self.server, open_browser=False)
         calls, resolves = self._optimize_calls({})
+        self.assertEqual(calls[0]["image_format"], MeshConvert.WEB_DELIVERY_FORMAT)
+        self.assertEqual(calls[0]["max_size"], 0, "OFF resizes nothing")
+        self.assertEqual(resolves, 0, "WebP needs no encoder")
+        calls, _ = self._optimize_calls({"glb_options": {"texture_file_type": ""}})
         exported = ExportRun.from_tasks({"output_format": "glb"})[
             0
         ].glb_texture_params()
         self.assertEqual({key: calls[0][key] for key in exported}, exported)
-        self.assertEqual(calls[0]["max_size"], 0, "OFF resizes nothing")
-        self.assertEqual(resolves, 0, "WebP needs no encoder")
 
     def test_a_request_row_overrides_the_deliverers_row_by_row(self):
         """A caller that configured the deliverer's container once keeps it on a
@@ -2548,23 +2555,22 @@ class PreviewDelivererTestCase(unittest.TestCase):
         self.assertEqual(formats, ["KTX2"])
         self.assertEqual(resolves, 1)
 
-    def test_a_falsy_container_still_optimizes(self):
-        """Every empty spelling of the container lands on the policy's (WEBP),
-        never on an empty format id -- which fails every image's encode and
-        ships the GLB unoptimized (the 94.7MB -> ~15MB pass is the whole point
-        of the step)."""
-        for default in (
-            None,
-            {},
-            {"texture_file_type": None},
-            {"texture_file_type": ""},
+    def test_a_container_left_out_is_the_webs_and_original_is_each_images_own(self):
+        """A container left out, however that is spelled, is where a push
+        starts (WEBP); the row's Original, chosen, keeps each image its own.
+        Neither is ever an empty format id, which fails every image's encode."""
+        for default, expected in (
+            (None, "WEBP"),
+            ({}, "WEBP"),
+            ({"texture_file_type": None}, "WEBP"),
+            ({"texture_file_type": ""}, MeshConvert.ORIGINAL_IMAGE_FORMAT),
         ):
             with self.subTest(instance_default=default):
                 self.bridge.deliverer = PreviewDeliverer(
                     server=self.server, open_browser=False, glb_options=default
                 )
                 formats, _ = self._optimize_formats({})
-                self.assertEqual(formats, ["WEBP"])
+                self.assertEqual(formats, [expected])
 
     def test_push_forwards_the_rows_as_a_request_knob_not_an_export_param(self):
         """`push(**params)` sweeps unknown kwargs into the *export* params, so
@@ -2699,8 +2705,8 @@ class PreviewDelivererTestCase(unittest.TestCase):
 
     def test_a_push_states_only_the_callers_overlay(self):
         """A push with Include Animation off (the default) adds nothing to
-        its build: the write states the take it plays in its own records (a
-        host hand-off's ``plays_still_take``), and the build makes it the
+        its build: the write states the take it plays in its own records (the
+        export context's ``take_window``), and the build makes it the
         file's one clip (``_Visibility.record_clips``). A caller's overlay
         (the Render Effects panel's Preview) goes as given. Since 2026-12-06:
         before, the push stated the scene's curves in an overlay of its own,

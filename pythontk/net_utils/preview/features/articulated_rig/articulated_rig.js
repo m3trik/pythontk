@@ -61,7 +61,7 @@ const PANEL_INTERVAL = 0.1;
 /* -------------------------------------------------------------- the file --- */
 
 // The articulation record, where the file holds it (recordsOf: its
-// data_export node, else a released file's root extras).
+// data_export carriers).
 /** @returns {import('../../kernel/records.js').ArticulationRecord | null} */
 function readRecord(parser) {
   return readBlock(recordsOf(parser?.json), ARTICULATION);

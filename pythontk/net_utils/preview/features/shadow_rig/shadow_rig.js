@@ -74,7 +74,7 @@
   lies in its local X/Y (normal +Z) and its contact's own axes are Blender's
   -- measured on blendertk pushes, a plane and a contact at the root and under
   one alike -- where a Y-up DCC's (Maya's) quad lies in X/Z. Told off the quad
-  (quadExtent; unitytk's IsZUp rule), so no producer flag is needed: such a
+  (quadExtent; the C# port's Z-up rule), so no producer flag is needed: such a
   quad is turned onto the ground as it is placed (Z_UP_PLANE) and its
   contact's frame read in the file's axes (Z_UP_FRAME), the axes its record's
   frame is written in.
@@ -123,11 +123,11 @@ const GROUND_OFFSET = 0.0001;
 const DIRECTIONAL_AXIS = [0, -1, 0];
 //: A Z-up quad's axes laid onto the Y-up quad `place` turns, as a quaternion
 //: (x, y, z, w): its +Y (away from the source) onto +Z and its +Z (the
-//: normal) onto +Y -- so its +X onto -X (unitytk's ZUpPlaneAxes).
+//: normal) onto +Y -- so its +X onto -X (the C# port's twin).
 const Z_UP_PLANE = [0, Math.SQRT1_2, Math.SQRT1_2, 0];
 //: A Z-up node's frame read in the file's Y-up axes: +90 deg about X, the
-//: turn back from the one Blender's exporter gives its roots (unitytk's
-//: ZUpFrameAxes).
+//: turn back from the one a Z-up DCC's exporter gives its roots (the C#
+//: port's twin).
 const Z_UP_FRAME = [Math.SQRT1_2, 0, 0, Math.SQRT1_2];
 const RECT_IDENTITY = [1, 1, 0, 0];
 const CANVAS_DEFAULT = [-1, 1, -0.5, 0.5];
@@ -183,7 +183,8 @@ void main() {
 `;
 
 // Mode 0 (projected): the silhouette's alpha through the plane's rect, black
-// RGB times the material colour. Mode 1 (horizon): the contract's evaluation
+// RGB times the material colour. Mode 1 (horizon): black, whatever the
+// plane's material, at the contract's evaluation
 // -- a ray march through the prop's height-field map -- which is NOT written
 // here: the body between the markers below is spliced in from
 // `pythontk/geo_utils/shadow_horizon.glsl` by
@@ -236,11 +237,11 @@ vec4 SH_Fetch(int tile, int xi, int yi) {
 // ===========================================================================
 //  shadow_horizon.glsl -- the height-field shadow march.
 //
-//  SINGLE SOURCE OF TRUTH. Every consumer -- the WebXR viewer's GLSL, Unity's
-//  HLSL, Maya's .ogsfx/.fx and Blender's gpu shader -- runs THIS text. A
+//  SINGLE SOURCE OF TRUTH. Every consumer -- the WebXR viewer's GLSL, an
+//  engine's HLSL, a DCC's .ogsfx/.fx or gpu shader -- runs THIS text. A
 //  consumer that is a Python process when it needs the shader assembles it
-//  through ShadowHorizon.shader_source(); one that is not (a browser, a
-//  Unity project) carries a generated mirror that sync_shadow_shaders.py
+//  through ShadowHorizon.shader_source(); one that is not (a browser, an
+//  engine project) carries a generated mirror that sync_shadow_shaders.py
 //  writes and --check guards. NEVER hand-edit a mirror.
 //
 //  The normative behaviour is HeightFieldMap.alpha in shadow_horizon.py:
@@ -262,7 +263,7 @@ vec4 SH_Fetch(int tile, int xi, int yi) {
 //                               (0, 0) its top-left, the frame's (a0, b0)
 //                               corner (row 0 = ib 0). The body never
 //                               computes a texture address: glTF's top-left
-//                               origin, Unity's double row flip and Maya's own
+//                               origin, an engine's double row flip and a DCC's own
 //                               convention are irreducibly per-engine, and
 //                               this is where that divergence belongs.
 //
@@ -591,9 +592,9 @@ float ShMarch(ShField g, vec2 o, vec2 d, float slope, float rho, float cosEl,
 //  origin, axisA, axisB, axisUp are the contact frame in WORLD space:
 //  its origin and its three axes rotated by whatever transform carries the
 //  prop. Working through them rather than a world-to-contact matrix keeps
-//  every binding a vec3 -- which is all a Maya .ogsfx uniform, a Blender
-//  push constant and a Unity instanced property are all proven to carry --
-//  and takes a float4x4 out of Unity's instancing buffer.
+//  every binding a vec3 -- which is all a DCC's .ogsfx uniform, a DCC's
+//  push constant and an engine's instanced property are all proven to carry --
+//  and takes a float4x4 out of an engine's instancing buffer.
 //
 //  source.w selects the kind: 1 = source.xyz is a world position, 0 =
 //  it is the direction the source SHINES (the reference's vocabulary; the
@@ -680,7 +681,8 @@ void main() {
     gl_FragColor = vec4(a, 0.0, 0.0, 1.0);
     return;
 #endif
-    gl_FragColor = vec4(uColor, a * opacity * intensity);
+    // a marched shadow is black in every reader, whatever the plane's material
+    gl_FragColor = vec4(0.0, 0.0, 0.0, a * opacity * intensity);
   } else {
     vec4 tex = texture2D(uMap, vUv * vRect.xy + vRect.zw);
     gl_FragColor = vec4(tex.rgb * uColor, tex.a * opacity * intensity);
@@ -693,7 +695,7 @@ void main() {
 /* ------------------------------------------------------------- the file --- */
 
 // The shadows record as the file carries it (recordsOf: its data_export
-// node, else a released file's root extras), in the schema this page reads.
+// carriers), in the schema this page reads.
 /** @returns {import('../../kernel/records.js').ShadowRecord | null} */
 function readRecord(parser) {
   return readBlock(recordsOf(parser?.json), SHADOWS);
@@ -1593,9 +1595,9 @@ function place(THREE, session, plane, shadow) {
 // the renderer has just refreshed (this runs from the mesh's onBeforeRender).
 //
 // The frame travels as an origin and three axes rather than a world-to-contact
-// matrix: every binding is then a vec3, which is what a Maya .ogsfx uniform, a
-// Blender push constant and a Unity instanced property are all proven to
-// carry, and it takes a float4x4 out of Unity's instancing buffer. The axes
+// matrix: every binding is then a vec3, which is what a DCC's .ogsfx uniform, a
+// DCC's push constant and an engine's instanced property are all proven to
+// carry, and it takes a float4x4 out of an engine's instancing buffer. The axes
 // come out normalised, which is the frame the map was baked in -- a scaled
 // contact locator would not be one.
 function feedSource(THREE, session, plane) {

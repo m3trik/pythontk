@@ -315,13 +315,13 @@ class TestWhatNoProducerWritesIsRefused(unittest.TestCase):
 
 
 class TestThePublishedForms(unittest.TestCase):
-    """The JSON Schema unitytk's types are generated from, and the reference
+    """The JSON Schema the C# types are generated from, and the reference
     and skeleton an external reader is handed."""
 
     def test_the_json_schema_builds_with_its_one_nested_type(self):
         """``AudioCue``: the C# generator strips the root's family, so it
         reads ``AudioRecord.Cue`` -- not ``Event``, a C# contextual keyword
-        and UnityEngine's IMGUI type."""
+        and an engine's IMGUI type."""
         doc = AudioRecord.json_schema()
         json.dumps(doc)
         self.assertEqual(doc["$schema"], AudioRecord.JSON_SCHEMA_DIALECT)
@@ -358,7 +358,8 @@ class TestThePublishedForms(unittest.TestCase):
         text = " ".join([SceneRecords.AUDIO.description, SceneRecords.AUDIO.assembly])
         self.assertIn("The cues are the source's", text)
         self.assertIn("what its own user adds apart", text)
-        self.assertNotIn("Unity", SceneRecords.AUDIO.description)
+        for reader in SceneRecords.AUDIO.consumers:  # a reader's name, as prose
+            self.assertNotIn(reader.capitalize(), SceneRecords.AUDIO.description)
 
 
 if __name__ == "__main__":

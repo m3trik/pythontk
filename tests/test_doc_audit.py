@@ -6,9 +6,9 @@ Two layers, deliberately in one file:
 
 1. Unit tests for the ``DocAudit`` primitive itself.
 2. The documentation gates: every fenced python block in the repo's
-   hand-written READMEs must bind to the live API, and every literal output
-   the front-door README claims must both be true and still appear in the
-   document. Editing an example or renaming an API without updating the
+   hand-written READMEs and the user guide must bind to the live API, and
+   every literal output those pages claim must both be true and still appear
+   in them. Editing an example or renaming an API without updating the
    docs fails here, not in a user's session.
 """
 
@@ -24,6 +24,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # Hand-written docs that carry live-API code examples (or may grow them).
 AUDITED_DOCS = [
     REPO_ROOT / "docs" / "README.md",
+    REPO_ROOT / "docs" / "USER_GUIDE.md",
     REPO_ROOT / "pythontk" / "core_utils" / "README.md",
     REPO_ROOT / "pythontk" / "file_utils" / "README.md",
     REPO_ROOT / "pythontk" / "net_utils" / "README.md",
@@ -292,13 +293,16 @@ class TestReadmeExamplesBind(unittest.TestCase):
 
 
 class TestReadmeClaimedOutputs(unittest.TestCase):
-    """Gate: literal outputs the front-door README claims are real AND
-    still present in the document. Behavior drift fails the first assert;
-    doc drift fails the second."""
+    """Gate: literal outputs the front page and the user guide claim are real
+    AND still present in them (the examples live in the user guide). Behavior
+    drift fails the first assert; doc drift fails the second."""
 
     @classmethod
     def setUpClass(cls):
-        cls.readme = (REPO_ROOT / "docs" / "README.md").read_text(encoding="utf-8")
+        cls.readme = "\n".join(
+            (REPO_ROOT / "docs" / name).read_text(encoding="utf-8")
+            for name in ("README.md", "USER_GUIDE.md")
+        )
 
     def check(self, actual, expected, fragment):
         self.assertEqual(actual, expected)
@@ -340,6 +344,13 @@ class TestReadmeClaimedOutputs(unittest.TestCase):
 
     def test_map_type_count_stated_in_the_tour(self):
         self.check(len(ptk.MapRegistry.instance().get_map_types()), 50, "(50 types under")
+
+    def test_map_type_spellings_stated_in_the_tour(self):
+        spellings = sum(len(names) for names in ptk.MapRegistry.instance().get_map_types().values())
+        self.check(spellings, 692, "under 692 spellings)")
+
+    def test_map_type_count_stated_on_the_front_page(self):
+        self.check(len(ptk.MapRegistry.instance().get_map_types()), 50, "50 map types told apart by file name")
 
 
 if __name__ == "__main__":

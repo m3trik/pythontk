@@ -20,8 +20,9 @@ validator expect of prims that exist to be referenced): one ``mesh`` per part an
 each color a material subset. Each placement holds its part as the LOD
 convention every host reads -- a group named for the part over its levels
 ``<part>_LOD0..n``, one per profile, the finest chord first, in a variant set
-``LOD`` -- and each level is an instanceable reference to its tessellation, so a
-fastener placed a hundred times is one mesh per profile. The group and its
+``LOD`` -- and each level is a reference to its tessellation, instanceable where
+the part is of one color, so a fastener placed a hundred times is one mesh per
+profile. The group and its
 levels are plain hierarchy, outside every prototype, because hosts' importers
 keep that and not a prototype's own hierarchy (measured 2026-12-02: one folds a
 prototype's levels into loose meshes drawn over one another). A part of one
@@ -29,9 +30,13 @@ profile is its group, the instance itself. Faces are bound to color ZONES, ``/<r
 the look layer only states each zone's material, so a finish (a variant on the
 interface) re-states a zone and every face of it, instanced or not, takes it, and
 either layer is written without the other. A zone is one CAD color by default.
-A placement with a color of its own is not instanced: its faces of the part's
-color are bound to that color's zone (a face with a color of its own keeps
-it, as the record states).
+USD shares an instance's prototype between every reference to the asset in a
+scene, and a binding inside it would bind them all to one reference's zones, so
+a level of one zone is bound on its instance, outside the prototype, and a level
+of several zones (its subsets bound inside it) is not instanced: each reference
+wears its own zones. A placement with a color of its own is not instanced: its
+faces of the part's color are bound to that color's zone (a face with a color of
+its own keeps it, as the record states).
 
 Lengths are meters and +Y is up by default, the frame of the record's own GLBs
 and of the scene records (+Z on request: SimReady's and Isaac's frame): the record's millimeters and axes are converted into the points
@@ -404,10 +409,8 @@ class UsdAsset(HelpMixin, _UsdAssetInternal):
                 [Sdf.Path(f"/{root}/{cls.LOOK}/{cls._prim_name(zone)}")]
             )
 
-        def zones_of(mesh: str, level: Dict[str, Any]):
-            """``(prim path, zone)`` per binding the level's *mesh* takes."""
-            if len(level["groups"]) == 1:
-                return [(mesh, level["groups"][0][0])]
+        def subsets(mesh: str, level: Dict[str, Any]):
+            """``(subset path, zone)`` per zone of a level of several, its *mesh*'s."""
             return [(f"{mesh}/{cls._prim_name(name)}", name) for name, _ in level["groups"]]
 
         for part in parts.values():
@@ -431,13 +434,27 @@ class UsdAsset(HelpMixin, _UsdAssetInternal):
                         )
                         start += len(ids)
                     UsdGeom.Subset.SetFamilyType(mesh, "materialBind", UsdGeom.Tokens.partition)
-                for at, zone in zones_of(f"{holder}/{level['proto']}/mesh", level):
-                    bind(at, zone)
+                    for at, zone in subsets(f"{holder}/{level['proto']}/mesh", level):
+                        bind(at, zone)
 
-        def instance(at: str, level: Dict[str, Any], shared: bool) -> None:
+        def instance(at: str, level: Dict[str, Any], own: Optional[str], part_zone: str) -> None:
+            """Place *level* at *at*. USD shares an instance's prototype between
+            every reference to the asset, so a binding inside it would bind them
+            all to one reference's zones: a level of one zone is bound here, on
+            the instance, and instanced; one of several zones binds its faces
+            inside it and is not instanced. A placement of its own color (*own*)
+            is not instanced: its faces of the part's zone (*part_zone*) take it."""
             prim = UsdGeom.Xform.Define(stage, at).GetPrim()
             prim.GetReferences().AddInternalReference(f"{holder}/{level['proto']}")
-            prim.SetInstanceable(shared)
+            single = len(level["groups"]) == 1
+            prim.SetInstanceable(single and not own)
+            if single:
+                zone = level["groups"][0][0]
+                bind(at, own if own and zone == part_zone else zone)
+                return
+            for subset, zone in subsets(f"{at}/mesh", level):
+                if own and zone == part_zone:
+                    bind(subset, own)
 
         convert = np.eye(4)
         convert[:3, :3] = frame
@@ -462,19 +479,12 @@ class UsdAsset(HelpMixin, _UsdAssetInternal):
                 )
             if not part or not part["levels"]:
                 continue
-            group, shared = f"{paths[index]}/{part['prim']}", not node.get("color")
+            group = f"{paths[index]}/{part['prim']}"
             # A placement's own color: its faces of the part's color take that
             # color's zone (the placement is not instanced, so they are its own).
-            own = None if shared else CadImport.material_name(node["color"])
-
-            def recolor(mesh: str, level: Dict[str, Any]) -> None:
-                for at, zone in zones_of(mesh, level):
-                    if own and zone == part["own"]:
-                        bind(at, own)
-
+            own = CadImport.material_name(node["color"]) if node.get("color") else None
             if len(part["levels"]) == 1:
-                instance(group, part["levels"][0], shared)
-                recolor(f"{group}/mesh", part["levels"][0])
+                instance(group, part["levels"][0], own, part["own"])
                 continue
             prim = UsdGeom.Xform.Define(stage, group).GetPrim()
             variants = prim.GetVariantSets().AddVariantSet(LodChain.USD_VARIANT_SET)
@@ -482,8 +492,7 @@ class UsdAsset(HelpMixin, _UsdAssetInternal):
                 variants.AddVariant(f"LOD{number}")
                 variants.SetVariantSelection(f"LOD{number}")
                 with variants.GetVariantEditContext():
-                    instance(f"{group}/{level['name']}", level, shared)
-                    recolor(f"{group}/{level['name']}/mesh", level)
+                    instance(f"{group}/{level['name']}", level, own, part["own"])
             variants.SetVariantSelection("LOD0")  # what a reader without LOD support composes
         # Abstract: referenced, never drawn (Define made it a def).
         stage.GetRootLayer().GetPrimAtPath(holder).specifier = Sdf.SpecifierClass

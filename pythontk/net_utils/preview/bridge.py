@@ -105,8 +105,8 @@ class PreviewBridge(HandoffBridge):
         nothing, since the browser can only fetch what the server hosts.
         Animation stays off -- it multiplies payload size, and a preview is
         aimed at look and scale; the scene's render effects and sounds still
-        play, on the one clip the page makes (a host's hand-off states that
-        take, ``plays_still_take``).
+        play, on the one clip the page makes (the write states that take:
+        the export context's ``take_window``).
 
         ``TRIANGULATE`` is deliberately **off**, even though glTF has no
         polygon primitive. Maya's FBX exporter rejects triangulation combined

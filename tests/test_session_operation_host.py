@@ -662,7 +662,7 @@ class TestCatalogSession(_SessionFixture):
 
 
 class TestAnApplicationThatServesItself(_SessionFixture):
-    """A runner whose application speaks the session protocol itself (Unity's
+    """A runner whose application speaks the session protocol itself (an engine's
     editor, in C#), launched through ``serve``, one instance per project."""
 
     def _runner(self, default=None):
@@ -682,7 +682,7 @@ class TestAnApplicationThatServesItself(_SessionFixture):
 
         self.launched = []
 
-        def app(key):  # the executable an instance needs (Unity: its project's version)
+        def app(key):  # the executable an instance needs (an engine's: its project's version)
             self.launched.append(key)
             return sys.executable
 
@@ -719,7 +719,7 @@ class TestAnApplicationThatServesItself(_SessionFixture):
         self.assertEqual(self.launched, ["alpha", "beta"])  # each launched for its own
 
     def test_its_default_project_is_one_instance_with_or_without_its_scenes(self):
-        # Unity's sandbox: a call without scenes starts there, a call naming a
+        # An engine's sandbox: a call without scenes starts there, a call naming a
         # scene inside it reaches that same editor (a project opens once), and a
         # call without scenes stays where the session last worked.
         host = SessionOperationHost(self._runner(default="sandbox"), self.session, "app")

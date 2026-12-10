@@ -6,8 +6,8 @@ repairs its output needs.
 Resolves (or installs) the pinned godotengine/FBX2glTF binary, sizes the
 conversion's timeout from the FBX, runs it, and drives every post-conversion
 pass on one edit session. The spec-validity repairs of what the converter
-itself writes -- curve-proxy nodes, unbound skins, skin skeleton roots,
-tangent handedness, non-finite animation keys -- live here with it.
+itself writes -- unbound skins, skin skeleton roots, tangent handedness,
+non-finite animation keys -- live here with it.
 
 One job of :class:`MeshConvert`, composed in ``_mesh_convert.py``; it reaches
 the other passes through the facade it holds (``self._mc``).
@@ -247,8 +247,10 @@ class _Fbx2Gltf:
 
     def _converter_input(self, src: str, store: Any) -> str:
         """The FBX that FBX2glTF reads: *src*, or its copy in *store* without
-        the sounds it crashes on (:meth:`FbxMedia.drop_sounds`) and with every
-        grayscale embed expanded (:meth:`FbxMedia.expand_grayscale`).
+        the sounds it crashes on (:meth:`FbxMedia.drop_sounds`), each light
+        named apart from the others, which it would merge
+        (:meth:`FbxMedia.name_lights`), and every grayscale embed expanded
+        (:meth:`FbxMedia.expand_grayscale`).
 
         A failure costs a warning, never the conversion: the file converts as
         it did before. A source that is not a binary FBX (an ASCII export) is
@@ -263,9 +265,20 @@ class _Fbx2Gltf:
         try:
             FbxMedia.drop_sounds(src, silent)
         except Exception as exc:  # noqa: BLE001 -- the conversion still runs
-            logger.warning("The FBX's sounds not set aside (%s): FBX2glTF crashes on them.", exc)
+            logger.warning(
+                "The FBX's sounds not set aside (%s): FBX2glTF crashes on them.", exc
+            )
         if os.path.isfile(silent):
             src = silent
+        named = store.path(extension=".fbx")
+        try:
+            if FbxMedia.name_lights(src, named):
+                src = named
+        except Exception as exc:  # noqa: BLE001 -- the conversion still runs
+            logger.warning(
+                "The FBX's lights not named apart (%s): FBX2glTF takes two lights of one name and type for one.",
+                exc,
+            )
         copy = store.path(extension=".fbx")
         try:
             outcome = FbxMedia.expand_grayscale(src, copy)
@@ -305,7 +318,7 @@ class _Fbx2Gltf:
         report: Optional[Dict[str, Any]] = None,
         hdr_codec: Any = None,
         lights: Optional[Sequence[Mapping[str, Any]]] = None,
-        strip_lights: bool = True,
+        strip_lights: bool = False,
         track_files: Optional[Callable[[List[str]], Iterable[Tuple[str, str]]]] = None,
     ) -> str:
         src_abs = os.path.abspath(src)
@@ -526,6 +539,29 @@ class _Fbx2Gltf:
                 # each node's local matrix and decomposes it, and a degenerate
                 # one (a zero scale) comes out a NaN rotation glTF forbids.
                 self._state_lenses(edit, src_abs)
+                # The converter turns a camera's node at rest, its children
+                # with it, and none of its keys: such a camera rides a turned
+                # child of its own, named before the lights name theirs.
+                try:
+                    self._hold_cameras(edit)
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("GLB camera placement skipped: %s", exc)
+                # On the converter's own output too: it copies an FBX light's
+                # numbers as they are, and glTF means others by them. A caller
+                # that asks for no light gets the converter's nodes as they are.
+                unstated: List[str] = []
+                if not strip_lights:
+                    try:
+                        unstated = self._mc.state_glb_lights(edit, src_abs)
+                    except Exception as exc:  # noqa: BLE001
+                        # All or nothing: the converter's numbers are not
+                        # glTF's, so lights the pass could not convert leave
+                        # the file, each named.
+                        logger.warning("GLB lights left out, their source unread: %s", exc)
+                        try:
+                            unstated = self._mc.strip_glb_baked_lights(edit)
+                        except Exception as inner:  # noqa: BLE001
+                            logger.warning("GLB light strip skipped: %s", inner)
                 try:
                     self._mc.fix_glb_nonfinite_keys(edit)
                 except Exception as exc:  # noqa: BLE001
@@ -572,6 +608,11 @@ class _Fbx2Gltf:
                     strip_lights=strip_lights,
                     track_files=track_files,
                 )
+                # Named once: in the report a caller says it from, else here.
+                if report is not None:
+                    report["lights_left_out"] = [*unstated, *(report.get("lights_left_out") or ())]
+                elif unstated:
+                    logger.info(self._mc.LIGHTS_LEFT_OUT.format(names=", ".join(unstated)))
         except Exception as exc:  # noqa: BLE001 — never let post-process kill a successful conversion
             logger.warning("GLB post-process skipped: %s", exc)
 
@@ -622,6 +663,82 @@ class _Fbx2Gltf:
             names = [node.get("name"), nodes[above[i]].get("name") if i in above else None]
             lens["xmag"] *= FbxWriter.ZOOM_WIDTH * 0.01 / 2.0
             lens["ymag"] = lens["xmag"] / next((aspects[n] for n in names if aspects.get(n)), 1.0)
+
+    #: The converter's turn of a camera's node at rest, from FBX's view axis
+    #: (+X) to glTF's (-Z): -90 degrees about Y, as a quaternion (x, y, z, w).
+    CAMERA_TURN = [0.0, -math.sqrt(0.5), 0.0, math.sqrt(0.5)]
+    #: What a camera's own child is named after its node (``<node>_camera``).
+    CAMERA_SUFFIX = "_camera"
+
+    @classmethod
+    def _hold_cameras(cls, edit: "GlbEdit") -> int:
+        """Move each camera whose node has a child or a rotation key onto a
+        child of its own, turned by :attr:`CAMERA_TURN`
+        (``_Lights.turned_child``, as a light rides one), and return how many
+        moved.
+
+        The converter turns a camera's node at rest and none of its keys
+        (measured on its output, 2026-12-09): what hangs under the camera
+        stood turned with it (a part 0.447 m off), and a camera keyed in
+        rotation looked 90 degrees off its view as it played. The node takes
+        the turn off its rest and keeps its name, its children and its keys:
+        the FBX's transform, which every record and clip naming it reads. A
+        camera with neither keeps its node as written, its turn reaching
+        nothing else. Run on the converter's own output; a second run changes
+        nothing (a camera on a child of its own has neither)."""
+        from pythontk.file_utils.mesh_convert._gltf2fbx import _mat_mul, _trs_matrix
+        from pythontk.file_utils.mesh_convert._lights import _Lights
+        from pythontk.math_utils.quaternion import Quaternion
+
+        gltf = edit.gltf
+        nodes = gltf.get("nodes") or []
+        keyed = cls.rotation_keyed(gltf)
+        moving = [i for i, node in enumerate(nodes) if "camera" in node and (node.get("children") or i in keyed)]
+        if not moving:
+            return 0
+        taken = {node.get("name") for node in nodes}
+        back = Quaternion.conjugate(cls.CAMERA_TURN)
+        for index in moving:
+            node = nodes[index]
+            if "matrix" in node:  # column-major, as glTF states it; never keyed
+                unturn = _trs_matrix((0.0, 0.0, 0.0), back, (1.0, 1.0, 1.0))
+                node["matrix"] = _mat_mul([float(v) for v in node["matrix"]], unturn)
+            else:
+                rest = node.get("rotation", Quaternion.IDENTITY)
+                node["rotation"] = list(Quaternion.normalize(Quaternion.multiply(rest, back)))
+            held = {"camera": node.pop("camera")}
+            _Lights.turned_child(gltf, index, held, cls.CAMERA_TURN, cls.CAMERA_SUFFIX, taken)
+        edit.dirty = True
+        return len(moving)
+
+    @staticmethod
+    def rotation_keyed(gltf: Mapping[str, Any]) -> Set[int]:
+        """The nodes *gltf*'s animations key in rotation: a camera on one is
+        moved onto a child of its own (:meth:`_hold_cameras`)."""
+        return {
+            (channel.get("target") or {}).get("node")
+            for animation in gltf.get("animations") or ()
+            for channel in animation.get("channels") or ()
+            if (channel.get("target") or {}).get("path") == "rotation"
+        }
+
+    @classmethod
+    def held_camera(cls, node: Mapping[str, Any], child: Mapping[str, Any], index: int) -> Optional[int]:
+        """The camera *child* holds where it is the one :meth:`_hold_cameras`
+        would have moved off *node*, at *index* (``_Lights.is_turned_child``:
+        the camera alone, turned by :attr:`CAMERA_TURN`, named
+        ``<node>_camera``); else None. Whether the node kept another child or
+        a rotation key, the other half of a move, is the caller's to ask
+        (``_Gltf2Fbx._cameras_held``). The GLB-to-FBX conversion folds it
+        back onto its node."""
+        from pythontk.file_utils.mesh_convert._lights import _Lights
+
+        camera = child.get("camera")
+        if not isinstance(camera, int) or not _Lights.is_turned_child(
+            node, child, "camera", cls.CAMERA_TURN, cls.CAMERA_SUFFIX, index
+        ):
+            return None
+        return camera
 
     def _remove_glb_nodes(self, gltf: Dict[str, Any], doomed: Set[int]) -> List[str]:
         """Remove the nodes at the indices *doomed* names from *gltf*, every

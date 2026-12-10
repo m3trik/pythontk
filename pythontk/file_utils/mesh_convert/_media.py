@@ -365,7 +365,9 @@ class _Media:
         the delivered file *src* (a finished delivery holds it), else from the host's
         *track_files* (``AudioUtils.track_files``: track ids in, ``(track id
         + extension, path)`` out), extracted into *scratch*. A GLB with no
-        ``audio`` record is left as it is.
+        ``audio`` record is left as it is. The GLB form is a stand-in for one
+        glTF lacks: ``core_utils.upstream_patches.GLTF_SOUNDS`` says when to
+        retire it.
 
         Returns:
             ``{"carried": [sound, ...], "missing": [sound, ...]}``, each in
@@ -382,16 +384,17 @@ class _Media:
             return report
         riding = self.sounds_held(edit, names)
         names = [name for name in names if name not in riding]
+        fold = SceneRecords.GLB_MEDIA.fold  # each sound as a reader joins it
         sources: Dict[str, str] = {}
         if names and src and scratch:
             taken = self.taken(src, scratch, names)
-            sources.update({name.casefold(): path for name, path in taken.items()})
-        rest = [name for name in names if name.casefold() not in sources]
+            sources.update({fold(name): path for name, path in taken.items()})
+        rest = [name for name in names if fold(name) not in sources]
         if rest and track_files is not None:
             found, _ = AudioUtils.sound_files(rest, track_files)
-            sources.update({name.casefold(): path for name, path in found})
+            sources.update({fold(name): path for name, path in found})
         for name in names:
-            source = sources.get(name.casefold())
+            source = sources.get(fold(name))
             mime = AudioUtils.MEDIA_TYPES.get(os.path.splitext(name)[1].lower())
             if source is None or mime is None:
                 report["missing"].append(name)

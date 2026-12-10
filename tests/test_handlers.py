@@ -134,6 +134,32 @@ class TestORMHandlerExistingPassthrough(unittest.TestCase):
         )
 
 
+class TestOneOfTheInputs(unittest.TestCase):
+    """A derived write is one of the run's inputs where the file system says
+    so: the claim and the guard ask one question. Added: 2026-12-09"""
+
+    def test_an_input_spelled_another_case_is_guarded_where_the_file_system_folds_case(self):
+        folder = tempfile.mkdtemp(prefix="handlers_input_case_")
+        self.addCleanup(shutil.rmtree, folder, True)
+        source = os.path.join(folder, "mat_normal.png")
+        ImgUtils.save_image(ImgUtils.create_image("RGB", (4, 4), (128, 128, 255)), source)
+        ctx = TextureProcessor(
+            inventory={"Normal": source},
+            config={},
+            output_dir=folder,
+            base_name="mat",
+            ext="png",
+            conversion_registry=ConversionRegistry(),
+            logger=MagicMock(),
+            sources=(source,),
+        )
+        output = os.path.join(folder, "mat_Normal.png")
+        same = os.path.normcase(output) == os.path.normcase(source)
+        guarded = ctx._guard_input_overwrite(output)
+        self.assertEqual(guarded != output, same)
+        self.assertEqual(ctx._claim_output(output, [None]), output)
+
+
 class TestORMHandlerFreshPack(unittest.TestCase):
     """The fresh-pack path delegates to ``MapFactory.pack_orm_texture`` — pin
     the channel order (AO->R, Roughness->G, Metallic->B) *through the handler*,

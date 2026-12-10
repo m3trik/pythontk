@@ -7,7 +7,8 @@ ONE home per package (the rule in pythontk's AGENTS.md): every entry is a
 sweeps them, so the release that ships the fix upstream fails that test and
 names the entry to delete. An entry with no replacement is a stand-in: a gap
 upstream (a form a standard does not have yet) that our code fills, the
-target being what its probe asks.
+target being what its probe asks. A probe that needs a tool this machine
+lacks raises FileNotFoundError, and the sweep skips it.
 """
 
 import os
@@ -16,7 +17,7 @@ from typing import Iterable, Optional, Set
 
 from pythontk.core_utils.upstream_patch import UpstreamPatch
 
-__all__ = ["OPENUSD_TAKES"]
+__all__ = ["GLTF_SOUNDS", "OPENUSD_TAKES"]
 
 
 OPENUSD_TAKES = UpstreamPatch(
@@ -120,3 +121,75 @@ def _openusd_names() -> Set[str]:
 def _openusd_states_no_takes() -> bool:
     """Whether OpenUSD still holds nothing a take could be."""
     return not _take_candidates(_openusd_names())
+
+
+GLTF_SOUNDS = UpstreamPatch(
+    name="glTF: no form for sound",
+    target="pythontk:GltfValidator.VERSION",
+    reason=(
+        "glTF 2.0 has no ratified form for sound: KHR_audio_emitter (KHR_audio "
+        "before it) is a Khronos draft. So a GLB delivery carries each sound its "
+        "'audio' record's cues play as the bufferView named by its file "
+        "(SceneRecords.GLB_MEDIA) and states the record's 'media' from the bytes "
+        "it holds (MeshConvert.embed_glb_sounds: _Media.embed_sounds, "
+        "sounds_held, restate_sounds), the record an FBX and a USD delivery "
+        "carry too. When the extension is ratified, carry the sounds as its "
+        "audio sources and delete that bufferView form, those methods' GLB half "
+        "and this entry; the cue record stays (AudioUtils.clip_cues weighed the "
+        "extension: it times nothing per animation). The probe's limit: it asks "
+        "the Khronos glTF Validator this package pins (GltfValidator.VERSION) "
+        "whether it validates the extension, a proxy for ratification that can "
+        "lag it, and it falls only when that pin is bumped; nothing offline can "
+        "learn of a ratification itself."
+    ),
+    tracker="https://github.com/KhronosGroup/glTF/pulls?q=KHR_audio_emitter",
+)
+
+#: The names a ratified form for sound would be validated under.
+_AUDIO_EXTENSIONS = ("KHR_audio_emitter", "KHR_audio")
+#: A ratified extension the pinned validator validates: the control that tells
+#: a gap from a validator that validates nothing.
+_RATIFIED = "KHR_materials_unlit"
+
+
+def _unvalidated(report, used) -> Set[str]:
+    """The extensions of *used* a validator *report* says it cannot validate."""
+    out: Set[str] = set()
+    for item in (report.get("issues") or {}).get("messages") or ():
+        pointer = str(item.get("pointer") or "")
+        if item.get("code") == "UNSUPPORTED_EXTENSION" and pointer.startswith(
+            "/extensionsUsed/"
+        ):
+            index = pointer.rpartition("/")[2]
+            if index.isdigit() and int(index) < len(used):
+                out.add(used[int(index)])
+    return out
+
+
+@GLTF_SOUNDS.detects
+def _gltf_states_no_sound() -> bool:
+    """Whether the pinned glTF Validator still validates no audio extension.
+
+    Raises:
+        FileNotFoundError: The validator is not installed.
+        RuntimeError: It does not validate the ratified control either, so it
+            could not tell a gap from a blind read.
+    """
+    import pythontk as ptk
+
+    used = [*_AUDIO_EXTENSIONS, _RATIFIED]
+    document = {
+        "asset": {"version": "2.0"},
+        "extensionsUsed": used,
+        "scene": 0,
+        "scenes": [{"nodes": [0]}],
+        "nodes": [{"name": "probe"}],
+    }
+    with ptk.TempArtifacts.scoped("ptk_gltf_sound_probe") as store:
+        report = ptk.GltfValidator.validate_document(document, store.dir_path())
+    unvalidated = _unvalidated(report, used)
+    if _RATIFIED in unvalidated:
+        raise RuntimeError(
+            f"{GLTF_SOUNDS.name}: the validator does not validate {_RATIFIED} either"
+        )
+    return set(_AUDIO_EXTENSIONS) <= unvalidated

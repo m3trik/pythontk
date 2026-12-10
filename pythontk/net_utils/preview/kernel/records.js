@@ -29,7 +29,7 @@ export const SHADOWS = Object.freeze({ key: 'shadows', version: 4, since: 'pytho
 /** The `articulation` record. @type {Readonly<GlbRecord>} */
 export const ARTICULATION = Object.freeze({ key: 'articulation', version: 2, since: '' });
 /** The `render_effects` record. @type {Readonly<GlbRecord>} */
-export const VISIBILITY = Object.freeze({ key: 'render_effects', version: 3, since: '' });
+export const VISIBILITY = Object.freeze({ key: 'render_effects', version: 3, since: 'pythontk 0.31.0' });
 /** The `rendering` record. @type {Readonly<GlbRecord>} */
 export const RENDERING = Object.freeze({ key: 'rendering', version: 1, since: '' });
 /** Every record a GLB carries on its data_export node (CARRIER).
@@ -44,27 +44,45 @@ export const RELEASED_LIGHTING = Object.freeze({ key: 'handoff', version: 3, sin
  * nothing reads (SceneRecords.RETIRED_BLOCKS): a file holding one is
  * re-exported. @type {ReadonlyArray<string>} */
 export const RETIRED_BLOCK_KEYS = Object.freeze(['animation_web', 'lightmap_web', 'shadow_web', 'articulation_web', 'scene_sidecar']);
-/** The node a GLB's records ride, each as JSON text in its extras: the
- * one named `name` at the root of the file's hierarchy, a converter's
- * root (`converterRoot`) standing for its children
- * (SceneRecords.glb_carrier). A file written before holds them in its
- * root extras. @type {Readonly<{name: string, converterRoot: string}>} */
-export const CARRIER = Object.freeze({ name: 'data_export', converterRoot: 'RootNode' });
+/** The nodes a GLB's records ride, each as JSON text in its extras:
+ * the scene's own, named `name` at the root of the file's hierarchy (a
+ * converter's root, `converterRoot`, standing for its children), wins
+ * record by record; any other node whose name, its namespace aside, is
+ * `name` alone or with the number an import adds (`number`, a RegExp
+ * source) is a module's, read where the scene's holds no such record,
+ * the first in node order (SceneStoreBase.reader_values). `since` is the
+ * release whose writer first put a GLB's records on these nodes, the
+ * cure named to a file written before, which no reader reads.
+ * @type {Readonly<{name: string, converterRoot: string, number: string, since: string}>} */
+export const CARRIER = Object.freeze({ name: 'data_export', converterRoot: 'RootNode', number: '[0-9]+|\\.[0-9]+', since: 'pythontk 0.30.0' });
 /**
  * The files the lightmaps record names (its maps, its probe and the probe's
  * highlight copies), those the shadows record names (each plane's horizon
  * map, silhouette and atlas) and the sounds the audio record's cues play
  * ride a GLB that carries the record, each as the bufferView whose glTF
- * `name` is the file's name. A reader joins the record's name to that view
- * by file name, both lower-cased (str.lower, toLowerCase); two views that
- * join one name hold neither. The bufferView's `extras.mimeType` states its
- * bytes -- the file itself where a glTF reader reads its format, else a web
- * encoding of it: an HDR lightmap as 8-bit sRGB (`image/png`, `image/webp`,
- * `image/ktx2`) whose decoded linear texels times `extras.scale` (a finite
- * positive number) are the map. An HDR probe or highlight copy rides as
- * OpenEXR (`image/x-exr`: RGB, half float); a file written before states
- * Radiance RGBE (`image/vnd.radiance`), which a reader still decodes. An FBX
- * embeds each file itself, under the same name.
+ * `name` is the file's name, in buffer 0 (the engine reader reads no other).
+ * A reader joins the record's name to that view by file name, ignoring case;
+ * two views that join one name hold neither. The bufferView's
+ * `extras.mimeType` states its bytes -- the file itself where a glTF reader
+ * reads its format, else a web encoding of it: an HDR lightmap as 8-bit sRGB
+ * (`image/png`, `image/webp`, `image/ktx2`) whose decoded linear texels
+ * times `extras.scale` (a finite positive number) are the map. That picture
+ * rides under the HDR map's own file name (the record's, an `.exr`) whatever
+ * its bytes, and a view holding the named file itself states no scale (the
+ * browser viewer binds it at 1); of those encodings the engine reader makes
+ * the map of a PNG alone, and reports a picture in another or under another
+ * name. An HDR probe or highlight copy rides as OpenEXR (`image/x-exr`: RGB,
+ * half float); a file written before states Radiance RGBE
+ * (`image/vnd.radiance`), which a reader still decodes. A sound states its
+ * media type by its extension (`audio/wav` .wav, `audio/aiff` .aif .aiff,
+ * `audio/mpeg` .mp3, `audio/ogg` .ogg, `audio/mp4` .m4a, `audio/flac`
+ * .flac). An FBX embeds each file itself, under the same name: an image as
+ * the `Content` of a Video object, a sound as that of an Audio object. The
+ * file's name is the last segment of the object's `RelativeFilename` (a
+ * Video) or of its `RelPath` property (an Audio), never the object's own
+ * name, and an object that only refers to a file another embeds holds no
+ * `Content`; a reader joins the record's name to it as to a view, and two
+ * objects whose files join one name hold neither, their bytes alike or not.
  * The fields are SceneRecords.GLB_MEDIA's, camel-cased.
  * @type {Readonly<{name: string, mimeType: string, scale: string, hdrWeb: ReadonlyArray<string>, exr: string, radiance: string}>}
  */

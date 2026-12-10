@@ -5,8 +5,8 @@
 :attr:`pythontk.SceneRecords.AUDIO` names :class:`AudioRecord` as its shape:
 what both DCCs' audio producers publish on the ``data_export`` carrier --
 mayatk's ``AudioClips.export_record`` from its keyed tracks, blendertk's
-``AudioUtils.export_record`` from its sound strips -- and what unitytk's
-Animation Audio importer writes into the imported clips as animation events.
+``AudioUtils.export_record`` from its sound strips -- and what an engine's
+animation-audio importer writes into the imported clips as animation events.
 Both producers cut their sounds into cues per clip by the one rule they share,
 :meth:`AudioUtils.clip_cues <pythontk.AudioUtils.clip_cues>`, fed the takes
 the write makes and, for a file with no shots, the span its one take holds;
@@ -25,7 +25,7 @@ declaration names the engine: ``SceneRecords.AUDIO``).
 
 A typed :class:`~pythontk.SchemaSpec`: this one definition validates a payload
 (``AudioRecord.validate(payload)``), publishes its JSON Schema, and is what
-``m3trik/scripts/sync_scene_records.py`` generates unitytk's C# record types
+``m3trik/scripts/sync_scene_records.py`` generates the C# record types
 and the WebXR runtime's typedef from -- a field renamed here fails their
 checks until they are regenerated. Change a field together with
 ``AudioUtils.clip_cues`` / ``AudioUtils.media_digests``, the producers and

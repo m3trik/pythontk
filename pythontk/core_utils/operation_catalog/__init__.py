@@ -7,7 +7,7 @@ One unit of API that people and agents share: an operation has an id
 and a dry run, and the command line (``python -m pythontk ops``), MCP and the
 panels are thin front ends over it. The vocabulary and the result shape are
 published as JSON Schema, so an operation another language declares (a C# one
-in a Unity project) and a Python one read alike in one catalog.
+in an engine project) and a Python one read alike in one catalog.
 
 * :mod:`.operation` -- ``Operation``, one declaration (an id, the function it
   calls, its effect and host; the function's signature and docstring are its

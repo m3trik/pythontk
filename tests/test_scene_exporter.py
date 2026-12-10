@@ -94,6 +94,14 @@ class _SettingsStore:
 
 
 class TestHooks(unittest.TestCase):
+    def test_the_naming_hooks_are_declared_and_a_bare_shell_has_no_tokens(self):
+        """``name_context`` is the host's to add (declared, never bound: a
+        default would be an override of each host's); ``NAME_TOKENS``
+        configuration that describes no scene. Added: 2026-12-09"""
+        self.assertEqual(_Exporter.NAME_TOKENS, {})
+        self.assertIn("name_context", SceneExporterBase.__annotations__)
+        self.assertFalse(hasattr(SceneExporterBase, "name_context"))
+
     def test_the_host_task_manager_is_built_with_the_exporter_logger(self):
         exporter = _Exporter()
         self.assertIsInstance(exporter.task_manager, _StubTasks)
@@ -531,11 +539,11 @@ class TestCheckFailure(unittest.TestCase):
         }
         stored = {"snap_keys_to_frame": False, "check_floating_point_keys": True}
         with self.assertLogs(exporter.logger, level="WARNING") as caught:
-            exporter.note_retired_preset_rows("Unity", stored)
-        self.assertIn("Preset 'Unity'", caught.output[0])
+            exporter.note_retired_preset_rows("Engine", stored)
+        self.assertIn("Preset 'Engine'", caught.output[0])
         self.assertIn("Floating Point Keys", caught.output[0])
         with self.assertNoLogs(exporter.logger, level="DEBUG"):
-            exporter.note_retired_preset_rows("Unity", None)
+            exporter.note_retired_preset_rows("Engine", None)
             exporter.note_retired_preset_rows("", stored)
 
     def test_saved_panel_state_says_once_what_its_retired_rows_no_longer_do(self):
@@ -806,8 +814,8 @@ class TestRunConfigFromValues(unittest.TestCase):
 
 
 class TestExportWithValues(unittest.TestCase):
-    """A headless run with a panel's values: what a hand-off (Unity Scripts'
-    Send to Unity) runs the Scene Exporter with, a few rows changed."""
+    """A headless run with a panel's values: what a hand-off (an engine
+    app's send) runs the Scene Exporter with, a few rows changed."""
 
     def _exporter(self):
         exporter = _Exporter()
@@ -855,8 +863,8 @@ class TestExportWithValues(unittest.TestCase):
 
 
 class TestSceneExportHandoff(unittest.TestCase):
-    """A hand-off whose payload is the Scene Exporter's deliverable (Unity
-    Scripts' Send to Unity): the host configures its exporter, the run is
+    """A hand-off whose payload is the Scene Exporter's deliverable (an engine
+    app's send): the host configures its exporter, the run is
     written once."""
 
     def _bridge(self, path):
@@ -1093,6 +1101,21 @@ class TestUsdMaterials(unittest.TestCase):
             )
         self.assertEqual(written, {"painted": "/scene/mtl/painted"})
         self.assertTrue(any("albedo.png" in line for line in logs.output))
+
+    def test_a_name_two_statements_give_two_files_takes_neither(self):
+        """The scene's own file is found by the rule the delivery's memo holds
+        (``MaterialFamilies.source_paths``): two files of one name are never
+        a guess. Added: 2026-12-09"""
+        other = os.path.join(self.out, "src", "other", "albedo.png")
+        os.makedirs(os.path.dirname(other))
+        with open(other, "wb") as fh:
+            fh.write(self.PNG + b"other")
+        path = self._layer()
+        exporter = self._exporter()
+        statements = [{"sources": {"albedo.png": self.albedo}}, {"sources": {"Albedo.png": other}}]
+        with mock.patch.dict(ptk.MaterialFamilies._sources, clear=True):
+            exporter._state_usd_materials(path, ("st",), lambda: (statements, [], ""))
+        self.assertFalse(os.path.isfile(os.path.join(self.out, "deliver", "textures", "albedo.png")))
 
     def test_inputs_that_cannot_be_read_are_no_failed_export(self):
         path = self._layer()

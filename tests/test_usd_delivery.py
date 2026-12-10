@@ -491,6 +491,15 @@ class TestPackage(unittest.TestCase):
         self.assertEqual(list(ptk.UsdDelivery.extract(layer, taken, ["wood.png", "lost.png"])), ["wood.png"])
         self.assertEqual(os.listdir(taken), ["wood.png"])
 
+    def test_a_bare_layer_joins_a_name_as_a_package_does(self):
+        """By the readers' one fold (``GlbMedia.fold``: lower-cased), never a
+        wider one: a name only case folding would join is not taken. Added: 2026-12-09"""
+        layer = self._layer()
+        self._file("work", "textures", "Straße.png")
+        taken = os.path.join(self.out, "taken")
+        os.makedirs(taken)
+        self.assertEqual(list(ptk.UsdDelivery.extract(layer, taken, ["STRASSE.png", "WOOD.png"])), ["WOOD.png"])
+
     def test_the_timed_records_play_on_the_stages_own_clock(self):
         """What counts from a take's start is stated in USD's own terms on the
         package's root layer: a cue as a ``SpatialAudio`` prim (its file the
@@ -544,6 +553,29 @@ class TestPackage(unittest.TestCase):
         # The host's layer is untouched: the statement is the package's.
         host = Usd.Stage.Open(layer)
         self.assertFalse(host.GetPrimAtPath("/crate/box").GetAttribute("visibility").GetNumTimeSamples())
+
+    def test_a_take_spelled_otherwise_plays_as_its_shots_take(self):
+        """REGRESSION (2026-12-09): the takes were keyed by ``str.lower`` and
+        matched by ``casefold``, so 'Straße' (casefold 'strasse') missed the
+        'STRAßE' it lower-cases like, and its curve was never stated. The
+        guide's one fold is ``str.lower``. Added: 2026-12-09"""
+        from pxr import Usd
+
+        effects = ptk.MeshConvert.build_visibility_tracks(
+            [{"node": "box"}],
+            curves=[
+                {"clip": "Straße", "target": "box", "channel": "visibility",
+                 "keys": [[0.0, 1.0, "step"], [1.0, 0.0, "step"], [2.0, 0.0, "step"]]},
+                {"clip": "STRAßE", "target": "box", "channel": "opacity",
+                 "keys": [[0.0, 1.0, "step"], [2.0, 1.0, "step"]]},
+            ],
+        )
+        shots = {"version": ptk.SceneRecords.SHOTS.version, "fps": 24.0, "shots": [{"clip": "Straße", "start": 0.0, "end": 2.0}]}
+        ptk.UsdDelivery.package(self._layer(), self.package, _texts(animation=shots, render_effects=effects))
+        stage = Usd.Stage.Open(self.package)
+        visibility = stage.GetPrimAtPath("/crate/box").GetAttribute("visibility")
+        self.assertEqual(visibility.Get(12), "inherited")
+        self.assertEqual(visibility.Get(30), "invisible", "the take's visibility key plays")
 
     def test_a_shotless_stage_starts_where_its_records_count_from(self):
         """A host samples only the frames that move (1 to 48 here), and its records

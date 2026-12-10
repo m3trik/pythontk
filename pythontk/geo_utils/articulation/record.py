@@ -17,7 +17,7 @@ scales it by that conversion (measured 2026-11-08) -- and gives every joint an a
 It is a typed :class:`~pythontk.SchemaSpec` declaration, so this one
 definition validates a payload (``ArticulationRecord.validate(payload)``),
 publishes its JSON Schema, and is what ``m3trik/scripts/sync_scene_records.py``
-generates the WebXR runtime's JSDoc typedefs and unitytk's C# record types
+generates the WebXR runtime's JSDoc typedefs and the C# record types
 from -- a field renamed here fails their checks until they are regenerated.
 Change a field together with :class:`~pythontk.ArticulationModel` and the
 producers, and bump the record's declared version.

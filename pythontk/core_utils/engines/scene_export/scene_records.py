@@ -6,7 +6,7 @@ A *record* is one JSON channel a DCC tool keeps on the scene: the shot store,
 a lightmap manifest, the keyed-visibility tracks.  Each has exactly one
 declaration here (:class:`SceneRecords`), and everything that used to spell a
 channel name, version or description on its own -- the DCC carriers, the
-producers, the FBX handoff block, the doc tables, the Unity importer gate --
+producers, the FBX handoff block, the doc tables, the C# importers' gate --
 derives from that declaration instead.  Four ideas, one module each in this
 engine (``scene_records`` / ``scene_store`` / ``export_snapshot`` /
 ``record_transfer``):
@@ -92,18 +92,66 @@ logger = logging.getLogger(__name__)
 
 
 class NodeNames:
-    """The names of the nodes an export ships, matched as a reader of the file
-    binds a record entry to its node: a name exactly, else its leaf -- what
-    follows a DAG path's last ``|`` and a namespace's last ``:`` -- against
-    theirs (the GLB and Unity appliers' join). Built once for many records
-    (:meth:`RecordSpec.narrowed`, ``ExportContext.ships``): ``name in
-    names``."""
+    """The names of the nodes an export ships, and whether a record entry's
+    name is one of them: ``name in names``. A name names a node only through
+    what it states (:meth:`__contains__`): a bare name by its leaf -- what
+    follows a namespace's last ``:``, so a namespace an import adds still
+    joins -- a namespaced one only a node of that name, and a path only a
+    node whose shipped path ends with its names. Built once for many records
+    (:meth:`RecordSpec.narrowed`, ``ExportContext.ships``)."""
 
-    __slots__ = ("names", "leaves")
+    __slots__ = ("names", "leaves", "_by_leaf")
+
+    #: How every reader binds a record's name to a node, in one statement for
+    #: the generated references: :meth:`resolve`'s ladder, the hierarchy's
+    #: tie-break (:meth:`hierarchy_score`), a list's entries settled as one
+    #: assignment (``_Media.resolve_entries``, ``kernel/resolve.js``), and
+    #: the one join that reads a ``|`` path (:meth:`Transport.join`), which
+    #: the engine reader's port and the WebXR viewer's ``kernel/resolve.js``
+    #: do not; and what ignoring case means wherever the format matches a
+    #: name so (:meth:`GlbMedia.fold`: ``str.lower``).
+    TEXT = (
+        "A record names a node as the file spells it, namespace included, "
+        "and every reader binds it alike: the exact name first, else each "
+        "node whose name has the record name's leaf (in each, the part after "
+        "its last ':'), so a namespace an import drops or adds still joins. "
+        "Where several nodes answer, an entry's 'hierarchy' (its names from the "
+        "scene root down, its own last; `[]` states none) tells them apart "
+        "by how many trailing names their paths share, compared from the "
+        "node up and namespace-blind, so a root the file adds above the "
+        "scene's (a converter's 'RootNode') changes nothing; a tie nothing "
+        "settles binds no node. The entries of one list of objects (the "
+        "lightmaps record's 'objects', each highlight copy's, the shadows "
+        "record's 'planes', the lods record's 'groups', and every rig's "
+        "joints together) bind as one assignment, so two never take one "
+        "node: an entry and a node bind "
+        "only where each is the other's unique best match, ranked by those "
+        "shared names and then an exact name over a leaf, and an entry whose "
+        "best nodes all bind better matches binds none, its object not in "
+        "the file; every other name binds alone. A name is never a path: "
+        "the engine reader and the browser viewer read no `|` in it; the "
+        "tools that write and verify a file read a render effect's "
+        "`|`-joined target as a path's tail, the nodes whose paths end with "
+        "its steps. A name the format matches ignoring case (a take's, a "
+        "file's) matches another where both are equal once lower-cased as "
+        "Python's `str.lower` and JavaScript's `toLowerCase` lower-case "
+        "them: by Unicode's full mapping, never by upper-casing or case "
+        "folding"
+    )
 
     def __init__(self, names: Iterable[str]) -> None:
-        self.names = frozenset(n.rsplit("|", 1)[-1] for n in names if n)
+        paths = {self._steps(n) for n in names if n} - {()}
+        self.names = frozenset(path[-1] for path in paths)
         self.leaves = frozenset(self.leaf(n) for n in self.names)
+        self._by_leaf: Dict[str, List[Tuple[str, ...]]] = {}
+        for path in paths:
+            self._by_leaf.setdefault(self.leaf(path[-1]), []).append(path)
+
+    @staticmethod
+    def _steps(name: Any) -> Tuple[str, ...]:
+        """*name*'s names, root first: a ``|`` separates a path's nodes, and a
+        leading one (a whole path) reads as a tail."""
+        return tuple(step for step in str(name).split("|") if step)
 
     @staticmethod
     def leaf(name: str) -> str:
@@ -142,10 +190,26 @@ class NodeNames:
         return bool(tail) and cls.hierarchy_score(tail, lineage) == len(tail)
 
     def __contains__(self, name: Any) -> bool:
+        """Whether *name* names a shipped node, through what it states: each
+        of its names, from the node up, is that node's name at its place --
+        the same, or with namespaces added in front (``Crate`` and
+        ``x:Crate`` name ``MOD:x:Crate``; ``b:Crate`` does not name
+        ``a:Crate``). A path names only a node shipped under a path that
+        ends with it: a node named by its leaf states no parent to confirm
+        one by."""
         if not isinstance(name, str) or not name:
             return False
-        name = name.rsplit("|", 1)[-1]
-        return name in self.names or self.leaf(name) in self.leaves
+        steps = self._steps(name)
+        if not steps:
+            return False
+        return any(
+            len(path) >= len(steps)
+            and all(
+                own == step or own.endswith(":" + step)
+                for step, own in zip(reversed(steps), reversed(path))
+            )
+            for path in self._by_leaf.get(self.leaf(steps[-1]), ())
+        )
 
     @staticmethod
     def resolve(
@@ -237,6 +301,39 @@ class Merge(str, Enum):
     #: A domain merge owns it (:meth:`SceneRecords.codec`): the shot store
     #: renumbers shots.
     CODEC = "codec"
+
+
+class Nature(str, Enum):
+    """What a deliverable record is to a reader of the file, and so what a
+    reader owes it (:attr:`RecordSpec.nature`). Declaration metadata, written
+    into no file: the generated reference prints it in one table, so a reader
+    for any engine sees what it owes each record."""
+
+    FACT = "fact"
+    BEHAVIOR = "behavior"
+    NOTE = "note"
+
+    @property
+    def text(self) -> str:
+        """What a reader owes a record of this nature, in one phrase, for the
+        generated reference."""
+        return {
+            "fact": (
+                "part of what the scene is, which a reader honors -- from "
+                "the record, or from a container's own statement of it (a "
+                "GLB's materials and LODs) -- or what it rebuilds is not the "
+                "approved scene"
+            ),
+            "behavior": (
+                "an optional runtime behavior, which a reference reader runs; "
+                "a reader that does not still draws its floor, from the "
+                "standard data written beside the record"
+            ),
+            "note": (
+                "describes the file and the records it holds; a reader acts "
+                "on none of it"
+            ),
+        }[self.value]
 
 
 #: A validator message naming no key of its own (``SchemaSpec.validate``'s
@@ -446,7 +543,7 @@ class RecordSpec:
 
     Parameters:
         key: The channel name on the carrier -- stable, it is the wire contract
-            every reader keys on (a Unity importer, a GLB applier).
+            every reader keys on (an engine's importer, a GLB applier).
         scope: :class:`Scope`.
         version: The schema this declaration describes.  An enveloped record
             carries it in its payload; a reader reads that schema alone
@@ -579,6 +676,16 @@ class RecordSpec:
             <version>"``: a reader refuses a past version of the record
             naming it (``"export the delivery again with pythontk 0.29.0 or
             later"``, :meth:`SceneRecords.accepted`); ``""`` names none.
+        nature: :class:`Nature` -- what a deliverable record is to a reader of
+            the file: a fact every reader honors, a behavior a reference
+            reader runs over its :attr:`floor`, or the note. Declaration
+            metadata, written into no file and changing no version; ``None``
+            for a private record, which no reader outside its scene reads.
+            Every registered deliverable declares one
+            (``m3trik/scripts/sync_scene_records.py --check``).
+        floor: A behavior's floor, in one phrase: what a reader that does not
+            run the behavior still draws, from the standard data written
+            beside the record. ``""`` for any other record.
     """
 
     key: str
@@ -611,11 +718,14 @@ class RecordSpec:
     outside_frame: str = ""
     usd: str = ""
     since: str = ""
+    nature: Optional[Nature] = None
+    floor: str = ""
 
     def narrowed(self, payload: Any, nodes: Iterable[str]) -> Any:
         """*payload* with only the entries (:attr:`nodes`) describing a node
-        among *nodes*, matched as a reader binds them (a name exactly, else its
-        namespace-stripped leaf); ``None`` when none is, or when the payload
+        among *nodes*, through what each name states (:class:`NodeNames`: a
+        bare name by its leaf, a namespaced or pathed one only through its
+        namespace or path); ``None`` when none is, or when the payload
         holds no entry list. A record that declares no node entries is
         returned as it is, and so is a payload every entry of which ships.
         *nodes* may be a :class:`NodeNames` built once for many records.
@@ -680,14 +790,14 @@ class RecordSpec:
 
     def named_files(self, payload: Any) -> List[str]:
         """The file names *payload* names (:attr:`files`), in order, each once
-        (compared without case) and folder-less: a name written with a folder
+        (ignoring case: :meth:`GlbMedia.fold`) and folder-less: a name written with a folder
         (a record published before 0.11.0) is its file name."""
         names: Dict[str, str] = {}
         for path in self.files:
             for value in IterUtils.values_at(payload, path):
                 name = GlbMedia.file_name(value.strip()) if isinstance(value, str) else ""
                 if name:
-                    names.setdefault(name.casefold(), name)
+                    names.setdefault(name.lower(), name)
         return list(names.values())
 
     def assembly_for(self, payload: Any = None) -> str:
@@ -705,6 +815,18 @@ class RecordSpec:
             raise ValueError(
                 f"{self.key!r} is in the frame, so nothing of it departs: drop "
                 "outside_frame, or declare in_frame False until its next version."
+            )
+        if self.nature is Nature.BEHAVIOR and not self.floor.strip():
+            raise ValueError(
+                f"{self.key!r} is a behavior: state its floor, what a reader "
+                "that does not run it still draws."
+            )
+        if self.floor and self.nature is not Nature.BEHAVIOR:
+            raise ValueError(f"{self.key!r} states a floor, which only a behavior has.")
+        if self.nature is not None and self.scope is Scope.PRIVATE:
+            raise ValueError(
+                f"{self.key!r} is private: no reader outside its scene reads "
+                "it, so it declares no nature."
             )
 
     def is_current(self, payload: Any) -> bool:
@@ -846,11 +968,13 @@ class RecordSpec:
 # the code's and implements the text cold.
 _SHADOW_PLANE = (
     "A plane, its source and its contact are the nodes named 'name', "
-    "'source' and 'contact'. Each plane is a ground quad, centered on its "
+    "'source' and 'contact', the contact hung on the prop (the engine reader "
+    "takes the node it hangs on as the object the shadow is of). Each plane "
+    "is a ground quad, centered on its "
     "node's origin, showing the shadow its source casts from the prop "
     "standing on its contact; every length in the record is meters, and up "
-    "is +Y. It draws in its material's color at alpha = "
-    "shadow * fade (both below), its shadow marched from its horizon map. "
+    "is +Y. It draws its shadow black, whatever its material, at alpha = "
+    "shadow * fade (both below), marched from its horizon map. "
     "Its source places the shadow alone and lights nothing."
 )
 _SHADOW_MODEL = (
@@ -905,10 +1029,17 @@ _SHADOW_HORIZON = (
     "second, H16 = w/65535*height_scale and H8 = byte/255*height_scale: tile "
     "k < K holds a span per pixel, from lo = H16(R, G) to hi = H16(B, A) "
     "above the ground (hi = 0: none), a pixel holding any span being solid; "
-    "tile K the distance D to the nearest solid pixel, w(R, G)/64 in p, and "
+    "tile K the distance D from the pixel's center to the nearest solid "
+    "pixel's (Euclidean, a step across columns pa/p and across rows pb/p), "
+    "w(R, G)/64 in p, and "
     "that pixel's hull, top H8(B), bottom H8(A); tile K + 1, in its left "
     "half, a min/max pyramid that only speeds the march (a reader may ignore "
-    "it) and, when its texel (S/2, S/2) is (83, 72, 1, 165), at texel "
+    "it: level l, cells of 2^l pixels, fills S/2^l rows and columns from row "
+    "S - S/2^(l - 1), R the floor and G the ceiling, in H8, of the hulls "
+    "tile K holds over the cell's pixels and their one-pixel ring, G = 0 "
+    "where it holds no solid pixel, and w(B, A)/64 the cell's least D) and, "
+    "when its texel (S/2, S/2) "
+    "is (83, 72, 1, 165), at texel "
     "(S/2 + i/2, j/2) a solid pixel's distance I to the nearest empty one "
     "(0 on an empty pixel), byte/4 in p: R for even i and j, G odd i, B odd "
     "j, A both odd. The "
@@ -958,6 +1089,13 @@ _SHADOW_CLAUSES = (_SHADOW_PLACEMENT, _SHADOW_SILHOUETTE)
 
 #: The release whose writers write lightmaps 4 and shadows 4 (rule 6's cure).
 _FRAME_RELEASE = "pythontk 0.29.0"
+
+#: What a lightmap texel is, stated once: the lightmaps record's assembly
+#: and the note's probe text (``HandoffRecord._PROBE``) both read it.
+_LIGHTMAP_TEXEL = (
+    "A lightmap texel is a white card's radiance (irradiance / pi), drawn as "
+    "stored: a surface's baked diffuse is texel x albedo"
+)
 
 
 @dataclass(frozen=True)
@@ -1043,9 +1181,12 @@ class Transport:
         The one rule every reader of a node channel shares, the ladder every
         reader binds a name by (:meth:`NodeNames.resolve`: exact, then the one
         name its leaf matches), a DAG path in the name narrowing the nodes it
-        names. Nodes sharing one name are one name (glTF names are not
-        unique: every one plays it); a tie between names is never guessed: it
-        is ``"ambiguous"``, which a reader says.
+        names to those whose paths end with it (exactly, else namespace-blind,
+        :meth:`NodeNames.ends`). A path no such node's ends with falls to the
+        leaf rung: the one node is a ``"leaf"`` join (an export may drop an
+        ancestor it was not given), several a tie. Nodes sharing one name are
+        one name (glTF names are not unique: every one plays it); a tie is
+        never guessed: it is ``"ambiguous"``, which a reader says.
 
         Parameters:
             name: The target as the record names it (a host's name: a leaf, a
@@ -1061,9 +1202,11 @@ class Transport:
         if not steps:
             return [], "absent"
 
+        def lineage(index: int) -> List[str]:
+            return [step for step in str(paths[index] or "").split("|") if step]
+
         def exact(index: int) -> bool:
-            own = [step for step in str(paths[index] or "").split("|") if step]
-            return own[-len(steps):] == steps
+            return lineage(index)[-len(steps):] == steps
 
         def named(index: int) -> str:
             return str(paths[index] or "").split("|")[-1]
@@ -1079,7 +1222,14 @@ class Transport:
         if not nodes:
             return [], status
         if len(steps) > 1:  # a DAG path narrows the nodes its name names
-            nodes = [i for i in nodes if exact(i)] or nodes
+            on_path = [i for i in nodes if exact(i)]
+            if not on_path:
+                status = "leaf"
+                on_path = [i for i in nodes if NodeNames.ends(name, lineage(i))]
+            if on_path:
+                nodes = on_path
+            elif len(nodes) > 1:
+                return [], "ambiguous"
         return sorted(nodes), status
 
     @property
@@ -1108,8 +1258,9 @@ class GlbMedia:
     the file's name, joined to the record's name by file name -- no folder on
     either side -- lower-cased on both (:meth:`fold`: Python's ``str.lower``,
     JavaScript's ``toLowerCase``); two views that fold alike hold neither file
-    (:meth:`views`, a tie a reader reports). The bufferView's ``extras``
-    state its bytes: always their :attr:`mime_type`; where a glTF reader
+    (:meth:`views`, a tie a reader reports), as two FBX objects that embed
+    one name do. The bufferView's ``extras`` state its bytes: always their
+    :attr:`mime_type`; where a glTF reader
     cannot read the file's own format, the bytes are a web encoding of it --
     an HDR lightmap as 8-bit sRGB (:attr:`hdr_web`) whose decoded linear
     texels times :attr:`scale` are the map. An HDR probe or highlight copy
@@ -1216,27 +1367,49 @@ class GlbMedia:
 
     @property
     def text(self) -> str:
-        """The media transport in one phrase, for the generated references."""
+        """The media transport in one phrase, for the generated references:
+        the readers' own conditions included (the engine reader reads buffer
+        0 alone and makes a lightmap of a PNG picture under the map's own
+        name alone)."""
+        from pythontk.audio_utils._audio_utils import AudioUtils
+
+        sounds: Dict[str, List[str]] = {}
+        for extension, mime in AudioUtils.MEDIA_TYPES.items():
+            sounds.setdefault(mime, []).append(extension)
         return (
             "The files the lightmaps record names (its maps, its probe and "
             "the probe's highlight copies), those the shadows record names "
             "(each plane's horizon map, silhouette and atlas) and the sounds "
             "the audio record's cues play ride a GLB that carries the record, "
             f"each as the bufferView whose glTF `{self.name}` is the file's "
-            "name. A reader joins the "
-            "record's name to that view by file name, both lower-cased "
-            "(str.lower, toLowerCase); two views that join one name hold "
-            "neither. The bufferView's "
+            "name, in buffer 0 (the engine reader reads no other). A reader joins the "
+            "record's name to that view by file name, ignoring case; two "
+            "views that join one name hold neither. The bufferView's "
             f"`extras.{self.mime_type}` states its bytes -- the file itself "
             "where a glTF reader reads its format, else a web encoding of "
             "it: an HDR lightmap as 8-bit sRGB ("
             + ", ".join(f"`{m}`" for m in self.hdr_web)
             + f") whose decoded linear texels times `extras.{self.scale}` (a "
-            "finite positive number) are the map. An HDR probe or highlight "
+            "finite positive number) are the map. That picture rides under "
+            "the HDR map's own file name (the record's, an `.exr`) whatever "
+            "its bytes, and a view holding the named file itself states no "
+            "scale (the browser viewer binds it at 1); of those encodings the "
+            "engine reader makes the map of a PNG alone, and reports a picture "
+            "in another or under another name. An HDR probe or highlight "
             f"copy rides as OpenEXR (`{self.exr}`: RGB, half float); a file "
             f"written before states Radiance RGBE (`{self.radiance}`), which "
-            "a reader still decodes. An FBX embeds each "
-            "file itself, under the same name"
+            "a reader still decodes. A sound states its media type by its "
+            "extension ("
+            + ", ".join(f"`{mime}` {' '.join(exts)}" for mime, exts in sounds.items())
+            + "). An FBX embeds each "
+            "file itself, under the same name: an image as the `Content` of a "
+            "Video object, a sound as that of an Audio object. The file's name "
+            "is the last segment of the object's `RelativeFilename` (a Video) "
+            "or of its `RelPath` property (an Audio), never the object's own "
+            "name, and an object that only refers to a file another embeds "
+            "holds no `Content`; a reader joins the record's name to it as to "
+            "a view, and two objects whose files join one name hold neither, "
+            "their bytes alike or not"
         )
 
 
@@ -1246,7 +1419,7 @@ class SceneRecords:
     Add a record HERE and nowhere else.  The DCC producer tables key on these
     specs (an unregistered key cannot be produced), the FBX handoff block
     describes whatever of these the carrier holds, the doc tables and the
-    Unity importer gate are generated from the same rows.
+    C# importers' gate are generated from the same rows.
     """
 
     #: The vocabularies a :class:`RecordSpec` declares a record with, on the
@@ -1254,6 +1427,7 @@ class SceneRecords:
     #: since their bare names are too generic for the package root.
     Kind = Kind
     Merge = Merge
+    Nature = Nature
 
     #: The frame every record value is stated in (:class:`Frame`).
     FRAME = Frame()
@@ -1301,6 +1475,7 @@ class SceneRecords:
         # export_record``).
         after=("lightmaps",),
         consumers=("unity", "glb"),
+        nature=Nature.FACT,
         shape=(
             "pythontk.core_utils.engines.scene_export.material_record",
             "MaterialRecord",
@@ -1341,10 +1516,11 @@ class SceneRecords:
         ),
         # DERIVED, so every write refreshes it, hand-offs included: the shot
         # store is its one authority and it reads the live scene (which shots
-        # are stale). Authored, a WebXR or Unity push shipped the last Scene
+        # are stale). Authored, a WebXR or engine push shipped the last Scene
         # Exporter run's shots or none (measured 2026-10-21, both DCCs).
         kind=Kind.DERIVED,
         consumers=("unity", "glb", "verifier", "usd"),
+        nature=Nature.FACT,
         shape=("pythontk.core_utils.engines.shots.animation_record", "AnimationRecord"),
         usd=(
             "the stage's own time samples on one timeline, each shot's range "
@@ -1377,7 +1553,12 @@ class SceneRecords:
             "play in turn on it, and its record states each shot's 'start' "
             "and 'end' in seconds there. In a GLB the record rides as it stands, "
             "on the node 'data_export' as in the FBX, and each take is the glTF animation "
-            "of its name: the takes played in turn are the whole sequence."
+            "of its name: the takes played in turn are the whole sequence. A "
+            "converted GLB's animation opens on its take's first key floored "
+            "to the grid the converter bakes at (its keys' spacing), which may "
+            "lie before the take's start that a record's times count from; "
+            "the file states no offset, the converter shifting its own "
+            "pointer channels to the animation's clock."
         ),
     )
     #: Version 3 (2026-11-05): cues per clip, in seconds from the clip's
@@ -1401,10 +1582,11 @@ class SceneRecords:
         ),
         # Read off the keyed tracks / sound strips an artist moves between one
         # push and the next, so every write refreshes it, a hand-off included
-        # (a Unity-bridge FBX shipped the last export's events otherwise).
+        # (an engine bridge's FBX shipped the last export's events otherwise).
         kind=Kind.DERIVED,
         after=("animation",),
         consumers=("unity", "glb", "usd"),
+        nature=Nature.FACT,
         shape=("pythontk.audio_utils.audio_record", "AudioRecord"),
         glb_verbatim=True,
         usd=(
@@ -1424,7 +1606,7 @@ class SceneRecords:
             "at every delivery like the keys they time, so a reader keeps "
             "what its own user adds apart from them. The "
             "sound's file rides the file as media of its own, joined to "
-            "'sound' by file name without regard to case; 'media', where the "
+            "'sound' by file name, ignoring case; 'media', where the "
             "file states it, gives the SHA-256 of the bytes it carries by "
             "that name, and a same-named file found elsewhere stands in for "
             "it only when its bytes hash alike. In a GLB the record rides as "
@@ -1458,6 +1640,9 @@ class SceneRecords:
             "for groups of receivers"
         ),
         consumers=("unity", "glb"),
+        # No floor: a map is wired to no material, so a reader without the
+        # record draws none of the object's light.
+        nature=Nature.FACT,
         shape=(
             "pythontk.core_utils.engines.scene_export.lightmap_record",
             "LightmapRecord",
@@ -1482,10 +1667,14 @@ class SceneRecords:
         assembly=(
             "Each 'objects' entry lights one object with a baked lightmap: "
             "the image 'map' names, wired to no material, read through the "
-            "object's second UV set (index 1) -- where Unity's lightmaps and "
+            "object's second UV set (index 1) -- where an engine's lightmaps and "
             "glTF's TEXCOORD_1 read one -- at uv * [scaleX, scaleY] + "
-            "[offsetX, offsetY] from 'scaleOffset' (in the file's own V-up "
-            "UVs), non-directional and applied as stored, linear. The object "
+            "[offsetX, offsetY] from 'scaleOffset', in V-up UVs (the origin at "
+            "the bottom left) in every container, a GLB's too: a glTF reader, "
+            "whose UVs are V-down, samples TEXCOORD_1's (u, v) at (u * scaleX "
+            "+ offsetX, v * scaleY + 1 - scaleY - offsetY). It is "
+            "non-directional and applied as stored, linear. "
+            f"{_LIGHTMAP_TEXEL}. The object "
             "is the node 'name' names (its namespace aside), 'hierarchy' -- "
             "its path from the scene root, namespaces kept, its own name "
             "last -- telling apart objects that share a name; a tie nothing "
@@ -1544,6 +1733,13 @@ class SceneRecords:
             "its fade's terms, and its projected silhouette (an extension)"
         ),
         consumers=("unity", "glb"),
+        # The march, the fade and the re-placing are a reader's to run; the
+        # plane's material (its silhouette in the color map) is what remains.
+        nature=Nature.BEHAVIOR,
+        floor=(
+            "each plane's own material, as the materials record states it: a "
+            "picture of its silhouette"
+        ),
         shape=("pythontk.geo_utils.shadow_record", "ShadowRecord"),
         glb_verbatim=True,
         export_scoped=True,
@@ -1579,6 +1775,7 @@ class SceneRecords:
             "of the screen's height, the last the cull"
         ),
         consumers=("unity",),
+        nature=Nature.FACT,
         shape=("pythontk.file_utils.lod_record", "LodsRecord"),
         export_scoped=True,
         nodes=("groups", "name"),
@@ -1587,7 +1784,15 @@ class SceneRecords:
         assembly=(
             "Each group's node gets one LOD group over its levels, in order, "
             "each level drawn down to its height on screen, the object culled "
-            "below the last."
+            "below the last. A GLB carries no copy of this record: it states "
+            "each group in MSFT_lod on the group's LOD0 node, "
+            "`extensions.MSFT_lod.ids` the lower levels (kept out of the node "
+            "tree, each standing where LOD0 does) and "
+            "`extras.MSFT_screencoverage` one height per level, the cull last, "
+            "the extension listed in `extensionsUsed` alone, so a reader "
+            "without it draws LOD0. The browser viewer reads it; the engine "
+            "reader builds LOD groups from this record alone, so it draws a "
+            "GLB's LOD0 alone."
         ),
     )
     #: The payload's model is ``ArticulationRecord``. Version 2 (2026-11-08):
@@ -1614,6 +1819,10 @@ class SceneRecords:
             "rides -- in meters"
         ),
         consumers=("unity", "glb"),
+        # A grab within the limits is a reader's to run; without it the file
+        # stands at its own pose and plays its takes (the assembly's last words).
+        nature=Nature.BEHAVIOR,
+        floor="the file's own pose and its takes' keys",
         shape=("pythontk.geo_utils.articulation.record", "ArticulationRecord"),
         glb_verbatim=True,
         outside_frame="its channels' rotations and their limits, in degrees",
@@ -1635,7 +1844,8 @@ class SceneRecords:
             "A^-1, where rest is the joint's 't' and 'q' in its parent "
             "joint's frame, A its 'anchor' ('t' and 'q', in the rest frame) "
             "and pose(channels) the slide (tx, ty, tz) along A's axes after "
-            "the turn Euler(rotate_order; rx, ry, rz) about them in degrees, "
+            "the turn Euler(rotate_order; rx, ry, rz) about them, fixed axes, "
+            "in degrees, "
             "every channel within its limits. The identity anchor -- 't' 0, "
             "'q' (0, 0, 0, 1), a joint whose part nests on its pivot -- poses "
             "rest . pose(channels). A part is placed at its joint's pose "
@@ -1655,8 +1865,12 @@ class SceneRecords:
             "rig with it. A reader whose import converts the file's unit into "
             "the locals (an FBX importer applying the file's UnitScaleFactor "
             "and its own global scale) "
-            "scales every length by that conversion x 100. The imported pose "
-            "is the rest pose, and the takes play the joints' own keys."
+            "scales every length by that conversion x 100. Rest is 't' and "
+            "'q'; the file's own pose is the starting state: each joint node's "
+            "local transform (an FBX's pre-rotation and rotation together) is "
+            "its rest . A . pose(channels) . A^-1 at the values its channels "
+            "start at, which a reader reads off it, and the takes play the "
+            "joints' own keys."
         ),
     )
     #: Version 3 (2026-12-06): the curves ride the record, one per channel
@@ -1664,12 +1878,13 @@ class SceneRecords:
     #: format, played by the take's clock; each format's own form (a GLB's
     #: pointer channels, a USD's time samples) is written from it for tools
     #: that are not ours. v2 (curves on FBX curve proxies) and v1 (ramps in
-    #: frames) are refused: re-export.
+    #: frames) are refused: re-export with the release that writes v3.
     VISIBILITY = RecordSpec(
         "render_effects",
         Scope.DELIVERABLE,
         3,
         owner="Render Effects",
+        since="pythontk 0.31.0",
         renamed_from=("visibility_tracks",),
         shape=(
             "pythontk.file_utils.mesh_convert.render_effects_record",
@@ -1685,6 +1900,10 @@ class SceneRecords:
         kind=Kind.DERIVED,
         after=("animation",),
         consumers=("unity", "glb", "verifier", "usd"),
+        # Each format's own form is written from the record for tools that are
+        # not ours (``RenderEffectsRecord``): what a reader without it plays.
+        nature=Nature.BEHAVIOR,
+        floor="a GLB's and a USD's own animation channels, written from the record",
         # Narrowed by its producer alone (no ``nodes``): a material entry
         # names no node a reader could narrow it by.
         export_scoped=True,
@@ -1729,8 +1948,10 @@ class SceneRecords:
             "In a GLB the record rides as it stands, on the node "
             "'data_export' as in the FBX, its curves also written as the "
             "clips' own KHR_animation_pointer channels and, for "
-            "'visibility', KHR_node_visibility beside a stepped scale: for "
-            "other tools, never read back."
+            "'visibility', KHR_node_visibility beside a stepped scale: the "
+            "browser viewer plays a GLB's effects from those channels (the "
+            "record only for a material's named states), and the engine "
+            "reader from the record."
         ),
     )
     #: The lighting the scene was approved under, by section (``renderer``,
@@ -1753,17 +1974,32 @@ class SceneRecords:
         # Restated from what each file holds (a setting only a lightmapped
         # file uses goes with its lightmaps), the export's choices kept.
         kind=Kind.DERIVED,
-        # The WebXR viewer lights a GLB by it, and Unity's importers set the
+        # The WebXR viewer lights a GLB by it, and the C# importers set the
         # tone mapping, the environment and the key light by it.
         consumers=("glb", "unity"),
+        # The approved look; no standard data beside it to fall back to.
+        nature=Nature.FACT,
         shape=(
             "pythontk.core_utils.engines.scene_export.handoff_record",
             "RenderingRecord",
         ),
         glb_verbatim=True,
+        # The guide's alone: the note leaves this record out, its lighting
+        # rows saying what each setting means. The readers' conditions are
+        # the WebXR viewer's ``readRenderingPolicy`` (five numbers) and the
+        # engine reader's (a section stated or not).
         assembly=(
             "The lighting the scene was approved under, by section, each "
-            "setting a value alone; the lighting rows say what each means."
+            "setting a value alone and named as the reference viewer names "
+            "it (three.js r169): the settings table gives each one's fallback "
+            "and kind, and the lighting rows what each means. A setting the "
+            "file leaves out takes its fallback. The browser viewer reads "
+            "five numbers -- keyLight.intensity, environment.intensity and "
+            "probeIntensity, renderer.toneMappingExposure and "
+            "lightmappedMaterials.envMapIntensity -- and draws every other "
+            "setting at its fallback; the engine reader applies a section only "
+            "where the file states it, leaving the part it governs as it is "
+            "otherwise, and warns of, or skips, an identifier it does not draw."
         ),
     )
     #: Version 2 (2026-10-14) added ``assembly`` and published ``rendering``
@@ -1796,6 +2032,7 @@ class SceneRecords:
         # The GLB build reads the FBX's to state the GLB's. No tool acts on
         # it: what one acts on is a record.
         consumers=("glb",),
+        nature=Nature.NOTE,
         shape=(
             "pythontk.core_utils.engines.scene_export.handoff_record",
             "HandoffBlock",
@@ -2046,7 +2283,7 @@ class SceneRecords:
     #: atlas cell it was written to, and the lighting each bake saw -- the
     #: baseline a re-bake of what changed diffs the scene against
     #: (``BakeBaseline``).  Never on the marker, which rides every FBX and is
-    #: read by the GLB applier and WebXR, nor in :attr:`LIGHTMAPS` (the Unity
+    #: read by the GLB applier and WebXR, nor in :attr:`LIGHTMAPS` (the C# importers'
     #: contract): build-time state keyed by this scene's own node names, so
     #: another scene's copy is dropped, and nothing respells it.
     LIGHTMAP_BAKE_STATE = RecordSpec(
@@ -2611,12 +2848,19 @@ class SceneRecords:
         """The records the glTF document *gltf* holds, as every reader reads
         them: each from the scene's carrier node (:meth:`glb_carrier`), its
         JSON text parsed, else from the root ``extras``, where a file
-        released before the node held them states it. ``{key: record}``,
+        released before the node held them (or an edit session,
+        :meth:`glb_load`) states it, else from a module's carrier, the first
+        in node order, never its ``handoff`` -- the one precedence of every
+        file kind (``SceneStoreBase.reader_values``). ``{key: record}``,
         each as found (a text that is no JSON object stays text): a reader
         holds a record to its version and shape (:meth:`accepted`).
         *keys*: the records to look for; every record a GLB carries
         (:meth:`glb_records`) when ``None``. The viewer's ``recordsOf`` is
-        its twin."""
+        its twin over the carriers."""
+        from pythontk.core_utils.engines.scene_export.scene_store import (
+            SceneStoreBase,
+        )
+
         if not isinstance(gltf, Mapping):
             return {}
         keys = [spec.key for spec in cls.glb_records()] if keys is None else list(keys)
@@ -2626,12 +2870,17 @@ class SceneRecords:
             for key in keys
             if isinstance(extras, Mapping) and key in extras
         }
-        index = cls.glb_carrier(gltf)
-        node_extras = gltf["nodes"][index].get("extras") if index is not None else None
-        if isinstance(node_extras, Mapping):
-            for key in keys:
-                if key in node_extras:
-                    held[key] = _record_text(node_extras[key])
+        level = cls.glb_root_level(gltf)
+        rows = [
+            (str(node.get("name") or "").split("|")[-1], index in level, key, node["extras"][key])
+            for index, node in enumerate(gltf.get("nodes") or [])
+            if isinstance(node, Mapping) and isinstance(node.get("extras"), Mapping)
+            for key in keys
+            if key in node["extras"]
+        ]
+        for key, (value, own) in SceneStoreBase.reader_values(rows).items():
+            if own or key not in held:
+                held[key] = _record_text(value)
         return held
 
     @classmethod
@@ -2887,12 +3136,12 @@ class SceneRecords:
 
         Returns:
             The file names, folder-less, in declaration order, each once
-            (compared without case).
+            (ignoring case: :meth:`GlbMedia.fold`).
         """
         names: Dict[str, str] = {}
         for spec in cls.with_files():
             for name in spec.named_files(records.get(spec.key)):
-                names.setdefault(name.casefold(), name)
+                names.setdefault(name.lower(), name)
         return list(names.values())
 
     @classmethod

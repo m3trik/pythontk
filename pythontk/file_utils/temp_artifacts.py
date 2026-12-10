@@ -464,7 +464,7 @@ class TempArtifacts(LoggingMixin):
         :meth:`release` is the minting store's, in the process that wrote the
         file. A detached payload has another reader: the app it was launched
         for, which alone knows when it is done. With *path* goes everything
-        written beside it under its name (:meth:`_family`: its script, what an
+        written beside it under its name (:meth:`family`: its script, what an
         importer unpacked from it), so nothing of one hand-off stays.
 
         Parameters:
@@ -482,7 +482,7 @@ class TempArtifacts(LoggingMixin):
             return False
         from pythontk.file_utils._file_utils import FileUtils
 
-        family = cls._family(path)
+        family = cls.family(path)
         # Resolved, as :meth:`contains` is: a reader spells a path its own way.
         read = [os.path.realpath(used) for used in still_read if used]
         if any(FileUtils.is_under(r, os.path.realpath(e)) for e in family for r in read):
@@ -495,9 +495,11 @@ class TempArtifacts(LoggingMixin):
         return gone
 
     @staticmethod
-    def _family(path: str) -> List[str]:
+    def family(path: str) -> List[str]:
         """*path* and each entry beside it named ``<its stem>.*``: one payload's
-        files (``<stem>.py``, ``<stem>.fbm``, ``<stem>.fbx.manifest.json``)."""
+        files (``<stem>.py``, ``<stem>.fbm``, ``<stem>.fbx.manifest.json``),
+        what :meth:`reclaim` removes with it and a minting store releases
+        with it."""
         folder, name = os.path.split(os.path.abspath(path))
         stem = os.path.splitext(name)[0] + "."
         try:

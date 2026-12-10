@@ -642,6 +642,92 @@ class TestStage(unittest.TestCase):
             },
         )
 
+    def test_data_the_file_says_is_its_parents_is_one_node_with_it(self):
+        """Whatever it is named, a mesh, and a camera with something on it, as an FBX of the scene holds both."""
+        from pxr import Usd, UsdGeom
+
+        path = os.path.join(self.out, "stated.usda")
+        stage = Usd.Stage.CreateNew(path)
+        UsdGeom.SetStageUpAxis(stage, UsdGeom.Tokens.y)
+        UsdGeom.SetStageMetersPerUnit(stage, 1.0)
+        for holder in ("Crate", "Eye"):
+            UsdGeom.Xform.Define(stage, f"/{holder}")
+            UsdGeom.Xform.Define(stage, f"/{holder}/{holder}_tab")
+        mesh = UsdGeom.Mesh.Define(stage, "/Crate/Cube_001")
+        mesh.CreatePointsAttr([(0, 0, 0), (1, 0, 0), (0, 1, 0)])
+        mesh.CreateFaceVertexCountsAttr([3])
+        mesh.CreateFaceVertexIndicesAttr([0, 1, 2])
+        UsdGeom.Camera.Define(stage, "/Eye/lens")
+        stage.GetRootLayer().Save()
+        ptk.UsdObjects.mark(path, ["/Crate/Cube_001", "/Eye/lens"])
+        gltf, _ = _read_glb(ptk.MeshConvert.usd_to_glb(path, os.path.join(self.out, "stated.glb")))
+        held = {n["name"]: ("mesh" in n, "camera" in n) for n in gltf["nodes"]}
+        self.assertEqual(
+            held, {"Crate": (True, False), "Crate_tab": (False, False), "Eye": (False, True), "Eye_tab": (False, False)}
+        )
+
+    def test_a_mesh_that_lights_keeps_its_own_axes(self):
+        """A light's node is turned (below); geometry that lights, a mesh light, is its points, and they are in its axes."""
+        from pxr import Usd, UsdGeom, UsdLux
+
+        path = os.path.join(self.out, "panel.usda")
+        stage = Usd.Stage.CreateNew(path)
+        UsdGeom.SetStageUpAxis(stage, UsdGeom.Tokens.y)
+        UsdGeom.SetStageMetersPerUnit(stage, 1.0)
+        mesh = UsdGeom.Mesh.Define(stage, "/panel")
+        mesh.CreatePointsAttr([(0, 0, 0), (1, 0, 0), (1, 0, 1), (0, 0, 1)])
+        mesh.CreateFaceVertexCountsAttr([4])
+        mesh.CreateFaceVertexIndicesAttr([0, 1, 2, 3])
+        mesh.CreateSubdivisionSchemeAttr("none")
+        UsdLux.MeshLightAPI.Apply(mesh.GetPrim())
+        stage.GetRootLayer().Save()
+        gltf, _ = _read_glb(ptk.MeshConvert.usd_to_glb(path, os.path.join(self.out, "panel.glb")))
+        (node,) = gltf["nodes"]
+        self.assertIn("mesh", node)
+        self.assertNotIn("rotation", node)
+
+    def test_a_lights_node_shines_along_its_own_minus_y_as_an_fbxs_does(self):
+        """Which is how a delivered GLB's readers take one (a shadow record names its sun by node), the light itself
+        on its ``<node>_light`` child, turned to glTF's -Z, as a GLB converted from an FBX holds it.
+        What hangs under the light stands where it did, moving or not."""
+        from pxr import Gf, Usd, UsdGeom, UsdLux
+
+        path = os.path.join(self.out, "sun.usda")
+        stage = Usd.Stage.CreateNew(path)
+        UsdGeom.SetStageUpAxis(stage, UsdGeom.Tokens.z)
+        UsdGeom.SetStageMetersPerUnit(stage, 0.01)
+        stage.SetTimeCodesPerSecond(24)
+        stage.SetStartTimeCode(0)
+        stage.SetEndTimeCode(24)
+        turn = UsdGeom.Xform.Define(stage, "/sun").AddRotateXYZOp()
+        for time, angle in ((0, 0.0), (24, 40.0)):
+            turn.Set(Gf.Vec3f(-50, 35, angle), time)
+        UsdLux.DistantLight.Define(stage, "/sun/sunData")
+        held = UsdGeom.Xform.Define(stage, "/sun/held")
+        held.AddTranslateOp().Set(Gf.Vec3d(1, 2, 3))
+        spin = held.AddRotateXYZOp()
+        for time, angle in ((0, 0.0), (24, 90.0)):
+            spin.Set(Gf.Vec3f(10, angle, 30), time)
+        UsdGeom.Xform.Define(stage, "/sun/held/tip").AddTranslateOp().Set(Gf.Vec3d(0, 5, 0))
+        stage.GetRootLayer().Save()
+        ptk.UsdObjects.mark(path, ["/sun/sunData"])
+        gltf, blob = _read_glb(ptk.MeshConvert.usd_to_glb(path, os.path.join(self.out, "sun.glb")))
+        self.assertEqual({n["name"] for n in gltf["nodes"]}, {"sun", "sun_light", "held", "tip"})
+        (clip,) = (a["name"] for a in gltf["animations"])
+        for time in (0, 12, 24):  # 12 is filled in between keys, a turn its own way in each format
+            near = 0.02 if time == 12 else 1e-5
+            worlds = _worlds(_posed(gltf, blob, clip, time / 24.0))
+            for name, prim in (("sun", "/sun"), ("sun_light", "/sun"), ("held", "/sun/held"), ("tip", "/sun/held/tip")):
+                (_, got), = worlds[name]
+                want = _TO_GLTF @ _usd_world(stage.GetPrimAtPath(prim), time)
+                np.testing.assert_allclose(got[:3, 3], want[:3, 3], atol=near * 0.1, err_msg=f"{name} at {time}")
+                if name.startswith("sun"):
+                    axis = (0, -1, 0) if name == "sun" else (0, 0, -1)
+                    got, want = got[:3, :3] @ axis, want[:3, :3] @ (0, 0, -1)
+                    np.testing.assert_allclose(got / np.linalg.norm(got), want / np.linalg.norm(want), atol=near)
+                else:
+                    np.testing.assert_allclose(got[:3, :3], want[:3, :3], atol=near, err_msg=f"{name} at {time}")
+
     def _card_package(self, name):
         """``(package, map bytes)``: a ``.usdz`` of one card wearing one map,
         which the package alone holds."""
@@ -823,27 +909,36 @@ class TestWhatTheStageStates(unittest.TestCase):
         self.assertIn("control cage", lines[0])
 
     def test_each_light_left_out_is_named_once(self):
-        """The GLB carries no light: each is named by its path, once per
-        conversion -- one under a scope that draws nothing included
-        (2026-12-04: a light was said only by its kind, and one under such a
-        scope not at all). A ``userProperties:`` value is the node's own."""
+        """A light glTF has no form for (one with a surface, a dome) is named
+        by its path, once per conversion -- one under a scope that draws
+        nothing included (2026-12-04: a light was said only by its kind, and
+        one under such a scope not at all); a light it states is not
+        (2026-12-08: every light was left out). A ``userProperties:`` value
+        is the node's own."""
         from pxr import Sdf, UsdGeom, UsdLux
 
         stage, path = self._stage("lights")
         self._mesh(stage, "/root/box")
         UsdLux.SphereLight.Define(stage, "/root/key")
+        UsdLux.DomeLight.Define(stage, "/root/sky")
         UsdGeom.Scope.Define(stage, "/lights")
         UsdLux.DistantLight.Define(stage, "/lights/sun")
+        UsdLux.RectLight.Define(stage, "/lights/panel")
         stage.GetPrimAtPath("/root/box").CreateAttribute("userProperties:part_id", Sdf.ValueTypeNames.Int).Set(7)
         stage.GetRootLayer().Save()
-        with self.assertLogs("pythontk.file_utils.mesh_convert._usd2glb", "WARNING") as said:
+        with self.assertLogs("pythontk.file_utils.mesh_convert._usd2glb", "INFO") as said:
             gltf, _ = _read_glb(self._convert(path, "lights"))
         text = "\n".join(said.output)
-        for name in ("/root/key", "/lights/sun"):
+        for name in ("/root/sky", "/lights/panel"):
             self.assertEqual(text.count(name), 1, f"{name}: {said.output}")
-        self.assertIn("SphereLight", text)
-        self.assertIn("DistantLight", text)
+        for name in ("/root/key", "/lights/sun"):
+            self.assertNotIn(name, text)
+        self.assertIn("DomeLight", text)
+        self.assertIn("RectLight", text)
         self.assertNotIn("part_id", text)
+        self.assertEqual(
+            sorted(light["name"] for light in gltf["extensions"]["KHR_lights_punctual"]["lights"]), ["key", "sun"]
+        )
         (box,) = [n for n in gltf["nodes"] if n.get("name") == "box"]
         self.assertEqual(box["extras"], {"part_id": 7})
 
@@ -1419,6 +1514,7 @@ class TestDelivery(_StageCase):
         slide.Set(Gf.Vec3d(100, 0, 0), 24)
         part.GetPrim().CreateAttribute("userProperties:part_id", Sdf.ValueTypeNames.Int).Set(7)
         UsdLux.SphereLight.Define(stage, "/root/key")
+        UsdLux.RectLight.Define(stage, "/root/panel")
         module = UsdGeom.Xform.Define(stage, "/root/module")
         own = UsdGeom.Xform.Define(stage, "/root/module/data_export").GetPrim()
         own.CreateAttribute("userProperties:kept", Sdf.ValueTypeNames.String).Set('{"mine": 1}')
@@ -1477,14 +1573,227 @@ class TestDelivery(_StageCase):
         self.assertEqual([a["name"] for a in raw["animations"]], ["Open"])
 
     def test_a_light_left_out_is_named_once(self):
+        """In the report a caller says it from, else once in the log; the
+        light glTF states is carried, never named (2026-12-08: it was left
+        out)."""
         package = self._delivered()
         report = {}
         glb = os.path.join(self.out, "leg.glb")
         ptk.MeshConvert.usd_to_glb(package, glb, report=report)
-        self.assertEqual(report["lights_left_out"], ["key"])
-        with self.assertLogs("pythontk.file_utils.mesh_convert._usd2glb", "WARNING") as said:
+        self.assertEqual(report["lights_left_out"], ["/root/panel"])
+        with self.assertLogs("pythontk.file_utils.mesh_convert._usd2glb", "INFO") as said:
             ptk.MeshConvert.usd_to_glb(package, glb)
-        self.assertEqual(str(said.output).count("/root/key"), 1, said.output)
+        self.assertEqual(str(said.output).count("/root/panel"), 1, said.output)
+        self.assertNotIn("/root/key", str(said.output))
+        raw, _blob = _read_glb(glb)
+        self.assertEqual([light["name"] for light in raw["extensions"]["KHR_lights_punctual"]["lights"]], ["key"])
+
+
+@unittest.skipUnless(_HAVE, "pxr is not importable (pythontk[usd])")
+class TestAGlbFromAUsdStatesItsLights(_StageCase):
+    """Each light the stage states is the GLB's ``KHR_lights_punctual`` light,
+    by the one rule (``LightStatement.punctual``), on a ``<node>_light`` child
+    of its node turned to glTF's -Z: as a GLB converted from an FBX holds one.
+    A light glTF has no form for is named. Added: 2026-12-08"""
+
+    KEY = "KHR_lights_punctual"
+    #: glTF's turn from a node's -Y to its child's -Z (x, y, z, w).
+    TURN = [-np.sqrt(0.5), 0.0, 0.0, np.sqrt(0.5)]
+    #: Each light by its prim's name: its statement.
+    STATED = {
+        "key": {"type": "SphereLight", "intensity": 40.0, "normalize": True},
+        "bulb": {"type": "SphereLight", "intensity": 2000.0, "exposure": 1.0, "radius": 0.05, "color": [1.0, 0.5, 0.25]},
+        "spot": {
+            "type": "SphereLight",
+            "intensity": 500.0,
+            "radius": 0.1,
+            "color": [2.0, 1.0, 0.5],
+            "shaping:cone:angle": 30.0,
+            "shaping:cone:softness": 0.5,
+        },
+        "sun": {"type": "DistantLight", "intensity": 3.0, "angle": 0.53},
+    }
+    #: Each prim: its path, translation and rotation (a rig above it scaled 2).
+    PLACES = {
+        "key": ("/root/key", (10, 20, 30), (0, 0, 0)),
+        "bulb": ("/root/rig/bulb", (5, 0, 0), (0, 45, 0)),
+        "spot": ("/root/spot", (0, 50, 100), (-60, 20, 10)),
+        "sun": ("/root/sun", (0, 0, 0), (-50, 35, 0)),
+        "panel": ("/root/panel", (0, 0, 200), (90, 0, 0)),
+    }
+    #: The lights glTF has no form for, by prim path: three with a surface, a
+    #: dome, and a light that takes light away (glTF's minimum intensity is 0).
+    UNSTATED = {
+        "/root/panel": "RectLight",
+        "/root/sky": "DomeLight",
+        "/lamps/disc": "DiskLight",
+        "/lamps/tube": "CylinderLight",
+        "/lamps/sink": "SphereLight",
+    }
+
+    def _lit(self, name, unit=0.01, up="Z", samples=None, **kwargs):
+        """``(stage, gltf, blob)``: a stage holding :attr:`STATED` (written by
+        ``UsdLightPass``, *samples* ``{light: {key: [[time, value]]}}``) and
+        :attr:`UNSTATED`, and its GLB."""
+        from pxr import Gf, UsdGeom, UsdLux
+
+        stage, path = self._stage(name, unit=unit, up=up)
+        UsdGeom.Xform.Define(stage, "/root/rig").AddScaleOp().Set(Gf.Vec3f(2, 2, 2))
+        for prim, at, turn in self.PLACES.values():
+            xform = UsdGeom.Xform.Define(stage, prim)
+            xform.AddTranslateOp().Set(Gf.Vec3d(*at))
+            xform.AddRotateXYZOp().Set(Gf.Vec3f(*turn))
+        samples = samples or {}
+        entries = [
+            ptk.LightTransfer.entry(
+                self.PLACES[light][0].strip("/").split("/"),
+                statement,
+                samples=samples.get(light),
+            )
+            for light, statement in self.STATED.items()
+        ]
+        entries.append(
+            ptk.LightTransfer.entry(
+                ["root", "panel"], {"type": "RectLight", "width": 1.0, "height": 0.5}
+            )
+        )
+        self.assertEqual(ptk.UsdLightPass.author(stage, entries), [])
+        UsdLux.DomeLight.Define(stage, "/root/sky")
+        UsdGeom.Scope.Define(stage, "/lamps")
+        UsdLux.DiskLight.Define(stage, "/lamps/disc")
+        UsdLux.CylinderLight.Define(stage, "/lamps/tube")
+        UsdLux.SphereLight.Define(stage, "/lamps/sink").CreateIntensityAttr(-1.0)
+        gltf, blob = self._glb(stage, path, **kwargs)
+        return stage, gltf, blob
+
+    def _held(self, gltf):
+        """``{node name: (its light's child, the light)}``."""
+        nodes, lights = gltf["nodes"], gltf["extensions"][self.KEY]["lights"]
+        held = {}
+        for node in nodes:
+            for child in node.get("children", []):
+                stated = (nodes[child].get("extensions") or {}).get(self.KEY)
+                if stated:
+                    held[node["name"]] = (nodes[child], lights[stated["light"]])
+        return held
+
+    def _same_light(self, got, statement):
+        want = ptk.LightStatement.punctual(statement)
+        self.assertEqual(got["type"], want["type"])
+        np.testing.assert_allclose(got["color"], want["color"], rtol=1e-6, atol=1e-7)
+        self.assertAlmostEqual(got["intensity"] / want["intensity"], 1.0, places=5)
+        self.assertEqual("spot" in got, "spot" in want)
+        for key, value in (want.get("spot") or {}).items():
+            self.assertAlmostEqual(got["spot"][key], value, places=6, msg=key)
+
+    def test_each_light_is_its_statement_as_gltf_states_it(self):
+        """On a centimeter stage, Z up, and a meter one, Y up: a point,
+        a sphere with a radius under a scaled rig, a spot and a sun."""
+        for unit, up in ((0.01, "Z"), (1.0, "Y")):
+            with self.subTest(unit=unit, up=up):
+                _stage, gltf, _blob = self._lit(f"lit_{up}", unit, up)
+                self.assertIn(self.KEY, gltf["extensionsUsed"])
+                held = self._held(gltf)
+                self.assertEqual(sorted(held), sorted(self.STATED))
+                for name, statement in self.STATED.items():
+                    child, light = held[name]
+                    self.assertEqual((child["name"], light["name"]), (f"{name}_light", name))
+                    self._same_light(light, statement)
+                self._valid()
+
+    def test_each_light_shines_where_its_prim_does(self):
+        """The node is the prim, shining along its own -Y as an FBX's does;
+        its ``<node>_light`` child is turned from that to glTF's -Z."""
+        for unit, up, space in ((0.01, "Z", _TO_GLTF), (1.0, "Y", np.eye(4))):
+            with self.subTest(unit=unit, up=up):
+                stage, gltf, _blob = self._lit(f"placed_{up}", unit, up)
+                worlds = _worlds(gltf)
+                for name in self.STATED:
+                    (_, node), = worlds[name]
+                    (_, light), = worlds[f"{name}_light"]
+                    usd = space @ _usd_world(stage.GetPrimAtPath(self.PLACES[name][0]))
+                    want = usd[:3, :3] @ (0, 0, -1)
+                    for got in (light[:3, :3] @ (0, 0, -1), node[:3, :3] @ (0, -1, 0)):
+                        np.testing.assert_allclose(got / np.linalg.norm(got), want / np.linalg.norm(want), atol=1e-6)
+                    np.testing.assert_allclose(light[:3, 3], usd[:3, 3], atol=1e-6)
+                    child, _light = self._held(gltf)[name]
+                    np.testing.assert_allclose(child["rotation"], self.TURN, atol=1e-12)
+
+    def test_a_mesh_under_a_light_stands_where_the_stage_puts_it(self):
+        """A light's node is turned for the light alone: a mesh child named as
+        a shape (``geom``, ``<light>Shape``) is not folded onto it, where it
+        stood turned 90 degrees, but stands as its own node. Added: 2026-12-08"""
+        from pxr import Gf, UsdLux
+
+        for name in ("geom", "lampShape"):
+            with self.subTest(child=name):
+                stage, path = self._stage(f"fixture_{name}", unit=1.0, up="Y")
+                lamp = UsdLux.SphereLight.Define(stage, "/root/lamp")
+                lamp.AddTranslateOp().Set(Gf.Vec3d(1, 2, 3))
+                lamp.AddRotateXYZOp().Set(Gf.Vec3f(10, 20, 30))
+                mesh = self._mesh(stage, f"/root/lamp/{name}")
+                gltf, _blob = self._glb(stage, path)
+                held = [
+                    world
+                    for worlds in _worlds(gltf).values()
+                    for index, world in worlds
+                    if "mesh" in gltf["nodes"][index]
+                ]
+                self.assertEqual(len(held), 1)
+                np.testing.assert_allclose(
+                    held[0], _usd_world(mesh.GetPrim()), atol=1e-6
+                )
+
+    def test_a_light_gltf_has_no_form_for_is_named_once(self):
+        """A light with a surface, a dome and a light that takes light away,
+        those under a scope that draws nothing included: by its path, in the
+        report, else once in the log; the GLB passes its validator."""
+        report = {}
+        self._lit("named", report=report)
+        self.assertEqual(sorted(report["lights_left_out"]), sorted(self.UNSTATED))
+        self._valid()
+        with self.assertLogs(
+            "pythontk.file_utils.mesh_convert._usd2glb", "INFO"
+        ) as said:
+            self._lit("named_said")
+        text = "\n".join(said.output)
+        for path, kind in self.UNSTATED.items():
+            self.assertEqual(text.count(path), 1, said.output)
+            self.assertIn(f"{path} ({kind})", text)
+        for name in self.STATED:
+            self.assertNotIn(self.PLACES[name][0] + " ", text)
+
+    def test_an_animated_value_is_written_at_rest_and_said(self):
+        """glTF animates a light's value only through a pointer channel; its
+        value is the stage's at rest, said as every value read once is."""
+        with self.assertLogs("pythontk.file_utils.mesh_convert._usd2glb", "WARNING") as said:
+            _stage, gltf, _blob = self._lit("animated", samples={"key": {"intensity": [[0, 10.0], [24, 80.0]]}})
+        self._same_light(self._held(gltf)["key"][1], self.STATED["key"])
+        self.assertIn("/root/key.inputs:intensity", "\n".join(said.output))
+
+    @unittest.skipUnless(
+        ptk.MeshConvert.resolve_binary(required=False, auto_install=False), "FBX2glTF is not installed"
+    )
+    def test_its_fbx_converts_back_to_the_same_lights(self):
+        """The GLB an FBX of the same scene converts to (``gltf_to_fbx``, then
+        ``fbx_to_glb``) holds each light as this one does: on the node of the
+        same name and place, in a ``<node>_light`` child turned the same way,
+        with the same numbers."""
+        _stage, gltf, _blob = self._lit("agree")
+        fbx = ptk.MeshConvert.gltf_to_fbx(self.glb, os.path.join(self.out, "agree.fbx"))
+        back, _ = _read_glb(ptk.MeshConvert.fbx_to_glb(fbx, os.path.join(self.out, "agree_back.glb")))
+        mine, theirs = _worlds(gltf), _worlds(back)
+        held = self._held(back)
+        self.assertEqual(sorted(held), sorted(self.STATED))
+        for name, statement in self.STATED.items():
+            child, light = held[name]
+            self.assertEqual((child["name"], light["name"]), (f"{name}_light", name))
+            np.testing.assert_allclose(child["rotation"], self.TURN, atol=1e-6)
+            for which in (name, f"{name}_light"):
+                (_, want), = mine[which]
+                (_, got), = theirs[which]
+                np.testing.assert_allclose(got, want, atol=1e-4, err_msg=which)
+            self._same_light(light, statement)
 
 
 

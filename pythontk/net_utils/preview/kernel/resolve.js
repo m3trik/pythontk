@@ -20,9 +20,67 @@
 //
 // Two halves, so a reader resolving many names alone builds the file's index
 // once: `indexNodes` (the file's nodes by name) and `resolveIndexed` (entries
-// against an index); `resolveEntries` is the two together.
+// against an index); `resolveEntries` is the two together. One name's ladder,
+// by name alone, is `resolveName` over any items `indexNames` indexed: what a
+// reader of the built scene binds a name by (the start node, an indicator's
+// materials).
 
 const leafOf = (name) => String(name).slice(String(name).lastIndexOf(':') + 1);
+
+// Each name of *byName*'s namespace-stripped leaf, to the full names carrying it.
+function leafIndex(byName) {
+  const leaves = new Map();
+  for (const full of byName.keys()) {
+    const leaf = leafOf(full);
+    if (!leaves.has(leaf)) leaves.set(leaf, []);
+    leaves.get(leaf).push(full);
+  }
+  return leaves;
+}
+
+/**
+ * Any *items* indexed by name for `resolveName`, as `indexNodes` indexes a
+ * file's nodes: by exact name (names are not unique: a name holds every item
+ * of it), and each name's namespace-stripped leaf to the full names carrying
+ * it.
+ *
+ * @template T
+ * @param {Iterable<T>} items
+ * @param {(item: T) => any} nameOf An item's name; an item whose name is no
+ *   string is left out.
+ * @returns {{byName: Map<string, T[]>, leaves: Map<string, string[]>}}
+ */
+export function indexNames(items, nameOf) {
+  const byName = new Map();
+  for (const item of items) {
+    const name = nameOf(item);
+    if (typeof name !== 'string') continue;
+    if (!byName.has(name)) byName.set(name, []);
+    byName.get(name).push(item);
+  }
+  return { byName, leaves: leafIndex(byName) };
+}
+
+/**
+ * One name's ladder, by name alone -- pythontk's `NodeNames.resolve`: the
+ * items of that exact name, else those of the one name its leaf matches; a
+ * leaf several names share is `ambiguous`, never guessed.
+ *
+ * @template T
+ * @param {{byName: Map<string, T[]>, leaves: Map<string, string[]>}} index
+ * @param {any} name
+ * @returns {{nodes: T[] | null, status: 'exact'|'leaf'|'ambiguous'|'absent', leaves: string[]}}
+ *   *leaves* names the candidates behind a leaf match or a tie.
+ */
+export function resolveName({ byName, leaves }, name) {
+  // A malformed name never reaches the lookup: '' indexes NAMELESS items.
+  if (!name || typeof name !== 'string') return { nodes: null, status: 'absent', leaves: [] };
+  if (byName.has(name)) return { nodes: byName.get(name), status: 'exact', leaves: [] };
+  const named = leaves.get(leafOf(name)) || [];
+  if (named.length === 1) return { nodes: byName.get(named[0]), status: 'leaf', leaves: named };
+  if (named.length > 1) return { nodes: null, status: 'ambiguous', leaves: named };
+  return { nodes: null, status: 'absent', leaves: [] };
+}
 
 /**
  * The file's nodes indexed for resolution, built once and read by every
@@ -64,13 +122,7 @@ export function indexNodes(json, { meshes = true, under = null } = {}) {
     }
     lineage.set(index, chain.reverse().map((i) => String(nodes[i]?.name || '')));
   });
-  const leaves = new Map();
-  for (const full of byName.keys()) {
-    const leaf = leafOf(full);
-    if (!leaves.has(leaf)) leaves.set(leaf, []);
-    leaves.get(leaf).push(full);
-  }
-  return { byName, leaves, lineage };
+  return { byName, leaves: leafIndex(byName), lineage };
 }
 
 /**
@@ -145,27 +197,12 @@ export function resolveEntries(json, entries, { meshes = true } = {}) {
  * @returns {ReturnType<typeof resolveEntries>}
  */
 export function resolveIndexed(index, entries) {
-  const { byName, leaves, lineage } = index;
+  const { byName, lineage } = index;
   /** @type {{nodes: number[] | null, status: 'exact'|'leaf'|'ambiguous'|'absent', leaves: string[]}[]} */
   const resolved = [];
   const pools = new Map();  // entry index -> its candidate nodes
   entries.forEach((entry, i) => {
-    const name = entry && typeof entry === 'object' ? entry.name : null;
-    // A malformed entry never reaches the lookup: '' indexes NAMELESS nodes.
-    if (!name || typeof name !== 'string') {
-      resolved.push({ nodes: null, status: 'absent', leaves: [] });
-      return;
-    }
-    /** @type {typeof resolved[number]} */
-    let result;
-    if (byName.has(name)) {
-      result = { nodes: byName.get(name), status: 'exact', leaves: [] };
-    } else {
-      const named = leaves.get(leafOf(name)) || [];
-      if (named.length === 1) result = { nodes: byName.get(named[0]), status: 'leaf', leaves: named };
-      else if (named.length > 1) result = { nodes: null, status: 'ambiguous', leaves: named };
-      else result = { nodes: null, status: 'absent', leaves: [] };
-    }
+    const result = resolveName(index, entry && typeof entry === 'object' ? entry.name : null);
     resolved.push(result);
     const pool = result.nodes || result.leaves.flatMap((full) => byName.get(full) || []);
     if (pool.length) pools.set(i, pool);

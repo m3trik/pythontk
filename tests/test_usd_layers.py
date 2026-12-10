@@ -238,6 +238,46 @@ class TestLodVariants(unittest.TestCase):
 
 
 @unittest.skipUnless(_HAVE, "pxr is not importable (pythontk[usd])")
+class TestRedirected(unittest.TestCase):
+    """A layer over a stage that reads some of the files it names from elsewhere: for an
+    importer that opens each one. Added: 2026-12-09"""
+
+    def test_each_file_named_reads_where_it_is_sent_and_the_rest_stays(self):
+        from pxr import Sdf, Usd, UsdShade
+
+        out = _out_dir("redirected")
+        os.makedirs(os.path.join(out, "maps"))
+        stage = Usd.Stage.CreateNew(os.path.join(out, "look.usda"))
+        for name, file in (("wall", "wall"), ("floor", "floor"), ("trim", "wall"), ("lost", "lost")):
+            if name != "lost":
+                open(os.path.join(out, "maps", f"{file}.png"), "wb").close()
+            shader = UsdShade.Shader.Define(stage, f"/Looks/{name}")
+            shader.CreateIdAttr("UsdUVTexture")
+            shader.CreateInput("file", Sdf.ValueTypeNames.Asset).Set(f"./maps/{file}.png")
+        stage.GetRootLayer().Save()
+        path = stage.GetRootLayer().realPath
+        before = open(path).read()
+        elsewhere = os.path.join(out, "elsewhere", "wall.png")
+        asked = []
+
+        def send(resolved):
+            asked.append(os.path.basename(resolved))
+            return elsewhere if resolved.endswith("wall.png") else None
+
+        read = UsdLayers.redirected(path, send)
+        self.assertEqual(sorted(asked), ["floor.png", "wall.png"], "each file there, once")
+        self.assertEqual(open(path).read(), before, "the file is read, never changed")
+        composed = Usd.Stage.Open(read)
+        files = {
+            name: composed.GetAttributeAtPath(f"/Looks/{name}.inputs:file").Get().path
+            for name in ("wall", "floor", "trim", "lost")
+        }
+        there = elsewhere.replace("\\", "/")
+        self.assertEqual(files, {"wall": there, "floor": "./maps/floor.png", "trim": there, "lost": "./maps/lost.png"})
+        self.assertIsNone(UsdLayers.redirected(path, lambda resolved: None), "nothing sent: the file as it is")
+
+
+@unittest.skipUnless(_HAVE, "pxr is not importable (pythontk[usd])")
 class TestSkinningMethods(unittest.TestCase):
     def test_reads_the_authored_method_by_prim_path(self):
         from pxr import Usd, UsdGeom, UsdSkel

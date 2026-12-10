@@ -505,7 +505,7 @@ class ShadowConformance:
     """The golden cases every port of :meth:`ShadowProjection.model` is held to.
 
     The model runs outside Python twice -- the WebXR runtime's ``shadow_rig``
-    feature (JavaScript) and unitytk's ``ShadowPlaneModel`` (C#, ``Features/ShadowPlane/Model/``) --
+    feature (JavaScript) and an engine package's C# port --
     each placing a plane from it every frame. A port runs every case through
     its own model and compares within :attr:`TOLERANCE`; the cases are
     generated from this reference at test time
@@ -527,7 +527,7 @@ class ShadowConformance:
 
     No case has a zero direction: :meth:`case` normalizes each one, and the
     reference raises on a zero one, so what a port does there is its own
-    choice (unitytk's ``FarPoint`` reads it as noon, straight down).
+    choice (the C# port reads it as noon, straight down).
     """
 
     #: Per quantity, the largest difference a port may show, in the cases'

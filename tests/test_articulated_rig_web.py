@@ -403,7 +403,7 @@ class TestApplyGlbArticulation(unittest.TestCase):
         chain, each root's chain in the space its root hangs in, and no
         channel spans two roots -- so a rig whose roots hang under different
         nodes needs no one space, and nothing is said of it (it was refused
-        by the build, the page and unitytk's controller since 2026-10-10)."""
+        by the build, the page and the C# port's controller since 2026-10-10)."""
         record = _rig_record()
         record["joints"][1]["parent"] = None  # the elbow: a second root
         nodes = _arm_nodes(record)

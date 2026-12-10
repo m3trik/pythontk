@@ -72,7 +72,7 @@ class _LibraryCase(unittest.TestCase):
 class ScanTest(_LibraryCase):
     def setUp(self):
         super().setUp()
-        self.exporter().save("Unity", {"_meta": {"version": 1}, "a": 1})
+        self.exporter().save("Engine", {"_meta": {"version": 1}, "a": 1})
         self.fbx().save("game", {"axis": "Y"})  # raw payload: no _meta
         # A folder written before markers/sidecars existed (legacy panel preset).
         legacy = Path(self.root, "mayatk", "color_manager")
@@ -95,8 +95,8 @@ class ScanTest(_LibraryCase):
 
     def test_entries_carry_identity_and_legacy_presets_have_none_yet(self):
         by_name = {e.name: e for e in self.lib.entries()}
-        self.assertTrue(by_name["Unity"].id)
-        self.assertEqual(by_name["Unity"].label, "Unity")
+        self.assertTrue(by_name["Engine"].id)
+        self.assertEqual(by_name["Engine"].label, "Engine")
         self.assertIsNone(by_name["default"].id)
         self.assertEqual(by_name["default"].tier, "user")
 
@@ -135,7 +135,7 @@ class ScanTest(_LibraryCase):
         names = [e.name for e in self.lib.entries(inc=["blendertk"])]
         self.assertEqual(names, ["game"])
         names = sorted(e.name for e in self.lib.entries(exc="blendertk"))
-        self.assertEqual(names, ["Unity", "default"])
+        self.assertEqual(names, ["Engine", "default"])
 
     def test_a_yaml_store_is_manageable_without_its_codec(self):
         codec = Codec(".yaml", json.loads, json.dumps)  # stands in for a YAML codec
@@ -150,35 +150,35 @@ class ScanTest(_LibraryCase):
 class EditTest(_LibraryCase):
     def setUp(self):
         super().setUp()
-        self.exporter().save("Unity", {"a": 1})
+        self.exporter().save("Engine", {"a": 1})
 
-    def unity(self):
-        return self.lib.entry("mayatk/scene_exporter", "Unity")
+    def engine(self):
+        return self.lib.entry("mayatk/scene_exporter", "Engine")
 
     def test_lock_blocks_the_tool_save_and_unlock_releases_it(self):
-        self.lib.set_read_only([self.unity()])
-        self.assertTrue(self.unity().read_only)
+        self.lib.set_read_only([self.engine()])
+        self.assertTrue(self.engine().read_only)
         with self.assertRaises(PresetReadOnlyError):
-            self.exporter().save("Unity", {"a": 2})
-        self.lib.set_read_only([self.unity()], False)
-        self.exporter().save("Unity", {"a": 2})
+            self.exporter().save("Engine", {"a": 2})
+        self.lib.set_read_only([self.engine()], False)
+        self.exporter().save("Engine", {"a": 2})
 
     def test_duplicate_makes_an_unlocked_untagged_copy(self):
         c = self.lib.create_collection("Studio")
-        self.lib.assign([self.unity()], c["id"])
-        self.lib.set_read_only([self.unity()])
-        copy = self.lib.duplicate(self.unity())
-        self.assertEqual(copy.name, "Unity copy")
+        self.lib.assign([self.engine()], c["id"])
+        self.lib.set_read_only([self.engine()])
+        copy = self.lib.duplicate(self.engine())
+        self.assertEqual(copy.name, "Engine copy")
         self.assertFalse(copy.read_only)
         self.assertIsNone(copy.collection)
-        self.assertNotEqual(copy.id, self.unity().id)
-        self.assertEqual(self.exporter().load("Unity copy"), {"a": 1})
+        self.assertNotEqual(copy.id, self.engine().id)
+        self.assertEqual(self.exporter().load("Engine copy"), {"a": 1})
 
     def test_rename_and_delete_respect_the_lock(self):
-        self.lib.set_read_only([self.unity()])
-        self.assertFalse(self.lib.rename(self.unity(), "U2"))
-        self.assertEqual(self.lib.delete([self.unity()]), 0)
-        self.assertEqual(self.lib.delete([self.unity()], force=True), 1)
+        self.lib.set_read_only([self.engine()])
+        self.assertFalse(self.lib.rename(self.engine(), "U2"))
+        self.assertEqual(self.lib.delete([self.engine()]), 0)
+        self.assertEqual(self.lib.delete([self.engine()], force=True), 1)
 
     def test_renaming_the_active_preset_moves_the_pointer_whatever_its_name(self):
         # A tool sets the pointer with the name as typed; the Preset Editor
@@ -196,14 +196,14 @@ class EditTest(_LibraryCase):
         self.assertEqual(store.load(store.active), {"a": 1})
 
     def test_tags_replace_and_clear(self):
-        self.lib.set_tags([self.unity()], ["unity", " web ", ""])
-        self.assertEqual(self.unity().tags, ("unity", "web"))
-        self.lib.set_tags([self.unity()], [])
-        self.assertEqual(self.unity().tags, ())
+        self.lib.set_tags([self.engine()], ["engine", " web ", ""])
+        self.assertEqual(self.engine().tags, ("engine", "web"))
+        self.lib.set_tags([self.engine()], [])
+        self.assertEqual(self.engine().tags, ())
 
     def test_assign_to_an_unknown_collection_raises(self):
         with self.assertRaises(KeyError):
-            self.lib.assign([self.unity()], "nope")
+            self.lib.assign([self.engine()], "nope")
 
     def test_a_taken_collection_name_is_refused_not_duplicated(self):
         self.lib.create_collection("Look Dev")
@@ -257,42 +257,42 @@ class HiddenAndDescriptionTest(_LibraryCase):
             json.dumps({"_meta": {"description": "The shipped look."}, "a": 0})
         )
         self.store = PresetStore("scene_exporter", "mayatk", builtin_dir=shipped)
-        self.store.save("Unity", {"a": 1})
+        self.store.save("Engine", {"a": 1})
 
     def entries(self):
         return {e.name: e for e in self.lib.entries("mayatk/scene_exporter")}
 
     def test_set_hidden_takes_builtins_too_and_entries_carry_it(self):
         e = self.entries()
-        self.assertFalse(e["Stock"].hidden or e["Unity"].hidden)
-        self.assertEqual(self.lib.set_hidden([e["Stock"], e["Unity"]]), 2)
+        self.assertFalse(e["Stock"].hidden or e["Engine"].hidden)
+        self.assertEqual(self.lib.set_hidden([e["Stock"], e["Engine"]]), 2)
         e = self.entries()
-        self.assertTrue(e["Stock"].hidden and e["Unity"].hidden)
+        self.assertTrue(e["Stock"].hidden and e["Engine"].hidden)
         self.assertTrue(self.store.is_hidden("Stock"))
         self.assertTrue(self.lib.entry("mayatk/scene_exporter", "Stock").hidden)
         self.assertEqual(self.lib.set_hidden([e["Stock"]], False), 1)
         self.assertFalse(self.entries()["Stock"].hidden)
-        self.assertTrue(self.entries()["Unity"].hidden)
+        self.assertTrue(self.entries()["Engine"].hidden)
 
     def test_a_hidden_preset_follows_a_library_rename(self):
-        self.lib.set_hidden([self.entries()["Unity"]])
-        self.assertTrue(self.lib.rename(self.entries()["Unity"], "Unity 6"))
-        self.assertTrue(self.entries()["Unity 6"].hidden)
+        self.lib.set_hidden([self.entries()["Engine"]])
+        self.assertTrue(self.lib.rename(self.entries()["Engine"], "Engine 6"))
+        self.assertTrue(self.entries()["Engine 6"].hidden)
 
     def test_descriptions_are_the_users_to_write_and_a_builtins_to_read(self):
         e = self.entries()
         self.assertEqual(e["Stock"].description, "The shipped look.")
-        self.assertEqual(e["Unity"].description, "")
+        self.assertEqual(e["Engine"].description, "")
         # Built-ins are skipped, as for tags.
         self.assertEqual(
-            self.lib.set_description([e["Unity"], e["Stock"]], "  For Unity. "), 1
+            self.lib.set_description([e["Engine"], e["Stock"]], "  For Engine. "), 1
         )
-        self.assertEqual(self.entries()["Unity"].description, "For Unity.")
+        self.assertEqual(self.entries()["Engine"].description, "For Engine.")
         self.assertEqual(self.entries()["Stock"].description, "The shipped look.")
-        self.assertTrue(self.lib.rename(self.entries()["Unity"], "Unity 6"))
-        self.assertEqual(self.entries()["Unity 6"].description, "For Unity.")
-        self.lib.set_description([self.entries()["Unity 6"]], " ")
-        self.assertNotIn("description", self.store.info("Unity 6"))
+        self.assertTrue(self.lib.rename(self.entries()["Engine"], "Engine 6"))
+        self.assertEqual(self.entries()["Engine 6"].description, "For Engine.")
+        self.lib.set_description([self.entries()["Engine 6"]], " ")
+        self.assertNotIn("description", self.store.info("Engine 6"))
 
 
 class CollectionRoundTripTest(_LibraryCase):
@@ -301,7 +301,7 @@ class CollectionRoundTripTest(_LibraryCase):
     def setUp(self):
         super().setUp()
         store = self.exporter()
-        store.save("Unity", {"a": 1})
+        store.save("Engine", {"a": 1})
         store.save("WebXR", {"a": 2})
         store.save("Personal", {"a": 3})
         self.c = self.lib.create_collection("Acme Standard", "house presets")
@@ -333,9 +333,9 @@ class CollectionRoundTripTest(_LibraryCase):
             names,
             [
                 "collection.json",
-                "presets/mayatk/scene_exporter/.Unity.preset",
+                "presets/mayatk/scene_exporter/.Engine.preset",
                 "presets/mayatk/scene_exporter/.WebXR.preset",
-                "presets/mayatk/scene_exporter/Unity.json",
+                "presets/mayatk/scene_exporter/Engine.json",
                 "presets/mayatk/scene_exporter/WebXR.json",
             ],
         )
@@ -344,12 +344,12 @@ class CollectionRoundTripTest(_LibraryCase):
         self.publish()
         plan = self.install()
         self.assertEqual(plan.counts(), {"new": 2})
-        [unity] = [
-            e for e in self.artist.entries("mayatk/scene_exporter") if e.name == "Unity"
+        [engine] = [
+            e for e in self.artist.entries("mayatk/scene_exporter") if e.name == "Engine"
         ]
-        self.assertTrue(unity.read_only)
-        self.assertEqual(unity.collection, self.c["id"])
-        self.assertFalse(self.artist.is_modified(unity))
+        self.assertTrue(engine.read_only)
+        self.assertEqual(engine.collection, self.c["id"])
+        self.assertFalse(self.artist.is_modified(engine))
         installed = self.artist.collection(self.c["id"])
         self.assertEqual(installed["version"], 1)
         self.assertEqual(installed["name"], "Acme Standard")
@@ -364,25 +364,25 @@ class CollectionRoundTripTest(_LibraryCase):
     def test_a_new_version_updates_unedited_members_even_when_locked(self):
         self.publish()
         self.install()
-        self.exporter().save("Unity", {"a": 10}, force=True)
+        self.exporter().save("Engine", {"a": 10}, force=True)
         self.publish()
         plan = self.artist.plan_import(self.bundle)
         statuses = {i.name: i.status for i in plan.items}
-        self.assertEqual(statuses, {"Unity": "update", "WebXR": "identical"})
+        self.assertEqual(statuses, {"Engine": "update", "WebXR": "identical"})
         self.artist.apply(plan)
         artist_store = self.exporter(self.other)
-        self.assertEqual(artist_store.load("Unity"), {"a": 10})
-        self.assertTrue(artist_store.is_read_only("Unity"))
+        self.assertEqual(artist_store.load("Engine"), {"a": 10})
+        self.assertTrue(artist_store.is_read_only("Engine"))
         self.assertEqual(self.artist.collection(self.c["id"])["version"], 2)
 
     def test_a_locally_edited_member_is_a_conflict_that_defaults_to_keep_mine(self):
         self.publish()
         self.install()
-        self.exporter(self.other).save("Unity", {"a": 99}, force=True)
-        self.exporter().save("Unity", {"a": 10}, force=True)
+        self.exporter(self.other).save("Engine", {"a": 99}, force=True)
+        self.exporter().save("Engine", {"a": 10}, force=True)
         self.publish()
         [item] = [
-            i for i in self.artist.plan_import(self.bundle).items if i.name == "Unity"
+            i for i in self.artist.plan_import(self.bundle).items if i.name == "Engine"
         ]
         self.assertEqual(item.status, "conflict")
         self.assertEqual(item.action, "skip")
@@ -391,15 +391,15 @@ class CollectionRoundTripTest(_LibraryCase):
 
     def test_keep_both_saves_the_incoming_copy_under_a_new_name(self):
         self.publish()
-        self.exporter(self.other).save("Unity", {"theirs": 0})  # unrelated preset
+        self.exporter(self.other).save("Engine", {"theirs": 0})  # unrelated preset
         plan = self.artist.plan_import(self.bundle)
-        [item] = [i for i in plan.items if i.name == "Unity"]
+        [item] = [i for i in plan.items if i.name == "Engine"]
         self.assertEqual(item.status, "conflict")
         item.action = "keep_both"
         self.artist.apply(plan)
         store = self.exporter(self.other)
-        self.assertEqual(store.load("Unity"), {"theirs": 0})
-        self.assertEqual(store.load("Unity (Acme Standard)"), {"a": 1})
+        self.assertEqual(store.load("Engine"), {"theirs": 0})
+        self.assertEqual(store.load("Engine (Acme Standard)"), {"a": 1})
 
     def test_another_authors_same_named_collection_never_removes_mine(self):
         # The id is the lineage an update follows; the name is only a label.
@@ -435,8 +435,8 @@ class CollectionRoundTripTest(_LibraryCase):
             with self.assertRaises(OSError):
                 self.publish()
         self.assertEqual(self.lib.collection(self.c["id"])["version"], 0)
-        unity = self.lib.entry("mayatk/scene_exporter", "Unity")
-        self.assertNotIn("origin_hash", unity.info)
+        engine = self.lib.entry("mayatk/scene_exporter", "Engine")
+        self.assertNotIn("origin_hash", engine.info)
 
     def test_an_invalid_action_fails_the_whole_plan_before_any_write(self):
         self.publish()
@@ -451,46 +451,46 @@ class CollectionRoundTripTest(_LibraryCase):
         self.publish()
         # The artist already has an unstamped copy with identical bytes.
         other = self.exporter(self.other)
-        other.path("Unity").parent.mkdir(parents=True, exist_ok=True)
-        other.path("Unity").write_bytes(self.exporter().path("Unity").read_bytes())
+        other.path("Engine").parent.mkdir(parents=True, exist_ok=True)
+        other.path("Engine").write_bytes(self.exporter().path("Engine").read_bytes())
         [item] = [
-            i for i in self.artist.plan_import(self.bundle).items if i.name == "Unity"
+            i for i in self.artist.plan_import(self.bundle).items if i.name == "Engine"
         ]
         self.assertEqual((item.status, item.action), ("update", "replace"))
 
     def test_a_changed_description_is_an_update_not_identical(self):
         self.publish()
         self.install()
-        [unity] = [e for e in self.lib.members(self.c["id"]) if e.name == "Unity"]
-        self.lib.set_description([unity], "The house Unity export.")
+        [engine] = [e for e in self.lib.members(self.c["id"]) if e.name == "Engine"]
+        self.lib.set_description([engine], "The house Engine export.")
         self.publish()
         [item] = [
-            i for i in self.artist.plan_import(self.bundle).items if i.name == "Unity"
+            i for i in self.artist.plan_import(self.bundle).items if i.name == "Engine"
         ]
         self.assertEqual((item.status, item.action), ("update", "replace"))
         self.install()
-        installed = self.artist.entry("mayatk/scene_exporter", "Unity")
-        self.assertEqual(installed.description, "The house Unity export.")
+        installed = self.artist.entry("mayatk/scene_exporter", "Engine")
+        self.assertEqual(installed.description, "The house Engine export.")
 
     def test_hiding_is_the_artists_own_and_no_collection_carries_it(self):
         # The author hides a member in their own dropdown: it still installs
         # visible. The artist hides one: an update keeps it hidden.
-        [unity] = [e for e in self.lib.members(self.c["id"]) if e.name == "Unity"]
-        self.lib.set_hidden([unity])
+        [engine] = [e for e in self.lib.members(self.c["id"]) if e.name == "Engine"]
+        self.lib.set_hidden([engine])
         self.publish()
         with zipfile.ZipFile(self.bundle) as zf:
-            sidecar = json.loads(zf.read("presets/mayatk/scene_exporter/.Unity.preset"))
+            sidecar = json.loads(zf.read("presets/mayatk/scene_exporter/.Engine.preset"))
         self.assertNotIn("hidden", sidecar)
         self.install()
         mine = self.artist.entry("mayatk/scene_exporter", "WebXR")
-        self.assertFalse(self.artist.entry("mayatk/scene_exporter", "Unity").hidden)
+        self.assertFalse(self.artist.entry("mayatk/scene_exporter", "Engine").hidden)
         self.artist.set_hidden([mine])
         self.exporter().save("WebXR", {"a": 22}, force=True)  # a v2 of the member
         self.publish()
         plan = self.artist.plan_import(self.bundle)
         self.assertEqual(
             {i.name: i.status for i in plan.items},
-            {"Unity": "identical", "WebXR": "update"},
+            {"Engine": "identical", "WebXR": "update"},
         )
         self.artist.apply(plan)
         webxr = self.artist.entry("mayatk/scene_exporter", "WebXR")
@@ -512,26 +512,26 @@ class CollectionRoundTripTest(_LibraryCase):
         counts = self.artist.delete_collection(self.c["id"], delete_members=True)
         self.assertEqual(counts, {"deleted": 1, "untagged": 1})
         store = self.exporter(self.other)
-        self.assertFalse(store.exists("Unity"))
+        self.assertFalse(store.exists("Engine"))
         self.assertIsNone(store.info("WebXR").get("collection"))
         self.assertIsNone(self.artist.collection(self.c["id"]))
 
 
 class BackupTest(_LibraryCase):
     def test_backup_round_trips_ids_tags_and_locks(self):
-        self.exporter().save("Unity", {"a": 1})
+        self.exporter().save("Engine", {"a": 1})
         self.fbx().save("game", {"axis": "Y"})
-        self.lib.set_read_only([self.lib.entry("mayatk/scene_exporter", "Unity")])
+        self.lib.set_read_only([self.lib.entry("mayatk/scene_exporter", "Engine")])
         path = self.lib.backup()
         self.assertEqual(path.parent.name, BACKUPS_DIR)
         fresh = PresetLibrary(self.other)
         plan = fresh.plan_import(path)
         self.assertEqual(plan.kind, "backup")
         fresh.apply(plan)
-        restored = fresh.entry("mayatk/scene_exporter", "Unity")
+        restored = fresh.entry("mayatk/scene_exporter", "Engine")
         self.assertTrue(restored.read_only)
         self.assertEqual(
-            restored.id, self.lib.entry("mayatk/scene_exporter", "Unity").id
+            restored.id, self.lib.entry("mayatk/scene_exporter", "Engine").id
         )
         self.assertEqual(json.loads(restored.path.read_text()), {"a": 1})
         self.assertIsNone(fresh.collection("backup"))  # a backup installs no header
@@ -573,7 +573,7 @@ class BackupTest(_LibraryCase):
         self.assertIsNone(self.lib.backup())
 
     def test_a_backup_can_cover_some_stores_and_keeps_what_you_hid(self):
-        self.exporter().save("Unity", {"a": 1})
+        self.exporter().save("Engine", {"a": 1})
         self.fbx().save("game", {"axis": "Y"})
         self.lib.set_hidden([self.lib.entry("blendertk/fbx_presets", "game")])
         path = self.lib.backup(keys=["blendertk/fbx_presets"], name="Blender › FBX")
@@ -672,7 +672,7 @@ class ImportGuardTest(_LibraryCase):
             self.lib.plan_import(self.bundle)
 
     def test_a_bundle_from_newer_packages_warns(self):
-        self.exporter().save("Unity", {"a": 1})
+        self.exporter().save("Engine", {"a": 1})
         self.lib.export(self.bundle)
         with zipfile.ZipFile(self.bundle) as zf:
             members = {n: zf.read(n) for n in zf.namelist()}
@@ -690,15 +690,15 @@ class ImportGuardTest(_LibraryCase):
 class CleanUpTest(_LibraryCase):
     def test_removes_stray_sidecars_and_empty_folders_only(self):
         store = self.exporter()
-        store.save("Unity", {"a": 1})
+        store.save("Engine", {"a": 1})
         store.save("Gone", {"a": 2})
-        store.active = "Unity"
+        store.active = "Engine"
         # An older install deletes a preset without knowing about its sidecar.
         store.path("Gone").unlink()
         Path(self.root, "mayatk", "empty_tool").mkdir(parents=True)
         counts = self.lib.clean_up()
         self.assertEqual(counts, {"sidecars": 1, "folders": 1})
-        self.assertTrue(store.info_path("Unity").exists())
+        self.assertTrue(store.info_path("Engine").exists())
         self.assertTrue((store.user_dir / ".active").exists())
 
 

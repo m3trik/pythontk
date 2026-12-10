@@ -3,8 +3,8 @@
 """The published surface is pinned to a checked-in snapshot.
 
 pythontk sits at the bottom of the ecosystem chain, and every name it exports
-is a contract: ``pythontk -> uitk -> {mayatk, blendertk} -> tentacle``, plus
-``unitytk`` and ``extapps``. A break cascades upward.
+is a contract: every package that depends on this one reads it. A break
+cascades upward.
 
 Three gates looked like they covered this and none of them did. The API
 registry gate (since retired) hashed generated documents, so it reported a *diff* rather

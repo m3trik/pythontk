@@ -38,7 +38,7 @@ that carries no record into the same families (``MeshConvert.fbx_materials``)
 The record is a typed :class:`~pythontk.SchemaSpec`: this one definition
 validates a payload (``MaterialRecord.validate(payload)``), publishes its JSON
 Schema, and is what ``m3trik/scripts/sync_scene_records.py`` generates
-unitytk's C# record types from. Change a field together with
+the C# record types from. Change a field together with
 :class:`MaterialFamilies` and bump ``SceneRecords.MATERIALS.version``.
 
 Adopted, not built (CODE_STANDARD section 15): glTF 2.0's own material model
@@ -532,7 +532,7 @@ class MaterialFamilies:
     #: metallic 0.4, roughness sqrt(2 / (2 + shininess)); every other model
     #: 0.2 and 0.8). Its constants are arbitrary but they are the look every
     #: approved WebXR deliverable was signed off through, so the record keeps
-    #: them and Unity now shows the same; named so a change is a decision
+    #: them and an engine's import now shows the same; named so a change is a decision
     #: (and a record version), never a drift.
     LEGACY_POLICY = "fbx2gltf"
     LEGACY_SPECULAR_MODELS = frozenset({"phong", "blinn"})
@@ -610,6 +610,12 @@ class MaterialFamilies:
     #: build find a pack the record names by file name (:meth:`packed_file`).
     #: A memo of files on disk, never their content.
     _packed: Dict[str, str] = {}
+    #: ``{file name, casefolded: path}`` of the maps the latest write's
+    #: statements give by path (their ``sources``), started afresh with
+    #: :attr:`_packed`; ``None`` for a name two statements give two files:
+    #: how the delivery finds a map no folder it searches holds
+    #: (:meth:`source_file`). A memo of files on disk, never their content.
+    _sources: Dict[str, Optional[str]] = {}
 
     # ------------------------------------------------------------- statement
     @classmethod
@@ -996,14 +1002,17 @@ class MaterialFamilies:
             SceneRecords,
         )
 
-        if pack is not None:
-            # A write's packs are its own: the memo the delivery reads a
-            # record's packed image off (:meth:`packed_file`) starts afresh,
-            # so another scene's same-named pack, from an earlier write of
-            # this session, never rides into this one.
-            cls._packed.clear()
         notes = list(notes or [])
         entries = list(entries)
+        if pack is not None:
+            # A write's packs and maps are its own: the memos the delivery
+            # reads a record's packed image and a map's path off
+            # (:meth:`packed_file`, :meth:`source_file`) start afresh, so
+            # another scene's same-named file, from an earlier write of this
+            # session, never rides into this one.
+            cls._packed.clear()
+            cls._sources.clear()
+            cls._sources.update(cls.source_paths(entries))
         baked, unbaked = cls._lightmapped(ctx, entries, worn, store)
         if baked:
             entries = cls.without_baked_occlusion(entries, baked, unbaked, notes=notes)
@@ -1277,13 +1286,16 @@ class MaterialFamilies:
         the latest write made (:meth:`packed_file`, fresher than any same-named
         file a folder holds), else the first of *search_dirs* holding it, else
         the one file of that name under *walk_root* (never a guess between
-        same-named copies). The rule every delivery that references or embeds
-        a record's maps resolves them by (``FbxMedia.embed_dependencies``, a
-        USD write's materials).
+        same-named copies), else the path the latest write's statements give
+        it (:meth:`source_file`: a map the scene keeps outside every folder
+        searched; last, so it never displaces a file found today). The rule
+        every delivery that references or embeds a record's maps resolves
+        them by (``FbxMedia.embed_dependencies``, the GLB build's materials,
+        a USD write's materials).
 
         Returns:
             ``({name: path}, [names found nowhere], {name: copies found under
-            walk_root, where more than one})``.
+            walk_root, where more than one and no statement gives its path})``.
         """
         from pythontk.file_utils.file_dependencies import FileDependencies
 
@@ -1311,6 +1323,12 @@ class MaterialFamilies:
                     found[name] = paths[0]
                 elif paths:
                     twins[name] = len(paths)
+        for name in list(missing):
+            path = cls.source_file(name)
+            if path:
+                missing.remove(name)
+                twins.pop(name, None)
+                found[name] = path
         return found, missing, twins
 
     @classmethod
@@ -1369,8 +1387,8 @@ class MaterialFamilies:
     def absent_map(cls, material: MutableMapping[str, Any], slot: str) -> None:
         """Take the map in *slot* off *material* (a glTF material, changed in
         place), read as ABSENT -- the one rule every reader of a map the
-        record names and cannot find applies (the GLB build, and unitytk's
-        ``MaterialRecord`` reader, which mirrors it):
+        record names and cannot find applies (the GLB build, and an engine's
+        record reader, which mirrors it):
 
         - ``metallicRoughnessTexture``: the metal factor takes its absent
           value (dielectric) only where it is 1 or more -- the map supplied
@@ -1561,6 +1579,38 @@ class MaterialFamilies:
         image a ``materials`` record names, which lives in no scene folder."""
         path = cls._packed.get(cls.file_name(name).casefold())
         return path if path and os.path.isfile(path) else None
+
+    @classmethod
+    def source_file(cls, name: str) -> Optional[str]:
+        """The path the latest write's statements (:meth:`export_record`)
+        give the map of file name *name* (case-insensitively), while it is on
+        disk; ``None`` otherwise, and where two statements give that name two
+        different files (never a guess). The record names a map by file name
+        alone; this is where the scene keeps one no folder a delivery
+        searches holds (:meth:`locate`'s last resort)."""
+        path = cls._sources.get(cls.file_name(name).casefold())
+        return path if path and os.path.isfile(path) else None
+
+    @classmethod
+    def source_paths(cls, entries: Iterable[Mapping[str, Any]]) -> Dict[str, Optional[str]]:
+        """The path each map of *entries* (statements, their ``sources``) is
+        at, by its file name case-folded: ``None`` for a name two statements
+        give two different files (never a guess). What :meth:`source_file`
+        reads off the latest write, for a caller holding the statements."""
+        paths: Dict[str, Optional[str]] = {}
+        for statement in entries:
+            for name, path in ((statement or {}).get("sources") or {}).items():
+                if not path:
+                    continue
+                key, path = cls.file_name(name).casefold(), str(path)
+                held = paths.get(key, path)
+                paths[key] = (
+                    held
+                    if held is not None
+                    and os.path.normcase(os.path.abspath(held)) == os.path.normcase(os.path.abspath(path))
+                    else None
+                )
+        return paths
 
     @classmethod
     def _content_hash(cls, sources: Tuple[Optional[str], ...], how: str = "") -> str:

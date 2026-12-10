@@ -820,6 +820,21 @@ class CheckFbxLodsTest(unittest.TestCase):
         (finding,) = self._check(self._fbx(record=self._record(name="sofa")))
         self.assertEqual(finding.status, "FAIL", finding.detail)
 
+    def test_two_record_groups_bind_one_node_as_one_assignment(self):
+        """The guide gives each group's node one LOD group, so a record's
+        groups bind as one assignment (``NodeNames.TEXT``): ``chair`` takes
+        the file's ``chair`` exactly and ``props:chair``, whose one node a
+        better match took, binds none -- never the second replacing the first,
+        whichever comes first."""
+        exact = self._record()["groups"][0]
+        other = dict(self._record(heights=(0.6, 0.3, 0.0))["groups"][0], name="props:chair")
+        for groups in ([exact, other], [other, exact]):
+            with self.subTest(first=groups[0]["name"]):
+                (finding,) = self._check(self._fbx(record={"version": 1, "groups": groups}))
+                self.assertEqual(finding.status, "FAIL", finding.detail)
+                self.assertIn("props:chair: in the lods record, no LOD group in the file", finding.detail)
+                self.assertNotIn("0.6", finding.detail)
+
     def test_record_heights_unlike_the_attributes_warn(self):
         """Each reader would switch the group at its own heights."""
         (finding,) = self._check(self._fbx(record=self._record(heights=(0.6, 0.3, 0.0))))

@@ -1066,8 +1066,8 @@ class ExportVerifier(_ExportVerifierInternal):
         atlas and horizon maps, ``materials``' maps, the sounds ``audio``'s
         cues play: the exporters embed each one
         (``FbxMedia.embed_dependencies``) and ship nothing beside the file, so
-        a consumer resolves them from the FBX alone. One the file lacks is a
-        Unity import without its lightmap, a cue that is silent, and a GLB
+        a consumer resolves them from the FBX alone. One the file lacks is an
+        engine import without its lightmap, a cue that is silent, and a GLB
         built from the file without its lighting. The records as a reader applies them
         (``FbxMedia.reader_records``): a referenced module's copy beside the
         scene's own, or naming nodes the file does not carry, binds nothing
@@ -1097,8 +1097,8 @@ class ExportVerifier(_ExportVerifierInternal):
         named += AudioUtils.cue_sounds(audio.get("cues") if isinstance(audio, dict) else None)
         if not named:
             return [Finding(SKIP, name, "the records name no file")]
-        inside = {media.casefold() for media in self._embedded_names(self.fbx)}
-        missing = [n for n in named if n.casefold() not in inside]
+        inside = {media.lower() for media in self._embedded_names(self.fbx)}
+        missing = [n for n in named if n.lower() not in inside]
         if missing:
             detail = (
                 f"{len(missing)} of {len(named)} named file(s) not in the FBX: "
@@ -1110,8 +1110,9 @@ class ExportVerifier(_ExportVerifierInternal):
     @staticmethod
     def _embedded_names(fbx: FbxFile) -> List[str]:
         """The file names of the media *fbx* embeds: every ``Video`` and
-        ``Audio`` whose ``Content`` is not empty, named by its ``Filename``'s
-        basename (an ``Audio``'s ``Path`` property)."""
+        ``Audio`` whose ``Content`` is not empty, named as the format guide
+        names it: the last segment of a ``Video``'s ``RelativeFilename`` or
+        of an ``Audio``'s ``RelPath`` property."""
         names: List[str] = []
         for record in fbx.iter_objects():
             if record["name"] not in ("Video", "Audio"):
@@ -1125,13 +1126,13 @@ class ExportVerifier(_ExportVerifierInternal):
                     for row in child["children"]
                     if len(row["props"]) >= 5
                 }
-                fields["Filename"] = [rows.get(b"Path") or rows.get(b"RelPath") or b""]
+                fields["RelativeFilename"] = [rows.get(b"RelPath") or b""]
             content = (fields.get("Content") or [b""])[0]
             if isinstance(content, tuple):  # ("RAW", length): payloads not read
                 content = b"\0" * bool(content[-1])
             if not content:
                 continue
-            raw = (fields.get("Filename") or fields.get("RelativeFilename") or [b""])[0]
+            raw = (fields.get("RelativeFilename") or [b""])[0]
             text = bytes(raw).decode("utf-8", "replace").replace("\\", "/")
             names.append(os.path.basename(text))
         return names
@@ -1163,7 +1164,7 @@ class ExportVerifier(_ExportVerifierInternal):
         ]
         nodes = [{"path": p, "parent": p.rpartition("|")[0] or None} for p in paths if p]
         groups = [g for g in LodChain.groups(nodes) if not g["issues"]]
-        record_groups = {}
+        entries = []
         for owner, value in self.fbx.user_properties(SceneRecords.LODS.key, named=True, paths=True):
             if not SceneStoreBase.is_carrier(owner) or not isinstance(value, (bytes, bytearray)):
                 continue
@@ -1173,9 +1174,10 @@ class ExportVerifier(_ExportVerifierInternal):
                 continue
             for entry in (payload or {}).get("groups") or []:
                 if isinstance(entry, dict) and entry.get("name"):
-                    record_groups[self._unqualified(entry["name"])] = entry
-        if not groups and not record_groups:
+                    entries.append(entry)
+        if not groups and not entries:
             return [Finding(PASS, name, "no LOD group")]
+        bound, unbound = self._bind_lod_groups(entries, groups)
 
         hidden = {
             self._unqualified(owner.rsplit("|", 1)[-1])
@@ -1184,7 +1186,7 @@ class ExportVerifier(_ExportVerifierInternal):
         }
         heights = {self._unqualified(k): v for k, v in FbxMedia.lod_heights(self.fbx).items()}
         fails, warns = [], []
-        recorded = bool(record_groups)
+        recorded = bool(entries)
         for group in groups:
             node = self._unqualified(group["parent"].rsplit("|", 1)[-1])
             levels = [self._unqualified(p.rsplit("|", 1)[-1]) for p in group["levels"] if p]
@@ -1196,7 +1198,7 @@ class ExportVerifier(_ExportVerifierInternal):
             drawn_hidden = [level for level in levels if level in hidden]
             if drawn_hidden:
                 fails.append(f"{node}: level(s) written hidden, never drawn in an engine's group: {', '.join(drawn_hidden)}")
-            entry = record_groups.pop(node, None)
+            entry = bound.get(id(group))
             if entry is None:
                 if recorded:  # a record of other groups: this one gets an engine's merged default
                     warns.append(f"{node}: not in the lods record (an engine builds no group of its own for it)")
@@ -1208,12 +1210,48 @@ class ExportVerifier(_ExportVerifierInternal):
                 abs(float(a) - float(b)) > 1e-4 for a, b in zip(stated, entry.get("heights") or [])
             ):
                 warns.append(f"{node}: the lods record's heights {entry.get('heights')} differ from its LodGroup's {stated}")
-        fails += [f"{group}: in the lods record, no LOD group in the file" for group in record_groups]
+        fails += [f"{entry['name']}: in the lods record, no LOD group in the file" for entry in unbound]
         if fails:
             return [Finding(FAIL, name, "; ".join(fails + warns))]
         if warns:
             return [Finding(WARN, name, "; ".join(warns))]
         return [Finding(PASS, name, f"{len(groups)} LOD group(s)")]
+
+    @staticmethod
+    def _bind_lod_groups(
+        entries: List[Dict[str, Any]], groups: List[Dict[str, Any]]
+    ) -> Tuple[Dict[int, Dict[str, Any]], List[Dict[str, Any]]]:
+        """The ``lods`` record's *entries* bound to the file's LOD *groups*
+        (``LodChain.groups``) by the format guide's name rule as ONE
+        assignment (``NodeNames.TEXT``, ``_Media.resolve_entries``): the guide
+        gives each group's node one LOD group, so two entries never take one
+        node -- ``chair`` takes the file's ``chair`` and ``props:chair``,
+        whose one node a better match took, binds none.
+
+        Returns:
+            ``({id(group): entry}, [entry that binds no group])``.
+        """
+        from pythontk.file_utils.mesh_convert._media import _Media
+
+        by_name: Dict[str, List[Dict[str, Any]]] = {}
+        lineage: Dict[int, Tuple[str, ...]] = {}
+        for group in groups:
+            steps = tuple(step for step in group["parent"].split("|") if step)
+            node = {"group": group}
+            by_name.setdefault(steps[-1], []).append(node)
+            lineage[id(node)] = steps
+        leaves: Dict[str, List[str]] = {}
+        for full in by_name:
+            leaves.setdefault(full.rsplit(":", 1)[-1], []).append(full)
+        bound: Dict[int, Dict[str, Any]] = {}
+        unbound: List[Dict[str, Any]] = []
+        joined = _Media(None).resolve_entries(entries, by_name, leaves, lineage)
+        for entry, (found, _status, _tied) in zip(entries, joined):
+            if found and len(found) == 1:
+                bound[id(found[0]["group"])] = entry
+            else:
+                unbound.append(entry)
+        return bound, unbound
 
     @staticmethod
     def _unqualified(name: str) -> str:
@@ -1325,11 +1363,11 @@ class ExportVerifier(_ExportVerifierInternal):
         ]
         materials = set(self.fbx.object_names("Material"))
         leaves = {transport.target_name(m) for m in materials}
-        takes = {str(name).casefold() for name in self.fbx.take_names()}
+        takes = {str(name).lower() for name in self.fbx.take_names()}
         problems = []
         for curve in curves:
             clip, target, channel = str(curve.get("clip") or ""), str(curve.get("target")), str(curve.get("channel"))
-            if clip and clip.casefold() not in takes:
+            if clip and clip.lower() not in takes:
                 problems.append(f"{target}'s {channel} plays in {clip!r}, a take the file does not carry")
             elif not clip and len(takes) > 1:
                 problems.append(
@@ -1406,9 +1444,9 @@ class ExportVerifier(_ExportVerifierInternal):
         Maya's take split restricts each curve to a take's window before
         writing it unless every curve is resampled, so a curve with no key
         inside a take gives that take NO channel -- the node plays its rest
-        pose for the whole shot in every consumer of the takes (Unity builds
+        pose for the whole shot in every consumer of the takes (an engine builds
         its clips from them) -- and a take's keys stop at its last in-window
-        key, a clip shorter than its shot. Measured in Unity 6000.3: a 50-frame
+        key, a clip shorter than its shot. Measured in an engine's importer: a 50-frame
         shot imported 40 frames long with two of three nodes frozen, the next
         shot as a clip with no curves at all. A take whose stack carries no
         curve is judged like any other: it lost every channel.

@@ -598,7 +598,7 @@ class ShadowHorizon:
             language: ``"glsl"`` or ``"hlsl"`` — a *language*, never an engine.
                 Two engines that speak one language get one text; the
                 per-engine part is ``SH_Fetch`` and the uniform block, which
-                live with the engine. A ``shader_source("unity")`` would put
+                live with the engine. A ``shader_source("<engine>")`` would put
                 the fork back where this exists to remove it.
 
         Returns:

@@ -24,7 +24,7 @@ import { refreshMenus } from './menus.js';
 import { current, disposeModel, layout, loader, measureBounds, setModel } from './model.js';
 import { composite, setParts } from './parts.js';
 import { disposeProbe, loadProbe, releaseProbe, useProbe } from './probe.js';
-import { recordsOf, staleBlocks } from './extras.js';
+import { recordsOf, rootIssues, staleBlocks } from './extras.js';
 import { RECORDS } from './records.js';
 import { readRenderingPolicy, renderingOf, scene } from './scene.js';
 import { setupSounds } from './sounds.js';
@@ -157,7 +157,10 @@ export async function load(sources, version) {
   // (see measureModel). Local, not module state: a newer load can start while
   // this one awaits, and must not clear what this one found.
   const issues = [];
-  for (const part of loaded) issues.push(...staleBlocks(recordsOf(part.gltf.parser?.json), RECORDS));
+  for (const part of loaded) {
+    issues.push(...rootIssues(part.gltf.parser?.json));
+    issues.push(...staleBlocks(recordsOf(part.gltf.parser?.json), RECORDS));
+  }
   // Before setupAnimation: the mixer binds a clip's tracks when its action is
   // created, so tracks added afterwards would never be played.
   const animated = { tracks: 0, materials: 0 };
@@ -188,7 +191,10 @@ export async function load(sources, version) {
   const clipCount = setupAnimation(whole.gltf, whole.shots);
   setupSounds(loaded, issues);
   // Each part's indicator lights, by its own record (indicators.js).
-  setupIndicators(loaded, scene);
+  setupIndicators(loaded, scene, issues);
+  // Its start found among the passes (start.js), so a start name nothing
+  // tells apart is said with the rest of what the load found.
+  findStart(issues);
 
   measureBounds();
 
@@ -205,13 +211,12 @@ export async function load(sources, version) {
   // The Environment menu's switch and window rows, and the probe helpers,
   // for this model.
   environmentLoaded();
-  // Laid out, its start found, its surfaces read and the view opened BEFORE
-  // the event: a 'load' subscriber is told the model is in, and asking
+  // Laid out, its start found (above), its surfaces read and the view opened
+  // BEFORE the event: a 'load' subscriber is told the model is in, and asking
   // `viewer.headset.start` then answered from the model it replaced -- nothing
   // on the first push, the disposed model's node on the next -- or from this
   // one before it stood on the floor.
   layout();
-  findStart();
   surfaces.setRoot(current);
   homeView();
   // What applies changed with the model: a clip to caption, a probe to

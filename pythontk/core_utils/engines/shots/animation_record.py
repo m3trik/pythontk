@@ -26,7 +26,7 @@ states takes.
 A typed :class:`~pythontk.SchemaSpec` declaration, so this one definition
 validates a payload (``AnimationRecord.validate(payload)``), publishes its
 JSON Schema, and is what ``m3trik/scripts/sync_scene_records.py`` generates the
-WebXR runtime's JSDoc typedefs and unitytk's C# record types from -- a field
+WebXR runtime's JSDoc typedefs and the C# record types from -- a field
 renamed here fails their checks until they are regenerated. Change a field
 together with its producer, and bump the declared version
 (``SceneRecords.SHOTS.version``).
@@ -167,10 +167,10 @@ class AnimationRecord(SchemaSpec):
         fps = AnimationRecord.rate(payload)
         if fps is None or not payload.get("shots"):
             return payload
-        spans = {str(take["name"]).casefold(): take for take in takes}
+        spans = {str(take["name"]).lower(): take for take in takes}
         shots = []
         for shot in payload.get("shots") or []:
-            take = spans.get(str(shot.get("clip", "")).casefold())
+            take = spans.get(str(shot.get("clip", "")).lower())
             shots.append(
                 dict(shot, start=take["start"] / fps, end=take["end"] / fps) if take else shot
             )

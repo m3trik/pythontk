@@ -3,7 +3,7 @@
 """Rotation math on plain tuples -- quaternions, rotation matrices and Euler
 angles in ONE convention, the one every consumer here shares.
 
-- A quaternion is ``(x, y, z, w)`` -- the glTF, Unity and ``MQuaternion``
+- A quaternion is ``(x, y, z, w)`` -- the glTF, engine and ``MQuaternion``
   layout.
 - ``multiply(a, b)`` is ``a (x) b``: ``b`` applied first, so a child's world
   rotation is ``multiply(parent, local)``.
@@ -12,7 +12,7 @@ angles in ONE convention, the one every consumer here shares.
   ``"xyz"`` applies x first, so the rotation is ``Rz Ry Rx`` -- FBX's
   ``eEulerXYZ`` too.
 
-Zero-dependency and written to port: the articulated rig's web and Unity
+Zero-dependency and written to port: the articulated rig's web and engine
 runtimes carry ports of the same arithmetic, pinned by golden cases, so a step
 changed here is a step changed in every port. :meth:`Quaternion.decompose`
 alone takes whole clips, on numpy, and no runtime ports it.
@@ -167,6 +167,11 @@ class Quaternion:
         shorter arc. A sheared transform is no ``T R S``: the rotation is the
         one its X and XY plane give, and the shear is returned.
 
+        Weighed: pxr's ``Gf.Matrix4d.Factor`` factors one matrix at a time,
+        keeps no sign nearest the one before and refuses a flat one (measured:
+        it returns ``False``), and pxr is no base dependency of this package
+        (the ``usd`` extra); numpy is.
+
         Parameters:
             matrices: ``(N, 4, 4)``, rows for column vectors.
 
@@ -239,7 +244,7 @@ class Quaternion:
         fallback_up: Optional[Sequence[float]] = None,
     ) -> Quat:
         """The rotation turning ``+Z`` to *forward* with ``+Y`` as near *up* as
-        that leaves it (Unity's ``Quaternion.LookRotation``): its ``X`` is
+        that leaves it (an engine's look rotation): its ``X`` is
         ``Y x Z``. Where *forward* runs along *up* (an arrow straight down),
         *fallback_up* stands in for *up* -- else the world axis least along
         *forward* -- so the rotation never spins about it. Neither vector

@@ -27,12 +27,21 @@ records say is then stated by the passes every delivery's GLB takes
 lightmaps and the effects its FBX's does. A ``visibility`` the stage samples
 where it carries no ``render_effects`` record becomes that record.
 
-Not carried, and said once per file: lights (each by its path: a delivery GLB
-states none), point instancers, other shapes (implicit ones, curves, points),
-subdivision (a subdivision surface is its control cage), and a value that
-changes over time any other way (points, a lens), read at its default, else at
-its first sample. The scratch a conversion writes (the expanded LOD layers,
-the packed maps) is removed once the GLB is written.
+A light is glTF's ``KHR_lights_punctual`` light by the one rule
+(``LightStatement.punctual``), its statement read back by the convention
+``UsdLightPass`` writes it by (``UsdLightPass.statement_of``). It is held as every delivery's GLB holds
+one (``_Lights.place``): its node shines along its own -Y, as an FBX's does,
+and the light sits on a ``<node>_light`` child turned to glTF's -Z, so a mesh
+below it stays a node of its own. A light glTF has no form for (one with a
+surface, a dome, one of negative intensity) is named, once per file, by its
+path.
+
+Not carried, and said once per file: point instancers, other shapes (implicit
+ones, curves, points), subdivision (a subdivision surface is its control
+cage), and a value that changes over time any other way (points, a lens, a
+light's), read at its default, else at its first sample. The scratch a
+conversion writes (the expanded LOD layers, the packed maps) is removed once
+the GLB is written.
 
 Weighed (2026-12-02): ``usd2gltf`` (MIT; skips instance proxies, reads no
 units or up axis, has no LODs, and maps a texture transform and a map's scale
@@ -468,11 +477,13 @@ class _UsdToGlb:
     ) -> str:
         """:meth:`MeshConvert.usd_to_glb`'s work, *mc* the facade; *carried* is
         what ``_Delivery.state`` takes. Its scratch -- the stage's LOD sets
-        expanded (``UsdLayers.expand_lod_variants``), the maps packed for glTF
-        -- is a scoped store, removed once the GLB is written and the stage
+        expanded (``UsdLayers.expand_lod_variants``), an object it states in two
+        prims made one (``UsdObjects.joined``), the maps packed for glTF -- is a
+        scoped store, removed once the GLB is written and the stage
         released (kept, and said, when the conversion raises)."""
         from pythontk.file_utils.temp_artifacts import TempArtifacts
         from pythontk.file_utils.usd.layers import UsdLayers
+        from pythontk.file_utils.usd.objects import UsdObjects
 
         UsdLayers.resolve()
         source = str(usd_path)
@@ -484,6 +495,7 @@ class _UsdToGlb:
             work = scratch.dir_path()
             # The copies are written beside the root's, all inside the store.
             read = (UsdLayers.expand_lod_variants(source, os.path.join(work, "stage.usda")) if lods else None) or source
+            read = UsdObjects.joined(read, os.path.join(work, "joined.usdc")) or read
             spans, lights = cls._convert(mc, source, read, dst, lods, work)
         converted = perf_counter()
         # What the stage's records say, through the passes an FBX's GLB takes:
@@ -501,7 +513,7 @@ class _UsdToGlb:
                 "passes": round(perf_counter() - converted, 3),
             }
         elif lights:
-            logger.warning(f"usd_to_glb: {usd_path} holds lights, not carried: {', '.join(said for _name, said in lights)}.")
+            logger.info(mc.LIGHTS_LEFT_OUT.format(names=", ".join(said for _name, said in lights)))
         return dst
 
     @classmethod
@@ -511,7 +523,10 @@ class _UsdToGlb:
         material they wear; no clip, map or record, and nothing said."""
         from pxr import Usd
 
-        cls(mc, Usd.Stage.Open(str(usd_path)), {}, str(usd_path), lods=False, work="", still=True).write(dst)
+        from pythontk.file_utils.usd.objects import UsdObjects
+
+        read = UsdObjects.joined(str(usd_path), os.path.splitext(dst)[0] + ".usdc") or str(usd_path)
+        cls(mc, Usd.Stage.Open(read), {}, str(usd_path), lods=False, work="", still=True).write(dst)
         return dst
 
     @classmethod
@@ -519,7 +534,7 @@ class _UsdToGlb:
         cls, mc: type, usd_path: str, read: str, dst: str, lods: bool, work: str
     ) -> Tuple[Dict[str, float], List[Tuple[str, str]]]:
         """Write the GLB at *dst* of the stage at *read* (*usd_path*'s, its LOD
-        sets expanded where *lods*), its packed maps written into *work*;
+        sets expanded where *lods* and its objects whole), its packed maps written into *work*;
         :meth:`write`'s answer. The stage lives in this call alone, so it is
         released when it returns."""
         from pxr import Usd
@@ -538,6 +553,7 @@ class _UsdToGlb:
     ) -> None:
         from pxr import Usd, UsdGeom
 
+        self._mc = mc
         self._stage = stage
         self._usd_path = usd_path
         self._lods = lods
@@ -572,6 +588,12 @@ class _UsdToGlb:
         self._joints: Dict[str, List[int]] = {}  # Skeleton prim -> the node of each joint
         self._skinned: List[Tuple[int, str, Skin]] = []  # (node, Skeleton prim, its skin)
         self._effects: List[Dict[str, Any]] = []  # visibility samples as render_effects curves
+        self._lit: List[Tuple[int, Any]] = []  # (node, the light prim it is)
+        # A light's node shines along its own -Y, as an FBX's does (USD's along
+        # -Z): the turn its light child undoes (_Lights.TURN), so it is that
+        # turn's inverse, whole numbers as it is exact.
+        self._light_turn = np.eye(4)
+        self._light_turn[:3, :3] = np.round(np.array(Quaternion.to_matrix(mc._lights.TURN)).T, 12)
 
         # What the GLB leaves out or restates, said once when it is written.
         self._sampled: Dict[str, Dict[str, None]] = {}  # how each value with time samples was read (_at)
@@ -589,12 +611,13 @@ class _UsdToGlb:
     @staticmethod
     def _stands(prim: Any) -> bool:
         """Whether *prim* is something a scope is kept for: geometry, a
-        camera, a skeleton, a carrier of records."""
-        from pxr import UsdGeom, UsdSkel
+        camera, a light, a skeleton, a carrier of records."""
+        from pxr import UsdGeom, UsdLux, UsdSkel
 
         return (
             prim.IsA(UsdGeom.Mesh)
             or prim.IsA(UsdGeom.Camera)
+            or prim.HasAPI(UsdLux.LightAPI)
             or prim.IsA(UsdSkel.Skeleton)
             or SceneStoreBase.is_carrier(prim.GetName())
         )
@@ -788,9 +811,10 @@ class _UsdToGlb:
         if np.abs(scale - 1.0).max() > 1e-12:
             node["scale"] = scale.tolist()
 
-    def _visit(self, prim: Any, parent: Optional[int]) -> None:
-        """Write *prim* and what it holds as glTF nodes under *parent*."""
-        from pxr import UsdGeom, UsdSkel
+    def _visit(self, prim: Any, parent: Optional[int], under: Optional[np.ndarray] = None) -> None:
+        """Write *prim* and what it holds as glTF nodes under *parent*, whose
+        own axes *under* undoes where they are not the prim's above."""
+        from pxr import UsdGeom, UsdLux, UsdSkel
 
         if not prim.IsA(UsdGeom.Xformable) and str(prim.GetPath()) not in self._holding:
             return  # no transform and nothing kept below: a material, a scope of them
@@ -816,19 +840,26 @@ class _UsdToGlb:
         children = list(prim.GetFilteredChildren(self._predicate))
         if skeleton and not moves and np.allclose(local, np.eye(4), atol=1e-12):
             # Its joints stand where it does: a level glTF has no use for.
-            self._visit_joints(prim, parent)
+            self._visit_joints(prim, parent, under)
             for child in children:
-                self._visit(child, parent)
+                self._visit(child, parent, under)
             return
-        conform = self._conform if parent is None else None
+        conform = self._conform if parent is None else under
         rest = local if conform is None else conform @ local
+        # A light's node; never geometry that lights (a mesh light), whose points are in its own axes.
+        turn = self._light_turn if prim.HasAPI(UsdLux.LightAPI) and not prim.IsA(UsdGeom.Gprim) else None
+        if turn is not None:
+            rest = rest @ turn
         node: Dict[str, Any] = {"name": prim.GetDisplayName() or prim.GetName()}
         self._pose(node, rest, moves)
         if self._lods:
             children = self._falling_levels(children, self._predicate)
-        shape = prim if prim.IsA(UsdGeom.Mesh) else self._folded(prim, children)
+        # A light's node is turned for its light alone: a shape below it stays its own node.
+        shape = prim if prim.IsA(UsdGeom.Mesh) else None if turn is not None else self._folded(prim, children)
         index = self._append(node, parent, str(prim.GetPath()))
-        self._motion.add_transform(index, prim, rest, conform)
+        if turn is not None and not self._still:
+            self._lit.append((index, prim))
+        self._motion.add_transform(index, prim, rest, conform, turn)
         self._switch(node["name"], prim)
         extras = self._extras(prim)
         if shape is not None:
@@ -843,14 +874,15 @@ class _UsdToGlb:
         if skeleton:
             self._visit_joints(prim, index)
         for child in children:
-            self._visit(child, index)
+            self._visit(child, index, None if turn is None else turn.T)
 
-    def _visit_joints(self, prim: Any, parent: Optional[int]) -> None:
-        """Write the joints of the Skeleton *prim* as nodes under *parent*."""
+    def _visit_joints(self, prim: Any, parent: Optional[int], under: Optional[np.ndarray] = None) -> None:
+        """Write the joints of the Skeleton *prim* as nodes under *parent*
+        (*under*: :meth:`_visit`)."""
         query = self._skeletons.query(prim)
         if query is None:
             return
-        conform = self._conform if parent is None else None
+        conform = self._conform if parent is None else under
         rests = self._skeletons.rests(query)
         topology = query.GetTopology()
         moves = self._motion.moves_joints(query)
@@ -1028,17 +1060,63 @@ class _UsdToGlb:
             gltf.setdefault("bufferViews", []).append({})
             image["bufferView"] = len(gltf["bufferViews"]) - 1
 
+    def _punctual(self, prim: Any) -> Optional[Dict[str, Any]]:
+        """The light *prim* states, as glTF's (``LightStatement.punctual``):
+        its statement read back by the convention a USD's lights are written
+        by (``UsdLightPass.statement_of``), each value with time samples read
+        once (:meth:`_at`). None for a light no statement holds (a dome) or
+        glTF has no form for (one with a surface)."""
+        from pythontk.core_utils.engines.lighting.light_statement import LightStatement
+        from pythontk.file_utils.usd.lights import UsdLightPass
+
+        statement = UsdLightPass.statement_of(
+            prim,
+            self._meters,
+            read=lambda attr: attr.Get(self._at(attr, self._sampled)),
+        )
+        return None if statement is None else LightStatement.punctual(statement)
+
+    def _state_lights(self) -> set:
+        """State each light node's light (:meth:`_punctual`) on its
+        ``<node>_light`` child, as every delivery's GLB holds one
+        (``_Lights.place``); return the paths of the prims stated."""
+        lights, gltf = self._mc._lights, self._gltf
+        taken = {node.get("name") for node in gltf["nodes"]}
+        stated = set()
+        for index, prim in self._lit:
+            light = self._punctual(prim)
+            if light is None:
+                continue
+            held = (
+                gltf.setdefault("extensions", {})
+                .setdefault(lights.GLTF_LIGHTS, {})
+                .setdefault("lights", [])
+            )
+            held.append(light)
+            lights.place(gltf, index, {"light": len(held) - 1}, taken)
+            stated.add(str(prim.GetPath()))
+        used = gltf.setdefault("extensionsUsed", [])
+        if stated and lights.GLTF_LIGHTS not in used:
+            used.append(lights.GLTF_LIGHTS)
+        if not used:
+            del gltf["extensionsUsed"]
+        return stated
+
     def _say(self) -> None:
         """Name, once each, what the GLB leaves out or restates."""
         path = self._usd_path
 
         def few(names: Any) -> str:
             names = list(names)
-            return ", ".join(names[:3]) + (f" and {len(names) - 3} more" if len(names) > 3 else "")
+            return ", ".join(names[:3]) + (
+                f" and {len(names) - 3} more" if len(names) > 3 else ""
+            )
 
         said = []
         if self._skipped:
-            said.append(f"holds {', '.join(sorted(self._skipped))}: not carried (a node stands where each shape was)")
+            said.append(
+                f"holds {', '.join(sorted(self._skipped))}: not carried (a node stands where each shape was)"
+            )
         if self._cages:
             said.append(
                 f"holds {', '.join(sorted(self._cages))} subdivision surfaces: each written as its control cage, not subdivided"
@@ -1056,14 +1134,18 @@ class _UsdToGlb:
                 + few(self._paths[node] for node in self._motion.sheared)
             )
         if self._skeletons.dual:
-            said.append(f"skins by dual quaternions ({few(self._skeletons.dual)}): a glTF skin is linear, so a twisted joint pinches")
+            said.append(
+                f"skins by dual quaternions ({few(self._skeletons.dual)}): a glTF skin is linear, so a twisted joint pinches"
+            )
         if self._skeletons.trimmed:
             said.append(
                 f"has points more than four joints hold ({few(self._skeletons.trimmed)}): each keeps its strongest four, "
                 "what a glTF reader reads"
             )
         if self._skeletons.inbetweens:
-            said.append(f"has in-between shapes ({few(self._skeletons.inbetweens)}), not carried: a glTF target is one shape")
+            said.append(
+                f"has in-between shapes ({few(self._skeletons.inbetweens)}), not carried: a glTF target is one shape"
+            )
         for line in said:
             logger.warning(f"usd_to_glb: {path} {line}.")
 
@@ -1082,7 +1164,9 @@ class _UsdToGlb:
             carrier = gltf["nodes"][SceneRecords.glb_carrier(gltf, create=True)]
             record = {"version": SceneRecords.VISIBILITY.version, "tracks": [], "curves": self._effects}
             carrier.setdefault("extras", {})[SceneRecords.VISIBILITY.key] = json.dumps(record)
+        stated = set()
         if not self._still:
+            stated = self._state_lights()  # after the images, whose pass sets the extensions used
             self._say()
         for key in ("meshes", "accessors"):
             if not gltf[key]:
@@ -1096,10 +1180,10 @@ class _UsdToGlb:
             placed.update(wanted)
         GlbEdit.write(edit)
         spans = {clip: round((hi - lo) / self._motion.rate, 9) for clip, (lo, hi) in self._motion.takes.items()}
-        # Every prim read: a light under a scope that draws nothing has no node.
+        # Every prim read: a light that has no node (an invisible one) is left out too.
         lights = [
-            (prim.GetName(), f"{prim.GetPath()} ({prim.GetTypeName()})")
+            (str(prim.GetPath()), f"{prim.GetPath()} ({prim.GetTypeName()})")
             for prim in self._stage.Traverse(self._predicate)
-            if prim.HasAPI(UsdLux.LightAPI)
+            if prim.HasAPI(UsdLux.LightAPI) and str(prim.GetPath()) not in stated
         ]
         return spans, lights

@@ -1007,7 +1007,7 @@ class SchemaSpec(_SchemaSpecInternal):
         as ``x-readers``.
 
         Parameters:
-            reader: A reader's name (``"unity"``, ``"glb"``): its view, which
+            reader: A reader's name (``"glb"``): its view, which
                 leaves out every extension that names other readers alone, so
                 the types it generates hold nothing it is not meant to read.
                 Several names are one reader that opens each of those files.

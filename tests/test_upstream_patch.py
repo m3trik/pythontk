@@ -261,27 +261,54 @@ class PythontksOwnPatchesTest(BaseTestCase):
     def test_each_is_still_needed_where_its_target_is_here(self):
         from pythontk.core_utils import upstream_patches
 
-        swept = 0
+        swept, absent = 0, []
         for name in upstream_patches.__all__:
             patch = getattr(upstream_patches, name)
             if not patch.available:
+                absent.append(f"{patch.name}: its target is not here")
+                continue
+            try:
+                needed = patch.still_needed()
+            except FileNotFoundError as error:  # the tool its probe asks is not installed
+                absent.append(f"{patch.name}: {error}")
                 continue
             swept += 1
             with self.subTest(patch.name):
                 self.assertTrue(
-                    patch.still_needed(),
+                    needed,
                     f"{patch.name}: upstream ships it now -- DELETE the stand-in: {patch.reason}",
                 )
         if not swept:
-            self.skipTest("no patch's target is here (no USD library)")
+            self.skipTest("; ".join(absent))
 
     def test_a_stand_in_replaces_nothing(self):
         """A gap upstream, not a defect: ours fills it until upstream does, so
         nothing of upstream's is swapped."""
-        from pythontk.core_utils.upstream_patches import OPENUSD_TAKES
+        from pythontk.core_utils import upstream_patches
 
-        with OPENUSD_TAKES.applied() as active:
-            self.assertFalse(active)
+        for name in upstream_patches.__all__:
+            with self.subTest(name), getattr(upstream_patches, name).applied() as active:
+                self.assertFalse(active)
+
+    def test_the_sound_probe_reads_which_extensions_the_validator_cannot_check(self):
+        """The validator says an extension is beyond it by its index in
+        ``extensionsUsed``; any other message, or a pointer elsewhere, is not
+        that."""
+        from pythontk.core_utils.upstream_patches import _unvalidated
+
+        used = ["KHR_audio_emitter", "KHR_audio", "KHR_materials_unlit"]
+        report = {
+            "issues": {
+                "messages": [
+                    {"code": "UNSUPPORTED_EXTENSION", "pointer": "/extensionsUsed/0"},
+                    {"code": "UNSUPPORTED_EXTENSION", "pointer": "/extensionsUsed/1"},
+                    {"code": "UNSUPPORTED_EXTENSION", "pointer": "/extensionsUsed/7"},
+                    {"code": "NODE_EMPTY", "pointer": "/nodes/0"},
+                ]
+            }
+        }
+        self.assertEqual(_unvalidated(report, used), {"KHR_audio_emitter", "KHR_audio"})
+        self.assertEqual(_unvalidated({}, used), set())
 
     def test_the_takes_probe_flags_a_name_openusd_did_not_hold_before(self):
         """What OpenUSD holds today names value clips (which compose into the

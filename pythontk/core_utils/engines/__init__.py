@@ -35,7 +35,7 @@ merely "used by both DCCs": a single tool's domain math goes to the ``*_utils``
 home of its data type, beside the general primitive it composes
 (``geo_utils.CurtainDrape`` over ``RailSurface``), and a general orchestration
 base stays in ``core_utils`` (``handoff/``). One application's engine
-(Marmoset, Painter, Unity vocabulary) never comes here.
+(a baker's, a texturing app's or an engine's vocabulary) never comes here.
 
 **Tenants.** ``shots/`` (timeline model + planner + manifest), ``scene_export/``
 (scene records, the export snapshot and profile, the hierarchy baseline, the

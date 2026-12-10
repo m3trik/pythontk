@@ -2,7 +2,7 @@
 # coding=utf-8
 """What ONE target can actually build — the capability manifest.
 
-NO DCC IMPORTS. A builder package (blendertk, mayatk-as-target, unitytk)
+NO DCC IMPORTS. A builder package (each host library, as a target)
 declares the SHAPE of its entries alongside its builder registry, and a
 conformance run fills in the ``fidelity`` grades by measuring each op against
 its fixture. Nobody types ``exact`` anywhere: the grade is a measurement on

@@ -83,6 +83,46 @@ class _UsdLayersInternal:
         return layer
 
     @staticmethod
+    def _writable(layer: Any, usd_path: str) -> Any:
+        """*layer*, the one at *usd_path*, for a pass that edits it in place.
+
+        Raises:
+            ValueError: pxr saves into it never: a package (``.usdz``), a layer inside one, a file it may not write.
+        """
+        if layer.GetFileFormat().IsPackage() or not layer.permissionToSave:
+            raise ValueError(
+                f"{usd_path} is a USD layer that cannot be written in place (a package's layer is edited before it is packaged)."
+            )
+        return layer
+
+    @classmethod
+    def _editable(cls, usd_path: str) -> Any:
+        """:meth:`_layer`, for a pass that edits it in place (:meth:`_writable`)."""
+        return cls._writable(cls._layer(usd_path), usd_path)
+
+    @staticmethod
+    def _repoint(layer: Any, moved: Mapping[Any, Any]) -> None:
+        """Point every relationship and connection of *layer* at a prim of *moved*
+        (``{old path: new path}``), or under one, at where it is now."""
+        from pxr import Sdf
+
+        def now(path):
+            for old in path.GetPrimPath().GetPrefixes():
+                if old in moved:
+                    return path.ReplacePrefix(old, moved[old])
+            return path
+
+        found: List[Any] = []
+        layer.Traverse(Sdf.Path.absoluteRootPath, lambda p: found.append(p) if p.IsPropertyPath() else None)
+        with Sdf.ChangeBlock():
+            for path in found:
+                spec = layer.GetPropertyAtPath(path)
+                if isinstance(spec, Sdf.RelationshipSpec):
+                    spec.targetPathList.ModifyItemEdits(now)
+                elif isinstance(spec, Sdf.AttributeSpec):
+                    spec.connectionPathList.ModifyItemEdits(now)
+
+    @staticmethod
     def _key(path: str) -> str:
         """*path* as one spelling per file, to match a layer's to a resolved asset path."""
         return os.path.normcase(os.path.normpath(os.path.abspath(path)))
@@ -183,8 +223,11 @@ class UsdLayers(HelpMixin, _UsdLayersInternal):
 
     LOD groups as variant sets (:meth:`author_lod_variants`, and back with
     :meth:`expand_lod_variants`), the skinning method a layer states
-    (:meth:`skinning_methods`) and records written on a prim
-    (:meth:`author_records`); :meth:`available` says whether ``pxr`` imports.
+    (:meth:`skinning_methods`), a writer's needless time samples
+    (:meth:`collapse_static_xforms`, :meth:`pin_primvar_indices`), records
+    written on a prim (:meth:`author_records`) and a stage read with files
+    from elsewhere (:meth:`redirected`); :meth:`available` says whether
+    ``pxr`` imports.
     """
 
     #: The namespace USD exporters write a node's own custom values in: where a
@@ -290,17 +333,32 @@ class UsdLayers(HelpMixin, _UsdLayersInternal):
             ValueError: *usd_path* is no layer pxr opens, or one it cannot write (a package).
         """
         text = json.dumps(data)
-        layer = cls._layer(usd_path)
+        layer = cls._editable(usd_path)
         from pxr import Tf
 
-        if layer.GetFileFormat().IsPackage() or not layer.permissionToSave:
-            raise ValueError(f"{usd_path} is a USD layer that cannot be written in place.")
         layer.customLayerData = dict(layer.customLayerData, **{key: text})
         try:
             layer.Save()
         except Tf.ErrorException as error:
             layer.Reload(True)  # the layer this session holds is what is on disk
             raise ValueError(f"{usd_path} could not be written: {error}") from error
+
+    # ------------------------------------------------------------ the stage's unit
+    @classmethod
+    def state_unit(cls, usd_path: str, meters: float) -> bool:
+        """State *meters* as the ``metersPerUnit`` of the layer at *usd_path*, in place, for a writer that states the
+        unit it was asked for and not the one its values are in; return whether it stated another. Taken to 7 digits: a
+        unit a host keeps as a 32-bit float is 0.01 in truth where it reads 0.0099999998."""
+        layer = cls._editable(usd_path)
+        from pxr import Usd, UsdGeom
+
+        meters = float(f"{meters:.7g}")
+        stage = Usd.Stage.Open(layer, Usd.Stage.LoadNone)
+        if stage.HasAuthoredMetadata(UsdGeom.Tokens.metersPerUnit) and UsdGeom.GetStageMetersPerUnit(stage) == meters:
+            return False
+        UsdGeom.SetStageMetersPerUnit(stage, meters)
+        layer.Save()
+        return True
 
     # ------------------------------------------------------------ UV sets
     #: The names a mesh's first UV set goes by: USD's own, then those applications give theirs.
@@ -333,7 +391,7 @@ class UsdLayers(HelpMixin, _UsdLayersInternal):
         Returns:
             How many meshes had a set named.
         """
-        layer = cls._layer(usd_path)
+        layer = cls._editable(usd_path)
         from pxr import Sdf
 
         known = {frozenset(order): list(order) for order in reversed([list(o) for o in orders])}  # the first wins
@@ -409,6 +467,9 @@ class UsdLayers(HelpMixin, _UsdLayersInternal):
 
         Returns:
             The groups stated, by prim path.
+
+        Raises:
+            ValueError: A layer it cannot write in place (a package).
         """
         UsdLayers.resolve()
         from pxr import Sdf
@@ -417,6 +478,7 @@ class UsdLayers(HelpMixin, _UsdLayersInternal):
             layer = UsdLayers._layer(usd_path)
         except ValueError:
             return []
+        UsdLayers._writable(layer, usd_path)
         prims: List[Any] = []
         layer.Traverse(
             Sdf.Path.absoluteRootPath,
@@ -545,6 +607,181 @@ class UsdLayers(HelpMixin, _UsdLayersInternal):
             copy.Export(copies[cls._key(layer.realPath)])
         return dst
 
+    @classmethod
+    def redirected(
+        cls, usd_path: str, redirect: Callable[[str], Optional[str]], dst: Optional[str] = None
+    ) -> Optional[str]:
+        """A layer that reads as the stage at *usd_path* (a package too) with each file it names (a texture) read
+        from where *redirect* sends it, for an importer that opens every one: ``redirect(the file's resolved path)``
+        gives the path to read it from, or None to leave it. Asked once a file, of each that resolves. Geometry,
+        which names no file in USD's schemas and holds most of a stage's attributes, is not read; a file an
+        instance's prototype names stays, as USD edits no instance.
+
+        Written over the file with USD's own composition, as ``UsdObjects.joined`` is: a root layer that names the
+        file as its sublayer and states the redirected values alone, so the file is read, never changed.
+
+        Parameters:
+            usd_path: The stage's root layer.
+            redirect: The path to read a file from instead, given the one the stage resolves it to.
+            dst: The layer to write; default a :class:`TempArtifacts` file, kept for the session.
+
+        Returns:
+            The layer's path, or None when *redirect* sends no file elsewhere (import the file as it is).
+        """
+        cls.resolve()
+        from pxr import Sdf, Usd, UsdGeom
+        from pxr import UsdUtils as PxrUsdUtils
+
+        source = Usd.Stage.Open(str(usd_path))
+        sent: Dict[str, Optional[str]] = {}
+        moves = []
+        for prim in source.Traverse():
+            if prim.IsA(UsdGeom.Gprim):
+                continue
+            for attr in prim.GetAttributes():
+                if attr.GetTypeName() != Sdf.ValueTypeNames.Asset or not attr.HasAuthoredValue():
+                    continue
+                resolved = getattr(attr.Get(), "resolvedPath", "")
+                if resolved and resolved not in sent:
+                    sent[resolved] = redirect(resolved)
+                if resolved and sent[resolved]:
+                    moves.append((attr.GetPath(), os.path.abspath(sent[resolved]).replace("\\", "/")))
+        if not moves:
+            return None
+        dst = dst or TempArtifacts("usd_redirected", policy="session").path(extension=".usda")
+        layer = Sdf.Layer.CreateNew(str(dst))
+        PxrUsdUtils.CopyLayerMetadata(source.GetRootLayer(), layer, skipSublayers=True)
+        layer.subLayerPaths.append(os.path.abspath(str(usd_path)).replace("\\", "/"))
+        stage = Usd.Stage.Open(layer)
+        for path, there in moves:
+            stage.GetAttributeAtPath(path).Set(Sdf.AssetPath(there))
+        layer.Save()
+        return str(dst)
+
+    # ------------------------------------------------------------ time samples
+    @classmethod
+    def collapse_static_xforms(cls, usd_path: str, tolerance: float = 1e-4, distance: float = 1e-5) -> int:
+        """Hold each prim of the layer at *usd_path* whose local transform never changes at one value, in place: its
+        xform ops lose their time samples and keep the first as their default.
+
+        A writer may sample the whole transform of any object that has keys, so one that is only shown and hidden ships
+        a copy of a still transform per frame, and a reader that keys what it samples makes curves of the noise in them
+        (measured on a round trip between two hosts: the set changed at each pass, so it never came to rest).
+
+        Judged on the composed local matrix, never the ops' values: a turn that flips between -180 and 180 degrees is
+        one orientation, and a pose at a gimbal's lock can trade values between channels. A lone sample is a transform
+        that never changes, as a sparse writer states one.
+
+        Parameters:
+            usd_path: The layer.
+            tolerance: The change of a matrix's rotation and scale read as none, unitless.
+            distance: The distance read as none, in meters of the world: through the parent's scale and the stage's
+                ``metersPerUnit``, since a child's numbers are in whatever unit its parent's scale makes them.
+
+        Returns:
+            How many prims were held.
+        """
+        layer = cls._editable(usd_path)
+        from pxr import Usd, UsdGeom
+
+        stage = Usd.Stage.Open(layer)
+        meters = UsdGeom.GetStageMetersPerUnit(stage) or 1.0
+        count = 0
+        for prim in stage.Traverse():
+            xformable = UsdGeom.Xformable(prim)
+            ops = xformable.GetOrderedXformOps() if xformable else []
+            times = sorted({t for op in ops for t in op.GetAttr().GetTimeSamples()})
+            if not times:
+                continue
+            first = xformable.GetLocalTransformation(times[0])
+            parent = xformable.ComputeParentToWorldTransform(times[0])
+            scale = max(parent.GetRow3(i).GetLength() for i in range(3)) or 1.0
+            reach = distance / (meters * scale)  # *distance* in the prim's own numbers
+            if any(
+                abs(a - b) > (reach if row == 3 else tolerance)
+                for t in times[1:]
+                for row, (row_a, row_b) in enumerate(zip(xformable.GetLocalTransformation(t), first))
+                for a, b in zip(row_a, row_b)
+            ):
+                continue
+            for op in ops:
+                value = op.Get(times[0])
+                attr = op.GetAttr()
+                attr.Clear()
+                if value is not None:
+                    attr.Set(value)
+            count += 1
+        if count:
+            layer.Save()
+        return count
+
+    @classmethod
+    def pin_primvar_indices(cls, usd_path: str) -> int:
+        """Give each indexed primvar of the layer at *usd_path* whose index array is written at one time alone that
+        array as its default, in place; return how many.
+
+        A writer may state a skinned mesh's UVs at the default time and their indices as one sample, and a reader that
+        asks at the default time then finds values with no mapping (measured: the mesh arrives with its UV coordinates
+        and not one face assigned). Indices that vary are left as they are, and counted in a warning: one sample would
+        be that frame's mapping given for every other.
+        """
+        layer = cls._editable(usd_path)
+        from pxr import Usd, UsdGeom
+
+        stage = Usd.Stage.Open(layer)
+        count = varying = 0
+        for prim in stage.Traverse():
+            for primvar in UsdGeom.PrimvarsAPI(prim).GetPrimvars():
+                attr = primvar.GetIndicesAttr()
+                if not attr or not attr.HasAuthoredValue() or attr.Get() is not None:
+                    continue  # none, or read at the default already
+                samples = attr.GetTimeSamples()
+                if len(samples) != 1:
+                    varying += bool(samples)
+                    continue
+                attr.Set(attr.Get(samples[0]))
+                count += 1
+        if varying:
+            logger.warning(
+                f"{usd_path}: {varying} primvar(s) index by time alone, left as written: "
+                "a reader that asks at the default time finds no mapping."
+            )
+        if count:
+            layer.Save()
+        return count
+
+    @classmethod
+    def hold_lone_samples(cls, usd_path: str) -> int:
+        """State each attribute of the layer at *usd_path* that holds one time sample at that value for all time, in
+        place: the sample becomes its default; return how many.
+
+        A sparse writer gives an attribute it samples whose value never changes over the range one sample, at the
+        range's start, and no default, and a reader that asks at the default time finds none (measured: a host's import
+        of such a mesh assigns it no UV set). A writer's own static-single-sample option does this as one pass writes;
+        this is it for a layer written otherwise (in parts, then merged). An attribute that also authors a default
+        stays as written: a reader at the default time already finds one.
+        """
+        layer = cls._editable(usd_path)
+        from pxr import Sdf
+
+        found: List[Any] = []
+        layer.Traverse(Sdf.Path.absoluteRootPath, lambda p: found.append(p) if p.IsPropertyPath() else None)
+        count = 0
+        with Sdf.ChangeBlock():
+            for path in found:
+                times = layer.ListTimeSamplesForPath(path)
+                if len(times) != 1:
+                    continue
+                spec = layer.GetAttributeAtPath(path)
+                if spec.HasInfo("default"):
+                    continue
+                spec.default = layer.QueryTimeSample(path, times[0])
+                spec.ClearInfo("timeSamples")
+                count += 1
+        if count:
+            layer.Save()
+        return count
+
     # ------------------------------------------------------------ skinning
     @staticmethod
     def skinning_methods(usd_path: str) -> Dict[str, str]:
@@ -617,7 +854,7 @@ class UsdLayers(HelpMixin, _UsdLayersInternal):
                 f"{', '.join(map(repr, unnamed))} can name no USD property: a record's "
                 "key is letters, digits and underscores, no digit first."
             )
-        layer = cls._layer(usd_path)
+        layer = cls._editable(usd_path)
         path = Sdf.Path(str(prim_path))
         spec = layer.GetPrimAtPath(path)
         if spec is None:

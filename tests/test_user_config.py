@@ -60,8 +60,8 @@ class UserConfigRootTest(unittest.TestCase):
                 self.assertEqual(UserConfig.user_config_root(), Path(self.tmp, "uitk"))
 
     def test_xdg_home_takes_only_an_absolute_value(self):
-        """The one reading of the spec every XDG consumer shares (the Unity
-        Hub's config dir, Painter's Documents lookup and log path)."""
+        """The one reading of the spec every XDG consumer shares (an engine
+        hub's config dir, a texturing app's Documents lookup and log path)."""
         from unittest.mock import patch
 
         home = os.path.expanduser("~")

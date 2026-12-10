@@ -177,6 +177,11 @@ class ArticulationPlan(_ArticulationPlanInternal):
 
     #: The plan's schema.
     VERSION = 1
+    #: The node property a host stamps the plan on (its rig group, its
+    #: armature), as JSON: each host's ``ArticulatedRig.DATA_ATTR``.
+    #: The ``articulation`` record states it whole, so a delivery leaves it
+    #: out (``MeshConvert.finish_fbx_deliverable``, ``strip_fbx_records``).
+    DATA_ATTR = "articulatedRigData"
     #: What each joint type moves and in which rotate order
     #: (``ArticulationAnalysis.JOINT_TYPES``).
     JOINT_TYPES = ArticulationAnalysis.JOINT_TYPES

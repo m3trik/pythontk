@@ -976,7 +976,7 @@ class MathTest(BaseTestCase):
         self.assertEqual(knots[-(degree + 1) :], [6.0] * (degree + 1))
         self.assertEqual(sorted(knots), knots)  # non-decreasing
 
-    def test_bspline_basis_partition_of_unity_and_end_pinning(self):
+    def test_bspline_basis_sums_to_one_and_end_pinning(self):
         import bisect
 
         stations = [0.0, 1.0, 3.0, 6.0, 10.0]

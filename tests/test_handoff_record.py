@@ -221,7 +221,7 @@ class TestInstructions(unittest.TestCase):
             f"a '{HandoffRecord.KEY}' there describes that module, not this file", text
         )
         self.assertIn("FILE NAME", text)
-        self.assertIn("without regard to case", text)
+        self.assertIn("matched ignoring case", text)
         self.assertIn("where the file holds no copy", text)
 
     def test_the_fbx_says_the_files_its_records_name_are_embedded(self):
@@ -270,7 +270,7 @@ class TestInstructions(unittest.TestCase):
             "'userProperties:<key>'",
             "the package holds",
             "FILE NAME",
-            "without regard to case",
+            "matched ignoring case",
             "metersPerUnit",
         ):
             with self.subTest(said=said):

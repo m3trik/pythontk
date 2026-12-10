@@ -33,8 +33,8 @@ Named as the delivery names it: a copy's ``render_effects`` entry and its
 curves name the material as the FBX and the GLB carry it, namespace included
 (measured 2026-11-07 on a real export: a copy imported under ``ns`` ships as
 ``ns:<copy>``); a reader joins the name to its material exactly, else by the
-one leaf it matches. A shader whose scalar only gates its emission (OpenPBR's luminance,
-in nits) is stated at its family's published weight
+one leaf it matches. A shader whose scalar is in another unit (OpenPBR's
+luminance, in nits) is stated as the weight it renders at
 (:meth:`EmissiveGroupsHost.published_strength`), as the ``materials`` record
 states its base.
 
@@ -161,10 +161,10 @@ class EmissiveGroupsHost(Protocol):
     def published_strength(self, material: str, strength: float) -> float:
         """*strength* -- *material*'s emission scalar (:meth:`emission`) -- as
         the delivery states it: the ``materials`` record's emission weight
-        for its shader. The scalar itself where it scales the emission (a
-        Standard Surface's weight, a Principled BSDF's strength); 1 (0 at 0)
-        where it only gates it -- a luminance in nits (OpenPBR's) never
-        scales the delivered emission."""
+        for its shader. The scalar itself where it is a weight (a Standard
+        Surface's weight, a Principled BSDF's strength); converted where it is
+        in another unit -- a luminance in nits (OpenPBR's) at the weight it
+        renders at."""
 
     def key_emission(
         self, material: str, value: float, frame: Optional[float] = None, stepped: bool = False
@@ -1351,8 +1351,8 @@ class EmissiveGroupsModel(_EmissiveGroupsModelInternal, ptk.LoggingMixin, ptk.He
         tintable copy's, where it has them), the colour its weight scales
         (white over a map, which glTF multiplies) and its base's strength as
         the delivery states it (:meth:`EmissiveGroupsHost.published_strength`:
-        the ``materials`` record's emission weight -- 1 for a scalar that only
-        gates, OpenPBR's nits), so weight 1 is the base's own glow. Its keys
+        the ``materials`` record's emission weight, OpenPBR's nits converted),
+        so weight 1 is the base's own glow. Its keys
         are the record's curves (:meth:`weight_curves`, :meth:`tint_curves`).
         The copy is named as the delivery names it, namespace included, its
         curves too. It writes nothing: a

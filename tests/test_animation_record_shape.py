@@ -340,7 +340,7 @@ class TestWhereTheFileHoldsNoTakes(_ShotsCase):
         whole = AnimationShot.json_schema()["properties"]
         self.assertEqual(whole["start"]["x-readers"], ["usd"])
         self.assertEqual(whole["end"]["x-readers"], ["usd"])
-        for reader, carried in ((("unity", "usd"), {"start", "end"}), ("unity", set()), ("glb", set())):
+        for reader, carried in ((("glb", "usd"), {"start", "end"}), ("verifier", set()), ("glb", set())):
             with self.subTest(reader):
                 shot = AnimationRecord.json_schema(reader=reader)["$defs"]["AnimationShot"]
                 self.assertEqual({"start", "end"} & set(shot["properties"]), carried)
@@ -520,7 +520,7 @@ class TestThePublishedForms(unittest.TestCase):
 
     def test_each_json_schema_builds_with_its_nested_types(self):
         """``AnimationShot``: the C# generator strips the root's family, so it
-        reads ``AnimationRecord.Shot`` -- no UnityEngine or System type's
+        reads ``AnimationRecord.Shot`` -- no engine API or System type's
         name."""
         for spec, nested in self.SHAPES:
             with self.subTest(spec.__name__):

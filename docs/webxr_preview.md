@@ -195,8 +195,9 @@ the next push.
 **Sounds** (View) plays the file's own, each cue of its `audio` record with the clip it belongs to,
 from wherever the playhead stands in it: a seek or a loop lands mid-sound where it should. A paused
 or scrubbed page is silent, and so is a playblast. A browser plays no sound before the first press
-on the page (a headset's session counts). On by default, and kept by the browser as the captions'
-switch is.
+on the page, or a touch screen's first tap (a headset's session counts). The parts of one scene each
+carry the scene's sounds, and each plays once. On by default, and kept by the browser as the
+captions' switch is.
 
 **Export ▸ GLB** saves the file the page is showing, as served -- for a guest on a share too: the
 link is the deliverable -- under the published file's own name.
@@ -277,8 +278,9 @@ Maya
   to it and its map rides the file -- so the page compares what the bake meant to light with what
   bound: a **baked object with no lightmap** (its map unreadable) renders unlit, exactly like one
   never baked; a **lightmapped object without its second UV set** reads one texel of its map. A
-  baked object nothing tells apart from a namesake (left unlit, never guessed) and a lightmap the
-  file carries but the page cannot read are said the same way. The first issue is on the HUD; every one, with every name,
+  baked object nothing tells apart from a namesake (left unlit, never guessed), a start camera or
+  an indicator's material in the same case (no start, no glow), and a lightmap the file carries but
+  the page cannot read are said the same way. The first issue is on the HUD; every one, with every name,
   goes to the console.
 
 The same measurement is `viewer.specs` for a script (and the `specs` of the `'load'` event).
@@ -409,6 +411,13 @@ start before you push, and it carries the field of view the desktop view opens w
   under way (and the desktop view) where it is.
 - **A Maya namespace is looked through**: a referenced set's `set:user_pos` answers when no node is
   named `user_pos` exactly.
+- **A tie is never guessed**: two nodes that answer the name alike -- two `user_pos`, as in the
+  parts of one scene that each ship the start camera, or `a:user_pos` and `b:user_pos` with none
+  named exactly -- start no view, and the warning line names them.
+- **A camera the conversion moved still starts the view.** The FBX-to-GLB conversion moves a
+  camera whose node holds a child or a rotation key onto a child named `<node>_camera` (numbered
+  past a name the file already has), turned to glTF's axes; the start is the node's own camera --
+  itself, or that child -- never any other camera below it.
 - **Keep it visible in Blender.** Blender's export ships only what it can select, so a hidden start
   camera (or one in an excluded collection) is left out with the export's own "cannot be selected
   and will be DROPPED" warning, and the views start on the whole model. Maya ships a hidden one.
@@ -1254,9 +1263,10 @@ as every material reads the probe, so the highlights cost the frame nothing; the
 memory (the interior's at the probe's size, an object's at half: about 9.5 MB beside a desktop
 probe). Measured on the production table against the same 15 lights lit live (2026-10-19): the
 magnifier, puck, trays and button box read as the live render did, where the live lights had cost
-the frame a fifth. The lights never light the model: the record names none, and no delivery GLB
-ships one as `KHR_lights_punctual` (`strip_glb_baked_lights`, each light's node kept): lit as well,
-the scene is lit twice. The copies
+the frame a fifth. The lights never light a baked model: the record names none, and a light the
+GLB carries as `KHR_lights_punctual` (a file carries the lights it was exported with) is left off
+over the bake, which holds its light already; with no bake, a file's lights light it beside the
+studio's key light. The copies
 cast no shadow, as the live lights did not, and they are placed for one eye: from far round the
 room a highlight sits where the start view would see it. They are copies of the probe, so a bake
 with none (a Z-up scene) ships no highlights. A preview builds copies the same way
@@ -1437,7 +1447,7 @@ retired). `ExportRun.glb_texture_params` resolves them against the policy, and b
 Exporters and the preview call it (each exporter used to carry a private copy of the texture
 half, and the preview none: it named a container and inherited the web ceiling, so every push was
 cut to 2048 px whatever the export was set to). The WebXR Preview panel's **Textures** rows are
-built from the same tables with the same labels and defaults (`ExportProfile.glb_options`,
+built from the same tables with the same labels (`ExportProfile.glb_options`; they start at
 `glb_defaults`), and a push
 hands their values to the deliverer as `glb_options`, keyed as the export button keys them:
 
@@ -1446,12 +1456,15 @@ preview.push(glb_options={"optimize_textures": 4096, "texture_file_type": "ktx2"
 ```
 
 Set the two panels the same and the GLB texture pass is the same in both: same container, same
-ceilings. An export can still do more to its maps BEFORE that pass -- a Texture Template re-authors
+ceilings. One row starts apart, and shows it: a push's Texture File Type starts at **WebP**, small
+on the wire to a browser, and an export's at **Original**, where each image keeps the container it
+has (PNG or JPEG from a scene), a file any importer reads. Original in the preview panel gives the
+export's. An export can still do more to its maps BEFORE that pass -- a Texture Template re-authors
 the materials, and Optimize Textures corrects each scene map's mode and bit depth -- and those are
 export tasks a preview does not run. The panel shows the texture rows only for a push that
 re-encodes images (a scene with Include Textures on, or an FBX — never a GLB, published as
 authored), and KTX2 RDO only with a KTX2 container, as the exporter shows it. It offers only what a
-GLB-only push can honor: the containers a GLB can carry (a TGA or EXR choice means the web default
+GLB-only push can honor: the containers a GLB can carry (a TGA or EXR choice means Original
 inside a GLB anyway), and no *Template Budget* — that ceiling comes from the export's Texture
 Template row, whose material conversion the preview does not run, so pick the template's ceiling
 instead. Optimize Textures at **OFF** resizes nothing, in the GLB too: every map keeps its own
@@ -1480,6 +1493,11 @@ texture policy: the Maya exporter's FBX write inherits **sticky global plugin st
 names a configuration (factory is instancing OFF, smoothing groups OFF, embedded media OFF — a
 clean session would have shipped an untextured, de-instanced GLB), and cameras, which the preview
 mixin drops and the factory keeps.
+
+In hindsight (2026-12-08) one part of that fix was replaced. It made the untouched export take the
+web container, and a stock glTF importer without WebP then read no texture of the delivered file.
+An export's row now starts at Original and means it; the size the comparison found is each panel's
+visible Texture File Type row, and the parity above holds whenever the two rows read the same.
 
 The policy also ships KTX2 **without fallback twins** (`ktx2_fallback=False`). A twin is a PNG/JPEG
 copy of a KTX2 image that only a stock glTF importer reads. It used to be each producer's call, the

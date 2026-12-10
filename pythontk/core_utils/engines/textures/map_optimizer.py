@@ -43,6 +43,7 @@ except ImportError:  # Pillow is optional: only the paths that read pixels need 
 from pythontk.core_utils.help_mixin import HelpMixin
 from pythontk.core_utils.logging_mixin import LoggingMixin
 from pythontk.file_utils._file_utils import FileUtils
+from pythontk.file_utils.file_dependencies import FileDependencies
 
 if TYPE_CHECKING:  # the store is imported where it is used
     from pythontk.file_utils.temp_artifacts import CachedArtifact, TempArtifacts
@@ -1509,11 +1510,14 @@ class MapOptimizer(LoggingMixin, HelpMixin):
            is set -- ``assess`` never judges how well a file is compressed.
         2. **Claim** every output name serially, BEFORE any encode: two source
            basenames can collapse onto one output name (suffix normalization,
-           or a container change the template picked), and staging into a
-           flat directory would collapse same-named maps from different
-           folders -- the second+ claimant of a name stages into an ``altN``
-           subdirectory; in write-back mode (which writes beside the source
-           by design) a collision skips the loser outright, unmodified.
+           or a container change the template picked), and a staging folder
+           is flat, so same-named maps from different folders meet in it. A
+           staged pass keeps one name for one content
+           (:meth:`FileDependencies.claim_path`): sources of the same content
+           share one staged file, and a different content takes a name of its
+           own, never a folder of its own -- a delivered file knows a map by
+           its file name alone. In write-back mode (which writes beside the
+           source by design) a collision skips the loser outright, unmodified.
         3. **Encode** in parallel (:meth:`optimize_maps`) what the cache does
            not hold, then **verify** each in claim order: a re-encode that
            saved less than :attr:`RECOMPRESS_MIN_SAVING` is discarded and the
@@ -1541,8 +1545,8 @@ class MapOptimizer(LoggingMixin, HelpMixin):
             sources: ``{key: entry}`` where each entry has ``"path"`` (the
                 source file) and whatever the exporter needs to find the
                 map's consumers -- carried through to the report untouched.
-                Judged in key order, so the ``altN`` assignment is
-                deterministic run to run.
+                Judged in key order, so which source keeps the plain name
+                is the same run to run.
             assess: ``assess(path) -> verdict | None`` -- a dict with
                 ``needed`` (bool), ``output_type`` and ``predicted_name``
                 (see the exporters' ``_assess_optimization``); None skips
@@ -1586,8 +1590,8 @@ class MapOptimizer(LoggingMixin, HelpMixin):
             (no encode ran), ``status`` (``"optimized"`` -- point the
             consumers at ``written``; ``"kept"`` -- the source ships;
             ``"failed"`` -- the source ships, ``error`` says why;
-            ``"collision"`` -- the source ships, another source claimed its
-            name) and ``error``.
+            ``"collision"`` -- a write-back's only: the source ships, another
+            source claimed its name) and ``error``.
 
         Raises:
             ValueError: No *staging_dir* for a staged (non-write-back) pass.
@@ -1609,8 +1613,8 @@ class MapOptimizer(LoggingMixin, HelpMixin):
             "results": [],
         }
 
-        # Phase 1: judge. Sorted so the altN assignment below is deterministic
-        # across runs; an unreadable source (None verdict) drops out here.
+        # Phase 1: judge. Sorted so the claims below fall alike on every run;
+        # an unreadable source (None verdict) drops out here.
         pending = []
         for key, entry in sorted(sources.items()):
             verdict = assess(entry["path"])
@@ -1651,8 +1655,10 @@ class MapOptimizer(LoggingMixin, HelpMixin):
 
         # Phase 2: claim every output name before any encode runs, so the
         # parallel phase can never have two jobs writing one file.
-        claimed: Dict[str, str] = {}  # predicted-output key -> claiming source
-        used_names: Dict[str, int] = {}
+        claimed: Dict[str, str] = {}  # a write-back's: output path -> claiming source
+        held: Dict[str, Tuple[str, ...]] = {}  # a staged pass's claims (claim_path)
+        staged: Dict[str, Dict[str, Any]] = {}  # staged path -> the job that makes it
+        shared: List[Tuple[Dict[str, Any], Dict[str, Any]]] = []  # (record, that job)
         jobs = []
         for key, entry, verdict, is_recompress in pending:
             src = entry["path"]
@@ -1670,41 +1676,42 @@ class MapOptimizer(LoggingMixin, HelpMixin):
                 "error": None,
             }
             report["results"].append(record)
-            if write_back:
-                out_dir = os.path.dirname(src) or "."
-            else:
-                base = predicted_name.lower()
-                nth = used_names.get(base, 0)
-                used_names[base] = nth + 1
-                out_dir = (
-                    staging_dir if nth == 0 else os.path.join(staging_dir, f"alt{nth}")
-                )
-            claim_key = os.path.normcase(os.path.join(out_dir, predicted_name))
-            prior_src = claimed.get(claim_key)
-            if prior_src and prior_src != src:
-                record["status"] = "collision"
-                report["failed"] += 1
-                log.warning(
-                    f"Optimized name collision: {os.path.basename(src)} "
-                    f"would write as {predicted_name!r}, already claimed by "
-                    f"{os.path.basename(prior_src)} for this pass — "
-                    f"{os.path.basename(src)} ships unmodified to avoid "
-                    "overwriting the survivor."
-                )
-                continue
-            claimed[claim_key] = src
             request = {
                 "texture_path": src,
                 "output_profile": output_profile,
                 "output_type": verdict.get("output_type"),
                 **clamp,
             }
-            job = {"record": record, "request": request, "out_dir": out_dir}
+            job = {"record": record, "request": request, "label": ""}
             if write_back:
+                job["out_dir"] = out_dir = os.path.dirname(src) or "."
+                wanted = os.path.join(out_dir, predicted_name)
+                prior_src = claimed.setdefault(os.path.normcase(wanted), src)
+                if prior_src != src:
+                    record["status"] = "collision"
+                    report["failed"] += 1
+                    log.warning(
+                        f"Optimized name collision: {os.path.basename(src)} "
+                        f"would write as {predicted_name!r}, already claimed by "
+                        f"{os.path.basename(prior_src)} for this pass — "
+                        f"{os.path.basename(src)} ships unmodified to avoid "
+                        "overwriting the survivor."
+                    )
+                    continue
                 request["old_files_folder"] = old_files_folder
                 # A file already at the output name (the source itself, or an
                 # earlier in-place output) is the user's: never delete one.
-                job["existed"] = os.path.exists(os.path.join(out_dir, predicted_name))
+                job["existed"] = os.path.exists(wanted)
+            else:
+                target = FileDependencies.claim_path(
+                    os.path.join(staging_dir, predicted_name), [src], held
+                )
+                maker = staged.setdefault(os.path.abspath(target).lower(), job)
+                if maker is not job:  # the same content: one staged file serves both
+                    shared.append((record, maker))
+                    continue
+                job["out_dir"] = staging_dir
+                job["label"] = os.path.basename(target)[: -len(predicted_name)]
             jobs.append(job)
 
         # Phase 3: the encodes (files only), then settle each in claim order.
@@ -1713,8 +1720,10 @@ class MapOptimizer(LoggingMixin, HelpMixin):
             if write_back
             else cls._encode_staged(jobs, temp_staging, workers)
         )
-        for job, outcome in zip(jobs, outcomes):
-            record = job["record"]
+        made = {id(job): outcome for job, outcome in zip(jobs, outcomes)}
+        settled = [(job["record"], outcome) for job, outcome in zip(jobs, outcomes)]
+        settled += [(record, made[id(maker)]) for record, maker in shared]
+        for record, outcome in settled:
             record["cached"] = outcome.get("cached", False)
             report["cached"] += record["cached"]
             if outcome["status"] == "failed":
@@ -1799,7 +1808,8 @@ class MapOptimizer(LoggingMixin, HelpMixin):
         A job whose slot holds an encode (or a "kept" verdict) costs no encode;
         the rest encode in parallel into scratch dirs and are promoted into
         their slots. Every optimized map is then placed in its staging dir
-        under the name its encode wrote.
+        under the name its encode wrote, behind what its claim put ahead of it
+        (the job's ``label``).
         """
         from pythontk.file_utils.temp_artifacts import TempArtifacts
 
@@ -1846,7 +1856,9 @@ class MapOptimizer(LoggingMixin, HelpMixin):
             for job, outcome in zip(jobs, outcomes):
                 if outcome["status"] != "optimized":
                     continue
-                target = os.path.join(job["out_dir"], os.path.basename(outcome["file"]))
+                target = os.path.join(
+                    job["out_dir"], job["label"] + os.path.basename(outcome["file"])
+                )
                 try:
                     outcome["written"] = cls._place(
                         outcome["file"], target, link=temp_staging

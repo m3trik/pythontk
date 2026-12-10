@@ -154,9 +154,17 @@ class _UsdMotion:
             op.GetAttr().GetNumTimeSamples() > 1 for op in UsdGeom.Xformable(prim).GetOrderedXformOps()
         )
 
-    def add_transform(self, node: int, prim: Any, rest: np.ndarray, conform: Optional[np.ndarray] = None) -> None:
+    def add_transform(
+        self,
+        node: int,
+        prim: Any,
+        rest: np.ndarray,
+        conform: Optional[np.ndarray] = None,
+        turn: Optional[np.ndarray] = None,
+    ) -> None:
         """Gather *prim*'s animated transform as *node*'s: *rest* is the matrix
-        (column vectors) the node holds, *conform* what a root's is under."""
+        (column vectors) the node holds, *conform* what it is under beside its
+        parent node (a root's) and *turn* what its own axes are turned by."""
         from pxr import Gf, UsdGeom
 
         if not self.takes or not self.moves(prim):
@@ -183,6 +191,8 @@ class _UsdMotion:
             matrices = np.array([np.array(xformable.GetLocalTransformation(t), float).T for t in codes])
             if conform is not None:
                 matrices = conform @ matrices
+            if turn is not None:
+                matrices = matrices @ turn
             self._add_matrices(node, take, self.seconds(codes, take), matrices, rest)
 
     def moves_joints(self, query: Any) -> bool:

@@ -445,6 +445,132 @@ class TestPlacementColor(unittest.TestCase):
         self.assertEqual(TestCadAsset._colors(self, housing), {(1.0, 1.0, 0.0), (0.1, 0.3, 0.9)})
 
 
+@unittest.skipUnless(_HAVE, "needs OpenCascade (pythontk[cad]) and pxr (pythontk[usd])")
+class TestTwoReferences(unittest.TestCase):
+    """One asset referenced twice in a scene: USD shares an instanced part's
+    prototype between the references, so a binding inside it binds every
+    reference to the zones of the first (2026-12-04 review: a finish on the
+    second chair left its instanced screws the first chair's color). Each
+    reference's faces wear its own zones. Added: 2026-12-09"""
+
+    CHAIRS = ("Chair_01", "Chair_02")
+
+    @classmethod
+    def setUpClass(cls):
+        from pxr import Usd, UsdGeom
+
+        from test_cad_import import _build_fixture
+
+        cls.out = _out_dir("twice")
+        step = _build_fixture(os.path.join(cls.out, "product.step"))
+        record_path = CadImport.convert(step, os.path.join(cls.out, "converted"), profiles=("realtime", "hero"))
+        with open(record_path, encoding="utf-8") as fh:
+            cls.record = json.load(fh)
+        interface = UsdAsset.write(record_path)
+        cls.scene = os.path.join(cls.out, "scene.usda")
+        stage = Usd.Stage.CreateNew(cls.scene)
+        UsdGeom.SetStageMetersPerUnit(stage, 1.0)
+        UsdGeom.SetStageUpAxis(stage, UsdGeom.Tokens.y)
+        stage.SetDefaultPrim(UsdGeom.Xform.Define(stage, "/World").GetPrim())
+        relative = os.path.relpath(interface, cls.out).replace("\\", "/")
+        for chair in cls.CHAIRS:
+            UsdGeom.Xform.Define(stage, f"/World/{chair}").GetPrim().GetReferences().AddReference(f"./{relative}")
+        stage.GetRootLayer().Save()
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.out, ignore_errors=True)
+
+    def setUp(self):
+        from pxr import Usd
+
+        self.stage = Usd.Stage.Open(self.scene)
+
+    def _bound(self, chair):
+        """``{face set's path under the chair: the material it wears}``, every
+        mesh or subset of the chair read through its instances."""
+        from pxr import Usd, UsdGeom, UsdShade
+
+        bound = {}
+        top = self.stage.GetPrimAtPath(f"/World/{chair}")
+        for p in Usd.PrimRange(top, Usd.TraverseInstanceProxies()):
+            if not (p.IsA(UsdGeom.Mesh) or p.IsA(UsdGeom.Subset)):
+                continue
+            if p.IsA(UsdGeom.Mesh) and UsdGeom.Subset.GetAllGeomSubsets(UsdGeom.Mesh(p)):
+                continue  # its subsets carry the bindings
+            material, _ = UsdShade.MaterialBindingAPI(p).ComputeBoundMaterial()
+            bound[str(p.GetPath())[len(str(top.GetPath())):]] = str(material.GetPath()) if material else None
+        return bound
+
+    def test_each_reference_wears_its_own_zones(self):
+        for chair in self.CHAIRS:
+            with self.subTest(chair=chair):
+                bound = self._bound(chair)
+                self.assertTrue(bound)
+                stray = {at: to for at, to in bound.items() if not (to or "").startswith(f"/World/{chair}/mtl/")}
+                self.assertEqual(stray, {})
+
+    def test_a_finish_on_one_reference_repaints_its_instances_alone(self):
+        from pxr import Gf, Sdf, UsdShade
+
+        zone = CadImport.material_name([0.8, 0.1, 0.1, 1.0])  # the screws' red
+        self.stage.SetEditTarget(self.stage.GetSessionLayer())
+        shader = UsdShade.Shader(self.stage.OverridePrim(f"/World/Chair_02/mtl/{zone}/surface"))
+        shader.CreateInput("diffuseColor", Sdf.ValueTypeNames.Color3f).Set(Gf.Vec3f(0.0, 1.0, 0.0))
+        screws = [
+            f"{path[len('/product'):]}/Screw_M4"
+            for index, path in _node_paths(self.record).items()
+            if self.record["nodes"][index]["part"] == "Screw_M4"
+        ]
+        self.assertEqual(len(screws), 4)
+        for chair, color in (("Chair_01", (0.8, 0.1, 0.1)), ("Chair_02", (0.0, 1.0, 0.0))):
+            for screw in screws:
+                with self.subTest(chair=chair, screw=screw):
+                    prim = self.stage.GetPrimAtPath(f"/World/{chair}{screw}")
+                    self.assertEqual(TestCadAsset._colors(self, prim), {color})
+
+    def test_the_second_reference_stands_alone(self):
+        """With the first reference deactivated, the second's faces still wear
+        materials, its own."""
+        self.stage.SetEditTarget(self.stage.GetSessionLayer())
+        self.stage.GetPrimAtPath("/World/Chair_01").SetActive(False)
+        bound = self._bound("Chair_02")
+        self.assertTrue(bound)
+        self.assertEqual({at: to for at, to in bound.items() if not (to or "").startswith("/World/Chair_02/mtl/")}, {})
+
+    def test_no_shared_prototype_binds_outside_itself(self):
+        """What makes a reference's look its own: a binding a prototype holds
+        targets a prim inside it, or USD maps it for one reference alone. A
+        part of one zone is still instanced; one of several is not."""
+        from pxr import Usd
+
+        prototypes = self.stage.GetPrototypes()
+        self.assertTrue(prototypes)
+        for prototype in prototypes:
+            for p in Usd.PrimRange(prototype):
+                for rel in p.GetRelationships():
+                    for target in rel.GetTargets():
+                        with self.subTest(at=str(p.GetPath()), rel=rel.GetName()):
+                            self.assertTrue(target.HasPrefix(prototype.GetPath()), str(target))
+        paths = _node_paths(self.record)
+        for part, instanced in (("Screw_M4", True), ("Housing", False)):
+            index = next(i for i, n in enumerate(self.record["nodes"]) if n["part"] == part)
+            group = self.stage.GetPrimAtPath(f"/World/Chair_02{paths[index][len('/product'):]}/{part}")
+            levels = [group] if group.IsInstance() or not group.GetChildren() else group.GetChildren()
+            with self.subTest(part=part):
+                self.assertTrue(levels)
+                self.assertEqual({level.IsInstance() for level in levels}, {instanced})
+
+    def test_usds_validation_framework_finds_no_error_in_the_scene(self):
+        try:
+            from pxr import UsdValidation
+        except ImportError:
+            self.skipTest("this USD has no validation framework (before 25.x)")
+        validators = UsdValidation.ValidationRegistry().GetOrLoadAllValidators()
+        errors = UsdValidation.ValidationContext(validators).Validate(self.stage)
+        self.assertEqual([str(e.GetMessage()) for e in errors if e.GetType() == UsdValidation.ValidationErrorType.Error], [])
+
+
 def _reordered(record):
     """*record* with its parts reversed and every node's children in reverse
     order (parents still first): the same product, read in another order."""

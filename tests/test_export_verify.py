@@ -1634,7 +1634,7 @@ class TestFbxTakeSetupJumps(_FixtureCase):
 
 class TestFbxTakeChannels(_FixtureCase):
     """``check_fbx_take_channels``: a declared take that lost a channel to the
-    split, or stops short of its window, is a shot Unity plays wrong."""
+    split, or stops short of its window, is a shot an engine plays wrong."""
 
     WINDOWS = [
         {"name": "A01", "start": 1, "end": 50},
@@ -1772,7 +1772,7 @@ class TestExportVerifier(_FixtureCase):
 
     def test_a_take_no_node_is_keyed_in_fails(self):
         """An importer makes no clip of a take that keys no node (measured in
-        Unity 6000.3, 2026-12-06), so a shot that only fades or speaks would
+        an engine's importer, 2026-12-06), so a shot that only fades or speaks would
         play nowhere: the exporters hold it (``FbxMedia.hold_takes``)."""
         self._per_shot()
         fbx = build_fbx(self.path("asset.fbx"), ("Shot_1",))
@@ -2311,7 +2311,7 @@ class TestFbxDependenciesGate(_FixtureCase):
 
     The deliverable ships nothing beside it (the user's rule of 2026-10-05:
     every dependency embedded, zero sidecar files), so a map the records name
-    and the file lacks is a Unity import with no lightmap and a GLB built from
+    and the file lacks is an engine import with no lightmap and a GLB built from
     the file with no lighting -- and nothing else says so.
     """
 
@@ -2360,6 +2360,39 @@ class TestFbxDependenciesGate(_FixtureCase):
         self.assertIn("Room_Probe.exr", row.detail)
         self.assertIn("P_shadow.png", row.detail)
         self.assertNotIn("Crate_Lightmap.exr", row.detail)
+
+    def test_an_embedded_file_is_named_by_the_one_field_the_guide_names(self):
+        """The format guide: a Video's file is the last segment of its
+        ``RelativeFilename``, an Audio's of its ``RelPath``; a differing
+        ``Filename`` or ``Path`` names nothing a reader binds. (The gate read
+        ``Filename`` and ``Path`` first.)"""
+        from test_fbx_media import Raw, _write_fbx
+
+        def p(key, value):
+            return ("P", [key, b"KString", b"XRefUrl", b"", value], [])
+
+        objects = [
+            (
+                "Video",
+                [9001, b"clip\x00\x01Video", b"Clip"],
+                [
+                    ("Filename", [b"C:/src/a.png"], []),
+                    ("RelativeFilename", [b"maps\\b.png"], []),
+                    ("Content", [Raw(b"bee")], []),
+                ],
+            ),
+            (
+                "Audio",
+                [9002, b"clip\x00\x01Audio", b"Clip"],
+                [
+                    ("Properties70", [], [p(b"Path", b"C:/src/d.wav"), p(b"RelPath", b"e.wav")]),
+                    ("Content", [Raw(b"RIFF e")], []),
+                ],
+            ),
+        ]
+        path = _write_fbx(self.path("fields.fbx"), [("Objects", [], objects)])
+        names = ExportVerifier._embedded_names(FbxFile.load(path))
+        self.assertEqual(names, ["b.png", "e.wav"])
 
     def test_a_modules_files_count_only_where_a_reader_binds_them(self):
         """The gate reads the records a reader reads (``FbxMedia.
@@ -2591,7 +2624,7 @@ class TestFbxRenderEffectsGate(_FixtureCase):
                     FAIL,
                     f"the delivery's {SceneRecords.VISIBILITY.key} record is version 1 and "
                     f"this reads version {SceneRecords.VISIBILITY.version} only: nothing of "
-                    "it is read; export the delivery again",
+                    f"it is read; export the delivery again with {SceneRecords.VISIBILITY.since} or later",
                 )
             ],
         )

@@ -177,7 +177,7 @@ class ORMMapHandler(WorkflowHandler):
 class MRAOMapHandler(WorkflowHandler):
     """Handles MRAO packing (Metallic R, Roughness G, AO B by default).
 
-    Mirror of :class:`ORMMapHandler` for pipelines that prefer the Unity-style
+    Mirror of :class:`ORMMapHandler` for pipelines that prefer an engine-style
     M/R/AO channel order. Honors ``mrao_layout`` config (``"rgb"`` /
     ``"rgba"``) to optionally produce a 4-channel layout parallel to MSAO.
     """
@@ -270,7 +270,7 @@ class MRAOMapHandler(WorkflowHandler):
 
 
 class MaskMapHandler(WorkflowHandler):
-    """Handles Unity HDRP Mask Map (MSAO)."""
+    """Handles the HDRP Mask Map (MSAO)."""
 
     def can_handle(self, context: TextureProcessor) -> bool:
         if not self.packing_enabled(context):
@@ -372,7 +372,7 @@ class MaskMapHandler(WorkflowHandler):
             )
             if context.logger:
                 context.logger.info(
-                    f"Created Unity HDRP Mask Map (layout={layout})",
+                    f"Created HDRP Mask Map (layout={layout})",
                     extra={"preset": "highlight"},
                 )
             sources = [img for img in [metallic, ao, smoothness, detail] if img]

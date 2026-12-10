@@ -546,6 +546,9 @@ class _Highlights:
             # A copy without its takes has no shots to cut: the clip pass
             # would warn that the export was written with animation off.
             overlay[SceneRecords.SHOTS.key] = None
+        # No light in it (the copies are drawn for the export's own, in
+        # memory), and its report is dropped: what it leaves out reaches
+        # no file anyone receives.
         return self._mc.fbx_to_glb(
             source,
             os.path.join(store.dir_path(), "highlights.glb"),
@@ -554,6 +557,8 @@ class _Highlights:
             prompt=False,
             lightmaps=False,
             data_export=overlay,
+            strip_lights=True,
+            report={},
         )
 
     def _wants_highlights(self, record: Any, lights: Optional[Sequence[Dict[str, Any]]]) -> bool:
@@ -857,24 +862,32 @@ class _Highlights:
 
     def _highlight_eye(self, edit) -> Optional[List[float]]:
         """The start camera's world position (:attr:`HIGHLIGHT_EYE_NODE`, a
-        namespaced one too), or ``None``."""
+        namespaced one too), or ``None``: its node found by the format's one
+        rule (``_Media.resolve_node``). A tie -- several nodes of the name, or
+        of its leaf -- is never guessed: no eye, said in the log."""
         from pythontk.file_utils.mesh_convert.glb.reader import GlbReader
 
         name = self._mc.HIGHLIGHT_EYE_NODE
-        nodes = edit.gltf.get("nodes") or []
-        index = next(
-            (i for i, n in enumerate(nodes) if n.get("name") == name),
-            next(
-                (
-                    i
-                    for i, n in enumerate(nodes)
-                    if str(n.get("name") or "").rsplit(":", 1)[-1] == name
-                ),
-                None,
-            ),
-        )
-        if index is None:
+        media = self._mc._media
+        by_name, leaves, _users, _lineage = media.node_index(edit.gltf, meshes=False)
+        found, status, tied = media.resolve_node(name, by_name, leaves)
+        if not found:
+            if status == "ambiguous":
+                logger.warning(
+                    "Highlights: no eye is taken from %s, which share the name %s.",
+                    ", ".join(tied),
+                    name,
+                )
             return None
+        if len(found) > 1:
+            logger.warning(
+                "Highlights: no eye is taken from the %d nodes named %s.",
+                len(found),
+                found[0].get("name"),
+            )
+            return None
+        nodes = edit.gltf.get("nodes") or []
+        index = next(i for i, node in enumerate(nodes) if node is found[0])
         position = GlbReader(edit).world_position(index)
         return list(position) if position else None
 

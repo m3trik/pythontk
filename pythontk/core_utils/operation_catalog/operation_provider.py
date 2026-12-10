@@ -347,7 +347,7 @@ class OperationProvider(_OperationProviderInternal):
         changed; returns its path.
 
         Parameters:
-            module: The declaration module (``mayatk.operations``).
+            module: The declaration module (``<package>.operations``).
             provider: The provider's name in the catalog; default: the module's
                 top package.
             ctx: The operation context: the catalog is written only when it

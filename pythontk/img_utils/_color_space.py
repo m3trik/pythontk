@@ -58,8 +58,10 @@ class _ImgColorSpaceInternal:
             linear = [c / peak for c in linear]
         return tuple(linear)
 
-    #: USD's blackbody table (``pxr/usd/usdLux/blackbody.cpp``, OpenUSD; its
-    #: values from John Walker's spectrum renderer, specrend.c):
+    #: USD's blackbody table (``pxr/usd/usdLux/blackbody.cpp``, OpenUSD,
+    #: Copyright 2016 Pixar, TOST 1.0: its notice and license text are in
+    #: THIRD_PARTY_NOTICES.md at the repository's root; its values from John
+    #: Walker's spectrum renderer, specrend.c):
     #: 1000 K to 10000 K in 500 K steps in Rec.709 primaries, the end knots
     #: repeated as USD repeats them. Vendored: edit only from that source.
     _BLACKBODY_KNOTS = (

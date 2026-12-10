@@ -935,7 +935,7 @@ class TestMediaDigests(BaseTestCase):
     digest of each sound file a delivery embeds, by the cue's ``sound``, the
     file name it is delivered under -- what a reader compares a same-named
     sound against before it stands that sound in for the delivery's own. Two
-    models each embedding a different ``door.wav``: Unity bound the first
+    models each embedding a different ``door.wav``: an engine bound the first
     model's clip for the second (2026-10-19; matched by content since
     2026-10-31). Given the bytes inside, never a path: the FBX's dependency
     pass digests what it embedded."""
@@ -984,6 +984,20 @@ class TestMediaDigests(BaseTestCase):
 
     def test_no_cues_digest_nothing(self):
         self.assertEqual(AudioUtils.media_digests([], {"door.wav": b"door"}), {})
+
+
+class TestSoundFiles(unittest.TestCase):
+    def test_each_sound_takes_the_file_a_reader_joins_it_to(self):
+        """REGRESSION (2026-12-09): the tracks were joined by ``casefold``, so
+        'Straße.wav' and 'STRASSE.wav' took one file between them; a reader
+        joins by ``str.lower``, which keeps them apart. Added: 2026-12-09"""
+        tracks = [("Straße.wav", "a/Straße.wav"), ("STRASSE.wav", "b/STRASSE.wav"), ("Door.wav", "c/Door.wav")]
+        found, missing = AudioUtils.sound_files(["Straße.wav", "STRASSE.wav", "door.WAV", "gone.wav"], lambda ids: tracks)
+        self.assertEqual(
+            found,
+            [("Straße.wav", "a/Straße.wav"), ("STRASSE.wav", "b/STRASSE.wav"), ("door.WAV", "c/Door.wav")],
+        )
+        self.assertEqual(missing, ["gone.wav"])
 
 
 if __name__ == "__main__":

@@ -513,7 +513,7 @@ class _UsdDeliveryInternal:
                 isinstance(shot.get(k), (int, float)) and not isinstance(shot.get(k), bool) for k in ("start", "end")
             ):
                 clip = str(shot["clip"])
-                starts[clip.casefold()] = (clip, float(shot["start"]), float(shot["end"]))
+                starts[clip.lower()] = (clip, float(shot["start"]), float(shot["end"]))
         first = float(root.startTimeCode) / rate if root.HasStartTimeCode() else 0.0
         last = float(root.endTimeCode) / rate if root.HasEndTimeCode() else first
         unplaced: set = set()
@@ -521,7 +521,7 @@ class _UsdDeliveryInternal:
         def window(clip: str) -> Optional[Tuple[float, float]]:
             if not clip:
                 return (first, last)
-            found = starts.get(clip.casefold())
+            found = starts.get(clip.lower())
             if found is None:
                 unplaced.add(clip)
                 return None
@@ -536,7 +536,7 @@ class _UsdDeliveryInternal:
         if refusal:
             log.warning("USD delivery: %s", refusal)
         cues = (audio or {}).get("cues") or ()
-        sounds = {os.path.basename(arc).casefold(): arc for arc in entries if arc.startswith(UsdDelivery.AUDIO + "/")}
+        sounds = {os.path.basename(arc).lower(): arc for arc in entries if arc.startswith(UsdDelivery.AUDIO + "/")}
         if cues:
             scope = Sdf.Path(f"/{default}/Audio" if default else "/Audio")
             spec = Sdf.CreatePrimInLayer(root, scope)
@@ -545,7 +545,7 @@ class _UsdDeliveryInternal:
             if not isinstance(cue, Mapping):
                 continue
             span = window(str(cue.get("clip") or ""))
-            arc = sounds.get(str(cue.get("sound") or "").casefold())
+            arc = sounds.get(str(cue.get("sound") or "").lower())
             if span is None or arc is None:
                 continue
             stem = re.sub(r"\W", "_", os.path.splitext(str(cue["sound"]))[0]) or "sound"
@@ -583,12 +583,12 @@ class _UsdDeliveryInternal:
                     ] = keys
             # Every take of a target's curves, and every shot's -- in which a
             # target no curve states holds its rest -- each once.
-            named = {c.casefold(): c for per in by_target.values() for c in per}
+            named = {c.lower(): c for per in by_target.values() for c in per}
             clips = [*named.values(), *(n for k, (n, _s, _e) in starts.items() if k not in named)]
             spans = {c: s for c in clips if (s := window(c)) is not None}
             for per in by_target.values():  # each take as the spans name it
-                for clip in [c for c in per if c not in spans and c.casefold() in named]:
-                    per[named[clip.casefold()]] = per.pop(clip)
+                for clip in [c for c in per if c not in spans and c.lower() in named]:
+                    per[named[clip.lower()]] = per.pop(clip)
 
             def held(keys, at):
                 return EffectKeys.at(keys, at)[0] if keys else None
@@ -714,12 +714,12 @@ class UsdDelivery(HelpMixin, _UsdDeliveryInternal):
             nothing qualifies the layer is not written.
 
         Raises:
-            ValueError: *usd_path* is no layer pxr opens.
+            ValueError: *usd_path* is no layer pxr opens, or one it cannot write in place (a package).
         """
         report: Dict[str, Any] = {"models": 0, "kinds": {}, "refused": []}
         if not section:
             return report
-        layer = UsdLayers._layer(usd_path)
+        layer = UsdLayers._editable(usd_path)
         from pxr import Sdf, Usd
 
         spell = UsdLayers._speller(layer)
@@ -908,11 +908,11 @@ class UsdDelivery(HelpMixin, _UsdDeliveryInternal):
                 drawn = dict(lit["files"])
                 payloads[lightmaps], records[lightmaps] = lit["record"], json.dumps(lit["record"])
         named = [] if plain else SceneRecords.named_files(payloads)
-        inside = {os.path.basename(arc).casefold() for arc in entries} | {name.casefold() for name in drawn}
+        inside = {os.path.basename(arc).lower() for arc in entries} | {name.lower() for name in drawn}
         walk_root = walk_root if walk_root and os.path.isdir(walk_root) else ""
         dirs = [d for d in search_dirs if d] + [folder, os.path.join(folder, cls.TEXTURES)]
         located, missing, twins = MaterialFamilies.locate(
-            [name for name in named if name.casefold() not in inside], dirs, walk_root
+            [name for name in named if name.lower() not in inside], dirs, walk_root
         )
         carried = list(located.items())
         audio = payloads.get(SceneRecords.AUDIO.key)
@@ -926,8 +926,8 @@ class UsdDelivery(HelpMixin, _UsdDeliveryInternal):
             missing += silent
         carried += [cls._named(item) for item in files]
         for name, source in carried:
-            if name.casefold() not in inside:
-                inside.add(name.casefold())
+            if name.lower() not in inside:
+                inside.add(name.lower())
                 entries[cls._arcname(name, entries)] = source
         if isinstance(audio, Mapping):
             sounds = {}
@@ -1163,8 +1163,9 @@ class UsdDelivery(HelpMixin, _UsdDeliveryInternal):
         *dst_dir*, byte for byte: ``FbxMedia.extract``'s twin. A package's
         files are its own, wherever inside they ride; a bare layer's are the
         ones beside it (its folder, ``textures`` and ``audio``). Each goes out
-        under the spelling asked for, matched by file name without case; one
-        the delivery does not carry is left out.
+        under the spelling asked for, joined as a reader joins a record's name
+        (``GlbMedia.fold``: the file name, lower-cased); one the delivery does
+        not carry is left out.
 
         Parameters:
             usd_path: A ``.usdz`` package or a layer.
@@ -1194,6 +1195,7 @@ class UsdDelivery(HelpMixin, _UsdDeliveryInternal):
 
         if not wanted:
             return written
+        fold = SceneRecords.GLB_MEDIA.fold
         if source.lower().endswith(".usdz"):
             try:
                 package = zipfile.ZipFile(source)
@@ -1202,20 +1204,20 @@ class UsdDelivery(HelpMixin, _UsdDeliveryInternal):
             with package:
                 inside: Dict[str, str] = {}
                 for arc in package.namelist():
-                    inside.setdefault(os.path.basename(arc).casefold(), arc)
+                    inside.setdefault(fold(arc), arc)
                 for name in wanted:
-                    if name.casefold() in inside:
-                        put(name, package.read(inside[name.casefold()]))
+                    if fold(name) in inside:
+                        put(name, package.read(inside[fold(name)]))
             return written
         folder = os.path.dirname(source)
         beside: Dict[str, str] = {}
         for each in (folder, os.path.join(folder, cls.TEXTURES), os.path.join(folder, cls.AUDIO)):
             for entry in os.scandir(each) if os.path.isdir(each) else ():
                 if entry.is_file():
-                    beside.setdefault(entry.name.casefold(), entry.path)
+                    beside.setdefault(fold(entry.name), entry.path)
         for name in wanted:
-            if name.casefold() in beside:
-                with open(beside[name.casefold()], "rb") as fh:
+            if fold(name) in beside:
+                with open(beside[fold(name)], "rb") as fh:
                     put(name, fh.read())
         return written
 

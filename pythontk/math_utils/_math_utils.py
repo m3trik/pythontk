@@ -1295,8 +1295,8 @@ class MathUtils(
             s (float): Parameter value.
 
         Returns:
-            (list) ``degree + 1`` basis values; they sum to 1 (partition of
-            unity) inside the domain.
+            (list) ``degree + 1`` basis values; they sum to 1 everywhere
+            inside the domain.
         """
         N = [1.0] + [0.0] * degree
         left = [0.0] * (degree + 1)

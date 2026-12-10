@@ -5,7 +5,7 @@
 :class:`FbxFile` reads Kaydara's binary container; this writes one. A document
 is a tree of :class:`FbxNode` records -- a name, typed properties, children --
 serialized in the 7.4 layout (32-bit record offsets), which every importer the
-ecosystem feeds reads: Maya's plug-in, Unity, Blender, FBX2glTF.
+ecosystem feeds reads: the DCCs' importers, an engine's, FBX2glTF.
 
 Typing is explicit where Python's is ambiguous. A bare ``bool`` is ``C``, an
 ``int`` is ``I`` (``L`` past 32 bits), a ``float`` ``D``, a ``str`` ``S`` and

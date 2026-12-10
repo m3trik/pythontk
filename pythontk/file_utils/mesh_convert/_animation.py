@@ -204,11 +204,11 @@ class _Animation:
         if not isinstance(record, dict):
             return []
         clips = {
-            str(s["clip"]).casefold()
+            str(s["clip"]).lower()
             for s in record.get("shots") or ()
             if isinstance(s, dict) and s.get("clip")
         }
-        return [take for take in takes if take.casefold() in clips]
+        return [take for take in takes if take.lower() in clips]
 
     #: A hold's paths, in the order one is taken: the first the clip leaves
     #: free on its node, with glTF's rest for it. Translation first -- a
@@ -243,7 +243,7 @@ class _Animation:
         for animation in gltf.get("animations") or []:
             by_name.setdefault(str(animation.get("name") or ""), animation)
         roots = self._hold_roots(gltf)
-        still = {str(name).casefold() for name in shots}
+        still = {str(name).lower() for name in shots}
         batch = _SamplerBatch()
         planned = []
         unheld = []
@@ -251,7 +251,7 @@ class _Animation:
             clip = by_name.get(name)
             if clip is None:
                 continue
-            if not clip.get("channels") and name.casefold() not in still:
+            if not clip.get("channels") and name.lower() not in still:
                 continue
             end = self._animation_time_span(edit, clip)[1]
             if end is not None and end >= seconds - 1e-6:
@@ -665,13 +665,13 @@ class _Animation:
             ``[(old name, new name)]`` for each animation renamed.
         """
         held = {a.get("name") for a in animations if isinstance(a.get("name"), str)}
-        folded = {clip.casefold(): clip for clip in clips}
+        folded = {clip.lower(): clip for clip in clips}
         renamed: List[Tuple[str, str]] = []
         for animation in animations:
             name = animation.get("name")
             if not isinstance(name, str) or name in clips:
                 continue
-            clip = folded.get(name.casefold())
+            clip = folded.get(name.lower())
             if clip is None or clip in held:
                 continue
             animation["name"] = clip

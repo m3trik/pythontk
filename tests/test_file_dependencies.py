@@ -130,6 +130,109 @@ class TestFreePath(_FilesCase):
         self.assertEqual(os.path.basename(own), "Box_shadow.png")
 
 
+class TestClaimPath(_FilesCase):
+    """One file name, one content: two sets' ``rock_Roughness.png``, from two
+    folders, landed on one file and one material wore the other's (2026-12-07)."""
+
+    def _claim(self, held, *sources, name="rock_ORM.png"):
+        return os.path.basename(
+            FileDependencies.claim_path(os.path.join(self.tmp, "out", name), sources, held)
+        )
+
+    def test_the_first_keeps_the_name_and_another_takes_its_folders(self):
+        clean = self._file("maps", "rock_R.png", data=b"clean")
+        worn = self._file("maps", "worn", "rock_R.png", data=b"worn")
+        held = {}
+        self.assertEqual(self._claim(held, clean), "rock_ORM.png")
+        self.assertEqual(self._claim(held, worn), "worn_rock_ORM.png")
+        # Asked again, each has its own.
+        self.assertEqual(self._claim(held, worn), "worn_rock_ORM.png")
+        self.assertEqual(self._claim(held, clean), "rock_ORM.png")
+
+    def test_the_folder_that_tells_two_apart_names_the_second(self):
+        a = self._file("oak", "textures", "rock_R.png", data=b"a")
+        b = self._file("pine", "textures", "rock_R.png", data=b"b")
+        held = {}
+        self._claim(held, a)
+        self.assertEqual(self._claim(held, b), "pine_rock_ORM.png")
+
+    def test_a_copy_of_the_same_file_is_the_same_file(self):
+        a = self._file("oak", "rock_R.png", data=b"same")
+        b = self._file("pine", "rock_R.png", data=b"same")
+        held = {}
+        self._claim(held, a)
+        self.assertEqual(self._claim(held, b), "rock_ORM.png")
+
+    def test_a_copy_of_a_labeled_file_takes_its_label(self):
+        """The same content is one name even where the folder that tells it
+        from the plain name's holder is another. Added: 2026-12-09"""
+        a = self._file("oak", "rock_R.png", data=b"a")
+        b = self._file("Worn", "rock_R.png", data=b"b")
+        copy_of_b = self._file("birch", "rock_R.png", data=b"b")
+        held = {}
+        self._claim(held, a)
+        self.assertEqual(self._claim(held, b), "Worn_rock_ORM.png")
+        self.assertEqual(self._claim(held, copy_of_b), "Worn_rock_ORM.png")
+
+    def test_no_folder_to_tell_them_apart_is_a_number(self):
+        files = [self._file("maps", f"rock_{n}.png", data=n.encode()) for n in ("a", "b", "c")]
+        held = {}
+        self.assertEqual(
+            [self._claim(held, f) for f in files],
+            ["rock_ORM.png", "2_rock_ORM.png", "3_rock_ORM.png"],
+        )
+
+    def test_a_folders_name_is_written_as_a_file_names_part(self):
+        a = self._file("a", "rock_ORM.png", data=b"a")
+        b = self._file("b #1 (v1.2)", "rock_ORM.png", data=b"b")
+        held = {}
+        names = [os.path.basename(FileDependencies.claim_path(os.path.join(self.tmp, "out", "rock_ORM.png"), [f], held)) for f in (a, b)]
+        self.assertEqual(names, ["rock_ORM.png", "b_1_v1_2_rock_ORM.png"])
+
+    def test_a_file_that_is_read_holds_its_own_name(self):
+        ours, theirs = self._file("a", "rock_N.png", data=b"a"), self._file("out", "rock_N.png", data=b"b")
+        held = FileDependencies.holding([theirs])
+        claim = FileDependencies.claim_path
+        self.assertEqual(os.path.basename(claim(theirs, [ours], held)), "a_rock_N.png")
+        self.assertEqual(claim(theirs, [theirs], held), theirs)
+
+    def test_names_compare_without_case_and_folders_hold_their_own(self):
+        a = self._file("oak", "rock_R.png", data=b"a")
+        b = self._file("pine", "rock_R.png", data=b"b")
+        held = {}
+        self._claim(held, a)
+        self.assertEqual(self._claim(held, b, name="Rock_ORM.png"), "pine_Rock_ORM.png")
+        other = FileDependencies.claim_path(os.path.join(self.tmp, "other", "rock_ORM.png"), [b], held)
+        self.assertEqual(os.path.basename(other), "rock_ORM.png")
+
+
+class TestStageApart(_FilesCase):
+    """What a delivered file's reader knows by its name alone needs one of its
+    own: two different maps of one name were one file in it (2026-12-07)."""
+
+    def test_a_different_file_of_a_held_name_is_copied_under_another(self):
+        a = self._file("oak", "rock_N.png", data=b"a")
+        b = self._file("pine", "rock_N.png", data=b"b")
+        copy_of_a = self._file("birch", "rock_N.png", data=b"a")
+        other = self._file("pine", "rock_R.png", data=b"r")
+        folder = os.path.join(self.tmp, "staged")
+        staged = FileDependencies.stage_apart([a, b, copy_of_a, other], lambda: folder)
+        self.assertEqual({k: os.path.basename(v) for k, v in staged.items()}, {b: "pine_rock_N.png"})
+        with open(staged[b], "rb") as fh:
+            self.assertEqual(fh.read(), b"b")
+
+    def test_two_containers_of_one_name_are_two_files(self):
+        """A later step may give both the same container."""
+        a = self._file("maps", "rock_N.png", data=b"a")
+        b = self._file("maps", "rock_N.tga", data=b"b")
+        staged = FileDependencies.stage_apart([a, b], self._dir("staged"))
+        self.assertEqual([os.path.basename(p) for p in staged.values()], ["2_rock_N.tga"])
+
+    def test_names_of_their_own_make_no_folder(self):
+        files = [self._file("maps", "a.png"), self._file("maps", "b.png")]
+        self.assertEqual(FileDependencies.stage_apart(files, lambda: self.fail("asked")), {})
+
+
 class TestRemoveSuperseded(_FilesCase):
     """What a re-bake may set aside: the files its owners read before, once
     nothing reads them. Every keep rule is a reader the move would strand.

@@ -25,6 +25,7 @@ if TYPE_CHECKING:
     from PIL import Image
 
 # From this package:
+from pythontk.file_utils.file_dependencies import FileDependencies
 from pythontk.img_utils._img_utils import ImgUtils
 from pythontk.core_utils.engines.textures.map_registry import MapRegistry
 from pythontk.core_utils.engines.textures.output_template import OutputTemplates
@@ -81,6 +82,12 @@ class TextureProcessor:
     logger: Any = None
     used_maps: set = field(default_factory=set)
     created_files: set = field(default_factory=set)
+    # The set's files, and what every set of one run shares: the output paths
+    # claimed (``FileDependencies.claim_path``) and the file written at each.
+    sources: Tuple[str, ...] = ()
+    held: Dict[str, Tuple[str, ...]] = field(default_factory=dict)
+    made: Dict[str, str] = field(default_factory=dict)
+    _claimed: Dict[str, str] = field(default_factory=dict)
     _image_cache: dict = field(default_factory=dict)
 
     def output_path_for(self, map_type: str, ext: Optional[str] = None) -> str:
@@ -111,6 +118,32 @@ class TextureProcessor:
             f"{self.base_name}_{map_type.lstrip('_')}{self.tile_token}.{ext}",
         )
 
+    def _claim_output(self, path: str, made_from: List[Any]) -> str:
+        """*path*, or a name of this set's own where another set of the run
+        holds it for a map made from other files (two materials' maps of one
+        name, from two folders). A map derived in memory names no file, so it
+        is told apart by the whole set's. The set's own map written again keeps
+        its path, and so does one of its own inputs
+        (:meth:`_guard_input_overwrite`)."""
+        if path not in self._claimed and self._file_key(path) in {
+            self._file_key(source) for source in self.sources
+        }:
+            self._claimed[path] = path
+        if path not in self._claimed:
+            files = [source for source in made_from if source is not None]
+            if not all(isinstance(source, str) for source in files):
+                files = list(self.sources)
+            self._claimed[path] = (
+                FileDependencies.claim_path(path, files, self.held) if files else path
+            )
+        return self._claimed[path]
+
+    @staticmethod
+    def _file_key(path: str) -> str:
+        """*path* as the file system tells files apart: one key for one file,
+        in any spelling it takes (its case, where it folds case)."""
+        return os.path.normcase(os.path.abspath(path))
+
     def _guard_input_overwrite(self, output_path: str) -> Optional[str]:
         """Redirect a DERIVED write that would land on one of the inputs.
 
@@ -138,11 +171,11 @@ class TextureProcessor:
             reports rather than writing over the source anyway.
         """
         sources = {
-            os.path.abspath(v)
+            self._file_key(v)
             for v in self.inventory.values()
             if isinstance(v, str) and v
         }
-        if os.path.abspath(output_path) not in sources:
+        if self._file_key(output_path) not in sources:
             return output_path
 
         folder = os.path.join(os.path.dirname(output_path), DERIVED_SUBDIR)
@@ -211,7 +244,7 @@ class TextureProcessor:
         source of a type declaring "RGB" is flattened -- a cutout packed into
         a `Base_Color` never reaches any shader. Flattening is defensible:
         a base-color alpha is TRANSPARENCY in glTF/Unreal/Painter and
-        SMOOTHNESS under Unity's Standard shader, so no reclassification is
+        SMOOTHNESS under an engine's Standard shader, so no reclassification is
         right for every consumer of this registry. Doing it in SILENCE is
         not, and `ImgUtils.dropped_channels` already existed to say so.
 
@@ -305,6 +338,11 @@ class TextureProcessor:
 
         # Generate output path (same convention output_path_for exposes)
         output_path = self.output_path_for(suffix, ext)
+        again = output_path in self._claimed
+        output_path = claimed = self._claim_output(output_path, source_images or [image])
+        made = None if again else self.made.get(claimed)
+        if made and os.path.exists(made):
+            return made  # another set's, of the same files
 
         # Check for dry run
         if self.config.get("dry_run", False):
@@ -468,6 +506,7 @@ class TextureProcessor:
                         except shutil.SameFileError:
                             pass  # Source and dest are the same file
                     self.created_files.add(output_path)
+                    self.made[claimed] = output_path
                     return output_path
                 else:
                     # Extensions differ, must re-encode
@@ -546,6 +585,7 @@ class TextureProcessor:
             )
 
         self.created_files.add(output_path)
+        self.made[claimed] = output_path
         return output_path
 
     def resolve_map(

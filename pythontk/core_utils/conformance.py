@@ -3,7 +3,7 @@
 """The conformance registry: golden-case documents for every ported model.
 
 A model that runs outside Python -- ported to the WebXR runtime's JavaScript
-or unitytk's C# -- is only as good as the cases that pin each port to the
+or an engine package's C# -- is only as good as the cases that pin each port to the
 Python reference. Every such model has a *provider* whose
 ``cases(seed=0, **options)`` returns one JSON-able document,
 ``{"tolerance": {quantity: bound}, "cases": [...], ...}``, generated from the
@@ -50,6 +50,11 @@ class Conformance:
         "spot_placement": (
             "pythontk.geo_utils.spot_placement",
             "SpotPlacementConformance",
+        ),
+        # The format's name fold (str.lower): its mapping and the final sigma.
+        "name_fold": (
+            "pythontk.core_utils.engines.scene_export._name_fold_conformance",
+            "NameFoldConformance",
         ),
     }
 

@@ -14,6 +14,8 @@ is read through and hands that job's calls to:
   ``verify_glb``
 - ``_media``       -- what every record whose files ride a GLB shares: its
   entries resolved to the file's nodes, its files carried as bufferViews
+- ``_lights``      -- an FBX's lights by one convention, and a GLB's converted
+  from them
 - ``_lightmaps``   -- a host DCC's committed bake, bound for the web viewer
 - ``_highlights``  -- the bake's lights drawn into copies of its reflection
   probe, for the GLB and its FBX twin
@@ -26,6 +28,7 @@ is read through and hands that job's calls to:
   materials, read into the record's families) applied to a GLB
 - ``_textures``    -- the web-delivery texture pass and its policy
 - ``_images``      -- image embedding, de-duplication and pruning
+- ``_units``       -- a written GLB's length unit, changed at its roots
 - ``_gltf2fbx``    -- the reverse direction with no DCC: glTF -> FBX and its
   manifest (:meth:`~MeshConvert.gltf_to_fbx`), on its builder ``_GltfToFbx``
 - ``_usd2glb``     -- USD -> GLB with no DCC (:meth:`~MeshConvert.usd_to_glb`),
@@ -82,11 +85,13 @@ from pythontk.file_utils.mesh_convert._gltf2fbx import (
 from pythontk.file_utils.mesh_convert._highlights import _Highlights
 from pythontk.file_utils.mesh_convert._images import _Images
 from pythontk.file_utils.mesh_convert._lightmaps import _Lightmaps
+from pythontk.file_utils.mesh_convert._lights import _Lights
 from pythontk.file_utils.mesh_convert._materials import _Materials
 from pythontk.file_utils.mesh_convert._media import _Media
 from pythontk.file_utils.mesh_convert._shadow_rigs import _ShadowRigs
 from pythontk.file_utils.mesh_convert._sidecar import _Sidecar
 from pythontk.file_utils.mesh_convert._textures import _Textures
+from pythontk.file_utils.mesh_convert._units import _Units
 from pythontk.file_utils.mesh_convert._visibility import _Visibility
 from pythontk.file_utils.mesh_convert.glb.edit import GlbEdit, GlbTarget
 
@@ -136,6 +141,7 @@ class MeshConvert(HelpMixin):
     _sidecar = ClassProperty(_Sidecar)
     _media = ClassProperty(_Media)
     _lightmaps = ClassProperty(_Lightmaps)
+    _lights = ClassProperty(_Lights)
     _highlights = ClassProperty(_Highlights)
     _shadow_rigs = ClassProperty(_ShadowRigs)
     _articulation = ClassProperty(_Articulation)
@@ -145,6 +151,7 @@ class MeshConvert(HelpMixin):
     _fbx_materials = ClassProperty(_FbxMaterials)
     _textures = ClassProperty(_Textures)
     _images = ClassProperty(_Images)
+    _units = ClassProperty(_Units)
 
     @classmethod
     def open_glb(cls, glb: GlbTarget):
@@ -182,7 +189,7 @@ class MeshConvert(HelpMixin):
         """The passes a written FBX deliverable takes, so it reads as its GLB twin does.
 
         The one sequence every host's FBX hand-off runs (the Scene Exporters,
-        the Unity bridges), on the written file and after the GLB built from
+        the engine bridges), on the written file and after the GLB built from
         it, whose copies it can share:
 
         1. :meth:`embed_fbx_highlight_probes` -- the export's *lights* drawn
@@ -203,10 +210,11 @@ class MeshConvert(HelpMixin):
         6. :meth:`FbxMedia.state_presence` -- each object's ``Visibility``, the
            one property every FBX reader plays, shows it while the
            ``render_effects`` record does;
-        7. :meth:`FbxMedia.drop_redundant_properties` -- each baked object's
-           ``lightmapInfo`` marker, which its ``lightmaps`` entry
-           states whole, and the carrier's empty channels: the file states
-           each thing once;
+        7. :meth:`FbxMedia.drop_redundant_properties` -- each node stamp a
+           record states whole (``_Sidecar.RESTATED_PROPERTIES``: a baked
+           object's ``lightmapInfo``, its ``lightmaps`` entry; a rig's
+           ``articulatedRigData``, its ``articulation`` record) and the
+           carrier's empty channels: the file states each thing once;
         8. :meth:`_Sidecar._finish_fbx_handoff` -- the handoff stated again from the
            records as the passes left them (the copies change what the
            lightmaps row says);
@@ -317,7 +325,7 @@ class MeshConvert(HelpMixin):
             (
                 "redundant",
                 lambda: FbxMedia.drop_redundant_properties(
-                    fbx, markers=(cls.LIGHTMAP_INFO_KEY,)
+                    fbx, markers=sorted(_Sidecar.RESTATED_PROPERTIES)
                 ),
             ),
             ("handoff", lambda: cls._sidecar._finish_fbx_handoff(fbx)),
@@ -461,7 +469,7 @@ class MeshConvert(HelpMixin):
         report: Optional[Dict[str, Any]] = None,
         hdr_codec: Any = None,
         lights: Optional[Sequence[Mapping[str, Any]]] = None,
-        strip_lights: bool = True,
+        strip_lights: bool = False,
         track_files: Optional[Callable[[List[str]], Iterable[Tuple[str, str]]]] = None,
     ) -> str:
         """Convert an FBX file to a binary glTF 2.0 (GLB) file.
@@ -532,13 +540,13 @@ class MeshConvert(HelpMixin):
                            takes them), forwarded to :meth:`apply_glb_lightmaps`:
                            drawn into the probe and its copies where the FBX's
                            record names a probe not drawn yet.
-            strip_lights:  Leave out every ``KHR_lights_punctual`` light, and
-                           the channels animating one, each node kept
-                           (:meth:`strip_glb_baked_lights`): a delivery GLB
-                           states no light (the default; every exporter's and
-                           :class:`GlbPipeline`'s build). ``False`` keeps the
-                           converter's lights, for a general conversion that
-                           is no delivery.
+            strip_lights:  Leave every light out of this GLB, and the
+                           channels animating one, each node kept
+                           (:meth:`strip_glb_baked_lights`). Off by default:
+                           a GLB carries the lights its FBX was exported
+                           with, as glTF means them
+                           (:meth:`state_glb_lights`), and an export that
+                           wants none exports none.
             track_files:   The host's resolver of the sounds the ``audio``
                            record's cues play (``AudioUtils.track_files``:
                            track ids in, ``(track id + extension, path)``
@@ -565,11 +573,13 @@ class MeshConvert(HelpMixin):
                            -- what the manifest wanted of THIS file against
                            what bound) and ``"data_export"`` (the channel keys
                            the overlay replaced; set when one was given),
-                           ``"lights_left_out"`` (the nodes whose light the
-                           GLB does not carry, :meth:`strip_glb_baked_lights`:
-                           the caller names them, :attr:`LIGHTS_LEFT_OUT`;
-                           without a report this call does; empty with
-                           *strip_lights* off), ``"sounds"`` (what
+                           ``"lights_left_out"`` (the lights the GLB does
+                           not carry: those glTF cannot state and those
+                           of a source that could not be read,
+                           :meth:`state_glb_lights`, which the caller names,
+                           :attr:`LIGHTS_LEFT_OUT`, and without a report
+                           this call does; with *strip_lights*, every
+                           light's node), ``"sounds"`` (what
                            :meth:`embed_glb_sounds` returns) and
                            ``"timings"`` -- seconds spent in ``"fbx2gltf"``
                            (staging the input, the converter, placing its
@@ -813,8 +823,10 @@ class MeshConvert(HelpMixin):
         a repeat, and a record of another file: the note it held describes
         the FBX. Run last, once every pass has read them.
 
-        Removes every record of a carrier node and the marker from every
-        other node, and the converter's own notes with them -- what a host
+        Removes every record of a carrier node and, from every other node,
+        each stamp a record states whole (``_Sidecar.RESTATED_PROPERTIES``:
+        the bake marker, a rig's ``articulatedRigData``), and the
+        converter's own notes with them -- what a host
         writes on every node of its own accord (:attr:`HOST_PROPERTIES`) and
         FBX2glTF's flags beside the user properties and a material's
         ``fromFBX`` (its shading model and ``isTruePBR``): nothing reads them
@@ -1135,24 +1147,177 @@ class MeshConvert(HelpMixin):
         """
         return cls._lightmaps.lit_nodes(gltf)
 
-    #: How a GLB build names the lights it left out, once per file
-    #: (``{names}``): :meth:`fbx_to_glb` in its report, else its log.
-    LIGHTS_LEFT_OUT = _Lightmaps.LIGHTS_LEFT_OUT
+    #: How a GLB build names the lights its format cannot state, once per
+    #: file (``{names}``): :meth:`fbx_to_glb` in its report, else its log.
+    LIGHTS_LEFT_OUT = _Lights.LEFT_OUT
+    #: How a delivered FBX states a light, in one statement.
+    FBX_LIGHT_CONVENTION = _Lights.FBX_CONVENTION
+
+    @classmethod
+    def state_glb_lights(cls, glb: GlbTarget, fbx: str) -> List[str]:
+        """Make the lights of a GLB converted from the FBX *fbx* glTF's own,
+        and name the FBX's lights glTF cannot state.
+
+        A light is stated once (``ptk.LightStatement``) and each format's
+        writer converts from it, as each converts a length to its file's
+        unit: an FBX by :attr:`FBX_LIGHT_CONVENTION`, a GLB in
+        ``KHR_lights_punctual``'s lux and candela. The FBX converter copies
+        an FBX light's numbers as they are, so this pass converts them: a
+        point's or a spot's intensity by the FBX's unit, a spot's whole cone
+        angles to half angles, and the light onto a child of its node
+        (``<node>_light``) turned from the FBX's -Y to glTF's -Z, the node
+        itself untouched. Run once, on the converter's output
+        (:meth:`fbx_to_glb` does).
+
+        Parameters:
+            glb: The GLB, a path or an open edit.
+            fbx: The binary FBX it was converted from; read only when it or
+                the GLB holds a light.
+
+        Returns:
+            The names of the FBX's lights with a surface (an area light)
+            and of negative intensity, which no GLB carries (the second
+            taken out of it): said by the caller, once per file
+            (:attr:`LIGHTS_LEFT_OUT`).
+        """
+        return cls._lights.state_glb_lights(glb, fbx)
+
+    @classmethod
+    def state_written_glb_lights(
+        cls,
+        glb: GlbTarget,
+        entries: Sequence[Mapping[str, Any]],
+        meters_per_unit: float = 1.0,
+        logger: Optional[logging.Logger] = None,
+    ) -> Dict[str, List[str]]:
+        """Set each light of a GLB a host's own glTF writer wrote from its
+        statement, so it holds the light the GLB converted from the FBX of
+        the same scene holds (:meth:`state_glb_lights`). Run on the written
+        file, before anything reads it; the scene is not touched.
+
+        Such a writer puts each light on its own node, turned so its -Z is
+        the light's, in its own numbers (measured 2026-12-08 on one host's: by
+        default 683 times the statement's candela and lux, a color
+        temperature unfolded past glTF's range, a spot with no soft edge at
+        an inner angle equal to its outer one). So each light becomes its
+        statement's punctual light (``ptk.LightStatement.punctual``) on a
+        ``<node>_light`` child turned to glTF's -Z, as every delivery's GLB
+        holds one: the node's own frame is turned to shine along its -Y, as an
+        FBX's light node does, its children, rest pose and keys turned back so
+        nothing moves (a cubic spline's tangents with its values). A spot's
+        inner angle stays its writer's where the statement leaves the edge to
+        the host, as in an FBX. What the statement does not state (a range)
+        is not kept, and the light is named, as :meth:`gltf_to_fbx` names it.
+
+        A node a statement joins holds its writer's light, whatever it is
+        named; nodes sharing the statement's name are one name, each stated.
+        All or nothing per light: a light with a surface or one that takes
+        light away (glTF states neither), a light no statement joins, and
+        one whose node cannot be turned without moving what it holds or
+        plays (a mesh on it, a pointer channel into it or a child, keys that
+        are not floats) ships no light, never its writer's numbers, and is
+        named once, by its reason; a value its writer animated is stated at
+        rest, and named. A light no statement joins on its node's own
+        ``<node>_light`` child (this pass's, or an FBX-built GLB's) is passed
+        over unsaid, so a second run changes nothing.
+
+        Parameters:
+            glb: The GLB, a path or an open edit.
+            entries: ``ptk.LightTransfer.entry`` per light: its node's path,
+                root to node, and its statement. A hidden light ships none.
+            meters_per_unit: The meters one of the file's lengths is: 1 by
+                glTF's definition, the scene's unit for a writer that writes a
+                scene unit as a meter whatever it is. A point's or a spot's
+                candela are divided by its square, so it lights the file's
+                geometry as the statement lights the scene.
+            logger: Where each light left out, stated at rest or stated
+                with no range is named, one line a reason; this package's
+                otherwise.
+
+        Returns:
+            ``{"stated", "left_out", "animated"}``: the names of the nodes
+            whose light was stated; of those that ship none, by reason
+            (``_Lights.WRITTEN_LEFT``'s order); and of those stated at rest.
+
+        Raises:
+            ValueError: A light's keys must be turned and the file's buffer
+                is external; the GLB is left as it was.
+        """
+        return cls._lights.state_written_glb_lights(glb, entries, meters_per_unit, logger)
+
+    @classmethod
+    def state_fbx_lights(
+        cls,
+        fbx: str,
+        entries: Sequence[Mapping[str, Any]],
+        logger: Optional[logging.Logger] = None,
+    ) -> Dict[str, List[str]]:
+        """Set each light of a written FBX from its statement, by
+        :attr:`FBX_LIGHT_CONVENTION`, so every reader of the file and the GLB
+        converted from it (:meth:`state_glb_lights`) show the light the USD of
+        the same scene states. Run on the written file, before anything reads
+        it; the scene is not touched.
+
+        For a host whose FBX writer does not follow the convention, in whole
+        or in part (measured 2026-12-08: one host's writer states a point
+        light as its watts times 100, which a reader that takes the file's
+        unit into account shows about 800 times too dim on a centimeter
+        file; another's states a plain light's intensity by it, but ignores
+        a renderer's exposure and color temperature and writes no ``Color``
+        or ``DecayType`` row). A spot's inner angle is set only where the
+        statement states its edge (``shaping:cone:softness``).
+
+        Parameters:
+            fbx: The binary FBX, rewritten in place.
+            entries: ``ptk.LightTransfer.entry`` per light: its node's path
+                in the file, root to node, and its statement. A hidden light
+                is left as written.
+            logger: Where each light left as written is named, once a
+                reason; this package's otherwise.
+
+        Returns:
+            ``{"stated", "unstated", "ambiguous", "animated"}`` -- the lights
+            set, each by its path (``"|grp|Lamp"``); those left as written
+            because their statement has no punctual form (a light with a
+            surface: an FBX states no unit for one); those that join no
+            light because several of the file's hold their path or else
+            their name, which are left as written (a tie is never guessed);
+            and those left as written because the file animates them
+            (``FbxMedia.state_lights``). A file that is no binary FBX (an
+            ASCII write) is left alone.
+        """
+        return cls._lights.state_fbx_lights(fbx, entries, logger)
+
+    @classmethod
+    def fbx_light_values(
+        cls, light: Mapping[str, Any], meters_per_unit: float, shadows: bool = True
+    ) -> Dict[str, Any]:
+        """The FBX properties of a punctual light on a file whose length unit
+        is *meters_per_unit* (:attr:`FBX_LIGHT_CONVENTION`).
+
+        Parameters:
+            light: A punctual light (``ptk.LightStatement.punctual``).
+            meters_per_unit: The file's length unit in meters (a centimeter
+                file: 0.01).
+            shadows: Whether it casts shadows.
+
+        Returns:
+            ``LightType``, ``Color``, ``Intensity``, ``DecayType`` and
+            ``CastShadows``; a spot's ``InnerAngle`` and ``OuterAngle`` too.
+        """
+        return cls._lights.fbx_values(light, meters_per_unit, shadows)
 
     @classmethod
     def strip_glb_baked_lights(cls, glb: GlbTarget) -> List[str]:
         """Drop every ``KHR_lights_punctual`` light from a GLB, the channels
         animating them with them; the nodes stay.
 
-        A delivery GLB states no light (the scene data design's decision):
-        the extension would state each light a second time, in the
-        exporter's units, with no area light, exposure or color temperature,
-        and nothing reads it -- the viewer lights by the lightmaps, Unity
-        reads the FBX's native lights. A lightmapped file's light also lands
-        on its own bake, without a shadow: twelve bake spots reached a moody
-        room's GLB through a saved FBX preset with lights on, and the floor
-        under the table read 3x its baked value in WebXR (2026-10-16). Said
-        by the caller, once per file (:attr:`LIGHTS_LEFT_OUT`).
+        A caller's own choice, never a conversion's: a file carries the
+        lights it was exported with (:meth:`state_glb_lights`), and an export
+        that wants none exports none. A reader that lights a baked scene by
+        its lightmaps leaves the file's own lights off over the bake (the
+        WebXR viewer does), so a light that ships beside its bake is not
+        counted twice.
 
         Returns:
             The names of the nodes that carried a light, in file order.
@@ -1581,6 +1746,37 @@ class MeshConvert(HelpMixin):
             carries none in the current schema.
         """
         return cls._shadow_rigs.apply_glb_shadows(glb, search_dirs=search_dirs)
+
+    # ------------------------------------- _units.py: a written GLB's length unit
+
+    @classmethod
+    def scale_glb_roots(cls, glb: GlbTarget, factor: float) -> int:
+        """Change a written GLB's length unit by *factor*, as the FBX route's
+        writer puts a scene's unit on the export's root: each root node (one
+        no node lists as a child) and each key of a channel that moves or
+        scales one, times *factor*; everything under a root rides it.
+
+        For a writer that writes one unit of its scene as glTF's meter
+        whatever that unit is: *factor* is the meters one of the scene's
+        units is over those the writer wrote it as. A light's values ignore
+        its node's scale (``KHR_lights_punctual``), so the caller states them
+        in meters; a camera's view takes its node's rotation and translation
+        alone (glTF 2.0, "View Matrix"). A channel through
+        ``KHR_animation_pointer`` is not read.
+
+        Parameters:
+            glb: ``.glb`` path (modified in place) or an open :class:`GlbEdit`.
+            factor: The scale, applied about the origin; 1 leaves the file
+                as written.
+
+        Returns:
+            How many roots were scaled (0: none).
+
+        Raises:
+            ValueError: A root's keys the pass cannot rewrite (an external,
+                interleaved or non-float buffer); nothing is written.
+        """
+        return cls._units.scale_glb_roots(glb, factor)
 
     # ------------------------------ _articulation.py: the articulation record
 
@@ -2142,7 +2338,7 @@ class MeshConvert(HelpMixin):
             The material carries an ORM binding that the envelope never
             described, so nothing in this pipeline checked its channel
             semantics. This is the case a whiteness test cannot see: a mask map
-            packed for another engine (Unity's MaskMap is R=Metallic,
+            packed for another engine (an HDRP MaskMap is R=Metallic,
             G=Occlusion, B=Detail) that reaches the GLB unrepaired is read as
             ORM and misinterpreted channel for channel, while looking like
             perfectly ordinary image data. Reported only when the caller says
@@ -2313,6 +2509,7 @@ class MeshConvert(HelpMixin):
 
     WEB_DELIVERY_MAX_SIZE = _Textures.WEB_DELIVERY_MAX_SIZE
     WEB_DELIVERY_FORMAT = _Textures.WEB_DELIVERY_FORMAT
+    ORIGINAL_IMAGE_FORMAT = _Textures.ORIGINAL_IMAGE_FORMAT
     WEB_DELIVERY_KTX2_FALLBACK = _Textures.WEB_DELIVERY_KTX2_FALLBACK
     WEB_DELIVERY_SECONDARY_MAX_SIZE = _Textures.WEB_DELIVERY_SECONDARY_MAX_SIZE
     WEB_DELIVERY_UASTC_RDO = _Textures.WEB_DELIVERY_UASTC_RDO
@@ -2442,6 +2639,13 @@ class MeshConvert(HelpMixin):
         resample". An artist approves the first and hands a developer the
         second; nothing in either log says they differ.
 
+        The container this policy names is a web push's. A file delivered to
+        any pipeline starts instead at :attr:`ORIGINAL_IMAGE_FORMAT` (the Scene
+        Exporter's Original): measured 2026-12-08, a stock glTF importer
+        without WebP reads no texture of a GLB delivered in this policy's, so
+        the untouched export keeps glTF's own PNG and JPEG and the row, shown
+        in both panels, says which a GLB took.
+
         Every parameter distinguishes *unspecified* from *chosen*: ``None``
         takes the policy, and any other value -- ``0`` for "keep every pixel"
         included -- is the caller's decision. That matters because the callers
@@ -2463,7 +2667,8 @@ class MeshConvert(HelpMixin):
                 file extension (``"jpg"``, the vocabulary of the Scene
                 Exporter's Texture File Type row) -- returned as the id
                 :meth:`optimize_glb_textures` needs. ``None``/empty takes
-                :attr:`WEB_DELIVERY_FORMAT`.
+                :attr:`WEB_DELIVERY_FORMAT`; :attr:`ORIGINAL_IMAGE_FORMAT`
+                names none, each image keeping its own.
             max_size: Longest-edge ceiling in pixels; ``None`` takes
                 :attr:`WEB_DELIVERY_MAX_SIZE`, ``0`` skips resizing.
             ktx2_fallback: Whether each KTX2 image also carries a PNG/JPEG
@@ -2519,7 +2724,12 @@ class MeshConvert(HelpMixin):
         conversions stay byte-stable.
 
         Every embedded image (bufferView-backed or data URI) is decoded,
-        resized so its longest edge is *max_size*, and re-encoded. WebP is the
+        resized so its longest edge is *max_size*, and re-encoded.
+        ``image_format="ORIGINAL"`` (:attr:`ORIGINAL_IMAGE_FORMAT`) names no
+        container: each image keeps the one it has, so a GLB made from a scene
+        stays in glTF's own PNG and JPEG, which every reader opens. An image a
+        ceiling resamples is re-encoded in its own container (one a GLB cannot
+        carry becomes PNG), and one within the ceiling keeps its bytes. WebP is the
         default, and because nothing core-readable survives that pass (the
         image IS the WebP), ``EXT_texture_webp`` lands in ``extensionsRequired``
         -- the file says it needs a WebP-capable reader instead of handing a
@@ -2584,7 +2794,7 @@ class MeshConvert(HelpMixin):
           resized PNG/JPEG twin per converted image, bound as the texture's
           plain ``source`` -- the escape hatch the spec defines -- so the
           extension stays in ``extensionsUsed`` and a stock glTF importer
-          (Blender, Unreal, Unity) still opens the file. That premium is a
+          (a DCC's, an engine's) still opens the file. That premium is a
           second copy, not a modest one: UASTC-class images (normals,
           metallic-roughness/occlusion) fall back to PNG, about the size of
           their KTX2, and ETC1S color to JPEG at *quality* (PNG when it
@@ -2605,8 +2815,8 @@ class MeshConvert(HelpMixin):
         Parameters:
             glb: Path to a .glb, modified in place, or an open session.
             max_size: Longest edge kept after resize. 0/None skips resizing.
-            image_format: ``"WEBP"`` (default), ``"KTX2"``, or any PIL-writable
-                format.
+            image_format: ``"WEBP"`` (default), ``"KTX2"``, ``"ORIGINAL"``
+                (each image its own) or any PIL-writable format.
             quality: Lossy quality for WEBP/JPEG, and the ETC1S quality dial in
                 KTX2 mode (UASTC's tier is fixed by the encoder). Also the
                 JPEG quality of KTX2-mode fallback images.
@@ -2896,10 +3106,15 @@ class MeshConvert(HelpMixin):
         (:attr:`DEFAULT_CLIP_NAME`): transforms, skeletons and blend shapes.
         Cameras are carried, each ``userProperties:`` value as its node's
         ``extras``, and a delivered package's records, sounds and maps as its
-        FBX's GLB carries them (the passes :meth:`fbx_to_glb` runs). Not
-        carried, and said once per file: lights (each by its path), point
+        FBX's GLB carries them (the passes :meth:`fbx_to_glb` runs). Each
+        light is glTF's ``KHR_lights_punctual`` light by the one rule
+        (``LightStatement.punctual``), held as the GLB converted from the
+        scene's FBX holds it: on a ``<node>_light`` child turned from its
+        node's -Y to glTF's -Z. A light glTF has no form for (one with a
+        surface, a dome, one of negative intensity) is named, once per file, by its path
+        (:attr:`LIGHTS_LEFT_OUT`). Not carried, and said once per file: point
         instancers, shapes that are no mesh, subdivision, and a value that
-        changes over time any other way.
+        changes over time any other way (a light's too).
         Needs ``pxr`` (``pythontk[usd]``, or a host's own).
 
         Parameters:

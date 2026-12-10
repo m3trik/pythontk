@@ -244,6 +244,132 @@ class FileDependencies(LoggingMixin):
         ).replace("\\", "/")
 
     @classmethod
+    def claim_path(
+        cls, path: str, sources: Iterable[str], held: Dict[str, Tuple[str, ...]]
+    ) -> str:
+        """The path a file made from *sources* takes: one name, one content.
+
+        *path* itself, unless *held* gives it to a file made from other
+        content. Then the same name behind the folder that tells the two
+        sources apart (``worn_rock_ORM.png`` for the ``rock_ORM.png`` made from
+        ``worn/``), or behind a number where no folder does: ahead of the
+        name, so what reads a map's type off its end still does. Where two
+        files headed for one folder came from folders of their own, the plain
+        name gives the second one the first one's pixels.
+
+        Parameters:
+            path: The path wanted.
+            sources: The files it is made from, each in its place (a pack's by
+                role); itself, for a file that is copied.
+            held: The batch's claims, updated in place: ``{path: sources}``.
+                One dict threads a whole batch together. The first to ask
+                keeps the plain name, so ask in a stable order.
+
+        Returns:
+            The path, in *path*'s folder. The same one for the same content,
+            whoever asks and however often (:meth:`same_content`): a copy of
+            content already claimed behind a label takes that label, not one
+            its own folder would give it.
+        """
+        sources = tuple(sources)
+        folder, name = os.path.split(path)
+        holder = held.get(os.path.abspath(path).lower())
+        if holder is not None and not cls._alike(holder, sources):
+            within, labeled = os.path.abspath(folder).lower(), "_" + name.lower()
+            sources = next(
+                (
+                    claimed
+                    for key, claimed in held.items()
+                    if os.path.dirname(key) == within and key.endswith(labeled) and cls._alike(claimed, sources)
+                ),
+                sources,
+            )
+        label, number, apart = "", 1, None
+        while True:
+            candidate = os.path.join(folder, f"{label}{name}")
+            holder = held.setdefault(os.path.abspath(candidate).lower(), sources)
+            if cls._alike(holder, sources):
+                return candidate
+            if apart is None:
+                apart = cls.folder_apart(sources, holder)
+                if apart:
+                    label = f"{apart}_"
+                    continue
+            number += 1
+            label = f"{apart}_{number}_" if apart else f"{number}_"
+
+    @classmethod
+    def _alike(cls, held: Sequence[str], sources: Sequence[str]) -> bool:
+        """Whether a claim's *held* sources and *sources* make one content, place by place."""
+        return tuple(held) == tuple(sources) or (
+            len(held) == len(sources) and all(a == b or cls.same_content(a, b) for a, b in zip(held, sources))
+        )
+
+    @staticmethod
+    def holding(paths: Iterable[str]) -> Dict[str, Tuple[str, ...]]:
+        """The claims (:meth:`claim_path`'s *held*) of files that stand: each of
+        *paths* keeps its own, so a batch given them writes over none."""
+        return {os.path.abspath(path).lower(): (path,) for path in paths}
+
+    @classmethod
+    def stage_apart(
+        cls, paths: Iterable[str], folder: Union[str, Callable[[], str]]
+    ) -> Dict[str, str]:
+        """Copy each file whose name a different file of the batch holds, under
+        a name of its own (:meth:`claim_path`).
+
+        For a deliverable that knows its files by name alone. Names are told
+        apart without their extension, since a later step may give two files
+        one container. Files already in scratch (:class:`TempArtifacts`) keep
+        their names first, then by path: every run names a batch alike, and
+        never after a scratch folder.
+
+        Parameters:
+            paths: The batch's files; one that is not on disk is left out.
+            folder: Where the copies go, made when there is one to make: the
+                path, or a callable that gives it, asked only then.
+
+        Returns:
+            ``{path: its copy}``; a file that keeps its name is not in it.
+        """
+        from pythontk.file_utils.temp_artifacts import TempArtifacts
+
+        held: Dict[str, Tuple[str, ...]] = {}
+        staged: Dict[str, str] = {}
+        for path in sorted(paths, key=lambda p: (not TempArtifacts.contains(p), p)):
+            if not os.path.isfile(path):
+                continue
+            stem, ext = os.path.splitext(os.path.basename(path))
+            name = cls.claim_path(stem, [path], held)
+            if name == stem:
+                continue
+            if callable(folder):
+                folder = folder()
+            os.makedirs(folder, exist_ok=True)
+            staged[path] = shutil.copy2(path, os.path.join(folder, f"{name}{ext}"))
+        return staged
+
+    @staticmethod
+    def folder_apart(sources: Sequence[str], others: Sequence[str]) -> str:
+        """The folder name that tells *sources* from *others*, as a part of a
+        file name: of the first pair in two folders, the nearest one that
+        differs, what is no letter, digit or hyphen an underscore; ``""`` for
+        none."""
+
+        def folders(path: str) -> List[str]:
+            _drive, tail = os.path.splitdrive(os.path.dirname(os.path.abspath(path)))
+            return [part for part in re.split(r"[\\/]", tail) if part][::-1]
+
+        for mine, other in zip(sources, others):
+            theirs = folders(other)
+            for depth, part in enumerate(folders(mine)):
+                if depth >= len(theirs) or part.lower() != theirs[depth].lower():
+                    label = re.sub(r"[^\w-]+", "_", part).strip("_")
+                    if label:
+                        return label
+        return ""
+
+    @classmethod
     def remove_superseded(
         cls, before: Iterable[str], after: Iterable[Sequence[Any]]
     ) -> List[str]:

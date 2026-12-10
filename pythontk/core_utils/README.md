@@ -92,7 +92,6 @@ Layered so everything pure is separable from everything that touches a scene:
 - `shot_transfer` — `ShotTransfer`: the store as the hand-off manifest's `shots` section, the one codec both producers and both consumers run, so shots cross Maya ↔ Blender 1:1 (scene-name spelling injected).
 - `shot_ledger` — `ShotEditLedger`: the edits the shot system authors on the animator's curves (gap holds, boundary keys, a behavior's own keys), so a moved boundary can take them back.
 - `effect_recipe` — `EffectRecipe`: how each render effect and audio clip is keyed, once per scene, riding the store (`ShotStore.effect_recipe`); the panels edit it and the manifest's Build keys with it.
-- `shot_report` — `ShotReport`: what a shots panel says about the store (the sequence at a glance, a trim / pad's outcome, the Delete Shots scopes and their question), worded once for both hosts.
 - `animation_record` — `AnimationRecord` / `AnimationShot`: the `animation` record the store publishes on the `data_export` carrier, which a GLB carries verbatim on its own `data_export` node, declared once.
 - `shot_conformance` *(module-path import)* — `ShotStoreConformance`: the golden case every host's store is held to, one store holding one of everything `ShotStore.to_dict` saves and its exact saved text.
 - `manifest/` — production-CSV → shot-plan pipeline: `manifest_model` (step/object graph, `ColumnMap`, CSV parsing), `mapping/` (declarative JSON column-mapping files) and `behaviors/` (keying-recipe schema + anchor/offset/duration → keyframe math) *(both module-path imports — `Mapping`/`Behaviors` are too generic for the root)*, `range_resolver`, `manifest_engine` (`ShotManifest`, the compute-then-commit planner with overridable scene hooks), `manifest_edits` (`ManifestEdits`: a user's edits to a sheet, kept apart from it and composed over it), `manifest_export` (`ManifestExport`: the manifest's rows as CSV, JSON or Markdown, for a file or the clipboard) and `manifest_tags` (`ManifestTags`: a palette-slot color tag per step, the user's over the mapping's automatic `color_by` rule).
@@ -107,7 +106,7 @@ generated from these declarations.
 - `scene_records` — every tool-authored scene record declared once (`Scope`, `Kind`, `Merge`, `RecordSpec`, the `SceneRecords` catalog); `scene_store` — `SceneStoreBase`, the string-per-scope contract each DCC's `DataNodes` implements, plus the crossings built on it; `export_snapshot` — `ExportContext` / `ExportSnapshot`, compute every record then commit once; `record_transfer` — `TransferContext` / `RecordTransfer`, records crossing into another scene by declaration.
 - `export_profile` — `ExportProfile` / `ExportRun`: the panels' widget values -> one run configuration (task order, naming, texture and GLB policy).
 - `hierarchy_baseline` — `HierarchyBaseline` (per-scene set algebra) and `HierarchyBaselineStore` (its scene-stored half).
-- `scene_exporter` / `scene_data_sidecar` — `SceneExporterBase` (progress stream, check-override consent, run config, log file) and `SceneDataSidecarBase` (the `.scene_data.json` format, naming, migration, diff report): the DCC `SceneExporter` / `SceneDataSidecar` bind them to their host -- the sidecar's `HOST` adapter (`SidecarHost`), the exporter's `STORE` (the host's `SceneStoreBase`) -- and override nothing (`check_dcc_twins.py`, host bindings).
+- `scene_exporter` / `scene_tasks` / `scene_data_sidecar` — `SceneExporterBase` (progress stream, check-override consent, run config, log file), `SceneTasksBase` (the tasks and checks that name no host: the texture passes, the GLB build, the destinations' check) and `SceneDataSidecarBase` (the `.scene_data.json` format, naming, migration, diff report): the DCC `SceneExporter` / `TaskManager` / `SceneDataSidecar` bind them to their host -- the sidecar's `HOST` adapter (`SidecarHost`), the exporter's `STORE` (the host's `SceneStoreBase`), the manager's own reads -- and override nothing (`check_dcc_twins.py`, host bindings).
 
 ### `engines/instancing/`
 
@@ -127,7 +126,7 @@ What a rigger meant, carried between hosts instead of a node-type-to-node-type c
 
 ### `engines/textures/` — PBR texture engine
 
-- `map_registry` — the domain model: `MapType` taxonomy, runtime-extensible `MapRegistry`, `WF` workflow identifiers (Unity URP/HDRP, UE, glTF, Godot, spec-gloss), alias/fallback/precedence rules.
+- `map_registry` — the domain model: `MapType` taxonomy, runtime-extensible `MapRegistry`, `WF` workflow identifiers (URP/HDRP, UE, glTF, Godot, spec-gloss), alias/fallback/precedence rules.
 - `map_factory/` — planner + strategies: `ConversionRegistry`, `TextureProcessor` (shared per-set context), `WorkflowHandler` strategies (ORM, MRAO, mask map, metallic-smoothness, …), and the `MapFactory.prepare_maps` orchestrator.
 - `map_optimizer` — pure `plan(image) → [Op]` decision pass with an `apply` executor and a read-only `assess` twin, so predictions can never drift from mutations.
 - `map_compositor` — alpha-composites layered maps into channel-packed outputs; auto-generates the complementary DirectX/OpenGL normal.

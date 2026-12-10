@@ -6,7 +6,7 @@ The catalog is data: one :class:`~pythontk.OperationCatalogDocument` per
 provider, committed beside the provider's declaration module and shipped in its
 wheel. Python packages write theirs from their declarations
 (:class:`~pythontk.OperationProvider`, which also onboards a package and checks it);
-a provider in another language writes its own (a Unity project's, from the
+a provider in another language writes its own (an engine project's, from the
 editor's live registry). Every front end reads the same entries -- ``python -m
 pythontk ops``, the MCP server, a panel -- so a new operation reaches all of
 them as one addition (CODE_STANDARD section 0, Seams).
@@ -29,8 +29,8 @@ one (hand-edited, or from another language's writer) is reported, never run.
 
 A provider whose catalog another language writes registers the module path
 its document sits at, and commits the document there; no module is needed,
-since nothing is imported to read it. A catalog outside any package (one a
-Unity project's editor writes into the project) is named by its file instead:
+since nothing is imported to read it. A catalog outside any package (one an
+engine project's editor writes into the project) is named by its file instead:
 ``--provider path/to/operations.json``, read as it stands.
 
 Running a call validates its arguments against the entry's schema (an unknown
@@ -655,7 +655,7 @@ class OperationCatalog(_OperationCatalogInternal):
         if errors:
             return Outcome.refused(op_id, "; ".join(errors), dry_run)
         scene_paths = [str(Path(p).resolve()) for p in scenes]
-        # A folder too: a host may open one whole (a Unity project).
+        # A folder too: a host may open one whole (an engine project).
         missing = [p for p in scene_paths if not Path(p).exists()]
         if scene_paths and not entry.get("host"):
             return Outcome.refused(

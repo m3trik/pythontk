@@ -52,7 +52,7 @@ class _Delivery:
         report: Optional[Dict[str, Any]] = None,
         hdr_codec: Any = None,
         lights: Optional[Sequence[Mapping[str, Any]]] = None,
-        strip_lights: bool = True,
+        strip_lights: bool = False,
         track_files: Optional[Callable[[List[str]], Iterable[Tuple[str, str]]]] = None,
     ) -> None:
         """State what *src* carries on the open GLB *edit* converted from it.
@@ -239,10 +239,9 @@ class _Delivery:
                 store.cleanup(force=True)
             if coverage is not None:
                 report["lightmaps"] = self._mc.lightmap_report(coverage, bound)
-        # A delivery GLB states no light, and one over a bake would
-        # land on top of its own lightmap; a general conversion
-        # (strip_lights off) keeps them. Named once: in the report a
-        # caller says it from, else here.
+        # A file carries the lights it was exported with; a caller that
+        # asks for none (strip_lights) gets each light's node named in its
+        # report.
         left_out = []
         if strip_lights:
             try:
@@ -252,9 +251,7 @@ class _Delivery:
         if report is not None:
             report["lights_left_out"] = list(left_out)
         elif left_out:
-            logger.info(
-                self._mc.LIGHTS_LEFT_OUT.format(names=", ".join(left_out))
-            )
+            logger.info(self._mc._lights.STRIPPED.format(names=", ".join(left_out)))
         # After the lightmaps, whose media writer it shares: the
         # record as it stands and every file it names, by name, so
         # no later pass can renumber what it carries. Unconditional
@@ -361,10 +358,10 @@ class _Delivery:
         except Exception as exc:  # noqa: BLE001
             logger.warning("GLB animation compaction skipped: %s", exc)
         # Skinning data no node binds, then the skeleton roots of the
-        # skins that remain. Structural, so correct anywhere after the
-        # proxy strip (the last pass that removes nodes); here so the
-        # prune's repack copies the smallest BIN this session holds,
-        # after the animation passes have released what they drop.
+        # skins that remain. Structural (it reads which nodes bind a
+        # skin), so correct wherever no later pass binds or unbinds one;
+        # here so the prune's repack copies the smallest BIN this session
+        # holds, after the animation passes have released what they drop.
         try:
             self._mc.prune_glb_unused_skins(edit)
         except Exception as exc:  # noqa: BLE001
@@ -467,7 +464,8 @@ class _Delivery:
         # them in glTF's own terms: the handoff names the blocks this
         # file carries, and what the records left on the nodes -- the
         # carrier's channels, the baked objects' markers, a carrier
-        # left empty -- leaves, so the file states each thing once.
+        # left empty -- leaves, so the file states each thing once. Each
+        # guarded alone: a note that fails never keeps the FBX's copies.
         try:
             if report is not None:
                 # What the scene's own record of this export keeps:
@@ -476,6 +474,9 @@ class _Delivery:
                     edit.gltf, SceneRecords.LIGHTMAPS
                 )
             self._mc._finish_glb_handoff(edit, rendering)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("GLB note skipped: %s", exc)
+        try:
             stripped = self._mc.strip_fbx_records(edit.gltf)
         except Exception as exc:  # noqa: BLE001
             logger.warning("GLB record strip skipped: %s", exc)

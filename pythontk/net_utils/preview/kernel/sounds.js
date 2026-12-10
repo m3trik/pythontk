@@ -8,14 +8,19 @@
 // frame.
 //
 // A browser plays nothing until the person has touched the page, so the audio
-// clock starts with the first press (or the headset's session), and whatever
-// the playhead is inside of starts then.
+// clock starts with the first press -- a touch's as it lifts -- (or the
+// headset's session), and whatever the playhead is inside of starts then.
 //
 // A View switch, offered only while the file has sounds.
+//
+// Not three.js's `Audio`: it starts a buffer at an offset, as `sound` does
+// here, and holds nothing to a playhead that seeks, loops and pauses -- what
+// this module is for -- so a bare source per cue on Web Audio's clock is the
+// smaller form.
 
 import { playhead } from './animation.js';
 import { remembered } from './dom.js';
-import { mediaOf, readBlock, recordsOf, unfound } from './extras.js';
+import { clipKey, mediaOf, readBlock, recordsOf, unfound } from './extras.js';
 import { menuFor } from './menus.js';
 import { AUDIO } from './records.js';
 import { renderer } from './scene.js';
@@ -26,9 +31,9 @@ import { renderer } from './scene.js';
 const DRIFT = 0.1;
 
 const choice = remembered('webxrPreview.sounds');
-//: The model's cues, by the clip they play in, its name lower-cased (the
-//: record's own join): `{sound, time, offset, stop, buffer}`, the buffer null
-//: until decoded.
+//: The model's cues, by the clip they play in, its name as a record joins it
+//: (clipKey): `{sound, time, offset, stop, buffer}`, the buffer null until
+//: decoded.
 let cues = new Map();
 //: What plays now, cue -> `{source, began}`: `began` the audio clock's time at
 //: the cue's start.
@@ -36,15 +41,18 @@ const voices = new Map();
 /** @type {AudioContext | null} */
 let context = null;
 
-const keyOf = (clip) => String(clip ?? '').toLowerCase();
-
 function wake() {
   if (!cues.size || !choice.on) return;
   context ??= new AudioContext();
   if (context.state === 'suspended') context.resume();
 }
 
-for (const type of ['pointerdown', 'keydown']) addEventListener(type, wake, { capture: true });
+// The press that may wake it, by the HTML standard's activation-triggering
+// events: a key or a mouse as it goes down, a touch or a pen as it lifts (a
+// tap's landing wakes nothing).
+for (const type of ['pointerdown', 'pointerup', 'touchend', 'keydown']) {
+  addEventListener(type, wake, { capture: true });
+}
 renderer.xr.addEventListener('sessionstart', wake);
 
 function silence(cue) {
@@ -80,29 +88,43 @@ menuFor('View').add('toggle', {
 
 // The sounds of the model now on screen, *loaded* its parts (load.js): each
 // cue's bytes off its own file, decoded behind the load -- a sound not ready
-// when its moment comes starts as soon as it is, in place. What the record
-// names and the file lacks is an issue of the load.
+// when its moment comes starts as soon as it is, in place. The record is the
+// timeline's, which every write ships whole, so the parts of one scene state
+// the same cues: each is kept once, by its clip, sound and times (as parts.js
+// keeps a shot), off the first part that carries its file. A file the record
+// names and no part carries is an issue of the load.
 export function setupSounds(loaded, issues) {
   for (const cue of [...voices.keys()]) silence(cue);
   cues = new Map();
+  const kept = new Set();
+  const carried = new Set();
+  const lacking = new Map();  // folded name -> the record's spelling
   for (const { gltf } of loaded) {
     const parser = gltf.parser;
     const record = readBlock(recordsOf(parser?.json), AUDIO);
     const decoded = new Map();
     for (const entry of record?.cues || []) {
       const name = entry.sound;
+      const folded = String(name ?? '').toLowerCase();
+      const key = JSON.stringify([clipKey(entry.clip), folded, entry.time, entry.offset || 0, entry.stop]);
+      if (kept.has(key)) continue;
       if (!decoded.has(name)) {
         const media = mediaOf(parser.json, name);
-        if (!media) issues.push(unfound(AUDIO, name));
         decoded.set(name, media && decode(parser, media.view, name));
       }
-      if (!decoded.get(name)) continue;
+      if (!decoded.get(name)) {
+        if (!lacking.has(folded)) lacking.set(folded, name);
+        continue;
+      }
+      kept.add(key);
+      carried.add(folded);
       const cue = { sound: name, time: entry.time, offset: entry.offset || 0, stop: entry.stop, buffer: null };
       decoded.get(name).then((buffer) => { cue.buffer = buffer; });
-      const key = keyOf(entry.clip);
-      cues.set(key, [...(cues.get(key) || []), cue]);
+      const clip = clipKey(entry.clip);
+      cues.set(clip, [...(cues.get(clip) || []), cue]);
     }
   }
+  for (const [folded, name] of lacking) if (!carried.has(folded)) issues.push(unfound(AUDIO, name));
   // Touched before this model came (a push onto an open page): it may sound.
   if (navigator.userActivation?.hasBeenActive) wake();
 }
@@ -125,7 +147,7 @@ export function updateSounds() {
   if (!cues.size && !voices.size) return;
   const head = choice.on && context?.state === 'running' ? playhead() : null;
   // A file with no shots names no clip: its cues are its one take's.
-  const heard = head?.running ? cues.get(keyOf(head.clip)) || cues.get('') || [] : [];
+  const heard = head?.running ? cues.get(clipKey(head.clip)) || cues.get('') || [] : [];
   for (const [cue, voice] of voices) {
     const into = head ? head.time - cue.time : 0;
     const there = heard.includes(cue) && head.time >= cue.time && head.time < cue.stop;

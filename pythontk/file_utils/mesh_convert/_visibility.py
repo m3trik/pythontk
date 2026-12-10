@@ -137,13 +137,13 @@ class _Visibility:
         clip on its first key floored to its grid). The target is named as the
         record names it; the writers join it to a node or a material
         (``SceneRecords.TRANSPORT.join``)."""
-        shifts = {str(clip).casefold(): float(seconds) for clip, seconds in (offsets or {}).items()}
+        shifts = {str(clip).lower(): float(seconds) for clip, seconds in (offsets or {}).items()}
         curves: EffectCurves = {}
         for entry in (record or {}).get("curves") or ():
             if not isinstance(entry, dict) or not entry.get("target"):
                 continue
             clip = str(entry.get("clip") or "")
-            shift = shifts.get(clip.casefold(), 0.0)
+            shift = shifts.get(clip.lower(), 0.0)
             keys = [
                 [round(float(k[0]) + shift, 9) + 0.0, float(k[1]), str(k[2])]
                 for k in entry.get("keys") or ()
@@ -159,12 +159,12 @@ class _Visibility:
         take of its name, matched ignoring case, and ``""`` (a file with no
         shots) its one take. A clip that is none of them keeps its name."""
         names = [str(take) for take in takes]
-        own = {name.casefold(): name for name in reversed(names)}
+        own = {name.lower(): name for name in reversed(names)}
         if len(names) == 1:
             own.setdefault("", names[0])
         out: EffectCurves = {}
         for clip in sorted(curves, key=lambda clip: clip not in names):  # the exact name's own first
-            placed = out.setdefault(clip if clip in names else own.get(clip.casefold(), clip), {})
+            placed = out.setdefault(clip if clip in names else own.get(clip.lower(), clip), {})
             for key, keys in curves[clip].items():
                 placed.setdefault(key, keys)
         return out
