@@ -279,7 +279,7 @@ class PreviewDeliverer(Deliverer):
         encoder settled.
 
         KTX2 is settled here, and it is the one exception to "the pipeline
-        reports its own failure": docs/webxr_preview.md promises the push
+        reports its own failure": docs/reference/webxr_preview.md promises the push
         raises with the install URL when ``toktx`` is missing, never silently
         ships WebP instead -- and the optimizer only reaches its own
         ``resolve_ktx2_encoder(required=True)`` once it hits a KTX2 image,

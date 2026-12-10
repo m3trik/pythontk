@@ -82,7 +82,7 @@ class _StatusBadgeInternal:
     # the environment scoped down, or the number published is a smaller green
     # than the suite really is. Lives here rather than in each runner because
     # six of them stamp badges and this file is already the documented single
-    # writer (m3trik/docs/TEST_BADGE_STANDARD.md).
+    # writer (m3trik/docs/design/TEST_BADGE_STANDARD.md).
 
     @staticmethod
     def _unwrap(test):
@@ -358,4 +358,4 @@ class StatusBadge(_StatusBadgeInternal):
 # --------------------------------------------------------------------------------------
 # Repos whose badge is written by CI shell rather than Python (server, comfyui)
 # reimplement `test_status`'s wording in bash; keep the two in step -- the
-# standard they both follow is m3trik/docs/TEST_BADGE_STANDARD.md.
+# standard they both follow is m3trik/docs/design/TEST_BADGE_STANDARD.md.

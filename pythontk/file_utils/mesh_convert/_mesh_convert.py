@@ -1702,8 +1702,8 @@ class MeshConvert(HelpMixin):
     ) -> Optional[Dict[str, Any]]:
         """Carry a scene's ``shadows`` record into a GLB, and every file it names.
 
-        The GLB half of the shadow-rig contract (``mayatk/docs/
-        shadow_rig_morphing.md``, *Contracts*). One layout, two containers:
+        The GLB half of the shadow-rig contract (``pythontk/docs/
+        reference/formats/shadow_planes.md``). One layout, two containers:
         the DCC rigs publish ``shadows`` on the ``data_export`` carrier -- per
         plane its node, source and contact names, its horizon map, the
         projection model's constants, its fade's terms and its projected

@@ -8,6 +8,9 @@ name: Validate Publish Chain
 # - mayatk   -> static analysis (Maya runtime unavailable in CI)
 # - tentacle -> pytest against pythontk + uitk PR source; mayatk from PyPI
 #               (mayatk imports maya.cmds, can't be source-installed in CI)
+# - extapps  -> pytest against pythontk PR source; uitk from its checkout
+# - unitytk  -> its suite against pythontk PR source (no Unity here: what needs
+#               it skips, as in unitytk's own tests.yml)
 
 on:
   pull_request:
@@ -19,7 +22,7 @@ on:
   workflow_dispatch:
     inputs:
       validate_downstream:
-        description: 'Validate downstream packages (uitk, mayatk, tentacle)'
+        description: 'Validate downstream packages (uitk, extapps, mayatk, tentacle, unitytk)'
         type: boolean
         default: true
 
@@ -328,8 +331,152 @@ jobs:
           fi
           exit 0
 
+  validate-unitytk:
+    # unitytk pins pythontk alone, so it needs no other job's verdict. Its suite
+    # runs as unitytk/.github/workflows/tests.yml runs it: --all --no-badge, no
+    # --strict-env (a runner has no Unity), and a run that collected nothing is
+    # red.
+    needs: validate-pythontk
+    if: github.event_name == 'pull_request' || github.event.inputs.validate_downstream == 'true'
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout pythontk (PR HEAD)
+        uses: actions/checkout@v4
+        with:
+          path: pythontk
+
+      - name: Checkout unitytk
+        uses: actions/checkout@v4
+        with:
+          repository: m3trik/unitytk
+          path: unitytk
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Check pin alignment
+        run: |
+          PTK_UPSTREAM="${{ needs.validate-pythontk.outputs.version }}"
+          PTK_REQ=$(grep -oP 'pythontk>=\K[0-9.]+' unitytk/pyproject.toml || echo "not pinned")
+          if [ "$PTK_REQ" != "$PTK_UPSTREAM" ]; then
+            echo "::warning::unitytk's pythontk pin ($PTK_REQ) does not match upstream PR HEAD ($PTK_UPSTREAM)"
+          fi
+
+      - name: Install (pythontk from PR source, unitytk from its checkout)
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ./pythontk
+          pip install -e ./unitytk --no-deps
+
+      - name: Run unitytk tests against pythontk PR source
+        run: |
+          cd unitytk
+          set +e
+          # tee, not $(...): see the uitk job.
+          python tests/run_tests.py --all --no-badge 2>&1 | tee run_out.txt
+          RC=${PIPESTATUS[0]}
+          # The largest "Ran N" line is the outer run (test_run_tests.py nests
+          # runs of its own), as unitytk's tests.yml reads it.
+          RAN=$(grep -oE '^Ran [0-9]+ test' run_out.txt | grep -oE '[0-9]+' | sort -rn | head -1)
+          RAN=${RAN:-0}
+          if [ "$RAN" -eq 0 ]; then
+            echo "::error::0 unitytk tests collected - a job that ran nothing is not green"
+            exit 1
+          fi
+          if [ "$RC" -ne 0 ]; then
+            echo "::error::unitytk's suite failed against this pythontk (exit $RC, $RAN test(s) collected)"
+            exit 1
+          fi
+          echo "$RAN unitytk test(s) green against this pythontk"
+
+  validate-extapps:
+    # extapps pins pythontk and uitk; it runs as extapps/.github/workflows/tests.yml
+    # runs it (pytest on the offscreen QPA), with pythontk from this PR, uitk from
+    # its checkout, and the same red-on-nothing gate.
+    needs: validate-pythontk
+    if: github.event_name == 'pull_request' || github.event.inputs.validate_downstream == 'true'
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout pythontk (PR HEAD)
+        uses: actions/checkout@v4
+        with:
+          path: pythontk
+
+      - name: Checkout uitk
+        uses: actions/checkout@v4
+        with:
+          repository: m3trik/uitk
+          path: uitk
+
+      - name: Checkout extapps
+        uses: actions/checkout@v4
+        with:
+          repository: m3trik/extapps
+          path: extapps
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install system dependencies
+        uses: m3trik/m3trik/.github/actions/apt-install@main
+        with:
+          packages: libegl1 libopengl0 libxkbcommon0 libdbus-1-3 libfontconfig1
+
+      - name: Check pin alignment
+        run: |
+          PTK_UPSTREAM="${{ needs.validate-pythontk.outputs.version }}"
+          PTK_REQ=$(grep -oP 'pythontk>=\K[0-9.]+' extapps/pyproject.toml || echo "not pinned")
+          if [ "$PTK_REQ" != "$PTK_UPSTREAM" ]; then
+            echo "::warning::extapps's pythontk pin ($PTK_REQ) does not match upstream PR HEAD ($PTK_UPSTREAM)"
+          fi
+
+      - name: Install (pythontk from PR source, uitk and extapps from their checkouts)
+        run: |
+          python -m pip install --upgrade pip
+          # As extapps' tests.yml installs them (PySide6 <6.11: see the uitk job).
+          pip install pytest pytest-timeout qtpy 'PySide6<6.11'
+          pip install opencv-python-headless numpy Pillow pymeshlab
+          pip install -e ./pythontk
+          pip install -e ./uitk --no-deps
+          pip install -e ./extapps --no-deps
+
+      - name: Run extapps tests against pythontk PR source
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          cd extapps
+          set +e
+          # tee, not $(...): see the uitk job.
+          pytest --tb=short -v --timeout=300 --timeout-method=thread tests/ 2>&1 | tee pytest_out.txt
+          RC=${PIPESTATUS[0]}
+          SUMMARY=$(grep -E '^=+ .* in [0-9.]+s.*=+$' pytest_out.txt | tail -1)
+          FAILED=$(echo "$SUMMARY" | grep -oE '[0-9]+ failed' | head -1 | cut -d' ' -f1)
+          PASSED=$(echo "$SUMMARY" | grep -oE '[0-9]+ passed' | head -1 | cut -d' ' -f1)
+          ERRORS=$(echo "$SUMMARY" | grep -oE '[0-9]+ errors?' | head -1 | cut -d' ' -f1)
+          FAILED=${FAILED:-0}
+          PASSED=${PASSED:-0}
+          ERRORS=${ERRORS:-0}
+          if [ "$FAILED" -gt 0 ] || [ "$ERRORS" -gt 0 ]; then
+            echo "::error::$FAILED extapps test(s) failed, $ERRORS error(s) against this pythontk"
+            exit 1
+          fi
+          if [ "$PASSED" -eq 0 ]; then
+            echo "::error::pytest produced no summary (exit $RC): it died mid-run or failed collection, so this run says nothing about the change"
+            exit 1
+          fi
+          if [ "$RC" -ne 0 ]; then
+            echo "::warning::pytest exited with code $RC after $PASSED passing tests (PySide6+pytest cleanup SIGSEGV - known, not a test failure)"
+          fi
+          echo "$PASSED extapps test(s) green against this pythontk"
+
   summary:
-    needs: [validate-pythontk, validate-uitk, validate-mayatk, validate-tentacle]
+    needs: [validate-pythontk, validate-uitk, validate-extapps, validate-mayatk, validate-tentacle, validate-unitytk]
     if: always()
     runs-on: ubuntu-latest
 
@@ -342,13 +489,17 @@ jobs:
           echo ""
           echo "pythontk     v${{ needs.validate-pythontk.outputs.version }} - would_publish: ${{ needs.validate-pythontk.outputs.would_publish }} - result: ${{ needs.validate-pythontk.result }}"
           echo "uitk         result: ${{ needs.validate-uitk.result }}"
+          echo "extapps      result: ${{ needs.validate-extapps.result }}"
           echo "mayatk       result: ${{ needs.validate-mayatk.result }}"
           echo "tentacle     result: ${{ needs.validate-tentacle.result }}"
+          echo "unitytk      result: ${{ needs.validate-unitytk.result }}"
           echo ""
           if [ "${{ needs.validate-pythontk.result }}" != "success" ] || \
              [ "${{ needs.validate-uitk.result }}" != "success" ] || \
+             [ "${{ needs.validate-extapps.result }}" != "success" ] || \
              [ "${{ needs.validate-mayatk.result }}" != "success" ] || \
-             [ "${{ needs.validate-tentacle.result }}" != "success" ]; then
+             [ "${{ needs.validate-tentacle.result }}" != "success" ] || \
+             [ "${{ needs.validate-unitytk.result }}" != "success" ]; then
             echo "Chain validation FAILED"
             exit 1
           fi

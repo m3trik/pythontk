@@ -23,8 +23,14 @@ launch-or-attach + RPC round-trip (a texturing app, a baker):
   file of the *target* app possible). Other deliverers (an engine's copy-to-Assets,
   an app's RPC) live with their app glue and plug into the same seam.
 * **Per-mode strategies** -- :attr:`HandoffBridge.deliverers` maps a request *mode* to
-  a deliverer, so one bridge supports both shapes (``send_to`` -> launch, ``save_as``
-  -> run) off one export pipeline, with no branch in the skeleton.
+  a deliverer, so one bridge supports three shapes off one export pipeline, with no
+  branch in the skeleton: :meth:`~HandoffBridge.send` (``SEND_TO``, a detached launch),
+  :meth:`~HandoffBridge.save_as` (``SAVE_AS``, a blocking run that keeps a native file
+  of the target's format) and :meth:`~HandoffBridge.round_trip` (``ROUND_TRIP``, a
+  blocking run whose artifact :meth:`~HandoffBridge._ingest` folds back onto the
+  host's objects). The mode strings are declared once, in :mod:`.script_template`:
+  each template's ``BRIDGE_MODES`` names them on disk, so a local copy would be a
+  second dialect of a file format.
 * **Data, not subclass attrs** -- per-app discovery is an :class:`AppSpec` dataclass;
   the script-launch deliverer is configured by a :class:`ScriptLaunchSpec` dataclass.
   A bridge declares *usage* as data and contributes only what truly differs.

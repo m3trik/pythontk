@@ -1,6 +1,7 @@
 # !/usr/bin/python
 # coding=utf-8
-"""Audio utilities for Python.
+"""FFmpeg conversion, WAV compositing, silence trimming, waveforms, and narration: lines ``Narrator`` voices on
+this machine.
 
 All classes are lazy-loaded via pythontk root package.
 Import from pythontk directly: from pythontk import AudioUtils

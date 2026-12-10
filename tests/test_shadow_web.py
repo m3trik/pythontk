@@ -2,7 +2,7 @@
 # coding=utf-8
 """The shadow rigs' web route: ``MeshConvert.apply_glb_shadows`` and the
 packaged ``shadow_rig`` viewer script, against the contract in
-``mayatk/docs/shadow_rig_morphing.md`` (*Contracts*).
+``pythontk/docs/reference/formats/shadow_planes.md``.
 
 Two halves, deliberately in one module because they share the fixtures:
 

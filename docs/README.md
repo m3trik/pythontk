@@ -22,29 +22,33 @@ A package root imports each module only on first use and tells old code where a 
 
 ## What's in it
 
+<!-- map:pythontk:*,core_utils/engines/* -->
+<!-- Each package's docstring, written here by m3trik/scripts/sync_doc_blocks.py: edit it there, never here. -->
 | Package | What it holds |
-|---|---|
-| `audio_utils` | FFmpeg conversion, WAV compositing, silence trimming, waveforms; `Narrator`, lines voiced on this machine ([guide](https://github.com/m3trik/pythontk/blob/main/docs/narration.md)) |
-| [`core_utils`](https://github.com/m3trik/pythontk/blob/main/pythontk/core_utils/README.md) | Operations and their MCP server, `AppLauncher` and `HandoffBridge`, presets, `DocAudit`, the public-API reader, and most of the section above |
-| [`file_utils`](https://github.com/m3trik/pythontk/blob/main/pythontk/file_utils/README.md) | `MeshConvert` (FBX, glTF, USD), `CadImport` and `UsdAsset` (STEP, IGES), `MeshOps` (repair, decimation, LODs), USDZ, UV unwrapping, project workspaces |
+|:---|:---|
+| `audio_utils` | FFmpeg conversion, WAV compositing, silence trimming, waveforms, and [narration](https://github.com/m3trik/pythontk/blob/main/docs/reference/narration.md): lines `Narrator` voices on this machine |
+| `core_utils` | What the rest runs on: operations and their MCP server, `AppLauncher` and `HandoffBridge`, presets, `DocAudit`, the public-API reader, logging, lazy imports, and the engines |
+| `file_utils` | `MeshConvert` (FBX, glTF, USD), `CadImport` and `UsdAsset` (STEP, IGES), `MeshOps` (repair, decimation, LODs), USDZ, UV unwrapping, project workspaces |
 | `geo_utils` | Polylines, point clouds, rail surfaces, cloth drape, UV packing and transfer, ground shadows, probe and camera placement, a rig proposed from a prop's parts |
 | `img_utils` | Channel packing, atlases, KTX2, exposure equalizing, near-duplicate curation, background masks |
 | `iter_utils` | Flatten, dedupe, wildcard include and exclude filters, integer runs collapsed |
 | `math_utils` | Vectors, quaternions, key curves, easing, noise, morph weights, safe expressions |
-| [`net_utils`](https://github.com/m3trik/pythontk/blob/main/pythontk/net_utils/README.md) | SSH, credentials, a JSON-RPC pair for driving a running app, URL reads (a shared Google Sheet as CSV), the live WebXR preview ([guide](https://github.com/m3trik/pythontk/blob/main/docs/webxr_preview.md)) |
+| `net_utils` | SSH, credentials, a JSON-RPC pair for driving a running app, URL reads (a shared Google Sheet as CSV), the [live WebXR preview](https://github.com/m3trik/pythontk/blob/main/docs/reference/webxr_preview.md) |
 | `str_utils` | Batch rename, fuzzy matching, hotkey parsing, reports, tooltips |
 | `vid_utils` | Frame rates, compression, sharpest-frame extraction, image-sequence encoding |
-| `engines/shots` | A shot timeline whose ripple edits are planned before they apply; the build-sheet reader ([format](https://github.com/m3trik/pythontk/blob/main/docs/build_sheets.md)) |
-| `engines/scene_export` | Every scene record declared once ([format guide](https://github.com/m3trik/pythontk/blob/main/pythontk/core_utils/engines/scene_export/DELIVERABLE_FORMAT.md)); an export computed whole, then committed |
-| `engines/textures` | Map types and their file-name spellings, conversions, workflow packing, compositing, optimization, export presets |
-| `engines/lighting` | Light layers mixed and predicted, look match to a reference image ([guide](https://github.com/m3trik/pythontk/blob/main/docs/look_match.md)), lights in UsdLux terms |
-| `engines/rig_graph` | Rig intent: a rig planned onto a target, each loss reported, the result measured against the source |
-| `engines/instancing` | Repeated assemblies found among separated parts, and how to instance each |
-| `engines/key_stash` | Keyframe clips parked outside the working animation until retrieved |
+| `core_utils/engines/instancing` | Repeated assemblies found among separated parts, and how to instance each |
+| `core_utils/engines/key_stash` | Keyframe clips parked outside the working animation until retrieved |
+| `core_utils/engines/lighting` | Light layers mixed and predicted, [look match](https://github.com/m3trik/pythontk/blob/main/docs/reference/look_match.md) to a reference image, lights in UsdLux terms |
+| `core_utils/engines/rig_graph` | Rig intent: a rig planned onto a target, each loss reported, the result measured against the source |
+| `core_utils/engines/scene_export` | [The data a deliverable carries](https://github.com/m3trik/pythontk/blob/main/docs/reference/formats/deliverable_format.md), each record declared once; an export computed whole, then committed |
+| `core_utils/engines/shots` | A shot timeline whose ripple edits are planned before they apply, and the reader of its [build sheets](https://github.com/m3trik/pythontk/blob/main/docs/reference/formats/build_sheets.md) |
+| `core_utils/engines/textures` | Map types and their file-name spellings, conversions, workflow packing, compositing, optimization, export presets |
+<!-- /map -->
 
 ## Install
 
 <!-- embed:docs/USER_GUIDE.md#quick-start -->
+<!-- Embedded from docs/USER_GUIDE.md#quick-start by m3trik/scripts/sync_doc_blocks.py: edit it there, never here. -->
 ```bash
 pip install pythontk
 ```
@@ -62,15 +66,15 @@ claude mcp add ops -- python -m pythontk ops mcp
 claude mcp add ops-apply -- python -m pythontk ops mcp --apply
 ```
 
-A package of your own declares its operations the same way (`operations.init`). Other clients: the [agent setup](https://github.com/m3trik/m3trik/blob/main/docs/AGENT_INSTRUCTIONS.md#elsewhere).
+A package of your own declares its operations the same way (`operations.init`). Other clients: the [agent setup](https://github.com/m3trik/m3trik/blob/main/docs/design/AGENT_INSTRUCTIONS.md#elsewhere).
 
 ## Examples
 
 Each linked to its guide:
 
-- **[Look match](https://github.com/m3trik/pythontk/blob/main/docs/look_match.md)**: region by region, each light baked once as a layer and any mix of them predicted in milliseconds; the match becomes a light rig to bake for real.
-- **[Narration](https://github.com/m3trik/pythontk/blob/main/docs/narration.md)**: lines voiced into WAV files by an open-source engine on this machine. No text leaves it, and an edited script re-voices only the lines that changed.
-- **[Live WebXR preview](https://github.com/m3trik/pythontk/blob/main/docs/webxr_preview.md)**: a GLB served to a page that swaps in each new version without a reload. On localhost the page is a secure context, so a tethered headset gets a real immersive session with no certificate.
+- **[Look match](https://github.com/m3trik/pythontk/blob/main/docs/reference/look_match.md)**: region by region, each light baked once as a layer and any mix of them predicted in milliseconds; the match becomes a light rig to bake for real.
+- **[Narration](https://github.com/m3trik/pythontk/blob/main/docs/reference/narration.md)**: lines voiced into WAV files by an open-source engine on this machine. No text leaves it, and an edited script re-voices only the lines that changed.
+- **[Live WebXR preview](https://github.com/m3trik/pythontk/blob/main/docs/reference/webxr_preview.md)**: a GLB served to a page that swaps in each new version without a reload. On localhost the page is a secure context, so a tethered headset gets a real immersive session with no certificate.
 - **[CAD to USD](https://github.com/m3trik/pythontk/blob/main/docs/USER_GUIDE.md#cad-to-usd)**: STEP or IGES to a mesh per part, each measured against its exact surfaces and tessellated again until within budget, then one layered USD asset with LOD variants and color zones.
 - **[FBX, glTF and USD with no app](https://github.com/m3trik/pythontk/blob/main/docs/USER_GUIDE.md#fbx-gltf-and-usd-with-no-app)**: FBX to GLB, repaired where the converter falls short (normal maps flipped on mirrored UVs, skins nothing binds); glTF back to FBX with its skins, blend shapes, lights and clips; USD to GLB with its LOD groups and a clip per shot.
 - **[LODs to a budget](https://github.com/m3trik/pythontk/blob/main/docs/USER_GUIDE.md#lods-to-a-budget)**: each level a decimation of the original, measured against it and bisected until it meets its deviation budget, UVs and textures kept.
@@ -78,7 +82,7 @@ Each linked to its guide:
 ## Links
 
 - **[User guide](https://github.com/m3trik/pythontk/blob/main/docs/USER_GUIDE.md)**: the quick start, installing into a host application's own Python, and the tools without a guide of their own.
-- **[Deliverable format](https://github.com/m3trik/pythontk/blob/main/pythontk/core_utils/engines/scene_export/DELIVERABLE_FORMAT.md)** and **[build sheets](https://github.com/m3trik/pythontk/blob/main/docs/build_sheets.md)**: the two file formats declared here, for anyone writing a reader.
+- **[Deliverable format](https://github.com/m3trik/pythontk/blob/main/docs/reference/formats/deliverable_format.md)** and **[build sheets](https://github.com/m3trik/pythontk/blob/main/docs/reference/formats/build_sheets.md)**: the two file formats declared here, for anyone writing a reader.
 - **[Contributing](https://github.com/m3trik/pythontk/blob/main/AGENTS.md)**, the **[changelog](https://github.com/m3trik/pythontk/blob/main/CHANGELOG.md)** and the **[issues](https://github.com/m3trik/pythontk/issues)**.
 
 <!-- diagram:ecosystem/pythontk -->

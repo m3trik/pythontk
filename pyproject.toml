@@ -94,7 +94,7 @@ pythonpath = [".", "tests"]
 addopts = "--ignore=tests/temp_tests"
 
 [tool.ruff]
-# House formatter/linter - rule set, exemptions and gate status: m3trik/docs/CODE_STANDARD.md section 1.
+# House formatter/linter - rule set, exemptions and gate status: m3trik/docs/design/CODE_STANDARD.md section 1.
 line-length = 88
 target-version = "py39"
 
@@ -165,6 +165,6 @@ forbid = [
 # the schema's x-readers and generated into the format's Read by column.
 "pythontk/core_utils/engines/scene_export/scene_records.py" = ["Unity"]
 "pythontk/core_utils/engines/scene_export/scene_records.schema.json" = ["Unity"]
-"pythontk/core_utils/engines/scene_export/DELIVERABLE_FORMAT.md" = ["Unity"]
+"docs/reference/formats/deliverable_format.md" = ["Unity"]
 # The texture workflows' names (WF), which saved presets store.
 "pythontk/core_utils/engines/textures/map_registry.py" = ["Unity"]

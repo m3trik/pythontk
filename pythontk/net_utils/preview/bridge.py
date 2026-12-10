@@ -471,7 +471,7 @@ class PreviewBridge(HandoffBridge):
         The sibling of :meth:`materials_summary` and :meth:`lightmap_summary`.
         After a slow push the question is WHICH stage, and the answer decides
         where the fix goes: FBX2glTF's cost is set by what the DCC exports
-        (the take range, the node count -- docs/webxr_preview.md, *Cost and
+        (the take range, the node count -- docs/reference/webxr_preview.md, *Cost and
         budget*), the passes and the texture pass by this package, the export
         by the host. So each stage that took measurable time is named in the
         order it ran, the slowest carries its share of the total, and a stage

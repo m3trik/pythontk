@@ -31,5 +31,5 @@ kept as one subpackage because the code ships with the web runtime it serves:
 
 Every class reaches the root (``ptk.PreviewServer`` ...) through
 ``DEFAULT_INCLUDE``; nothing is imported here. The pipeline, channel by
-channel: ``docs/webxr_preview.md``.
+channel: ``docs/reference/webxr_preview.md``.
 """

@@ -1975,10 +1975,9 @@ class PreviewDelivererTestCase(unittest.TestCase):
             return self.bridge.send(**extras)
 
     def test_a_push_reports_what_each_stage_took(self):
-        """The cost table in docs/webxr_preview.md was measured by wrapping the
-        shipped methods by hand; a push now answers it itself. Stages in the
-        order they ran -- the host's export first, the publish last -- none
-        overlapping, and a total that covers them."""
+        """A push says where its time went: stages in the order they ran --
+        the host's export first, the publish last -- none overlapping, and a
+        total that covers them."""
         bridge = _StubPreviewBridge()
         bridge.deliverer = PreviewDeliverer(server=self.server, open_browser=False)
         target = "pythontk.file_utils.mesh_convert._mesh_convert.MeshConvert.fbx_to_glb"
@@ -2109,7 +2108,7 @@ class PreviewDelivererTestCase(unittest.TestCase):
 
         A bridge creates its server lazily on the first delivery, so there is
         no `PreviewServer` to call `add_script()` on until a push has already
-        happened -- documented in `docs/webxr_preview.md` as the way to run a
+        happened -- documented in `docs/reference/webxr_preview.md` as the way to run a
         module of your own, and untested until this.
         """
         module = Path(self.temp.path(extension=".js"))
@@ -2406,7 +2405,7 @@ class PreviewDelivererTestCase(unittest.TestCase):
         )
 
     def test_ktx2_missing_encoder_raises_instead_of_shipping_unoptimized(self):
-        """docs/webxr_preview.md promises the push raises with the install URL
+        """docs/reference/webxr_preview.md promises the push raises with the install URL
         when toktx is missing under KTX2 mode -- it must not be swallowed by
         the broad `except Exception` around the optimize step and silently
         ship the unoptimized GLB."""

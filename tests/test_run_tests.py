@@ -4,7 +4,7 @@
 
 A partial run must not stamp the badge -- whether it was scoped by argument or
 by environment (numpy/Pillow/Qt missing, so whole modules never import). See
-m3trik/docs/TEST_BADGE_STANDARD.md.
+m3trik/docs/design/TEST_BADGE_STANDARD.md.
 
 Covers:
 - discover_module_names: the expected module set is derived from disk, never

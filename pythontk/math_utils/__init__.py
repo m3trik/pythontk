@@ -1,6 +1,6 @@
 # !/usr/bin/python
 # coding=utf-8
-"""Math utilities for Python.
+"""Vectors, quaternions, key curves, easing, noise, morph weights, safe expressions.
 
 All classes are lazy-loaded via pythontk root package.
 Import from pythontk directly: from pythontk import MathUtils

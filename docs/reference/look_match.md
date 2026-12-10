@@ -5,11 +5,6 @@ of a rig is baked once as a *layer*; light adds, so any mix of the layers -- eac
 tinted -- is their sum, predicted in milliseconds and held up against the reference. When a
 mix looks right it is saved as a light rig a DCC builds and bakes for real.
 
-**Nav**: [← pythontk docs](README.md) · Related: [Live WebXR preview](webxr_preview.md) (the
-viewer a look match is judged in) · panel: [extapps `look_match`](https://github.com/m3trik/extapps/tree/main/extapps/look_match)
-
----
-
 ## The pieces
 
 | Piece | What it is |
@@ -43,66 +38,13 @@ A path spelled `cache:<path>` lives in the session's folder in the per-user cach
 (`UserConfig.cache_dir("look_match", id)`): derived data -- the captured layers, bakes, renders --
 rebuilt from its sources and kept off a synced project drive. Everything else (the reference,
 the regions, the mixes) is authored and travels with the project. A session from before the
-contract -- no version, no id, plain relative paths -- still reads.
+contract (no version, no id, plain relative paths) still reads.
 
 Its saved mixes are one `<name>.json` each and nothing else (the file `LightMix.save` writes; a
 name's punctuation other than `-`, `_` and spaces becomes `_`) in the folder its
 `mix` sits in, else `mixes/` beside it: `LookSession.mixes(path, data)` is that folder as a
 `PresetStore`, which lists, saves and deletes them -- `delete(name, trash=True)` to the
 platform's trash, where a mix can be restored.
-
-## The panel
-
-**Look Match** (extapps' `look_match` app) is the panel over all of this. Open a session from the *Session*
-combo's option box; the panel loads its layers off the UI thread and keeps the session it had
-open usable meanwhile.
-
-- **The mix** is a table of layers, grouped by kind. Type a weight, drag it with the middle
-  button (doubling every 80 px), or roll the wheel over it (Shift: finer) -- a drag or a roll is
-  one undo step. Weights are drawn on a log scale (a narrow spot may need 50 where a wide area
-  light needs 0.1). **S** solos and **M** mutes a layer in the picture without changing the mix;
-  **F** marks what Fit may change. *All layers* shows the whole store: raise a layer's weight to
-  add it.
-- **The comparison** shows two of: the preview, the reference, a WebXR render, a saved mix --
-  split (drag the line), side by side (zoomed together), blinked (hold Space), or their
-  difference (red where A is brighter, blue darker). During a drag the picture follows at half
-  size; the full frame, the scores and the close-up follow when the gesture pauses.
-- **The regions** say how many are within tolerance, and for each: ✓ within, ▲ brighter,
-  ▼ darker, ● off in color; the brightness difference *on screen* (display values after the
-  tone map, not light: +40% reads 40% brighter); and a color word. Pick one (here or on the
-  picture) to see it close up -- the same row a sheet exports -- and the lights that own it.
-- **Solve** proposes the weight of one layer (the region's owner, first in the list) that
-  matches the region's brightness; **Fit** proposes weights for the layers ticked F, scored on
-  the selected region (or all), staying close to where they are and stopping at *good enough*
-  (its option box). Fitting color temperature works one light at a time -- several at once
-  trade one color for another. A proposal shows its weights as markers beside the current ones
-  and changes nothing until **Accept** (one undo step); any edit discards it.
-- **Render in WebXR** renders the mix in the real viewer -- highlights and a specular scale
-  included -- and shows it as *WebXR frame*. The first render starts a fresh capture service
-  for this panel (minutes, while the template loads) on a port the OS picks; it is never one
-  already running, and it ends with the panel.
-- **Update layers (N)** appears when the session names a bake worker: N layers were baked from
-  an older save of the scene. It bakes them again from what the store recorded (their payloads,
-  settings and state) in a Maya it starts minimized, which closes a few minutes after the last
-  layer, then captures them; the mix and the undo history stay.
-- **Save to Rig Library** writes the mix as a light rig into the library every host shares;
-  apply it in Maya's *Light Rigs* panel to build and bake it.
-- **Edit regions** turns the regions pane into an editor: draw a rectangle, an ellipse, a
-  polygon (a click per corner, double-click or Enter to close) or a line on the picture and name
-  it; double-click a region's name or weight in the table to change it; delete the selected one.
-  **Paint...** writes the reference's area regions as a marker layer (one color each) with a
-  guide, for any image editor: repaint the layer, save it transparent, and **Reload**. Every
-  edit is saved to the session's target at once and scored.
-
-### What the preview can show
-
-Held against the WebXR viewer on a production scene, a mix's preview is within about 1% on
-matte surfaces. Metal reads 10-15% darker in the preview: the viewer normalizes a baked
-reflection per texel by its lightmap, which is not linear in a sum of layers. A layer's specular
-scale changes only what ships for the highlights, so it shows in a WebXR render, not the
-preview. The trust line under the picture says so, and says when a WebXR frame was rendered
-from an earlier mix, when layers come from an older save of the scene, and when the template
-GLB is older than the scene.
 
 ## Rigs, fixtures and the library
 
@@ -143,3 +85,10 @@ python -m pythontk.core_utils.engines.lighting.look_match score|sheet|fit|rig|la
 python -m pythontk.core_utils.engines.lighting.look_match.loop iterate|status session.json --rig rig.json ...
 python -m pythontk.net_utils.preview.look_capture serve|exact|capture session.json ...
 ```
+
+## Links
+
+- [Look Match](https://github.com/m3trik/extapps/blob/main/docs/tools/look_match.md), the panel over all of this.
+- [Live WebXR preview](webxr_preview.md), the viewer a look match is judged in and captured from.
+- [Light Rig](https://github.com/m3trik/tentacle/blob/main/docs/tools/light_rig.md), which builds and bakes a saved
+  mix in Maya.

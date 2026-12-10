@@ -160,7 +160,7 @@ class PreviewServer(LoggingMixin):
             it, facing where it looks, and the desktop view opens through it.
             ``None`` starts every view on the whole model. Live: read into the
             manifest on each poll, so a new name reaches the page's next
-            session without a publish. See ``docs/webxr_preview.md``.
+            session without a publish. See ``docs/reference/webxr_preview.md``.
         locomotion: Whether a headset gets around on its thumbsticks (walk,
             snap-turn, teleport). ``False`` keeps a session where it started --
             under the *user_pos* camera when there is one, free to look round
@@ -232,7 +232,7 @@ class PreviewServer(LoggingMixin):
     #: the viewer page itself stays the stable path and gains behavior by a
     #: module being activated, never by being edited (OCP). A script is an ES
     #: module whose default export is called once with the page's viewer API
-    #: -- see ``docs/webxr_preview.md`` for that surface and :meth:`add_script`
+    #: -- see ``docs/reference/webxr_preview.md`` for that surface and :meth:`add_script`
     #: for registering one from outside this package.
     SCRIPTS: Dict[str, str] = {
         "turntable": "features/turntable.js",

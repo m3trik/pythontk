@@ -1,6 +1,6 @@
 # !/usr/bin/python
 # coding=utf-8
-"""Image utilities for Python.
+"""Channel packing, atlases, KTX2, exposure equalizing, near-duplicate curation, background masks.
 
 All classes are lazy-loaded via pythontk root package.
 Import from pythontk directly: from pythontk import ImgUtils
