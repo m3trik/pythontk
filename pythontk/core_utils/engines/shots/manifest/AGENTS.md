@@ -2,7 +2,7 @@
 
 **Role**: The build sheet (a production's sequence doc) as every tool reads it: the templates that declare its format, the reader (`ManifestModel`), the one check (`ManifestActions`) and the Shot Manifest's engine.
 
-**Nav**: [← pythontk](../../../../../AGENTS.md) · [← root](../../../../../../AGENTS.md) · the format, for authors: [build sheets](../../../../../docs/build_sheets.md)
+**Nav**: [← pythontk](../../../../../AGENTS.md) · [← root](../../../../../../AGENTS.md) · the format, for authors: [build sheets](../../../../../docs/reference/formats/build_sheets.md)
 
 **What the format is for** (hold every change to these): one sheet is the truth for the whole pipeline; each tool that reads it works without the others; nothing in it is implied or guessed; a new need extends it and never reshapes it.
 

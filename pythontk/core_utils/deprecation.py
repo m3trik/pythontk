@@ -2,7 +2,7 @@
 # coding=utf-8
 """Deprecation - retiring public surface through one mechanism, with a clock.
 
-The public-API contract (``m3trik/docs/CODE_STANDARD.md`` s5) says a renamed,
+The public-API contract (``m3trik/docs/design/CODE_STANDARD.md`` s5) says a renamed,
 moved or removed public name keeps working as an alias for **one release**.
 Before this module the ecosystem honored the first half of that rule seven
 different ways -- an inline ``warnings.warn`` with a hand-picked ``stacklevel``,

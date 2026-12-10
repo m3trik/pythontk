@@ -1,6 +1,7 @@
 # !/usr/bin/python
 # coding=utf-8
-"""PBR texture engine — DCC-agnostic map taxonomy, preparation, and packaging.
+"""Map types and their file-name spellings, conversions, workflow packing, compositing, optimization, export
+presets.
 
 A complete, pure application core for PBR texture-map work — the SSoT both DCC
 material toolkits (mayatk, blendertk) and the standalone ``extapps`` texture tools

@@ -75,3 +75,8 @@ The lock carries its format's `version` (1; a lock without one reads as it). Lin
 at once, report progress and honor a cancel between lines; lines of the same words share one file,
 spoken once. A dry run lists the writes and makes none (and installs nothing). A stopped run
 resumes where it stopped: run it again.
+
+## Links
+
+- [Build sheets](formats/build_sheets.md#columns): the Voice and Audio cells a sheet's narration comes from
+- Source: [`audio_utils/narrator.py`](../../pythontk/audio_utils/narrator.py) (`Narrator`, `SherpaKokoro`, `NarrationEngine`)

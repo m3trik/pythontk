@@ -1,6 +1,6 @@
 # !/usr/bin/python
 # coding=utf-8
-"""DCC-agnostic model, capability negotiation and planner for rig INTENT.
+"""Rig intent: a rig planned onto a target, each loss reported, the result measured against the source.
 
 A rig converter written as ``source node type -> target construct`` is N x M and
 never converges. This engine carries what a rigger MEANT instead: a target

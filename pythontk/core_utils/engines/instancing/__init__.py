@@ -1,6 +1,6 @@
 # !/usr/bin/python
 # coding=utf-8
-"""Auto-instancing engine — DCC-agnostic separated-part clustering core.
+"""Repeated assemblies found among separated parts, and how to instance each.
 
 The pure half of the ecosystem's auto-instancer:
 :class:`~pythontk.core_utils.engines.instancing.assembly_sorter.AssemblySorter`

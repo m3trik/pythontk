@@ -244,9 +244,8 @@ class GlbPipeline(LoggingMixin):
             # named once here, where the caller reads its log.
             "lights_left_out": [],
             # Seconds per stage, as they ran. Recorded rather than left to a
-            # profiler: the push's cost table in docs/webxr_preview.md was
-            # measured by wrapping these methods by hand, and a question that
-            # is asked after every slow push should be answered by the push.
+            # profiler: a question asked after every slow push should be
+            # answered by the push.
             "timings": {},
         }
         timings: Dict[str, float] = report["timings"]

@@ -1,6 +1,7 @@
 # !/usr/bin/python
 # coding=utf-8
-"""DCC-agnostic procedural geometry.
+"""Polylines, point clouds, rail surfaces, cloth drape, UV packing and transfer, ground shadows, probe and
+camera placement, a rig proposed from a prop's parts.
 
 Geometry *composed* from the :mod:`pythontk.math_utils` primitives — curves and
 polylines, position grids, and parametric generators/deformers — that emit plain

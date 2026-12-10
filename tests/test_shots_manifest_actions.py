@@ -247,9 +247,9 @@ class TestGhost(unittest.TestCase):
 
 class TestTheDeclarationIsRestatedAlike(unittest.TestCase):
     """The templates declare the format once; each starter and the authors'
-    guide (``docs/build_sheets.md``) restate it, and each is held to it here."""
+    guide (``docs/reference/formats/build_sheets.md``) restate it, and each is held to it here."""
 
-    GUIDE = os.path.join(_PKG_PARENT, "docs", "build_sheets.md")
+    GUIDE = os.path.join(_PKG_PARENT, "docs", "reference", "formats", "build_sheets.md")
     CELLS = {
         "Target": "target",
         "With": "with",

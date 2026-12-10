@@ -359,7 +359,7 @@ def _descriptions(node):
 
 
 class TestTheTextSaysEachThingOnce(unittest.TestCase):
-    """The reference generated from this declaration (``DELIVERABLE_FORMAT.md``,
+    """The reference generated from this declaration (``deliverable_format.md``,
     the schema, each reader's types) states each rule once, where it belongs:
     a reading rule in the record's assembly, which rides in the file, and in
     each field's help what the field holds. Measured 2026-11-07: "a reader

@@ -1,6 +1,6 @@
 # !/usr/bin/python
 # coding=utf-8
-"""Iteration utilities for Python.
+"""Flatten, dedupe, wildcard include and exclude filters, integer runs collapsed.
 
 All classes are lazy-loaded via pythontk root package.
 Import from pythontk directly: from pythontk import IterUtils

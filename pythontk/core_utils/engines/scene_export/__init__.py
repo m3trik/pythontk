@@ -1,6 +1,6 @@
 # !/usr/bin/python
 # coding=utf-8
-"""DCC-agnostic scene-export core: what an export records, decides and ships.
+"""The data a deliverable carries, each record declared once; an export computed whole, then committed.
 
 The pure half of both DCC Scene Exporters, layered model -> planner -> hooks:
 

@@ -1,6 +1,6 @@
 # !/usr/bin/python
 # coding=utf-8
-"""DCC-agnostic lighting engine: a scene's baked light as data, and matching it to a reference.
+"""Light layers mixed and predicted, look match to a reference image, lights in UsdLux terms.
 
 A *layer* is one light's contribution to one viewer frame, captured alone (white,
 unit weight) in the real viewer. Lightmaps and the reflection probe are linear in

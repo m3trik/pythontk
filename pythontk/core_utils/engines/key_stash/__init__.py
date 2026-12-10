@@ -1,7 +1,6 @@
 # !/usr/bin/python
 # coding=utf-8
-"""DCC-agnostic key-stash model: clips of keyframes parked outside the working
-animation, retrievable later, inert until then.
+"""Keyframe clips parked outside the working animation until retrieved.
 
 - :mod:`~pythontk.core_utils.engines.key_stash.key_stash_model` models the
   store (:class:`KeyStash`, :class:`StashedClip`, the :class:`StashChanged`

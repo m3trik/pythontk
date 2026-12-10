@@ -3,37 +3,13 @@
 A build sheet is the procedure a production is made from (its sequence doc): a CSV file or a Google
 Sheet, written by an author and reviewed by a client. The Shot Manifest reads it into shots, highlights,
 fades and voice clips; other readers (a game engine's task kit) read the same sheet for their own work,
-and each works without the others. This guide is the sheet's format: what a sheet holds so that every
-reader takes it the same way, with nothing guessed.
+and each works without the others. This is the sheet's format: what a sheet holds so that every reader
+takes it the same way, with nothing guessed. The templates declare it once, and the tables here are held
+to them by `tests/test_shots_manifest_actions.py`.
 
-**Contents:** [Templates](#templates) · [Rows](#rows-a-step-then-what-happens-in-it) ·
-[Columns](#columns) · [Words](#words) · [Settings](#settings) ·
-[Steps and sections](#steps-and-sections) · [Order within a step](#order-within-a-step) ·
-[Names](#names) · [Shots and takes](#shots-and-takes) · [Rows a step makes](#rows-a-step-makes) ·
-[A row has a key](#a-row-has-a-key) · [What the check says](#what-the-check-says) ·
-[A sheet of sentences](#a-sheet-of-sentences) ·
-[A sheet written before the format](#a-sheet-written-before-the-format)
+## The rule
 
-## Templates
-
-A template is a mapping file: the column headers it knows, the words its Action cells may hold, the
-columns it passes through and its option defaults. Three ship built in; a user's own go in the templates
-folder the Shot Manifest's column picker opens.
-
-| Template | For | Columns |
-|:---|:---|:---|
-| `linear` | Animated procedures: rendered video, a web click-through | Step, Step Name, Description, Voice, Audio, Action, Target, Settings, Notes |
-| `interactive` | A step-by-step task in desktop or VR (work instructions, a demo, a walk-through) | Linear's, plus Placard, With, Clip, Members, Label and To |
-| `default` | Any sheet, including one written before this format | Whatever it finds; object names inferred from the prose where none are listed |
-
-Linear and Interactive are formats a reader can hold a sheet to: a row nothing reads, or a name the
-scene lacks, is an error to fix, never a guess (how strictly is each reader's setting). The tolerant
-`default` template is a choice a person makes for an older sheet, never what a strict read falls back
-to. Each strict template ships a **starter sheet**, a small task that uses every word it declares and
-reads with nothing to report: `python -m pythontk ops apply sheet.new out=<file.csv>
-template=interactive` (or `linear`) writes a copy to fill, never replacing a file.
-
-## Rows: a step, then what happens in it
+### Rows: a step, then what happens in it
 
 A sheet is one table with two kinds of row:
 
@@ -59,13 +35,153 @@ Every cell holds one kind of thing, and no cell's prose is read. Filtering a she
 gives the client's script: ID, name, voice, placard. A step row that also fills an action's cells is an
 issue.
 
-## Columns
+### Steps and sections
+
+Step IDs are letters, digits and underscore, written as every tool spells them: `A01`, `IN_01`, a quiz
+question `Q01`. A step ID is an identity: once used it never changes, and a step added later takes a
+letter (`B03A`) rather than a renumbering, so everything pointing at a step keeps pointing at it. A row
+`SECTION X: Title` starts a section, as do `INTRO`, `OUTRO` and `QUIZ` rows.
+
+A step with no `button`, `select` or `answer` row goes on by itself once done, to its step row's To
+(empty: the next step): a wrong-answer step `B04A` whose To is `B04` needs no button. A quiz question is
+a step whose buttons go `next` (right) or `retry` (wrong: the step stays and says the row's `reply`
+under the question, the wrong button dimmed; with `wrong=reveal` the right one is marked too).
+
+### Order within a step
+
+A step has three moments: as it starts, while the user acts, as it ends. Each word belongs to one (the
+*Happens* column of [the words](#words); `when=` moves a button or a travel).
+
+- **Order lives between steps.** Inside a step the user's rows are all open at once and the step waits
+  for all of them (two latches, either order). To force an order between two actions, make them two
+  steps.
+- **A row waits for another only when it needs something from it**: its tool in hand (With), or, for a
+  take no user triggers, the take named in `after=`.
+- **Rows that share a moment happen top to bottom.** Row order means nothing else.
+
+### Names
+
+The sheet declares the names and the scene matches them: the sheet is written before the scene exists,
+and the artist builds from it. In this format a name is a node's own, exactly as the scene spells it
+(`KEY_GRP`), or, where two nodes share a name, the end of its path that tells it apart: the fewest names
+from the node upward that no other node's path ends with (`TABLE|KEY_GRP`, never the whole path).
+Nothing is inferred from a row's wording, and a name that is no node, or that two nodes answer to, is an
+issue at its cell, which says the ends that tell them apart.
+
+### Shots and takes
+
+A shot is its step: named by the step's ID, in sheet order, as long as the step needs (its narration,
+and every take its rows play). A take is what one trigger plays: a span inside its step's shot and one
+clip of an export. Its name starts with its step's ID (`A02`; `A01_1`, `A01_2` where a step has several)
+and, once used, never changes: a take added beside `A05` is `A05_2`. Another tool's delivery keeps its
+own take names: the check warns, never refuses. A step's narration times its shot and stays the sheet's:
+an export carries none of it, and what plays the step plays the sheet's file.
+
+**Clip says which take a row belongs to.** A `use` or `play` row plays it. A look (`highlight`, `show`,
+`hide`) with a Clip is keyed into that take; with none it belongs to its step. A row that moves nothing
+leaves the cell empty.
+
+A look that belongs to its step happens at the step's own moment. In a sheet played straight through
+(Linear) the step is its shot, so the DCC keys the look into it. In an Interactive sheet a step waits on
+its user and its takes play when they act, so the look is the task's to show as the step starts or ends,
+and the DCC keys nothing for it: keyed into a take, a part that fades in for the user to pick up would
+stay hidden until they had. A template says which (`step_looks`: `key` or `leave`).
+
+The cells also say which steps have a shot: a template's **Shots** option.
+
+| Choice | Gives |
+|:---|:---|
+| *Every step* | Each step a shot (every template's default: a step's narration needs its time whether or not anything moves). A step whose rows play takes holds them inside its shot; one that plays none is as long as its narration and exports no clip |
+| *Steps that play a take* | A shot only for a step one of whose rows names a take: a step that moves nothing has none, and its narration is the task's to play |
+
+A scene whose takes were cut by hand as shots of their own, before its sheet said so, is found as it
+stands: Build joins a step's take shots into the step's one shot, each take keeping its frames. Where
+another shot stands between them, or one is locked, they are left as they are and it says so.
+
+### Rows a step makes
+
+Three words are never written in Action: each step makes them of its own cells and rows, and both
+manifests show them beside the rows the sheet writes (unitytk's Unity Manifest builds them), so nothing a
+build makes stands without a row a person can see, set or turn off.
+
+| Word | A step has one where | It builds |
+|:---|:---|:---|
+| `placard` | its Placard cell is filled, a row of it is triggered from the placard (a button, an answer), or a list is up over it (from the list's step to the one before its span ends) | the step's page on the placard, its words the Placard cell's |
+| `voice` | its Voice or Audio cell is filled | the step's narration |
+| `advance` | no row of it is triggered from the placard | the step going on by itself once done and heard, to its step row's To |
+
+A course whose every step shows a page says so in its settings file, and every step then has a
+`placard`. Written in Action, one of the three is refused with the cell to write instead.
+
+### A row has a key
+
+A row's key in its step is its object, its block, and the values of what its block declares `distinct`
+(a cell or a setting); no two rows of a step share one, and a row naming several objects is a row on
+each. A block that declares nothing is one to an object in a step (one to a step, where it names no
+object). The key says how two rows of a block stand on one line, so a second one is configuration, never
+a new word:
+
+| Key | Blocks | Two on one line |
+|:---|:---|:---|
+| Label | `button`, `answer`, `check` | a choice's options, an entry's values, the items checked |
+| Clip | `play` | each its own take |
+| `where` | `point`, `travel` | side by side, each at its own helper (two arrows at one part, from two sides) |
+| `where`, `image`, `video` | `picture` | each its own view or file |
+| `after` | `use` | in turn: one object used twice in a step, the second after the first's take |
+| none | `highlight`, `ghost`, `show`, `hide`, `set`, `select`, `grab`, `return`, `list` | one: a look or a state is one row with its settings |
+
+The Unity Manifest keeps a person's edits to a row under that key (the Shot Manifest's Local Edits are
+an object's), never under the row's place in its step, so a row written above it in the sheet moves no
+edit onto its neighbor.
+
+### What the check says
+
+One check holds a sheet to its template, and every reader reports it alike: each problem is an issue at
+its cell, named by the sheet's own header, with its fix.
+
+- A word the template lacks; a cell the word does not take, or one it needs left empty; a column the
+  sheet's words need and its header lacks (said once, for the sheet).
+- A setting the word does not have; a value its type refuses; a required setting missing; two settings
+  split by a comma (a `;` or a line splits them).
+- A choice (To) going to no step; a step row going to no step; two rows that are one row
+  ([above](#a-row-has-a-key)); two rows whose own helpers would share a name (one purpose, one target:
+  give one its `where`).
+- A take two rows play; a look or an `after` naming a take its step does not play; and, as a warning, a
+  take not named for its step (its ID, or its ID and `_<n>`), and a span (`until`, `ring`) naming a step
+  the sheet is past by then (what the row shows would stay).
+- A step row holding an action; a `travel` naming neither a Target nor a `where`.
+- A row no step reads, said with its row in the sheet: a second step of one ID, a Step cell that is
+  neither a step's ID nor a section (`a02`, `A 02`, `Section C - Close`), an action row above its
+  section's first step. Such a row and the rows under it are left out, never read into the step above.
+
+Every message ends in its fix after one colon, so a tool shows the reason and the fix apart.
+
+## Keys
+
+### Templates
+
+A template is a mapping file: the column headers it knows, the words its Action cells may hold, the
+columns it passes through and its option defaults. Three ship built in; a user's own go in the templates
+folder the Shot Manifest's column picker opens.
+
+| Template | For | Columns |
+|:---|:---|:---|
+| `linear` | Animated procedures: rendered video, a web click-through | Step, Step Name, Description, Voice, Audio, Action, Target, Settings, Notes |
+| `interactive` | A step-by-step task in desktop or VR (work instructions, a demo, a walk-through) | Linear's, plus Placard, With, Clip, Members, Label and To |
+| `default` | Any sheet, including one written before this format | Whatever it finds; object names inferred from the prose where none are listed |
+
+Linear and Interactive are formats a reader can hold a sheet to: a row nothing reads, or a name the
+scene lacks, is an error to fix, never a guess (how strictly is each reader's setting). The tolerant
+`default` template is a choice a person makes for an older sheet, never what a strict read falls back
+to. Each strict template ships a starter sheet ([Example](#example)).
+
+### Columns
 
 | Column | Row | Holds |
 |:---|:---|:---|
 | Step | step | The step's ID; a row with none belongs to the step above |
 | Step Name | step | Its title |
-| Description | step | What happens in the step, for people: the shot's description. Never read; a step that writes none says its rows back. An older `Step Contents` header reads as it |
+| Description | step | What happens in the step, for people: the shot's description. Never read; a step that writes none says its rows back |
 | Voice | step | The narration, as spoken |
 | Placard | step | (Interactive) what the user reads; empty: nothing shown |
 | Audio | step | The narration's clip file, where one exists |
@@ -86,7 +202,7 @@ or "VO" reads the same; a header no template field takes is reported, never drop
 A sheet is in this format when its header carries one of its own columns (Target, With, Members, Label,
 To, Settings: a template's `cell_marks`); any other is [a sheet of sentences](#a-sheet-of-sentences).
 
-## Words
+### Words
 
 A template declares its words (its `actions`): for each, the cells it takes and needs, its settings, the
 moment it happens at and the sentence a row of it reads as (the declaration's reference is
@@ -113,7 +229,7 @@ own cells and rows (`made`):
 | | `picture` | start | Target, or an `image` or a `video` alone; Label (the caption) | `until` (a span; empty: its step), `where` (the camera), `image`, `video` (a file) |
 | | `list` | start | Label, an item a line | `until` (a span; empty: `done`, through the step of its last `check`) |
 | | `check` | end | **Label** | |
-| | `placard` | start | made from the step (below) | |
+| | `placard` | start | made from the step ([above](#rows-a-step-makes)) | |
 | Interact | `select` | the user | **Target**, To | |
 | | `grab` | the user | **Target** | |
 | | `return` | end | **Target** | |
@@ -126,8 +242,8 @@ own cells and rows (`made`):
 | | `set` | start | **Target** | `state` (required), `flash` (seconds per flash) |
 | | `play` | start | **Clip**, **Members** | `after` (the take it follows), `speed` |
 | | `travel` | start | Target, what the user is brought to face; or `where` alone | `when` (start, end), `ring` (a span), `where` (the viewpoint) |
-| | `voice` | start | made from the step (below) | |
-| | `advance` | end | made from the step (below): its To is the step row's; its chip `hidden` in both manifests' tables until it needs a look | |
+| | `voice` | start | made from the step ([above](#rows-a-step-makes)) | |
+| | `advance` | end | made from the step ([above](#rows-a-step-makes)): its To is the step row's; its chip `hidden` in both manifests' tables until it needs a look | |
 
 Each word's group is computed from its primitives (its `acts`: what starts it, what it does, what it
 shows, and where each acts), never declared: **Placard** holds what the placard offers and shows,
@@ -160,7 +276,7 @@ open (*the row's*) is the row's to give:
 | `travel` | after Next; with a ring where they will stand | `when=end`; `ring=` the row's |
 
 A chip says a row as its block, the take it plays where its Clip names one, the child it is, and the key
-that tells it from the line's other rows of its block ([below](#a-row-has-a-key)): `Use A01_1`, `Use A07
+that tells it from the line's other rows of its block ([above](#a-row-has-a-key)): `Use A01_1`, `Use A07
 hold`, `Highlight ring`, `Point VALVE_BACK`, `Use B02_2 after B02_1`, `Button 'YES' → B05`. A row that
 is several children names each in the block's order, between commas, since a child's name can be two
 words: `Travel after next, ring`. A block also lists the words people use for it (`aka`) and those a
@@ -187,7 +303,7 @@ Every row is also said back as a sentence made from its cells ("Selecting LATCH_
 plays A01_1"), which the Shot Manifest shows as the step's description, so a person reads the procedure
 without anyone writing it twice.
 
-## Settings
+### Settings
 
 A word combines five parts: what starts it (a trigger), what must be true first (a requirement: its tool
 in hand, a take finished), what it does (an effect), what a shown thing looks like (a look) and where a
@@ -228,129 +344,20 @@ another completes, `done` (a list: through the step of its last `check`). So no 
 hide it: a picture's `until=B06`, a viewpoint's ring `ring=step`. Left empty, a span is its word's
 default: a picture and the hints last their step, a list until it is done.
 
-## Steps and sections
+## Example
 
-Step IDs are letters, digits and underscore, written as every tool spells them: `A01`, `IN_01`, a quiz
-question `Q01`. A step ID is an identity: once used it never changes, and a step added later takes a
-letter (`B03A`) rather than a renumbering, so everything pointing at a step keeps pointing at it. An
-older sheet's dotted ID (`B03.5`, shot `B03_5`) still reads. A row `SECTION X: Title` starts a section,
-as do `INTRO`, `OUTRO` and `QUIZ` rows.
+Each strict template ships a starter sheet, a small task that uses every word the template declares and
+reads with nothing to report: [interactive.csv](../../../pythontk/core_utils/engines/shots/manifest/mapping/starters/interactive.csv) and
+[linear.csv](../../../pythontk/core_utils/engines/shots/manifest/mapping/starters/linear.csv). `python -m pythontk ops apply sheet.new out=<file.csv>
+template=interactive` (or `linear`) writes a copy to fill, never replacing a file.
 
-A step with no `button`, `select` or `answer` row goes on by itself once done, to its step row's To
-(empty: the next step): a wrong-answer step `B04A` whose To is `B04` needs no button. A quiz question is
-a step whose buttons go `next` (right) or `retry` (wrong: the step stays and says the row's `reply`
-under the question, the wrong button dimmed; with `wrong=reveal` the right one is marked too).
+## Versions
 
-## Order within a step
+A reader takes an older sheet as it is and says what to write instead: an older `Step Contents` header
+reads as Description, a dotted step ID (`B03.5`, shot `B03_5`) as the step it names, and a word a sheet once wrote (a
+block's `former`) as its block and setting. unitytk's `sheet.convert` rewrites a sheet in the format once.
 
-A step has three moments: as it starts, while the user acts, as it ends. Each word belongs to one (the
-table's *Happens*; `when=` moves a button or a travel).
-
-- **Order lives between steps.** Inside a step the user's rows are all open at once and the step waits
-  for all of them (two latches, either order). To force an order between two actions, make them two
-  steps.
-- **A row waits for another only when it needs something from it**: its tool in hand (With), or, for a
-  take no user triggers, the take named in `after=`.
-- **Rows that share a moment happen top to bottom.** Row order means nothing else.
-
-## Names
-
-The sheet declares the names and the scene matches them: the sheet is written before the scene exists,
-and the artist builds from it. In this format a name is a node's own, exactly as the scene spells it
-(`KEY_GRP`), or, where two nodes share a name, the end of its path that tells it apart: the fewest names
-from the node upward that no other node's path ends with (`TABLE|KEY_GRP`, never the whole path).
-Nothing is inferred from a row's wording, and a name that is no node, or that two nodes answer to, is an
-issue at its cell, which says the ends that tell them apart.
-
-## Shots and takes
-
-A shot is its step: named by the step's ID, in sheet order, as long as the step needs (its narration,
-and every take its rows play). A take is what one trigger plays: a span inside its step's shot and one
-clip of an export. Its name starts with its step's ID (`A02`; `A01_1`, `A01_2` where a step has several)
-and, once used, never changes: a take added beside `A05` is `A05_2`. Another tool's delivery keeps its
-own take names: the check warns, never refuses. A step's narration times its shot and stays the sheet's:
-an export carries none of it, and what plays the step plays the sheet's file.
-
-**Clip says which take a row belongs to.** A `use` or `play` row plays it. A look (`highlight`, `show`,
-`hide`) with a Clip is keyed into that take; with none it belongs to its step. A row that moves nothing
-leaves the cell empty.
-
-A look that belongs to its step happens at the step's own moment. In a sheet played straight through
-(Linear) the step is its shot, so the DCC keys the look into it. In an Interactive sheet a step waits on
-its user and its takes play when they act, so the look is the task's to show as the step starts or ends,
-and the DCC keys nothing for it: keyed into a take, a part that fades in for the user to pick up would
-stay hidden until they had. A template says which (`step_looks`: `key` or `leave`).
-
-The cells also say which steps have a shot: a template's **Shots** option.
-
-| Choice | Gives |
-|:---|:---|
-| *Every step* | Each step a shot (every template's default: a step's narration needs its time whether or not anything moves). A step whose rows play takes holds them inside its shot; one that plays none is as long as its narration and exports no clip |
-| *Steps that play a take* | A shot only for a step one of whose rows names a take: a step that moves nothing has none, and its narration is the task's to play |
-
-A scene whose takes were cut by hand as shots of their own, before its sheet said so, is found as it
-stands: Build joins a step's take shots into the step's one shot, each take keeping its frames. Where
-another shot stands between them, or one is locked, they are left as they are and it says so.
-
-## Rows a step makes
-
-Three words are never written in Action: each step makes them of its own cells and rows, and both
-manifests show them beside the rows the sheet writes (unitytk's Unity Manifest builds them), so nothing a
-build makes stands without a row a person can see, set or turn off.
-
-| Word | A step has one where | It builds |
-|:---|:---|:---|
-| `placard` | its Placard cell is filled, a row of it is triggered from the placard (a button, an answer), or a list is up over it (from the list's step to the one before its span ends) | the step's page on the placard, its words the Placard cell's |
-| `voice` | its Voice or Audio cell is filled | the step's narration |
-| `advance` | no row of it is triggered from the placard | the step going on by itself once done and heard, to its step row's To |
-
-A course whose every step shows a page says so in its settings file, and every step then has a
-`placard`. Written in Action, one of the three is refused with the cell to write instead.
-
-## A row has a key
-
-A row's key in its step is its object, its block, and the values of what its block declares `distinct`
-(a cell or a setting); no two rows of a step share one, and a row naming several objects is a row on
-each. A block that declares nothing is one to an object in a step (one to a step, where it names no
-object). The key says how two rows of a block stand on one line, so a second one is configuration, never
-a new word:
-
-| Key | Blocks | Two on one line |
-|:---|:---|:---|
-| Label | `button`, `answer`, `check` | a choice's options, an entry's values, the items checked |
-| Clip | `play` | each its own take |
-| `where` | `point`, `travel` | side by side, each at its own helper (two arrows at one part, from two sides) |
-| `where`, `image`, `video` | `picture` | each its own view or file |
-| `after` | `use` | in turn: one object used twice in a step, the second after the first's take |
-| none | `highlight`, `ghost`, `show`, `hide`, `set`, `select`, `grab`, `return`, `list` | one: a look or a state is one row with its settings |
-
-The Unity Manifest keeps a person's edits to a row under that key (the Shot Manifest's Local Edits are
-an object's), never under the row's place in its step, so a row written above it in the sheet moves no
-edit onto its neighbor.
-
-## What the check says
-
-One check holds a sheet to its template, and every reader reports it alike: each problem is an issue at
-its cell, named by the sheet's own header, with its fix.
-
-- A word the template lacks; a cell the word does not take, or one it needs left empty; a column the
-  sheet's words need and its header lacks (said once, for the sheet).
-- A setting the word does not have; a value its type refuses; a required setting missing; two settings
-  split by a comma (a `;` or a line splits them).
-- A choice (To) going to no step; a step row going to no step; two rows that are one row
-  ([above](#a-row-has-a-key)); two rows whose own helpers would share a name (one purpose, one target:
-  give one its `where`).
-- A take two rows play; a look or an `after` naming a take its step does not play; and, as a warning, a
-  take not named for its step (its ID, or its ID and `_<n>`), and a span (`until`, `ring`) naming a step
-  the sheet is past by then (what the row shows would stay).
-- A step row holding an action; a `travel` naming neither a Target nor a `where`.
-- A row no step reads, said with its row in the sheet: a second step of one ID, a Step cell that is
-  neither a step's ID nor a section (`a02`, `A 02`, `Section C - Close`), an action row above its
-  section's first step. Such a row and the rows under it are left out, never read into the step above.
-
-Every message ends in its fix after one colon, so a tool shows the reason and the fix apart.
-
-## A sheet of sentences
+### A sheet of sentences
 
 A sheet with none of the format's own columns is read by its sentences, one action per row: the form
 sheets took before the cells, still read so that one can be rewritten in its own time.
@@ -380,9 +387,15 @@ pattern, the build suffixes, the viewpoint pattern and the pointer pattern are e
 rules, data beside the reader. A reader's own phrases (a task kit's: taking a tool, playing a take,
 branching) are in its own documentation.
 
-## A sheet written before the format
+### A sheet written before the format
 
 The `default` template reads it as it is: object names inferred from the prose where the asset cells are
 empty, either step-ID style. A reader's converter rewrites it in the format once (a step's own row, then
 a row per action, each cell filled, a dotted ID respelled with a letter, what it could not decide listed
 by cell); a person reviews that once, and the strict template then reports whatever is left.
+
+## Links
+
+- [Shot Manifest](https://github.com/m3trik/tentacle/blob/main/docs/tools/shot_manifest.md): the DCC reader, which builds the shots
+- [unitytk's tasks](https://github.com/m3trik/unitytk/blob/main/docs/reference/tasks.md): the game-engine reader, which builds the task
+- The templates: [`mapping/`](../../../pythontk/core_utils/engines/shots/manifest/mapping/) (`linear.json`, `interactive.json`, `default.json`)

@@ -5,8 +5,8 @@
 Two layers, deliberately in one file:
 
 1. Unit tests for the ``DocAudit`` primitive itself.
-2. The documentation gates: every fenced python block in the repo's
-   hand-written READMEs and the user guide must bind to the live API, and
+2. The documentation gates: every fenced python block in the repo's docs
+   (everything under ``docs/``) must bind to the live API, and
    every literal output those pages claim must both be true and still appear
    in them. Editing an example or renaming an API without updating the
    docs fails here, not in a user's session.
@@ -21,14 +21,8 @@ from pythontk import DocAudit
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
-# Hand-written docs that carry live-API code examples (or may grow them).
-AUDITED_DOCS = [
-    REPO_ROOT / "docs" / "README.md",
-    REPO_ROOT / "docs" / "USER_GUIDE.md",
-    REPO_ROOT / "pythontk" / "core_utils" / "README.md",
-    REPO_ROOT / "pythontk" / "file_utils" / "README.md",
-    REPO_ROOT / "pythontk" / "net_utils" / "README.md",
-]
+# Every doc lives under docs/ (DOCS_STANDARD section 1), so every doc is audited: a moved or new page stays in the gate.
+AUDITED_DOCS = sorted((REPO_ROOT / "docs").rglob("*.md"))
 
 
 class TestDocAuditPrimitive(unittest.TestCase):
@@ -277,12 +271,12 @@ class TestDocAuditPrimitive(unittest.TestCase):
 
 
 class TestReadmeExamplesBind(unittest.TestCase):
-    """Gate: every README code example binds to the live API."""
+    """Gate: every code example in the docs binds to the live API."""
 
-    def test_all_audited_docs_exist(self):
-        # A moved doc silently exits the gate; catch the move itself.
-        for path in AUDITED_DOCS:
-            self.assertTrue(path.is_file(), f"audited doc missing: {path}")
+    def test_the_front_page_and_the_user_guide_are_audited(self):
+        # The two pages whose examples a reader runs first; the gate reads the folder, so these prove it found it.
+        audited = {path.relative_to(REPO_ROOT).as_posix() for path in AUDITED_DOCS}
+        self.assertLessEqual({"docs/README.md", "docs/USER_GUIDE.md"}, audited)
 
     def test_readme_examples_bind_to_live_api(self):
         for path in AUDITED_DOCS:

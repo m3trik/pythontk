@@ -17,7 +17,22 @@ from pythontk.iter_utils._iter_utils import IterUtils
 
 
 class FileUtils(HelpMixin):
-    """ """
+    """Path plumbing: validation, traversal, atomic writes, portable paths.
+
+    - **Validation**: ``is_valid``, ``is_under``, ``exceeds_path_length``, ``free_space``,
+      ``is_locked`` / ``locking_processes``, ``is_cloud_placeholder`` (a dehydrated
+      cloud-sync file, flagged without recalling it).
+    - **Traversal and file operations**: ``get_dir_contents``, ``create_dir``,
+      ``next_version_path``, ``copy_file`` / ``move_file``, ``import_files``,
+      ``move_to_trash``, ``reveal_in_file_manager``.
+    - **Writes**: ``atomic_write_text`` / ``atomic_write``, so a reader sees the old file
+      or the complete new one, never a partial; ``deliver_file``, which parks a finished
+      file beside a destination held open.
+    - **Paths**: ``format_path``, ``remap_file_paths``, ``portable_path`` /
+      ``resolve_portable_path`` / ``rebase_portable_path`` (the spelling a scene record
+      stores: relative to the scene's own project).
+    - **Introspection and JSON**: ``get_classes_from_path``, ``read_json`` / ``write_json``.
+    """
 
     @staticmethod
     def is_valid(filepath: str, expected_type: Optional[str] = None) -> bool:

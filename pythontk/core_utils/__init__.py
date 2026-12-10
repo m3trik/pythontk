@@ -1,6 +1,7 @@
 # !/usr/bin/python
 # coding=utf-8
-"""Shared infrastructure — the non-data-type half of pythontk.
+"""What the rest runs on: operations and their MCP server, ``AppLauncher`` and ``HandoffBridge``, presets,
+``DocAudit``, the public-API reader, logging, lazy imports, and the engines.
 
 Where the ``*_utils`` siblings hold general primitives placed by data type
 (strings, images, math, …), this package holds the *mechanisms* the ecosystem
@@ -18,13 +19,16 @@ clusters, for navigation:
 - **App/process orchestration** — :mod:`.app_launcher`, :mod:`.app_installer`,
   :mod:`.handoff` (``app_handoff``, ``script_template``, ``script_run``,
   ``manifest``, ``manifest_plan``), :mod:`.process_stream`,
-  :mod:`.execution_monitor`, :mod:`.cancel_scope`.
+  :mod:`.execution_monitor`, :mod:`.cancel_scope`, :mod:`.process_exit`, :mod:`.x11`.
+- **Operations and the public API** — :mod:`.operation_catalog`, :mod:`.python_console`,
+  :mod:`.api_surface`, :mod:`.agent_instructions`, :mod:`.naming_convention`.
 - **Config & persistence** — :mod:`.user_config`, :mod:`.presets`,
   :mod:`.schema_spec`, :mod:`.template_set`.
 - **Package/dev infrastructure** — :mod:`.module_resolver`,
   :mod:`.module_reloader`, :mod:`.package_manager`, :mod:`.cli`,
   :mod:`.symbol_record`, :mod:`.status_badge`, :mod:`.test_sandbox`,
-  :mod:`.doc_audit`.
+  :mod:`.doc_audit`, :mod:`.deprecation`, :mod:`.conformance`, :mod:`.upstream_patch`,
+  :mod:`.package_requirement`.
 - **Pipeline primitives** — :mod:`.task_factory`, :mod:`.qc_log`,
   :mod:`.step_toggle`.
 - **Data-structure utilities** — :mod:`.hierarchy_utils`.
@@ -40,9 +44,6 @@ clusters, for navigation:
 
 All classes are lazy-loaded via the pythontk root package.
 Import from pythontk directly: ``from pythontk import CoreUtils``.
-
-Human-facing module map with per-module summaries: ``README.md`` in this
-directory.
 """
 
 # Lazy-loaded via parent package - no explicit imports needed

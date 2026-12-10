@@ -1,2 +1,5 @@
 # coding=utf-8
-"""Subpackage — see root ``pythontk.__init__`` for public API."""
+"""Long-running work watched: escalating dialogs, a task indicator and an external watchdog (``ExecutionMonitor``).
+
+A cancel is delegated to the :class:`CancelScope` passed in (``cancel_scope=``).
+"""

@@ -9,8 +9,11 @@ from typing import Optional, Dict, List, Sequence, Tuple
 
 
 class NetUtils:
-    """
-    General purpose network utilities.
+    """Ports, addresses and a Remote Desktop connection.
+
+    ``is_port_open`` / ``is_port_bindable`` / ``listening_ports``, ``get_local_ip`` /
+    ``public_addresses`` / ``resolves_publicly``, ``tls_context``, and ``connect_rdp``
+    (Windows: the credentials stored where ``mstsc`` reads them, then ``mstsc`` launched).
     """
 
     @staticmethod

@@ -175,8 +175,8 @@ class TestDataFileParity(unittest.TestCase):
     ``MANIFEST.in`` for the sdist, ``[tool.setuptools.package-data]`` in
     ``pyproject.toml`` for the wheel -- and nothing kept them in step. They
     had already drifted: the wheel listed ``*.md`` and ``*.txt`` while the
-    sdist did not, so ``pythontk/core_utils/README.md`` and its two siblings
-    shipped in one channel and not the other; the sdist listed ``*.png``,
+    sdist did not, so the package folders' ``README.md`` files then shipped
+    in one channel and not the other; the sdist listed ``*.png``,
     which the wheel did not.
 
     Four runtime data files resolve relative to ``__file__`` and two of them

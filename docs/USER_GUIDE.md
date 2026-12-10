@@ -35,7 +35,7 @@ ptk.filter_list(["a_main", "a_old"], exc="*_old")    # bare: the *_utils classes
 ptk.ImgUtils.pack_channels({"R": "ao.png", "G": "roughness.png", "B": "metallic.png"})  # class-qualified
 ```
 
-Every class is at the package root, and so are the `*_utils` classes' methods: `ptk.filter_list` is `ptk.IterUtils.filter_list`, and the class-qualified form never collides. Find any public name with `python -m pythontk ops run api.search "query=<words>"`, or `api_search` over MCP (the [agent setup](https://github.com/m3trik/m3trik/blob/main/docs/AGENT_INSTRUCTIONS.md#elsewhere)). Each package's map: [core_utils](https://github.com/m3trik/pythontk/blob/main/pythontk/core_utils/README.md), [file_utils](https://github.com/m3trik/pythontk/blob/main/pythontk/file_utils/README.md), [net_utils](https://github.com/m3trik/pythontk/blob/main/pythontk/net_utils/README.md).
+Every class is at the package root, and so are the `*_utils` classes' methods: `ptk.filter_list` is `ptk.IterUtils.filter_list`, and the class-qualified form never collides. Find any public name with `python -m pythontk ops run api.search "query=<words>"`, or `api_search` over MCP (the [agent setup](https://github.com/m3trik/m3trik/blob/main/docs/design/AGENT_INSTRUCTIONS.md#elsewhere)). Each subpackage's map is its docstring: `help(pythontk.file_utils)`.
 
 ## CAD to USD
 

@@ -50,7 +50,7 @@ class _TestRunnerInternal:
 
     A partial run must not stamp the README badge, whether it was scoped by
     argument or by environment (numpy/Pillow/Qt missing, so those modules never
-    import). See m3trik/docs/TEST_BADGE_STANDARD.md.
+    import). See m3trik/docs/design/TEST_BADGE_STANDARD.md.
 
     The expected module set is *derived* from the ``test_*.py`` files on disk
     rather than recorded anywhere, so it can never go stale, and a refused stamp
@@ -60,7 +60,7 @@ class _TestRunnerInternal:
 
     # discover_module_names / module_of / is_import_standin / gate live on
     # ptk.StatusBadge -- the documented single writer for this badge
-    # (m3trik/docs/TEST_BADGE_STANDARD.md). Six runners stamp badges; the
+    # (m3trik/docs/design/TEST_BADGE_STANDARD.md). Six runners stamp badges; the
     # completeness rule has to be one implementation, not one per runner.
 
     @classmethod
@@ -327,7 +327,7 @@ def update_readme_badge(passed: int, failed: int, readme_path: Path) -> bool:
 
     Thin wrapper over the ecosystem-wide SSoT (``ptk.StatusBadge``) so every
     package's badge counts the same unit -- individual test cases, skips
-    excluded. See m3trik/docs/TEST_BADGE_STANDARD.md.
+    excluded. See m3trik/docs/design/TEST_BADGE_STANDARD.md.
 
     Parameters:
         passed: Number of passed tests (skips excluded).

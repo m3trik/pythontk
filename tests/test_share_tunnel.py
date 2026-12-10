@@ -9,7 +9,7 @@ replaced -- so the link detection, the waits, the failure paths and the alias
 run against real output shapes with no network and no account. Where the child
 lives and dies is covered with the primitive that owns it
 (``test_app_launcher``); a live run through real providers is a manual check
-(``docs/webxr_preview.md``, *Sharing a link*).
+(``docs/reference/webxr_preview.md``, *Sharing a link*).
 """
 
 import os

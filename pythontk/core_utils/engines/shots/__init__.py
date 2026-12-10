@@ -1,6 +1,6 @@
 # !/usr/bin/python
 # coding=utf-8
-"""DCC-agnostic shot model, planner, detection math, and apply skeleton.
+"""A shot timeline whose ripple edits are planned before they apply, and the reader of its build sheets.
 
 The core shots layer is complete on its own:
 

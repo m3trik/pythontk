@@ -1,6 +1,6 @@
 # !/usr/bin/python
 # coding=utf-8
-"""String utilities for Python.
+"""Batch rename, fuzzy matching, hotkey parsing, reports, tooltips.
 
 All classes are lazy-loaded via pythontk root package.
 Import from pythontk directly: from pythontk import StrUtils
