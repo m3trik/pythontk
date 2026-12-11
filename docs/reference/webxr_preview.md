@@ -153,7 +153,7 @@ model's footprint on its floor.
 | **Right stick, forward** | aim a teleport arc (cyan where you can land, red where you cannot); release to jump through a short blink, pull back to cancel |
 
 A jump puts your head over the landing, facing the way you were. The controllers are drawn from the WebXR
-input-profiles CDN; unreachable, they are simply not drawn.
+input-profiles CDN; unreachable, they are not drawn.
 
 **Locomotion off** (`preview.deliverer.locomotion = False`, the panel's **Locomotion** box) keeps a session where it
 starts: free to look round and step about the room, but not to go anywhere. The page reads it on every poll, so a

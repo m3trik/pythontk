@@ -50,7 +50,7 @@ A finish set on the asset's interface restates a color zone everywhere it appear
 
 ## FBX, glTF and USD with no app
 
-`MeshConvert` converts with no host application open. FBX to GLB runs FBX2glTF (pinned, installed on first use), then repairs what it leaves: each tangent's handedness from its UVs (FBX2glTF flips the normal map on every mirrored UV shell), skin skeletons valid to the spec, skins nothing binds removed, phantom opaque alpha. glTF back to FBX needs no converter at all: meshes welded back into shared points, instances, PBR maps as files named for their map type, skins, blend shapes, cameras, lights, and each clip a take. USD to GLB reads the stage in glTF's frame, each `LOD` variant set an `MSFT_lod` group and a clip per shot.
+`MeshConvert` converts with no host application open. FBX to GLB runs FBX2glTF (pinned, installed on first use), then repairs what it leaves: each tangent's handedness from its UVs (FBX2glTF flips the normal map on every mirrored UV shell), skin skeletons valid to the spec, skins nothing binds removed, phantom opaque alpha. glTF back to FBX needs no converter: meshes welded back into shared points, instances, PBR maps as files named for their map type, skins, blend shapes, cameras, lights, and each clip a take. USD to GLB reads the stage in glTF's frame, each `LOD` variant set an `MSFT_lod` group and a clip per shot.
 
 ```python
 glb = ptk.MeshConvert.fbx_to_glb("prop.fbx")
@@ -58,7 +58,7 @@ fbx = ptk.MeshConvert.gltf_to_fbx("prop.glb", "prop_back.fbx")
 glb = ptk.MeshConvert.usd_to_glb("stage.usdc")        # pythontk[usd], or a host's own USD
 ```
 
-`ptk.FbxMedia` edits a binary FBX's payload with no SDK (downsize its embedded textures, drop takes, embed or extract the files its records name), and `ptk.UsdzPackager` writes a spec-compliant `.usdz` with no USD library at all.
+`ptk.FbxMedia` edits a binary FBX's payload with no SDK (downsize its embedded textures, drop takes, embed or extract the files its records name), and `ptk.UsdzPackager` writes a spec-compliant `.usdz` with no USD library.
 
 ## LODs to a budget
 
