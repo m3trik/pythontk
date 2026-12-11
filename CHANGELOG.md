@@ -1,6 +1,7 @@
 # pythontk — Changelog
 
 ## 2026
+- **2026-12-11 -- Fixed: the WebXR preview lights an unbaked object by the probe alone where it shares a material with a baked one and reads a highlight copy too (`net_utils/preview/kernel/lightmaps.js`).** Its copy of the material was taken after the baked object's map was bound on it, so an opened door wore the room's lightmap by its own UVs. Tests: `tests/test_preview_viewer_live.py` `test_an_unbaked_object_with_a_highlight_copy_wears_no_bake` (red first).
 - **2026-12-10 -- The validate chain runs extapps' and unitytk's suites against the pull request's pythontk (`.github/workflows/validate-chain.yml` `validate-extapps`, `validate-unitytk`).** Both now release in the cascade on every pythontk release, so a change that breaks one shows on the pythontk pull request, before it merges, as it does for uitk and tentacle.
 - **2026-12-10 -- Docs: the front page's What's in it is generated from the packages' docstrings, each opening with its row.** Edit a docstring, then run `m3trik/scripts/sync_doc_blocks.py`.
 - **2026-12-10 -- Docs: the references moved to `docs/reference/` (`look_match.md`, `narration.md`, `webxr_preview.md`) and the format specs to `docs/reference/formats/` (`build_sheets.md`, `shadow_planes.md` (new), and `deliverable_format.md` from `core_utils/engines/scene_export/DELIVERABLE_FORMAT.md`), and each subpackage's `__init__.py` docstring is its map (`core_utils/README.md`, `file_utils/README.md` and `net_utils/README.md` retired).** Links to the ecosystem's standards read `m3trik/docs/design/`.

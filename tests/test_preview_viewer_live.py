@@ -3718,6 +3718,26 @@ class TestPreviewViewerLive(unittest.TestCase):
         self.assertEqual(found["lightmapped"], 2)
         self.assertEqual(found["specs"]["lightmaps"]["lit"], 2)
 
+    def test_an_unbaked_object_with_a_highlight_copy_wears_no_bake(self):
+        """An unbaked prop on a material a baked object wears keeps no
+        lightmap where the prop reads a highlight copy of the probe too: its
+        copy of the material was taken after the first object's map was bound
+        on it, so an opened door wore the room's light, streaked by another
+        part's UVs. Added: 2026-12-11"""
+        path = self._baked_room_glb(
+            [("A", [0], "a_Lightmap.exr"), ("prop", [0], None)],
+            maps={"a_Lightmap.exr": self.BAKE_VALUE},
+        )
+        with ptk.MeshConvert.open_glb(path) as edit:
+            record = edit.gltf["extras"][ptk.SceneRecords.LIGHTMAPS.key]
+            copy = {"map": "a_Lightmap.exr", "objects": [{"name": "prop", "hierarchy": ["prop"]}]}
+            record["probe"] = {"map": "a_Lightmap.exr", "position": [0.0, 0.0, 0.0], "highlights": [copy]}
+            edit.dirty = True
+        found, meshes = self._meshes(path)
+        self.assertTrue(meshes["A"]["map"])
+        self.assertIsNone(meshes["prop"]["map"], "the unbaked prop wears a baked object's lighting")
+        self.assertEqual(found["specs"]["lightmaps"]["lit"], 1)
+
     def test_an_atlas_rect_is_read_in_gltf_space_and_clamped(self):
         """Each object reads its rect of a shared atlas -- the record's V-up
         rect V-flipped into glTF's texture space (``ImgUtils.flip_rect_v``) --
