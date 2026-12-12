@@ -4201,6 +4201,12 @@ class TestEditLedgerAuthored(unittest.TestCase):
         )
         self.assertEqual(led.authored_in(26.0, 89.0), {})
 
+    def test_the_behavior_that_wrote_a_key_is_named(self):
+        led = self._led()
+        self.assertEqual(led.behavior_at("door.opacity", 25.0), "show")
+        self.assertEqual(led.behavior_at("door.opacity", 26.0), "")
+        self.assertEqual(led.behavior_at("no.curve", 25.0), "")
+
     def test_owns_any_covers_every_system_write_but_steps(self):
         led = self._led()
         led.record_key("door.tx", 1.0, 3, "start")

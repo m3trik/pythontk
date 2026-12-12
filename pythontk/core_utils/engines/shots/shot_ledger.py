@@ -518,6 +518,13 @@ class ShotEditLedger(_ShotEditLedgerInternal):
         recs = self._authored.get(curve)
         return bool(recs) and self._index_of(recs, time, self.eps) is not None
 
+    def behavior_at(self, curve: str, time: float) -> str:
+        """The behavior that wrote the key at ``(curve, time)``; ``""`` for a
+        key no behavior wrote."""
+        recs = self._authored.get(curve) or []
+        i = self._index_of(recs, time, self.eps)
+        return "" if i is None else recs[i][2]
+
     def owns_any(self, curve: str, time: float) -> bool:
         """True when the system wrote the KEY at ``(curve, time)`` -- a bound
         sample or a behavior key.  A stepped tangent claims only the key's

@@ -1764,38 +1764,50 @@ class _RetimeRecorder(ShotSequencer):
     def scale_shot_keys(self, old_start, old_end, new_start, new_end):
         self.retimes.append((old_start, old_end, new_start, new_end))
 
-    def scale_object_keys(
-        self, obj, old_start, old_end, new_start, new_end, hold=None
-    ):
+    def scale_object_keys(self, obj, old_start, old_end, new_start, new_end):
         self.retimes.append((obj, old_start, old_end, new_start, new_end))
 
 
-class _HoldRecorder(ShotSequencer):
-    """Bounds only; records the keys each object retime is told to hold, and
-    answers as a host that held every curve it was handed."""
+class _LookScene(ShotSequencer):
+    """Bounds only, over a scene where each object's curves are ``<obj>_opacity``
+    and ``<obj>_visibility``; records each retime and move handed to it."""
 
     def __init__(self, *a, **kw):
-        self.holds = []
+        self.edits = []
+        self.keyed = {}  # curve -> the animator's key times on it
         super().__init__(*a, **kw)
 
-    def scale_object_keys(
-        self, obj, old_start, old_end, new_start, new_end, hold=None
-    ):
-        self.holds.append(hold)
-        return sorted(hold or ())
+    def _ledger_curves(self, obj, attr=None):
+        return [f"{obj}_{a}" for a in ("opacity", "visibility") if attr in (None, a)]
+
+    def _animator_times_in(self, obj, attr, window):
+        return [
+            t
+            for crv in self._ledger_curves(obj, attr)
+            for t in self.keyed.get(crv, ())
+            if window[0] <= t <= window[1]
+        ]
+
+    def scale_object_keys(self, obj, old_start, old_end, new_start, new_end):
+        self.edits.append(("scale", obj, old_start, old_end, new_start, new_end))
+
+    def move_attribute_keys(self, obj, attr, delta, times=None, window=None):
+        self.edits.append(("move", obj, attr, delta, window))
+        return 0
 
 
-class TestAClipScaleLeavesALookWhereItsBuildPutIt(_SequencerTest):
-    """One object's clip scaled: the keys a behavior wrote inside its span are
-    handed to the host to hold, and the looks they belong to are reported.
+class TestAnObjectsEditNamesTheLooksItLeaves(_SequencerTest):
+    """One object's keys edited (its clip scaled or moved): the behaviors
+    holding a key on its curves inside the span are reported, the hosts'
+    movers leaving those keys where they are.
 
-    Bug: the scale moved a look's keys with the motion and the next build put
-    them back over their take, so the clip split in two there and nothing
-    said why.  A take keeps its frames through an object's retime, so the
-    look keyed over it keeps its own.
+    Bug: a clip's scale or move carried a look's keys with the motion and the
+    next build put them back over their take, so the clip split in two there
+    and nothing said why.  A take keeps its frames through an object's edit,
+    so the look keyed over it keeps its own.
     """
 
-    SEQUENCER = _HoldRecorder
+    SEQUENCER = _LookScene
 
     def setUp(self):
         super().setUp()
@@ -1803,27 +1815,88 @@ class TestAClipScaleLeavesALookWhereItsBuildPutIt(_SequencerTest):
         for t in (25, 30):
             led.record_authored("b_opacity", t, self.sid("B"), "hide", "b")
             led.record_authored("b_visibility", t, self.sid("B"), "hide", "b")
-        # Outside the span: nothing of this retime's.
-        led.record_authored("b_opacity", 40, self.sid("C"), "show", "b")
+        led.record_authored("b_opacity", 18, self.sid("B"), "highlight", "b")
+        # Another object's look in the same span, and this one's outside it.
+        led.record_authored("c_opacity", 28, self.sid("B"), "show", "c")
+        led.record_authored("b_opacity", 40, self.sid("C"), "ghost", "b")
+        # The scene's keys: the looks', and the animator's own at 16 and 22.
+        self.seq.keyed = {
+            "b_opacity": [16, 18, 25, 30, 40],
+            "b_visibility": [22, 25, 30],
+            "c_opacity": [28],
+        }
 
-    def test_the_keys_a_behavior_wrote_in_the_span_are_held(self):
-        self.seq.resize_object(self.sid("B"), "b", 15, 30, 15, 36)
+    def test_the_looks_on_an_objects_curves_in_a_span_are_named(self):
+        self.assertEqual(self.seq.looks_on("b", 15, 30), ["hide", "highlight"])
+        self.assertEqual(self.seq.looks_on("b", 20, 30), ["hide"])
+        self.assertEqual(self.seq.looks_on("b", 31, 39), [])
+        self.assertEqual(self.seq.looks_on("c", 15, 30), ["show"])
+
+    def test_one_attribute_narrows_them(self):
+        self.assertEqual(self.seq.looks_on("b", 15, 24, attr="opacity"), ["highlight"])
+        self.assertEqual(self.seq.looks_on("b", 15, 24, attr="visibility"), [])
+
+    def test_a_scaled_clip_reports_the_looks_it_leaves(self):
+        kept = self.seq.resize_object(self.sid("B"), "b", 15, 30, 15, 36)
+        self.assertEqual(kept, ["hide", "highlight"])
+        self.assertEqual(self.seq.edits, [("scale", "b", 15, 30, 15, 36)])
+
+    def test_a_moved_clip_reports_the_looks_it_leaves(self):
+        kept = self.seq.move_object_in_shot(self.sid("B"), "b", 20, 30, 18)
+        self.assertEqual(kept, ["hide"])
+        self.assertEqual(self.seq.edits, [("move", "b", None, -2, (20, 30))])
+        self.assertEqual(self.seq.move_object_keys("b", 15, 19, 16), ["highlight"])
+
+    def test_a_span_of_looks_alone_has_nothing_to_move(self):
+        self.assertTrue(self.seq.only_looks_on("b", 25, 30))
+        self.assertTrue(self.seq.only_looks_on("b", 18, 18, attr="opacity"))
+        self.assertFalse(self.seq.only_looks_on("b", 20, 30), "the key at 22 moves")
+        self.assertTrue(self.seq.only_looks_on("b", 20, 30, attr="opacity"))
+        self.assertFalse(self.seq.only_looks_on("b", 31, 39), "no look, no claim")
+
+    def test_a_bound_sample_under_a_look_is_not_counted_twice(self):
+        """A key the system claims twice (a look on a shot's bound) is one key."""
+        self.seq.ledger.record_key("b_opacity", 30, self.sid("B"), "end")
+        self.seq.keyed["b_opacity"] = [16, 18, 25, 40]  # 30 is no animator key now
+        self.seq.keyed["b_visibility"] = [22, 25, 28, 30]
+        self.assertFalse(self.seq.only_looks_on("b", 25, 30), "the key at 28 moves")
+
+    def test_a_clip_of_looks_alone_is_not_moved_and_no_bound_grows(self):
+        kept = self.seq.move_object_in_shot(self.sid("B"), "b", 25, 30, 32)
+        self.assertEqual(kept, ["hide"])
+        self.assertEqual(self.seq.resize_object(self.sid("B"), "b", 25, 30, 25, 45), ["hide"])
+        self.assertEqual(self.seq.edits, [])
+        self.assertBounds(("A", 1, 10), ("B", 15, 30), ("C", 35, 50))
+
+    def test_a_sequence_names_its_looks_by_its_span_or_its_named_keys(self):
+        run = {"kind": "anim", "obj": "b", "start": 20, "end": 30}
+        self.assertEqual(self.seq.sequence_looks(run), (["hide"], False))
+        self.assertEqual(self.seq.sequence_looks(dict(run, start=25)), (["hide"], True))
+        keys = dict(run, attr="opacity", times=[18, 25])
+        self.assertEqual(self.seq.sequence_looks(keys), (["hide", "highlight"], True))
         self.assertEqual(
-            self.seq.holds,
-            [{"b_opacity": [25.0, 30.0], "b_visibility": [25.0, 30.0]}],
+            self.seq.sequence_looks(dict(keys, times=[16, 18])), (["highlight"], False)
+        )
+        self.assertEqual(
+            self.seq.sequence_looks({"kind": "audio", "obj": "b", "start": 20, "end": 30}),
+            ([], False),
         )
 
-    def test_the_looks_that_stayed_are_reported(self):
-        kept = self.seq.resize_object(self.sid("B"), "b", 15, 30, 15, 36)
-        self.assertEqual(kept, ["hide"])
+    def test_move_to_shot_sends_no_sequence_of_looks_alone(self):
+        """Sent, it moved no key and still listed the object in the destination."""
+        run = {"kind": "anim", "obj": "b", "start": 25, "end": 30}
+        left = self.seq.move_sequences_to_shot([run], self.sid("C"))
+        self.assertEqual(left, ["hide"])
+        self.assertEqual(self.seq.edits, [])
+        self.assertNotIn("b", self.seq.shot_by_id(self.sid("C")).objects)
+        self.assertBounds(("A", 1, 10), ("B", 15, 30), ("C", 35, 50))
 
     def test_a_span_no_behavior_keyed_reports_nothing(self):
         self.assertEqual(self.seq.resize_object(self.sid("A"), "a", 1, 10, 1, 8), [])
-        self.assertEqual(self.seq.holds, [{}])
+        self.assertEqual(self.seq.move_object_in_shot(self.sid("A"), "a", 1, 5, 3), [])
 
-    def test_a_host_that_holds_nothing_reports_nothing(self):
-        """The reported looks are the ones the host held, not the ones asked."""
-        self.seq.scale_object_keys = lambda *a, **kw: None
+    def test_a_host_that_names_no_curves_reports_nothing(self):
+        self.seq._ledger_curves = lambda obj, attr=None: []
         self.assertEqual(
             self.seq.resize_object(self.sid("B"), "b", 15, 30, 15, 36), []
         )
