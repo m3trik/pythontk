@@ -39,6 +39,19 @@ second copy is a copy that drifts.  It is the write side of the note in
 because "the exit code is advisory only": a script that exits through here
 makes its status trustworthy again.
 
+A GUI Maya is held the same way, and worse. Measured 2026-12-12 on a hidden
+Maya 2025 whose ``-command`` script ran 10 s and then left:
+
+=============================================  ==========================
+the script's last call                         ``AppLauncher.run`` returned
+=============================================  ==========================
+``os._exit(0)``                                never (one thread left in
+                                               the exit; the timeout)
+``cmds.quit(force=True)``                      never (ignored at startup)
+``executeDeferred`` of that quit               27 s, status 0
+``ProcessExit.hard_exit(0)``                   28 s, status 0
+=============================================  ==========================
+
 Usage is one call, last, after everything that must survive is on disk::
 
     import pythontk as ptk

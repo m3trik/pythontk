@@ -291,15 +291,18 @@ class _SessionOperationHostInternal(_RunFolderInternal):
     def _watch_owner(cls, owner: int, queue: JobQueue) -> None:
         """End this instance once the process that started it is gone (should
         its lifetime binding not have taken): stop the queue, and leave if a
-        call keeps it past the grace."""
+        call keeps it past the grace. It leaves as a hosted interpreter must
+        (:meth:`pythontk.ProcessExit.hard_exit`): ``os._exit`` still runs the
+        host's teardown on Windows, where one faults or sits in its own exit."""
         from pythontk.core_utils.execution_monitor._sidecar import process_alive
+        from pythontk.core_utils.process_exit import ProcessExit
 
         def watch() -> None:
             while process_alive(owner):
                 time.sleep(cls.OWNER_POLL)
             queue.stop()
             time.sleep(cls.OWNER_GRACE)
-            os._exit(0)
+            ProcessExit.hard_exit(0)
 
         threading.Thread(target=watch, name="session-owner-watch", daemon=True).start()
 
