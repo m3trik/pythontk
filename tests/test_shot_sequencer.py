@@ -1764,8 +1764,69 @@ class _RetimeRecorder(ShotSequencer):
     def scale_shot_keys(self, old_start, old_end, new_start, new_end):
         self.retimes.append((old_start, old_end, new_start, new_end))
 
-    def scale_object_keys(self, obj, old_start, old_end, new_start, new_end):
+    def scale_object_keys(
+        self, obj, old_start, old_end, new_start, new_end, hold=None
+    ):
         self.retimes.append((obj, old_start, old_end, new_start, new_end))
+
+
+class _HoldRecorder(ShotSequencer):
+    """Bounds only; records the keys each object retime is told to hold, and
+    answers as a host that held every curve it was handed."""
+
+    def __init__(self, *a, **kw):
+        self.holds = []
+        super().__init__(*a, **kw)
+
+    def scale_object_keys(
+        self, obj, old_start, old_end, new_start, new_end, hold=None
+    ):
+        self.holds.append(hold)
+        return sorted(hold or ())
+
+
+class TestAClipScaleLeavesALookWhereItsBuildPutIt(_SequencerTest):
+    """One object's clip scaled: the keys a behavior wrote inside its span are
+    handed to the host to hold, and the looks they belong to are reported.
+
+    Bug: the scale moved a look's keys with the motion and the next build put
+    them back over their take, so the clip split in two there and nothing
+    said why.  A take keeps its frames through an object's retime, so the
+    look keyed over it keeps its own.
+    """
+
+    SEQUENCER = _HoldRecorder
+
+    def setUp(self):
+        super().setUp()
+        led = self.seq.ledger
+        for t in (25, 30):
+            led.record_authored("b_opacity", t, self.sid("B"), "hide", "b")
+            led.record_authored("b_visibility", t, self.sid("B"), "hide", "b")
+        # Outside the span: nothing of this retime's.
+        led.record_authored("b_opacity", 40, self.sid("C"), "show", "b")
+
+    def test_the_keys_a_behavior_wrote_in_the_span_are_held(self):
+        self.seq.resize_object(self.sid("B"), "b", 15, 30, 15, 36)
+        self.assertEqual(
+            self.seq.holds,
+            [{"b_opacity": [25.0, 30.0], "b_visibility": [25.0, 30.0]}],
+        )
+
+    def test_the_looks_that_stayed_are_reported(self):
+        kept = self.seq.resize_object(self.sid("B"), "b", 15, 30, 15, 36)
+        self.assertEqual(kept, ["hide"])
+
+    def test_a_span_no_behavior_keyed_reports_nothing(self):
+        self.assertEqual(self.seq.resize_object(self.sid("A"), "a", 1, 10, 1, 8), [])
+        self.assertEqual(self.seq.holds, [{}])
+
+    def test_a_host_that_holds_nothing_reports_nothing(self):
+        """The reported looks are the ones the host held, not the ones asked."""
+        self.seq.scale_object_keys = lambda *a, **kw: None
+        self.assertEqual(
+            self.seq.resize_object(self.sid("B"), "b", 15, 30, 15, 36), []
+        )
 
 
 class TestARetimeKeepsAFrame(_SequencerTest):

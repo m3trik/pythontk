@@ -342,8 +342,17 @@ class _ShotSequencerHooks(object):
         old_end: float,
         new_start: float,
         new_end: float,
-    ) -> None:
-        """Retime *obj*'s keys inside ``[old_start, old_end]`` into the new span."""
+        hold: Optional[Dict[str, List[float]]] = None,
+    ) -> Optional[List[str]]:
+        """Retime *obj*'s keys inside ``[old_start, old_end]`` into the new span.
+
+        Parameters:
+            hold: ``{curve: [time, ...]}`` (the ledger's curve keys) of keys
+                to leave on their frames, with their claims.
+
+        Returns:
+            The curves of *hold* that are *obj*'s, whose keys stayed.
+        """
 
     def _cut_shot_content(self, shot_id: int) -> int:
         """Delete every key inside the shot's owned window; curves cut."""
@@ -2750,12 +2759,16 @@ class ShotSequencer(_ShotSequencerHooks):
         old_end: float,
         new_start: float,
         new_end: float,
-    ) -> None:
+    ) -> List[str]:
         """Scale one object's keys and ripple-shift all downstream shots.
 
         Only the named *obj* is scaled.  Other objects in the same shot
         are untouched.  Downstream shots are shifted by the end-frame
         delta so the gap is preserved.
+
+        A key a behavior wrote (the ledger's ``authored`` claims) is not
+        scaled: its build placed it over its take, and the takes keep their
+        frames here, so the next build would only put it back.
 
         Parameters:
             shot_id: Shot the object belongs to.
@@ -2766,6 +2779,10 @@ class ShotSequencer(_ShotSequencerHooks):
             new_end: Desired last frame after the resize.  An inverted
                 range is swapped, and one under a frame keeps a frame
                 (:meth:`_floored_span`).
+
+        Returns:
+            The behaviors whose keys in the span stayed where they were,
+            sorted; empty when the span held none of *obj*'s.
         """
         shot = self.shot_by_id(shot_id)
         if shot is None:
@@ -2791,14 +2808,24 @@ class ShotSequencer(_ShotSequencerHooks):
         if abs(delta) > _EPS:
             self.ripple_downstream(shot_id, prior_end, delta)
 
-        # Scale only this object's keys
-        self.scale_object_keys(obj, old_start, old_end, new_start, new_end)
+        # Scale only this object's keys, and of those only the animator's:
+        # the host knows which of the span's behavior keys are this object's.
+        looks = self.ledger.authored_in(old_start, old_end)
+        held = self.scale_object_keys(
+            obj,
+            old_start,
+            old_end,
+            new_start,
+            new_end,
+            hold={crv: [t for t, _ in keys] for crv, keys in looks.items()},
+        )
         shot.start = grown_start
         shot.end = grown_end
         # One object retimed: the takes keep their frames.
         self.store.rebase_takes(shot, prior_start, prior_end)
         self.reconcile_system_edits()
         self.store.mark_dirty()
+        return sorted({name for crv in held or () for _, name in looks.get(crv, ())})
 
     def resize_shot(
         self,

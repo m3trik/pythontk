@@ -553,6 +553,21 @@ class ShotEditLedger(_ShotEditLedgerInternal):
             and (behavior is None or rec[2] == behavior)
         ]
 
+    def authored_in(self, lo: float, hi: float) -> Dict[str, List[Tuple[float, str]]]:
+        """``{curve: [(time, behavior), ...]}`` of every behavior key inside
+        ``[lo, hi]``, each curve's in time order -- the keys one clip's retime
+        leaves where their build put them (``ShotSequencer.resize_object``)."""
+        found: Dict[str, List[Tuple[float, str]]] = {}
+        for crv in sorted(self._authored):
+            keys = sorted(
+                (rec[0], rec[2])
+                for rec in self._authored[crv]
+                if lo - self.eps <= rec[0] <= hi + self.eps
+            )
+            if keys:
+                found[crv] = keys
+        return found
+
     def authored_curves(self) -> List[str]:
         """Curve names carrying at least one behavior claim."""
         return sorted(self._authored)
