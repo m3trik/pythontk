@@ -82,6 +82,11 @@ class SceneExporterBase(LoggingMixin):
     #: subclass. ``None``: no scene.
     STORE: Any = None
 
+    #: The FBX preset a run loads when none is chosen, by name. Each host
+    #: ships or writes a preset of this name, listed and edited with the
+    #: rest: the exporter's defaults are that file, never values held in code.
+    DEFAULT_FBX_PRESET = "game_asset"
+
     #: Said after the list of edits a run kept when it stopped before its
     #: write -- the host words its own undo story.
     KEPT_EDITS_ADVICE = "Revert to the saved file if that is not what you want."
@@ -150,6 +155,14 @@ class SceneExporterBase(LoggingMixin):
         #: what the panel's footer reports after the run.
         self._export_cancelled = False
         self.logger.debug("Task manager initialized in SceneExporter.")
+
+    @classmethod
+    def default_preset_first(cls, presets: Dict[str, Any]) -> Dict[str, Any]:
+        """*presets* with :attr:`DEFAULT_FBX_PRESET` leading, the rest in the
+        order given: the entry a panel lists first, and so shows where nothing
+        is saved. A copy; a list without the default comes back as it is."""
+        name = cls.DEFAULT_FBX_PRESET
+        return {name: presets[name], **presets} if name in presets else dict(presets)
 
     @property
     def export_cancelled(self) -> bool:

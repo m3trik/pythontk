@@ -259,6 +259,26 @@ class TestHooks(unittest.TestCase):
         self.assertIn("tied keys. Undo is on you.", log.output[0])
 
 
+class TestDefaultFbxPreset(unittest.TestCase):
+    """The preset a run loads when none is chosen is named once, here, and
+    leads each host's list: what a panel shows first, and so selects where
+    nothing is saved."""
+
+    def test_the_default_leads_and_the_rest_keep_their_order(self):
+        name = SceneExporterBase.DEFAULT_FBX_PRESET
+        listed = {"zeta": 1, "alpha": 2, name: 3, "mid": 4}
+        ordered = SceneExporterBase.default_preset_first(listed)
+        self.assertEqual(list(ordered), [name, "zeta", "alpha", "mid"])
+        self.assertEqual(ordered, listed)
+        self.assertEqual(list(listed)[0], "zeta", "the argument is left as given")
+
+    def test_a_list_without_the_default_is_returned_as_it_is(self):
+        listed = {"zeta": 1, "alpha": 2}
+        ordered = SceneExporterBase.default_preset_first(listed)
+        self.assertEqual(list(ordered), ["zeta", "alpha"])
+        self.assertIsNot(ordered, listed)
+
+
 class TestRunLog(unittest.TestCase):
     """The run's log: ONE file per scene in the per-user cache
     (``ptk.RunLog``), never one per export beside the deliverable."""
