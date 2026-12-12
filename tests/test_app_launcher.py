@@ -1714,6 +1714,60 @@ class _HiddenChildren(_ChildScripts):
 
 
 @unittest.skipUnless(sys.platform == "win32", "a hidden run is a Windows desktop")
+class TestRunCaptured(_ChildScripts):
+    """``run()`` with its output captured waits on the app, not on its pipes."""
+
+    #: How long the helper an app starts holds the pipes it inherited.
+    HELPER_SECONDS = 10
+
+    def _app(self, name, then):
+        """A script that starts a helper holding its output pipes open, then runs *then*."""
+        return self._script(
+            name,
+            f"""
+            import subprocess, sys, time
+            subprocess.Popen([sys.executable, "-c", "import time; time.sleep({self.HELPER_SECONDS})"])
+            {then}
+            """,
+        )
+
+    def test_a_helper_holding_the_pipes_does_not_hold_the_run(self):
+        """The app printed and exited; the run returned only when the helper it had
+        started let go of the pipes (seen in production as a run held to its timeout)."""
+        app = self._app("app.py", 'print("done"); sys.stderr.write("warned\\n")')
+        started = time.monotonic()
+
+        result = ptk.AppLauncher.run(sys.executable, [app], timeout=60)
+
+        took = time.monotonic() - started
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "done\n", "warned\n"))
+        self.assertLess(took, self.HELPER_SECONDS - 3, "the run waited on the helper")
+
+    def test_a_timeout_does_not_wait_on_the_helper_either(self):
+        """The timeout killed the app, then waited for end of file on pipes the helper held."""
+        import subprocess
+
+        app = self._app("slow.py", 'print("started", flush=True); time.sleep(60)')
+        started = time.monotonic()
+
+        with self.assertRaises(subprocess.TimeoutExpired) as raised:
+            ptk.AppLauncher.run(sys.executable, [app], timeout=2)
+
+        self.assertLess(time.monotonic() - started, self.HELPER_SECONDS - 3, "the timeout waited on the helper")
+        self.assertEqual(raised.exception.stdout, "started\n")
+
+    def test_output_is_text_as_a_plain_run_gives_it(self):
+        """No helper: every line of both pipes, line ends as text, and the exit code."""
+        app = self._script("plain.py", """
+            import sys
+            sys.stdout.write("a\\nb\\n"); sys.stderr.write("oops"); sys.exit(3)
+            """)
+
+        result = ptk.AppLauncher.run(sys.executable, [app], timeout=60)
+
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (3, "a\nb\n", "oops"))
+
+
 class TestRunHidden(_HiddenChildren):
     """``run(hidden=True)``: an app with no headless mode (RizomUV, Toolbag) runs
     where no one sees it -- its window on a private desktop with the user's own

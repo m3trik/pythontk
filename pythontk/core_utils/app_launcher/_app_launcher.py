@@ -96,6 +96,42 @@ class _AppLauncherInternal(object):
             logger.warning(f"Process {proc.pid} did not exit after kill.")
 
     @staticmethod
+    def _run_captured(cmd, timeout=None, **kwargs):
+        """``subprocess.run`` with the child's output captured as text, through
+        files, not pipes: the same result and ``TimeoutExpired``.
+
+        A helper the app started inherits its output pipes and can hold them
+        open long after the app exits, and a run that captures through pipes
+        reads each to end of file: it returned when the helper let go, or at
+        the timeout, and a timeout waited the same way after its kill. With a
+        file for each stream the run waits on the child alone, and the files
+        hold what it wrote. The helper is left running: a plain run owns the
+        app, not what the app starts (a hidden run ends the tree,
+        :meth:`_run_hidden`).
+        """
+        import io
+        import tempfile
+
+        def text(stream, given):
+            """*given* where the run itself returned the text, else what *stream*
+            holds: decoded as a text-mode pipe would be, a byte the child wrote in
+            an encoding of its own (mayapy: cp1252) replaced, never fatal."""
+            if given is not None:
+                return given
+            stream.seek(0)
+            return io.TextIOWrapper(io.BytesIO(stream.read()), errors="replace").read()
+
+        # Self-deleting: a helper still holding one keeps it only until it exits.
+        with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
+            try:
+                done = subprocess.run(cmd, stdout=out, stderr=err, timeout=timeout, **kwargs)
+            except subprocess.TimeoutExpired as error:
+                error.stdout, error.stderr = text(out, error.stdout), text(err, error.stderr)
+                raise
+            done.stdout, done.stderr = text(out, done.stdout), text(err, done.stderr)
+            return done
+
+    @staticmethod
     def _cancelled(cmd):
         """The :class:`~pythontk.OperationCancelled` a run raises once its caller
         stops it (``on_output`` returned ``False``, or the ambient
@@ -291,7 +327,9 @@ class AppLauncher(
         """Execute an application synchronously and return its result.
 
         Unlike :meth:`launch` (fire-and-forget), this method blocks until the
-        process finishes and honors a *timeout*. The child's stdin is empty
+        process finishes and honors a *timeout*. It waits on the app itself: a
+        helper the app started that outlives it does not hold the run, however
+        the output is taken. The child's stdin is empty
         (``DEVNULL``): its output is captured, so it cannot prompt anyone, and
         inheriting this process's stdin fails the start where that is a dead
         handle (a GUI process whose console went).
@@ -364,7 +402,8 @@ class AppLauncher(
             return AppLauncher._run_streaming(
                 cmd, cwd, timeout, env, creationflags, on_output, poll_interval, popen
             )
-        run = subprocess.run if popen is subprocess.Popen else AppLauncher._run_hidden
+        hidden_run = popen is not subprocess.Popen
+        run = AppLauncher._run_hidden if hidden_run else subprocess.run
         if output_file:
             with open(output_file, "w", encoding="utf-8", errors="replace") as fh:
                 return run(
@@ -382,11 +421,9 @@ class AppLauncher(
         # errors="replace": the child writes in ITS encoding (mayapy: cp1252), which
         # need not be ours (Blender decodes UTF-8). A strict decode died in the
         # reader thread and returned no output at all -- tracebacks included.
-        return run(
-            cmd,
+        captured = dict(
             cwd=cwd,
             stdin=subprocess.DEVNULL,
-            capture_output=True,
             text=True,
             errors="replace",
             timeout=timeout,
@@ -394,6 +431,9 @@ class AppLauncher(
             env=env,
             creationflags=creationflags,
         )
+        if hidden_run:
+            return run(cmd, capture_output=True, **captured)
+        return AppLauncher._run_captured(cmd, **captured)
 
     @staticmethod
     def spawn(
