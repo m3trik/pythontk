@@ -1287,6 +1287,17 @@ class TestAClosingSeamStaysOneFrameApartWhereItsPosesDiffer(_SequencerTest):
         self.seq.slide_shot(self.sid("B"), 20, direction=None)
         self.assertBounds(("A", 1, 10), ("B", 20, 35), ("C", 35, 50))
 
+    def test_a_slide_returns_the_start_it_landed_on(self):
+        """What a drag's release reads to say how far the slide got: the asked
+        start, short of it where a neighbor held it, the shot's own with no
+        room (a gap drag snapped back and nothing was said)."""
+        self.seq.clashing = {("A", "B"), ("B", "C")}
+        b = self.sid("B")
+        self.assertEqual(self.seq.slide_shot(b, 17, direction=None), 17)
+        self.assertEqual(self.seq.slide_shot(b, 40, direction=None), 19)
+        self.assertEqual(self.seq.slide_shot(b, 40, direction=None), 19)
+        self.assertBounds(("A", 1, 10), ("B", 19, 34), ("C", 35, 50))
+
     def test_a_ctrl_edge_stops_a_frame_short_where_the_poses_differ(self):
         self.seq.clashing = {("A", "B"), ("B", "C")}
         self.seq.set_shot_edge(self.sid("A"), new_end=15, push=True)

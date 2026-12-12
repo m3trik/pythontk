@@ -2243,7 +2243,7 @@ class ShotSequencer(_ShotSequencerHooks):
         new_start: float,
         direction: str = "downstream",
         _enforce: bool = True,
-    ) -> None:
+    ) -> float:
         """Slide a shot intact to *new_start*, rippling only in *direction*.
 
         Unlike :meth:`move_shot` which always ripples downstream, this
@@ -2261,6 +2261,11 @@ class ShotSequencer(_ShotSequencerHooks):
             _enforce: If True (default), call :meth:`_enforce_gap_holds`
                 after the operation.  Pass False when batching multiple
                 edits and calling it once at the end.
+
+        Returns:
+            The start the shot has afterwards: *new_start*, short of it where
+            a neighbor held the slide, its own where it had no room.  What a
+            drag's release reads to say how far the shot went.
         """
         shot = self.shot_by_id(shot_id)
         if shot is None:
@@ -2272,8 +2277,9 @@ class ShotSequencer(_ShotSequencerHooks):
         new_start = self._closing_slide_start(shot, new_start, direction)
         delta = new_start - old_start
         if abs(delta) < _EPS:
-            return
+            return old_start
         self._slide(shot, old_start, old_end, new_start, delta, direction, _enforce)
+        return self.shot_by_id(shot_id).start
 
     def _closing_slide_start(
         self, shot: ShotBlock, new_start: float, direction: Optional[str]
