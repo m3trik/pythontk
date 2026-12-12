@@ -163,6 +163,17 @@ class DocAudit(help_mixin.HelpMixin):
                     try:
                         ns[bound] = getattr(mod, alias.name)
                     except AttributeError:
+                        # A submodule nothing has imported yet is no attribute of
+                        # its package: the interpreter imports it for this
+                        # statement, so the audit does too (``from qtpy import
+                        # QtWidgets``), or the gate turns on what else loaded.
+                        try:
+                            ns[bound] = importlib.import_module(
+                                f"{mod.__name__}.{alias.name}"
+                            )
+                            continue
+                        except Exception:
+                            pass
                         problems.append(
                             f"line {node.lineno}: from {node.module} "
                             f"import {alias.name} - name not found"

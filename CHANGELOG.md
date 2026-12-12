@@ -1,6 +1,8 @@
 # pythontk — Changelog
 
 ## 2026
+- **2026-12-11 -- Fixed: `DocAudit` reads `from <package> import <submodule>` as the interpreter does (`core_utils/doc_audit.py` `DocAudit.audit_code`).** A submodule nothing had imported yet is no attribute of its package, so `from qtpy import QtWidgets` in an example read "name not found" unless some earlier import had loaded it: a docs gate passed or failed by what else the process imported. The audit imports the submodule on the spot; a name that is neither attribute nor submodule is still reported.
+  - Tests: `tests/test_doc_audit.py` `test_a_submodule_not_yet_imported_is_a_name_its_package_exposes` (red first).
 - **2026-12-11 -- Docs: every page tightened and checked against the code (`docs/`).** The build-sheet reference says where each word is declared: its own `mapping/words/<word>.json`, the settings in `_settings.json`.
 - **2026-12-11 -- Fixed: the WebXR preview lights an unbaked object by the probe alone where it shares a material with a baked one and reads a highlight copy too (`net_utils/preview/kernel/lightmaps.js`).** Its copy of the material was taken after the baked object's map was bound on it, so an opened door wore the room's lightmap by its own UVs. Tests: `tests/test_preview_viewer_live.py` `test_an_unbaked_object_with_a_highlight_copy_wears_no_bake` (red first).
 - **2026-12-10 -- The validate chain runs extapps' and unitytk's suites against the pull request's pythontk (`.github/workflows/validate-chain.yml` `validate-extapps`, `validate-unitytk`).** Both now release in the cascade on every pythontk release, so a change that breaks one shows on the pythontk pull request, before it merges, as it does for uitk and tentacle.
