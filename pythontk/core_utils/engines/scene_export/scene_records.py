@@ -189,6 +189,25 @@ class NodeNames:
         tail = [n for n in str(name or "").split("|") if n]
         return bool(tail) and cls.hierarchy_score(tail, lineage) == len(tail)
 
+    @staticmethod
+    def tail(path: Sequence[str], others: Iterable[Sequence[str]]) -> Tuple[str, ...]:
+        """The fewest trailing names of *path* that no path of *others* ends
+        with: what a doc writes a node by where others share its name
+        (``PANEL|LATCH`` beside ``DOOR|LATCH``), the tail :meth:`ends` reads
+        back to that one node. All of *path* where another holds every name of
+        it: nothing shorter tells them apart.
+
+        Parameters:
+            path: The node's names, root first.
+            others: The other nodes' names, root first. Names are compared as
+                given: a namespace-blind caller strips them first.
+        """
+        path, others = tuple(path), [tuple(other) for other in others]
+        count = 1
+        while count < len(path) and any(other[-count:] == path[-count:] for other in others):
+            count += 1
+        return path[-count:]
+
     def __contains__(self, name: Any) -> bool:
         """Whether *name* names a shipped node, through what it states: each
         of its names, from the node up, is that node's name at its place --

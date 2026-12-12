@@ -202,16 +202,13 @@ class ManifestPlacement:
         parts = cls._parts(target)
         if not step or not parts:
             raise ValueError("a helper's name needs its step and its target")
+        from pythontk.core_utils.engines.scene_export.scene_records import NodeNames
+
         others = [path for path in map(cls._parts, among) if path != parts]
-        count = 1
-        while count < len(parts) and any(
-            path[-count:] == parts[-count:] for path in others
-        ):
-            count += 1
         return "%s_%s_%s" % (
             prefix,
             cls._clean(step),
-            cls._clean("_".join(parts[-count:])),
+            cls._clean("_".join(NodeNames.tail(parts, others))),
         )
 
     @classmethod

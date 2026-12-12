@@ -4194,6 +4194,22 @@ class TestNodeNames(unittest.TestCase):
         self.assertFalse(NodeNames.ends("", lineage))
         self.assertEqual(NodeNames.hierarchy_score(["X", "SOLENOID_LOC", "PCB_LIGHTS_GRP"], lineage), 2)
 
+    def test_the_fewest_trailing_names_tell_a_node_from_the_others(self):
+        """What a doc writes a node by where others share its name: ``ends`` reads it back to one."""
+        from pythontk.core_utils.engines.scene_export.scene_records import NodeNames
+
+        panel, door, lone = ("RIG", "PANEL", "LATCH"), ("RIG", "DOOR", "LATCH"), ("RIG", "HANDLE")
+        self.assertEqual(NodeNames.tail(lone, [panel, door]), ("HANDLE",), "a name no other shares is enough")
+        self.assertEqual(NodeNames.tail(panel, [door, lone]), ("PANEL", "LATCH"))
+        self.assertEqual(NodeNames.tail(door, [panel, lone]), ("DOOR", "LATCH"))
+        self.assertEqual(NodeNames.tail(panel, []), ("LATCH",), "alone, its own name")
+        self.assertEqual(NodeNames.tail(["A", "LATCH"], [["B", "A", "LATCH"]]), ("A", "LATCH"), "never more than it has")
+        self.assertEqual(NodeNames.tail([], [panel]), ())
+        for path, others in ((panel, [door, lone]), (door, [panel, lone])):
+            written = "|".join(NodeNames.tail(path, others))
+            self.assertTrue(NodeNames.ends(written, path))
+            self.assertFalse(any(NodeNames.ends(written, other) for other in others), written)
+
     def test_a_scoped_export_keeps_no_entry_of_a_node_that_does_not_ship(self):
         """Exporting ``a:Crate`` alone kept the entries of ``b:Crate`` and
         ``|grp2|Crate`` too, by their leaf: the file held one ``Crate`` and two

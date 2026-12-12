@@ -4124,10 +4124,7 @@ class ShotStore(_ShotStoreInternal):
         for leaf, paths in by_leaf.items():  # only members sharing a leaf can share a tail
             for member, parts in paths.items():
                 others = [p for m, p in paths.items() if m != member]
-                count = 1
-                while count < len(parts) and any(p[-count:] == parts[-count:] for p in others):
-                    count += 1
-                out[member] = "|".join(parts[-count:])
+                out[member] = "|".join(NodeNames.tail(parts, others))
         return out
 
     @staticmethod

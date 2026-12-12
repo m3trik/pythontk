@@ -1,6 +1,8 @@
 # pythontk — Changelog
 
 ## 2026
+- **2026-12-11 -- The fewest trailing names that tell a node from the others are found in one place (`ptk.NodeNames.tail`, new; `ShotStore.member_names`, `ManifestPlacement.helper_name`).** A shot's members and a placing row's helper each wrote the same loop: the shortest tail of a path no other path ends with (`PANEL|LATCH` beside `DOOR|LATCH`). It is now `NodeNames.tail(path, others)`, beside `NodeNames.ends`, which reads such a tail back to its one node; both callers use it and write what they wrote before.
+  - Tests: `tests/test_scene_records.py` `test_the_fewest_trailing_names_tell_a_node_from_the_others` (red first; it asks `ends` to read each tail back to one node); the callers' own tests pass unchanged.
 - **2026-12-11 -- Fixed: `DocAudit` reads `from <package> import <submodule>` as the interpreter does (`core_utils/doc_audit.py` `DocAudit.audit_code`).** A submodule nothing had imported yet is no attribute of its package, so `from qtpy import QtWidgets` in an example read "name not found" unless some earlier import had loaded it: a docs gate passed or failed by what else the process imported. The audit imports the submodule on the spot; a name that is neither attribute nor submodule is still reported.
   - Tests: `tests/test_doc_audit.py` `test_a_submodule_not_yet_imported_is_a_name_its_package_exposes` (red first).
 - **2026-12-11 -- Docs: every page tightened and checked against the code (`docs/`).** The build-sheet reference says where each word is declared: its own `mapping/words/<word>.json`, the settings in `_settings.json`.
