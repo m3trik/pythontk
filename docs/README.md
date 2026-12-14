@@ -1,7 +1,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://opensource.org/licenses/MIT)
 [![PyPI](https://img.shields.io/pypi/v/pythontk.svg)](https://pypi.org/project/pythontk/)
 [![Python](https://img.shields.io/badge/Python-3.9+-blue.svg)](https://www.python.org/)
-[![Tests](https://img.shields.io/badge/Tests-10950%20passed-brightgreen.svg)](../tests/)
+[![Tests](https://img.shields.io/badge/Tests-11144%20passed-brightgreen.svg)](../tests/)
 ![Platform](https://img.shields.io/badge/Platform-Windows%2C%20Linux-lightgrey.svg)
 
 # pythontk
@@ -77,7 +77,7 @@ Each linked to its guide:
 - **[Live WebXR preview](https://github.com/m3trik/pythontk/blob/main/docs/reference/webxr_preview.md)**: a GLB served to a page that swaps in each new version without a reload. On localhost the page is a secure context, so a tethered headset gets a real immersive session with no certificate.
 - **[CAD to USD](https://github.com/m3trik/pythontk/blob/main/docs/USER_GUIDE.md#cad-to-usd)**: STEP or IGES to a mesh per part, each measured against its exact surfaces and tessellated again until within budget, then one layered USD asset with LOD variants and color zones.
 - **[FBX, glTF and USD with no app](https://github.com/m3trik/pythontk/blob/main/docs/USER_GUIDE.md#fbx-gltf-and-usd-with-no-app)**: FBX to GLB, repaired where the converter falls short (normal maps flipped on mirrored UVs, skins nothing binds); glTF back to FBX with its skins, blend shapes, lights and clips; USD to GLB with its LOD groups and a clip per shot.
-- **[LODs to a budget](https://github.com/m3trik/pythontk/blob/main/docs/USER_GUIDE.md#lods-to-a-budget)**: each level a decimation of the original, measured against it and bisected until it meets its deviation budget, UVs and textures kept.
+- **[LODs to a budget](https://github.com/m3trik/pythontk/blob/main/docs/USER_GUIDE.md#lods-to-a-budget)**: each level the lightest decimation of the original found to hold its deviation budget, measured against it, UVs and textures kept.
 
 ## Links
 

@@ -18,6 +18,8 @@ Run with:
 import math
 import unittest
 
+import numpy as np
+
 from pythontk import MathUtils, IterUtils
 
 from conftest import BaseTestCase
@@ -1736,6 +1738,101 @@ class MathTest(BaseTestCase):
         self.assertEqual(MathUtils.fit_hermite_slopes([], [], []), ([], []))
         m_in, m_out = MathUtils.fit_hermite_slopes([3.0], [1.0], [0])
         self.assertEqual((list(m_in), list(m_out)), ([0.0], [0.0]))
+
+
+class NearestTrianglesTest(unittest.TestCase):
+    """``nearest_triangles``: how far each point is from a triangle mesh's
+    surface, and the triangle it is nearest. Every point against every
+    triangle: the answer a host's accelerated search is held to."""
+
+    #: A unit right triangle in the ground plane, and one ten units up.
+    POINTS = [(0, 0, 0), (1, 0, 0), (0, 1, 0), (0, 0, 10), (1, 0, 10), (0, 1, 10)]
+    TRIANGLES = [0, 1, 2, 3, 4, 5]
+
+    def test_a_point_over_a_face_is_its_height_from_it(self):
+        distances, triangles = MathUtils.nearest_triangles([(0.2, 0.2, 3.0), (0.2, 0.2, 8.0)], self.POINTS, self.TRIANGLES)
+        self.assertEqual(triangles.tolist(), [0, 1])
+        self.assertTrue(np.allclose(distances, [3.0, 2.0]))
+
+    def test_a_point_off_an_edge_or_a_corner_is_measured_to_it(self):
+        distances, triangles = MathUtils.nearest_triangles(
+            [(0.5, -2.0, 0.0), (-3.0, -4.0, 0.0), (1.0, 1.0, 0.0)], self.POINTS, self.TRIANGLES
+        )
+        self.assertEqual(triangles.tolist(), [0, 0, 0])
+        self.assertTrue(np.allclose(distances, [2.0, 5.0, math.sqrt(0.5)]))
+
+    def test_a_point_on_the_surface_is_no_distance_away(self):
+        distances, _ = MathUtils.nearest_triangles([(0.25, 0.25, 10.0)], self.POINTS, self.TRIANGLES)
+        self.assertAlmostEqual(float(distances[0]), 0.0)
+
+    def test_many_points_are_measured_in_pieces_with_the_same_answer(self):
+        draw = np.random.default_rng(0)
+        points = draw.random((500, 3)) * 12.0 - 1.0
+        whole = MathUtils.nearest_triangles(points, self.POINTS, self.TRIANGLES)
+        pieces = MathUtils.nearest_triangles(points, self.POINTS, self.TRIANGLES, chunk=64)
+        self.assertTrue(np.allclose(whole[0], pieces[0]) and (whole[1] == pieces[1]).all())
+
+    def test_nothing_to_measure_gives_nothing(self):
+        distances, triangles = MathUtils.nearest_triangles([], self.POINTS, self.TRIANGLES)
+        self.assertEqual((len(distances), len(triangles)), (0, 0))
+        distances, triangles = MathUtils.nearest_triangles([(0, 0, 0)], self.POINTS, [])
+        self.assertTrue(np.isinf(distances).all() and (triangles == -1).all())
+
+
+class SampleTrianglesTest(unittest.TestCase):
+    """``sample_triangles``: points spread evenly over a triangle mesh's
+    surface, so a measure taken from them weighs a region by its area, not
+    by how many vertices it has."""
+
+    #: A unit square in two triangles, and a sliver a thousandth its area.
+    POINTS = [(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0), (5, 0, 0), (5.002, 0, 0), (5, 1, 0)]
+    TRIANGLES = [0, 1, 2, 0, 2, 3, 4, 5, 6]
+
+    def test_points_lie_on_the_surface_in_proportion_to_area(self):
+        points = MathUtils.sample_triangles(self.POINTS, self.TRIANGLES, 4000)
+        self.assertEqual(points.shape, (4000, 3))
+        self.assertTrue((points[:, 2] == 0).all())
+        square = points[points[:, 0] <= 1.0]
+        self.assertGreater(len(square), 3980, "the sliver holds a thousandth of the area")
+        self.assertTrue((square[:, :2] >= 0).all() and (square[:, :2] <= 1).all())
+        for corner in ((0.25, 0.25), (0.75, 0.25), (0.25, 0.75), (0.75, 0.75)):  # evenly: each quarter its share
+            near = ((abs(square[:, 0] - corner[0]) < 0.25) & (abs(square[:, 1] - corner[1]) < 0.25)).sum()
+            self.assertAlmostEqual(near / len(square), 0.25, delta=0.03)
+
+    def test_the_same_mesh_gives_the_same_points(self):
+        first = MathUtils.sample_triangles(self.POINTS, self.TRIANGLES, 50)
+        self.assertTrue((first == MathUtils.sample_triangles(self.POINTS, self.TRIANGLES, 50)).all())
+        self.assertFalse((first == MathUtils.sample_triangles(self.POINTS, self.TRIANGLES, 50, seed=7)).all())
+
+    def test_the_triangle_each_point_lies_on_comes_with_it_when_asked(self):
+        """A caller that sorts the points by part asks which triangle each
+        was drawn on; the points are the same ones."""
+        points, faces = MathUtils.sample_triangles(self.POINTS, self.TRIANGLES, 400, faces=True)
+        self.assertTrue((points == MathUtils.sample_triangles(self.POINTS, self.TRIANGLES, 400)).all())
+        self.assertEqual(faces.shape, (400,))
+        self.assertTrue(((faces == 2) == (points[:, 0] >= 5.0)).all(), "the sliver is the third triangle")
+        lower = points[faces == 0]  # the square's first triangle: under its diagonal
+        self.assertTrue((lower[:, 1] <= lower[:, 0] + 1e-9).all())
+        none, faces = MathUtils.sample_triangles(self.POINTS, self.TRIANGLES, 0, faces=True)
+        self.assertEqual((none.shape, faces.shape), ((0, 3), (0,)))
+
+    def test_triangles_may_come_in_rows_and_points_with_a_fourth_value(self):
+        rows = [self.TRIANGLES[i : i + 3] for i in range(0, 9, 3)]
+        wide = [point + (1.0,) for point in self.POINTS]
+        self.assertTrue(
+            (MathUtils.sample_triangles(wide, rows, 20) == MathUtils.sample_triangles(self.POINTS, self.TRIANGLES, 20)).all()
+        )
+
+    def test_a_mesh_with_no_area_or_a_point_that_is_no_number_gives_none(self):
+        flat = [(0, 0, 0), (1, 0, 0), (2, 0, 0)]
+        self.assertEqual(MathUtils.sample_triangles(flat, [0, 1, 2], 10).shape, (0, 3))
+        self.assertEqual(MathUtils.sample_triangles(self.POINTS, [], 10).shape, (0, 3))
+        self.assertEqual(MathUtils.sample_triangles(self.POINTS, self.TRIANGLES, 0).shape, (0, 3))
+        broken = list(self.POINTS)
+        broken[2] = (float("nan"), 1, 0)
+        self.assertEqual(MathUtils.sample_triangles(broken, self.TRIANGLES, 10).shape, (0, 3))
+        broken[2] = (1e200, 1e200, 0)
+        self.assertEqual(MathUtils.sample_triangles(broken, self.TRIANGLES, 10).shape, (0, 3))
 
 
 class MathUtilsLayoutTest(unittest.TestCase):

@@ -246,6 +246,10 @@ class HandoffManifest(_HandoffManifestInternal):
     #: ``{mesh: method}`` -- each skinned mesh's skinning method, so a
     #: dual-quaternion skin does not silently arrive linear.
     SKINS = "skins"
+    #: A :attr:`SKINS` method, by the index Maya's ``skinCluster.skinningMethod``
+    #: stores: the UsdSkel tokens (``weightBlended`` is Maya's own third). What
+    #: every Maya-side producer writes and a consumer reads. Not a section.
+    SKINNING_METHODS = {0: "classicLinear", 1: "dualQuaternion", 2: "weightBlended"}
     #: The joint hierarchy the export-time skin flatten removes; neither carrier
     #: stores a bone length, and the flatten is what breaks the one an importer
     #: would otherwise infer.

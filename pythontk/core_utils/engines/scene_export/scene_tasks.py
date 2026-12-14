@@ -759,7 +759,7 @@ class SceneTasksBase(TaskFactory):
                 f"  - {map_type}: {os.path.basename(path)}"
                 for path, map_type in sorted(foreign.items())
             ),
-            "See the Map Updater log above for why these did not convert, or "
+            "See the Material Converter log above for why these did not convert, or "
             "set Textures back to 'As Authored' to ship them as they are.",
         ]
 

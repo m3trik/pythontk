@@ -1895,6 +1895,52 @@ class MeshConvert(HelpMixin):
 
         return GlbLods.merge(sources, dst, heights)["path"]
 
+    @classmethod
+    def cad_to_glb(
+        cls,
+        src: str,
+        output_dir: Optional[str] = None,
+        *,
+        heights: Optional[Mapping[str, Sequence[float]]] = None,
+        **convert: Any,
+    ) -> str:
+        """Convert the STEP or IGES file at *src*; return the one GLB to open
+        -- no DCC involved.
+
+        :meth:`CadImport.convert` does the conversion and writes its folder
+        (the record, a mesh per part, a GLB per profile); this names the GLB
+        a viewer, a DCC or an engine opens: the assembly of the one profile
+        asked for, or, of several, their merge into one GLB of ``MSFT_lod``
+        groups (:meth:`merge_glb_lods`), each profile a level. Needs
+        OpenCascade (``pythontk[cad]``; ``CadImport.available()``).
+
+        Parameters:
+            src: The source (``.step``/``.stp``/``.iges``/``.igs``).
+            output_dir: Where to write; default ``<stem>_cad`` beside *src*.
+            heights: With several profiles, ``{part name: heights}`` for the
+                merge (see :meth:`merge_glb_lods`).
+            **convert: What :meth:`CadImport.convert` takes: ``profiles``
+                (default the ``standard`` one), ``up_axis``, ``verify``,
+                ``heatmaps``, ``part_id``.
+
+        Returns:
+            The GLB's path, in *output_dir* beside the record
+            (``<stem>.cad.json``): ``<stem>_<profile>.glb``, or
+            ``<stem>_lods.glb`` for several profiles.
+        """
+        import json
+        import os
+
+        from pythontk.file_utils.cad_import._cad_import import CadImport
+
+        record_path = CadImport.convert(src, output_dir, **convert)
+        with open(record_path, encoding="utf-8") as fh:
+            assemblies = json.load(fh)["assemblies"]
+        if len(assemblies) > 1:
+            return cls.merge_glb_lods(record_path, heights=heights)
+        (glb,) = assemblies.values()
+        return os.path.join(os.path.dirname(record_path), glb)
+
     # ----------------------- _animation.py: shot clips, the animation manifest
 
     DEFAULT_CLIP_NAME = _Animation.DEFAULT_CLIP_NAME

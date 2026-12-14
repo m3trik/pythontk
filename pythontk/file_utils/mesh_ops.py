@@ -36,6 +36,7 @@ from typing import Any, Dict, FrozenSet, List, Optional, Tuple
 
 from pythontk.core_utils.help_mixin import HelpMixin
 from pythontk.file_utils.lod_chain import LodChain
+from pythontk.file_utils.mesh_reduction import MeshReduction
 
 logger = logging.getLogger(__name__)
 
@@ -912,11 +913,14 @@ class MeshOps(HelpMixin, _MeshOpsInternal):
         Two ways to say how coarse: a ladder (*levels*, *ratio*: each level a
         share of the last's triangles, :meth:`LodChain.ladder`), or *budgets*
         -- the largest deviation from LOD0 each lower level may have, in the
-        file's units, rising -- met by measurement: each level's triangle
-        count is found by bisection on the measured peak, since no
-        simplifier's own error bound holds (measured 2026-11-10:
-        meshoptimizer's under-bounded the peak 2.4-3.6x). A budget no fewer
-        triangles than the level above meets ends the chain there.
+        file's units, rising -- met by measurement: each level's measured
+        peak stays within its budget, at a triangle count within
+        :attr:`MeshReduction.TARGET_TOLERANCE` of the lightest that does
+        (:meth:`MeshReduction.lightest`, the search every reducer's caller
+        shares), since no simplifier's own error bound holds (measured
+        2026-11-10: meshoptimizer's under-bounded the peak 2.4-3.6x). A
+        budget nothing lighter than the level above by more than that
+        tolerance meets ends the chain there.
 
         Parameters:
             input_path: The source mesh (LOD0).
@@ -975,23 +979,23 @@ class MeshOps(HelpMixin, _MeshOpsInternal):
             for index, target in enumerate(targets, 1):
                 chain.append(level(index, target))
             return chain
+
+        def discard(found: Dict[str, Any]) -> None:
+            if os.path.exists(found["path"]):  # a level's file holds its last trial
+                os.remove(found["path"])
+
         above = top
         for index, budget in enumerate(budgets, 1):
-            low, high = LodChain.MIN_TRIANGLES, above - 1
-            best = best_target = found = None
-            while low <= high:
-                middle = (low + high) // 2
-                found = level(index, middle)
-                if found["peak"] <= budget:
-                    best, best_target, high = found, middle, middle - 1
-                else:
-                    low = middle + 1
-            if best is None:  # no fewer triangles meets it: the chain ends, no stray file
-                if found is not None:
-                    os.remove(found["path"])
+            best, _count = MeshReduction.lightest(
+                LodChain.MIN_TRIANGLES - 1,
+                above,
+                budget,
+                lambda count, index=index: level(index, count),
+                lambda found: (found["triangles"], found["peak"]),
+                discard,
+            )
+            if best is None:  # nothing lighter meets it: the chain ends, no stray file
                 break
-            if found is not best:  # the file holds the last try: write the winner again
-                best = level(index, best_target)
             chain.append(best)
             above = best["triangles"]
         return chain

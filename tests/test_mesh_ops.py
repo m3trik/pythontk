@@ -440,6 +440,24 @@ class TestLods(_TempDirTestCase):
             self.assertLessEqual(level["peak"], budget, level)
         self.assertLess(chain[2]["triangles"], chain[1]["triangles"])
 
+    def test_a_budget_is_found_by_the_search_every_reducer_shares(self):
+        """``MeshReduction.lightest``: one search for the lightest mesh within
+        a limit, whatever reduces (a DCC's reducer, PyMeshLab here). The
+        level it finds is the file left; no trial is."""
+        from unittest import mock
+
+        from pythontk.file_utils.mesh_reduction import MeshReduction
+
+        src = self._sphere(subdiv=4)
+        with mock.patch.object(MeshReduction, "lightest", wraps=MeshReduction.lightest) as search:
+            chain = MeshOps.lods(src, budgets=[0.002, 0.02], output_dir=self.out_dir)
+        self.assertEqual(search.call_count, 2, "once a budget")
+        self.assertEqual(len(chain), 3)
+        for level, budget in zip(chain[1:], (0.002, 0.02)):
+            self.assertLessEqual(level["peak"], budget, level)
+        levels = sorted(name for name in os.listdir(self.out_dir) if "_LOD" in name)
+        self.assertEqual(levels, [os.path.basename(level["path"]) for level in chain])
+
     def test_budgets_must_rise(self):
         with self.assertRaises(ValueError):
             MeshOps.lods(self._sphere(), budgets=[0.02, 0.002], output_dir=self.out_dir)

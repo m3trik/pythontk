@@ -1833,7 +1833,7 @@ class TestArchiveSupersededOriginals(unittest.TestCase):
 class TestMapFactoryCancellation(unittest.TestCase):
     """``prepare_maps`` had no cancel checkpoint in either batch branch.
 
-    mayatk's material updater runs it under ``@Cancelable(300)``, and every
+    mayatk's material converter runs it under ``@Cancelable(300)``, and every
     live caller leaves ``max_workers`` at 1, so a canceled scope was simply
     never observed: the user held Esc, ``execution_monitor`` set the flag, and
     the batch ground through every remaining texture set. ``OperationCancelled``

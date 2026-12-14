@@ -7,7 +7,8 @@ decimation, LODs), USDZ, UV unwrapping, project workspaces.
   ``ScratchTwins`` (every temp file's one root and lifetime policy).
 - **Mesh formats**: :mod:`.mesh_convert` (``MeshConvert``, ``GlbPipeline``, ``FbxMedia``),
   ``MeshOps`` (PyMeshLab: measure, repair, decimate, LODs), :mod:`.cad_import`
-  (``CadImport``: STEP and IGES), ``LodChain`` / ``LodsRecord``, ``UvUnwrap``.
+  (``CadImport``: STEP and IGES), ``LodChain`` / ``LodsRecord``, ``MeshReduction``
+  (a target and a max deviation, met by any reducer), ``UvUnwrap``.
 - **USD**: :mod:`.usd`, the dependency-free floor and what composes over it with ``pxr``.
 - **Projects**: ``Workspace`` (the ``workspace.mel`` rule store both hosts share),
   ``WorkspaceMapBase``, ``SceneNotes``, ``SceneListing``, ``BakeCache``.

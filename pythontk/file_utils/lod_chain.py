@@ -27,11 +27,14 @@ one reading; nothing here touches a scene or a file.
 """
 
 import logging
+import math
+import numbers
 import re
 from collections import Counter
 from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple
 
 from pythontk.core_utils.help_mixin import HelpMixin
+from pythontk.file_utils.mesh_reduction import MeshReduction
 
 logger = logging.getLogger(__name__)
 
@@ -97,6 +100,7 @@ class LodChain(HelpMixin):
             One dict per group: ``parent`` (the group's node, ``None`` at the
             scene root), ``base``, ``form`` (``"names"`` or ``"containers"``),
             ``levels`` (paths by level, ``None`` where one is missing),
+            ``triangles`` (each level's count, ``None`` where unknown),
             ``issues`` (what keeps it from being written as a group: it then
             ships as plain nodes, as authored) and ``notes`` (what a reader
             should know but does not block it).
@@ -156,6 +160,7 @@ class LodChain(HelpMixin):
                 "base": base,
                 "form": form,
                 "levels": [member[1] for member in members],
+                "triangles": [member[2] for member in members],
                 "issues": issues,
                 "notes": notes,
             }
@@ -191,7 +196,15 @@ class LodChain(HelpMixin):
                 f"{base}: levels held in LOD_<n> containers (a DCC's LOD generator); "
                 "game engines do not read that form: they read levels named <base>_LOD<n>."
             )
-        return {"parent": parent, "base": base, "form": form, "levels": levels, "issues": issues, "notes": notes}
+        return {
+            "parent": parent,
+            "base": base,
+            "form": form,
+            "levels": levels,
+            "triangles": triangles,
+            "issues": issues,
+            "notes": notes,
+        }
 
     @classmethod
     def _stray_levels(cls, bounds: Sequence[Any]) -> List[Tuple[int, float]]:
@@ -458,7 +471,552 @@ class LodChain(HelpMixin):
             targets.append(int(count))
         return targets
 
+    #: Stated in place of targets (:meth:`goals`): no count is asked, and
+    #: each level is the lightest that stays within its max deviation.
+    LIGHTEST = "lightest"
+
+    @classmethod
+    def check_targets(cls, values: Sequence[float], unit: str = "percent") -> List[float]:
+        """*values* as the stated target of each level below LOD0, LOD1's
+        first, checked: each what one reduction takes
+        (``MeshReduction.check_target``: a percent of LOD0's triangles, or
+        for *unit* ``"triangles"`` a whole count), each lower than the last.
+        No more of them than a group holds below LOD0.
+
+        Raises:
+            ValueError: Saying what the list takes.
+        """
+        MeshReduction.check_unit(unit)
+        try:
+            stated = [float(value) for value in values]
+        except (TypeError, ValueError):
+            stated = [float("nan")]
+        if not all(math.isfinite(value) for value in stated):
+            raise ValueError(f"A level's target is a number, one per level: {list(values)}.")
+        if not stated:
+            raise ValueError("State one target per level below LOD0; none given.")
+        if len(stated) > cls.MAX_LEVELS - 1:
+            raise ValueError(
+                f"A LOD group holds {cls.MAX_LEVELS - 1} levels below LOD0 at most, not {len(stated)}."
+            )
+        stated = [MeshReduction.check_target(value, unit) for value in stated]
+        for before, after in zip(stated, stated[1:]):
+            if not after < before:
+                raise ValueError(
+                    f"Each level's target is lower than the last: {', '.join(f'{value:g}' for value in stated)}."
+                )
+        return stated
+
+    @classmethod
+    def targets(
+        cls,
+        triangles: int,
+        values: Optional[Sequence[float]] = None,
+        unit: str = "percent",
+        *,
+        levels: int = DEFAULT_LEVELS,
+        ratio: float = DEFAULT_RATIO,
+        floor: int = MIN_TRIANGLES,
+    ) -> List[int]:
+        """The triangle target of each level to generate below a LOD0 of
+        *triangles*: as stated level by level (*values*, in *unit*:
+        :meth:`check_targets`), else the ladder (:meth:`ladder`: *levels*,
+        *ratio*).
+
+        A stated percent that would fall below *floor* ends the chain, as the
+        ladder does: a share of a light mesh is no level. A stated count is
+        taken as it is, and one LOD0 does not exceed is left out: that mesh is
+        lighter than the level already, so it gets the levels below it.
+
+        Returns:
+            The targets, most detailed first; fewer than were stated for a
+            light mesh, none for one too light for a level.
+        """
+        if not values:
+            return cls.ladder(triangles, levels, ratio, floor)
+        stated = cls.check_targets(values, unit)
+        if unit == "triangles":
+            return [int(count) for count in stated if count < triangles]
+        targets: List[int] = []
+        for percent in stated:
+            count = float(triangles) * percent / 100.0
+            if count < floor:
+                break
+            targets.append(int(count))
+        return targets
+
+    @classmethod
+    def landed(
+        cls, base: str, index: int, target: int, count: Optional[int], above: Optional[int]
+    ) -> Tuple[bool, Optional[str]]:
+        """Whether the level a reducer just made is kept, and whether the
+        chain ends with it.
+
+        A mesh loses no more than its pieces allow
+        (``MeshReduction.landing``), so a count below that is not reached:
+        the level lands over its target, and every level under it would land
+        where it did, a twin of it.
+
+        Parameters:
+            base: The group's base name.
+            index: The level made (LOD1 is 1).
+            target: The triangles asked of it.
+            count: The triangles it holds; ``None`` when not known.
+            above: The triangles of the level above it; ``None`` when not known.
+
+        Returns:
+            ``(keep, sentence)``. A sentence is given exactly when the chain
+            ends: at this level, which landed over its target by more than
+            ``MeshReduction.TARGET_TOLERANCE`` (``keep`` True), or above it, when it is
+            no lighter than the level above and so no level (``keep`` False).
+            The sentence tells the user so; ``None`` for a level on target,
+            after which the next is made.
+        """
+        landing = MeshReduction.landing(target, count, above)
+        asked = f"not the {int(target):,} asked"
+        why = "the mesh reduces no further."
+        if landing == MeshReduction.NO_LIGHTER:
+            ends = "no level made" if index == 1 else f"ends at LOD{index - 1}"
+            return False, (
+                f"{base}: {ends}. LOD{index} came to {count:,} triangles, {asked}, "
+                f"no fewer than LOD{index - 1}: {why}"
+            )
+        if landing == MeshReduction.SHORT:
+            return True, f"{base}: ends at LOD{index} with {count:,} triangles, {asked}: {why}"
+        return True, None
+
+    # -------------------------------------------------------------- shape
+    @classmethod
+    def check_deviation(cls, deviation: Any) -> Optional[List[float]]:
+        """*deviation* as the max deviation levels are held to
+        (``MeshReduction.deviation``: mesh reducers' "max deviation"), checked: one
+        number for every level, or one per level below LOD0, LOD1's first,
+        each a percent of LOD0's size (above 0, 100 at most) and no lower
+        than the last (a lower level is seen smaller: it may stray further,
+        never less).
+
+        Returns:
+            The limits as stated, or None for ``None`` or none: no level is
+            held to the shape, and none is measured.
+
+        Raises:
+            ValueError: Saying what a max deviation takes.
+        """
+        if deviation is None:
+            return None
+        values = [deviation] if isinstance(deviation, numbers.Real) else list(deviation)
+        if not values:
+            return None
+        try:
+            stated = [float(value) for value in values]
+        except (TypeError, ValueError):
+            stated = [float("nan")]
+        if not all(math.isfinite(value) for value in stated):
+            raise ValueError(f"A max deviation is a number: {values}.")
+        if len(stated) > cls.MAX_LEVELS - 1:
+            raise ValueError(
+                f"A LOD group holds {cls.MAX_LEVELS - 1} levels below LOD0 at most, not {len(stated)}."
+            )
+        for value in stated:
+            if not 0.0 < value <= 100.0:
+                raise ValueError(
+                    f"A max deviation is a percent of LOD0's size, above 0 and 100 at most, not {value:g}."
+                )
+        for before, after in zip(stated, stated[1:]):
+            if after < before:
+                raise ValueError(
+                    f"Each max deviation is no lower than the last: {', '.join(f'{value:g}' for value in stated)}."
+                )
+        return stated
+
+    @classmethod
+    def _asked(
+        cls, values: Any, unit: str, deviation: Any, levels: int
+    ) -> Tuple[Optional[List[float]], List[Optional[float]]]:
+        """What is asked of every mesh, checked: ``(targets, limits)``.
+
+        *targets* are the stated ones (:meth:`check_targets`), None for the
+        ladder and for :attr:`LIGHTEST`; *limits* hold one max deviation per
+        level asked (``None`` each when no level is held), the last stated
+        standing for the levels after it. More max deviations than levels
+        are refused: a number typed that holds no level is a mistake."""
+        limits = cls.check_deviation(deviation)
+        if isinstance(values, str):
+            if values != cls.LIGHTEST:
+                raise ValueError(f"A level's targets are numbers, or {cls.LIGHTEST!r} for none, not {values!r}.")
+            if limits is None:
+                raise ValueError("With no target a level is the lightest within a max deviation: state one per level.")
+            for before, after in zip(limits, limits[1:]):
+                if not after > before:
+                    raise ValueError(
+                        "With no target each max deviation makes a level, so each is higher than the last: "
+                        f"{', '.join(f'{value:g}' for value in limits)}."
+                    )
+            return None, list(limits)
+        stated = cls.check_targets(values, unit) if values else None
+        count = len(stated) if stated is not None else max(int(levels) - 1, 0)
+        if limits is None:
+            return stated, [None] * count
+        if len(limits) > count:
+            raise ValueError(
+                f"{len(limits)} max deviations for {count} level{'s' if count != 1 else ''}: "
+                "state one for every level, or one per level."
+            )
+        return stated, limits + [limits[-1]] * (count - len(limits))
+
+    @classmethod
+    def check_goals(
+        cls,
+        values: Any = None,
+        unit: str = "percent",
+        deviation: Any = MeshReduction.SHAPE_LIMIT,
+        levels: int = DEFAULT_LEVELS,
+    ) -> None:
+        """Raise ``ValueError`` unless :meth:`goals` takes *values*, *unit*
+        and *deviation*: asked once, before any mesh is touched."""
+        cls._asked(values, unit, deviation, levels)
+
+    @classmethod
+    def goals(
+        cls,
+        triangles: int,
+        values: Any = None,
+        unit: str = "percent",
+        *,
+        deviation: Any = MeshReduction.SHAPE_LIMIT,
+        levels: int = DEFAULT_LEVELS,
+        ratio: float = DEFAULT_RATIO,
+        floor: int = MIN_TRIANGLES,
+    ) -> List[Tuple[Optional[int], Optional[float]]]:
+        """What each level to generate below a LOD0 of *triangles* is asked
+        to be: ``(count, limit)``, most detailed first.
+
+        Parameters:
+            triangles: LOD0's triangles.
+            values: Each level's target in *unit* (:meth:`targets`); the
+                ladder (*levels*, *ratio*) when ``None``; or
+                :attr:`LIGHTEST`: no count (``None``), each level the
+                lightest that strays no further than its limit, one level
+                per max deviation.
+            unit: What *values* state (``MeshReduction.TARGET_UNITS``).
+            deviation: The max deviation each level is held to
+                (:meth:`check_deviation`): one for every level, or one per
+                level, the last standing for the levels after it. A level
+                keeps the limit stated for its target, whichever levels the
+                mesh is too light for. ``None``: no limit (``None`` each).
+
+        Returns:
+            The goals :meth:`descend` makes; none for a mesh too light for a
+            level.
+
+        Raises:
+            ValueError: Saying what was asked wrong (:meth:`check_goals`).
+        """
+        stated, limits = cls._asked(values, unit, deviation, levels)
+        if isinstance(values, str):
+            return [(None, limit) for limit in limits] if triangles > floor else []
+        counts = cls.targets(triangles, stated, unit, levels=levels, ratio=ratio, floor=floor)
+        # A count LOD0 does not exceed is left out from the top, a share
+        # under the floor from the bottom: the limits follow their targets.
+        skipped = len(stated) - len(counts) if stated is not None and unit == "triangles" else 0
+        return [(count, limits[skipped + index]) for index, count in enumerate(counts)]
+
+    @staticmethod
+    def left_out(base: str, dropped: Mapping[int, Tuple[int, int]]) -> Optional[str]:
+        """The sentence that says which levels of *base* are without their
+        broken parts (``MeshReduction.broken_parts``), or None when none is.
+
+        Parameters:
+            base: The group's base name.
+            dropped: ``{level number: (parts, triangles)}`` removed from it.
+        """
+        levels = [
+            f"{parts:,} of LOD{index} ({triangles:,} triangle{'s' if triangles != 1 else ''})"
+            for index, (parts, triangles) in sorted(dropped.items())
+            if parts
+        ]
+        if not levels:
+            return None
+        return f"{base}: parts that no longer held their shape are left out: {', '.join(levels)}."
+
+    @staticmethod
+    def made_again(base: str, mended: Mapping[int, Tuple[int, int]]) -> Optional[str]:
+        """The sentence that says which levels of *base* had large parts
+        made again on their own (``MeshReduction.strained_parts``), or None when none
+        had.
+
+        Parameters:
+            base: The group's base name.
+            mended: ``{level number: (parts, triangles added)}``.
+        """
+        levels = [
+            f"{parts:,} of LOD{index} ({triangles:,} more triangle{'s' if triangles != 1 else ''})"
+            for index, (parts, triangles) in sorted(mended.items())
+            if parts
+        ]
+        if not levels:
+            return None
+        return f"{base}: large parts that strayed are made again on their own: {', '.join(levels)}."
+
+    @classmethod
+    def descend(
+        cls,
+        base: str,
+        triangles: int,
+        goals: Sequence[Tuple[Optional[int], Optional[float]]],
+        make: Callable[[int, int], Any],
+        measure: Callable[[Any], Tuple[Optional[int], Optional[float]]],
+        discard: Callable[[Any], Any],
+        note: Optional[Callable[[str], Any]] = None,
+        *,
+        first: int = 1,
+        above: Optional[int] = None,
+        finish: Optional[Callable[[Any, int, Optional[float]], Optional[int]]] = None,
+    ) -> List[Any]:
+        """Make the levels below a LOD0 of *triangles* with a host's reducer,
+        each held to its max deviation from LOD0's shape.
+
+        No level that strays past its limit is kept. A level asked as a
+        count that does is made again at the lightest count that holds; the
+        lower counts asked would stray further, so the chain ends there
+        unless a level below is held to a looser limit, and one held to a
+        limit a heavier count already broke is not made. A level asked with
+        no count is the lightest within its limit, and a limit no lighter
+        level meets is passed over for the next, looser one (a mesh strays
+        in steps, as its parts go: measured on a production assembly,
+        nothing between 0.4 and 1.5 percent). A level with no limit is kept
+        as made. A mesh also reduces no further than its pieces allow
+        (:meth:`landed`). A level kept from a search is lighter than the one
+        above by more than ``MeshReduction.TARGET_TOLERANCE``: a near twin is no
+        level. Every level made is a trial the chain remembers: a later
+        search begins from what the earlier ones showed, and a level is
+        measured once (measured on production meshes in both hosts: a chain
+        of three deviations takes about half the time).
+
+        Parameters:
+            base: The group's base name, for the sentence.
+            triangles: LOD0's triangles.
+            goals: Each level's ``(count, limit)`` (:meth:`goals`).
+            make: ``make(index, count)``: the host's level *index* reduced
+                from LOD0 to about *count* triangles, the same level each
+                time it is asked the same count. One level of an index
+                stands at a time, and the levels kept are numbered from
+                *first* without a gap.
+            measure: ``measure(level)``: its ``(triangles, deviation)``
+                (``MeshReduction.deviation``), either ``None`` when not known. A level
+                that cannot be measured is kept as made.
+            discard: ``discard(level)``: remove a level that is not kept.
+            note: Where each sentence goes that says a level is not what was
+                asked, or why the chain ended short; this module's log when
+                ``None``.
+            first: The number of the first level made: the levels above it
+                stand as they are (a group that gains levels below its own).
+            above: The triangles of the level above *first*; LOD0's when
+                ``None``.
+            finish: ``finish(level, index, limit)``: a host's last word on
+                each level kept, told its number and the limit it was held
+                to (it removes the small parts that broke,
+                ``MeshReduction.broken_parts``, and makes the large ones that
+                strayed again, ``MeshReduction.strained_parts``). It returns the level's
+                triangles when it changed them: the next level is judged
+                against that count, and a level it made heavier, to a near
+                twin of the level above, is no level: the chain ends above
+                it.
+
+        Returns:
+            The levels kept, most detailed first.
+        """
+        kept: List[Any] = []
+        above = triangles if above is None else above
+        passed: List[Tuple[int, float]] = []  # each limit no lighter level met: the level it was to be, the limit
+        seen: List[Tuple[int, Optional[int], Optional[float]]] = []  # each trial: the count asked, the count made, how far it strays
+        broken: Optional[float] = None  # the loosest limit a count asked strayed past
+        say = note or logger.warning
+        for position, (count, limit) in enumerate(goals):
+            index = first + len(kept)
+            over = "LOD0" if index == 1 else f"LOD{index - 1}"
+            ends = "no level made" if index == 1 else f"ends at {over}"
+            sentence, last = None, False
+            if count is not None and broken is not None and limit is not None and limit <= broken:
+                continue  # a lower count strays further than the one that broke this limit
+            fit = MeshReduction.fit(
+                count, limit, above, lambda asked, index=index: make(index, asked), measure, discard, seen
+            )
+            level, made, strays = fit.made, fit.triangles, fit.strays
+            if count is None:
+                if level is None:
+                    passed.append((index, limit))
+                    continue
+            elif fit.outcome in (MeshReduction.NO_LIGHTER, MeshReduction.SHORT):
+                _keep, sentence = cls.landed(base, index, count, fit.landed, above)
+                last = True  # the mesh reduces no further
+            elif fit.outcome in (MeshReduction.HELD, MeshReduction.NONE_HOLDS):
+                broken = limit
+                last = not any(later is not None and later > limit for _, later in goals[position + 1 :])
+                if level is None:
+                    opening = f"{ends}. LOD{index} at" if last else "no level at"
+                    sentence = (
+                        f"{base}: {opening} {count:,} triangles{'' if last else ': it'} strays {strays:.2g}% of "
+                        f"its size from LOD0, and nothing lighter than {over} stays within {limit:g}%."
+                    )
+                else:
+                    opening = f"ends at LOD{index} with" if last else f"LOD{index} has"
+                    sentence = (
+                        f"{base}: {opening} {made:,} triangles, not the {count:,} asked: "
+                        f"fewer strays past {limit:g}% of its size."
+                    )
+            if level is not None and finish is not None:
+                trimmed = finish(level, index, limit)
+                grew = trimmed is not None and (made is None or trimmed > made)
+                made = trimmed if trimmed is not None else made
+                if grew and made * (1.0 + MeshReduction.TARGET_TOLERANCE) > above:
+                    discard(level)
+                    level, last = None, True
+                    sentence = (
+                        f"{base}: {ends}. LOD{index} came to {made:,} triangles with its large parts made again, "
+                        f"no lighter than {over}."
+                    )
+            if level is not None:
+                kept.append(level)
+                above = made if made is not None else above
+            if sentence:
+                say(sentence)
+            if last:
+                break
+        if passed:
+            index, limit = passed[0]
+            over = "LOD0" if index == 1 else f"LOD{index - 1}"
+            if first + len(kept) > index:  # a looser one after it was met
+                sentence = (
+                    f"{base}: {len(kept)} of {len(goals)} levels made: nothing lighter than {over} stays within "
+                    f"{limit:g}% of its size."
+                )
+            else:  # none was: the loosest asked says how far out of reach
+                ends = "no level made" if index == 1 else f"ends at {over}"
+                lighter = "nothing lighter than LOD0" if index == 1 else "nothing lighter"
+                sentence = f"{base}: {ends}: {lighter} stays within {passed[-1][1]:g}% of its size."
+            say(sentence)
+        return kept
+
     # ------------------------------------------------------------ heights
+    @classmethod
+    def fit_heights(cls, heights: Optional[Sequence[float]], count: int) -> List[float]:
+        """What a group of *count* levels switches by once levels are made,
+        remade or removed below those *heights* state: the switches of the
+        levels that still stand, as they are, and the cull. A level added
+        below them switches halfway between the last switch and the cull
+        (half the last, where nothing is culled). The default ladder
+        (:meth:`default_heights`) where *heights* state no switch."""
+        stated = [float(height) for height in heights or ()]
+        if len(stated) < 2:
+            return cls.default_heights(count, cull=stated[-1] if stated else 0.0)
+        cull = stated[-1]
+        switches = stated[:-1][: max(count - 1, 0)]
+        while len(switches) < count - 1:
+            switches.append((switches[-1] + cull) / 2.0)
+        return switches + [cull]
+
+    @classmethod
+    def goals_to_add(
+        cls,
+        triangles: Sequence[Optional[int]],
+        count: int = 1,
+        deviation: Any = None,
+        *,
+        name: str = "",
+        note: Optional[Callable[[str], Any]] = None,
+    ) -> Dict[str, Any]:
+        """What adds *count* levels below a group whose levels hold
+        *triangles* (LOD0's first), as the keywords a host's ``rebuild``
+        takes: ``targets`` (each added level at half the triangles of the
+        level above it: :meth:`ladder` from the last level's count),
+        ``unit`` (``"triangles"``), ``deviation`` (the lowest level's: the
+        last of *deviation*, ``None`` for none) and ``keep`` (every level
+        under LOD0 stands as it is).
+
+        Parameters:
+            triangles: Each level's triangle count, LOD0's first.
+            count: How many levels to add.
+            deviation: The max deviation the group's levels are held to
+                (:meth:`check_deviation`: one number, or one per level).
+            name: The group's, leading what is said of it.
+            note: Where the sentence goes that says fewer levels fit above
+                :attr:`MIN_TRIANGLES` than were asked; the log when ``None``.
+
+        Returns:
+            The keywords.
+
+        Raises:
+            ValueError: *count* is below 1, the group would hold more than
+                :attr:`MAX_LEVELS`, its last level has too few triangles for
+                another, or *deviation* is no max deviation.
+        """
+        count, have = int(count), len(triangles)
+        if count < 1:
+            raise ValueError(f"Levels are added 1 or more at a time, not {count}.")
+        if not 1 <= have or have + count > cls.MAX_LEVELS:
+            raise ValueError(f"A LOD group holds 1..{cls.MAX_LEVELS} levels, not {have + count}.")
+        limits = cls.check_deviation(deviation)
+        lead = f"{name}: " if name else ""
+        targets = cls.ladder(triangles[-1] or 0, count + 1)
+        if not targets:
+            raise ValueError(f"{lead}too few triangles for another level.")
+        if len(targets) < count:
+            said = (
+                f"{lead}{len(targets)} of {count} levels added: "
+                f"another would fall below {cls.MIN_TRIANGLES} triangles."
+            )
+            note(said) if note is not None else logger.info(said)
+        return {
+            "targets": targets,
+            "unit": "triangles",
+            "deviation": limits[-1] if limits else None,
+            "keep": have - 1,
+        }
+
+    @classmethod
+    def drop_levels(cls, heights: Sequence[float], levels: Sequence[int]) -> List[float]:
+        """*heights* once the levels numbered *levels* (LOD1 is 1) are
+        removed: each takes with it the switch it came in at, so the level
+        above shows down to where the next one left takes over.
+
+        Raises:
+            ValueError: A level named is LOD0 or none of the group's, or no
+                level would be left under LOD0.
+        """
+        gone = {int(level) for level in levels}
+        count = len(heights)
+        if any(not 1 <= level <= count - 1 for level in gone):
+            raise ValueError(
+                f"A level removed is one under LOD0 (1 to {count - 1}), not {', '.join(map(str, sorted(gone)))}."
+            )
+        if count - len(gone) < 2:
+            raise ValueError("A LOD group keeps a level under LOD0.")
+        return [float(height) for index, height in enumerate(heights) if index + 1 not in gone]
+
+    @staticmethod
+    def dropped_switches(before: Sequence[float], after: Sequence[float]) -> List[int]:
+        """The levels (LOD1 is 1) whose switch is gone from *after*, a
+        group's switches *before* with values taken out: a list edited to
+        remove levels (:meth:`drop_levels`).
+
+        Raises:
+            ValueError: *after* is not *before* with values taken out (a
+                value changed, added or moved names no level).
+        """
+        dropped: List[int] = []
+        position = 0
+        for index, value in enumerate(before):
+            if position < len(after) and math.isclose(
+                float(value), float(after[position]), rel_tol=1e-5, abs_tol=1e-9
+            ):
+                position += 1
+            else:
+                dropped.append(index + 1)
+        if position != len(after):
+            raise ValueError("The list is not the group's switches with values taken out.")
+        return dropped
+
     @classmethod
     def default_heights(cls, count: int, first: float = 0.5, cull: float = 0.0) -> List[float]:
         """A ladder for *count* levels: each switch at half the last, then *cull*."""

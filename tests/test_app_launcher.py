@@ -1713,7 +1713,6 @@ class _HiddenChildren(_ChildScripts):
         )
 
 
-@unittest.skipUnless(sys.platform == "win32", "a hidden run is a Windows desktop")
 class TestRunCaptured(_ChildScripts):
     """``run()`` with its output captured waits on the app, not on its pipes."""
 
@@ -1768,6 +1767,7 @@ class TestRunCaptured(_ChildScripts):
         self.assertEqual((result.returncode, result.stdout, result.stderr), (3, "a\nb\n", "oops"))
 
 
+@unittest.skipUnless(sys.platform == "win32", "a hidden run is a Windows desktop")
 class TestRunHidden(_HiddenChildren):
     """``run(hidden=True)``: an app with no headless mode (RizomUV, Toolbag) runs
     where no one sees it -- its window on a private desktop with the user's own

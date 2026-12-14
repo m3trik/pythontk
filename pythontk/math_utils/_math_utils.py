@@ -958,6 +958,92 @@ class MathUtils(
         return math.sqrt(sum(squared_diffs))
 
     @staticmethod
+    def sample_triangles(points, triangles, count: int, seed: int = 0, faces: bool = False):
+        """Points spread evenly over a triangle mesh's surface: each triangle
+        drawn in proportion to its area, each point uniform within it. A
+        measure taken from them weighs a region by its area, where one taken
+        from the vertices weighs it by how finely it is cut.
+
+        Parameters:
+            points: The vertices, a row each (x, y, z; further values ignored).
+            triangles: Vertex indices, three a triangle (flat, or a row each).
+            count: How many points.
+            seed: The draw's seed: the same mesh gives the same points.
+            faces: Also return the triangle each point lies on (a caller
+                that sorts the points by part).
+
+        Returns:
+            ``(count, 3)`` floats; no rows for a mesh with no area, or with
+            one that is not a finite number (a vertex blown up). With
+            *faces*, ``(points, triangle indices)``.
+
+        Example:
+            sample_triangles([(0, 0, 0), (1, 0, 0), (0, 1, 0)], [0, 1, 2], 100)
+        """
+        import numpy as np
+
+        none = (np.empty((0, 3)), np.empty(0, dtype=np.int64)) if faces else np.empty((0, 3))
+        corners = np.asarray(points, dtype=float).reshape(len(points), -1)[:, :3]
+        corners = corners[np.asarray(triangles, dtype=np.int64).reshape(-1, 3)]
+        if count <= 0 or not len(corners):
+            return none
+        with np.errstate(over="ignore", invalid="ignore"):
+            area = np.linalg.norm(np.cross(corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0]), axis=1)
+            total = area.sum()
+        if not (np.isfinite(total) and total > 0.0):
+            return none
+        draw = np.random.default_rng(seed)
+        drawn = draw.choice(len(area), size=int(count), p=area / total)
+        root, across = np.sqrt(draw.random(int(count))), draw.random(int(count))
+        weights = np.stack([1.0 - root, root * (1.0 - across), root * across], axis=1)
+        spread = (corners[drawn] * weights[:, :, None]).sum(axis=1)
+        return (spread, drawn) if faces else spread
+
+    @staticmethod
+    def nearest_triangles(points, vertices, triangles, chunk: Optional[int] = None):
+        """How far each of *points* is from a triangle mesh's surface, and the
+        triangle it is nearest: every point against every triangle. Exact,
+        and as slow as the two counts multiplied: a host with an accelerated
+        search (a BVH, an intersector) answers the same question for a dense
+        mesh, and this is what it is held to.
+
+        Parameters:
+            points: The points, a row each (x, y, z; further values ignored).
+            vertices: The mesh's vertices, a row each.
+            triangles: Vertex indices, three a triangle (flat, or a row each).
+            chunk: Points measured in one pass; sized to the mesh when
+                ``None`` (memory, not the answer).
+
+        Returns:
+            ``(distances, triangle indices)``, one each a point: ``inf`` and
+            ``-1`` where the mesh has no triangle.
+
+        Example:
+            nearest_triangles([(0.2, 0.2, 3)], [(0, 0, 0), (1, 0, 0), (0, 1, 0)], [0, 1, 2])
+            # (array([3.]), array([0]))
+        """
+        import numpy as np
+
+        count = len(points)
+        distances, nearest = np.full(count, np.inf), np.full(count, -1, dtype=np.int64)
+        rows = np.asarray(triangles, dtype=np.int64).reshape(-1, 3)
+        if not count or not len(rows):
+            return distances, nearest
+        query = np.asarray(points, dtype=float).reshape(count, -1)[:, :3]
+        corners = np.asarray(vertices, dtype=float).reshape(len(vertices), -1)[:, :3][rows]
+        a, b, c = corners[None, :, 0], corners[None, :, 1], corners[None, :, 2]
+        step = int(chunk) if chunk else max(1, 2_000_000 // len(rows))
+        for start in range(0, count, step):
+            p = query[start : start + step, None, :]
+            weights = _MathClusteringInternal._triangle_weights(p, a, b, c)
+            spot = a * weights[..., 0:1] + b * weights[..., 1:2] + c * weights[..., 2:3]
+            reach = np.linalg.norm(spot - p, axis=-1)
+            best = reach.argmin(axis=1)
+            distances[start : start + step] = reach[np.arange(len(best)), best]
+            nearest[start : start + step] = best
+        return distances, nearest
+
+    @staticmethod
     def get_center_of_two_points(
         a: List[float], b: List[float]
     ) -> Tuple[float, float, float]:

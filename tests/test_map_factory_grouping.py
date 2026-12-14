@@ -1,7 +1,7 @@
 #!/usr/bin/python
 # coding=utf-8
 """
-Tests for MapFactory grouping/filtering helpers used by mayatk.MatUpdater:
+Tests for MapFactory grouping/filtering helpers used by mayatk.MatConverter:
 - group_textures_by_set
 - filter_redundant_maps
 
@@ -709,7 +709,7 @@ class CoverageAwareRedundancyTest(BaseTestCase):
         self.assertEqual(report["extracted"]["Ambient_Occlusion"], existing_ao)
 
     def test_single_path_values_supported(self):
-        """mat_updater passes {type: path} (not lists) — both shapes work."""
+        """mat_converter passes {type: path} (not lists) — both shapes work."""
         d = {
             "MSAO": self._msao(),
             "Metallic": self._loose("asset_Metallic.png"),
