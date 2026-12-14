@@ -40,6 +40,7 @@ Hook contract (override in a DCC subclass; defaults describe an empty scene):
 ``_gaps_keyed(windows)``              whether the animator keyed inside a gap
 ``_retime_closing_gaps(retimes)``     retime a closing gap's keys, before moves
 ``_curve_exists(curve)``              the scene still has a ledger key's curve
+``_ledger_curves(obj, attr)``         the ledger's keys for an object's curves
 ``_follow_unresolved_claims(c)``      re-key claims whose owner was renamed
 ``_reconcile_boundaries(plan)``       fencepost reconcile around a plan write
 ``_move_content_keys(...)``           move keyed content inside an envelope
@@ -343,7 +344,12 @@ class _ShotSequencerHooks(object):
         new_start: float,
         new_end: float,
     ) -> None:
-        """Retime *obj*'s keys inside ``[old_start, old_end]`` into the new span."""
+        """Retime *obj*'s keys inside ``[old_start, old_end]`` into the new
+        span, a behavior's keys left on their frames (:meth:`looks_on`)."""
+
+    def _ledger_curves(self, obj: str, attr: Optional[str] = None) -> List[str]:
+        """The ledger's keys for *obj*'s curves: *attr*'s, or every one."""
+        return []
 
     def _cut_shot_content(self, shot_id: int) -> int:
         """Delete every key inside the shot's owned window; curves cut."""
@@ -904,8 +910,12 @@ class ShotSequencer(_ShotSequencerHooks):
         self,
         sequences: List[Dict[str, Any]],
         dest_shot_id: int,
-    ) -> None:
+    ) -> List[str]:
         """Move *sequences* (anim and/or audio) into *dest_shot_id*.
+
+        A key a behavior wrote stays in its source shot, over its take
+        (:meth:`looks_on`), and a sequence of such keys alone is not sent
+        (:meth:`sequence_looks`).
 
         Sequences are grouped by source shot so each subgroup moves as a unit,
         preserving internal offsets — a multi-object selection keeps its
@@ -948,8 +958,35 @@ class ShotSequencer(_ShotSequencerHooks):
             sequences: dicts with ``"kind"``, ``"obj"``, ``"start"``,
                 ``"end"`` (as produced by :meth:`collect_shot_sequences`).
             dest_shot_id: Target shot's id.
+
+        Returns:
+            The behaviors whose keys stayed where they were.
         """
-        self._send_sequences_to_shot(sequences, dest_shot_id, copy=False)
+        left, sent = set(), []
+        for seq in sequences:
+            looks, alone = self.sequence_looks(seq)
+            left.update(looks)
+            if not alone:
+                sent.append(seq)
+        self._send_sequences_to_shot(sent, dest_shot_id, copy=False)
+        return sorted(left)
+
+    def sequence_looks(self, seq: Dict[str, Any]) -> Tuple[List[str], bool]:
+        """``(looks, alone)`` for a sequence (:meth:`collect_shot_sequences`'s
+        shape): the behaviors keyed in it, and whether their keys are all it
+        holds -- its named keys (``"times"``), else its span.  A move leaves
+        those keys (:meth:`looks_on`), so one of them alone has nothing to
+        send.  Audio holds none."""
+        if seq.get("kind") != "anim":
+            return [], False
+        obj, attr = seq["obj"], seq.get("attr")
+        times = seq.get("times")
+        if times:
+            named = [self.looks_on(obj, t, t, attr=attr) for t in times]
+            return sorted({n for names in named for n in names}), all(named)
+        lo, hi = seq["start"], seq["end"]
+        looks = self.looks_on(obj, lo, hi, attr=attr)
+        return looks, bool(looks) and self.only_looks_on(obj, lo, hi, attr=attr)
 
     def copy_sequences_to_shot(
         self,
@@ -1966,7 +2003,7 @@ class ShotSequencer(_ShotSequencerHooks):
         old_start: float,
         old_end: float,
         new_start: float,
-    ) -> None:
+    ) -> List[str]:
         """Offset all keyframes of *obj* that fall within [old_start, old_end]
         so the segment begins at *new_start*.
 
@@ -1975,10 +2012,62 @@ class ShotSequencer(_ShotSequencerHooks):
             old_start: Original first frame of the segment.
             old_end: Original last frame of the segment.
             new_start: Desired first frame after the move.
+
+        Returns:
+            The behaviors whose keys in the segment stayed where they were
+            (:meth:`looks_on`).
         """
+        looks = self.looks_on(obj, old_start, old_end)
         self.move_attribute_keys(
             obj, None, new_start - old_start, window=(old_start, old_end)
         )
+        return looks
+
+    def looks_on(
+        self, obj: str, lo: float, hi: float, attr: Optional[str] = None
+    ) -> List[str]:
+        """The behaviors holding a key on *obj*'s curves (*attr*'s, or every
+        one) inside ``[lo, hi]``, sorted.
+
+        A key a behavior wrote (the ledger's ``authored`` claims) is placed
+        by its build, over its take.  An edit of one object's own keys (its
+        clip scaled or moved, an attribute's row, a key dragged) leaves the
+        takes on their frames, so it leaves those keys too: moved with the
+        rest, the next build would only put them back.  The hosts' movers
+        hold them; this names them for whoever reports the edit.  A whole
+        shot's edit carries them, its takes going with it.
+        """
+        mine = set(self._ledger_curves(obj, attr))
+        if not mine:
+            return []
+        return sorted(
+            {
+                name
+                for crv, keys in self.ledger.authored_in(lo, hi).items()
+                if crv in mine
+                for _, name in keys
+            }
+        )
+
+    def only_looks_on(
+        self, obj: str, lo: float, hi: float, attr: Optional[str] = None
+    ) -> bool:
+        """True when every key of *obj* (*attr*'s curves, or all) inside
+        ``[lo, hi]`` is a behavior's: an edit of the object's own keys there
+        has nothing to move (:meth:`looks_on`), and asks for no room."""
+        mine = set(self._ledger_curves(obj, attr))
+        led = self.ledger
+        held = sum(
+            1
+            for crv, keys in led.authored_in(lo, hi).items()
+            if crv in mine
+            for t, _ in keys
+            if not led.owns_key(crv, t)  # a bound's sample is no animator key
+        )
+        if not held:
+            return False
+        window = (lo - led.eps, hi + led.eps)
+        return len(self._animator_times_in(obj, attr, window)) <= held
 
     def move_stepped_keys(
         self,
@@ -2026,7 +2115,7 @@ class ShotSequencer(_ShotSequencerHooks):
         old_start: float,
         old_end: float,
         new_start: float,
-    ) -> None:
+    ) -> List[str]:
         """Move one object's keys within a shot, expanding the shot and
         rippling downstream shots when the clip exceeds shot boundaries.
 
@@ -2042,10 +2131,16 @@ class ShotSequencer(_ShotSequencerHooks):
             old_start: Original first frame of the object segment.
             old_end: Original last frame of the object segment.
             new_start: Desired first frame after the move.
+
+        Returns:
+            The behaviors whose keys in the segment stayed where they were
+            (:meth:`looks_on`).
         """
         shot = self.shot_by_id(shot_id)
         if shot is None:
             raise ValueError(f"No shot with id {shot_id}")
+        if self.only_looks_on(obj, old_start, old_end):
+            return self.looks_on(obj, old_start, old_end)  # nothing to move
 
         new_start = self.store.snap(new_start)
         grown_start, grown_end = self.store.enclosing_bounds(
@@ -2094,12 +2189,13 @@ class ShotSequencer(_ShotSequencerHooks):
             self.store.mark_dirty()
 
         # Move the object's keys into the room just opened for them.
-        self.move_object_keys(obj, old_start, old_end, new_start)
+        looks = self.move_object_keys(obj, old_start, old_end, new_start)
         # A bound may have moved and the seam may have: a boundary sample
         # follows its bound or is cleaned up, and a hold the system stepped
         # is released where it no longer belongs and applied where it now
         # does.
         self.reconcile_system_edits()
+        return looks
 
     def _move_shot_content(
         self,
@@ -2243,7 +2339,7 @@ class ShotSequencer(_ShotSequencerHooks):
         new_start: float,
         direction: str = "downstream",
         _enforce: bool = True,
-    ) -> None:
+    ) -> float:
         """Slide a shot intact to *new_start*, rippling only in *direction*.
 
         Unlike :meth:`move_shot` which always ripples downstream, this
@@ -2261,6 +2357,11 @@ class ShotSequencer(_ShotSequencerHooks):
             _enforce: If True (default), call :meth:`_enforce_gap_holds`
                 after the operation.  Pass False when batching multiple
                 edits and calling it once at the end.
+
+        Returns:
+            The start the shot has afterwards: *new_start*, short of it where
+            a neighbor held the slide, its own where it had no room.  What a
+            drag's release reads to say how far the shot went.
         """
         shot = self.shot_by_id(shot_id)
         if shot is None:
@@ -2272,8 +2373,9 @@ class ShotSequencer(_ShotSequencerHooks):
         new_start = self._closing_slide_start(shot, new_start, direction)
         delta = new_start - old_start
         if abs(delta) < _EPS:
-            return
+            return old_start
         self._slide(shot, old_start, old_end, new_start, delta, direction, _enforce)
+        return self.shot_by_id(shot_id).start
 
     def _closing_slide_start(
         self, shot: ShotBlock, new_start: float, direction: Optional[str]
@@ -2744,12 +2846,14 @@ class ShotSequencer(_ShotSequencerHooks):
         old_end: float,
         new_start: float,
         new_end: float,
-    ) -> None:
+    ) -> List[str]:
         """Scale one object's keys and ripple-shift all downstream shots.
 
         Only the named *obj* is scaled.  Other objects in the same shot
         are untouched.  Downstream shots are shifted by the end-frame
         delta so the gap is preserved.
+
+        A key a behavior wrote is not scaled (:meth:`looks_on`).
 
         Parameters:
             shot_id: Shot the object belongs to.
@@ -2760,10 +2864,16 @@ class ShotSequencer(_ShotSequencerHooks):
             new_end: Desired last frame after the resize.  An inverted
                 range is swapped, and one under a frame keeps a frame
                 (:meth:`_floored_span`).
+
+        Returns:
+            The behaviors whose keys in the span stayed where they were
+            (:meth:`looks_on`).
         """
         shot = self.shot_by_id(shot_id)
         if shot is None:
             raise ValueError(f"No shot with id {shot_id}")
+        if self.only_looks_on(obj, old_start, old_end):
+            return self.looks_on(obj, old_start, old_end)  # nothing to scale
 
         # Normalized as resize_shot does: a reversed span plays the keys
         # backwards.
@@ -2785,7 +2895,8 @@ class ShotSequencer(_ShotSequencerHooks):
         if abs(delta) > _EPS:
             self.ripple_downstream(shot_id, prior_end, delta)
 
-        # Scale only this object's keys
+        # Scale only this object's keys, and of those only the animator's.
+        looks = self.looks_on(obj, old_start, old_end)
         self.scale_object_keys(obj, old_start, old_end, new_start, new_end)
         shot.start = grown_start
         shot.end = grown_end
@@ -2793,6 +2904,7 @@ class ShotSequencer(_ShotSequencerHooks):
         self.store.rebase_takes(shot, prior_start, prior_end)
         self.reconcile_system_edits()
         self.store.mark_dirty()
+        return looks
 
     def resize_shot(
         self,

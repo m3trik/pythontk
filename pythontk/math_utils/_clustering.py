@@ -407,6 +407,47 @@ class _MathClusteringInternal:
             return (centers[0] + centers[1]) / 2.0
 
     @staticmethod
+    def _triangle_weights(p, a, b, c):
+        """The point of triangle ``abc`` nearest ``p``, as the weights of its
+        three corners (Ericson, Real-Time Collision Detection, 5.1.5): the
+        point's region is read off its corner products, so a point past an
+        edge or a corner is measured to that edge or corner, not to the
+        triangle's plane. The four arrays broadcast (``(..., 3)`` each).
+
+        Returns:
+            ``(..., 3)`` weights, each within 0 and 1, summing to 1.
+        """
+        import numpy as np
+
+        ab, ac, ap = b - a, c - a, p - a
+        d1, d2 = (ab * ap).sum(-1), (ac * ap).sum(-1)
+        bp = p - b
+        d3, d4 = (ab * bp).sum(-1), (ac * bp).sum(-1)
+        cp = p - c
+        d5, d6 = (ab * cp).sum(-1), (ac * cp).sum(-1)
+        va, vb, vc = d3 * d6 - d5 * d4, d5 * d2 - d1 * d6, d1 * d4 - d3 * d2
+        total = va + vb + vc
+        safe = np.where(np.abs(total) > 1e-300, total, 1.0)
+        v, w = vb / safe, vc / safe
+        weights = np.stack([1.0 - v - w, v, w], axis=-1)  # inside the face
+        zero, one = np.zeros_like(v), np.ones_like(v)
+
+        def put(region, values):
+            weights[region] = np.stack(values, axis=-1)[region]
+
+        span = (d4 - d3) + (d5 - d6)
+        along = (d4 - d3) / np.where(span != 0, span, 1.0)
+        put((va <= 0) & ((d4 - d3) >= 0) & ((d5 - d6) >= 0), [zero, 1.0 - along, along])  # edge bc
+        along = d2 / np.where((d2 - d6) != 0, d2 - d6, 1.0)
+        put((vb <= 0) & (d2 >= 0) & (d6 <= 0), [1.0 - along, zero, along])  # edge ac
+        put((d6 >= 0) & (d5 <= d6), [zero, zero, one])  # corner c
+        along = d1 / np.where((d1 - d3) != 0, d1 - d3, 1.0)
+        put((vc <= 0) & (d1 >= 0) & (d3 <= 0), [1.0 - along, along, zero])  # edge ab
+        put((d3 >= 0) & (d4 <= d3), [zero, one, zero])  # corner b
+        put((d1 <= 0) & (d2 <= 0), [one, zero, zero])  # corner a
+        return np.clip(weights, 0.0, 1.0)
+
+    @staticmethod
     def connected_components(count: int, groups) -> List[int]:
         """Body of :meth:`MathUtils.connected_components`."""
         import numpy as np

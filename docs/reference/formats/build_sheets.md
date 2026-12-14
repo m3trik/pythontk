@@ -204,10 +204,10 @@ To, Settings: a template's `cell_marks`); any other is [a sheet of sentences](#a
 
 ### Words
 
-A template declares its words (its `actions`): for each, the cells it takes and needs, its settings, the
-moment it happens at and the sentence a row of it reads as (the declaration's reference is
-`MAPPING_FORMAT.md`, written beside a user's templates). No code knows a word: a project's own template
-adds its own.
+Each word is declared once, in its own file (`mapping/words/<word>.json`), and a template selects the
+words it reads: for each, the cells it takes and needs, its settings, the moment it happens at and the
+sentence a row of it reads as (the declaration's reference is `MAPPING_FORMAT.md`, written beside a
+user's templates). No code knows a word: a project's own template declares its own (its `actions`).
 
 The words are one system in three levels: a **category** (computed, below), a **building block** (the
 word: one mechanism, one plain word, one builder in each tool that runs the steps) and its **children**
@@ -307,10 +307,11 @@ without anyone writing it twice.
 
 A word combines five parts: what starts it (a trigger), what must be true first (a requirement: its tool
 in hand, a take finished), what it does (an effect), what a shown thing looks like (a look) and where a
-placed thing sits (a place). A setting belongs to its part, so a name means one thing in every word. A
-template declares each setting once, in its `settings`: its type, its part (its `primitive`) and its
-bounds; a word lists the ones it takes, each with only its own choices, default and whether it is
-required, and the template refuses a word that restates a setting otherwise:
+placed thing sits (a place). A setting belongs to its part, so a name means one thing in every word.
+Each setting is declared once (`mapping/words/_settings.json`; a template's `settings` adds those of its
+own words): its type, its part (its `primitive`) and its bounds. A word lists the ones it takes, each
+with only its own choices, default and whether it is required, and a word that restates a setting
+otherwise is refused:
 
 | Part | Its settings |
 |:---|:---|
@@ -359,8 +360,8 @@ block's `former`) as its block and setting. unitytk's `sheet.convert` rewrites a
 
 ### A sheet of sentences
 
-A sheet with none of the format's own columns is read by its sentences, one action per row: the form
-sheets took before the cells, still read so that one can be rewritten in its own time.
+A sheet with none of the format's own columns is read by its sentences, one action per row, until it is
+rewritten in the format.
 
 | Column | Holds |
 |:---|:---|

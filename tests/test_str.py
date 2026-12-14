@@ -498,6 +498,42 @@ class StrTest(BaseTestCase):
     # truncate Tests
     # -------------------------------------------------------------------------
 
+    def test_typed_numbers_reads_a_list_however_it_is_written(self):
+        """A text field's numbers: commas, spaces, arrows and a unit on any of
+        them are how people write a list."""
+        for written in ("50, 25", "50 25", "50% > 25%", " 50;25 ", "50%,25%", "50 / 25"):
+            with self.subTest(written=written):
+                self.assertEqual(StrUtils.typed_numbers(written), [50.0, 25.0])
+        self.assertEqual(StrUtils.typed_numbers(""), [])
+        self.assertEqual(StrUtils.typed_numbers(None), [])
+        self.assertEqual(StrUtils.typed_numbers("0.02"), [0.02])
+        self.assertEqual(StrUtils.typed_numbers("-1.5e3"), [-1500.0])
+
+    def test_typed_numbers_takes_the_units_it_is_told(self):
+        self.assertEqual(StrUtils.typed_numbers("0.02mm, 0.1 mm", units=("mm",)), [0.02, 0.1])
+        self.assertEqual(StrUtils.typed_numbers("8 deg", units=("deg", "%")), [8.0])
+        with self.assertRaises(ValueError) as caught:
+            StrUtils.typed_numbers("0.02mm")
+        self.assertEqual(str(caught.exception), "'0.02mm' is not a number.")
+
+    def test_typed_numbers_takes_its_units_from_any_iterable(self):
+        self.assertEqual(StrUtils.typed_numbers("0.1 mm", units=(unit for unit in ("mm",))), [0.1])
+
+    def test_typed_numbers_refuses_digits_grouped_by_a_comma(self):
+        """A comma separates entries: ``5,000`` would read as 5 and 0."""
+        for text in ("5,000", "12,050", "1,000,000", "5,000%"):
+            with self.assertRaisesRegex(ValueError, "write 5000, not 5,000"):
+                StrUtils.typed_numbers(text)
+        self.assertEqual(StrUtils.typed_numbers("0, 0.5, 100"), [0.0, 0.5, 100.0])
+
+    def test_typed_numbers_names_the_entry_that_is_no_number(self):
+        with self.assertRaises(ValueError) as caught:
+            StrUtils.typed_numbers("50, half, 25")
+        self.assertEqual(str(caught.exception), "'half' is not a number.")
+        for wrong in ("nan", "inf"):
+            with self.subTest(wrong=wrong), self.assertRaises(ValueError):
+                StrUtils.typed_numbers(wrong)
+
     def test_counted_says_a_count_with_its_noun_singular_for_one_alone(self):
         """A count in product copy reads as English, never "1 row(s)" (the panels' summaries,
         2026-11-28). Added: 2026-11-28"""

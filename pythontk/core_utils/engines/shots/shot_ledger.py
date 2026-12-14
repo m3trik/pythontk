@@ -518,6 +518,13 @@ class ShotEditLedger(_ShotEditLedgerInternal):
         recs = self._authored.get(curve)
         return bool(recs) and self._index_of(recs, time, self.eps) is not None
 
+    def behavior_at(self, curve: str, time: float) -> str:
+        """The behavior that wrote the key at ``(curve, time)``; ``""`` for a
+        key no behavior wrote."""
+        recs = self._authored.get(curve) or []
+        i = self._index_of(recs, time, self.eps)
+        return "" if i is None else recs[i][2]
+
     def owns_any(self, curve: str, time: float) -> bool:
         """True when the system wrote the KEY at ``(curve, time)`` -- a bound
         sample or a behavior key.  A stepped tangent claims only the key's
@@ -552,6 +559,21 @@ class ShotEditLedger(_ShotEditLedgerInternal):
             and (obj is None or rec[3] == obj)
             and (behavior is None or rec[2] == behavior)
         ]
+
+    def authored_in(self, lo: float, hi: float) -> Dict[str, List[Tuple[float, str]]]:
+        """``{curve: [(time, behavior), ...]}`` of every behavior key inside
+        ``[lo, hi]``, each curve's in time order -- the keys one clip's retime
+        leaves where their build put them (``ShotSequencer.resize_object``)."""
+        found: Dict[str, List[Tuple[float, str]]] = {}
+        for crv in sorted(self._authored):
+            keys = sorted(
+                (rec[0], rec[2])
+                for rec in self._authored[crv]
+                if lo - self.eps <= rec[0] <= hi + self.eps
+            )
+            if keys:
+                found[crv] = keys
+        return found
 
     def authored_curves(self) -> List[str]:
         """Curve names carrying at least one behavior claim."""

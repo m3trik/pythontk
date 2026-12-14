@@ -39,18 +39,20 @@ Every class is at the package root, and so are the `*_utils` classes' methods: `
 
 ## CAD to USD
 
-`CadImport.convert` turns a STEP or IGES file into one OBJ per unique part per tessellation profile, an assembled GLB per profile, and a record of the tree: each part's placements, size, area and volume from its exact surfaces, its part number and properties, and a fingerprint of its shape. With `verify=True`, each mesh is measured against its part's exact surfaces, and a part over its profile's budget is tessellated again, tighter, until it is within. `UsdAsset.write` makes one layered asset of the record: an interface layer over a payload, a look layer of color zones over the geometry, each part's levels of detail in a variant set `LOD`.
+`CadImport.convert` turns a STEP or IGES file into one OBJ per unique part per tessellation profile, an assembled GLB per profile, and a record of the tree: each part's placements, size, area and volume from its exact surfaces, its part number and properties, and a fingerprint of its shape. With `verify=True`, each mesh is measured against its part's exact surfaces, and a part over its profile's budget is tessellated again, tighter, until it is within. A profile is a name (`hero`, `standard`, `realtime`) or a deviation stated in mm: `CadImport.levels([0.005, 0.1])` makes one per deviation. `UsdAsset.write` makes one layered asset of the record: an interface layer over a payload, a look layer of color zones over the geometry, each part's levels of detail in a variant set `LOD`.
 
 ```python
 record = ptk.CadImport.convert("product.step", profiles=("hero", "realtime"), verify=True)
 ptk.UsdAsset.write(record)
+glb = ptk.MeshConvert.cad_to_glb("product.step", profiles=("hero", "realtime"))  # one GLB, each profile a LOD level
+glb = ptk.MeshConvert.cad_to_glb("product.step", profiles=ptk.CadImport.levels([0.005, 0.1]))  # the levels as deviations, in mm
 ```
 
-A finish set on the asset's interface restates a color zone everywhere it appears, and an asset referenced twice wears each reference's own zones. Needs `pythontk[cad]` (and `pythontk[usd]` for the asset).
+A finish set on the asset's interface restates a color zone everywhere it appears, and an asset referenced twice wears each reference's own zones. `MeshConvert.cad_to_glb` runs the same conversion and returns the one GLB to open: a single profile's assembly, or several profiles as `MSFT_lod` levels. Needs `pythontk[cad]` (and `pythontk[usd]` for the asset).
 
 ## FBX, glTF and USD with no app
 
-`MeshConvert` converts with no host application open. FBX to GLB runs FBX2glTF (pinned, installed on first use), then repairs what it leaves: each tangent's handedness from its UVs (FBX2glTF flips the normal map on every mirrored UV shell), skin skeletons valid to the spec, skins nothing binds removed, phantom opaque alpha. glTF back to FBX needs no converter at all: meshes welded back into shared points, instances, PBR maps as files named for their map type, skins, blend shapes, cameras, lights, and each clip a take. USD to GLB reads the stage in glTF's frame, each `LOD` variant set an `MSFT_lod` group and a clip per shot.
+`MeshConvert` converts with no host application open. FBX to GLB runs FBX2glTF (pinned, installed on first use), then repairs what it leaves: each tangent's handedness from its UVs (FBX2glTF flips the normal map on every mirrored UV shell), skin skeletons valid to the spec, skins nothing binds removed, phantom opaque alpha. glTF back to FBX needs no converter: meshes welded back into shared points, instances, PBR maps as files named for their map type, skins, blend shapes, cameras, lights, and each clip a take. USD to GLB reads the stage in glTF's frame, each `LOD` variant set an `MSFT_lod` group and a clip per shot.
 
 ```python
 glb = ptk.MeshConvert.fbx_to_glb("prop.fbx")
@@ -58,11 +60,11 @@ fbx = ptk.MeshConvert.gltf_to_fbx("prop.glb", "prop_back.fbx")
 glb = ptk.MeshConvert.usd_to_glb("stage.usdc")        # pythontk[usd], or a host's own USD
 ```
 
-`ptk.FbxMedia` edits a binary FBX's payload with no SDK (downsize its embedded textures, drop takes, embed or extract the files its records name), and `ptk.UsdzPackager` writes a spec-compliant `.usdz` with no USD library at all.
+`ptk.FbxMedia` edits a binary FBX's payload with no SDK (downsize its embedded textures, drop takes, embed or extract the files its records name), and `ptk.UsdzPackager` writes a spec-compliant `.usdz` with no USD library.
 
 ## LODs to a budget
 
-`MeshOps.lods` writes `<stem>_LOD0..n` beside any mesh file, each level a decimation of LOD0 measured against it. Give a ladder (`levels`, `ratio`), or `budgets`: the largest deviation from LOD0 each lower level may have, in the file's units. Each budget is met by measurement, bisecting the level's triangle count on the measured peak, since no simplifier's own error bound holds. A textured mesh keeps its UVs and texture through every level.
+`MeshOps.lods` writes `<stem>_LOD0..n` beside any mesh file, each level a decimation of LOD0 measured against it. Give a ladder (`levels`, `ratio`), or `budgets`: the largest deviation from LOD0 each lower level may have, in the file's units. Each budget is met by measurement, since no simplifier's own error bound holds: the level's triangle count is searched on the measured peak until it is within 10% of the lightest that holds, and a level is kept only when it is more than 10% lighter than the one above (`MeshReduction.lightest`, the search a host's Reduce and its LOD levels share). A textured mesh keeps its UVs and texture through every level.
 
 ```python
 levels = ptk.MeshOps.lods("statue.ply", budgets=[0.5, 2.0, 8.0])   # pythontk[mesh]

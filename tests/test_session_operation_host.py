@@ -564,6 +564,25 @@ class TestKeptBeyondItsStarter(_SessionFixture):
             time.sleep(0.1)
         return False
 
+    def test_an_instance_whose_owner_is_gone_leaves_without_its_hosts_teardown(self):
+        """It left through ``os._exit``, which on Windows still runs every DLL's
+        detach: a host application then files a crash report, or sits in its
+        own exit (measured in one: a single thread left, for minutes)."""
+        import pythontk as ptk
+        from pythontk.core_utils.operation_catalog import session_operation_host as module
+
+        started = []
+        queue = SimpleNamespace(stop=lambda: started.append("stopped"))
+        with patch.object(module.threading, "Thread", side_effect=lambda target, **_: SimpleNamespace(start=target)), patch(
+            "pythontk.core_utils.execution_monitor._sidecar.process_alive", return_value=False
+        ), patch.object(module.time, "sleep"), patch.object(ptk.ProcessExit, "hard_exit") as hard_exit, patch.object(
+            module.os, "_exit"
+        ) as raw_exit:
+            SessionOperationHost._watch_owner(1234, queue)
+        self.assertEqual(started, ["stopped"])
+        hard_exit.assert_called_once_with(0)
+        raw_exit.assert_not_called()
+
     def test_it_outlives_the_process_that_started_it_then_ends_once_idle(self):
         script = Path(self._tmp.name) / "starter.py"
         script.write_text(

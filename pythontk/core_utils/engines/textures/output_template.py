@@ -293,7 +293,7 @@ class OutputTemplates:
     # Selection SSoT — what a UI offers, and what a selection resolves to.
     #
     # Six panels across four packages (mayatk/blendertk game_shader,
-    # blendertk mat_updater + scene_exporter, the compositor and converter)
+    # blendertk mat_converter + scene_exporter, the compositor and converter)
     # each rebuilt this list and re-implemented the sentinel semantics. The
     # copies had already drifted: some spell the defer-to-template option
     # "Profile default", the converter spells its keep-the-source-container
@@ -404,7 +404,7 @@ class OutputTemplates:
                 resolve each filename's extension through the profile's
                 template. Pass False from a panel that does **not** hand this
                 profile to the writer as ``output_profile`` — the Material
-                Updater reconfigures and rewires but leaves containers as
+                Converter reconfigures and rewires but leaves containers as
                 authored, so naming one there would be a promise it does not
                 keep. Filenames then carry :attr:`EXT_TOKEN`.
             base_name: Stand-in for the texture set's base name in the example

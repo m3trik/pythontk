@@ -1366,6 +1366,13 @@
   },
   {
     "kind": "function",
+    "module": "pythontk.math_utils._math_utils",
+    "name": "nearest_triangles",
+    "qualname": "MathUtils.nearest_triangles",
+    "tier": "bare"
+  },
+  {
+    "kind": "function",
     "module": "pythontk.iter_utils._iter_utils",
     "name": "nested_depth",
     "qualname": "IterUtils.nested_depth",
@@ -1772,6 +1779,13 @@
   },
   {
     "kind": "function",
+    "module": "pythontk.math_utils._math_utils",
+    "name": "sample_triangles",
+    "qualname": "MathUtils.sample_triangles",
+    "tier": "bare"
+  },
+  {
+    "kind": "function",
     "module": "pythontk.str_utils._str_utils",
     "name": "sanitize",
     "qualname": "StrUtils.sanitize",
@@ -1941,6 +1955,13 @@
   {
     "kind": "function",
     "module": "pythontk.img_utils._img_utils",
+    "name": "swap_weights",
+    "qualname": "ImgUtils.swap_weights",
+    "tier": "bare"
+  },
+  {
+    "kind": "function",
+    "module": "pythontk.img_utils._img_utils",
     "name": "swizzle_channels",
     "qualname": "ImgUtils.swizzle_channels",
     "tier": "bare"
@@ -2010,6 +2031,13 @@
   },
   {
     "kind": "function",
+    "module": "pythontk.str_utils._str_utils",
+    "name": "typed_numbers",
+    "qualname": "StrUtils.typed_numbers",
+    "tier": "bare"
+  },
+  {
+    "kind": "function",
     "module": "pythontk.math_utils._math_utils",
     "name": "udim_to_tile",
     "qualname": "MathUtils.udim_to_tile",
@@ -2041,6 +2069,13 @@
     "module": "pythontk.img_utils._img_utils",
     "name": "uv_crop_extent",
     "qualname": "ImgUtils.uv_crop_extent",
+    "tier": "bare"
+  },
+  {
+    "kind": "function",
+    "module": "pythontk.img_utils._img_utils",
+    "name": "uv_region_mask",
+    "qualname": "ImgUtils.uv_region_mask",
     "tier": "bare"
   },
   {
@@ -3434,6 +3469,13 @@
     "module": "pythontk.file_utils.mesh_ops",
     "name": "MeshOps",
     "qualname": "MeshOps",
+    "tier": "root"
+  },
+  {
+    "kind": "class",
+    "module": "pythontk.file_utils.mesh_reduction",
+    "name": "MeshReduction",
+    "qualname": "MeshReduction",
     "tier": "root"
   },
   {

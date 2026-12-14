@@ -2,7 +2,7 @@
 # coding=utf-8
 """
 Tests for MapRegistry.resolve_config — the configuration entry point used by
-mayatk.MatUpdater.
+mayatk.MatConverter.
 
 Locks down:
 - string preset lookup

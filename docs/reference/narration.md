@@ -54,9 +54,8 @@ text is `N/A` says nothing. `base` is the project's settings folder: relative fo
 there, never beside the sheet (an exported sheet lands somewhere new each time). The sheet itself
 is never written.
 
-The first run installs the engine and voice (about 170 MB), asked first: `prompt=True` asks on the
-console, or through `confirm` -- a panel's dialog, `(question) -> bool`; `prompt=False` installs
-unasked. The operation takes the plain `prompt`: where nobody can be asked (an agent, an MCP
+The first run installs the engine and voice (about 170 MB), asked first: `prompt` as above, or
+`confirm`, a panel's dialog `(question) -> bool`. The operation takes the plain `prompt`: where nobody can be asked (an agent, an MCP
 session), nothing is downloaded and the run stops; `prompt=False` is the caller's consent.
 
 `render` keeps a lock file, `narration.lock.json`, beside the narration -- written by it alone:

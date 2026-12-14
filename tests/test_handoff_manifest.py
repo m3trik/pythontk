@@ -422,6 +422,14 @@ class TestSectionVocabulary(unittest.TestCase):
         self.assertEqual(HandoffManifest.FORMAT_NAMES, "names")
         self.assertEqual(HandoffManifest.FORMAT_PATHS, "paths")
 
+    def test_the_skins_methods_are_pinned_by_their_index(self):
+        # Every producer writes a skin's method from this table, keyed by the
+        # index its skin node stores; a consumer reads the UsdSkel tokens.
+        self.assertEqual(
+            dict(HandoffManifest.SKINNING_METHODS),
+            {0: "classicLinear", 1: "dualQuaternion", 2: "weightBlended"},
+        )
+
     def test_the_document_keys_are_not_sections(self):
         for key in (HandoffManifest.VERSION_KEY, HandoffManifest.FORMAT_KEY):
             self.assertNotIn(key, HandoffManifest.SECTIONS)

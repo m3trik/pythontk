@@ -1931,6 +1931,7 @@ class ImgUtils(
         min_saturation: float = 0.15,
         softness: float = 8.0,
         progress: Optional[Callable[[int, int], Any]] = None,
+        mask: Optional["np.ndarray"] = None,
     ) -> "Image.Image":
         """A color variant of a texture: each pixel whose hue lies in a band takes a new hue, its texture kept.
 
@@ -1955,6 +1956,9 @@ class ImgUtils(
                 degree's 1/100), blend into the unchanged pixel.
             progress (callable): Called ``progress(rows_done, rows)`` after each stripe; an answer of ``False``
                 stops the swap, as a progress bar's update does.
+            mask (np.ndarray): The part of the map the swap is limited to: an array of the image's height and
+                width, each pixel's share of the swap in 0-1 (a bool array: in or out; :meth:`uv_region_mask`
+                gives a mesh's). ``None``: the whole map.
 
         Returns:
             (PIL.Image.Image) the variant, in the image's own mode. An image with no color channels (a gray, a
@@ -1963,10 +1967,13 @@ class ImgUtils(
 
         Raises:
             OperationCancelled: *progress* answered ``False``, or the ambient ``CancelScope`` was canceled.
+            ValueError: *mask* is not the image's height and width.
         """
         from pythontk.core_utils.cancel_scope import OperationCancelled
 
         im = cls.ensure_image(image)
+        columns, rows = im.size
+        region = cls._swap_region(mask, rows, columns)
         mode = im.mode
         if mode == "P":
             mode = "RGBA" if "transparency" in im.info else "RGB"
@@ -1975,17 +1982,14 @@ class ImgUtils(
         source = np.asarray(im.convert("RGBA"))
         out = source.copy()
         bands = [swap for swap in swaps if swap]
-        rows, columns = source.shape[:2]
         for top, bottom in cls._swap_stripes(rows, columns):
             rgb = source[top:bottom, :, :3].astype(np.float64) / 255.0
             hue, saturation, high = cls._hsv_arrays(rgb)
-            # Saturated enough to carry a hue: from none at the floor to all a softness share above it.
-            colored = np.clip((saturation - min_saturation) / max(softness / 100.0, 1e-6), 0.0, 1.0)
+            colored = cls._swap_colored(saturation, min_saturation, softness)
+            share = cls._swap_share(region, top, bottom)
             stripe = rgb.copy()
             for swap in bands:
-                width = float(swap.get("width", 30.0))
-                off = np.abs((hue - float(swap["hue"]) + 180.0) % 360.0 - 180.0)
-                weight = np.clip((width + softness - off) / max(softness, 1e-6), 0.0, 1.0) * colored
+                weight = cls._band_weight(hue, colored, swap, softness, share)
                 if not weight.any():
                     continue
                 new_s = np.clip(saturation * float(swap.get("saturation", 1.0)), 0.0, 1.0)
@@ -1999,12 +2003,85 @@ class ImgUtils(
         result = Image.fromarray(out, "RGBA")
         return result if mode == "RGBA" else result.convert(mode)
 
+    @staticmethod
+    def _swap_region(mask, rows: int, columns: int):
+        """*mask* as the array a swap of a *rows* x *columns* map is limited to (``None``: the whole map)."""
+        if mask is None:
+            return None
+        region = np.asarray(mask)
+        if region.shape != (rows, columns):
+            raise ValueError(f"A mask of {region.shape} can't limit a map of {(rows, columns)} (height, width).")
+        return region
+
+    @staticmethod
+    def _swap_share(region, top: int, bottom: int):
+        """Each pixel's share of a swap (0-1) in a stripe's rows of *region*; ``None`` with no region."""
+        return None if region is None else np.clip(region[top:bottom].astype(np.float64), 0.0, 1.0)
+
+    @staticmethod
+    def _swap_colored(saturation, min_saturation: float, softness: float):
+        """Saturated enough to carry a hue: from none at the floor to all a softness share above it."""
+        return np.clip((saturation - min_saturation) / max(softness / 100.0, 1e-6), 0.0, 1.0)
+
+    @staticmethod
+    def _band_weight(hue, colored, swap: Dict[str, float], softness: float, share=None):
+        """How much of band *swap* each pixel of a stripe takes (0-1): all of it inside the band, none a
+        *softness* past its edge, scaled by how *colored* the pixel is and by its *share* of a region."""
+        width = float(swap.get("width", 30.0))
+        off = np.abs((hue - float(swap["hue"]) + 180.0) % 360.0 - 180.0)
+        weight = np.clip((width + softness - off) / max(softness, 1e-6), 0.0, 1.0) * colored
+        return weight if share is None else weight * share
+
+    @classmethod
+    def swap_weights(
+        cls,
+        image,
+        swaps: Sequence[Optional[Dict[str, float]]],
+        min_saturation: float = 0.15,
+        softness: float = 8.0,
+        mask: Optional["np.ndarray"] = None,
+    ) -> "np.ndarray":
+        """Which pixels each band takes, and how much: the selection :meth:`swap_hues` moves, as its own result.
+
+        A selection made on a color map holds for every map of its set (they share one UV layout), so another
+        map's pixels can be changed where this one's were picked.
+
+        Parameters:
+            image (str/obj): An image or path to an image.
+            swaps (list): The bands, as :meth:`swap_hues` takes them (only ``hue`` and ``width`` are read).
+            min_saturation / softness / mask: As :meth:`swap_hues`.
+
+        Returns:
+            (np.ndarray) ``(len(swaps), height, width)`` float32: each pixel's weight in each band, 1 where the
+            band takes it whole, 0 where it leaves it. All 0 for a ``None`` band and for an image with no color.
+
+        Raises:
+            OperationCancelled: The ambient ``CancelScope`` was canceled.
+            ValueError: *mask* is not the image's height and width.
+        """
+        im = cls.ensure_image(image)
+        columns, rows = im.size
+        weights = np.zeros((len(swaps), rows, columns), dtype=np.float32)
+        region = cls._swap_region(mask, rows, columns)
+        if len(im.getbands()) < 3 and im.mode != "P":
+            return weights
+        rgb = np.asarray(im.convert("RGB"))
+        for top, bottom in cls._swap_stripes(rows, columns):
+            hue, saturation, _high = cls._hsv_arrays(rgb[top:bottom].astype(np.float64) / 255.0)
+            colored = cls._swap_colored(saturation, min_saturation, softness)
+            share = cls._swap_share(region, top, bottom)
+            for index, swap in enumerate(swaps):
+                if swap:
+                    weights[index, top:bottom] = cls._band_weight(hue, colored, swap, softness, share)
+        return weights
+
     @classmethod
     def swap_bands(
         cls,
         image,
         swaps: Sequence[Dict[str, Any]],
         min_saturation: float = 0.15,
+        mask: Optional["np.ndarray"] = None,
     ) -> List[Optional[Dict[str, float]]]:
         """Color pairs measured on *image* as :meth:`swap_hues` bands: each ``{"from": color, "to": color,
         "width": 30}`` becomes the band that moves the pixels whose hue is near *from*'s so that their average
@@ -2023,6 +2100,8 @@ class ImgUtils(
             swaps (list): The pairs; *width* is the band's half-width in degrees (default 30).
             min_saturation (float): Pixels below this saturation (0-1) are not measured, as :meth:`swap_hues`
                 leaves them.
+            mask (np.ndarray): The part of *image* measured, as :meth:`swap_hues` takes it (at this image's
+                size): a swap limited to a region lands that region's average on *to*, not the whole map's.
 
         Returns:
             (list) One entry a pair: its band (scales of 1 where it finds no pixel), or ``None`` for a pair that
@@ -2030,6 +2109,7 @@ class ImgUtils(
 
         Raises:
             OperationCancelled: The ambient ``CancelScope`` was canceled.
+            ValueError: *mask* is not the image's height and width.
         """
         from pythontk.core_utils.color import Color
 
@@ -2044,17 +2124,23 @@ class ImgUtils(
         pairs = [(color(swap["from"]).hsv, color(swap["to"]).hsv, float(swap.get("width", 30.0))) for swap in swaps]
         # What each band's pixels are in sum (saturation, value, count), a stripe at a time.
         sums = np.zeros((len(pairs), 3))
+        region = cls._swap_region(mask, im.height, im.width)
         if len(im.getbands()) >= 3 or im.mode == "P":
             rgb = np.asarray(im.convert("RGB"))
             for top, bottom in cls._swap_stripes(*rgb.shape[:2]):
                 hue, saturation, high = cls._hsv_arrays(rgb[top:bottom].astype(np.float64) / 255.0)
+                share = cls._swap_share(region, top, bottom)
                 for index, ((from_h, from_s, _v), _to, width) in enumerate(pairs):
                     if from_s < min_saturation:
                         continue
                     near = (np.abs((hue - from_h * 360.0 + 180.0) % 360.0 - 180.0) <= width) & (
                         saturation >= min_saturation
                     )
-                    sums[index] += (saturation[near].sum(), high[near].sum(), np.count_nonzero(near))
+                    if share is None:
+                        sums[index] += (saturation[near].sum(), high[near].sum(), np.count_nonzero(near))
+                    else:  # each pixel counts by its share of the region
+                        part = np.where(near, share, 0.0)
+                        sums[index] += ((saturation * part).sum(), (high * part).sum(), part.sum())
 
         bands: List[Optional[Dict[str, float]]] = []
         for ((from_h, from_s, _v), (to_h, to_s, to_v), width), (sum_s, sum_v, count) in zip(pairs, sums):
@@ -2079,6 +2165,7 @@ class ImgUtils(
         min_saturation: float = 0.15,
         softness: float = 8.0,
         progress: Optional[Callable[[int, int], Any]] = None,
+        mask: Optional["np.ndarray"] = None,
     ) -> Tuple["Image.Image", List[Optional[Dict[str, float]]]]:
         """:meth:`swap_hues` by color: each ``{"from": color, "to": color, "width": 30}`` moves the pixels whose
         hue is near *from*'s so that their average lands on *to*, each pixel's texture kept.
@@ -2090,17 +2177,20 @@ class ImgUtils(
         Parameters:
             image (str/obj): An image or path to an image.
             swaps (list): The pairs, as :meth:`swap_bands` takes them.
-            min_saturation / softness / progress: As :meth:`swap_hues`.
+            min_saturation / softness / progress / mask: As :meth:`swap_hues`; *mask* limits the measure too.
 
         Returns:
             ``(image, bands)``: the variant, and the bands it used (:meth:`swap_bands`).
 
         Raises:
-            OperationCancelled: As :meth:`swap_hues`.
+            OperationCancelled / ValueError: As :meth:`swap_hues`.
         """
         im = cls.ensure_image(image)
-        bands = cls.swap_bands(im, swaps, min_saturation=min_saturation)
-        return cls.swap_hues(im, bands, min_saturation=min_saturation, softness=softness, progress=progress), bands
+        bands = cls.swap_bands(im, swaps, min_saturation=min_saturation, mask=mask)
+        swapped = cls.swap_hues(
+            im, bands, min_saturation=min_saturation, softness=softness, progress=progress, mask=mask
+        )
+        return swapped, bands
 
     @staticmethod
     def _hsv_arrays(rgb):
@@ -3086,6 +3176,57 @@ class ImgUtils(
             anti-aliased edges between).
         """
         return super().rasterize_uv_triangles(triangles, size, supersample)
+
+    #: The most tiles along an axis one UV triangle may reach (:meth:`uv_region_mask` refuses a longer one,
+    #: unless a face holds a whole tile): it reads lines of texels all over the map, at a copy a tile.
+    TILE_REACH = 256
+
+    @classmethod
+    def uv_region_mask(
+        cls,
+        triangles,
+        size: Union[int, Tuple[int, int]] = 512,
+        others=None,
+        padding: Optional[int] = None,
+        return_shared: bool = False,
+    ) -> "np.ndarray":
+        """The texels of a map that part of a UV layout owns: what a change limited to a mesh, or to some of its
+        faces, may touch.
+
+        :meth:`rasterize_uv_triangles` gives a footprint's coverage, partial along its edge and none past it.
+        A change weighted by that half-changes the border texels and leaves the texture's padding (the color
+        bled past each shell, which filtering and mip levels read) as it was. This is the footprint made whole:
+        every texel it touches, and the padding around it out to *padding* texels. Where *others* are given (the
+        faces that read the map and are not part of it), a texel both touch goes to the side covering more of
+        it (the part's, where they cover it alike), and the gutter between two shells is shared, each taking the
+        texels nearer it (the others', where it is as near both), so neither's padding is changed with the other.
+        Every texel a face overlaps is its own, a face thinner than a texel included (the texels its edges pass
+        through, where coverage samples miss them); a texel it touches only at a border or a corner is not.
+
+        A shell in another UV tile, or across a tile's border, counts where a repeating map samples it; a face
+        that holds a whole tile reads the whole map.
+
+        Parameters:
+            triangles: (N, 3, 2) array-like of the part's UV triangles (V up).
+            size: The map's size in pixels: one number (square) or ``(height, width)``.
+            others: (M, 3, 2) array-like of the UV triangles of every other face reading the map; ``None``: no
+                other face, so nothing stops the padding.
+            padding: Texels of padding the part takes around its footprint. ``None``: a 256th of the map's
+                longer side (16 at 4096), 2 at least.
+            return_shared: Also return how much of the part *others* lie over (0-1 of the texels it covers
+                whole): UVs laid over each other read the same texels, which no mask can part, so a change
+                limited to the part reaches those faces too.
+
+        Returns:
+            (height, width) bool array: True on the part's own texels. All False with no triangles. With
+            *return_shared*: ``(mask, shared)``.
+
+        Raises:
+            ValueError: a triangle reaches more than :attr:`TILE_REACH` tiles along an axis, and none holds a
+                whole tile (a UV point thrown far out): it reads lines of texels all over the map. A triangle
+                whose UVs are not numbers is left out.
+        """
+        return super().uv_region_mask(triangles, size, others, padding, return_shared)
 
     @classmethod
     def rasterize_silhouette(

@@ -37,8 +37,8 @@ One JSON file names everything, relative to itself (`LookSession`):
 A path spelled `cache:<path>` lives in the session's folder in the per-user cache
 (`UserConfig.cache_dir("look_match", id)`): derived data -- the captured layers, bakes, renders --
 rebuilt from its sources and kept off a synced project drive. Everything else (the reference,
-the regions, the mixes) is authored and travels with the project. A session from before the
-contract (no version, no id, plain relative paths) still reads.
+the regions, the mixes) is authored and travels with the project. A session with no version or
+id, its paths plain relative ones, still reads.
 
 Its saved mixes are one `<name>.json` each and nothing else (the file `LightMix.save` writes; a
 name's punctuation other than `-`, `_` and spaces becomes `_`) in the folder its

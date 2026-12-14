@@ -92,6 +92,165 @@ class _ImgRasterizeInternal:
             mask = ((acc + n // 2) // n).astype(np.uint8)
         return mask
 
+    @classmethod
+    def uv_region_mask(
+        cls, triangles, size=512, others=None, padding: Optional[int] = None, return_shared: bool = False
+    ):
+        """Body of :meth:`ImgUtils.uv_region_mask`."""
+        mask, shared = cls._uv_region(triangles, size, others, padding)
+        return (mask, shared) if return_shared else mask
+
+    @classmethod
+    def _uv_region(cls, triangles, size, others, padding: Optional[int]) -> Tuple["np.ndarray", float]:
+        """``(mask, shared)`` of :meth:`ImgUtils.uv_region_mask`."""
+        rows, cols = (int(size), int(size)) if np.isscalar(size) else (int(size[0]), int(size[1]))
+
+        def cover(tris) -> "np.ndarray":
+            tris = np.asarray(() if tris is None else tris, dtype=float).reshape(-1, 3, 2)
+            tris = tris[np.isfinite(tris).all(axis=(1, 2))]  # UVs that are no numbers: no texels
+            if not len(tris):
+                return np.zeros((rows, cols), dtype=np.uint8)
+            if cls._holds_a_tile(tris):
+                return np.full((rows, cols), 255, dtype=np.uint8)
+            tiled = cls._in_every_tile(tris)
+            covered = cls.rasterize_uv_triangles(tiled, (rows, cols), supersample=2)
+            # A texel a triangle touches holds part of its outline or lies inside it whole. Coverage, sampled twice
+            # a texel each way, finds those inside; a face thinner than a texel lies between its samples, so the
+            # texels its edges pass through are its own too.
+            y, x = cls._edge_texels(tiled, rows, cols)
+            covered[y, x] = np.maximum(covered[y, x], 1)
+            return covered
+
+        mine, theirs = cover(triangles), cover(others)
+        own = (mine > 0) & (mine >= theirs)
+        whole = mine == 255  # texels inside the part: an edge shared with a neighbor never is
+        shared = float(np.count_nonzero(whole & (theirs == 255))) / max(1, int(np.count_nonzero(whole)))
+        rings = max(2, max(rows, cols) // 256) if padding is None else max(0, int(padding))
+        if not rings or not own.any():
+            return own, shared
+        taken = (theirs > 0) & ~own
+        # Rings are grown in the part's box alone, wide enough for all that can contest a texel in its reach:
+        # another face twice the rings away is farther from every such texel than the part is.
+        ys, xs = np.flatnonzero(own.any(axis=1)), np.flatnonzero(own.any(axis=0))
+        box = (
+            slice(max(0, ys[0] - 2 * rings), min(rows, ys[-1] + 2 * rings + 1)),
+            slice(max(0, xs[0] - 2 * rings), min(cols, xs[-1] + 2 * rings + 1)),
+        )
+        ours, held = own[box].copy(), taken[box].copy()
+        for _ in range(rings):
+            free = ~(ours | held)
+            if not free.any():
+                break
+            theirs_now = cls._ring(held) & free  # the others' ring: a texel both reach in one ring is left to them
+            ours |= cls._ring(ours) & free & ~theirs_now
+            held |= theirs_now
+        own[box] = ours
+        return own, shared
+
+    @staticmethod
+    def _edge_texels(tris: "np.ndarray", rows: int, cols: int) -> Tuple["np.ndarray", "np.ndarray"]:
+        """``(y, x)`` of the texels the UV triangles' edges pass through, on a ``rows`` x ``cols`` map. A segment
+        enters a new texel where it crosses one of the grid's lines, so the middle of each stretch between two
+        crossings (or an end) lies in one texel it passes: exact, where samples miss a sliver's texels. A stretch
+        of no length (through a grid corner) or along a grid line meets its texels at their border alone: none."""
+        pts = np.stack([tris[..., 0] * cols, (1.0 - tris[..., 1]) * rows], axis=-1)  # in texels, y down
+        a, b = pts.reshape(-1, 2), np.roll(pts, -1, axis=1).reshape(-1, 2)
+        edges = np.arange(len(a))
+        ts, owners = [np.zeros(len(a)), np.ones(len(a))], [edges, edges]
+        for axis in (0, 1):
+            lo = np.ceil(np.minimum(a[:, axis], b[:, axis]))
+            count = np.maximum(np.floor(np.maximum(a[:, axis], b[:, axis])) - lo + 1, 0).astype(np.int64)
+            edge = np.repeat(edges, count)
+            line = lo[edge] + (np.arange(len(edge)) - np.repeat(np.cumsum(count) - count, count))
+            span = b[edge, axis] - a[edge, axis]
+            crosses = span != 0  # an edge along a grid line crosses none of that axis's lines
+            ts.append((line[crosses] - a[edge[crosses], axis]) / span[crosses])
+            owners.append(edge[crosses])
+        t, owner = np.concatenate(ts), np.concatenate(owners)
+        order = np.argsort(owner * 2.0 + t, kind="stable")  # by edge, then along it (t is 0 to 1)
+        t, owner = t[order], owner[order]
+        same = owner[1:] == owner[:-1]
+        mid, edge = ((t[1:] + t[:-1]) / 2.0)[same], owner[1:][same]
+        p = a[edge] + (b[edge] - a[edge]) * mid[:, None]
+        p = p[(p != np.floor(p)).all(axis=1)]  # on a grid line: the border of the texels either side
+        x, y = np.floor(p[:, 0]).astype(np.int64), np.floor(p[:, 1]).astype(np.int64)
+        inside = (x >= 0) & (x < cols) & (y >= 0) & (y < rows)
+        return y[inside], x[inside]
+
+    @staticmethod
+    def _holds_a_tile(tris: "np.ndarray") -> bool:
+        """Whether one of the UV triangles holds a whole tile's square, wherever in the layout it lies: a
+        repeating map then shows that face every texel it has. True of a triangle a circle of radius
+        ``sqrt(2) / 2`` fits in (the circle holds the square)."""
+        a, b, c = tris[:, 0], tris[:, 1], tris[:, 2]
+        twice_area = np.abs((b[:, 0] - a[:, 0]) * (c[:, 1] - a[:, 1]) - (b[:, 1] - a[:, 1]) * (c[:, 0] - a[:, 0]))
+        around = np.linalg.norm(b - a, axis=1) + np.linalg.norm(c - b, axis=1) + np.linalg.norm(a - c, axis=1)
+        return bool((twice_area > around * (2.0**0.5 / 2.0)).any())  # the circle inside it: twice_area / around
+
+    @classmethod
+    def _in_every_tile(cls, tris: "np.ndarray") -> "np.ndarray":
+        """UV triangles as a repeating map samples them: a copy of each for every tile it crosses, moved into
+        the 0-1 tile (the rasterizer clips what lies past it). A border reached by less than a millionth of a
+        tile (rounding) is not crossed. A triangle wider than a tile is taken a column of tiles at a time, so a
+        long thin one costs the tiles along it, not those of its box (40,000 for one 200 tiles long).
+
+        Raises:
+            ValueError: a triangle reaches more than :attr:`ImgUtils.TILE_REACH` tiles along an axis.
+        """
+        near = 1e-6
+        first = np.floor(tris.min(axis=1) + near)  # (N, 2): the first tile of each, along u and v
+        span = np.maximum(np.ceil(tris.max(axis=1) - near) - first, 1)  # the tiles its box reaches
+        one = (span == 1).all(axis=1)
+        if one.all():
+            return tris - first[:, None, :]
+        if span.max() > cls.TILE_REACH:
+            raise ValueError(
+                f"A face's UVs reach across {int(span.max()):,} tiles of the map: too far to tell its texels."
+            )
+        wide, columns = tris[~one], span[~one][:, 0].astype(np.int64)
+        of = np.repeat(np.arange(len(wide)), columns)  # a (triangle, column of tiles) pair each
+        left = first[~one][of, 0] + (np.arange(len(of)) - np.repeat(np.cumsum(columns) - columns, columns))
+        low, high = cls._range_in_column(wide[of], left)
+        of, left, low, high = (held[high >= low] for held in (of, left, low, high))
+        bottom = np.floor(low + near)
+        rows = np.maximum(np.ceil(high - near) - bottom, 1).astype(np.int64)  # the tiles it crosses in the column
+        pair = np.repeat(np.arange(len(of)), rows)
+        up = np.arange(len(pair)) - np.repeat(np.cumsum(rows) - rows, rows)
+        tile = np.stack((left[pair], bottom[pair] + up), axis=1)
+        return np.concatenate((tris[one] - first[one][:, None, :], wide[of[pair]] - tile[:, None, :]))
+
+    @staticmethod
+    def _range_in_column(tris: "np.ndarray", left: "np.ndarray") -> Tuple["np.ndarray", "np.ndarray"]:
+        """``(low, high)``: the V each UV triangle spans inside the column of tiles from U *left* to
+        *left* + 1: over its corners in the column and where its edges cross the column's sides. ``high`` is
+        below ``low`` for a triangle with no part in it."""
+        u, v = tris[..., 0], tris[..., 1]
+        sides = (left, left + 1.0)
+        inside = (u >= sides[0][:, None]) & (u <= sides[1][:, None])
+        low, high = np.where(inside, v, np.inf).min(axis=1), np.where(inside, v, -np.inf).max(axis=1)
+        for a, b in ((0, 1), (1, 2), (2, 0)):
+            run = u[:, b] - u[:, a]
+            for side in sides:
+                with np.errstate(divide="ignore", invalid="ignore"):
+                    along = (side - u[:, a]) / run
+                    at = v[:, a] + along * (v[:, b] - v[:, a])
+                crosses = (run != 0) & (along >= 0) & (along <= 1)
+                low, high = np.where(crosses, np.minimum(low, at), low), np.where(crosses, np.maximum(high, at), high)
+        return low, high
+
+    @staticmethod
+    def _ring(mask: "np.ndarray") -> "np.ndarray":
+        """*mask* (bool) with the texels beside it, corners included: one step of the two-sided growth, which
+        stops each side at the other's ring. (:meth:`ImgUtils.dilate_image` grows an image's colors into every
+        empty texel around it, with no second side to stop at.)"""
+        tall = mask.copy()
+        tall[1:] |= mask[:-1]
+        tall[:-1] |= mask[1:]
+        wide = tall.copy()
+        wide[:, 1:] |= tall[:, :-1]
+        wide[:, :-1] |= tall[:, 1:]
+        return wide
+
     #: Cells of the row difference array :meth:`_scanline_fill` holds at once
     #: (a band of rows): 8 bytes each, 32 MB, where the whole grid's is 537 MB
     #: for a 2048 map at supersample 4.

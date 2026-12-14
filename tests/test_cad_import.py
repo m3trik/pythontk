@@ -353,6 +353,20 @@ class TestContractBeforeTheBackend(unittest.TestCase):
             CadImport.available(), CadImport.resolve(required=False) is not None
         )
 
+    def test_the_requirement_is_the_cad_extras_own_row(self):
+        """What an installer is handed is read from the package's metadata, so
+        the range is stated once, in the ``cad`` extra."""
+        declared = ptk.PackageRequirement.declared_by(
+            "pythontk", CadImport.DISTRIBUTION, extra="cad"
+        )
+        self.assertIsNotNone(declared, "the cad extra names the OpenCascade wheel")
+        self.assertEqual(CadImport.requirement(), str(declared))
+        self.assertIn(CadImport.DISTRIBUTION, CadImport._install_note())
+
+    def test_the_requirement_without_metadata_is_the_wheels_name(self):
+        with mock.patch.object(ptk.PackageRequirement, "declared_by", return_value=None):
+            self.assertEqual(CadImport.requirement(), CadImport.DISTRIBUTION)
+
     def test_ci_runs_the_conversion(self):
         # Without the backend every conversion test skips: in CI that would
         # pass by not running, so there it fails instead.
@@ -384,6 +398,51 @@ class TestContractBeforeTheBackend(unittest.TestCase):
             CadImport.profile("no_such_profile")
         with self.assertRaises(ValueError):
             CadImport.profile({"chord": 0.0, "angle": 10.0})
+
+    def test_levels_are_stated_as_deviations(self):
+        """What a panel's Deviation and Angle fields hold: a profile per
+        deviation, named by it, finest first."""
+        self.assertEqual(
+            CadImport.levels(0.02),
+            [{"name": "0-02mm", "chord": 0.02, "angle": CadImport.PROFILES["standard"]["angle"], "budget": 0.02}],
+        )
+        chain = CadImport.levels([0.1, 0.005], angles=[15.0, 3.0])
+        self.assertEqual(
+            [(level["name"], level["chord"], level["angle"]) for level in chain],
+            [("0-005mm", 0.005, 3.0), ("0-1mm", 0.1, 15.0)],
+        )
+        self.assertEqual([level["angle"] for level in CadImport.levels([0.005, 0.1, 2], angles=10)], [10.0] * 3)
+        self.assertEqual(CadImport.levels([2])[0]["name"], "2mm")
+        for level in chain:  # each is a profile convert takes as it is
+            self.assertEqual(CadImport.profile(level), level)
+
+    def test_the_named_profiles_are_levels_too(self):
+        for name, limits in CadImport.PROFILES.items():
+            with self.subTest(profile=name):
+                (level,) = CadImport.levels(limits["chord"], limits["angle"])
+                named = CadImport.profile(name)
+                self.assertEqual((level["chord"], level["angle"], level["budget"]), (named["chord"], named["angle"], named["budget"]))
+
+    def test_levels_take_any_real_number_as_one(self):
+        """A number that is no ``float`` (numpy's ``float32``) is one deviation, not a list."""
+        from fractions import Fraction
+
+        (level,) = CadImport.levels(Fraction(1, 10), angles=Fraction(8))
+        self.assertEqual((level["chord"], level["angle"]), (0.1, 8.0))
+
+    def test_levels_say_what_they_do_not_take(self):
+        for deviations, angles, said in (
+            ([], None, "State a deviation in mm; none given."),
+            ([0.02, 0.0], None, "A deviation is in mm, above 0, not 0.0."),
+            ([0.02, 0.02], None, "Deviations 0.02 and 0.02 mm are one level: each level needs its own."),
+            ([0.02, 0.1], [3, 8, 15], "Angles: one for every level, or one per deviation (2), not 3."),
+            ([0.02], [], "Angles: one for every level, or one per deviation (1), not 0."),
+            ([0.02], 90, "An angle is in degrees, above 0 and below 90, not 90.0."),
+        ):
+            with self.subTest(deviations=deviations, angles=angles):
+                with self.assertRaises(ValueError) as caught:
+                    CadImport.levels(deviations, angles)
+                self.assertEqual(str(caught.exception), said)
 
     def test_a_misspelt_profile_key_is_refused(self):
         with self.assertRaises(ValueError) as caught:
@@ -451,6 +510,96 @@ class TestContractBeforeTheBackend(unittest.TestCase):
     def test_root_export(self):
         self.assertIs(ptk.CadImport, CadImport)
         self.assertIs(ptk.CadRecord, CadRecord)
+
+
+class TestCadToGlbContract(unittest.TestCase):
+    """``MeshConvert.cad_to_glb``: one call, one GLB to open. What it adds to
+    the conversion is the choice of that GLB, so the conversion is stood in."""
+
+    def setUp(self):
+        self.out = _out_dir("to_glb_contract")
+        self.addCleanup(shutil.rmtree, self.out, ignore_errors=True)
+
+    def _converts(self, *profiles):
+        """A stand-in for ``CadImport.convert`` writing a record of *profiles*."""
+
+        def convert(path, output_dir=None, **options):
+            record = {
+                "source": {"file": os.path.basename(path)},
+                "profiles": [
+                    {"name": name, "chord": chord} for name, chord in profiles
+                ],
+                "assemblies": {name: f"product_{name}.glb" for name, _ in profiles},
+            }
+            written = os.path.join(output_dir or self.out, "product.cad.json")
+            with open(written, "w", encoding="utf-8") as fh:
+                json.dump(record, fh)
+            return written
+
+        return mock.patch.object(CadImport, "convert", side_effect=convert)
+
+    def test_one_profile_is_its_assembly(self):
+        with self._converts(("standard", 0.1)) as convert:
+            glb = ptk.MeshConvert.cad_to_glb(
+                "product.step", self.out, profiles="standard", up_axis="y", verify=True
+            )
+        self.assertEqual(glb, os.path.join(self.out, "product_standard.glb"))
+        convert.assert_called_once_with(
+            "product.step", self.out, profiles="standard", up_axis="y", verify=True
+        )
+
+    def test_several_profiles_are_the_levels_of_one_glb(self):
+        merged = os.path.join(self.out, "product_lods.glb")
+        heights = {"Housing": (0.5, 0.1, 0.0)}
+        with self._converts(("realtime", 1.0), ("hero", 0.01)):
+            with mock.patch.object(
+                ptk.MeshConvert, "merge_glb_lods", return_value=merged
+            ) as merge:
+                glb = ptk.MeshConvert.cad_to_glb(
+                    "product.step",
+                    self.out,
+                    profiles=("realtime", "hero"),
+                    heights=heights,
+                )
+        self.assertEqual(glb, merged)
+        merge.assert_called_once_with(
+            os.path.join(self.out, "product.cad.json"), heights=heights
+        )
+
+    def test_a_misspelt_option_is_the_conversions_to_refuse(self):
+        with self.assertRaises(TypeError):
+            ptk.MeshConvert.cad_to_glb("product.step", self.out, upaxis="y")
+
+
+@unittest.skipUnless(_HAVE, "OpenCascade (pythontk[cad]) not installed")
+class TestCadToGlb(unittest.TestCase):
+    """The fixture through ``MeshConvert.cad_to_glb``, as a file a viewer opens."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.out = _out_dir("to_glb")
+        cls.step = _build_fixture(os.path.join(cls.out, "product.step"))
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.out, ignore_errors=True)
+
+    def test_the_default_is_the_standard_assembly_beside_its_record(self):
+        glb = ptk.MeshConvert.cad_to_glb(self.step)
+        where = os.path.join(self.out, "product_cad")
+        self.assertEqual(glb, os.path.join(where, "product_standard.glb"))
+        self.assertTrue(os.path.isfile(os.path.join(where, "product.cad.json")))
+        names = {n.get("name") for n in _glb_json(glb)["nodes"]}
+        self.assertIn("Housing", names)
+
+    def test_two_profiles_are_one_glb_of_lod_groups(self):
+        out = os.path.join(self.out, "levels")
+        glb = ptk.MeshConvert.cad_to_glb(self.step, out, profiles=("realtime", "hero"))
+        self.assertEqual(glb, os.path.join(out, "product_lods.glb"))
+        doc = _glb_json(glb)
+        self.assertIn("MSFT_lod", doc.get("extensionsUsed", []))
+        report = ptk.GltfValidator.validate(glb, executable=gltf_validator())
+        self.assertEqual(report["issues"]["numErrors"], 0, ptk.GltfValidator.messages(report))
 
 
 @unittest.skipUnless(_HAVE, "OpenCascade (pythontk[cad]) not installed")

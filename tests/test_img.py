@@ -1215,6 +1215,75 @@ class ImgTest(BaseTestCase):
             with scope.activate(), self.assertRaises(OperationCancelled, msg="so does the ambient scope"):
                 ImgUtils.swap_colors(im, [{"from": (40, 160, 60), "to": (30, 60, 200)}])
 
+    @staticmethod
+    def _two_greens():
+        """A map of two green parts, a dark worn one (the left half) and a bright one, and the left half's mask."""
+        import colorsys
+
+        def rgb(h, s, v):
+            return tuple(int(round(c * 255)) for c in colorsys.hsv_to_rgb(h / 360.0, s, v))
+
+        data = np.zeros((8, 8, 3), np.uint8)
+        data[:, :4], data[:, 4:] = rgb(120, 0.5, 0.3), rgb(120, 0.9, 0.9)
+        mask = np.zeros((8, 8), bool)
+        mask[:, :4] = True
+        return data, mask, "#%02X%02X%02X" % rgb(120, 0.5, 0.3)
+
+    def test_a_region_limits_what_a_swap_measures_and_what_it_moves(self):
+        """Added: 2026-12-13 -- a swap limited to part of the map (a mesh's footprint). Measured on the whole map
+        and applied to the dark part alone, an orange asked for came out brown (#7A4F23 for #F57C00): the region
+        limits the measure as well, so its own pixels' average lands on the color asked for."""
+        data, mask, dark = self._two_greens()
+        swaps = [{"from": dark, "to": "#F57C00", "width": 25}]
+        out, bands = ImgUtils.swap_colors(Image.fromarray(data), swaps, mask=mask)
+        px = np.asarray(out)
+        self.assertTrue(np.array_equal(px[:, 4:], data[:, 4:]), "outside the region every pixel is as it was")
+        left = px[:, :4].reshape(-1, 3).mean(axis=0)
+        for got, want in zip(left, (0xF5, 0x7C, 0x00)):
+            self.assertAlmostEqual(got, want, delta=3.0)
+        self.assertEqual(bands, ImgUtils.swap_bands(Image.fromarray(data), swaps, mask=mask), "one measure")
+        self.assertNotEqual(bands, ImgUtils.swap_bands(Image.fromarray(data), swaps), "not the whole map's")
+        half = np.asarray(ImgUtils.swap_hues(Image.fromarray(data), bands, mask=mask * 0.5))
+        self.assertTrue(np.array_equal(half[:, 4:], data[:, 4:]))
+        between = half[0, 0].astype(int)
+        self.assertTrue(data[0, 0, 0] < between[0] < px[0, 0, 0], "a weight of a half moves a pixel half way")
+        with self.assertRaises(ValueError, msg="a mask of another size is refused"):
+            ImgUtils.swap_hues(Image.fromarray(data), bands, mask=np.ones((4, 4), bool))
+        with self.assertRaises(ValueError):
+            ImgUtils.swap_bands(Image.fromarray(data), swaps, mask=np.ones((4, 4), bool))
+
+    def test_a_mask_of_the_wrong_size_is_refused_on_a_map_with_no_color_too(self):
+        """A gray map moves no pixel, and still says a mask does not fit it: the caller's mistake is the same."""
+        gray = Image.new("L", (4, 2), 128)
+        wrong = np.ones((3, 3), dtype=bool)
+        band = [{"hue": 120.0, "width": 30.0}]
+        for call in (
+            lambda: ImgUtils.swap_hues(gray, band, mask=wrong),
+            lambda: ImgUtils.swap_weights(gray, band, mask=wrong),
+            lambda: ImgUtils.swap_bands(gray, [{"from": "#2E7D32", "to": "#F57C00"}], mask=wrong),
+        ):
+            with self.assertRaises(ValueError):
+                call()
+        self.assertEqual(ImgUtils.swap_hues(gray, band, mask=np.ones((2, 4), dtype=bool)).mode, "L")
+
+    def test_swap_weights_is_the_selection_swap_hues_moves(self):
+        """Added: 2026-12-13 -- which pixels a band takes, and how much, as its own call (another map of the set
+        can be changed by the same selection): full inside the band and the region, none outside either."""
+        data, mask, dark = self._two_greens()
+        data[0, 0] = (128, 128, 128)  # a gray inside the region: below the floor, never taken
+        image = Image.fromarray(data)
+        bands = ImgUtils.swap_bands(image, [{"from": dark, "to": "#F57C00"}, {"from": "#808080", "to": "#F57C00"}])
+        weights = ImgUtils.swap_weights(image, bands)
+        self.assertEqual((weights.shape, weights.dtype), ((2, 8, 8), np.float32))
+        self.assertEqual(float(weights[0, 0, 0]), 0.0, "a gray has no hue")
+        self.assertTrue((weights[0].ravel()[1:] == 1.0).all(), "every green, with no region")
+        self.assertFalse(weights[1].any(), "a band that moves nothing (None) takes no pixel")
+        limited = ImgUtils.swap_weights(image, bands, mask=mask)
+        self.assertTrue((limited[0][:, 4:] == 0.0).all() and (limited[0][1:, :4] == 1.0).all())
+        moved = np.asarray(ImgUtils.swap_hues(image, bands, mask=mask)) != data
+        self.assertTrue(np.array_equal(moved.any(axis=-1), limited[0] > 0), "what moves is what it weighs")
+        self.assertEqual(ImgUtils.swap_weights(Image.new("L", (3, 2)), bands).shape, (2, 2, 3), "a gray map: zeros")
+
     # -------------------------------------------------------------------------
     # Color Space Conversion Tests
     # -------------------------------------------------------------------------
@@ -4160,6 +4229,182 @@ class RasterizeUvTrianglesTest(unittest.TestCase):
         self.assertEqual(int(cov.max()), 0)
 
 
+class UvRegionMaskTest(unittest.TestCase):
+    """ImgUtils.uv_region_mask -- the texels a part of a UV layout owns (a swap limited to a mesh or its faces).
+
+    Added: 2026-12-13. A footprint's raw coverage is partial along its edge (104 texels of a test quad at
+    supersample 4) and stops at its outline, where a texture's padding begins: used as a weight it half-changes
+    the border and leaves the padding the old color."""
+
+    @staticmethod
+    def _quad(u0, v0, u1, v1):
+        return [[(u0, v0), (u1, v0), (u1, v1)], [(u0, v0), (u1, v1), (u0, v1)]]
+
+    def test_it_is_solid_and_takes_its_padding(self):
+        quad = self._quad(0.21, 0.21, 0.615, 0.615)  # off the texel lines, as a real shell is
+        cover = ImgUtils.rasterize_uv_triangles(quad, size=64, supersample=4)
+        mask = ImgUtils.uv_region_mask(quad, size=64, padding=3)
+        self.assertEqual((mask.shape, mask.dtype), ((64, 64), np.bool_))
+        self.assertTrue(mask[cover > 0].all(), "every texel the footprint touches, the partly covered too")
+        rows, cols = np.nonzero(cover > 0)
+        box = np.zeros_like(mask)
+        box[rows.min() - 3 : rows.max() + 4, cols.min() - 3 : cols.max() + 4] = True
+        self.assertTrue(np.array_equal(mask, box), "and three texels of padding around it, no more")
+        self.assertEqual(ImgUtils.uv_region_mask(quad, size=(32, 64), padding=0).shape, (32, 64))
+        by_size = ImgUtils.uv_region_mask(quad, size=512)
+        rows = np.nonzero(by_size.any(axis=1))[0]
+        cover = np.nonzero((ImgUtils.rasterize_uv_triangles(quad, size=512, supersample=1) > 0).any(axis=1))[0]
+        self.assertEqual(int(cover.min() - rows.min()), 2, "by default a 256th of the longer side")
+
+    @staticmethod
+    def _touched(tris, size, slack=1e-9):
+        """The texels of a *size* map (one tile) each triangle meets by more than *slack* (texels) on every
+        separating axis: the texel's two and each edge's normal. With the default, the texels a face overlaps;
+        with a negative one, also those it touches at a border alone, which the mask may take or leave."""
+        tris = np.asarray(tris, dtype=float).reshape(-1, 3, 2)
+        pts = np.stack([tris[..., 0] * size, (1.0 - tris[..., 1]) * size], axis=-1)  # in texels, y down
+        iy, ix = np.mgrid[0:size, 0:size].astype(float)
+        corners = np.stack([np.stack([ix + dx, iy + dy], -1) for dx in (0, 1) for dy in (0, 1)], -2)
+        hit = np.zeros((size, size), dtype=bool)
+        for tri in pts:
+            meets = (tri[:, 0].min() < ix + 1 - slack) & (tri[:, 0].max() > ix + slack)
+            meets &= (tri[:, 1].min() < iy + 1 - slack) & (tri[:, 1].max() > iy + slack)
+            for k in range(3):
+                a, b, c = tri[k], tri[(k + 1) % 3], tri[(k + 2) % 3]
+                normal = np.array([a[1] - b[1], b[0] - a[0]])
+                normal = normal / max(float(np.hypot(*normal)), 1e-12)  # slack in texels on every axis
+                low, high = sorted((float(a @ normal), float(c @ normal)))
+                along = corners @ normal
+                meets &= (along.max(axis=-1) > low + slack) & (along.min(axis=-1) < high - slack)
+            hit |= meets
+        return hit
+
+    def test_every_texel_a_face_touches_is_its_own_however_thin(self):
+        """Bug (review, 2026-12-13): the mask was the coverage at two samples a texel each way and each
+        triangle's center texel, so a face thinner than a texel lost the texels between them (a sliver 0.3 of a
+        texel tall and 30 long touches 26, and 21 were missing even with the default padding), and 14 per cent of
+        the touched texels of small random faces; a limited swap left them as they were."""
+        size = 64
+        sliver = [[(4.1 / size, 1 - 20.05 / size), (34.1 / size, 1 - 20.35 / size), (34.1 / size, 1 - 20.05 / size)]]
+        rng = np.random.default_rng(7)
+        corner = rng.uniform(0.1, 0.9, (120, 1, 2))
+        small = corner + rng.uniform(-2.5, 2.5, (120, 3, 2)) / size  # faces of a few texels, off the texel lines
+        for name, tris in (("a sliver", sliver), ("small faces", small)):
+            with self.subTest(name):
+                mask = ImgUtils.uv_region_mask(tris, size=size, padding=0)
+                overlaps, touches = self._touched(tris, size), self._touched(tris, size, slack=-1e-9)
+                missing, past = int(np.count_nonzero(overlaps & ~mask)), int(np.count_nonzero(mask & ~touches))
+                self.assertEqual((missing, past), (0, 0), f"of {int(overlaps.sum())} overlapped: left out, past")
+
+    def test_it_stops_at_what_the_other_faces_own(self):
+        """The gutter between two shells is shared: each takes the texels nearer it, so neither's padding is
+        recolored with the other."""
+        mine, theirs = self._quad(0.125, 0.25, 0.4375, 0.75), self._quad(0.5625, 0.25, 0.875, 0.75)  # 8 texels apart
+        mask = ImgUtils.uv_region_mask(mine, size=64, others=theirs, padding=8)
+        self.assertTrue(mask[20:44, 8:28].all(), "its own texels")
+        self.assertTrue(mask[30, 28:32].all(), "its half of the gutter")
+        self.assertFalse(mask[30, 32:].any(), "not the other half, nor the other shell")
+        self.assertTrue(mask[30, 0:8].all(), "its padding on the free side, the whole width asked for")
+        both = ImgUtils.uv_region_mask(mine + theirs, size=64, padding=8)
+        self.assertTrue(both[30, 28:36].all(), "with no other face named, the whole gutter is its own")
+
+    def test_faces_of_one_shell_part_at_their_shared_edge(self):
+        """Selected faces beside unselected ones: the texels along the edge they share go to the side that covers
+        more of each, and the selection never spreads over the other faces."""
+        mine, theirs = self._quad(0.25, 0.25, 0.5078, 0.75), self._quad(0.5078, 0.25, 0.75, 0.75)
+        mask = ImgUtils.uv_region_mask(mine, size=64, others=theirs, padding=4)
+        self.assertTrue(mask[30, 16:32].all())
+        self.assertTrue(mask[30, 32], "0.5078 x 64 = 32.5: the texel it half covers is its own (a tie is the selection's)")
+        self.assertFalse(mask[30, 33:48].any(), "none of the other faces' texels")
+        self.assertTrue(mask[30, 12:16].all(), "its padding where no face is")
+
+    def test_a_shell_in_another_tile_is_counted_where_it_reads_the_map(self):
+        """A shell moved a whole tile over (a mirrored or stacked shell kept out of a bake's way) still samples
+        the same texels of a repeating map."""
+        here = ImgUtils.uv_region_mask(self._quad(0.25, 0.25, 0.5, 0.5), size=32, padding=1)
+        there = ImgUtils.uv_region_mask(self._quad(1.25, -0.75, 1.5, -0.5), size=32, padding=1)
+        self.assertTrue(here.any() and np.array_equal(here, there))
+
+    def test_a_shell_across_the_tile_border_is_counted_on_both_sides_of_it(self):
+        """A shell that crosses its tile's border (a tiling map's shells often do) reads the far side of the file
+        past it: each triangle counts in every tile it touches. Added: 2026-12-13 (counted in its center's tile
+        alone, this shell lost 4 of its 32 texels)."""
+        band = np.zeros((8, 8), dtype=bool)
+        band[4:] = True  # V 0 - 0.5: the file's lower half
+        across = ImgUtils.uv_region_mask(self._quad(0.5, 0.0, 1.5, 0.5), size=8, padding=0)
+        self.assertTrue(np.array_equal(across, band), across.astype(int).tolist())
+        wide = ImgUtils.uv_region_mask(self._quad(-0.25, 0.0, 2.25, 0.5), size=8, padding=0)
+        self.assertTrue(np.array_equal(wide, band), "a face wider than the tile reads all of its columns")
+        half = np.zeros((8, 8), dtype=bool)
+        half[4:, 4:] = True
+        on_it = ImgUtils.uv_region_mask(self._quad(0.5, 0.0, 1.0 + 1e-7, 0.5), size=8, padding=0)
+        self.assertTrue(np.array_equal(on_it, half), "a border reached by rounding alone is not crossed")
+
+    def test_a_face_that_holds_a_whole_tile_reads_the_whole_map(self):
+        """A tiling map on a face larger than a tile: every texel is that face's, wherever in the layout it lies."""
+        mask = ImgUtils.uv_region_mask(self._quad(10.3, -4.2, 14.3, -2.2), size=16, padding=0)
+        self.assertTrue(mask.all())
+        _mask, shared = ImgUtils.uv_region_mask(
+            self._quad(0.25, 0.25, 0.75, 0.75), size=16, others=self._quad(0.0, 0.0, 4.0, 2.0), return_shared=True
+        )
+        self.assertEqual(shared, 1.0, "and it lies over every other face reading the map")
+
+    def test_a_long_thin_face_costs_the_tiles_it_crosses_not_its_box(self):
+        """Bug: a triangle was copied into every tile of its UV box, so one sliver reaching 400 tiles (a stray UV
+        point) made 160,000 copies and held the panel for 75 s. It crosses about 800. Fixed: 2026-12-13."""
+        sliver = np.array([[(0.1, 0.1), (0.2, 0.1), (6.0, 6.0)]])
+        mask = ImgUtils.uv_region_mask(sliver, size=32, padding=0)
+        overlaps, touches = np.zeros((32, 32), dtype=bool), np.zeros((32, 32), dtype=bool)
+        for u in range(6):  # the same face, copied into every tile of its box
+            for v in range(6):
+                overlaps |= self._touched(sliver - (u, v), 32)
+                touches |= self._touched(sliver - (u, v), 32, slack=-1e-9)
+        self.assertFalse((overlaps & ~mask).any(), "every texel it overlaps in any tile")
+        self.assertFalse((mask & ~touches).any(), "and none it does not reach")
+        long = np.array([[(0.1, 0.1), (0.2, 0.1), (200.0, 200.0)]])
+        self.assertLess(len(ImgUtils._in_every_tile(long)), 4 * 200, "the tiles along it, not the 40,000 of its box")
+        self.assertTrue(ImgUtils.uv_region_mask(long, size=32, padding=0).any())
+
+    def test_a_face_that_reaches_too_far_is_refused_and_one_with_no_uvs_is_left_out(self):
+        """A UV point thrown thousands of tiles out reads lines of texels all over the map, and costs a copy a
+        tile: refused, with the reach said. A face whose UVs are no numbers has no texels."""
+        quad = self._quad(0.25, 0.25, 0.5, 0.5)
+        with self.assertRaises(ValueError) as refused:
+            ImgUtils.uv_region_mask(quad + [[(0.1, 0.1), (0.2, 0.1), (5000.0, 0.3)]], size=32)
+        self.assertIn("5,000", str(refused.exception))
+        nan = [[(float("nan"), 0.1), (0.2, 0.1), (0.2, 0.2)]]
+        self.assertTrue(np.array_equal(ImgUtils.uv_region_mask(quad + nan, size=32), ImgUtils.uv_region_mask(quad, size=32)))
+        self.assertFalse(ImgUtils.uv_region_mask(nan, size=32).any())
+
+    def test_a_shell_smaller_than_a_texel_still_owns_its_texel(self):
+        """Bug: coverage is sampled twice a texel each way, so a shell under half a texel wide between two samples
+        was no texel at all: a small part's region was empty on the preview and not on the full map. Each
+        triangle's center texel is its own. Fixed: 2026-12-13."""
+        speck = self._quad(0.4125, 0.4125, 0.4625, 0.4625)  # 0.4 of a texel at 8 px, inside (row 4, column 3)
+        self.assertEqual(int(ImgUtils.rasterize_uv_triangles(speck, size=8, supersample=2).max()), 0, "no sample in it")
+        mask = ImgUtils.uv_region_mask(speck, size=8, padding=0)
+        self.assertEqual(np.argwhere(mask).tolist(), [[4, 3]])
+        self.assertEqual(int(ImgUtils.uv_region_mask(speck, size=8, padding=1).sum()), 9, "and its padding grows from it")
+        taken = ImgUtils.uv_region_mask(speck, size=8, others=self._quad(0.0, 0.0, 1.0, 1.0), padding=0)
+        self.assertFalse(taken.any(), "a texel another face covers whole is not the speck's")
+
+    def test_it_says_how_much_of_the_part_other_faces_lie_over(self):
+        """UVs laid over each other (a stacked or mirrored shell) read the same texels: no mask parts them, so
+        the caller is told how much of the part that is."""
+        quad = self._quad(0.25, 0.25, 0.75, 0.75)
+        mask, shared = ImgUtils.uv_region_mask(quad, size=32, others=self._quad(1.25, 0.25, 1.75, 0.75), return_shared=True)
+        self.assertTrue(mask[16, 16], "a tie is the selection's: the part is still its own")
+        self.assertEqual(shared, 1.0, "a shell stacked a tile over lies on all of it")
+        beside = ImgUtils.uv_region_mask(quad, size=32, others=self._quad(0.75, 0.25, 0.95, 0.75), return_shared=True)
+        self.assertEqual(beside[1], 0.0, "faces that only share an edge lie over none of it")
+        self.assertEqual(ImgUtils.uv_region_mask(quad, size=32, return_shared=True)[1], 0.0)
+        self.assertEqual(ImgUtils.uv_region_mask([], size=32, others=quad, return_shared=True)[1], 0.0)
+
+    def test_nothing_selected_is_an_empty_mask(self):
+        mask = ImgUtils.uv_region_mask(np.zeros((0, 3, 2)), size=16, others=self._quad(0.1, 0.1, 0.9, 0.9))
+        self.assertEqual((mask.shape, bool(mask.any())), ((16, 16), False))
+
+
 class RasterizeSilhouetteTest(unittest.TestCase):
     """ImgUtils.rasterize_silhouette — DCC-agnostic shadow-silhouette rasterizer (numpy only)."""
 
@@ -5107,7 +5352,7 @@ class OptionalPILGuardTest(unittest.TestCase):
     does exactly this inside Blender, whose bundled Python ships no PIL) re-bind
     these globals by looking for the ``None`` ones — a name that was never created
     is invisible to that repair, so the module stays broken for the whole session.
-    That was a live failure: the Blender Material Updater could not pack
+    That was a live failure: the Blender Material Converter could not pack
     Metallic/Smoothness.
 
     Static, so it holds for every module in the package — including ones added later

@@ -54,6 +54,22 @@ class TestDocAuditPrimitive(unittest.TestCase):
         self.assertEqual(len(problems), 1)
         self.assertIn("DefinitelyMissingName", problems[0])
 
+    def test_a_submodule_not_yet_imported_is_a_name_its_package_exposes(self):
+        """``from qtpy import QtWidgets`` names a submodule: the interpreter imports it
+        on the spot, so the audit must too. ``getattr`` alone finds it only where some
+        earlier import happened to load it, and the docs gate then passed or failed by
+        what else the process had imported."""
+        import json
+        import sys
+
+        sys.modules.pop("json.tool", None)
+        if "tool" in vars(json):
+            delattr(json, "tool")
+        self.assertEqual(DocAudit.audit_code("from json import tool"), [])
+        problems = DocAudit.audit_code("from json import no_such_submodule")
+        self.assertEqual(len(problems), 1)
+        self.assertIn("no_such_submodule", problems[0])
+
     def test_flags_syntax_error(self):
         problems = DocAudit.audit_code("def broken(:\n    pass")
         self.assertEqual(len(problems), 1)

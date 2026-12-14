@@ -574,7 +574,7 @@ class LoggerExt:
         panel configuring its own logger silently gave every other logger in
         the process the same handler -- and panels that call
         ``setup_logging_redirect`` WITHOUT setting a handler (blendertk's
-        ``telescope_rig`` / ``shader_templates`` / ``mat_updater``, extapps'
+        ``telescope_rig`` / ``shader_templates`` / ``mat_converter``, extapps'
         ``substance_workflow``) were relying on that: whether their log pane
         got a Qt handler depended on which unrelated panel had opened first.
 

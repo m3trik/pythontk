@@ -5,7 +5,7 @@ import os as _os
 from pythontk.core_utils.module_resolver import bootstrap_package
 
 __package__ = "pythontk"
-__version__ = "0.31.2"
+__version__ = "0.31.3"
 
 """Expose toolkit utilities with explicit resolver include maps for clarity."""
 
@@ -35,6 +35,9 @@ DEFAULT_INCLUDE = {
     "file_utils.cad_import.cad_record": ["CadRecord"],
     # The LOD convention every carrier writes: <base>_LOD<n> levels, switch heights.
     "file_utils.lod_chain": ["LodChain"],
+    # A mesh made lighter and held to its shape: the target, the max deviation,
+    # the search every reducer's caller shares (LOD levels, Reduce, MeshOps).
+    "file_utils.mesh_reduction": ["MeshReduction"],
     "file_utils.lod_record": ["LodsRecord", "LodGroupEntry"],
     "str_utils._str_utils": "*",
     "vid_utils._vid_utils": "*",

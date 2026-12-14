@@ -4188,6 +4188,25 @@ class TestEditLedgerAuthored(unittest.TestCase):
             led.record_authored("door.opacity", 25.0, 3, "show", "door")
         )
 
+    def test_the_keys_in_a_span_are_listed_by_curve_with_their_behavior(self):
+        """What one clip's retime holds still: each curve's behavior keys
+        inside the span, in time order, whichever shot or object keyed them."""
+        led = self._led()
+        self.assertEqual(
+            led.authored_in(10.0, 30.0),
+            {
+                "door.opacity": [(10.0, "show"), (25.0, "show")],
+                "lid.opacity": [(10.0, "show")],
+            },
+        )
+        self.assertEqual(led.authored_in(26.0, 89.0), {})
+
+    def test_the_behavior_that_wrote_a_key_is_named(self):
+        led = self._led()
+        self.assertEqual(led.behavior_at("door.opacity", 25.0), "show")
+        self.assertEqual(led.behavior_at("door.opacity", 26.0), "")
+        self.assertEqual(led.behavior_at("no.curve", 25.0), "")
+
     def test_owns_any_covers_every_system_write_but_steps(self):
         led = self._led()
         led.record_key("door.tx", 1.0, 3, "start")

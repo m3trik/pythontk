@@ -3,7 +3,7 @@
 """
 Tests for FileUtils.move_file and FileUtils.copy_file.
 
-These are entry points consumed by mayatk.MatUpdater's transfer logic, so
+These are entry points consumed by mayatk.MatConverter's transfer logic, so
 their behavior under all flag combinations and error paths must be locked
 down.
 """

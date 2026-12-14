@@ -413,12 +413,14 @@ async function bindFile(gltf, issues, bake) {
   const rects = new Map();  // `${map}|${rect}` -> its texture
   for (const [material, byKey] of wearers) {
     const takes = [...byKey.values()];
-    const plain = takes.find((take) => !take.map && take.copy === null);
-    for (const take of takes) {
+    // One binding keeps the material itself, the wearers' that take none where
+    // there are any; each other takes a copy. That one binds last: a copy
+    // taken after it would carry its map (an unbaked door wore the room's).
+    const home = takes.find((take) => !take.map && take.copy === null) || takes[0];
+    for (const take of [...takes.filter((other) => other !== home), home]) {
       if (!take.map && take.copy === null) continue;  // as authored
-      // In place when every wearer takes this one binding; a copy otherwise.
       let instance = material;
-      if (takes.length > 1 && (plain || take !== takes[0])) {
+      if (take !== home) {
         instance = material.clone();
         // The loader's own association rides the copy, so whatever binds by
         // the file's material -- the render effects' pointer tracks -- binds

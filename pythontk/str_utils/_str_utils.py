@@ -1078,6 +1078,56 @@ class StrUtils(
         return result
 
     @staticmethod
+    def typed_numbers(text: Optional[str], units: Iterable[str] = ("%",)) -> List[float]:
+        """The numbers typed in *text*, however the list is written
+        (``50, 25``, ``50 25``, ``50% > 25%``): what a text field that takes
+        one number or several holds. Blank text holds none.
+
+        The unit a number carries is the caller's to read (a ``%`` anywhere
+        in the text, say): here it is only allowed, and dropped.
+
+        A comma always separates entries, so digits are never grouped by
+        one: ``5,000`` would read as 5 and 0, and is refused for the zeros
+        it leaves standing alone (``1,250`` cannot be told from two entries,
+        and reads as two).
+
+        Parameters:
+            text: The text as typed; ``None`` reads as blank.
+            units: The unit marks a number may carry (``"%"``, ``"mm"``).
+
+        Returns:
+            The numbers, in order.
+
+        Raises:
+            ValueError: Naming the first entry that is not a finite number,
+                or that is zeros and digits left by a grouped number.
+
+        Example:
+            >>> StrUtils.typed_numbers("50%, 25%")
+            [50.0, 25.0]
+        """
+        units = tuple(units)
+        marks = sorted((re.escape(unit) for unit in units if unit), key=len, reverse=True)
+        cut = re.compile(rf"(?:{'|'.join(marks)})$") if marks else None
+        numbers = []
+        for part in filter(None, re.split(r"[\s,;>/]+", text or "")):
+            if cut is not None and part in units:
+                continue  # a unit written apart from its number ("0.1 mm")
+            bare = cut.sub("", part) if cut is not None else part
+            if re.fullmatch(r"0\d+", bare):  # "000", "050": what "5,000" and "12,050" leave
+                raise ValueError(
+                    f"'{part}' is no entry of its own: a comma separates entries, so write 5000, not 5,000."
+                )
+            try:
+                number = float(bare)
+            except ValueError:
+                number = float("nan")
+            if number != number or number in (float("inf"), float("-inf")):
+                raise ValueError(f"'{part}' is not a number.")
+            numbers.append(number)
+        return numbers
+
+    @staticmethod
     def counted(n: Union[int, float], noun: str, plural: Optional[str] = None) -> str:
         """*n* and *noun*, as English says a count: the noun as given for one alone,
         its plural otherwise, by English's regular rules (``-s``, ``-x``, ``-z``,

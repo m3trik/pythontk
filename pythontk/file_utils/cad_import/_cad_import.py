@@ -49,6 +49,7 @@ per-part meshes and no measure against the surfaces; ``build123d`` and
 
 import hashlib
 import math
+import numbers
 import os
 import re
 from typing import (
@@ -68,7 +69,9 @@ from pythontk.core_utils.logging_mixin import LoggingMixin
 from pythontk.file_utils._file_utils import FileUtils
 from pythontk.file_utils.cad_import.cad_record import CadRecord
 
-OCP_PYPI_URL = "https://pypi.org/project/cadquery-ocp-novtk/"
+#: The wheel that ships OpenCascade's Python module, ``OCP``.
+OCP_DISTRIBUTION = "cadquery-ocp-novtk"
+OCP_PYPI_URL = f"https://pypi.org/project/{OCP_DISTRIBUTION}/"
 
 ProfileSpec = Union[str, Mapping[str, Any]]
 #: One way to identify a part: a key (``"part_number"``, ``"name"``,
@@ -456,7 +459,8 @@ class CadImport(HelpMixin, LoggingMixin, _CadImportInternal):
 
     #: Named tessellation profiles: ``chord`` (mm) and ``angle`` (degrees), the
     #: mesher's limits. A studio's own standard adds or replaces entries; any
-    #: call also takes a profile as a mapping.
+    #: call also takes a profile as a mapping, and :meth:`levels` makes them
+    #: of deviations as typed.
     PROFILES: Dict[str, Dict[str, float]] = {
         "hero": {"chord": 0.005, "angle": 3.0},
         "standard": {"chord": 0.02, "angle": 8.0},
@@ -484,6 +488,10 @@ class CadImport(HelpMixin, LoggingMixin, _CadImportInternal):
     #: The ``part_id`` keys every part has; any other name is a property's.
     PART_KEYS = ("part_number", "name", "fingerprint")
 
+    #: The wheel OpenCascade comes in, and the module it imports as.
+    DISTRIBUTION = OCP_DISTRIBUTION
+    MODULE = "OCP"
+
     # ------------------------------------------------------------ gating
     @classmethod
     def resolve(cls, required: bool = True):
@@ -505,6 +513,21 @@ class CadImport(HelpMixin, LoggingMixin, _CadImportInternal):
     def available(cls) -> bool:
         """True when OpenCascade imports."""
         return cls.resolve(required=False) is not None
+
+    @classmethod
+    def requirement(cls) -> str:
+        """The pip requirement that installs OpenCascade: what a front end
+        offering the install hands its installer (it imports as :attr:`MODULE`).
+
+        Returns:
+            The row pythontk's ``cad`` extra declares, read from the installed
+            package's own metadata so the range is stated once; the wheel's
+            bare name (:attr:`DISTRIBUTION`) from a checkout with no metadata.
+        """
+        from pythontk.core_utils.package_requirement import PackageRequirement
+
+        declared = PackageRequirement.declared_by("pythontk", cls.DISTRIBUTION, extra="cad")
+        return str(declared) if declared else cls.DISTRIBUTION
 
     @staticmethod
     def _install_note() -> str:
@@ -567,6 +590,65 @@ class CadImport(HelpMixin, LoggingMixin, _CadImportInternal):
         if budget <= 0.0:
             raise ValueError(f"Profile {name!r} needs a budget > 0 mm.")
         return {"name": name, "chord": chord, "angle": angle, "budget": budget}
+
+    @classmethod
+    def levels(
+        cls,
+        deviations: Union[float, Sequence[float]],
+        angles: Union[float, Sequence[float], None] = None,
+    ) -> List[Dict[str, Any]]:
+        """Detail levels stated as deviations: a profile per deviation, named
+        by it, finest first. What a field of typed deviations holds.
+
+        A deviation is the mesher's chord: how far, in mm, a mesh may stand
+        from the exact surfaces. One is a mesh at that deviation; several are
+        the levels of a LOD chain (:meth:`convert`'s *profiles*). The named
+        :attr:`PROFILES` are three such levels.
+
+        Parameters:
+            deviations: One deviation (mm) or several, in any order.
+            angles: The angle (degrees) every level is meshed at, or one per
+                deviation in the order given. ``None``: the ``standard``
+                profile's.
+
+        Returns:
+            The profiles (see :meth:`profile`), finest first, each named by
+            its deviation (``0.02`` mm: ``0-02mm``).
+
+        Raises:
+            ValueError: Saying what a deviation or an angle takes: none
+                given, one out of range, two deviations alike, or angles
+                that are neither one nor one per deviation.
+        """
+        if isinstance(deviations, numbers.Real):
+            deviations = [deviations]
+        chords = [float(deviation) for deviation in deviations]
+        if not chords:
+            raise ValueError("State a deviation in mm; none given.")
+        if angles is None:
+            angles = cls.PROFILES["standard"]["angle"]
+        if isinstance(angles, numbers.Real):
+            angles = [angles] * len(chords)
+        degrees = [float(angle) for angle in angles]
+        if len(degrees) == 1:
+            degrees = degrees * len(chords)
+        if len(degrees) != len(chords):
+            raise ValueError(
+                f"Angles: one for every level, or one per deviation ({len(chords)}), not {len(angles)}."
+            )
+        levels: List[Dict[str, Any]] = []
+        for chord, angle in sorted(zip(chords, degrees)):
+            if not chord > 0.0:
+                raise ValueError(f"A deviation is in mm, above 0, not {chord!r}.")
+            if not 0.0 < angle < 90.0:
+                raise ValueError(f"An angle is in degrees, above 0 and below 90, not {angle!r}.")
+            name = f"{chord:g}mm".replace(".", "-")
+            if levels and levels[-1]["name"] == name:
+                raise ValueError(
+                    f"Deviations {levels[-1]['chord']:g} and {chord:g} mm are one level: each level needs its own."
+                )
+            levels.append(cls.profile({"name": name, "chord": chord, "angle": angle}))
+        return levels
 
     # ------------------------------------------------------------ convert
     @staticmethod
