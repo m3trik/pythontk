@@ -69,7 +69,9 @@ from typing import (
 
 from pythontk.core_utils.class_property import ClassProperty
 from pythontk.file_utils.mesh_convert.fbx._codec import _FbxMediaInternal
+from pythontk.file_utils.mesh_convert.fbx._deformation import _Deformation
 from pythontk.file_utils.mesh_convert.fbx._embedded import _Embedded
+from pythontk.file_utils.mesh_convert.fbx._plain import _Plain
 from pythontk.file_utils.mesh_convert.fbx._records import _Records
 from pythontk.file_utils.mesh_convert.fbx._stated import _Stated
 from pythontk.file_utils.mesh_convert.fbx._takes import _Takes
@@ -84,6 +86,8 @@ class FbxMedia(_FbxMediaInternal):
     _embedded = ClassProperty(_Embedded)
     _records = ClassProperty(_Records)
     _stated = ClassProperty(_Stated)
+    _deformation = ClassProperty(_Deformation)
+    _plain = ClassProperty(_Plain)
     _takes = ClassProperty(_Takes)
     _surgery = ClassProperty(_Surgery)
 
@@ -93,6 +97,9 @@ class FbxMedia(_FbxMediaInternal):
     RESIZABLE_MODES = _Embedded.RESIZABLE_MODES
     GRAYSCALE_MODES = _Embedded.GRAYSCALE_MODES
     TAKE_CHAIN = _Takes.TAKE_CHAIN
+    DEFORMATION = _Deformation.DEFORMATION
+    NODE_ID = _Plain.NODE_ID
+    ROOT_SKELETON = _Plain.ROOT_SKELETON
     GEOMETRY_PIVOTS = _Surgery.GEOMETRY_PIVOTS
     HOST_LIGHTING_SLOTS = _Surgery.HOST_LIGHTING_SLOTS
 
@@ -596,9 +603,11 @@ class FbxMedia(_FbxMediaInternal):
         own material reads: the base color as ``DiffuseColor`` x
         ``DiffuseFactor`` (white times the factor's mean over a color map,
         which the reader multiplies in), the emission likewise (the factor
-        times its ``KHR_materials_emissive_strength``), and the alpha as Maya
-        writes a transparent Lambert (``TransparentColor`` one minus it,
-        ``TransparencyFactor`` 1, ``Opacity`` it). Read back through
+        times its ``KHR_materials_emissive_strength``), and the alpha as every
+        reader takes it: ``TransparencyFactor`` one minus it, by a white
+        ``TransparentColor`` (a black one where nothing is clear), and ``Opacity``
+        it. Some readers multiply the first two, and some read the factor alone,
+        to whom a factor of 1 on a solid material is a clear one. Read back through
         ``MaterialFamilies``' ``legacy`` family: the same color, emission and
         alpha."""
         return cls._stated.legacy_material_values(entry, record)
@@ -665,6 +674,133 @@ class FbxMedia(_FbxMediaInternal):
             ValueError: *src* is not a binary FBX this writer can re-emit.
         """
         return cls._stated.state_presence(src, dst)
+
+    @classmethod
+    def plain_copy(
+        cls,
+        src: str,
+        dst: str,
+        *,
+        file_of: Optional[Callable[[str], str]] = None,
+        properties: bool = True,
+    ) -> Dict[str, Any]:
+        """Write *src* to *dst* less every node's place and motion, for an importer
+        to make the objects of and :class:`FbxNodes` to stand them.
+
+        Importers read an FBX's meshes, skins, shapes and materials alike, and a
+        node's pivots, turns, inherited scale and keys each their own way. The copy
+        holds the first and none of the second: every node stands at its parent,
+        its mesh in the file's own points, with no takes. Each node says which of the
+        file it is in a custom property (:attr:`NODE_ID`), joints that stand at the
+        scene's root are put under one group (:attr:`ROOT_SKELETON`), and each
+        picture is named by its full path, for the copy is not beside *src*, its
+        embedded bytes left out where that file is there.
+
+        Parameters:
+            src: The binary FBX to read.
+            dst: Where to write the copy.
+            file_of: The file to name for a picture found at a path, e.g. an empty
+                stand-in for one that is not to be opened; its own path by default.
+            properties: Keep the properties a person gave the nodes.
+
+        Returns:
+            ``{"path", "root_skeleton"}``: *dst*, and the id of the group the root
+            joints were put under (``None`` where the file has none).
+
+        Raises:
+            ValueError: *src* is no binary FBX this writer can re-emit.
+        """
+        return cls._plain.plain_copy(src, dst, file_of=file_of, properties=properties)
+
+    @classmethod
+    def state_deformation(
+        cls,
+        src: str,
+        meshes: Mapping[str, Mapping[str, Any]],
+        dst: Optional[str] = None,
+        *,
+        tolerance: float = 1e-4,
+        take: str = "Take 001",
+    ) -> Dict[str, Dict[str, Any]]:
+        """State how each of *meshes* deforms as blend shapes in a written FBX,
+        so every reader of the file plays it.
+
+        An FBX holds two deformers a reader plays, a skin and blend shapes. A
+        mesh any other thing moves (a lattice, a wave, a hook, a simulation) is
+        written once, as it stood, and lands frozen everywhere. Here its points,
+        sampled by the host over the frames it plays, become the fewest shapes
+        that play them back: the strongest motion of the whole mesh first, until
+        no point stands farther off than *tolerance*. A part moved by a lattice
+        is one shape, a travelling wave four. They hang on a deformer named after
+        the mesh with :attr:`DEFORMATION`. Each shape's weight is keyed on
+        every sampled frame, at or above 0, in each take over its window.
+
+        A post-write pass: no scene is touched. The geometry's points, faces and
+        materials stay as they were written.
+
+        Parameters:
+            src: The FBX to read.
+            meshes: ``{name or DAG path: {"times", "points", "rest"}}``, in the
+                mesh's own space and the host's unit for it: the *times* sampled,
+                in seconds as the file's takes count them; the *points* at each
+                (frames x points x 3); and the *rest* the file was written at
+                (points x 3), or each pose it may have been (poses x points x
+                3), which is how the file's points are known to be these. A mesh
+                the file also skins says ``"skinned": True``, its points sampled
+                as the skin receives them: a reader plays shapes, then the skin.
+            dst: Where to write; ``None`` rewrites *src* in place.
+            tolerance: How far a point may land from its sample, as a share of
+                the mesh's size (its bounding box's diagonal).
+            take: The take to add where the file has none.
+
+        Returns:
+            ``{"shapes": {mesh: count}, "still": {mesh: why not}, "near": {mesh:
+            distance}}``: the meshes that now play; the ones left as they were
+            written, in words; and of the first, any that needed more shapes than
+            one mesh is given, with how far its farthest point lands, in the
+            file's units. A mesh that does not move is in none. With no shapes the
+            file is not written at all.
+
+        Raises:
+            ValueError: *src* is not a binary FBX this writer can re-emit.
+        """
+        return cls._deformation.state_deformation(src, meshes, dst, tolerance=tolerance, take=take)
+
+    @classmethod
+    def play_deformation(
+        cls,
+        path: str,
+        moving: Mapping[str, Tuple[Sequence[str], str]],
+        sample: Callable[[List[str]], Tuple[Mapping[str, Mapping[str, Any]], Mapping[str, str]]],
+        *,
+        take: str = "Take 001",
+        logger: Any = None,
+    ) -> Dict[str, int]:
+        """Make each mesh that deforms by something no FBX states play in the FBX
+        just written at *path*, or be named: the step every host's animated write
+        ends on.
+
+        The host says which meshes those are and samples their points; the file
+        gains them as blend shapes (:meth:`state_deformation`), in place. One that
+        cannot be stated is named in a warning with what deforms it, so none lands
+        frozen in silence.
+
+        Parameters:
+            path: The FBX just written.
+            moving: ``{name or DAG path: (what deforms it, why not)}`` of the
+                scene's meshes, whether the write held them or not; *why not* is
+                empty for one whose points can be stated.
+            sample: Given the ones to sample, returns ``(meshes, refused)``:
+                :meth:`state_deformation`'s *meshes*, and ``{mesh: why not}``.
+                Not called when there are none.
+            take: The take to add where the file has none.
+            logger: Where the outcome goes; this module's logger otherwise.
+
+        Returns:
+            ``{mesh: shapes}`` of the meshes that now play. Never raises: the
+            file is already written, and stays as it was.
+        """
+        return cls._deformation.play_deformation(path, moving, sample, take=take, logger=logger)
 
     LIGHT_ROWS = _Stated.LIGHT_ROWS
 

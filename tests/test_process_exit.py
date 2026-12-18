@@ -60,6 +60,24 @@ class TestHardExitCode(unittest.TestCase):
         self.assertEqual(rc, 1)
 
 
+class TestRun(unittest.TestCase):
+    """A headless script's last line: its work, and a status that tells the truth."""
+
+    def test_work_that_ends_leaves_zero(self):
+        rc, out = _child(_PRELUDE + "ProcessExit.run(lambda: print('done'))")
+        self.assertEqual((rc, out.strip()), (0, "done"))
+
+    def test_work_that_raises_leaves_one_and_says_why(self):
+        rc, out = _child(
+            _PRELUDE + "sys.stderr = sys.stdout\n"
+            "def main():\n    raise ValueError('no such scene')\n"
+            "ProcessExit.run(main)\nprint('never')"
+        )
+        self.assertEqual(rc, 1)
+        self.assertIn("ValueError: no such scene", out)
+        self.assertNotIn("never", out)
+
+
 class TestHardExitFlushes(unittest.TestCase):
     """Buffered output is flushed before the process dies.
 

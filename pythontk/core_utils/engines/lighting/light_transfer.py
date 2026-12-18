@@ -3,37 +3,45 @@
 """The hand-off manifest's ``lights`` section (:attr:`HandoffManifest.LIGHTS
 <pythontk.HandoffManifest.LIGHTS>`), from manifest version 5.
 
-One entry per light the sending host's read adapter states:
-
-- ``path``: the light's node in the carrier, root to node, each name spelled
-  as the route's exporter writes it (a list, so no separator is ever read
-  into a name). Keyed by path, two lights sharing a leaf name under
-  different parents stay apart.
-- ``light``: its :class:`~pythontk.LightStatement`, in UsdLux's terms and
-  meters. The receiving host's build adapter makes the node this light,
-  whatever the importer made of it.
-- ``hidden``: ``True`` only, for a light that contributes nothing (hidden,
-  or at intensity 0): the caller decides (a bake skips it, a scene transfer
-  carries it).
-- ``aim``, ``right``, ``axis_up``: only on a route whose carrier loses the
-  node's rotation (the FBX route: the exporter reconciles a light's axis,
-  measured): the light's -Z and local X in the sender's world axes, each
-  three finite numbers, and which of them is up, ``"Y"`` or ``"Z"``.
-- ``samples``: only for an input the host animates, ``{key: [[time, value],
-  ...]}`` in the statement's units; a writer converts each sample as it
-  converts the key's value.
-
-Both hosts' bridges write and read this section through this class alone, so
+One entry (:class:`LightEntry`) per light the sending host's read adapter
+states. Both hosts' bridges write and read this section through this class alone, so
 the entry is declared once. Placement is the carrier node's; a light's world
 setting (a sky dome) is the ``world`` section's.
 """
 
-import math
+from dataclasses import dataclass
 from typing import Any, Dict, Hashable, Iterable, List, Mapping, NamedTuple, Optional, Sequence, Tuple
 
 from pythontk.core_utils.engines.lighting.light_statement import LightStatement
+from pythontk.core_utils.schema_spec import SchemaSpec
 
-__all__ = ["LightTransfer", "LightMatch"]
+__all__ = ["LightTransfer", "LightMatch", "LightEntry"]
+
+_field = SchemaSpec.spec_field
+
+
+@dataclass
+class LightEntry(SchemaSpec):
+    """One light of the ``lights`` section."""
+
+    TYPED = True
+
+    path: List[str] = _field(
+        help="The light's node in the carrier, root to node, each name as the route's exporter writes it. A list, so "
+        "no separator is read into a name, and two lights of one name under different parents stay apart.",
+        required=True,
+    )
+    light: LightStatement = _field(
+        help="What it is: the receiving host makes the node this light, whatever its importer made of it.",
+        required=True,
+    )
+    hidden: bool = _field(
+        help="True only, for a light that contributes nothing (hidden, or at intensity 0): a bake skips it, a scene "
+        "transfer carries it."
+    )
+    samples: Dict[str, List[Tuple[float, Any]]] = _field(
+        help="``[time, value]`` of each input the host animates, by the statement's key, in its units."
+    )
 
 
 class LightMatch(NamedTuple):
@@ -53,43 +61,12 @@ class LightTransfer(object):
     PATH = "path"
     LIGHT = "light"
     HIDDEN = "hidden"
-    AIM = "aim"
-    RIGHT = "right"
-    AXIS_UP = "axis_up"
     SAMPLES = "samples"
-    #: The up axes an entry's ``axis_up`` names.
-    AXES_UP = ("Y", "Z")
 
     @staticmethod
     def spelled(path: Iterable[str]) -> str:
         """*path* as one name for a notice: its names joined by ``|``."""
         return "|".join(str(name) for name in path)
-
-    @classmethod
-    def _placement_problems(cls, entry: Mapping[str, Any]) -> List[str]:
-        """What is wrong with *entry*'s placement aids, each as a phrase: an
-        ``aim`` or ``right`` that is not three finite numbers, an ``axis_up``
-        that is not one of :attr:`AXES_UP`. Empty where each is absent or right."""
-        problems = []
-        for key in (cls.AIM, cls.RIGHT):
-            if key not in entry:
-                continue
-            value = entry[key]
-            if not (
-                isinstance(value, (list, tuple))
-                and len(value) == 3
-                and all(
-                    isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
-                    for v in value
-                )
-            ):
-                problems.append(f"its {key} {value!r} is not three finite numbers")
-        if cls.AXIS_UP in entry and entry[cls.AXIS_UP] not in cls.AXES_UP:
-            problems.append(
-                f"its {cls.AXIS_UP} {entry[cls.AXIS_UP]!r} is not "
-                + " or ".join(repr(a) for a in cls.AXES_UP)
-            )
-        return problems
 
     @classmethod
     def entry(
@@ -98,9 +75,6 @@ class LightTransfer(object):
         light: Mapping[str, Any],
         *,
         hidden: bool = False,
-        aim: Optional[Sequence[float]] = None,
-        right: Optional[Sequence[float]] = None,
-        axis_up: Optional[str] = None,
         samples: Optional[Mapping[str, Sequence[Sequence[Any]]]] = None,
     ) -> Dict[str, Any]:
         """One light's entry.
@@ -109,13 +83,11 @@ class LightTransfer(object):
             path: The node's path in the carrier, root to node, as the route's exporter spells it.
             light: Its statement (:class:`~pythontk.LightStatement`).
             hidden: It contributes nothing.
-            aim, right, axis_up: Where the carrier loses the node's rotation (module docstring).
             samples: An animated input's ``[time, value]`` pairs by key, in the statement's units.
 
         Raises:
-            ValueError: The path is empty, the statement does not validate, or
-                a placement aid is not what the reader reads
-                (:meth:`_placement_problems`), each named by its path.
+            ValueError: The path is empty, or the statement does not validate, named by
+                its path.
         """
         names = [str(name) for name in path]
         if not names:
@@ -128,17 +100,6 @@ class LightTransfer(object):
         out: Dict[str, Any] = {cls.PATH: names, cls.LIGHT: dict(light)}
         if hidden:
             out[cls.HIDDEN] = True
-        for key, value in ((cls.AIM, aim), (cls.RIGHT, right)):
-            if value is not None:
-                try:  # a host's vector type, or numbers of any width
-                    out[key] = [float(v) for v in value]
-                except (TypeError, ValueError):
-                    out[key] = value  # named below
-        if axis_up is not None:
-            out[cls.AXIS_UP] = axis_up
-        problems = cls._placement_problems(out)
-        if problems:
-            raise ValueError(f"The light {cls.spelled(names)}: " + "; ".join(problems) + ".")
         if samples:
             out[cls.SAMPLES] = {
                 str(key): [
@@ -152,8 +113,7 @@ class LightTransfer(object):
     @classmethod
     def read(cls, source: Any) -> Tuple[List[Dict[str, Any]], List[str]]:
         """The entries of *source* (a manifest, or the section itself) that hold a
-        path, a valid statement and placement aids the reader reads
-        (:meth:`_placement_problems`), and a notice naming each one that does not.
+        path and a valid statement, and a notice naming each one that does not.
 
         Returns:
             tuple: ``(entries, notices)``.
@@ -178,12 +138,6 @@ class LightTransfer(object):
                     f"The light {cls.spelled(path)} is no light statement ("
                     + "; ".join(checked.errors)
                     + "); it was not built."
-                )
-                continue
-            problems = cls._placement_problems(raw)
-            if problems:
-                notices.append(
-                    f"The light {cls.spelled(path)}: " + "; ".join(problems) + "; it was not built."
                 )
                 continue
             entries.append(dict(raw))

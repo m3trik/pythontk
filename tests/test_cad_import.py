@@ -387,7 +387,18 @@ class TestContractBeforeTheBackend(unittest.TestCase):
             fh.write("not a neutral format")
         with self.assertRaises(ValueError) as caught:
             CadImport.convert(path)
-        self.assertIn(".step", str(caught.exception))
+        self.assertIn(CadImport.formats_label(), str(caught.exception))
+
+    def test_the_formats_it_reads_are_named_from_its_table(self):
+        """One table holds them: a format added to it is named wherever a front
+        end says what the tool reads."""
+        self.assertEqual(CadImport.formats_label(), "STEP (.step, .stp) and IGES (.iges, .igs)")
+        table = dict(CadImport.EXTENSIONS, **{".brep": "brep"})
+        with mock.patch.object(CadImport, "EXTENSIONS", table):
+            self.assertEqual(
+                CadImport.formats_label(),
+                "STEP (.step, .stp), IGES (.iges, .igs) and BREP (.brep)",
+            )
 
     def test_profiles_resolve_by_name_or_by_value(self):
         standard = CadImport.profile("standard")

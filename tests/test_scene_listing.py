@@ -273,6 +273,60 @@ class TestListingRows(BaseTestCase):
         )
         self.assertEqual(rows.paths, [self.files[0]])
 
+    def test_the_naming_filters_hold_the_foreign_scenes_too(self):
+        # One preset, two hosts: a .ma is native to one and foreign to the other,
+        # and the same Naming settings keep the same files either way.
+        modules = os.path.join(self.scenes, "modules")
+        hero = os.path.join(modules, "hero", "hero_module.blend")
+        room = os.path.join(modules, "room", "room_module.ma")
+        off_suffix = os.path.join(modules, "room", "room_module_v1.ma")
+        off_structure = os.path.join(self.scenes, "room_module.ma")
+        rows = ptk.SceneListing.rows(
+            [hero],
+            self.ws,
+            {".blend", ".ma"},
+            suffix="_module",
+            filter_suffix=True,
+            structure="{scenes}/modules/{name}",
+            foreign=[room, off_suffix, off_structure],
+            foreign_extensions={".ma", ".mb"},
+        )
+        self.assertEqual(rows.paths, [hero, room])
+        self.assertEqual(rows.filtered, 2)
+
+    def test_a_backup_or_a_bridge_bake_is_never_a_row(self):
+        # Numbered saves (autosave, incremental) and the bakes a bridge keeps in
+        # the project's cache: no filter needed, from either host's side.
+        hero_ma = os.path.join(self.scenes, "hero.ma")
+        hero_blend = os.path.join(self.scenes, "hero.blend")
+        autosave = os.path.join(self.ws, "autosave", "hero.0012.ma")
+        increment = os.path.join(
+            self.scenes, "incrementalSave", "hero.ma", "hero.0003.ma"
+        )
+        bakes = ptk.Workspace(self.ws).cache_dir(ptk.BakeCache.KIND)
+        ma_bake = os.path.join(bakes, "mtk_bake_cache_hero_1234abcd.ma")
+        blend_bake = os.path.join(bakes, "btk_bake_cache_hero_1234abcd.blend")
+        ma_native = ptk.SceneListing.rows(
+            [hero_ma, autosave, increment, ma_bake],
+            self.ws,
+            {".ma", ".blend"},
+            foreign=[hero_blend, blend_bake],
+            foreign_extensions={".blend"},
+        )
+        self.assertEqual(
+            (ma_native.paths, ma_native.filtered), ([hero_ma, hero_blend], 0)
+        )
+        ma_foreign = ptk.SceneListing.rows(
+            [hero_blend, blend_bake],
+            self.ws,
+            {".blend", ".ma"},
+            foreign=[hero_ma, autosave, increment, ma_bake],
+            foreign_extensions={".ma", ".mb"},
+        )
+        self.assertEqual(
+            (ma_foreign.paths, ma_foreign.filtered), ([hero_blend, hero_ma], 0)
+        )
+
 
 if __name__ == "__main__":
     unittest.main(exit=False)

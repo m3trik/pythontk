@@ -419,6 +419,16 @@ class AskedTest(unittest.TestCase):
                 MeshReduction.check_limit(wrong)
             self.assertIn("percent of the mesh's size", str(caught.exception))
 
+    def test_a_symmetry_is_an_object_axis_or_none(self):
+        self.assertEqual(MeshReduction.SYMMETRY_AXES, ("x", "y", "z"))
+        self.assertIsNone(MeshReduction.check_symmetry(None))
+        self.assertEqual(MeshReduction.check_symmetry("x"), "x")
+        self.assertEqual(MeshReduction.check_symmetry("Y"), "y")
+        for wrong in ("w", "xy", "", True, False, 0):
+            with self.assertRaises(ValueError, msg=wrong) as caught:
+                MeshReduction.check_symmetry(wrong)
+            self.assertIn("an object axis, x, y, z or None", str(caught.exception))
+
     def test_where_a_reduction_landed(self):
         self.assertEqual(MeshReduction.landing(1000, 1004, 4000), MeshReduction.AS_ASKED)
         self.assertEqual(MeshReduction.landing(1000, 1500, 4000), MeshReduction.SHORT, "over its target by more than the tolerance")

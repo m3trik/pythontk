@@ -1866,7 +1866,8 @@ class _FakeTransfer(object):
         return None
 
     def write_channels(self, node, records):
-        return 0
+        self.host.asked.append(("write_channels", node, records))
+        return 1
 
     def audio(self):
         return []
@@ -2399,6 +2400,26 @@ class TestTheHandOffOverAHost(_HostTest):
         self.assertTrue(landed.edit_ledger.owns_key("translateX", 10.0))
         self.assertEqual(landed.scene_fps, 30.0, "onto this scene's clock")
 
+    def test_a_section_without_shots_writes_no_store_where_there_was_none(self):
+        # A render effect's keys cross in the section (its channels) with no
+        # shot beside them: a scene with no shots gains no empty record.
+        saved = []
+
+        class Backend:
+            def load(self):
+                return None
+
+            def save(self, data):
+                saved.append(data)
+
+            def remove_callbacks(self):
+                pass
+
+        ShotStore.set_host(_FakeHost())
+        ShotStore._persistence = Backend()
+        ShotStore.apply_transfer({"store": {"shots": [], "markers": [], "gap": 10.0}})
+        self.assertEqual(saved, [])
+
     def test_apply_transfer_needs_a_section_and_a_host(self):
         ShotStore.set_host(_FakeHost())
         self.assertIsNone(ShotStore.apply_transfer({}))
@@ -2419,6 +2440,37 @@ class TestTheHandOffOverAHost(_HostTest):
         ctx = TransferContext(rename=lambda n: n.split(":")[-1])
         ShotStore.transfer_in(out, ctx)
         self.assertEqual(ShotStore._active.shots[0].objects, ["hero"])
+
+    def test_channels_land_alone_and_the_crossing_leaves_them(self):
+        # Bug: a rig built from a hand-off reads custom attributes the shots
+        # section keys (an expression driven by a keyed "spin"), and Blender's
+        # importer landed them only with the shots, after the rig was built and
+        # checked: the check judged the rig against a still attribute.
+        # Fixed: 2026-12-14; each importer keys them in their own stage
+        # (``HandoffManifest.LANDING`` "channels"), so the crossing never does.
+        from pythontk.core_utils.engines.scene_export.record_transfer import (
+            TransferContext,
+        )
+        from pythontk.core_utils.engines.shots.shot_transfer import ShotTransfer
+
+        host, _store = self._source()
+        section = ShotStore.export_transfer()
+        spin = {"value": 0.0, "keys": [[1.0, 0.0, "linear"], [11.0, 90.0, "linear"]]}
+        section[ShotTransfer.CHANNELS_KEY] = {"HERO": {"spin": spin}}
+        ShotStore.clear_active()
+
+        def written():
+            return [a[1:] for a in host.asked if a[0] == "write_channels"]
+
+        self.assertEqual(ShotStore.land_channels(section), 1)
+        self.assertEqual(written(), [("hero", {"spin": spin})])
+        ShotStore.transfer_in(section, TransferContext(rename=str.lower))
+        self.assertEqual(len(written()), 1, "landed once, by their own step")
+        self.assertEqual([s.name for s in ShotStore.active().shots], ["Intro"])
+
+    def test_land_channels_outside_a_host_lands_nothing(self):
+        ShotStore.set_host(_FakeHost(available=False))
+        self.assertEqual(ShotStore.land_channels({"channels": {"A": {}}}), 0)
 
     def test_a_carrier_merge_or_discard_reloads_the_store(self):
         _host, store = self._source()

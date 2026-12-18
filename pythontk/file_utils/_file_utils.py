@@ -8,7 +8,7 @@ import functools
 import traceback
 from collections.abc import Mapping
 from contextlib import contextmanager
-from typing import Any, Callable, Iterable, Union, List, Tuple, Optional
+from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple, Union
 
 # From this package:
 from pythontk.core_utils._core_utils import CoreUtils
@@ -144,6 +144,39 @@ class FileUtils(HelpMixin):
         except (OSError, ValueError, TypeError):
             spell = lambda p: os.path.normcase(os.path.abspath(str(p)))  # noqa: E731
             return spell(path_a) == spell(path_b)
+
+    @staticmethod
+    def copy_into(path: str, folder: str, copied: Optional[Dict[str, str]] = None) -> str:
+        """Copy the file *path* into *folder* under its own name; return the copy's path.
+
+        A file of that name already there with the same content is the copy
+        (:meth:`has_same_content`); one with other content keeps its name, and the
+        copy takes a free one (:meth:`unique_path`). *folder* is made where missing.
+
+        Parameters:
+            path (str): The file to copy.
+            folder (str): Where its copy goes.
+            copied (dict): What a batch has copied, ``{a file's real path: its copy}``,
+                read and added to: a file many of the batch's callers name is copied once.
+
+        Returns:
+            str: The copy's path.
+        """
+        import shutil
+
+        key = os.path.normcase(os.path.realpath(path))
+        target = copied.get(key) if copied is not None else None
+        if target is None:
+            os.makedirs(folder, exist_ok=True)
+            stem, ext = os.path.splitext(os.path.basename(path))
+            target = os.path.join(folder, stem + ext)
+            if os.path.isfile(target) and not FileUtils.has_same_content(path, target):
+                target = FileUtils.unique_path(folder, stem, ext, claims=os.listdir(folder))
+            if not os.path.isfile(target):
+                shutil.copy2(path, target)
+            if copied is not None:
+                copied[key] = target
+        return target
 
     @staticmethod
     def has_same_content(path_a: str, path_b: str) -> bool:

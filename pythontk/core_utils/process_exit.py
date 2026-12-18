@@ -69,6 +69,7 @@ is simply ``os._exit``.
 
 import os
 import sys
+import traceback
 from typing import Any, Callable, List, NoReturn, Tuple
 
 __all__ = ["ProcessExit"]
@@ -217,6 +218,26 @@ class ProcessExit(_ProcessExitInternal):
         _ProcessExitInternal._releases[:] = [
             r for r in _ProcessExitInternal._releases if r[0] != func
         ]
+
+    @staticmethod
+    def run(main: Callable[[], Any]) -> NoReturn:
+        """Call *main* and leave through :meth:`hard_exit`: the last line of a
+        script an application runs headless.  Status 0, or 1 with the traceback on
+        ``stderr`` when it raises: one application reports a failed script as 0 by
+        itself, another faults when it exits the ordinary way.
+
+        Parameters:
+            main: What the script does.
+
+        Returns:
+            Never returns.
+        """
+        try:
+            main()
+        except Exception:
+            traceback.print_exc()
+            ProcessExit.hard_exit(1)
+        ProcessExit.hard_exit(0)
 
     @staticmethod
     def hard_exit(code: int = 0) -> NoReturn:

@@ -2821,25 +2821,36 @@ class ShotStore(_ShotStoreInternal):
         self.update_shot(shot_id, objects=list(shot.objects) + added, metadata=meta)
         return added
 
+    #: Shot metadata of a scene that came over from another application:
+    #: ``{member: [the names of the members it stands for]}``, each as the hand-off
+    #: spelled it, where this application holds those only inside a node of its own
+    #: (Maya's joints: the bones of one armature in Blender); under ``""``, the
+    #: members nothing here holds.  ``ShotTransfer`` writes it, and turns it back
+    #: into the members on the way home.
+    STANDS_FOR = "stands_for"
+
     def _retagged(
         self, shot: ShotBlock, renames: Dict[str, str]
     ) -> Optional[Dict[str, Any]]:
-        """*shot*'s metadata with its :attr:`SYSTEM_MEMBERS` re-keyed through
-        *renames* (``{old: new}``), or ``None`` where none changes: a member
-        the system added stays the system's under its new name, where the
-        prune that follows a member edit dropped its old key."""
-        tagged = (shot.metadata or {}).get(self.SYSTEM_MEMBERS)
-        if not tagged:
-            return None
-        keys = {
-            self.member_key(old): self.member_key(new)
-            for old, new in renames.items()
-            if old in shot.objects
-        }
-        retagged = sorted({keys.get(k, k) for k in tagged})
-        if retagged == sorted(tagged):
-            return None
-        return {**shot.metadata, self.SYSTEM_MEMBERS: retagged}
+        """*shot*'s metadata with its :attr:`SYSTEM_MEMBERS` and
+        :attr:`STANDS_FOR` re-keyed through *renames* (``{old: new}``), or
+        ``None`` where none changes: a member the system added stays the
+        system's under its new name, where the prune that follows a member edit
+        dropped its old key, and one that stands for others goes on doing so."""
+        meta = dict(shot.metadata or {})
+        tagged, stood = meta.get(self.SYSTEM_MEMBERS), meta.get(self.STANDS_FOR)
+        if tagged:
+            keys = {
+                self.member_key(old): self.member_key(new)
+                for old, new in renames.items()
+                if old in shot.objects
+            }
+            meta[self.SYSTEM_MEMBERS] = sorted({keys.get(k, k) for k in tagged})
+        if stood:
+            meta[self.STANDS_FOR] = moved = {}
+            for member, names in stood.items():
+                moved.setdefault(renames.get(member, member), []).extend(names)
+        return None if meta == (shot.metadata or {}) else meta
 
     def system_members(self, shot: ShotBlock) -> set:
         """The :meth:`member_key` of every member of *shot* the shot system
@@ -4683,7 +4694,9 @@ class ShotStore(_ShotStoreInternal):
         frame_offset: float = 0.0,
         replace: bool = False,
         converted: Optional[Callable[[str], bool]] = None,
+        stand_in: Optional[Callable[[str], Optional[str]]] = None,
         ctx: Any = None,
+        channels: bool = True,
     ) -> Optional["ShotStore"]:
         """Rebuild the scene's shots from a hand-off ``shots`` section.
 
@@ -4694,7 +4707,8 @@ class ShotStore(_ShotStoreInternal):
         it whole, one with shots gains the incoming shots after its own, and a
         shot that arrives renamed is noted in *ctx*), persists the record and
         reloads the active store from it -- the path a scene open takes, so
-        every panel rebinds as it does then.
+        every panel rebinds as it does then. Where the scene holds no shot or
+        marker and none arrives, no record is written.
 
         Parameters:
             section: The manifest's ``shots`` section.
@@ -4707,8 +4721,13 @@ class ShotStore(_ShotStoreInternal):
                 through the Y-up / Z-up crossing, so its claims' Y and Z
                 channels are exchanged (``ShotTransfer.swap_up_axis``); the
                 consumers pass "is a root". Default: none was.
+            stand_in: The node a member that arrived inside another is listed by
+                (``ShotTransfer.decode``'s; a Maya joint's armature).
             ctx: The crossing's ``ptk.TransferContext``: gains a note per shot
                 that arrives renamed and the ``shot_id`` renumbering.
+            channels: Land the section's attribute keys too; ``False`` where
+                they land on their own (:meth:`land_channels`, a hand-off's
+                ``channels`` stage).
 
         Returns:
             The active store after the apply, or ``None`` outside a host.
@@ -4729,7 +4748,8 @@ class ShotStore(_ShotStoreInternal):
             scene_fps=store._scene_fps(),
             frame_offset=frame_offset,
             converted=converted,
-            write_channels=hooks.write_channels,
+            stand_in=stand_in,
+            write_channels=hooks.write_channels if channels else None,
             write_audio=hooks.write_audio,
         )
         merged = (
@@ -4737,12 +4757,54 @@ class ShotStore(_ShotStoreInternal):
             if replace
             else ShotTransfer.merge_record(store.to_dict(), decoded, ctx)
         )
+        if not replace and not (merged.get("shots") or merged.get("markers")):
+            # No shot here and none arrived (the section carried a render
+            # effect's keys, landed by the decode): no empty record is written.
+            return store
         if cls._persistence is None:
             cls.set_active(cls.from_dict(merged))
         else:
             cls._persistence.save(merged)
             cls.invalidate()
         return cls.active()
+
+    @classmethod
+    def land_channels(
+        cls,
+        section: Dict[str, Any],
+        *,
+        resolve: Optional[Callable[[str], Optional[str]]] = None,
+        frame_offset: float = 0.0,
+    ) -> int:
+        """Land a hand-off ``shots`` section's attribute keys alone
+        (``ShotTransfer.land_channels``), through the running host, on this
+        scene's clock; returns the objects landed (0 outside a host).
+
+        A hand-off's ``channels`` stage (``HandoffManifest.LANDING``): before
+        the rig, which may read a keyed attribute (an expression driven by a
+        control's "spin"), and the shots, which :meth:`transfer_in` lands
+        without them.
+
+        Parameters:
+            section: The manifest's ``shots`` section.
+            resolve: Carrier spelling -> imported node; default: the one scene
+                node of that name (:meth:`ShotTransferHost.resolve`).
+            frame_offset: The importer's frame shift (:meth:`apply_transfer`'s).
+        """
+        # Deferred: shot_transfer imports this module.
+        from pythontk.core_utils.engines.shots.shot_transfer import ShotTransfer
+
+        host = cls.running_host()
+        if not host.available() or not section:
+            return 0
+        hooks = host.transfer()
+        return ShotTransfer.land_channels(
+            section,
+            write_channels=hooks.write_channels,
+            resolve=resolve or hooks.resolve,
+            scene_fps=cls.active()._scene_fps(),
+            frame_offset=frame_offset,
+        )
 
     # ---- scene-record crossings (the hosts' ``DataNodes.OWNERS``) ----------
 
@@ -4756,13 +4818,17 @@ class ShotStore(_ShotStoreInternal):
     def transfer_in(cls, payload: Dict[str, Any], ctx: Any) -> None:
         """Land a received ``shots`` section: :meth:`apply_transfer`, names
         resolved through ``ctx.rename``, with the importer's ``converted`` /
-        ``frame_offset`` adapters."""
+        ``frame_offset`` / ``stand_in`` adapters. Its attribute keys are not landed here: the
+        importer keys them in their own stage, before its rig reads them
+        (:meth:`land_channels`; ``HandoffManifest.LANDING`` "channels")."""
         cls.apply_transfer(
             payload,
             resolve=ctx.rename,
             frame_offset=float(ctx.adapter("frame_offset", 0.0) or 0.0),
             converted=ctx.adapter("converted"),
+            stand_in=ctx.adapter("stand_in"),
             ctx=ctx,
+            channels=False,
         )
 
     @classmethod

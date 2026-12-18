@@ -822,7 +822,11 @@ class ShareTunnel(LoggingMixin, _ShareTunnelInternal):
         if not answer:
             raise cls.not_installed_error(provider, " and the download was declined")
         try:
-            return AppInstaller.ensure(spec["executable"], platforms=spec["managed"])
+            return AppInstaller.ensure(
+                spec["executable"],
+                platforms=spec["managed"],
+                progress_callback=AppInstaller.progress_of(prompt),
+            )
         except (LookupError, RuntimeError, OSError) as error:
             raise cls.not_installed_error(
                 provider, f", and the download failed ({error})"

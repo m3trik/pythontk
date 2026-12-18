@@ -30,11 +30,14 @@ of caveats always does.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, List, Optional, Set
 
 from pythontk.core_utils.engines.rig_graph.rig_capability import RigCapability
 from pythontk.core_utils.engines.rig_graph.rig_model import RigGraph, RigRecord
 from pythontk.core_utils.engines.rig_graph.rig_verify import RigVerify
+from pythontk.core_utils.schema_spec import SchemaSpec
+
+_field = SchemaSpec.spec_field
 
 #: What happened to a record, as a UI can render it.
 KINDS = ("native", "baked", "degraded", "diverged", "dropped", "cyclic", "failed")
@@ -62,6 +65,37 @@ class RigPlanRefused(RuntimeError):
 
 
 @dataclass
+class ReportData(SchemaSpec):
+    """A :class:`ReportEntry` as plain data."""
+
+    TYPED = True
+
+    kind: str = _field(help="What happened.", choices=KINDS, required=True)
+    severity: str = _field(help="How it reads.", choices=("info", "warn", "error"), required=True)
+    reason: str = _field(help="Why, in words.", required=True)
+    recoverable: bool = _field(help="Whether the motion survived.", required=True)
+    record: str = _field(help="The record it happened to.")
+    nodes: List[str] = _field(help="The nodes it touched.")
+    detail: Dict[str, Any] = _field(help="What the code that said it adds; for a person.")
+
+
+@dataclass
+class PlanData(SchemaSpec):
+    """A :class:`PlanResult` as plain data."""
+
+    TYPED = True
+
+    build: List[str] = _field(help="Record ids to build, in document order.", required=True)
+    bake: List[str] = _field(help="Node ids whose motion is baked instead.", required=True)
+    verify: Dict[str, Dict[str, Any]] = _field(
+        help="How each record its target cannot build exactly is measured, by record id: its policy's ``verify``, "
+        "and the fidelity the target grades it.",
+        required=True,
+    )
+    report: List[ReportData] = _field(help="What happened to each record.", required=True)
+
+
+@dataclass
 class ReportEntry:
     """One thing that happened to one record, and what it cost."""
 
@@ -82,7 +116,7 @@ class ReportEntry:
         return self.kind in ("baked", "degraded", "diverged", "cyclic")
 
     def to_dict(self) -> Dict[str, Any]:
-        """Plain-value form, as written to a manifest sidecar."""
+        """Plain-value form (:class:`ReportData`)."""
         out: Dict[str, Any] = {
             "kind": self.kind,
             "severity": self.severity,
@@ -135,7 +169,7 @@ class PlanResult:
         return [e for e in self.report if e.severity == severity]
 
     def to_dict(self) -> Dict[str, Any]:
-        """Plain-value form, as written beside the graph in a sidecar."""
+        """Plain-value form (:class:`PlanData`), as written beside the graph."""
         return {
             "build": self.build,
             "bake": self.bake,
@@ -231,7 +265,10 @@ class RigPlanner:
 
             buildable[record.id] = record
             entry = capability.op(record)
-            if entry is not None and entry.fidelity != "exact":
+            # A points record moves its node's points and never the node, whose
+            # place and turn are all the check measures: what moves the points
+            # is measured by its own records.
+            if entry is not None and entry.fidelity != "exact" and record.shape != "points":
                 # Never trust an approximate solver silently: what the record
                 # asked for becomes mandatory. `policy` has already fallen back
                 # to the graph's default, so there is nothing further to consult.
@@ -363,64 +400,21 @@ class RigPlanner:
     def _cyclic_nodes(graph: RigGraph) -> Set[str]:
         """Node ids inside a dependency cycle, found ONCE for the whole graph.
 
-        Tarjan's SCC, iterative so a deep rig cannot exhaust the stack. A
-        component of more than one node is a cycle; so is a self-edge. A cycle
-        the rigger MEANT still plays once baked — it is only frozen.
+        The strongly connected components of the graph's channel edges
+        (:meth:`RigGraph.iter_channel_edges`, ``MathUtils.strongly_connected``):
+        a cycle is one the channels close, so a piston's
+        ends aiming at each other are none. A component of more than one
+        channel is a cycle; so is a self-edge. A cycle the rigger MEANT still
+        plays once baked — it is only frozen.
 
         Returns:
             set: the node ids no record may drive procedurally.
         """
-        adjacency: Dict[str, List[str]] = {}
-        self_edges: Set[str] = set()
-        for source, target in graph.iter_edges():
-            if source == target:
-                self_edges.add(source)
-            adjacency.setdefault(source, []).append(target)
-            adjacency.setdefault(target, [])
+        from pythontk.math_utils._math_utils import MathUtils
 
-        index: Dict[str, int] = {}
-        low: Dict[str, int] = {}
-        on_stack: Set[str] = set()
-        stack: List[str] = []
-        counter = 0
-        cyclic: Set[str] = set(self_edges)
-
-        for root in adjacency:
-            if root in index:
-                continue
-            # (node, iterator over its successors) — an explicit call stack.
-            work: List[Tuple[str, int]] = [(root, 0)]
-            index[root] = low[root] = counter
-            counter += 1
-            stack.append(root)
-            on_stack.add(root)
-            while work:
-                node, position = work[-1]
-                successors = adjacency[node]
-                if position < len(successors):
-                    work[-1] = (node, position + 1)
-                    nxt = successors[position]
-                    if nxt not in index:
-                        index[nxt] = low[nxt] = counter
-                        counter += 1
-                        stack.append(nxt)
-                        on_stack.add(nxt)
-                        work.append((nxt, 0))
-                    elif nxt in on_stack:
-                        low[node] = min(low[node], index[nxt])
-                    continue
-                work.pop()
-                if work:
-                    parent = work[-1][0]
-                    low[parent] = min(low[parent], low[node])
-                if low[node] == index[node]:
-                    component: List[str] = []
-                    while True:
-                        member = stack.pop()
-                        on_stack.discard(member)
-                        component.append(member)
-                        if member == node:
-                            break
-                    if len(component) > 1:
-                        cyclic.update(component)
-        return cyclic
+        edges = list(graph.iter_channel_edges())
+        cyclic = {source for source, target in edges if source == target}
+        for component in MathUtils.strongly_connected(edges):
+            if len(component) > 1:
+                cyclic.update(component)
+        return {node_id for node_id, _channel in cyclic}

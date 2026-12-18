@@ -296,6 +296,69 @@ class TestJoined(UsdCase):
         self.assertEqual(stage.GetPrimAtPath("/hidden").GetTypeName(), "Mesh")
         self.assertEqual(UsdGeom.Imageable(stage.GetPrimAtPath("/hidden/child")).ComputeVisibility(), "inherited")
 
+    def circle(self, path, y=0.0, width=1.0):
+        """A shape prim as a host's USD writer writes a curve shape: a NurbsCurves of one curve, a constant width."""
+        curve = UsdGeom.NurbsCurves.Define(self.stage, path)
+        points = [(1.0, y, 0.0), (0.0, y, 1.0), (-1.0, y, 0.0), (0.0, y, -1.0)]
+        curve.CreatePointsAttr(points)
+        curve.CreateCurveVertexCountsAttr([4])
+        curve.CreateOrderAttr([2])
+        curve.CreateKnotsAttr([0.0, 0.0, 1.0, 2.0, 3.0, 3.0])
+        curve.CreateRangesAttr([Gf.Vec2d(0.0, 3.0)])
+        curve.CreateExtentAttr(UsdGeom.Curves.ComputeExtent(points, [width]))
+        curve.CreateWidthsAttr([width])
+        curve.SetWidthsInterpolation(UsdGeom.Tokens.constant)
+        return curve.GetPrim()
+
+    def test_an_objects_several_curves_read_as_one_prim_of_them_all(self):
+        """A rig's control drawn by several curves (a cube: twelve) is one prim per curve beside its children, and a
+        host landed one object per curve beside the one that moves: a click on the control picked one of its edges.
+        Fixed: 2026-12-14"""
+        self.xform("/ctl", to=(5.0, 0.0, 0.0))
+        shapes = [self.circle(f"/ctl/ctlShape{i or ''}", y=float(i)) for i in range(3)]
+        self.xform("/ctl/kid", at=(0.0, 1.0, 0.0))
+        self.xform("/lone")
+        lone = [self.circle(f"/lone/loneShape{i or ''}") for i in range(2)]
+        self.save()
+        ptk.UsdObjects.mark(self.path, [str(p.GetPath()) for p in shapes + lone])
+
+        stage = Usd.Stage.Open(ptk.UsdObjects.joined(self.path))
+        self.assertEqual(self.types(stage), {"/ctl": "NurbsCurves", "/ctl/kid": "Xform", "/lone": "NurbsCurves"})
+        ctl = UsdGeom.NurbsCurves(stage.GetPrimAtPath("/ctl"))
+        self.assertEqual(list(ctl.GetCurveVertexCountsAttr().Get()), [4, 4, 4])
+        self.assertEqual(list(ctl.GetOrderAttr().Get()), [2, 2, 2])
+        self.assertEqual(len(ctl.GetKnotsAttr().Get()), 18)
+        self.assertEqual(len(ctl.GetRangesAttr().Get()), 3)
+        self.assertEqual([p[1] for p in ctl.GetPointsAttr().Get()], [0.0] * 4 + [1.0] * 4 + [2.0] * 4)
+        self.assertEqual(list(ctl.GetWidthsAttr().Get()), [1.0])  # stated once for all
+        low, high = ctl.GetExtentAttr().Get()
+        self.assertEqual((low[1], high[1]), (-0.5, 2.5))
+        self.assertEqual(self.world(stage, "/ctl/kid", 10.0), (5.0, 1.0, 0.0))
+        self.assertEqual(len(UsdGeom.NurbsCurves(stage.GetPrimAtPath("/lone")).GetCurveVertexCountsAttr().Get()), 2)
+        # No one prim of the file is such an object's data.
+        self.assertEqual(ptk.UsdObjects.pairs(self.path), {})
+
+    def test_several_curves_that_one_prim_cannot_state_stay_apart(self):
+        self.xform("/kinds")
+        self.circle("/kinds/a")
+        UsdGeom.BasisCurves.Define(self.stage, "/kinds/b").CreateCurveVertexCountsAttr([2])
+        self.xform("/widths")
+        self.circle("/widths/a")
+        self.circle("/widths/b", width=2.0)  # a value stated once for all, and not alike
+        self.xform("/hides")
+        self.circle("/hides/a")
+        UsdGeom.Imageable(self.circle("/hides/b")).CreateVisibilityAttr().Set("invisible")
+        self.xform("/moves")
+        self.circle("/moves/a")
+        UsdGeom.NurbsCurves(self.circle("/moves/b")).GetPointsAttr().Set([(0.0, 0.0, 0.0)] * 4, 2.0)
+        self.xform("/bound")  # one prim binds one material
+        for name, material in (("a", "/mtl/red"), ("b", "/mtl/blue")):
+            UsdShade.MaterialBindingAPI.Apply(self.circle(f"/bound/{name}")).Bind(UsdShade.Material.Define(self.stage, material))
+        self.save()
+        groups = ("kinds", "widths", "hides", "moves", "bound")
+        ptk.UsdObjects.mark(self.path, [f"/{o}/{s}" for o in groups for s in "ab"])
+        self.assertIsNone(ptk.UsdObjects.joined(self.path, hidden=True))
+
     def test_an_object_written_as_a_skel_root_over_its_data_is_named_and_left_two(self):
         """UsdSkel applies blend shapes under a ``SkelRoot`` alone, so a host joins the two after its import."""
         from pxr import UsdSkel

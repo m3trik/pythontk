@@ -14,7 +14,7 @@ from __future__ import annotations
 
 from collections import Counter
 from math import sqrt
-from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 from pythontk.math_utils._math_utils import MathUtils
 
@@ -30,6 +30,10 @@ UNIT_METRES: Dict[str, float] = {
 #: a bar 100x looser than a centimeter-scaled one -- measured: a return leg
 #: passed 86 records at "1.0", and that 1.0 was one METER.
 VERIFY_TOLERANCE_M = 0.01
+#: How far out a node's axes are compared, in meters: a turn moves a point
+#: this far from the node's origin, so at :data:`VERIFY_TOLERANCE_M` a turn of
+#: 0.57 degrees (or a scale of 1%) is a miss, as a 1 cm move is.
+AXIS_REACH_M = 1.0
 
 
 class RigVerify:
@@ -45,6 +49,12 @@ class RigVerify:
 
     Units are whatever the caller sampled in; a tolerance is in the same unit
     (the graph's ``linear_unit``).
+
+    A node is measured as its frame where both sides sampled one: its origin,
+    and its turn since its first sampled frame as the points that turn moves
+    :data:`AXIS_REACH_M` out (:meth:`turn_gap`), so a node that only turns (a
+    wheel's spin) is measured, and a fixed turn between the two hosts' axes (a
+    bone's against its joint's) is not.
     """
 
     @staticmethod
@@ -83,45 +93,63 @@ class RigVerify:
         )
         return {"worst": worst, "rigid": rigid, "residual": residual, "count": n}
 
+    @staticmethod
+    def _inverse(axes: Sequence[Sequence[float]]) -> Optional[List[List[float]]]:
+        """The inverse of the 3x3 whose COLUMNS are *axes*, as rows; ``None``
+        where it is singular (a zero scale)."""
+        (a, d, g), (b, e, h), (c, f, i) = axes  # columns -> m[row][col]
+        det = a * (e * i - f * h) - b * (d * i - f * g) + c * (d * h - e * g)
+        if abs(det) < 1e-12:
+            return None
+        return [
+            [(e * i - f * h) / det, (c * h - b * i) / det, (b * f - c * e) / det],
+            [(f * g - d * i) / det, (a * i - c * g) / det, (c * d - a * f) / det],
+            [(d * h - e * g) / det, (b * g - a * h) / det, (a * e - b * d) / det],
+        ]
+
     @classmethod
-    def compare_frames(
+    def turn_gap(
         cls,
-        want: Mapping[Any, Sequence[Point]],
-        got: Mapping[Any, Sequence[Point]],
-    ) -> Dict[str, Any]:
-        """:meth:`compare` over every frame both sides sampled; the worst wins.
+        want_first: Sequence[Sequence[float]],
+        want_now: Sequence[Sequence[float]],
+        got_first: Sequence[Sequence[float]],
+        got_now: Sequence[Sequence[float]],
+        reach: float,
+    ) -> Optional[float]:
+        """How far apart two nodes' turns since a first frame are, *reach*
+        out: the largest distance between where each side's turn
+        (``A(now) A(first)^-1``, its axes as the columns of ``A``) carries the
+        tip of a world axis. A fixed turn between the two sides' axes cancels,
+        so the hosts' axis conventions (a bone's against its joint's) never
+        count; a scale counts as a turn does.
 
         Parameters:
-            want: ``{frame: points}`` ground truth.
-            got: ``{frame: points}`` from the rebuilt object.
+            want_first / want_now: The source's three world axes at its first
+                sampled frame and now, in the target's unit and up axis.
+            got_first / got_now: The target's, at the same frames.
+            reach: How far out the tips are, in the target's unit.
 
         Returns:
-            dict: ``worst`` / ``rigid`` / ``residual`` as the maximum over the
-                frames, plus ``per_frame`` (``{frame: worst}``) so a report can
-                say WHEN it diverged, not just that it did.
-
-        Raises:
-            ValueError: a frame sampled on one side only, or a point-count
-                mismatch on any frame (from :meth:`compare`).
+            float | None: The gap, in the target's unit; ``None`` where a first
+                frame's axes are degenerate.
         """
-        frames = sorted(want)
-        if frames != sorted(got):
-            raise ValueError(
-                f"frames differ: {sorted(want)} expected, {sorted(got)} sampled"
-            )
-        per_frame: Dict[Any, float] = {}
-        worst = rigid = residual = 0.0
-        for frame in frames:
-            m = cls.compare(want[frame], got[frame])
-            per_frame[frame] = m["worst"]
-            worst, rigid = max(worst, m["worst"]), max(rigid, m["rigid"])
-            residual = max(residual, m["residual"])
-        return {
-            "worst": worst,
-            "rigid": rigid,
-            "residual": residual,
-            "per_frame": per_frame,
-        }
+
+        def turn(first, now):
+            inverse = cls._inverse(first)
+            if inverse is None:
+                return None
+            # (A(now) A(first)^-1) e_k is A(now) times column k of the inverse.
+            return [
+                [sum(float(now[j][r]) * inverse[j][k] for j in range(3)) for r in range(3)]
+                for k in range(3)
+            ]
+
+        want, got = turn(want_first, want_now), turn(got_first, got_now)
+        if want is None or got is None:
+            return None
+        return reach * max(
+            sqrt(sum((want[k][r] - got[k][r]) ** 2 for r in range(3))) for k in range(3)
+        )
 
     @staticmethod
     def default_tolerance(unit: str) -> float:
@@ -215,9 +243,12 @@ class RigVerify:
         frame_offset: float = 0.0,
         remove: Callable[[str], Any],
         graph: Any = None,
+        axes: Optional[Mapping[str, Mapping[Any, Sequence[Sequence[float]]]]] = None,
+        sample_axes: Optional[Callable[[str, int], Optional[Sequence[Sequence[float]]]]] = None,
     ) -> List[str]:
-        """Section 9.4, once: measure every built record the plan wants verified
-        and demote the misses IN PLACE -- and, given the graph, take a missed
+        """Section 9.4, once: measure every built record the plan wants verified,
+        then demote the misses IN PLACE (each measured on the rig as built,
+        before any miss is taken back) -- and, given the graph, take a missed
         record's whole rig component back with it.
 
         The DCC contributes *sample*: the target's world position of a node id
@@ -240,6 +271,11 @@ class RigVerify:
                 (:meth:`RigGraph.components`) with a diverged or failed one is
                 taken back too (``cascaded``): a component is all-or-nothing,
                 because a rig with one baked link is a bake with clutter.
+            axes: ``{node id: {frame: [x axis, y axis, z axis]}}``, each node's
+                world axes as the SOURCE sampled them (the ``rig`` section's
+                ``verify_axes``); with *sample_axes* (the target's, at a
+                frame), each node's turn is measured too (:meth:`turn_gap`).
+                Either missing, places alone are compared.
 
         Returns:
             list: The record ids demoted (``diverged``, then ``cascaded``). A
@@ -249,6 +285,27 @@ class RigVerify:
                 saying it passed would be the one thing worse than a miss.
         """
         demoted: List[str] = []
+        missed: List[Tuple[str, List[str], Dict[str, Any], int, Optional[float]]] = []
+        reach = AXIS_REACH_M / UNIT_METRES.get(str(target_unit).lower(), 1.0)
+        nodes_of = {
+            record_id: next(
+                (
+                    e.get("nodes", [])
+                    for e in result.get("report", [])
+                    if e.get("record") == record_id
+                ),
+                [],
+            )
+            for record_id in result.get("verify", {})
+        }
+        read = cls._read_frame_major(
+            {n for nodes in nodes_of.values() for n in nodes},
+            samples,
+            axes or {},
+            sample,
+            sample_axes,
+            frame_offset,
+        )
         for record_id, policy in list(result.get("verify", {}).items()):
             tolerance = cls.convert_point(
                 (
@@ -265,25 +322,34 @@ class RigVerify:
                 target_unit,
                 target_up_axis,
             )[0]
-            nodes = next(
-                (
-                    e.get("nodes", [])
-                    for e in result.get("report", [])
-                    if e.get("record") == record_id
-                ),
-                [],
-            )
-            worst, compared = 0.0, 0
+            nodes = nodes_of[record_id]
+            worst, compared, turned = 0.0, 0, None
             for node_id in nodes:
-                for frame, want in (samples.get(node_id) or {}).items():
-                    got = sample(node_id, int(round(float(frame) + frame_offset)))
+                node_samples = samples.get(node_id) or {}
+                node_axes = (axes or {}).get(node_id) or {}
+                first = None  # (source axes, target axes) at its first frame
+                for frame in sorted(node_samples, key=float):
+                    at = int(round(float(frame) + frame_offset))
+                    got, got_axes = read.get((node_id, at), (None, None))
                     if got is None:
                         continue
                     expected = cls.convert_point(
-                        want, source_unit, source_up_axis, target_unit, target_up_axis
+                        node_samples[frame], source_unit, source_up_axis, target_unit, target_up_axis
                     )
                     worst = max(worst, cls.compare([expected], [tuple(got)])["worst"])
                     compared += 1
+                    want_axes = node_axes.get(frame)
+                    if not (want_axes and got_axes):
+                        continue
+                    want_axes = [
+                        cls.convert_point(v, source_unit, source_up_axis, target_unit, target_up_axis)
+                        for v in want_axes
+                    ]
+                    first = first or (want_axes, got_axes)
+                    gap = cls.turn_gap(first[0], want_axes, first[1], got_axes, reach)
+                    if gap is not None:
+                        turned = max(turned or 0.0, gap)
+                        worst = max(worst, gap)
             if not compared:
                 if any(samples.get(n) for n in nodes):
                     result.setdefault("report", []).append(
@@ -301,8 +367,11 @@ class RigVerify:
                     )
                 continue
             verdict = cls.verdict(abs(worst), abs(tolerance))
-            if verdict["passed"]:
-                continue
+            if not verdict["passed"]:
+                missed.append((record_id, nodes, verdict, compared, turned))
+        # Taken back only once every record is measured: a record measured
+        # after a miss's removal would read the rig with that part gone.
+        for record_id, nodes, verdict, compared, turned in missed:
             remove(record_id)
             demoted.append(record_id)
             result["built"] = [r for r in result.get("built", []) if r != record_id]
@@ -316,13 +385,49 @@ class RigVerify:
                     "record": record_id,
                     "nodes": list(nodes),
                     "reason": "verify",
-                    "detail": {**verdict, "unit": target_unit, "compared": compared},
+                    "detail": {
+                        **verdict,
+                        "unit": target_unit,
+                        "compared": compared,
+                        **({"turn": turned} if turned is not None else {}),
+                    },
                     "recoverable": True,
                 }
             )
         if graph is not None:
             demoted.extend(cls._cascade(graph, result, remove, set(demoted)))
         return demoted
+
+    @staticmethod
+    def _read_frame_major(
+        nodes: Iterable[str],
+        samples: Mapping[str, Mapping[Any, Sequence[float]]],
+        axes: Mapping[str, Mapping[Any, Sequence[Sequence[float]]]],
+        sample: Callable[[str, int], Optional[Sequence[float]]],
+        sample_axes: Optional[Callable[[str, int], Optional[Sequence[Sequence[float]]]]],
+        frame_offset: float,
+    ) -> Dict[Tuple[str, int], Tuple[Any, Any]]:
+        """Every target reading the check needs, ``{(node id, target frame):
+        (point, axes)}``, read a frame at a time: a host sampler re-evaluates
+        its scene when the frame changes, so each frame is visited once and
+        each node read once there, however many records share it."""
+        wanted: Dict[int, List[Tuple[str, bool]]] = {}
+        for node_id in sorted(nodes):
+            node_axes = axes.get(node_id) or {}
+            for frame in samples.get(node_id) or {}:
+                at = int(round(float(frame) + frame_offset))
+                wanted.setdefault(at, []).append(
+                    (node_id, bool(sample_axes and node_axes.get(frame)))
+                )
+        read: Dict[Tuple[str, int], Tuple[Any, Any]] = {}
+        for at in sorted(wanted):
+            for node_id, turns in wanted[at]:
+                if (node_id, at) in read:
+                    continue
+                point = sample(node_id, at)
+                turned = sample_axes(node_id, at) if turns and point is not None else None
+                read[(node_id, at)] = (point, turned)
+        return read
 
     @staticmethod
     def _cascade(

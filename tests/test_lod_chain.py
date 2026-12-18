@@ -280,12 +280,16 @@ class GoalsToAddTest(unittest.TestCase):
     def test_each_added_level_halves_the_level_above_it(self):
         self.assertEqual(
             LodChain.goals_to_add([8000, 4000], 2),
-            {"targets": [2000, 1000], "unit": "triangles", "deviation": None, "keep": 1},
+            {"targets": [2000, 1000], "unit": "triangles", "deviation": None, "part_deviation": None, "keep": 1},
         )
 
     def test_the_lowest_levels_deviation_holds_the_added_ones(self):
         self.assertEqual(LodChain.goals_to_add([8000, 4000], 1, [1.0, 2.0])["deviation"], 2.0)
         self.assertEqual(LodChain.goals_to_add([8000, 4000], 1, 1.5)["deviation"], 1.5)
+
+    def test_the_lowest_levels_part_deviation_holds_the_added_ones(self):
+        self.assertEqual(LodChain.goals_to_add([8000, 4000], 1, part_deviation=[4, 16])["part_deviation"], 16.0)
+        self.assertEqual(LodChain.goals_to_add([8000, 4000], 1, part_deviation=8)["part_deviation"], 8.0)
 
     def test_fewer_levels_than_asked_are_said(self):
         said = []
@@ -420,10 +424,13 @@ class GoalsTest(unittest.TestCase):
 
     def test_a_count_per_level_is_held_to_the_shape_limit(self):
         self.assertEqual(
-            LodChain.goals(4000, [50, 12.5]), [(2000, MeshReduction.SHAPE_LIMIT), (500, MeshReduction.SHAPE_LIMIT)]
+            LodChain.goals(4000, [50, 12.5]),
+            [(2000, MeshReduction.SHAPE_LIMIT, None), (500, MeshReduction.SHAPE_LIMIT, None)],
         )
-        self.assertEqual(LodChain.goals(40000, [5000], unit="triangles"), [(5000, MeshReduction.SHAPE_LIMIT)])
-        self.assertEqual(LodChain.goals(4000), [(count, MeshReduction.SHAPE_LIMIT) for count in LodChain.ladder(4000)])
+        self.assertEqual(LodChain.goals(40000, [5000], unit="triangles"), [(5000, MeshReduction.SHAPE_LIMIT, None)])
+        self.assertEqual(
+            LodChain.goals(4000), [(count, MeshReduction.SHAPE_LIMIT, None) for count in LodChain.ladder(4000)]
+        )
 
     def test_a_max_deviation_is_any_real_number(self):
         """A number that is no ``float`` (numpy's ``float32``) is one limit, not a list."""
@@ -432,24 +439,37 @@ class GoalsTest(unittest.TestCase):
         self.assertEqual(LodChain.check_deviation(Fraction(3, 2)), [1.5])
 
     def test_one_max_deviation_holds_every_level(self):
-        self.assertEqual(LodChain.goals(4000, [50, 12.5], deviation=1), [(2000, 1.0), (500, 1.0)])
-        self.assertEqual(LodChain.goals(4000, deviation=0.5), [(count, 0.5) for count in LodChain.ladder(4000)])
-
-    def test_a_max_deviation_per_level_and_the_last_stands_for_the_rest(self):
+        self.assertEqual(LodChain.goals(4000, [50, 12.5], deviation=1), [(2000, 1.0, None), (500, 1.0, None)])
         self.assertEqual(
-            LodChain.goals(40000, [50, 25, 12.5], deviation=[0.5, 1, 2]), [(20000, 0.5), (10000, 1.0), (5000, 2.0)]
+            LodChain.goals(4000, deviation=0.5), [(count, 0.5, None) for count in LodChain.ladder(4000)]
         )
-        self.assertEqual(LodChain.goals(40000, [50, 25, 12.5], deviation=[0.5, 1]), [(20000, 0.5), (10000, 1.0), (5000, 1.0)])
+
+    def test_a_max_deviation_per_level(self):
+        self.assertEqual(
+            LodChain.goals(40000, [50, 25, 12.5], deviation=[0.5, 1, 2]),
+            [(20000, 0.5, None), (10000, 1.0, None), (5000, 2.0, None)],
+        )
+
+    def test_max_deviations_are_one_or_one_per_level(self):
+        """Fewer than the levels is no list a level can be read from: the
+        field is out of step with the targets, and says so."""
+        with self.assertRaises(ValueError) as caught:
+            LodChain.goals(40000, [50, 25, 12.5], deviation=[0.5, 1])
+        self.assertIn("2 max deviations for 3 levels", str(caught.exception))
 
     def test_a_level_keeps_the_max_deviation_stated_for_its_target(self):
         """A light mesh gets the lower targets only: each still held to the
         limit typed beside it, not the first's."""
-        self.assertEqual(LodChain.goals(3000, [5000, 1000], unit="triangles", deviation=[0.5, 2]), [(1000, 2.0)])
-        self.assertEqual(LodChain.goals(200, [50, 25, 12.5], deviation=[0.5, 1, 2], floor=64), [(100, 0.5)])
+        self.assertEqual(
+            LodChain.goals(3000, [5000, 1000], unit="triangles", deviation=[0.5, 2]), [(1000, 2.0, None)]
+        )
+        self.assertEqual(
+            LodChain.goals(200, [50, 25, 12.5], deviation=[0.5, 1, 2], floor=64), [(100, 0.5, None)]
+        )
 
     def test_no_max_deviation_holds_no_level(self):
-        self.assertEqual(LodChain.goals(4000, [50, 12.5], deviation=None), [(2000, None), (500, None)])
-        self.assertEqual(LodChain.goals(4000, [50, 12.5], deviation=[]), [(2000, None), (500, None)])
+        self.assertEqual(LodChain.goals(4000, [50, 12.5], deviation=None), [(2000, None, None), (500, None, None)])
+        self.assertEqual(LodChain.goals(4000, [50, 12.5], deviation=[]), [(2000, None, None), (500, None, None)])
 
     def test_more_max_deviations_than_levels_is_refused(self):
         with self.assertRaises(ValueError) as caught:
@@ -460,9 +480,10 @@ class GoalsTest(unittest.TestCase):
 
     def test_with_no_target_each_max_deviation_asks_for_the_lightest_that_holds(self):
         self.assertEqual(
-            LodChain.goals(4000, LodChain.LIGHTEST, deviation=[0.5, 1, 2]), [(None, 0.5), (None, 1.0), (None, 2.0)]
+            LodChain.goals(4000, LodChain.LIGHTEST, deviation=[0.5, 1, 2]),
+            [(None, 0.5, None), (None, 1.0, None), (None, 2.0, None)],
         )
-        self.assertEqual(LodChain.goals(4000, LodChain.LIGHTEST), [(None, MeshReduction.SHAPE_LIMIT)])
+        self.assertEqual(LodChain.goals(4000, LodChain.LIGHTEST), [(None, MeshReduction.SHAPE_LIMIT, None)])
 
     def test_the_lightest_needs_a_max_deviation_and_each_higher_than_the_last(self):
         for deviation in (None, [], [1, 1], [0.5, 2, 2]):
@@ -501,6 +522,105 @@ class GoalsTest(unittest.TestCase):
         ):
             with self.assertRaises(ValueError, msg=(values, unit, deviation)):
                 LodChain.check_goals(values, unit, deviation)
+
+
+class PartDeviationTest(unittest.TestCase):
+    """``part_deviation``: how far a small part may stray before a level is
+    left without it, one value for every level or one per level, riding each
+    goal beside its max deviation."""
+
+    def test_one_part_deviation_or_one_per_level_each_above_zero(self):
+        self.assertEqual(LodChain.check_part_deviation(8), [8.0])
+        self.assertEqual(LodChain.check_part_deviation([4, 8, 16]), [4.0, 8.0, 16.0])
+        self.assertEqual(LodChain.check_part_deviation([16, 4]), [16.0, 4.0])  # any order: a level's own
+        self.assertIsNone(LodChain.check_part_deviation(None))
+        self.assertIsNone(LodChain.check_part_deviation([]))
+        for values in ([0], [-1], [float("nan")], ["wide"], [8] * LodChain.MAX_LEVELS):
+            with self.assertRaises(ValueError, msg=values):
+                LodChain.check_part_deviation(values)
+
+    def test_one_part_deviation_holds_every_level(self):
+        self.assertEqual(
+            LodChain.goals(40000, [50, 25], deviation=1, part_deviation=8), [(20000, 1.0, 8.0), (10000, 1.0, 8.0)]
+        )
+
+    def test_a_part_deviation_per_level(self):
+        self.assertEqual(
+            LodChain.goals(40000, [50, 25], deviation=1, part_deviation=[4, 16]),
+            [(20000, 1.0, 4.0), (10000, 1.0, 16.0)],
+        )
+        self.assertEqual(
+            LodChain.goals(4000, LodChain.LIGHTEST, deviation=[0.5, 2], part_deviation=[4, 16]),
+            [(None, 0.5, 4.0), (None, 2.0, 16.0)],
+        )
+
+    def test_a_level_keeps_the_part_deviation_stated_for_its_target(self):
+        self.assertEqual(
+            LodChain.goals(3000, [5000, 1000], unit="triangles", deviation=[0.5, 2], part_deviation=[4, 16]),
+            [(1000, 2.0, 16.0)],
+        )
+
+    def test_part_deviations_are_one_or_one_per_level(self):
+        for part_deviation in ([4, 8], [4, 8, 16, 32]):
+            with self.assertRaises(ValueError, msg=part_deviation) as caught:
+                LodChain.goals(40000, [50, 25, 12.5], part_deviation=part_deviation)
+            self.assertIn(f"{len(part_deviation)} part deviations for 3 levels", str(caught.exception))
+        with self.assertRaises(ValueError):
+            LodChain.check_goals([50, 25, 12.5], "percent", 2, part_deviation=[4, 8])
+
+
+class TypedFormTest(unittest.TestCase):
+    """``typed_rules`` and ``typed_goals``: a LOD request as three fields
+    hold it (Targets, Mesh Deviation, Part Deviation), each checked alone
+    and against the others, blaming the field that is out of step."""
+
+    def problems(self, targets="", deviation="", part_deviation=""):
+        return LodChain.typed_rules().problems(
+            {"targets": targets, "deviation": deviation, "part_deviation": part_deviation}
+        )
+
+    def test_fields_in_step_have_no_problem(self):
+        self.assertEqual(self.problems("50%, 25%", "1", "8"), {})
+        self.assertEqual(self.problems("50%, 25%", "1, 2", "4, 16"), {})
+        self.assertEqual(self.problems("", "0.5, 1, 2", "4, 8, 16"), {})
+        self.assertEqual(self.problems("5000, 1000", "", ""), {})
+
+    def test_a_deviation_list_out_of_step_with_the_targets_is_its_own_problem(self):
+        self.assertEqual(list(self.problems("50%, 25%", "1, 2, 3", "8")), ["deviation"])
+        self.assertEqual(list(self.problems("50%, 25%, 12%", "1, 2", "8")), ["deviation"])
+
+    def test_a_part_list_out_of_step_with_the_levels_is_its_own_problem(self):
+        self.assertEqual(list(self.problems("50%, 25%", "1", "4, 8, 16")), ["part_deviation"])
+        # No targets: each max deviation is a level.
+        self.assertEqual(list(self.problems("", "0.5, 1", "4, 8, 16")), ["part_deviation"])
+
+    def test_nothing_asked_marks_both_fields_that_could_ask(self):
+        problems = self.problems("", "", "8")
+        self.assertEqual(sorted(problems), ["deviation", "targets"])
+        self.assertIn("State a target or a mesh deviation", problems["targets"])
+
+    def test_a_field_that_is_wrong_alone_shows_only_its_own_problem(self):
+        self.assertEqual(list(self.problems("50%, x", "1, 2, 3", "8")), ["targets"])
+        self.assertEqual(list(self.problems("25%, 50%", "1", "8")), ["targets"])
+        self.assertEqual(list(self.problems("50%", "2, 1", "8")), ["deviation"])
+        self.assertEqual(list(self.problems("50%", "1", "0")), ["part_deviation"])
+
+    def test_with_no_targets_each_deviation_must_rise(self):
+        self.assertEqual(list(self.problems("", "1, 1", "")), ["deviation"])
+
+    def test_typed_goals_are_the_keywords_a_host_generates_with(self):
+        self.assertEqual(
+            LodChain.typed_goals("50%, 25%", "1", "4, 16"),
+            {"targets": [50.0, 25.0], "unit": "percent", "deviation": [1.0], "part_deviation": [4.0, 16.0]},
+        )
+        self.assertEqual(
+            LodChain.typed_goals("", "0.5, 2"),
+            {"targets": LodChain.LIGHTEST, "unit": "triangles", "deviation": [0.5, 2.0], "part_deviation": None},
+        )
+
+    def test_typed_goals_refuse_with_the_first_problem(self):
+        with self.assertRaisesRegex(ValueError, "3 max deviations for 2 levels"):
+            LodChain.typed_goals("50%, 25%", "1, 2, 3")
 
 
 class DescendTest(unittest.TestCase):
@@ -657,7 +777,7 @@ class DescendTest(unittest.TestCase):
         goals = LodChain.goals(20000, LodChain.LIGHTEST, deviation=[1.0, 2.0, 4.0])
         counts = self.descend(20000, goals, strays=lambda count: 10000.0 / count)
         self.assertEqual(len(counts), 3)
-        for count, (_, limit) in zip(counts, goals):
+        for count, (_, limit, _) in zip(counts, goals):
             self.assertLessEqual(10000.0 / count, limit)
             self.assertGreaterEqual(10000.0 / count, limit / (1.0 + MeshReduction.TARGET_TOLERANCE) ** 2, "and it is the lightest")
         trials = [sum(1 for level in self.measured if level["index"] == index) for index in (1, 2, 3)]
@@ -818,7 +938,7 @@ class DescendFinishTest(unittest.TestCase):
         parts made again): a near twin of LOD1's 5,000, so it is not kept,
         the chain ends there, and the 200 asked of LOD3 is not tried."""
         goals = LodChain.goals(20000, [5000, 1000, 200], unit="triangles")
-        kept = self.chain(goals, lambda level, index, limit: 4800 if index == 2 else None)
+        kept = self.chain(goals, lambda level, index, limit, part: 4800 if index == 2 else None)
         self.assertEqual([level["count"] for level in kept], [5000])
         self.assertEqual(self.discarded, [1000])
         self.assertEqual(
@@ -828,7 +948,7 @@ class DescendFinishTest(unittest.TestCase):
 
     def test_a_first_level_finished_as_heavy_as_lod0_is_no_level(self):
         goals = LodChain.goals(20000, [5000], unit="triangles")
-        kept = self.chain(goals, lambda level, index, limit: 19000)
+        kept = self.chain(goals, lambda level, index, limit, part: 19000)
         self.assertEqual((kept, self.discarded), ([], [5000]))
         self.assertEqual(
             self.said,
@@ -839,21 +959,23 @@ class DescendFinishTest(unittest.TestCase):
         """4,500 is lighter than 5,000 by more than the tolerance: a level,
         and the next is judged against it."""
         goals = LodChain.goals(20000, [5000, 1000, 200], unit="triangles")
-        kept = self.chain(goals, lambda level, index, limit: 4500 if index == 2 else None)
+        kept = self.chain(goals, lambda level, index, limit, part: 4500 if index == 2 else None)
         self.assertEqual([level["count"] for level in kept], [5000, 1000, 200])
         self.assertEqual((self.discarded, self.said), ([], []))
 
-    def test_each_level_kept_is_finished_once_with_its_number_and_limit(self):
-        goals = LodChain.goals(20000, [5000, 1000], unit="triangles", deviation=[1, 3])
-        kept = self.chain(goals, lambda level, index, limit: self.finished.append((level["count"], index, limit)))
+    def test_each_level_kept_is_finished_once_with_its_number_and_limits(self):
+        goals = LodChain.goals(20000, [5000, 1000], unit="triangles", deviation=[1, 3], part_deviation=[4, 16])
+        kept = self.chain(
+            goals, lambda level, index, limit, part: self.finished.append((level["count"], index, limit, part))
+        )
         self.assertEqual([level["count"] for level in kept], [5000, 1000])
-        self.assertEqual(self.finished, [(5000, 1, 1.0), (1000, 2, 3.0)])
+        self.assertEqual(self.finished, [(5000, 1, 1.0, 4.0), (1000, 2, 3.0, 16.0)])
 
     def test_a_level_made_lighter_is_the_level_above_at_its_new_count(self):
         """Finishing took LOD1 from 5,000 to 900 triangles: the 1,000 asked
         of LOD2 is no lighter than it, so it is no level."""
         goals = LodChain.goals(20000, [5000, 1000], unit="triangles")
-        kept = self.chain(goals, lambda level, index, limit: 900 if index == 1 else None)
+        kept = self.chain(goals, lambda level, index, limit, part: 900 if index == 1 else None)
         self.assertEqual([level["count"] for level in kept], [5000])
         self.assertEqual(len(self.said), 1)
         self.assertIn("ends at LOD1", self.said[0])

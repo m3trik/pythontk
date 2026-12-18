@@ -250,6 +250,53 @@ class TestStoredCopy(_Case):
         self.assertIn(SR.LIGHTMAPS.key, snap.failed)
 
 
+class TestAHandOffIntoAStoreThatHoldsNothing(_Case):
+    """A send leaves the scene as it found it. Measured 2026-12-15: every
+    keyed fixture of the transfer matrix kept the ``data_export`` node a send
+    made for its derived records (the timeline's rate, the lighting, the
+    note); the next send shipped it as content."""
+
+    class _Discarding(_Store):
+        @classmethod
+        def discard_if_empty(cls, scope):
+            if cls.channels(scope):
+                return False
+            return cls.data.pop(Scope(scope), None) is not None
+
+    SHOTS = {"fps": 24.0, "shots": []}
+
+    def _send(self, store):
+        snap = ExportSnapshot.assemble(
+            {SR.SHOTS: lambda ctx: SR.SHOTS.make(self.SHOTS)},
+            ExportContext(mode=ExportContext.HANDOFF),
+        )
+        snap.commit(store)
+        return snap
+
+    def test_its_records_ride_the_write_alone(self):
+        store = self._Discarding
+        snap = self._send(store)
+        self.assertEqual(SR.SHOTS.load(store)["fps"], 24.0, "the write ships them")
+        self.assertIsNotNone(SR.HANDOFF.load(store), "described")
+        snap.restore_scene_wide(store)
+        self.assertNotIn(Scope.DELIVERABLE, store.data, "the carrier it made goes")
+
+    def test_a_store_that_holds_a_record_keeps_the_refresh(self):
+        store = self._Discarding
+        SR.SHOTS.save(store, {"fps": 30.0, "shots": []})
+        snap = self._send(store)
+        self.assertEqual(snap.scene_wide, {})
+        snap.restore_scene_wide(store)
+        self.assertEqual(SR.SHOTS.load(store)["fps"], 24.0, "a hand-off refreshes what the scene holds")
+
+    def test_a_pipeline_write_keeps_its_records(self):
+        snap = ExportSnapshot.assemble(
+            {SR.SHOTS: lambda ctx: SR.SHOTS.make(self.SHOTS)}, ExportContext(mode=ExportContext.PIPELINE)
+        )
+        snap.commit(self._Discarding)
+        self.assertEqual(snap.scene_wide, {})
+
+
 class TestAStoreThatRefusesTheWrite(_Case):
     """A store that cannot write the scene's carrier without writing over
     another's (blendertk: a module's own-named ``data_export`` parented under

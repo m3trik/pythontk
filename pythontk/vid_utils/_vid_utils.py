@@ -16,6 +16,9 @@ logger = logging.getLogger(__name__)
 class VidUtils(HelpMixin):
     """ """
 
+    #: Where a person gets FFmpeg themselves, when the managed install cannot.
+    FFMPEG_PAGE = "https://ffmpeg.org/download.html"
+
     # Standard frame rate mappings
     FRAME_RATES = {
         "game": 15.0,
@@ -136,6 +139,7 @@ class VidUtils(HelpMixin):
                         "ffmpeg",
                         platforms=FFMPEG_PLATFORMS,
                         executable="ffmpeg",
+                        progress_callback=AppInstaller.progress_of(prompt),
                     )
                 except Exception as error:  # noqa: BLE001 -- reported, not hidden
                     # NOT swallowed. ``ensure`` raises on a checksum mismatch and
@@ -153,7 +157,8 @@ class VidUtils(HelpMixin):
             if not_installed:
                 message += f" It was not installed: {not_installed}."
             if install_error is not None:
-                message += f" The auto-install attempt failed: {install_error}"
+                message += f" The auto-install attempt failed: {install_error}."
+            message += f" Get it from {cls.FFMPEG_PAGE} and put it on PATH."
             raise FileNotFoundError(message)
         return None
 

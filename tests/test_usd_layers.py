@@ -278,6 +278,82 @@ class TestRedirected(unittest.TestCase):
 
 
 @unittest.skipUnless(_HAVE, "pxr is not importable (pythontk[usd])")
+class TestClock(unittest.TestCase):
+    """The time setup a stage states, read once for every application that imports one.
+    Added: 2026-12-17"""
+
+    def _stage(self, name, **said):
+        from pxr import Usd
+
+        stage = Usd.Stage.CreateNew(os.path.join(_out_dir("clock"), name))
+        for key, value in said.items():
+            stage.SetMetadata(key, value)
+        stage.GetRootLayer().Save()
+        return stage.GetRootLayer().realPath
+
+    def test_a_rate_and_a_range_are_read(self):
+        path = self._stage("timed.usda", timeCodesPerSecond=30.0, startTimeCode=1.0, endTimeCode=46.0)
+        self.assertEqual(UsdLayers.clock(path), {"fps": 30.0, "anim_start": 1.0, "anim_end": 46.0})
+
+    def test_a_rate_stated_as_frames_alone_is_the_rate(self):
+        """USD's own rule: a stage that states no time codes a second is read at its
+        frames a second."""
+        self.assertEqual(UsdLayers.clock(self._stage("frames.usda", framesPerSecond=25.0)), {"fps": 25.0})
+
+    def test_what_a_stage_does_not_state_is_left_out(self):
+        self.assertEqual(UsdLayers.clock(self._stage("bare.usda")), {})
+        ranged = self._stage("ranged.usda", startTimeCode=0.0, endTimeCode=10.0)
+        self.assertEqual(UsdLayers.clock(ranged), {"anim_start": 0.0, "anim_end": 10.0})
+
+    def test_a_rate_of_nothing_is_no_rate(self):
+        self.assertEqual(UsdLayers.clock(self._stage("still.usda", timeCodesPerSecond=0.0)), {})
+
+    def test_a_file_that_does_not_open_states_nothing(self):
+        self.assertEqual(UsdLayers.clock(os.path.join(_out_dir("clock"), "gone.usda")), {})
+
+
+class TestPaced(unittest.TestCase):
+    """A layer over a stage that tells it at another rate, each time the same second: for an
+    importer that keeps a stage's frame numbers. Added: 2026-12-17"""
+
+    def _stage(self, name, rate=30.0):
+        from pxr import Usd, UsdGeom
+
+        stage = Usd.Stage.CreateNew(os.path.join(_out_dir("paced"), name))
+        if rate:
+            stage.SetTimeCodesPerSecond(rate)
+            stage.SetStartTimeCode(0)
+            stage.SetEndTimeCode(46)
+        stage.SetDefaultPrim(UsdGeom.Xform.Define(stage, "/pole").GetPrim())
+        at = UsdGeom.Xform.Get(stage, "/pole").AddTranslateOp()
+        for frame, x in ((0, 0), (15, 8), (45, 2)):
+            at.Set((x, 0, 0), frame)
+        stage.GetRootLayer().customLayerData = {"note": "kept"}
+        stage.GetRootLayer().Save()
+        return stage.GetRootLayer().realPath
+
+    def test_each_time_is_the_same_second_and_the_file_stays_as_it_was(self):
+        from pxr import Usd
+
+        path = self._stage("thirty.usda")
+        before = open(path).read()
+        read = UsdLayers.paced(path, 24)
+        self.assertEqual(open(path).read(), before, "the file is read, never changed")
+        stage = Usd.Stage.Open(read)
+        self.assertEqual((stage.GetTimeCodesPerSecond(), stage.GetFramesPerSecond()), (24, 24))
+        self.assertEqual((stage.GetStartTimeCode(), stage.GetEndTimeCode()), (0, 37), "whole frames that hold the range")
+        at = stage.GetAttributeAtPath("/pole.xformOp:translate")
+        self.assertEqual(at.GetTimeSamples(), [0, 12, 36])
+        self.assertEqual([at.Get(t)[0] for t in (0, 12, 36)], [0, 8, 2])
+        self.assertEqual(str(stage.GetDefaultPrim().GetPath()), "/pole")
+        self.assertEqual(stage.GetRootLayer().customLayerData, {"note": "kept"})
+
+    def test_a_stage_already_at_the_rate_is_read_as_it_is(self):
+        self.assertIsNone(UsdLayers.paced(self._stage("same.usda"), 30))
+        self.assertIsNone(UsdLayers.paced(self._stage("unsaid.usda", rate=None), 24), "USD's own rate is 24")
+
+
+@unittest.skipUnless(_HAVE, "pxr is not importable (pythontk[usd])")
 class TestSkinningMethods(unittest.TestCase):
     def test_reads_the_authored_method_by_prim_path(self):
         from pxr import Usd, UsdGeom, UsdSkel
@@ -409,7 +485,7 @@ class TestDocument(unittest.TestCase):
             with self.subTest(name):
                 path = self._layer(name)
                 self.assertIsNone(UsdLayers.document(path, "transfer"))
-                data = {"scene": {"fps": 24.0}, "instances": []}
+                data = {"scene": {"fps": 24.0}, "empties": []}
                 UsdLayers.set_document(path, "transfer", data)
                 self.assertEqual(UsdLayers.document(path, "transfer"), data)
                 held = dict(Sdf.Layer.FindOrOpen(path).customLayerData)

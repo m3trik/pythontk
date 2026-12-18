@@ -21,13 +21,34 @@ Identity is the payload's prim path, so a record joins to a carrier prim -- and
 through it to a built object -- with no name matching, no namespace rewriting
 and no collision-suffix tolerance. A node's parent is its path's parent, so
 there is no second spelling of the hierarchy to keep consistent.
+
+The four shapes are :class:`~pythontk.SchemaSpec` payloads, as a material's
+graph is (``MaterialGraph``): the fields below ARE the saved document, and its
+JSON Schema and reference come from them. Each keeps its own ``from_dict`` /
+``to_dict``, which leave out what nobody stated; :meth:`RigGraph.problems`
+holds what a document must mean, beyond its shape.
 """
 
 from __future__ import annotations
 
 import ast
-from dataclasses import dataclass, field
-from typing import Any, Dict, Iterable, Iterator, List, Optional, Sequence, Tuple
+from dataclasses import dataclass
+from typing import (
+    Any,
+    ClassVar,
+    Dict,
+    Iterable,
+    Iterator,
+    List,
+    Optional,
+    Sequence,
+    Set,
+    Tuple,
+)
+
+from pythontk.core_utils.schema_spec import SchemaSpec
+
+_field = SchemaSpec.spec_field
 
 #: Bumped only when a SHAPE or the envelope changes meaning. Operators are
 #: additive and unversioned -- an unknown one is a planner outcome, not an error.
@@ -98,7 +119,7 @@ _EXPR_NODES = (
 
 
 @dataclass
-class RigPolicy:
+class RigPolicy(SchemaSpec):
     """What to do with one record when its target cannot build it.
 
     Carried at the envelope's top level as the graph's DEFAULT and on any record
@@ -108,17 +129,26 @@ class RigPolicy:
     would let it quietly relax the standard it is measured against.
     """
 
+    TYPED = True
+
     #: Every field is UNSET (None) until someone states it. That distinction is
     #: load-bearing: filling concrete defaults here would make a record that
     #: says nothing override the graph with a default it never asked for, and
-    #: the graph-level default would never apply to anything.
-    enabled: Optional[bool] = None
-    fallback: Optional[str] = None
+    #: the graph-level default would never apply to anything. Unset is left
+    #: out of the document, so each is typed plainly (nothing writes null).
+    enabled: bool = _field(help="Whether the record is built at all; unset: yes.", example=True)
+    fallback: str = _field(
+        help="What a record its target cannot build becomes: bake, drop or fail; unset: bake.",
+        example="bake",
+    )
     #: ``{"tolerance": float, "frames": [...]}`` -- measure the built result
     #: against ground truth and fall back on a miss. The planner ATTACHES this
     #: to any record whose op did not grade ``exact``, so an approximate
     #: solver is never trusted silently.
-    verify: Optional[Dict[str, Any]] = None
+    verify: Dict[str, Any] = _field(
+        help="Measure the built result against where it stood, and fall back on a miss: a tolerance and the frames.",
+        example={"tolerance": 0.01, "frames": [1, 10]},
+    )
 
     @classmethod
     def from_dict(cls, data: Optional[Dict[str, Any]]) -> "RigPolicy":
@@ -171,19 +201,26 @@ class RigPolicy:
 
 
 @dataclass
-class RigNode:
+class RigNode(SchemaSpec):
     """A node a record references. Not the whole scene -- only what is named,
     plus the ancestors those paths imply."""
 
-    id: str
-    path: str = ""
-    kind: str = "transform"
-    rest: Dict[str, Any] = field(default_factory=dict)
-    shape: Optional[Dict[str, Any]] = None
-    attrs: Dict[str, Any] = field(default_factory=dict)
-    locks: Dict[str, Any] = field(default_factory=dict)
-    labels: Dict[str, Any] = field(default_factory=dict)
-    tags: List[str] = field(default_factory=list)
+    TYPED = True
+
+    id: str = _field(
+        help="Its prim path in the payload (``/rig/ctrls/ctrl_L``): its identity, and its parent's by the path's parent.",
+        required=True,
+        example="/rig/ctrls/ctrl_L",
+        default="",
+    )
+    path: str = _field(help="Its path in the host it was read from.", default="")
+    kind: str = _field(help="What it is: transform, joint, mesh, curve, ...", example="transform", default="transform")
+    rest: Dict[str, Any] = _field(help="Where it rests, by channel.", default_factory=dict)
+    shape: Dict[str, Any] = _field(help="What a curve or a mesh the rig reads is made of (a curve's cvs and knots).")
+    attrs: Dict[str, Any] = _field(help="The custom attributes a record reads or writes, with their values.", default_factory=dict)
+    locks: Dict[str, Any] = _field(help="Its locked channels.", default_factory=dict)
+    labels: Dict[str, Any] = _field(help="A joint's side and type labels.", default_factory=dict)
+    tags: List[str] = _field(help="What it is to the rig (a control, a driver joint).", default_factory=list)
 
     @property
     def parent(self) -> Optional[str]:
@@ -218,20 +255,46 @@ class RigNode:
 
 
 @dataclass
-class RigRecord:
+class RigRecord(SchemaSpec):
     """One relationship: a target receives a value computed by an op from sources."""
 
-    id: str
-    shape: str
-    op: str
-    target: Any = None
-    sources: List[Dict[str, Any]] = field(default_factory=list)
-    params: Dict[str, Any] = field(default_factory=dict)
-    policy: RigPolicy = field(default_factory=RigPolicy)
+    TYPED = True
+
+    id: str = _field(help="Its name in the graph; unique in it.", required=True, example="aim1", default="")
+    shape: str = _field(
+        help="Which of the five shapes it is: transform, channel, points, order or opaque.",
+        required=True,
+        example="transform",
+        default="",
+    )
+    op: str = _field(
+        help="The operator, a registry key a target's capability names (aim, blend, expr, ...).",
+        required=True,
+        example="aim",
+        default="",
+    )
+    target: Any = _field(
+        help=(
+            "What it drives: a plug (``/n.translate.x``) for a channel, else ``{id}`` or "
+            "``{chain}`` with optional ``channels``, or the ``ids`` an opaque record freezes."
+        ),
+        example={"id": "/rig/arm"},
+    )
+    sources: List[Dict[str, Any]] = _field(
+        help="What it reads, each with its role: a node ``id`` (and ``to`` / ``space`` for a measure), or a ``plug``.",
+        default_factory=list,
+    )
+    params: Dict[str, Any] = _field(help="The operator's parameters; a value may be a ``{plug}``.", default_factory=dict)
+    policy: RigPolicy = _field(
+        help="Its own policy, over the graph's, field by field.", nested=RigPolicy, default_factory=RigPolicy
+    )
     #: Source-app nodes this record was read FROM, by name. Not used to
     #: resolve anything -- it exists so :meth:`RigGraph.coverage` can prove the
     #: extractor accounted for every driver it saw.
-    provenance: List[str] = field(default_factory=list)
+    provenance: List[str] = _field(
+        help="The source host's nodes it was read from, ``type:name``: how the graph proves it read every driver.",
+        default_factory=list,
+    )
 
     @property
     def key(self) -> str:
@@ -296,8 +359,11 @@ class RigRecord:
         """
         found: List[str] = []
         for source in self.sources:
-            if isinstance(source.get("id"), str):
-                found.append(source["id"])
+            # A measure source names more than one node: a distance's far end
+            # (`to`), the node an arc length is measured in (`space`).
+            for key in ("id", "to", "space"):
+                if isinstance(source.get(key), str):
+                    found.append(source[key])
             if isinstance(source.get("plug"), str):
                 found.append(RigGraph.split_plug(source["plug"])[0])
         for _, plug in self.plug_paths():
@@ -307,6 +373,45 @@ class RigRecord:
             seen.setdefault(node_id, None)
         return list(seen)
 
+    def writes(self) -> Set[str]:
+        """The channels this record writes on each node it drives: a plug's
+        attribute (``scale`` of ``/n.scale.y``), the target's ``channels``, or
+        :attr:`RigGraph.ALL` (the whole node) when it names none."""
+        target = self.target
+        if isinstance(target, str):
+            return {RigGraph.split_plug(target)[1].split(".")[0]}
+        if isinstance(target, dict) and target.get("channels"):
+            return {str(channel) for channel in target["channels"]}
+        return {RigGraph.ALL}
+
+    def reads(self) -> Dict[str, Set[str]]:
+        """``{node id: channels}`` this record reads of each node it reads: a
+        parameter's plug its attribute; a world POSITION (an aim's target, the object an
+        aim's up turns toward, a distance's two ends) its ``translate``, which
+        the node's own rotation and scale do not move; anything else
+        :attr:`RigGraph.ALL`, the whole node."""
+        found: Dict[str, Set[str]] = {}
+        up_kind = ((self.params or {}).get("up_ref") or {}).get("kind")
+        for source in self.sources:
+            if isinstance(source.get("plug"), str):
+                # Left out: a channel is told by its family here, so a joint
+                # whose Y scale reads its own X (a hose keeping its volume)
+                # would look like a loop. A true one fails its measurement.
+                continue
+            role = source.get("role")
+            position = source.get("measure") == "distance" or (
+                self.op == "aim"
+                and (role == "target" or (role == "up" and up_kind == "object"))
+            )
+            for key in ("id", "to", "space"):
+                if isinstance(source.get(key), str):
+                    channel = "translate" if position and key != "space" else RigGraph.ALL
+                    found.setdefault(source[key], set()).add(channel)
+        for _, plug in self.plug_paths():
+            node_id, attr = RigGraph.split_plug(plug)
+            found.setdefault(node_id, set()).add(attr.split(".")[0])
+        return found
+
     def node_ids(self) -> List[str]:
         """Every node id this record touches -- targets first, then sources --
         de-duplicated. What decides which rig COMPONENT it belongs to
@@ -315,6 +420,14 @@ class RigRecord:
         for node_id in self.target_ids() + self.source_ids():
             seen.setdefault(node_id, None)
         return list(seen)
+
+    def framed_ids(self) -> List[str]:
+        """The nodes whose axes this record is built on: every one it touches
+        (:meth:`node_ids`), but the one whose points it moves. Those follow
+        their binding, whatever frame their own node landed in."""
+        if self.shape != "points":
+            return self.node_ids()
+        return list(dict.fromkeys(self.source_ids()))
 
     def plug_paths(self) -> List[Tuple[str, str]]:
         """Every ``{"plug": ...}`` in this record, as ``(dotted path, plug)``.
@@ -347,14 +460,44 @@ class RigRecord:
 
 
 @dataclass
-class RigGraph:
+class RigCoverage(SchemaSpec):
+    """Whether every driver node the extractor saw is accounted for
+    (:meth:`RigGraph.coverage`)."""
+
+    TYPED = True
+
+    seen: int = _field(help="The driver nodes it saw; 0 where it took no census.", required=True)
+    accounted: int = _field(help="Those a record was read from.", required=True)
+    unaccounted: int = _field(help="Those none was.", required=True)
+    by_type: Dict[str, int] = _field(help="The unaccounted, by node type.", required=True)
+    uncensused: Dict[str, int] = _field(
+        help="Nodes a record was read from whose type the census never named, by type.", required=True
+    )
+
+
+@dataclass
+class RigGraph(SchemaSpec):
     """One scene's rig intent: what exists, and what drives what."""
 
-    version: int = SCHEMA_VERSION
-    source: Dict[str, Any] = field(default_factory=dict)
-    policy: RigPolicy = field(default_factory=RigPolicy)
-    nodes: List[RigNode] = field(default_factory=list)
-    records: List[RigRecord] = field(default_factory=list)
+    TYPED = True
+
+    version: int = _field(help="The schema version it speaks: 1.", example=SCHEMA_VERSION, default=SCHEMA_VERSION)
+    source: Dict[str, Any] = _field(
+        help="Where it was read: the host, and its ``census`` of driver nodes by type.", default_factory=dict
+    )
+    policy: RigPolicy = _field(help="The graph's default policy.", nested=RigPolicy, default_factory=RigPolicy)
+    nodes: List[RigNode] = _field(help="Each node a record names.", nested=[RigNode], default_factory=list)
+    records: List[RigRecord] = _field(help="What drives what.", nested=[RigRecord], default_factory=list)
+
+    #: A record's read or write of a whole node (:meth:`RigRecord.reads`,
+    #: :meth:`RigRecord.writes`), not of one channel.
+    ALL: ClassVar[str] = "*"
+    #: The channels :attr:`ALL` always covers.
+    TRANSFORM: ClassVar[Tuple[str, ...]] = ("translate", "rotate", "scale")
+    #: How a ``blend`` mixes two or more turned spaces (``params.interp``), in
+    #: the order a source app's index reads them: ``average``, the default, is
+    #: the normalized weighted sum of their quaternions, ``shortest`` a slerp.
+    BLEND_INTERPS: ClassVar[Tuple[str, ...]] = ("no_flip", "average", "shortest", "longest", "cache")
 
     # --- the document's vocabulary -------------------------------------------
     # Plug addressing and the expression grammar are stateless, so they are
@@ -511,7 +654,7 @@ class RigGraph:
         """
         return record.policy.merged(self.policy).resolved()
 
-    def validate(self) -> List[str]:
+    def problems(self) -> List[str]:
         """Check the envelope and the five shapes; return every failure found.
 
         Validates only what this schema OWNS: the version, record shapes,
@@ -624,13 +767,10 @@ class RigGraph:
         exists to catch.
 
         Returns:
-            dict: ``{"seen": int, "accounted": int, "unaccounted": int,
-                "by_type": {type: count_unaccounted},
-                "uncensused": {type: count}}``. ``seen`` is 0 when no census was
-                recorded, which itself means the graph cannot make this promise.
-                ``uncensused`` holds provenance for types the census never
-                mentioned -- an extractor contradicting itself, and a reason to
-                trust neither number.
+            dict: A :class:`RigCoverage`. ``seen`` is 0 when no census was
+                recorded, which itself means the graph cannot make this promise;
+                anything in ``uncensused`` is an extractor contradicting
+                itself, and a reason to trust neither number.
         """
         census: Dict[str, int] = dict(self.source.get("census") or {})
         seen_nodes: Dict[str, set] = {}
@@ -699,20 +839,40 @@ class RigGraph:
             groups.setdefault(find("rec:" + record.id), []).append(record.id)
         return list(groups.values())
 
-    def iter_edges(self) -> Iterator[Tuple[str, str]]:
-        """``(source node, target node)`` for every dependency a record creates.
+    def iter_channel_edges(
+        self,
+    ) -> Iterator[Tuple[Tuple[str, str], Tuple[str, str]]]:
+        """``((source, channel), (target, channel))`` for every dependency a
+        record creates: from what it reads of a node (:meth:`RigRecord.reads`)
+        to what it writes on each node it drives (:meth:`RigRecord.writes`).
 
-        The planner's cycle detection runs on these. ``order`` and ``opaque``
-        records create none -- one states sequence and the other states that
-        nothing is known.
+        The planner's cycle detection runs on these, so a cycle is one the
+        channels close: two ends that aim at each other (each reads the
+        other's position and writes its own rotation, a piston) are none.
+        :attr:`ALL` stands for every channel named on that node and the three
+        transform channels. ``order`` and ``opaque`` records create none.
 
         Yields:
-            tuple: ``(source_id, target_id)``.
+            tuple: ``((source_id, channel), (target_id, channel))``.
         """
-        for record in self.records:
-            if record.shape in ("order", "opaque"):
-                continue
+        records = [r for r in self.records if r.shape not in ("order", "opaque")]
+        named: Dict[str, Set[str]] = {}
+        for record in records:
+            for node_id in record.target_ids():
+                named.setdefault(node_id, set()).update(record.writes())
+            for node_id, channels in record.reads().items():
+                named.setdefault(node_id, set()).update(channels)
+
+        def expand(node_id: str, channels: Set[str]) -> Set[str]:
+            if self.ALL not in channels:
+                return channels
+            return (named.get(node_id, set()) | set(self.TRANSFORM)) - {self.ALL}
+
+        for record in records:
             targets = record.target_ids()
-            for source_id in record.source_ids():
-                for target_id in targets:
-                    yield (source_id, target_id)
+            writes = record.writes()
+            for source_id, reads in record.reads().items():
+                for read in expand(source_id, reads):
+                    for target_id in targets:
+                        for write in expand(target_id, writes):
+                            yield (source_id, read), (target_id, write)

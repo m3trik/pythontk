@@ -700,7 +700,7 @@ class _Lights:
         turns its values, never normalized (a rotation's tangent is no unit
         quaternion), and the spline between keys turns with them. Return the
         accessors the channels stopped reading."""
-        from pythontk.file_utils.mesh_convert._gltf2fbx import _mat_mul, _trs_matrix
+        from pythontk.file_utils.mesh_convert._gltf_scene import _Gltf
         from pythontk.file_utils.mesh_convert.glb.edit import GlbEdit
         from pythontk.math_utils.quaternion import Quaternion
 
@@ -723,9 +723,9 @@ class _Lights:
             if "matrix" in node:  # column-major, as glTF states it
                 matrix = [float(v) for v in node["matrix"]]
                 if under:
-                    matrix = _mat_mul(_trs_matrix((0.0, 0.0, 0.0), turn, (1.0, 1.0, 1.0)), matrix)
+                    matrix = _Gltf.mul(_Gltf.trs_matrix((0.0, 0.0, 0.0), turn, (1.0, 1.0, 1.0)), matrix)
                 if own:
-                    matrix = _mat_mul(matrix, _trs_matrix((0.0, 0.0, 0.0), back, (1.0, 1.0, 1.0)))
+                    matrix = _Gltf.mul(matrix, _Gltf.trs_matrix((0.0, 0.0, 0.0), back, (1.0, 1.0, 1.0)))
                 node["matrix"] = matrix
                 continue
             if under and "translation" in node:

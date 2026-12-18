@@ -13,13 +13,14 @@ template) stays with the caller.
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import os
 import re
 import subprocess
 import time
 from dataclasses import dataclass
-from typing import Callable, Optional, Sequence, Tuple
+from typing import Callable, Iterator, List, Optional, Sequence, Tuple
 
 from pythontk.core_utils.app_launcher import AppLauncher
 from pythontk.core_utils.cancel_scope import OperationCancelled
@@ -98,6 +99,39 @@ class ScriptRunner(_ScriptRunnerInternal):
         if found and len(found) > _SUMMARY_CHARS:
             found = found[: _SUMMARY_CHARS - 3].rstrip() + "..."
         return found
+
+    @staticmethod
+    @contextlib.contextmanager
+    def readable_failure(lead: str, log: logging.Logger) -> Iterator[None]:
+        """Around a run whose error a person is shown: a failed one raises
+        ``"<lead>: <reason>"``, one line, its full message going to *log*.
+
+        The message :meth:`run_script_to_artifact` raises carries the child's
+        output tail: right for a log, and thousands of characters of traceback
+        in the message box a panel shows it in.
+
+        Parameters:
+            lead: What could not be done, e.g. ``"Maya could not convert a.ma"``.
+            log: Where the full message goes, as a warning.
+
+        Raises:
+            RuntimeError: The one line, from the runner's error, whose
+                ``script_path``, ``output``, ``returncode`` and ``summary`` it
+                carries. Any error that is not the runner's passes as raised.
+        """
+        try:
+            yield
+        except RuntimeError as error:
+            if not hasattr(error, "output"):
+                raise
+            log.warning(str(error))
+            reason = error.summary or (
+                f"exit code {error.returncode}; its output is in the log"
+            )
+            concise = RuntimeError(f"{lead}: {reason}")
+            for name in ("script_path", "output", "returncode", "summary"):
+                setattr(concise, name, getattr(error, name))
+            raise concise from error
 
     @staticmethod
     def part_path(artifact: str) -> str:
@@ -273,6 +307,17 @@ class ScriptRunResult:
     output: str
     duration: float
     script_path: str
+
+    #: What a line of the child's that its caller should repeat opens with.
+    #: ``logging`` writes it, given the format ``"::%(levelname)s:: %(message)s"``.
+    WARNING = "::WARNING::"
+    @property
+    def warnings(self) -> List[str]:
+        """What the child warned of, for whoever asked for the run: the text of
+        each line opening with :attr:`WARNING`. A success says nothing else of
+        its output, so a loss only the child saw is lost again without it."""
+        lines = (line.strip() for line in self.output.splitlines())
+        return [line[len(self.WARNING) :].strip() for line in lines if line.startswith(self.WARNING)]
 
 
 class ProgressRelay:

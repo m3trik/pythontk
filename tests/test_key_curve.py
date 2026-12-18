@@ -41,6 +41,28 @@ class TestKeyCurveEvaluate(unittest.TestCase):
         for t, want in zip(at, ref):
             self.assertAlmostEqual(c.evaluate(t), float(want), places=6)
 
+    def test_many_times_read_at_once_as_one_by_one(self):
+        shapes = ("bezier", "linear", "step", "stepnext", "bezier", "bezier", "bezier")
+        keys = [
+            CurveKey(
+                10.0 * n,
+                math.sin(n) * 7,
+                in_handle=(-2.0 - n, 1.5),
+                out_handle=(2.0 + 3 * n, -4.0),  # the last ones reach past their span
+                interpolation=shape,
+                samples=[(44.0, 9.0), (47.0, -3.0)] if n == 4 else None,
+            )
+            for n, shape in enumerate(shapes)
+        ]
+        times = [-35.0, -0.5, 0.0, 3.3, 10.0, 17.25, 20.0, 29.999, 30.0, 34.0, 45.5, 52.0, 58.0, 60.0, 61.0, 133.7]
+        for weighted in (False, True):
+            for mode in ("constant", "linear", "cycle", "cycle_offset", "oscillate"):
+                curve = KeyCurve(keys, weighted=weighted, pre_infinity=mode, post_infinity=mode)
+                with self.subTest(weighted=weighted, mode=mode):
+                    for t, value in zip(times, curve.values_at(times)):
+                        self.assertAlmostEqual(value, curve.evaluate(t), places=9, msg=t)
+        self.assertEqual(list(KeyCurve([]).values_at([1.0, 2.0])), [0.0, 0.0])
+
     def test_keys_evaluate_to_their_values(self):
         c = _curve()
         self.assertEqual(c.evaluate(0.0), 0.0)
@@ -54,6 +76,26 @@ class TestKeyCurveEvaluate(unittest.TestCase):
         self.assertEqual(KeyCurve(keys("step")).evaluate(9.9), 0.0)
         self.assertEqual(KeyCurve(keys("stepnext")).evaluate(0.1), 4.0)
         self.assertEqual(KeyCurve(keys("stepnext")).evaluate(0.0), 0.0)
+
+    def test_a_read_on_a_long_curve_searches_its_keys(self):
+        """A read finds its span by a search on the keys, never a list of every
+        key's time: a bake keyed on every frame of a long shot read once a
+        frame had built that list each time (a production pull spent 90 of
+        its seconds there)."""
+        c = KeyCurve([CurveKey(float(f), float(f % 7), interpolation="linear") for f in range(2000)])
+
+        def listed(self):
+            raise AssertionError("a read listed every key's time")
+
+        original = KeyCurve.times
+        KeyCurve.times = listed
+        try:
+            self.assertAlmostEqual(c.evaluate(10.5), 3.5)
+            self.assertEqual(c.evaluate(1999.0), 1999 % 7)
+            self.assertFalse(c._holds_from(10.0))
+            self.assertTrue(c._holds_from(1999.0))
+        finally:
+            KeyCurve.times = original
 
     def test_a_sampled_span_is_drawn_through_its_samples(self):
         k0 = CurveKey(0.0, 0.0, interpolation="linear", samples=[(5.0, 8.0)])
@@ -89,6 +131,250 @@ class TestKeyCurveEvaluate(unittest.TestCase):
         )
         _p0, p1, p2, _p3 = reach.control_points(0)
         self.assertEqual((p1, p2), ((5.0, 1.0), (1.0, 1.0)), "together past: kept")
+
+
+class TestKeyCurveDocument(unittest.TestCase):
+    """A curve as plain data: what a hand-off carries where its file states
+    no keys (``HandoffManifest.KEYS``)."""
+
+    def _authored(self, weighted=False):
+        return KeyCurve(
+            [
+                CurveKey(1.0, 0.0, in_handle=(-1.0, 0.0), out_handle=(1.0, 2.0)),
+                CurveKey(7.0, 9.0, in_handle=(-2.0, -1.0), out_handle=(3.0, 4.0), broken=True),
+                CurveKey(12.0, 4.0, interpolation="step"),
+                CurveKey(20.0, 6.0, interpolation="linear"),
+                CurveKey(26.0, 2.0),
+            ],
+            weighted=weighted,
+            post_infinity="cycle",
+        )
+
+    def test_a_curve_crosses_as_plain_data_and_plays_the_same(self):
+        import json
+
+        for weighted in (False, True):
+            curve = self._authored(weighted)
+            document = json.loads(json.dumps(curve.to_dict()))
+            back = KeyCurve.from_dict(document)
+            for i in range(0, 90):
+                t = 0.5 + i * 0.37
+                self.assertAlmostEqual(back.evaluate(t), curve.evaluate(t), places=9, msg=(weighted, t))
+            self.assertEqual([k.broken for k in back.keys], [k.broken for k in curve.keys])
+            self.assertEqual(back.weighted, weighted)
+
+    def test_the_document_states_a_default_by_leaving_it_out(self):
+        plain = KeyCurve([CurveKey(0.0, 0.0), CurveKey(4.0, 1.0)], weighted=False).to_dict()
+        self.assertEqual(sorted(plain), ["in", "out", "times", "values"])
+        self.assertEqual(KeyCurve.from_dict(plain).weighted, False)
+        full = self._authored().to_dict()
+        self.assertEqual(full["interpolation"], ["bezier", "bezier", "step", "linear", "bezier"])
+        self.assertEqual(full["broken"], [1])
+        self.assertEqual(full["post"], "cycle")
+
+    def test_a_document_of_unequal_columns_is_refused(self):
+        with self.assertRaises(ValueError):
+            KeyCurve.from_dict({"times": [0, 1], "values": [0], "in": [[-1, 0]] * 2, "out": [[1, 0]] * 2})
+
+
+class TestKeyCurveMappedOnto(unittest.TestCase):
+    """How a curve arrived: the scale and offset that take it onto the values
+    an import landed (its units, an axis it swapped), measured."""
+
+    def test_a_value_held_at_zero_lands_at_zero(self):
+        """Bug (2026-12-15): the measured offset was a stray -1e-9 where the
+        source keys 0, so a telescope standing straight up at its first frame
+        aimed 11 degrees off in Blender (a degenerate aim takes any sign)."""
+        frames = [float(f) for f in range(19)]
+        noisy = [-0.01 * self.curve.evaluate(f) + (1e-9 if f % 2 else -1e-9) for f in frames]
+        scale, offset = self.curve.mapped_onto(frames, noisy)
+        self.assertEqual(offset, 0.0)
+        self.assertEqual(self.curve.with_values_mapped(scale, offset).keys[0].value, 0.0)
+        held = KeyCurve([CurveKey(0.0, 0.0), CurveKey(18.0, 0.0)])
+        self.assertEqual(held.mapped_onto(frames, [3e-9] * len(frames)), (0.0, 0.0))
+
+    def setUp(self):
+        self.curve = KeyCurve(
+            [
+                CurveKey(0.0, 0.0, out_handle=(1.0, 3.0)),
+                CurveKey(10.0, 20.0, in_handle=(-1.0, 0.0), out_handle=(1.0, 0.0)),
+                CurveKey(18.0, 5.0),
+            ],
+            weighted=False,
+        )
+        self.frames = [float(f) for f in range(0, 19)]
+
+    def test_units_and_a_swapped_axis_are_measured(self):
+        for scale, offset in ((0.01, 0.0), (-0.01, 2.5), (math.pi / 180.0, 0.0), (1.0, 0.0)):
+            values = [scale * self.curve.evaluate(t) + offset for t in self.frames]
+            got = self.curve.mapped_onto(self.frames, values)
+            self.assertIsNotNone(got, (scale, offset))
+            self.assertAlmostEqual(got[0], scale, places=9)
+            self.assertAlmostEqual(got[1], offset, places=9)
+
+    def test_values_no_scale_reproduces_are_none(self):
+        other = [0.01 * self.curve.evaluate(t) + (0.001 * t * t) for t in self.frames]
+        self.assertIsNone(self.curve.mapped_onto(self.frames, other))
+
+    def test_a_held_curve_maps_onto_held_values(self):
+        held = KeyCurve([CurveKey(0.0, 3.0), CurveKey(9.0, 3.0)], weighted=False)
+        self.assertEqual(held.mapped_onto([0.0, 4.0, 9.0], [0.5, 0.5, 0.5]), (0.0, 0.5))
+        self.assertIsNone(held.mapped_onto([0.0, 4.0, 9.0], [0.5, 0.7, 0.5]))
+
+    def test_the_mapped_curve_plays_the_landed_values(self):
+        """What a receiver writes where the measure holds: the keys, their
+        handles and their samples taken through the scale and offset."""
+        sampled = self.curve.copy()
+        sampled.keys[1].samples = [(12.0, 15.0), (14.0, 9.0)]
+        for curve in (self.curve, sampled, KeyCurve(self.curve.copy().keys, weighted=True)):
+            for scale, offset in ((0.01, 0.0), (-0.01, 2.5), (0.0, 0.5)):
+                mapped = curve.with_values_mapped(scale, offset)
+                for t in self.frames + [3.5, 11.25, 17.9]:
+                    self.assertAlmostEqual(
+                        mapped.evaluate(t), scale * curve.evaluate(t) + offset, places=9
+                    )
+                self.assertEqual(mapped.times(), curve.times())
+        self.assertEqual(self.curve.keys[1].value, 20.0)  # the source is unchanged
+
+
+    def test_a_moving_curve_never_maps_onto_held_values(self):
+        """Scale 0 would hold any curve at any value: a move the values do not
+        make is no landing of this curve."""
+        held = [0.25] * len(self.frames)
+        self.assertIsNone(self.curve.mapped_onto(self.frames, held))
+
+
+class TestKeyCurveFit(unittest.TestCase):
+    """Samples put back as the keys they were sampled from (``KeyCurve.fit``):
+    what a receiver writes where a landed channel is no one curve mapped."""
+
+    def setUp(self):
+        self.source = KeyCurve(
+            [
+                CurveKey(1.0, 0.0),
+                CurveKey(12.0, 0.0, interpolation="step"),
+                CurveKey(90.0, -6.5, in_handle=(-1.0, 1.5), out_handle=(1.0, -4.0), broken=True),
+                CurveKey(110.0, -3.0, in_handle=(-1.0, 0.25), out_handle=(1.0, 0.25), interpolation="linear"),
+                CurveKey(118.0, 2.0),
+            ],
+            weighted=False,
+        )
+        self.frames = [float(f) for f in range(1, 119)]
+        self.values = [0.01 * self.source.evaluate(t) for t in self.frames]
+
+    def test_samples_refit_at_their_keys_play_the_curve(self):
+        fitted = KeyCurve.fit(self.frames, self.values, self.source.times(), held=[12.0])
+        self.assertEqual(fitted.times(), self.source.times())
+        # The first span is flat: a line or a cubic, it plays the same.
+        self.assertEqual([k.interpolation for k in fitted.keys][1:4], ["step", "bezier", "linear"])
+        for t in self.frames + [5.5, 50.25, 89.5, 100.5, 117.5]:
+            self.assertAlmostEqual(fitted.evaluate(t), 0.01 * self.source.evaluate(t), places=6)
+
+    def test_a_span_no_cubic_holds_is_cut_within_the_bound(self):
+        frames = [float(f) for f in range(0, 101)]
+        values = [math.sin(f * 0.2) for f in frames]
+        fitted = KeyCurve.fit(frames, values, [0.0, 100.0], max_error=1e-3)
+        self.assertGreater(len(fitted), 2)
+        self.assertIn(0.0, fitted.times())
+        self.assertIn(100.0, fitted.times())
+        self.assertLessEqual(max(abs(fitted.evaluate(t) - v) for t, v in zip(frames, values)), 1e-3)
+
+    def test_a_held_key_steps_only_where_the_samples_hold(self):
+        """*held* is what the source says; a channel that moves there anyway
+        (a composed axis, a second motion) is fitted, never frozen."""
+        moving = [v + 0.05 * math.sin(t * 0.3) for t, v in zip(self.frames, self.values)]
+        fitted = KeyCurve.fit(self.frames, moving, self.source.times(), held=[12.0])
+        self.assertNotEqual(fitted.keys[fitted.index_at(12.0)].interpolation, "step")
+        self.assertLessEqual(
+            max(abs(fitted.evaluate(t) - v) for t, v in zip(self.frames, moving)), 1e-4
+        )
+
+    def test_a_key_between_samples_lands_on_the_nearest(self):
+        fitted = KeyCurve.fit(self.frames, self.values, [1.0, 12.4, 118.0])
+        self.assertIn(12.0, fitted.times())
+
+
+class TestKeyCurveLand(unittest.TestCase):
+    """One family's curves put back on what an import landed per frame."""
+
+    frames = [float(f) for f in range(0, 25)]
+
+    def setUp(self):
+        self.x = KeyCurve(
+            [
+                CurveKey(0.0, 0.0, in_handle=(-1.0, 0.0), out_handle=(4.0, 3.0)),
+                CurveKey(12.0, 5.0, in_handle=(-2.0, 1.0), out_handle=(3.0, -1.0), broken=True),
+                CurveKey(24.0, 1.0, in_handle=(-4.0, 0.0), out_handle=(1.0, 0.0)),
+            ]
+        )
+        self.y = KeyCurve([CurveKey(0.0, 2.0), CurveKey(6.0, 2.0, interpolation="step"), CurveKey(18.0, -3.0)])
+        self.written = {}
+
+    def write(self, index, curve):
+        self.written[index] = curve
+        return True
+
+    def played(self, curve, scale=1.0, offset=0.0):
+        return [scale * curve.evaluate(f) + offset for f in self.frames]
+
+    def test_each_channel_takes_the_curve_it_plays_axes_swapped_and_scaled(self):
+        """A unit change and an axis swap are measured, never assumed: the
+        channels land Y's and X's keys, tangents and step, mapped."""
+        channels = [
+            (0, True, self.frames, self.played(self.y, -0.01)),
+            (1, True, self.frames, self.played(self.x, 0.01)),
+        ]
+        self.assertEqual(KeyCurve.land([(0, self.x), (1, self.y)], channels, self.write), ["keys", "keys"])
+        self.assertEqual(self.written[0].times(), self.y.times())
+        self.assertEqual(self.written[0].keys[1].interpolation, "step")
+        self.assertAlmostEqual(self.written[1].evaluate(13.5), 0.01 * self.x.evaluate(13.5), places=9)
+        self.assertTrue(self.written[1].keys[1].broken)
+
+    def test_a_held_curve_lands_once_its_own_axis_first(self):
+        held = KeyCurve([CurveKey(0.0, 1.0), CurveKey(24.0, 1.0)])
+        still = [1.0] * len(self.frames)
+        channels = [(0, True, self.frames, still), (2, True, self.frames, still)]
+        self.assertEqual(KeyCurve.land([(2, held)], channels, self.write), ["", "keys"])
+
+    def test_a_composed_channel_that_holds_is_keyed_with_its_family(self):
+        """Bug (2026-12-15): a bone turned about one axis lands as a quaternion
+        whose two other parts hold; they kept the import's key per frame."""
+        landed = KeyCurve.land([(2, self.x)], [(1, False, self.frames, [0.5] * len(self.frames))], self.write)
+        self.assertEqual(landed, ["refit"])
+        self.assertEqual(self.written[0].times(), self.x.times())
+
+    def test_a_curve_still_within_32_bits_holds(self):
+        """Bug (2026-12-15): a file's still scale, stored 100 then 99.99999 (a
+        32-bit step), was taken for a curve that moves, so it landed on no
+        held channel and each kept the import's key per frame."""
+        noisy = [KeyCurve([CurveKey(0.0, 100.0), CurveKey(24.0, 100.0 - 1e-5)]) for _axis in range(3)]
+        still = [1.0 - 2e-7 * (f % 2) for f in range(len(self.frames))]
+        channels = [(axis, True, self.frames, still) for axis in range(3)]
+        landed = KeyCurve.land(list(enumerate(noisy)), channels, self.write)
+        self.assertEqual(landed, ["keys"] * 3)
+        self.assertEqual(self.written[1].times(), [0.0, 24.0])
+
+    def test_a_composed_channel_is_refit_at_the_familys_keys_stepping_where_all_step(self):
+        """No one curve plays a channel the import mixed from two: it is fit
+        at every key of the family, and steps only where all of them hold."""
+        a = KeyCurve(
+            [CurveKey(0.0, 0.0, out_handle=(1.0, 0.5)), CurveKey(12.0, 5.0, interpolation="step"), CurveKey(24.0, 1.0)],
+            weighted=False,
+        )
+        b = KeyCurve([CurveKey(0.0, 2.0), CurveKey(6.0, -1.0), CurveKey(12.0, 3.0, interpolation="step"), CurveKey(24.0, 0.0)], weighted=False)
+        mixed = [x + y for x, y in zip(self.played(a), self.played(b))]
+        landed = KeyCurve.land([(0, a), (1, b)], [(0, False, self.frames, mixed)], self.write)
+        self.assertEqual(landed, ["refit"])
+        fitted = self.written[0]
+        self.assertEqual(fitted.times(), [0.0, 6.0, 12.0, 24.0])
+        self.assertEqual([k.interpolation for k in fitted.keys][:3], ["bezier", "bezier", "step"])
+        self.assertTrue(all(abs(fitted.evaluate(f) - v) < 1e-6 for f, v in zip(self.frames, mixed)))
+
+    def test_a_curve_the_host_cannot_state_is_refit(self):
+        landed = KeyCurve.land(
+            [(0, self.x)], [(0, True, self.frames, self.played(self.x))], lambda i, c: c.weighted is False
+        )
+        self.assertEqual(landed, ["refit"])
 
 
 class TestKeyCurveInfinity(unittest.TestCase):
@@ -276,6 +562,24 @@ class TestKeyCurveEdits(unittest.TestCase):
     def test_a_handle_cannot_point_across_its_key(self):
         c = self._three().with_handle(1, "out", (-3.0, 1.0), unify=False)
         self.assertEqual(c.keys[1].out_handle, (0.0, 1.0))
+
+    def test_a_copy_is_whole_and_its_own(self):
+        source = KeyCurve(
+            [
+                CurveKey(1.0, 2.0, samples=[(2.0, 3.0), (3.0, 1.0)]),
+                CurveKey(5.0, 4.0, (-2.0, 1.0), (2.0, -1.0), "step", "auto", "flat", True, True, True),
+            ],
+            "node", "label", "#112233", False, "cycle", "linear",
+        )
+        twin = source.copy()
+        self.assertEqual(twin, source)
+        twin.keys[0].samples.append((4.0, 9.0))
+        twin.keys[1].value, twin.keys[1].out_handle = 9.0, (1.0, 1.0)
+        twin.keys.append(CurveKey(9.0, 0.0))
+        twin.label = "other"
+        self.assertEqual(source.keys[0].samples, [(2.0, 3.0), (3.0, 1.0)])
+        self.assertEqual((source.keys[1].value, source.keys[1].out_handle), (4.0, (2.0, -1.0)))
+        self.assertEqual((len(source.keys), source.label), (2, "label"))
 
     def test_infinity_edit(self):
         c = self._three().with_infinity(post="cycle")

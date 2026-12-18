@@ -96,7 +96,11 @@ class GltfValidator:
             return None
         try:
             return AppInstaller.ensure(
-                cls.TOOL_NAME, platforms=cls.PLATFORMS, executable=exe, version=cls.VERSION
+                cls.TOOL_NAME,
+                platforms=cls.PLATFORMS,
+                executable=exe,
+                version=cls.VERSION,
+                progress_callback=AppInstaller.progress_of(prompt),
             )
         except (RuntimeError, OSError, LookupError) as error:
             logger.warning("glTF Validator install failed: %s", error)

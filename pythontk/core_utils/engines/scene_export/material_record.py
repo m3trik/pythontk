@@ -1179,9 +1179,9 @@ class MaterialFamilies:
             material: One of a glTF 2.0 document's ``materials``.
             notes: Where a sentence goes, led by its channel or extension, for
                 what no value holds: a factor over its texture (a tint, a
-                metal, roughness or alpha factor other than 1), a lobe's
-                texture (no reader carries one), an extension; dropped when
-                ``None``.
+                metal, roughness or alpha factor other than 1), a texture's
+                tiling (no map of the record states one), a lobe's texture (no
+                reader carries one), an extension; dropped when ``None``.
         """
         pbr = material.get("pbrMetallicRoughness") or {}
         base = cls.as_floats(pbr.get("baseColorFactor"), 4, 1.0)
@@ -1216,6 +1216,18 @@ class MaterialFamilies:
                 held[value] = factor
             elif abs(factor - 1.0) > 1e-6:
                 unsaid(value, factor)
+        for container, slot in cls.TEXTURE_SLOTS:
+            texture = (pbr if container else material).get(slot) or {}
+            stated = (texture.get("extensions") or {}).get("KHR_texture_transform")
+            if notes is None or not isinstance(stated, Mapping):
+                continue
+            offset, scale = stated.get("offset") or [0, 0], stated.get("scale") or [1, 1]
+            turn = stated.get("rotation") or 0
+            if list(offset) != [0, 0] or list(scale) != [1, 1] or turn:
+                notes.append(
+                    f"{slot[: -len('Texture')]}: its texture's tiling is not carried "
+                    f"(offset {list(offset)}, scale {list(scale)}, rotation {turn})"
+                )
         if material.get("emissiveTexture"):
             held["emission_weight"] = strength * weight("emission", glow)
         else:

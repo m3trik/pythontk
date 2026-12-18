@@ -11,6 +11,7 @@ spells long DAG paths to leaves; the Blender stand-in keys them by
 import os
 import sys
 import unittest
+from copy import deepcopy
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -384,6 +385,69 @@ class TestDecode(unittest.TestCase):
         self.assertEqual(led.key_times("pCube1|location|0"), [48.0, 60.0])
 
 
+class TestStandIns(unittest.TestCase):
+    """A member the far side holds only inside another node (a joint: a bone of an armature
+    there) is listed by that node, and is a member by its own name again back home."""
+
+    JOINTS = {"hip": "Rig", "knee": "Rig", "toe": "Foot"}
+    HERE = ("prop", "Rig", "Foot")
+
+    def _sent(self, *objects):
+        store = ShotStore()
+        store.define_shot("Intro", 0.0, 48.0, objects=list(objects))
+        store.shots[0].metadata = {"note": "kept"}
+        return ShotTransfer.encode(store.to_dict())
+
+    def _there(self, section):
+        return ShotTransfer.decode(
+            section, resolve=lambda name: name if name in self.HERE else None, stand_in=self.JOINTS.get
+        )
+
+    def test_the_node_that_holds_a_member_stands_in_for_it(self):
+        there = self._there(self._sent("prop", "hip", "knee", "toe", "a_constraint"))
+        shot = there["shots"][0]
+        self.assertEqual(sorted(shot["objects"]), ["Foot", "Rig", "prop"])
+        self.assertEqual(
+            shot["metadata"][ShotStore.STANDS_FOR], {"Rig": ["hip", "knee"], "Foot": ["toe"], "": ["a_constraint"]}
+        )
+
+    def test_the_members_come_home_as_they_were(self):
+        sent = self._sent("prop", "hip", "knee", "toe", "a_constraint")
+        store = ShotStore.from_dict(self._there(sent))
+        back = ShotTransfer.encode(store.to_dict())
+        self.assertEqual(sorted(back["store"]["shots"][0]["objects"]), sorted(sent["store"]["shots"][0]["objects"]))
+        self.assertEqual(back["store"]["shots"][0]["metadata"], {"note": "kept"})
+
+    def test_one_listed_itself_too_stays_a_member(self):
+        store = ShotStore.from_dict(self._there(self._sent("Rig", "hip")))
+        self.assertEqual(store.shots[0].objects, ["Rig"])
+        self.assertEqual(ShotTransfer.encode(store.to_dict())["store"]["shots"][0]["objects"], ["Rig", "hip"])
+
+    def test_one_taken_out_there_takes_its_members_with_it(self):
+        store = ShotStore.from_dict(self._there(self._sent("prop", "hip", "toe")))
+        store.update_shot(store.shots[0].shot_id, objects=["prop", "Foot"])
+        self.assertEqual(
+            sorted(ShotTransfer.encode(store.to_dict())["store"]["shots"][0]["objects"]), ["prop", "toe"]
+        )
+
+    def test_one_renamed_there_stands_for_the_same_members(self):
+        store = ShotStore.from_dict(self._there(self._sent("prop", "hip", "toe")))
+        store.rename_members({"Rig": "Hero", "Foot": "Hero"})
+        self.assertEqual(store.shots[0].objects, ["Hero", "prop"])
+        self.assertEqual(
+            sorted(ShotTransfer.encode(store.to_dict())["store"]["shots"][0]["objects"]), ["hip", "prop", "toe"]
+        )
+
+    def test_a_scoped_send_leaves_out_what_stays(self):
+        store = ShotStore.from_dict(self._there(self._sent("prop", "hip", "toe")))
+        back = ShotTransfer.encode(store.to_dict(), objects=["Rig"])
+        self.assertEqual(back["store"]["shots"][0]["objects"], ["hip"])
+
+    def test_it_is_asked_only_where_the_far_side_gives_one(self):
+        shot = ShotTransfer.decode(self._sent("prop", "hip"), resolve=lambda n: n if n == "prop" else None)["shots"][0]
+        self.assertEqual((shot["objects"], shot["metadata"]), (["prop"], {"note": "kept"}))
+
+
 class TestChannelsAndAudio(unittest.TestCase):
     CHANNELS = {
         "|grp|pCube1": {
@@ -487,6 +551,25 @@ class TestChannelsAndAudio(unittest.TestCase):
             decoded["edit_ledger"]["keys"]["pCube1|opacity"], [[61.0, 0, "end"]]
         )
 
+    def test_land_channels_lands_them_alone_on_the_receiving_clock(self):
+        section = ShotTransfer.encode(
+            _store_state(), spell=_leaf, channels=self.CHANNELS, audio=self.AUDIO
+        )
+        landed = {}
+        count = ShotTransfer.land_channels(
+            section,
+            write_channels=landed.__setitem__,
+            resolve=lambda name: None if name == "pSphere1" else name,
+            scene_fps=30.0,  # the section was authored at 24: x1.25
+            frame_offset=1.0,
+        )
+        self.assertEqual(count, 1, "an object that does not resolve is skipped")
+        self.assertEqual(
+            landed["pCube1"]["opacity"]["keys"],
+            [[31.0, 1.0, "linear"], [61.0, 0.0, "step"]],
+        )
+        self.assertEqual(ShotTransfer.land_channels({}, write_channels=print), 0)
+
     def test_a_v1_section_still_decodes(self):
         section = ShotTransfer.encode(_store_state(), spell=_leaf)
         section["version"] = 1
@@ -553,6 +636,28 @@ class TestMerge(unittest.TestCase):
         self.assertEqual(names, ["intro", "Intro_2", "Walk"])
         for shot in store.shots:
             self.assertIsNone(store.name_error(shot.name, shot.shot_id), shot.name)
+
+    def test_a_shot_the_scene_already_has_arrives_as_itself(self):
+        """A store that went out and came home unchanged changes nothing: each
+        shot that arrives as one of the scene's own (all but its id) is that
+        shot, and its markers, gaps and claims are the ones already here. A
+        Maya scene sent to Blender and back gained a second ``props`` shot
+        (2026-12-15). One changed there still arrives beside it, numbered."""
+        existing = _store_state()
+        id_map = {}
+        self.assertEqual(ShotTransfer.merge(existing, deepcopy(existing), id_map=id_map), existing)
+        self.assertEqual(id_map, {int(s["shot_id"]): int(s["shot_id"]) for s in existing["shots"]})
+        # Its members by their short names, where the scene's hold paths: the
+        # same nodes.
+        spelled = deepcopy(existing)
+        for shot in spelled["shots"]:
+            shot["objects"] = [str(o).rsplit("|", 1)[-1] for o in shot.get("objects") or []]
+        self.assertNotEqual(spelled["shots"], existing["shots"])
+        self.assertEqual(ShotTransfer.merge(existing, spelled), existing)
+        changed = deepcopy(existing)
+        changed["shots"][0]["end"] = float(changed["shots"][0]["end"]) + 5
+        names = [s["name"] for s in ShotTransfer.merge(existing, changed)["shots"]]
+        self.assertEqual(len(names), len(existing["shots"]) + 1, names)
 
     def test_an_incoming_legacy_name_that_clashes_is_numbered_legal(self):
         """A store from before names were validated can bring ``"Shot 1"``,

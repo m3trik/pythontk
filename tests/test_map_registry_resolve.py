@@ -54,6 +54,21 @@ class ResolveConfigTest(BaseTestCase):
         # Unknown preset string is treated as no-config → empty dict (no crash)
         self.assertIsInstance(cfg, dict)
 
+    def test_an_unknown_preset_is_named_with_the_known_ones(self):
+        """A misspelled preset built a default material and said nothing."""
+        for config in ("glTF 2.O", {"preset": "glTF 2.O", "max_size": 512}):
+            with self.subTest(config=config):
+                with self.assertLogs(MapRegistry.__module__, "WARNING") as said:
+                    self.reg.resolve_config(config)
+                self.assertIn("glTF 2.O", said.output[0])
+                self.assertIn(self.first_preset_name(), said.output[0])
+
+    def test_a_known_preset_or_none_says_nothing(self):
+        for config in (None, "", {}, [], {"max_size": 512}, self.first_preset_name()):
+            with self.subTest(config=config):
+                with self.assertNoLogs(MapRegistry.__module__, "WARNING"):
+                    self.reg.resolve_config(config)
+
     def test_known_preset_string(self):
         # Pick first available preset to be robust against renames
         name = self.first_preset_name()

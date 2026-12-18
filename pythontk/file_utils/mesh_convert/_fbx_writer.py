@@ -23,7 +23,7 @@ import sys
 import zlib
 from array import array
 from pathlib import Path
-from typing import Any, List, Sequence
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from pythontk.file_utils.mesh_convert.fbx_file import FBX_MAGIC, FbxFile
 
@@ -45,6 +45,13 @@ _FOOT_MAGIC = bytes.fromhex("f85a8c6adef5d97eece90ce3758f290b")
 _ALWAYS_SENTINEL = frozenset({"AnimationStack", "AnimationLayer"})
 #: Arrays at least this many bytes long are zlib-compressed (encoding 1).
 _COMPRESS_MIN = 128
+
+#: The rate of a file whose maker names none: both Maya and Blender default to it.
+_DEFAULT_FPS = 24.0
+#: How a key's span runs, and what its sides state (``FbxAnimCurveDef``).
+_KEY_CONSTANT, _KEY_LINEAR = 0x02, 0x04
+#: One key's slopes and packed weights where nothing eases: a handle of a third of its span.
+_KEY_DATA = (0.0, 0.0, struct.unpack("<f", struct.pack("<HH", 3333, 3333))[0], 0.0)
 
 _SCALAR_FORMATS = {"Y": "<h", "C": "<?", "I": "<i", "F": "<f", "D": "<d", "L": "<q"}
 #: FBX array type -> :mod:`array` typecode of the same width.
@@ -276,4 +283,198 @@ class FbxWriter(object):
             buf += data
 
 
-__all__ = ["FbxNode", "FbxWriter", "FBX_VERSION", "FBX_TICKS_PER_SECOND"]
+class FbxDocument(object):
+    """A scene file under construction: its objects, how they are linked, and its takes.
+
+    A converter adds what it read and :meth:`records` states the whole file around it.
+
+    Example:
+        >>> doc = FbxDocument(fps=24)
+        >>> uid = doc.new_id()
+        >>> doc.add_object(FbxNode("Model", FbxWriter.i64(uid), "Cube\\x00\\x01Model", "Null"), "Model")
+        >>> doc.link(uid, 0)
+        >>> FbxWriter.write("out.fbx", doc.records("a converter"))
+    """
+
+    #: ``GlobalSettings.TimeMode`` for the rates FBX names; anything else is custom.
+    TIME_MODES = {
+        120: 1, 100: 2, 60: 3, 50: 4, 48: 5, 30: 6, 29.97: 9, 25: 10, 24: 11, 23.976: 13, 96: 15, 72: 16, 59.94: 17,
+    }  # fmt: skip
+    TIME_MODE_CUSTOM = 14
+    #: ``(UpAxis, its sign, FrontAxis, its sign)`` of a scene whose X is across.
+    AXES = {"y": (1, 1, 2, 1), "z": (2, 1, 1, -1)}
+
+    def __init__(self, fps: Optional[float] = None, up_axis: str = "y") -> None:
+        self.fps, self.up_axis = fps, up_axis
+        self._next_id = 1000000
+        self.objects: List[FbxNode] = []
+        self.links: List[Tuple[Any, ...]] = []
+        self.counts: Dict[str, int] = {}
+        #: ``(name, first second, last second)`` of each take, the current one first.
+        self.takes: List[Tuple[str, float, float]] = []
+
+    def new_id(self) -> int:
+        """An object id nothing here has."""
+        self._next_id += 1
+        return self._next_id
+
+    def add_object(self, record: FbxNode, kind: str) -> FbxNode:
+        """Put *record* among the objects, counted as a *kind*; returns it."""
+        self.objects.append(record)
+        self.counts[kind] = self.counts.get(kind, 0) + 1
+        return record
+
+    def link(self, child: int, parent: int, prop: Optional[str] = None) -> None:
+        """Hang *child* on *parent* (0: the scene), or on its property *prop*."""
+        self.links.append((child, parent, prop))
+
+    # ------------------------------------------------------------ animation
+    def take(self, name: str, start: float, stop: float) -> int:
+        """A take from second *start* to *stop*; returns its one layer's id. The
+        caller adds it to :attr:`takes`, once it knows what the take spans."""
+        stack_id, layer_id = self.new_id(), self.new_id()
+        stack = self.add_object(
+            FbxNode("AnimationStack", FbxWriter.i64(stack_id), f"{name}\x00\x01AnimStack", ""), "AnimationStack"
+        )
+        props = stack.add("Properties70")
+        for key, seconds in (
+            ("LocalStart", start),
+            ("ReferenceStart", start),
+            ("LocalStop", stop),
+            ("ReferenceStop", stop),
+        ):
+            props.p(key, "KTime", "Time", "", FbxWriter.i64(round(seconds * FBX_TICKS_PER_SECOND)))
+        self.add_object(
+            FbxNode("AnimationLayer", FbxWriter.i64(layer_id), "BaseLayer\x00\x01AnimLayer", ""), "AnimationLayer"
+        )
+        self.link(layer_id, stack_id)
+        return layer_id
+
+    def key_channels(
+        self, layer_id: int, owner: int, prop: str, short: str, labels: Sequence[str], times, rows, constant: bool
+    ) -> int:
+        """Key *owner*'s *prop*, a curve per component of *labels*, *rows* the values at
+        each of *times* (seconds), stepped where *constant*, else straight between.
+        Returns the key count."""
+        node_id = self.new_id()
+        node = self.add_object(
+            FbxNode("AnimationCurveNode", FbxWriter.i64(node_id), f"{short}\x00\x01AnimCurveNode", ""),
+            "AnimationCurveNode",
+        )
+        props = node.add("Properties70")
+        for label, value in zip(labels, rows[0]):
+            props.p(label, "Number", "", "A", float(value))
+        self.link(node_id, layer_id)
+        self.link(node_id, owner, prop)
+        for axis, label in enumerate(labels):
+            values = [row[axis] for row in rows]
+            curve_id = self.new_id()
+            curve = self.add_object(
+                FbxNode("AnimationCurve", FbxWriter.i64(curve_id), "\x00\x01AnimCurve", ""), "AnimationCurve"
+            )
+            curve.add("Default", float(values[0]))
+            curve.add("KeyVer", 4009)
+            curve.add("KeyTime", FbxWriter.array("l", [round(t * FBX_TICKS_PER_SECOND) for t in times]))
+            curve.add("KeyValueFloat", FbxWriter.array("f", values))
+            curve.add("KeyAttrFlags", FbxWriter.array("i", [_KEY_CONSTANT if constant else _KEY_LINEAR]))
+            curve.add("KeyAttrDataFloat", FbxWriter.array("f", _KEY_DATA))
+            curve.add("KeyAttrRefCount", FbxWriter.array("i", [len(times)]))
+            self.link(curve_id, node_id, label)
+        return len(times)
+
+    # ------------------------------------------------------------ document
+    def records(self, creator: str) -> List[FbxNode]:
+        """The whole file, header to takes, as :meth:`FbxWriter.write` takes it."""
+        fps = self.fps or _DEFAULT_FPS
+        current, start, stop = self.takes[0] if self.takes else ("", 0.0, 1.0)
+        settings = FbxNode("GlobalSettings")
+        settings.add("Version", 1000)
+        p = settings.add("Properties70")
+        up, up_sign, front, front_sign = self.AXES[self.up_axis]
+        for key, value in (
+            ("UpAxis", up),
+            ("UpAxisSign", up_sign),
+            ("FrontAxis", front),
+            ("FrontAxisSign", front_sign),
+            ("CoordAxis", 0),
+            ("CoordAxisSign", 1),
+            ("OriginalUpAxis", up),
+            ("OriginalUpAxisSign", up_sign),
+        ):
+            p.p(key, "int", "Integer", "", value)
+        p.p("UnitScaleFactor", "double", "Number", "", 1.0)
+        p.p("OriginalUnitScaleFactor", "double", "Number", "", 1.0)
+        p.p("AmbientColor", "ColorRGB", "Color", "", 0.0, 0.0, 0.0)
+        p.p("DefaultCamera", "KString", "", "", "Producer Perspective")
+        mode = next(
+            (m for rate, m in self.TIME_MODES.items() if abs(rate - fps) < 1e-3),
+            self.TIME_MODE_CUSTOM,
+        )
+        p.p("TimeMode", "enum", "", "", mode)
+        p.p(
+            "TimeSpanStart",
+            "KTime",
+            "Time",
+            "",
+            FbxWriter.i64(round(start * FBX_TICKS_PER_SECOND)),
+        )
+        p.p(
+            "TimeSpanStop",
+            "KTime",
+            "Time",
+            "",
+            FbxWriter.i64(round(stop * FBX_TICKS_PER_SECOND)),
+        )
+        p.p("CustomFrameRate", "double", "Number", "", float(fps))
+
+        documents = FbxNode("Documents")
+        documents.add("Count", 1)
+        document = documents.add(
+            "Document", FbxWriter.i64(self.new_id()), "Scene", "Scene"
+        )
+        dp = document.add("Properties70")
+        dp.p("SourceObject", "object", "", "")
+        dp.p("ActiveAnimStackName", "KString", "", "", current)
+        document.add("RootNode", FbxWriter.i64(0))
+
+        definitions = FbxNode("Definitions")
+        definitions.add("Version", 100)
+        definitions.add("Count", 1 + sum(self.counts.values()))
+        definitions.add("ObjectType", "GlobalSettings").add("Count", 1)
+        for kind, count in self.counts.items():
+            definitions.add("ObjectType", kind).add("Count", count)
+
+        objects = FbxNode("Objects")
+        objects.children = self.objects
+        connections = FbxNode("Connections")
+        for child, parent, prop in self.links:
+            if prop is None:
+                connections.add("C", "OO", FbxWriter.i64(child), FbxWriter.i64(parent))
+            else:
+                connections.add(
+                    "C", "OP", FbxWriter.i64(child), FbxWriter.i64(parent), prop
+                )
+
+        takes = FbxNode("Takes")
+        takes.add("Current", current)
+        for name, start, stop in self.takes:
+            take = takes.add("Take", name)
+            take.add("FileName", f"{name}.tak")
+            span = (
+                FbxWriter.i64(round(start * FBX_TICKS_PER_SECOND)),
+                FbxWriter.i64(round(stop * FBX_TICKS_PER_SECOND)),
+            )
+            take.add("LocalTime", *span)
+            take.add("ReferenceTime", *span)
+        return FbxWriter.header_records(creator) + [
+            settings,
+            documents,
+            FbxNode("References"),
+            definitions,
+            objects,
+            connections,
+            takes,
+        ]
+
+
+__all__ = ["FbxDocument", "FbxNode", "FbxWriter", "FBX_VERSION", "FBX_TICKS_PER_SECOND"]

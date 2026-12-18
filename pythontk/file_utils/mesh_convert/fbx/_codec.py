@@ -117,7 +117,6 @@ class _TakeCurves:
     ) -> int:
         media, s = self._media, self._media._pack_string
         uid = media._media_id(f"{kind.decode()}:{key}", self._taken)
-        self._taken.add(uid)
         text = label.encode("utf-8") + b"\x00\x01" + kind.replace(b"Animation", b"Anim")
         record = media._new_record(
             kind, [media._pack_long(uid), s(text), s(b"")], children, self._hlen
@@ -126,6 +125,12 @@ class _TakeCurves:
         # with no closing NULL drops the file's every take (measured in
         # an engine's importer, 2026-12-06; a DCC's writer special-cases it too).
         record.tail = record.tail or b"\0" * (self._hlen + 1)
+        return self.adopt(kind, uid, record)
+
+    def adopt(self, kind: bytes, uid: int, record: "_Record") -> int:
+        """Take *record*, an object of *kind* built elsewhere, into the file as
+        *uid*; counted with what :meth:`close` declares."""
+        self._taken.add(uid)
         self._objects.children.append(record)
         self.records[uid] = record
         self._added[kind] = self._added.get(kind, 0) + 1

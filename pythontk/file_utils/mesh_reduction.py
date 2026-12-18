@@ -63,6 +63,28 @@ class MeshReduction(HelpMixin):
     #: a hollow strays in its middle, where it has no vertex. Enough of them
     #: that a part a thousandth of the area still holds a score of points.
     DEVIATION_SAMPLES = 20000
+    #: The axes a reduction may be held symmetric about (:meth:`check_symmetry`),
+    #: each the mesh's own, in object space: ``"x"`` mirrors across the plane
+    #: through the object's origin that the Y and Z axes span.
+    SYMMETRY_AXES = ("x", "y", "z")
+
+    @classmethod
+    def check_symmetry(cls, symmetry: Any) -> Optional[str]:
+        """*symmetry* as the object axis a reduction is held symmetric
+        about: one of :attr:`SYMMETRY_AXES`, in either case, or ``None``
+        for none.
+
+        Raises:
+            ValueError: Saying what a symmetry takes.
+        """
+        if symmetry is None:
+            return None
+        axis = symmetry.lower() if isinstance(symmetry, str) else None
+        if axis not in cls.SYMMETRY_AXES:
+            raise ValueError(
+                f"A symmetry is an object axis, {', '.join(cls.SYMMETRY_AXES)} or None, not {symmetry!r}."
+            )
+        return axis
 
     @classmethod
     def typed_targets(cls, text: Optional[str]) -> Tuple[List[float], str]:

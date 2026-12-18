@@ -52,15 +52,21 @@ A finish set on the asset's interface restates a color zone everywhere it appear
 
 ## FBX, glTF and USD with no app
 
-`MeshConvert` converts with no host application open. FBX to GLB runs FBX2glTF (pinned, installed on first use), then repairs what it leaves: each tangent's handedness from its UVs (FBX2glTF flips the normal map on every mirrored UV shell), skin skeletons valid to the spec, skins nothing binds removed, phantom opaque alpha. glTF back to FBX needs no converter: meshes welded back into shared points, instances, PBR maps as files named for their map type, skins, blend shapes, cameras, lights, and each clip a take. USD to GLB reads the stage in glTF's frame, each `LOD` variant set an `MSFT_lod` group and a clip per shot.
+`MeshConvert` converts with no host application open. FBX to GLB runs FBX2glTF (pinned, installed on first use), then repairs what it leaves: each tangent's handedness from its UVs (FBX2glTF flips the normal map on every mirrored UV shell), skin skeletons valid to the spec, skins nothing binds removed, phantom opaque alpha. glTF back to FBX needs no converter: meshes welded back into shared points, instances, PBR maps as files named for their map type, skins, blend shapes, cameras, lights, and each clip a take. glTF to a Maya scene states the same in Maya's own text, which Maya opens with no importer: the first clip plays, and each other is kept beside it. USD to GLB reads the stage in glTF's frame, each `LOD` variant set an `MSFT_lod` group and a clip per shot.
 
 ```python
 glb = ptk.MeshConvert.fbx_to_glb("prop.fbx")
 fbx = ptk.MeshConvert.gltf_to_fbx("prop.glb", "prop_back.fbx")
+ma = ptk.MeshConvert.gltf_to_ma("prop.glb", "prop.ma")
 glb = ptk.MeshConvert.usd_to_glb("stage.usdc")        # pythontk[usd], or a host's own USD
+fbx = ptk.MeshConvert.convert("stage.usdc", "fbx")    # USD to GLB to FBX: stage.fbx beside it
 ```
 
+Each step is declared once (`MeshConvert.FORMATS`, `MeshConvert.STEPS`), and any pair they reach converts in one call: `MeshConvert.route("cad", "fbx")` plans it through GLB and `MeshConvert.convert` runs it, each step's arguments under its method's name. A file between two steps is scratch, so USD to FBX leaves no GLB beside its source; CAD's folder stays, with the FBX in it.
+
 `ptk.FbxMedia` edits a binary FBX's payload with no SDK (downsize its embedded textures, drop takes, embed or extract the files its records name), and `ptk.UsdzPackager` writes a spec-compliant `.usdz` with no USD library.
+
+`ptk.MaText` reads, changes and writes a Maya ASCII scene with no Maya, the scenes it references and what it changes in them included; `ptk.MaReading` tells it as another app needs it: nodes placed and keyed at any frame, materials, lights, rigs and shots, with a sentence for each thing only Maya can work out (a simulation, a plug-in's node). Give it a `.ma`: a `.mb` is Maya's alone to read.
 
 ## LODs to a budget
 
@@ -98,6 +104,25 @@ ptk.MapFactory.resolve_map_types(["Hero_Coat_BaseColor.png", "Hero_Coat_Roughnes
 ```
 
 `MapFactory.prepare_maps` prepares whole folders of texture sets at once: each set's maps found, converted where its workflow needs it, packed and optimized. The seven workflow presets (`MapRegistry.get_workflow_presets()`) are PBR metal-rough, Unity URP and HDRP, Unreal, glTF, Godot and spec-gloss. New map types, workflow handlers and conversions register without touching the engine ([worked example](https://github.com/m3trik/pythontk/blob/main/examples/texture_factory_extensibility_example.py)).
+
+A target of your own, and a packing only it reads, are data:
+
+```python
+registry = ptk.MapRegistry()
+registry.register(ptk.MapType(
+    "RMA", aliases=["RoughMetalAO"], is_packed=True, config_key="rma_map",
+    channels={"R": "Roughness", "G": "Metallic", "B": "Ambient_Occlusion"},
+    replaces=["Roughness", "Metallic", "Ambient_Occlusion"],
+))
+registry.register_target(ptk.TextureTarget(
+    "Our Engine", maps=["Base_Color", "RMA"], normal_type="DirectX",
+))
+ptk.MapFactory.prepare_maps("textures/", "textures/out", **registry.resolve_config("Our Engine"))
+# ["textures/rock_Base_Color.png",            a map that needs no change stays where it is
+#  "textures/out/rock_Normal_DirectX.png", "textures/out/rock_RMA.png"]
+```
+
+It joins the presets every panel lists. A packing with rules of its own takes a handler.
 
 ## Capture ingest
 

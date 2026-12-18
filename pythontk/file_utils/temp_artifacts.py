@@ -1031,6 +1031,69 @@ class CachedArtifact(LoggingMixin):
             blob += f"|{f}|{stat.st_mtime_ns}|{stat.st_size}"
         return hashlib.sha1(blob.encode("utf-8")).hexdigest()[:length]
 
+    #: ``{path: ((size, mtime_ns), digest)}``: each source file's content hash,
+    #: read again only when the file changes (:meth:`code_key` reads packages).
+    _code_digests: Dict[str, Tuple[Tuple[int, int], str]] = {}
+
+    #: Folders no conversion runs: a package's tests and caches.
+    _CODE_SKIPPED = frozenset({"tests", "__pycache__"})
+
+    @classmethod
+    def code_key(cls, *folders: str, length: int = 16) -> str:
+        """A tag over the Python source under each of *folders*: the code that
+        made an artifact, as one part of its :meth:`key`, so a fix to that code
+        reaches what it made before (a production module's bake stayed as it
+        was through a day of conversion fixes, keyed by its source alone).
+
+        By content, line endings aside, and by each file's path inside its
+        folder: the same code keys alike on every machine a project syncs to,
+        where a release has other mtimes and a checkout other line endings.
+        Every ``.py`` counts, so any change to a package re-keys; its tests,
+        caches and data files do not.
+
+        Parameters:
+            folders: Package folders (``.../pythontk/pythontk``). One that does
+                not exist adds its name alone.
+            length: The hex digits kept.
+
+        Returns:
+            str: The tag.
+        """
+        stamps: List[Any] = []
+        for folder in folders:
+            folder = os.path.abspath(folder)
+            stamps.append(os.path.basename(folder))
+            for root, dirs, files in os.walk(folder):
+                dirs[:] = sorted(
+                    d for d in dirs if d not in cls._CODE_SKIPPED and not d.startswith(".")
+                )
+                for name in sorted(f for f in files if f.endswith(".py")):
+                    path = os.path.join(root, name)
+                    relative = os.path.relpath(path, folder).replace("\\", "/")
+                    stamps.append((relative, cls._code_digest(path)))
+        return cls.key(*stamps, length=length)
+
+    @classmethod
+    def _code_digest(cls, path: str) -> str:
+        """*path*'s content hash, line endings aside; remembered by size and
+        mtime, but read again while the file is under two seconds old, as an
+        edit within one clock tick can leave both unchanged. One another
+        program holds (a sync client, just after an edit) is named by those
+        two, so it matches nothing that was read."""
+        stat = os.stat(path)
+        mark = (stat.st_size, stat.st_mtime_ns)
+        known = cls._code_digests.get(path)
+        settled = time.time_ns() - stat.st_mtime_ns > 2 * 10**9
+        if known and known[0] == mark and settled:
+            return known[1]
+        try:
+            with open(path, "rb") as fh:
+                digest = hashlib.sha1(fh.read().replace(b"\r\n", b"\n")).hexdigest()
+        except PermissionError:
+            return f"held {mark}"
+        cls._code_digests[path] = (mark, digest)
+        return digest
+
     # ------------------------------------------------------------------ the slots
     @property
     def cache_dir(self) -> str:

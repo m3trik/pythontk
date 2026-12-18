@@ -33,8 +33,10 @@ import re
 from collections import Counter
 from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple
 
+from pythontk.core_utils.field_rules import FieldRules
 from pythontk.core_utils.help_mixin import HelpMixin
 from pythontk.file_utils.mesh_reduction import MeshReduction
+from pythontk.str_utils._str_utils import StrUtils
 
 logger = logging.getLogger(__name__)
 
@@ -590,7 +592,8 @@ class LodChain(HelpMixin):
     def check_deviation(cls, deviation: Any) -> Optional[List[float]]:
         """*deviation* as the max deviation levels are held to
         (``MeshReduction.deviation``: mesh reducers' "max deviation"), checked: one
-        number for every level, or one per level below LOD0, LOD1's first,
+        number for every level, or one per level below LOD0, LOD1's first
+        (how many levels there are is :meth:`check_goals`'s to hold),
         each a percent of LOD0's size (above 0, 100 at most) and no lower
         than the last (a lower level is seen smaller: it may stray further,
         never less).
@@ -630,17 +633,65 @@ class LodChain(HelpMixin):
         return stated
 
     @classmethod
+    def check_part_deviation(cls, part_deviation: Any) -> Optional[List[float]]:
+        """*part_deviation* as how far a small part of a combined mesh may
+        stray from its own form before a level is left without it, checked:
+        one number for every level, or one per level below LOD0, LOD1's
+        first, each a percent of the part's own size, above 0
+        (``MeshReduction.check_part_deviation``). Unlike a max deviation, a
+        lower level's may be stricter: a part a far level drops costs
+        triangles nobody sees.
+
+        Returns:
+            The values as stated, or None for ``None`` or none: every part
+            stays.
+
+        Raises:
+            ValueError: Saying what a part deviation takes.
+        """
+        if part_deviation is None:
+            return None
+        values = [part_deviation] if isinstance(part_deviation, (numbers.Real, str)) else list(part_deviation)
+        if not values:
+            return None
+        if len(values) > cls.MAX_LEVELS - 1:
+            raise ValueError(
+                f"A LOD group holds {cls.MAX_LEVELS - 1} levels below LOD0 at most, not {len(values)}."
+            )
+        return [MeshReduction.check_part_deviation(value) for value in values]
+
+    @staticmethod
+    def _per_level(values: Optional[List[float]], count: int, what: str) -> List[Optional[float]]:
+        """*values* as one per level of *count*: one value stands for every
+        level, a list must hold one per level, none is ``None`` each.
+
+        Raises:
+            ValueError: A list of another length: out of step with the levels.
+        """
+        if values is None:
+            return [None] * count
+        if len(values) == 1:
+            return values * count
+        if len(values) != count:
+            raise ValueError(
+                f"{len(values)} {what}s for {count} level{'s' if count != 1 else ''}: "
+                f"state one {what} for every level, or one per level."
+            )
+        return list(values)
+
+    @classmethod
     def _asked(
-        cls, values: Any, unit: str, deviation: Any, levels: int
-    ) -> Tuple[Optional[List[float]], List[Optional[float]]]:
-        """What is asked of every mesh, checked: ``(targets, limits)``.
+        cls, values: Any, unit: str, deviation: Any, levels: int, part_deviation: Any = None
+    ) -> Tuple[Optional[List[float]], List[Optional[float]], List[Optional[float]]]:
+        """What is asked of every mesh, checked: ``(targets, limits, parts)``.
 
         *targets* are the stated ones (:meth:`check_targets`), None for the
         ladder and for :attr:`LIGHTEST`; *limits* hold one max deviation per
-        level asked (``None`` each when no level is held), the last stated
-        standing for the levels after it. More max deviations than levels
-        are refused: a number typed that holds no level is a mistake."""
+        level asked and *parts* one part deviation (``None`` each where none
+        is stated). Each is stated once for every level or once per level: a
+        list of another length is out of step with the levels, and refused."""
         limits = cls.check_deviation(deviation)
+        parts = cls.check_part_deviation(part_deviation)
         if isinstance(values, str):
             if values != cls.LIGHTEST:
                 raise ValueError(f"A level's targets are numbers, or {cls.LIGHTEST!r} for none, not {values!r}.")
@@ -652,17 +703,14 @@ class LodChain(HelpMixin):
                         "With no target each max deviation makes a level, so each is higher than the last: "
                         f"{', '.join(f'{value:g}' for value in limits)}."
                     )
-            return None, list(limits)
+            return None, list(limits), cls._per_level(parts, len(limits), "part deviation")
         stated = cls.check_targets(values, unit) if values else None
         count = len(stated) if stated is not None else max(int(levels) - 1, 0)
-        if limits is None:
-            return stated, [None] * count
-        if len(limits) > count:
-            raise ValueError(
-                f"{len(limits)} max deviations for {count} level{'s' if count != 1 else ''}: "
-                "state one for every level, or one per level."
-            )
-        return stated, limits + [limits[-1]] * (count - len(limits))
+        return (
+            stated,
+            cls._per_level(limits, count, "max deviation"),
+            cls._per_level(parts, count, "part deviation"),
+        )
 
     @classmethod
     def check_goals(
@@ -671,10 +719,12 @@ class LodChain(HelpMixin):
         unit: str = "percent",
         deviation: Any = MeshReduction.SHAPE_LIMIT,
         levels: int = DEFAULT_LEVELS,
+        part_deviation: Any = None,
     ) -> None:
-        """Raise ``ValueError`` unless :meth:`goals` takes *values*, *unit*
-        and *deviation*: asked once, before any mesh is touched."""
-        cls._asked(values, unit, deviation, levels)
+        """Raise ``ValueError`` unless :meth:`goals` takes *values*, *unit*,
+        *deviation* and *part_deviation*: asked once, before any mesh is
+        touched."""
+        cls._asked(values, unit, deviation, levels, part_deviation)
 
     @classmethod
     def goals(
@@ -684,12 +734,13 @@ class LodChain(HelpMixin):
         unit: str = "percent",
         *,
         deviation: Any = MeshReduction.SHAPE_LIMIT,
+        part_deviation: Any = None,
         levels: int = DEFAULT_LEVELS,
         ratio: float = DEFAULT_RATIO,
         floor: int = MIN_TRIANGLES,
-    ) -> List[Tuple[Optional[int], Optional[float]]]:
+    ) -> List[Tuple[Optional[int], Optional[float], Optional[float]]]:
         """What each level to generate below a LOD0 of *triangles* is asked
-        to be: ``(count, limit)``, most detailed first.
+        to be: ``(count, limit, part)``, most detailed first.
 
         Parameters:
             triangles: LOD0's triangles.
@@ -701,9 +752,13 @@ class LodChain(HelpMixin):
             unit: What *values* state (``MeshReduction.TARGET_UNITS``).
             deviation: The max deviation each level is held to
                 (:meth:`check_deviation`): one for every level, or one per
-                level, the last standing for the levels after it. A level
-                keeps the limit stated for its target, whichever levels the
-                mesh is too light for. ``None``: no limit (``None`` each).
+                level. A level keeps the limit stated for its target,
+                whichever levels the mesh is too light for. ``None``: no
+                limit (``None`` each).
+            part_deviation: How far a small part may stray before the level
+                is left without it (:meth:`check_part_deviation`): one for
+                every level, or one per level, kept with its target as
+                *deviation* is. ``None``: every part stays (``None`` each).
 
         Returns:
             The goals :meth:`descend` makes; none for a mesh too light for a
@@ -712,14 +767,83 @@ class LodChain(HelpMixin):
         Raises:
             ValueError: Saying what was asked wrong (:meth:`check_goals`).
         """
-        stated, limits = cls._asked(values, unit, deviation, levels)
+        stated, limits, parts = cls._asked(values, unit, deviation, levels, part_deviation)
         if isinstance(values, str):
-            return [(None, limit) for limit in limits] if triangles > floor else []
+            return [(None, limit, part) for limit, part in zip(limits, parts)] if triangles > floor else []
         counts = cls.targets(triangles, stated, unit, levels=levels, ratio=ratio, floor=floor)
         # A count LOD0 does not exceed is left out from the top, a share
         # under the floor from the bottom: the limits follow their targets.
         skipped = len(stated) - len(counts) if stated is not None and unit == "triangles" else 0
-        return [(count, limits[skipped + index]) for index, count in enumerate(counts)]
+        return [
+            (count, limits[skipped + index], parts[skipped + index]) for index, count in enumerate(counts)
+        ]
+
+    #: The fields a LOD request is typed in, by the keyword :meth:`goals`
+    #: and a host's ``generate`` take: :meth:`typed_rules` reads them.
+    TYPED_FIELDS = ("targets", "deviation", "part_deviation")
+
+    @classmethod
+    def typed_rules(cls) -> FieldRules:
+        """A LOD request as three typed fields hold it, checked alone and
+        against each other (``FieldRules``), each out-of-step field blamed
+        on its own:
+
+        - ``targets``: each level's target as typed
+          (``MeshReduction.typed_targets``: ``50%, 25%`` or ``5000, 1000``),
+          read as ``(targets, unit)``; blank, none.
+        - ``deviation``: the max deviation, one number or one per level
+          (:meth:`check_deviation`); blank, none.
+        - ``part_deviation``: the part deviation, one number or one per
+          level (:meth:`check_part_deviation`); blank, none.
+
+        A target or a max deviation is stated (else both are blamed); a
+        list of max deviations is one per target (with no target, each a
+        level, rising), and a list of part deviations one per level (both
+        :meth:`check_goals`).
+        """
+
+        def targets(text):
+            typed, unit = MeshReduction.typed_targets(text)
+            return (cls.check_targets(typed, unit) if typed else [], unit)
+
+        def stated(targets, deviation):
+            if not targets[0] and deviation is None:
+                raise ValueError("State a target or a mesh deviation; none given.")
+
+        def in_step(targets, deviation, part_deviation=None):
+            cls.check_goals(targets[0] or cls.LIGHTEST, targets[1], deviation, part_deviation=part_deviation)
+
+        return (
+            FieldRules()
+            .field("targets", targets)
+            .field("deviation", lambda text: cls.check_deviation(StrUtils.typed_numbers(text)))
+            .field("part_deviation", lambda text: cls.check_part_deviation(StrUtils.typed_numbers(text)))
+            .rule(("targets", "deviation"), stated)
+            .rule(("targets", "deviation"), in_step, blames="deviation")
+            .rule(("targets", "deviation", "part_deviation"), in_step, blames="part_deviation")
+        )
+
+    @classmethod
+    def typed_goals(cls, targets: str = "", deviation: str = "", part_deviation: str = "") -> Dict[str, Any]:
+        """The keywords :meth:`goals` and a host's ``generate`` take, from a
+        LOD request as typed (:meth:`typed_rules`): ``targets`` (the numbers
+        typed, or :attr:`LIGHTEST` for none), ``unit``, ``deviation`` and
+        ``part_deviation`` (each a list, or ``None`` for none).
+
+        Raises:
+            ValueError: The first field's problem, as :meth:`typed_rules`
+                says it.
+        """
+        read = cls.typed_rules().read(
+            {"targets": targets, "deviation": deviation, "part_deviation": part_deviation}
+        )
+        stated, unit = read["targets"]
+        return {
+            "targets": stated or cls.LIGHTEST,
+            "unit": unit,
+            "deviation": read["deviation"],
+            "part_deviation": read["part_deviation"],
+        }
 
     @staticmethod
     def left_out(base: str, dropped: Mapping[int, Tuple[int, int]]) -> Optional[str]:
@@ -763,7 +887,7 @@ class LodChain(HelpMixin):
         cls,
         base: str,
         triangles: int,
-        goals: Sequence[Tuple[Optional[int], Optional[float]]],
+        goals: Sequence[Tuple[Optional[int], Optional[float], Optional[float]]],
         make: Callable[[int, int], Any],
         measure: Callable[[Any], Tuple[Optional[int], Optional[float]]],
         discard: Callable[[Any], Any],
@@ -771,7 +895,7 @@ class LodChain(HelpMixin):
         *,
         first: int = 1,
         above: Optional[int] = None,
-        finish: Optional[Callable[[Any, int, Optional[float]], Optional[int]]] = None,
+        finish: Optional[Callable[[Any, int, Optional[float], Optional[float]], Optional[int]]] = None,
     ) -> List[Any]:
         """Make the levels below a LOD0 of *triangles* with a host's reducer,
         each held to its max deviation from LOD0's shape.
@@ -796,7 +920,7 @@ class LodChain(HelpMixin):
         Parameters:
             base: The group's base name, for the sentence.
             triangles: LOD0's triangles.
-            goals: Each level's ``(count, limit)`` (:meth:`goals`).
+            goals: Each level's ``(count, limit, part)`` (:meth:`goals`).
             make: ``make(index, count)``: the host's level *index* reduced
                 from LOD0 to about *count* triangles, the same level each
                 time it is asked the same count. One level of an index
@@ -813,9 +937,10 @@ class LodChain(HelpMixin):
                 stand as they are (a group that gains levels below its own).
             above: The triangles of the level above *first*; LOD0's when
                 ``None``.
-            finish: ``finish(level, index, limit)``: a host's last word on
-                each level kept, told its number and the limit it was held
-                to (it removes the small parts that broke,
+            finish: ``finish(level, index, limit, part)``: a host's last
+                word on each level kept, told its number, the limit it was
+                held to and its part deviation (it removes the small parts
+                that broke past *part*,
                 ``MeshReduction.broken_parts``, and makes the large ones that
                 strayed again, ``MeshReduction.strained_parts``). It returns the level's
                 triangles when it changed them: the next level is judged
@@ -832,7 +957,7 @@ class LodChain(HelpMixin):
         seen: List[Tuple[int, Optional[int], Optional[float]]] = []  # each trial: the count asked, the count made, how far it strays
         broken: Optional[float] = None  # the loosest limit a count asked strayed past
         say = note or logger.warning
-        for position, (count, limit) in enumerate(goals):
+        for position, (count, limit, part) in enumerate(goals):
             index = first + len(kept)
             over = "LOD0" if index == 1 else f"LOD{index - 1}"
             ends = "no level made" if index == 1 else f"ends at {over}"
@@ -852,7 +977,7 @@ class LodChain(HelpMixin):
                 last = True  # the mesh reduces no further
             elif fit.outcome in (MeshReduction.HELD, MeshReduction.NONE_HOLDS):
                 broken = limit
-                last = not any(later is not None and later > limit for _, later in goals[position + 1 :])
+                last = not any(later is not None and later > limit for _, later, _ in goals[position + 1 :])
                 if level is None:
                     opening = f"{ends}. LOD{index} at" if last else "no level at"
                     sentence = (
@@ -866,7 +991,7 @@ class LodChain(HelpMixin):
                         f"fewer strays past {limit:g}% of its size."
                     )
             if level is not None and finish is not None:
-                trimmed = finish(level, index, limit)
+                trimmed = finish(level, index, limit, part)
                 grew = trimmed is not None and (made is None or trimmed > made)
                 made = trimmed if trimmed is not None else made
                 if grew and made * (1.0 + MeshReduction.TARGET_TOLERANCE) > above:
@@ -923,6 +1048,7 @@ class LodChain(HelpMixin):
         count: int = 1,
         deviation: Any = None,
         *,
+        part_deviation: Any = None,
         name: str = "",
         note: Optional[Callable[[str], Any]] = None,
     ) -> Dict[str, Any]:
@@ -930,15 +1056,17 @@ class LodChain(HelpMixin):
         *triangles* (LOD0's first), as the keywords a host's ``rebuild``
         takes: ``targets`` (each added level at half the triangles of the
         level above it: :meth:`ladder` from the last level's count),
-        ``unit`` (``"triangles"``), ``deviation`` (the lowest level's: the
-        last of *deviation*, ``None`` for none) and ``keep`` (every level
-        under LOD0 stands as it is).
+        ``unit`` (``"triangles"``), ``deviation`` and ``part_deviation``
+        (the lowest level's: the last of each, ``None`` for none) and
+        ``keep`` (every level under LOD0 stands as it is).
 
         Parameters:
             triangles: Each level's triangle count, LOD0's first.
             count: How many levels to add.
             deviation: The max deviation the group's levels are held to
                 (:meth:`check_deviation`: one number, or one per level).
+            part_deviation: Their part deviation
+                (:meth:`check_part_deviation`: one number, or one per level).
             name: The group's, leading what is said of it.
             note: Where the sentence goes that says fewer levels fit above
                 :attr:`MIN_TRIANGLES` than were asked; the log when ``None``.
@@ -949,7 +1077,7 @@ class LodChain(HelpMixin):
         Raises:
             ValueError: *count* is below 1, the group would hold more than
                 :attr:`MAX_LEVELS`, its last level has too few triangles for
-                another, or *deviation* is no max deviation.
+                another, or *deviation* or *part_deviation* is none.
         """
         count, have = int(count), len(triangles)
         if count < 1:
@@ -957,6 +1085,7 @@ class LodChain(HelpMixin):
         if not 1 <= have or have + count > cls.MAX_LEVELS:
             raise ValueError(f"A LOD group holds 1..{cls.MAX_LEVELS} levels, not {have + count}.")
         limits = cls.check_deviation(deviation)
+        parts = cls.check_part_deviation(part_deviation)
         lead = f"{name}: " if name else ""
         targets = cls.ladder(triangles[-1] or 0, count + 1)
         if not targets:
@@ -971,6 +1100,7 @@ class LodChain(HelpMixin):
             "targets": targets,
             "unit": "triangles",
             "deviation": limits[-1] if limits else None,
+            "part_deviation": parts[-1] if parts else None,
             "keep": have - 1,
         }
 

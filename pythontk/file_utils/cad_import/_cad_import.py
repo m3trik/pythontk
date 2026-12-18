@@ -113,7 +113,7 @@ class _CadImportInternal:
         fmt = cls.EXTENSIONS.get(os.path.splitext(src)[1].lower())
         if fmt is None:
             raise ValueError(
-                f"CadImport reads STEP and IGES ({', '.join(sorted(cls.EXTENSIONS))}), not "
+                f"CadImport reads {cls.formats_label()}, not "
                 f"{os.path.basename(src)!r}. Export native CAD files (Creo, CATIA, "
                 "SolidWorks, NX) to STEP AP242 first."
             )
@@ -513,6 +513,21 @@ class CadImport(HelpMixin, LoggingMixin, _CadImportInternal):
     def available(cls) -> bool:
         """True when OpenCascade imports."""
         return cls.resolve(required=False) is not None
+
+    @classmethod
+    def formats_label(cls) -> str:
+        """The formats it reads, each with its extensions, in :attr:`EXTENSIONS`'
+        order: what a front end shows of what the tool takes, so a format added
+        to the table is named there too.
+
+        Returns:
+            ``"STEP (.step, .stp) and IGES (.iges, .igs)"``.
+        """
+        formats: Dict[str, List[str]] = {}
+        for extension, name in cls.EXTENSIONS.items():
+            formats.setdefault(name, []).append(extension)
+        named = [f"{name.upper()} ({', '.join(exts)})" for name, exts in formats.items()]
+        return " and ".join(filter(None, (", ".join(named[:-1]), named[-1])))
 
     @classmethod
     def requirement(cls) -> str:

@@ -359,6 +359,7 @@ class Ktx2Encoder:
                 executable="toktx",
                 version=KTX_SOFTWARE_VERSION,
                 sha256=KTX_SOFTWARE_SHA256,
+                progress_callback=AppInstaller.progress_of(prompt),
             )
         except (RuntimeError, OSError, LookupError) as exc:
             logger.warning(f"KTX-Software install failed: {exc}")

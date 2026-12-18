@@ -17,7 +17,7 @@ clusters, for navigation:
   :mod:`.logging_mixin`, :mod:`.singleton_mixin`, :mod:`.namedtuple_container`,
   :mod:`.namespace_handler`.
 - **App/process orchestration** — :mod:`.app_launcher`, :mod:`.app_installer`,
-  :mod:`.handoff` (``app_handoff``, ``script_template``, ``script_run``,
+  :mod:`.handoff` (``app_handoff``, ``script_launch``, ``script_template``, ``script_run``,
   ``manifest``, ``manifest_plan``), :mod:`.process_stream`,
   :mod:`.execution_monitor`, :mod:`.cancel_scope`, :mod:`.process_exit`, :mod:`.x11`.
 - **Operations and the public API** — :mod:`.operation_catalog`, :mod:`.python_console`,

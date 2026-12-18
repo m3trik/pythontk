@@ -1,5 +1,6 @@
 # !/usr/bin/python
 # coding=utf-8
+import glob
 import hashlib
 import array as _array
 import os
@@ -14,6 +15,7 @@ from typing import (
     List,
     Mapping,
     Optional,
+    Sequence,
     Set,
     Tuple,
 )
@@ -165,6 +167,54 @@ class AudioUtils(HelpMixin):
         else:
             folder = str(UserConfig.cache_dir("audio", create=create))
         return folder.replace("\\", "/")
+
+    @staticmethod
+    def spans(keys: Iterable[Tuple[float, float]]) -> List[Tuple[float, Optional[float]]]:
+        """``[(start, stop)]`` of what *keys*, ``(frame, value)`` in order, switch on: a value
+        that rounds to 1 or more starts one and the next that does not stops it. One that
+        starts again, or never stops, has no stop: it plays to the clip's end."""
+        found: List[Tuple[float, Optional[float]]] = []
+        started: Optional[float] = None
+        for frame, value in keys:
+            on = int(round(value)) >= 1
+            if started is not None:
+                found.append((started, None if on else float(frame)))
+            started = float(frame) if on else None
+        if started is not None:
+            found.append((started, None))
+        return found
+
+    @classmethod
+    def clip_frames(cls, path: str, fps: float, caches: Sequence[str] = ()) -> Tuple[float, str]:
+        """How many frames the clip at *path* lasts at *fps*, and the file that says so:
+        ``(0.0, path)`` where nothing here reads it.
+
+        A WAV says it itself; any other by its transcode, in one of *caches*, else in
+        :meth:`cache_dir_for`'s folder, else in one an older release left beside it.
+        Read once per file as it is on disk (:meth:`memo_duration`)."""
+        return cls.memo_duration(path, fps, lambda path, fps: cls._clip_frames(path, fps, caches))
+
+    @classmethod
+    def _clip_frames(cls, path: str, fps: float, caches: Sequence[str]) -> Tuple[float, str]:
+        """:meth:`clip_frames`' reading, every time."""
+        folder, name = os.path.split(path)
+        stem, extension = os.path.splitext(name)
+        said = path
+        if extension.lower() != ".wav":  # what ``wave`` reads; any other is read as its cached WAV
+            beside = sorted(glob.glob(os.path.join(glob.escape(folder), "_*audio_cache")))
+            for cache in dict.fromkeys([*caches, cls.cache_dir_for(path), *beside]):
+                exact = os.path.join(cache, f"{stem}.wav")
+                made = [exact] if os.path.isfile(exact) else sorted(glob.glob(os.path.join(glob.escape(cache), f"{glob.escape(stem)}_*.wav")))
+                if made:
+                    said = made[0]
+                    break
+            else:
+                return 0.0, path
+        try:
+            with _wave.open(said, "rb") as clip:
+                return clip.getnframes() / clip.getframerate() * fps, said
+        except (OSError, EOFError, _wave.Error, ZeroDivisionError):
+            return 0.0, path
 
     @staticmethod
     def _is_complete_wav(path: str) -> bool:

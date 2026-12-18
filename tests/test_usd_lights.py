@@ -599,6 +599,23 @@ class TestUsdLightPass(unittest.TestCase):
                         UsdLightPass.statement_of(prim, mpu), statement
                     )
 
+    def test_a_layers_lights_read_back_by_their_prims(self):
+        """What an importer lands its lights by: every light of a file with the
+        statement its prim holds, whoever wrote it; a dome and a plain transform
+        are none. A file that is no USD raises. Added: 2026-12-15"""
+        sun = {"type": "DistantLight", "intensity": 3.0, "angle": 0.5, "normalize": True}
+        area = {"type": "RectLight", "intensity": 2e-3, "normalize": True, "width": 0.5, "height": 0.25}
+        for mpu in (0.01, 1.0):
+            with self.subTest(mpu=mpu):
+                path = self._layer(mpu, f"_{mpu}")
+                UsdLightPass.apply(path, [_entry(["root", "sun"], **sun), _entry(["root", "rig", "area"], **area)])
+                held = UsdLightPass.statements(path)
+                self.assertEqual(sorted(held), ["/root/key", "/root/rig/area", "/root/spot", "/root/sun"])
+                self._same_statement(held["/root/sun"], sun)
+                self._same_statement(held["/root/rig/area"], area)
+        with self.assertRaises(RuntimeError):
+            UsdLightPass.statements(os.path.join(self.out, "no_such.usda"))
+
     def test_a_prim_reads_back_at_a_time_and_by_the_callers_read(self):
         """Under an animated scale each time reads back the statement's size;
         a caller's own read takes every authored value, and a prim no

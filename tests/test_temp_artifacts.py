@@ -655,6 +655,57 @@ class TestCachedArtifactKey(CachedArtifactBase):
         self.assertNotEqual(before, CachedArtifact.key(files=[self.src, tpl]))
 
 
+class TestCachedArtifactCodeKey(CachedArtifactBase):
+    """The code that made an artifact, as part of its key: a fix to a conversion
+    reached no bake made before it (a production module's bake stayed as it
+    was through every rig fix of a day, its key being the source alone)."""
+
+    def setUp(self):
+        super().setUp()
+        self.pkg = os.path.join(self.dir, "pkg")
+        for folder in ("sub", "tests"):
+            os.makedirs(os.path.join(self.pkg, folder))
+        self.mod = self.touch(os.path.join(self.pkg, "sub", "mod.py"), b"a = 1\n")
+        self.touch(os.path.join(self.pkg, "tests", "test_mod.py"), b"x = 1\n")
+        self.touch(os.path.join(self.pkg, "data.json"), b"{}")
+
+    def test_a_change_to_the_code_changes_it(self):
+        before = CachedArtifact.code_key(self.pkg)
+        self.touch(self.mod, b"a = 2\n")
+        self.assertNotEqual(before, CachedArtifact.code_key(self.pkg))
+        self.touch(os.path.join(self.pkg, "new.py"), b"")
+        self.assertNotEqual(before, CachedArtifact.code_key(self.pkg), "a new module")
+
+    def test_a_file_another_program_holds_keys_apart_and_fails_nothing(self):
+        # A sync client holds a file for a moment after an edit: the read was
+        # refused, and the conversion it keyed failed with it.
+        before = CachedArtifact.code_key(self.pkg)
+        CachedArtifact._code_digests.clear()
+        with mock.patch("builtins.open", side_effect=PermissionError(13, "Permission denied")):
+            held = CachedArtifact.code_key(self.pkg)
+        self.assertNotEqual(held, before, "what could not be read is not taken for what was")
+        self.assertEqual(CachedArtifact.code_key(self.pkg), before, "nor remembered")
+
+    def test_the_same_code_keys_alike_wherever_it_lies(self):
+        """By content: a project syncs its bakes between machines, where the same
+        release has other mtimes and another checkout other line endings."""
+        before = CachedArtifact.code_key(self.pkg)
+        stat = os.stat(self.mod)
+        os.utime(self.mod, ns=(stat.st_atime_ns, stat.st_mtime_ns + 10**9))
+        self.assertEqual(before, CachedArtifact.code_key(self.pkg), "an mtime")
+        self.touch(self.mod, b"a = 1\r\n")
+        self.assertEqual(before, CachedArtifact.code_key(self.pkg), "a line ending")
+        twin = os.path.join(self.dir, "elsewhere", "pkg")
+        shutil.copytree(self.pkg, twin)
+        self.assertEqual(before, CachedArtifact.code_key(twin), "another folder")
+
+    def test_what_no_conversion_runs_is_left_out(self):
+        before = CachedArtifact.code_key(self.pkg)
+        self.touch(os.path.join(self.pkg, "tests", "test_mod.py"), b"x = 2\n")
+        self.touch(os.path.join(self.pkg, "data.json"), b"[]")
+        self.assertEqual(before, CachedArtifact.code_key(self.pkg))
+
+
 class TestCachedArtifactGet(CachedArtifactBase):
     def test_miss_produces_then_promotes_into_the_cache_slot(self):
         got = self.cache.get("k1", self.produce)

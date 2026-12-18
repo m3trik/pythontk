@@ -29,8 +29,12 @@ is read through and hands that job's calls to:
 - ``_textures``    -- the web-delivery texture pass and its policy
 - ``_images``      -- image embedding, de-duplication and pruning
 - ``_units``       -- a written GLB's length unit, changed at its roots
-- ``_gltf2fbx``    -- the reverse direction with no DCC: glTF -> FBX and its
-  manifest (:meth:`~MeshConvert.gltf_to_fbx`), on its builder ``_GltfToFbx``
+- ``_gltf_scene``  -- a glTF read whole, host-free: what the two writers below
+  state (``GltfScene``)
+- ``_gltf2fbx``    -- the reverse direction with no DCC: glTF -> FBX
+  (:meth:`~MeshConvert.gltf_to_fbx`), on its builder ``_GltfToFbx``
+- ``_gltf2ma``     -- glTF -> a Maya scene with no Maya
+  (:meth:`~MeshConvert.gltf_to_ma`), on its builder ``GltfToMa``
 - ``_usd2glb``     -- USD -> GLB with no DCC (:meth:`~MeshConvert.usd_to_glb`),
   its materials read back by ``UsdMaterials``
 
@@ -77,10 +81,10 @@ from pythontk.file_utils.mesh_convert._fbx2gltf import (  # noqa: F401
     FBX2GLTF_VERSION,  # drop once its pythontk floor passes this release
     _Fbx2Gltf,
 )
-from pythontk.file_utils.mesh_convert._gltf2fbx import (
+from pythontk.file_utils.mesh_convert._gltf2fbx import _GltfToFbx
+from pythontk.file_utils.mesh_convert._gltf_scene import (
     GLTF_EXTENSIONS,
     GLTF_UNDECODABLE_EXTENSIONS,
-    _GltfToFbx,
 )
 from pythontk.file_utils.mesh_convert._highlights import _Highlights
 from pythontk.file_utils.mesh_convert._images import _Images
@@ -88,6 +92,7 @@ from pythontk.file_utils.mesh_convert._lightmaps import _Lightmaps
 from pythontk.file_utils.mesh_convert._lights import _Lights
 from pythontk.file_utils.mesh_convert._materials import _Materials
 from pythontk.file_utils.mesh_convert._media import _Media
+from pythontk.file_utils.mesh_convert._routes import FORMATS, STEPS, ConversionStep, _Routes
 from pythontk.file_utils.mesh_convert._shadow_rigs import _ShadowRigs
 from pythontk.file_utils.mesh_convert._sidecar import _Sidecar
 from pythontk.file_utils.mesh_convert._textures import _Textures
@@ -152,6 +157,7 @@ class MeshConvert(HelpMixin):
     _textures = ClassProperty(_Textures)
     _images = ClassProperty(_Images)
     _units = ClassProperty(_Units)
+    _routes = ClassProperty(_Routes)
 
     @classmethod
     def open_glb(cls, glb: GlbTarget):
@@ -3056,17 +3062,16 @@ class MeshConvert(HelpMixin):
         texture_dir: Optional[str] = None,
         include_animation: bool = True,
         fps: Optional[float] = None,
-        manifest: Optional[bool] = None,
         overwrite: bool = False,
         report: Optional[Dict[str, Any]] = None,
         records: bool = False,
     ) -> str:
         """Convert a ``.glb`` / ``.gltf`` to a binary FBX -- no DCC involved.
 
-        Writes the payload a host imports a glTF through when it has no glTF
-        importer (see the module docstring for what crosses and what does not):
-        the FBX, with *manifest* holding the :class:`HandoffManifest` a host
-        replays, and the material images as files in *texture_dir*.
+        Writes the FBX an application with no glTF importer reads (see the
+        module docstring for what crosses and what does not), and the material
+        images as files in *texture_dir*. Maya takes a glTF whole through
+        :meth:`gltf_to_ma`.
 
         Parameters:
             src: The glTF container.
@@ -3079,10 +3084,8 @@ class MeshConvert(HelpMixin):
             include_animation: Write each animation as a take, the first the
                 current one.
             fps: The rate keys are resampled at where they must be (cubic
-                splines; slerped rotation between sparse keys), and the clock the
-                manifest records. ``None`` reads it off the key spacing, else 24.
-            manifest: Put the :class:`HandoffManifest` in the FBX. ``None``: yes,
-                unless *records* makes it a delivery, which no host replays.
+                splines; slerped rotation between sparse keys). ``None`` reads
+                it off the key spacing, else 24.
             overwrite: Replace an existing *dst*.
             report: Filled with counts (nodes, meshes, materials, textures,
                 textures_missing, skins, keys, lod_groups), ``animation`` (the
@@ -3111,10 +3114,60 @@ class MeshConvert(HelpMixin):
             texture_dir=texture_dir,
             include_animation=include_animation,
             fps=fps,
-            manifest=manifest,
             overwrite=overwrite,
             report=report,
             records=records,
+        )
+
+    @classmethod
+    def gltf_to_ma(
+        cls,
+        src: str,
+        dst: Optional[str] = None,
+        *,
+        texture_dir: Optional[str] = None,
+        include_animation: bool = True,
+        fps: Optional[float] = None,
+        up_axis: str = "y",
+        overwrite: bool = False,
+        report: Optional[Dict[str, Any]] = None,
+    ) -> str:
+        """Convert a ``.glb`` / ``.gltf`` to a Maya ASCII scene -- no Maya involved.
+
+        The same reading :meth:`gltf_to_fbx` writes an FBX of, stated in Maya's own
+        nodes, so Maya opens it with no importer between and nothing to repair. The clips
+        that agree play; each other is written whole beside them, for an importer to park
+        (:class:`~pythontk.KeyStash`).
+
+        Parameters:
+            src: The glTF container.
+            dst: Output path; defaults to *src* with ``.ma``.
+            texture_dir: As :meth:`gltf_to_fbx`.
+            include_animation: Write its clips.
+            fps: The rate keys are resampled at where they must be, and the file's time
+                unit; ``None`` reads it off the file.
+            up_axis: ``"y"`` or ``"z"``: the up axis of the scene it is for (a ``.ma``
+                is read in the session's own, whatever it was written in).
+            overwrite: Replace an existing *dst*.
+            report: As :meth:`gltf_to_fbx`, with the clips ``playing`` and ``parked``.
+
+        Returns:
+            The ``.ma`` path, what it cannot state itself in its :class:`HandoffManifest`.
+
+        Raises:
+            FileNotFoundError, FileExistsError, ValueError: As :meth:`gltf_to_fbx`.
+        """
+        from pythontk.file_utils.mesh_convert._gltf2ma import GltfToMa
+
+        return GltfToMa.gltf_to_ma(
+            src,
+            dst,
+            texture_dir=texture_dir,
+            include_animation=include_animation,
+            fps=fps,
+            up_axis=up_axis,
+            overwrite=overwrite,
+            report=report,
         )
 
     @classmethod
@@ -3199,3 +3252,97 @@ class MeshConvert(HelpMixin):
             lights=lights,
             track_files=track_files,
         )
+
+    # ------------------------- _routes.py: the conversions, declared once
+
+    #: Every format a step reads or writes, by name: ``{name: MeshFormat}``,
+    #: each with its label and its extensions (the first the one written),
+    #: read from its reader's own table (``CadImport.EXTENSIONS``,
+    #: ``USD_EXTENSIONS``, ``GLTF_EXTENSIONS``).
+    FORMATS = FORMATS
+    #: Each conversion made in one call, a :class:`ConversionStep`: the
+    #: format it reads, the one it writes, the method that makes it, whether
+    #: it writes a folder of its own, and the class of the Python package it
+    #: needs. Every other conversion is a chain of these (:meth:`route`).
+    STEPS = STEPS
+
+    @classmethod
+    def format_of(cls, path: str) -> Optional[str]:
+        """The :attr:`FORMATS` name of the file at *path*, read off its
+        extension (any case), or None for a file of no format a step reads
+        or writes."""
+        return cls._routes.format_of(path)
+
+    @classmethod
+    def sources(cls) -> Tuple[str, ...]:
+        """The formats MeshConvert converts from, in :attr:`STEPS`' order:
+        ``("fbx", "cad", "usd", "glb")``."""
+        return cls._routes.sources()
+
+    @classmethod
+    def targets(cls, source: Optional[str] = None) -> Tuple[str, ...]:
+        """The formats MeshConvert converts to, in :attr:`STEPS`' order.
+
+        Parameters:
+            source: A format name: only those a :meth:`route` reaches from it
+                (never *source* itself). None: every format a step writes.
+
+        Raises:
+            ValueError: *source* is no :attr:`FORMATS` name.
+        """
+        return cls._routes.targets(source)
+
+    @classmethod
+    def route(cls, source: str, target: str) -> Tuple[ConversionStep, ...]:
+        """The shortest chain of :attr:`STEPS` from *source* to *target*:
+        ``route("cad", "fbx")`` is ``cad_to_glb``, then ``gltf_to_fbx``.
+
+        Raises:
+            ValueError: Either is no :attr:`FORMATS` name, or no chain joins
+                them (*source* is *target*, or nothing reads what it writes),
+                saying what *source* converts to.
+        """
+        return cls._routes.route(source, target)
+
+    @classmethod
+    def convert(cls, src: str, to: str, **options: Mapping[str, Any]) -> str:
+        """Convert the file at *src* to the format *to*, by the :meth:`route`
+        from its own (:meth:`format_of`) -- no DCC involved.
+
+        Each step is the method its :attr:`STEPS` row names, called with the
+        options given under that name; a step the route does not take ignores
+        its options. Where a step writes:
+
+        * a file between two steps goes to a scratch folder
+          (``TempArtifacts.scoped``), removed once the route is done: written
+          beside the source, it could replace a file of the person's;
+        * a step that writes a folder of its own (``cad_to_glb``: the record,
+          a mesh per part and the GLB, in ``<stem>_cad``) writes it where it
+          always does, and the next step writes beside what it made;
+        * the last step writes where it writes by default, beside its input
+          and named after it, or, after a scratch file, beside *src* and named
+          after it. A ``dst`` in its options wins.
+
+        Example:
+            >>> MeshConvert.convert("C:/parts/pump.step", "fbx",
+            ...     cad_to_glb={"profiles": CadImport.levels([0.005, 0.1])},
+            ...     gltf_to_fbx={"overwrite": True})
+            'C:/parts/pump_cad/pump_lods.fbx'
+
+        Parameters:
+            src: The source file.
+            to: The format to write, a :attr:`FORMATS` name (``"fbx"``).
+            **options: ``{step method: its keyword arguments}``, as each
+                step takes them (``fbx_to_glb={"overwrite": True}``).
+
+        Returns:
+            The path written.
+
+        Raises:
+            TypeError: An option names no step.
+            ValueError: *src* is of no format a step reads, or no route
+                reaches *to* from it.
+            Whatever a step raises (``FileExistsError`` where its own
+            ``overwrite`` is off, a missing package's ``RuntimeError``).
+        """
+        return cls._routes.convert(src, to, **options)

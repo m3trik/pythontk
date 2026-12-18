@@ -1388,6 +1388,35 @@ class TestGltfProps(unittest.TestCase):
         for line in notes:
             self.assertIn("over its texture", line)
 
+    def test_a_textures_tiling_is_said(self):
+        """No map of the record states a tiling, so a texture stood at 1 x 1 in
+        the receiver with nothing said. One that moves nothing is not named.
+        Fixed: 2026-12-15."""
+
+        def tiled(**stated):
+            return {"index": 0, "extensions": {"KHR_texture_transform": stated}}
+
+        notes = []
+        MaterialFamilies.gltf_props(
+            {
+                "pbrMetallicRoughness": {
+                    "baseColorTexture": tiled(scale=[2, 2]),
+                    "metallicRoughnessTexture": tiled(offset=[0, 0], scale=[1, 1], rotation=0),
+                },
+                "normalTexture": tiled(offset=[0.5, 0]),
+                "emissiveTexture": {"index": 0},
+                "emissiveFactor": [1, 1, 1],
+            },
+            notes=notes,
+        )
+        self.assertEqual(
+            notes,
+            [
+                "baseColor: its texture's tiling is not carried (offset [0, 0], scale [2, 2], rotation 0)",
+                "normal: its texture's tiling is not carried (offset [0.5, 0], scale [1, 1], rotation 0)",
+            ],
+        )
+
     def test_every_value_is_one_the_family_carries(self):
         material = {
             "alphaMode": "BLEND",

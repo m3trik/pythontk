@@ -508,6 +508,29 @@ class WorkspaceProjectStructureTest(unittest.TestCase):
             ),
         )
 
+    def test_is_backup_reads_mayas_numbered_save_names(self):
+        # Maya's autosave and Increment & Save both write <stem>.<4 digits>.<ext>;
+        # a bare name is read by its name alone.
+        for name in ("shot.0012.ma", "shot_module.0168.mb", "a.b.0001.ma"):
+            self.assertTrue(Workspace.is_backup(name), name)
+        for name in ("shot.ma", "shot_0012.ma", "shot.012.ma", "shot.0012.blend", ""):
+            self.assertFalse(Workspace.is_backup(name), name)
+
+    def test_a_numbered_scene_is_a_backup_only_where_maya_saves_one(self):
+        """A scene named for its year or its shot number (``building.2026.ma``) is a
+        scene: a numbered save is a backup in Maya's incremental-save or autosave
+        folder, or beside the scene it numbers."""
+        scenes = os.path.join(self.tmp, "scenes")
+        backups = Workspace.backup_dir(os.path.join(scenes, "shot.ma"), create=True)
+        autosave = os.path.join(self.tmp, "autosave")
+        os.makedirs(autosave)
+        for folder, name in ((scenes, "shot.ma"), (scenes, "shot.0003.ma"), (scenes, "building.2026.ma")):
+            open(os.path.join(folder, name), "w").close()
+        for path in (os.path.join(backups, "shot.0012.ma"), os.path.join(autosave, "shot.0012.ma"), os.path.join(scenes, "shot.0003.ma")):
+            self.assertTrue(Workspace.is_backup(path), path)
+        for path in (os.path.join(scenes, "building.2026.ma"), os.path.join(scenes, "shot.1001.mb")):
+            self.assertFalse(Workspace.is_backup(path), path)
+
     def test_asking_creates_nothing_and_create_true_makes_the_folder(self):
         ws = Workspace(self.tmp)
         scene = os.path.join(self.tmp, "scenes", "shot.ma")

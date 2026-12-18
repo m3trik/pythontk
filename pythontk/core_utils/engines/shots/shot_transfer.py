@@ -2,7 +2,7 @@
 # coding=utf-8
 """Shot transfer codec -- the shot store as a DCC-neutral hand-off section.
 
-Neither FBX nor USD has a place for a shot list, a marker, a locked gap or the
+An FBX has no place for a shot list, a marker, a locked gap or the
 ledger of samples the sequencer planted on shot bounds, so a scene sent from
 one DCC to the other arrived with its animation and none of its shots.  The
 manifest every hand-off carries (:class:`~pythontk.HandoffManifest`: materials,
@@ -14,8 +14,7 @@ section through :meth:`ShotTransfer.encode` and read it back through
 What is DCC-specific is injected, never known here:
 
 * how a scene name is spelled on the carrier (``spell``): Maya's long DAG
-  path becomes the short name FBX writes, or the sanitized prim a USD stage
-  holds -- the same spelling the manifest's other sections use, so the
+  path becomes the short name FBX writes -- the same spelling the manifest's other sections use, so the
   consumer resolves every section through one matcher;
 * what a ledger curve key names (``curve_ref``): a Maya claim is keyed by
   animCurve node, a Blender one by ``action|slot|data_path|index`` -- both
@@ -39,6 +38,7 @@ decoded result as it reads a saved scene.
 """
 
 from copy import deepcopy
+from dataclasses import dataclass
 from typing import (
     Any,
     Callable,
@@ -53,8 +53,11 @@ from typing import (
 
 from pythontk.core_utils.engines.shots.shot_ledger import NO_OWNER, ShotEditLedger
 from pythontk.core_utils.engines.shots.shot_model import ShotStore
+from pythontk.core_utils.schema_spec import SchemaSpec
 
 __all__ = ["ShotTransfer"]
+
+_field = SchemaSpec.spec_field
 
 #: ``name -> carrier spelling`` (producer side).
 Spell = Callable[[str], str]
@@ -67,6 +70,68 @@ Resolve = Callable[[str], Optional[str]]
 CurveKey = Callable[[str, str], Optional[str]]
 #: ``(ledger curve key, time) -> whether a key sits there`` (consumer side).
 KeyExists = Callable[[str, float], bool]
+
+
+@dataclass
+class ShotLedgerData(SchemaSpec):
+    """The edit ledger's claims by what they claim: per object and channel
+    label, where the store keys them by its own host's curves."""
+
+    TYPED = True
+
+    steps: Dict[str, Dict[str, List[List[Any]]]] = _field(
+        help="The steps the sequencer planted on shot bounds, each as ``ShotEditLedger`` format 1 records it: a "
+        "step's halves are the sending host's own numbers and stay home."
+    )
+    keys: Dict[str, Dict[str, List[List[Any]]]] = _field(help="The keys it planted, as the ledger records them.")
+    authored: Dict[str, Dict[str, List[List[Any]]]] = _field(
+        help="The manifest's behavior keys, likewise: one arriving unclaimed would read as the animator's."
+    )
+
+
+@dataclass
+class ShotChannelData(SchemaSpec):
+    """One keyed custom channel of an object (a fade, a highlight's color)."""
+
+    TYPED = True
+
+    value: Any = _field(help="Its value where nothing is keyed.", required=True)
+    keys: List[Tuple[float, float, str]] = _field(
+        help="``[time, value, interpolation]``, the last one of ``ShotTransfer.KEY_INTERPOLATIONS``.", required=True
+    )
+
+
+@dataclass
+class ShotAudioData(SchemaSpec):
+    """One audio clip the sequencer shows."""
+
+    TYPED = True
+
+    name: str = _field(help="The clip's name.", required=True)
+    file: str = _field(help="Its sound file; empty where the sender has none.", required=True)
+    start: float = _field(help="The frame it starts on.", required=True)
+    end: float = _field(help="The frame it ends on.", required=True)
+    offset: float = _field(help="Its head trim in frames, for the side that can express one.", required=True)
+
+
+@dataclass
+class ShotsSection(SchemaSpec):
+    """The transfer's ``shots`` section, every time in the source's frames."""
+
+    TYPED = True
+
+    version: int = _field(help="The codec's own version (``ShotTransfer.VERSION``).", required=True)
+    store: Dict[str, Any] = _field(
+        help="The ``shot_store`` record's payload, its names spelled as the carrier spells them and its ledger left "
+        "out. That record's shape is its own (``ShotStore.to_dict``), moved by its version.",
+        required=True,
+    )
+    ledger: ShotLedgerData = _field(help="That ledger, by object and channel.", required=True)
+    channels: Dict[str, Dict[str, ShotChannelData]] = _field(
+        help="Each object's keyed custom channels by label, in Maya's attribute spelling (a color's leaves are "
+        "``highlightColorR``, ``G``, ``B``): neither carrier animates a custom property."
+    )
+    audio: List[ShotAudioData] = _field(help="The scene's audio clips: neither carrier holds a sound.")
 
 
 class _ShotTransferInternal(object):
@@ -126,6 +191,27 @@ class _ShotTransferInternal(object):
         if isinstance(status, dict):
             out[cls._OBJECT_STATUS] = {spell(str(k)): v for k, v in status.items()}
         return out
+
+    @classmethod
+    def _stand(
+        cls, shot: Dict[str, Any], resolve: Resolve, stand_in: Optional[Resolve]
+    ) -> Tuple[List[str], Dict[str, List[str]]]:
+        """``(*shot*'s members here, {one: the names it stands for})``.
+
+        A name nothing here answers to is asked of *stand_in*, and its answer is the member
+        in its place; what that has none for is kept under ``""``. No *stand_in*: dropped."""
+        held: Dict[str, str] = {}
+        stood: Dict[str, List[str]] = {}
+        for name in map(str, shot.get("objects") or []):
+            hit = resolve(name)
+            if hit:
+                held.setdefault(str(hit), name)
+            elif stand_in is not None:
+                stood.setdefault(str(stand_in(name) or ""), []).append(name)
+        for node, names in stood.items():
+            if node in held:  # a member by its own name as well
+                names.insert(0, held[node])
+        return cls._unique([*held, *stood]), stood
 
     @staticmethod
     def _retime(records: List[list], ratio: float, offset: float) -> List[list]:
@@ -217,19 +303,12 @@ class ShotTransfer(_ShotTransferInternal):
     #: Highest section schema this codec writes and reads. v2 added the
     #: ``channels`` and ``audio`` payloads; a v1 section still reads.
     VERSION = 2
-    #: Per-object keyed custom channels -- the render-effect channels
-    #: (``opacity``, ``highlight``, its color stops) and any other keyed
-    #: user attribute -- as ``{object: {label: {"value", "keys"}}}`` where a
-    #: key is ``[time, value, interpolation]`` and the label is mayatk's
-    #: attribute spelling (a color's leaves ``highlightColorR/G/B``). Neither
-    #: carrier animates a custom property, so a fade or a pulse crossed as
-    #: nothing; a new effect is a new row in the DCCs' channel tables and
-    #: travels with no transport change.
+    #: Per-object keyed custom channels (:class:`ShotsSection`): the
+    #: render-effect channels (``opacity``, ``highlight``, its color stops)
+    #: and any other keyed user attribute. A new effect is a new row in the
+    #: DCCs' channel tables and travels with no transport change.
     CHANNELS_KEY = "channels"
-    #: The audio clips the sequencer shows, ``[{name, file, start, end,
-    #: offset}]`` -- neither carrier holds a sound (Maya's audio nodes and
-    #: Blender's sound strips both stay behind). ``offset`` is the head trim
-    #: in frames, kept for the side that can express it.
+    #: The audio clips the sequencer shows (:class:`ShotAudioData`).
     AUDIO_KEY = "audio"
     #: The one interpolation vocabulary a key travels with: what the far side
     #: can reproduce exactly (a hold, a straight line) and the rest.
@@ -237,9 +316,9 @@ class ShotTransfer(_ShotTransferInternal):
     #: Store keys holding plain object-name lists.
     OBJECT_LIST_KEYS = ("hidden_objects", "pinned_objects")
     #: Channel labels the Y-up <-> Z-up crossing exchanges. Every Maya <-> Blender
-    #: hand-off makes it, on both carriers, and both importers apply it to ROOT
-    #: objects only -- a child keeps its parent-space channels (measured 2026-09-17
-    #: on the FBX and USD pulls: a root's ``translateZ`` keys land on Blender's
+    #: hand-off makes it, and both importers apply it to ROOT
+    #: objects only -- a child keeps its parent-space channels (measured 2026-09-17:
+    #: a root's ``translateZ`` keys land on Blender's
     #: ``location[1]``, a child's on ``location[2]``). Signs never matter here:
     #: a claim names a channel, not a value.
     UP_AXIS_SWAP = {
@@ -307,6 +386,12 @@ class ShotTransfer(_ShotTransferInternal):
         def spell_list(names: Iterable[str]) -> List[str]:
             return cls._unique(spell(str(n)) for n in names or [] if keep(n))
 
+        def members(shot: Dict[str, Any], stood: Dict[str, List[str]]) -> List[str]:
+            # One that stands for members of the scene this shot came from is those again.
+            names = [n for n in shot.get("objects") or [] if keep(n)]
+            own = [s for n in names for s in stood.get(str(n)) or [spell(str(n))]]
+            return cls._unique([*own, *stood.get("", ())])
+
         store: Dict[str, Any] = {}
         for key, value in state.items():
             # The ledger crosses as its own section.  The scene's node ids
@@ -315,14 +400,11 @@ class ShotTransfer(_ShotTransferInternal):
             if key in ("edit_ledger", "member_ids"):
                 continue
             store[key] = deepcopy(value)
-        store["shots"] = [
-            {
-                **shot,
-                "objects": spell_list(shot.get("objects") or []),
-                "metadata": cls._spell_metadata(shot.get("metadata") or {}, spell),
-            }
-            for shot in state.get("shots") or []
-        ]
+        store["shots"] = []
+        for shot in state.get("shots") or []:
+            meta = cls._spell_metadata(shot.get("metadata") or {}, spell)
+            stood = meta.pop(ShotStore.STANDS_FOR, None) or {}
+            store["shots"].append({**shot, "objects": members(shot, stood), "metadata": meta})
         for key in cls.OBJECT_LIST_KEYS:
             store[key] = spell_list(state.get(key) or [])
         store["markers"] = [dict(m) for m in state.get("markers") or []]
@@ -386,6 +468,7 @@ class ShotTransfer(_ShotTransferInternal):
         scene_fps: Optional[float] = None,
         frame_offset: float = 0.0,
         converted: Optional[Callable[[str], bool]] = None,
+        stand_in: Optional[Resolve] = None,
         write_channels: Optional[Callable[[str, Dict[str, Any]], Any]] = None,
         write_audio: Optional[Callable[[List[Dict[str, Any]]], Any]] = None,
     ) -> Dict[str, Any]:
@@ -418,6 +501,11 @@ class ShotTransfer(_ShotTransferInternal):
                 case its claims' labels go through :meth:`swap_up_axis` before
                 *curve_key* sees them (the importers convert root objects; a
                 consumer passes "has no parent").  Default: no object was.
+            stand_in: The live object that holds what a member's name stands for
+                where no object is that (a joint: here a bone of an armature).  It
+                joins the shot in the member's place, so its keys move with the
+                shot, and :meth:`encode` gives the shot its own members back
+                (:attr:`~pythontk.ShotStore.STANDS_FOR`).
 
         Raises:
             ValueError: The section declares a schema newer than this reader.
@@ -449,16 +537,13 @@ class ShotTransfer(_ShotTransferInternal):
 
         # The ledger is rebuilt below from the section's own claims.
         store = cls._on_clock(source, ratio, offset, ledger=False)
-        store["shots"] = [
-            {
-                **shot,
-                "objects": resolve_list(shot.get("objects") or [], keep_missing=False),
-                "metadata": cls._spell_metadata(
-                    shot.get("metadata") or {}, resolve_or_keep
-                ),
-            }
-            for shot in store.get("shots") or []
-        ]
+        shots, store["shots"] = store.get("shots") or [], []
+        for shot in shots:
+            members, stood = cls._stand(shot, resolve, stand_in)
+            meta = cls._spell_metadata(shot.get("metadata") or {}, resolve_or_keep)
+            if stood:
+                meta[ShotStore.STANDS_FOR] = stood
+            store["shots"].append({**shot, "objects": members, "metadata": meta})
         store["hidden_objects"] = resolve_list(
             source.get("hidden_objects") or [], keep_missing=False
         )
@@ -471,20 +556,13 @@ class ShotTransfer(_ShotTransferInternal):
         # Content first: a ledger claim names a key on a channel these calls
         # may be the ones to create.
         if write_channels is not None:
-            for obj_name, records in (section.get(cls.CHANNELS_KEY) or {}).items():
-                node = resolve(str(obj_name))
-                if not node or not records:
-                    continue
-                write_channels(
-                    str(node),
-                    {
-                        str(label): {
-                            "value": rec.get("value"),
-                            "keys": cls._retime(rec.get("keys") or [], ratio, offset),
-                        }
-                        for label, rec in records.items()
-                    },
-                )
+            cls.land_channels(
+                section,
+                write_channels=write_channels,
+                resolve=resolve,
+                scene_fps=scene_fps,
+                frame_offset=offset,
+            )
         if write_audio is not None and section.get(cls.AUDIO_KEY):
             clips = []
             for clip in section[cls.AUDIO_KEY]:
@@ -527,6 +605,32 @@ class ShotTransfer(_ShotTransferInternal):
         return store
 
     # ------------------------------------------------------------------- merge
+    @staticmethod
+    def _same_shot(a: Dict[str, Any], b: Dict[str, Any]) -> bool:
+        """Whether *a* and *b* are one shot: alike in all but their ids, their
+        members in any order and each spelled by any path that ends alike
+        (``prop`` and ``|prop``: a scene's short name is unique, so one that
+        ends a long name is that node)."""
+
+        def rest(shot: Dict[str, Any]) -> Dict[str, Any]:
+            return {k: v for k, v in shot.items() if k not in ("shot_id", "objects")}
+
+        def parts(name: Any) -> Tuple[str, ...]:
+            return tuple(p for p in str(name).split("|") if p)
+
+        if rest(a) != rest(b):
+            return False
+        left = [parts(o) for o in a.get("objects") or []]
+        right = [parts(o) for o in b.get("objects") or []]
+        if len(left) != len(right):
+            return False
+        for path in left:
+            hit = next((q for q in right if path[-len(q) :] == q or q[-len(path) :] == path), None)
+            if hit is None:
+                return False
+            right.remove(hit)
+        return True
+
     @classmethod
     def merge(
         cls,
@@ -548,6 +652,11 @@ class ShotTransfer(_ShotTransferInternal):
         and every time rescaled onto the scene's clock when the two stores'
         ``scene_fps`` differ -- the DCC lands the other scene's keys at the
         same seconds, so its shots must land there too.
+
+        A shot that arrives as one of the scene's own, all but its id, is that
+        shot (a store that went out and came home): its id maps to the one
+        here, and its markers, gaps and claims are the ones already here, so a
+        merge of what the scene has changes nothing.
 
         A merge renames a shot only to resolve a clash: an incoming name that
         exports as one of the scene's clips already does -- a shot's or a
@@ -594,10 +703,16 @@ class ShotTransfer(_ShotTransferInternal):
         names = [str(s.get("name") or "") for s in out.get("shots") or []]
         names += [t for s in out.get("shots") or [] for t in take_names(s)]
         clips = {ShotStore._clip_key(name) for name in names}
+        own = list(out.get("shots") or [])
         for shot in sorted(
             incoming.get("shots") or [],
             key=lambda s: (s.get("start", 0.0), s["shot_id"]),
         ):
+            here = next((s for s in own if cls._same_shot(s, shot)), None)
+            if here is not None:
+                own.remove(here)
+                local_ids[int(shot["shot_id"])] = int(here["shot_id"])
+                continue
             shot = deepcopy(shot)
             local_ids[int(shot["shot_id"])] = next_id
             shot["shot_id"] = next_id
@@ -614,13 +729,17 @@ class ShotTransfer(_ShotTransferInternal):
             out[key] = cls._unique(
                 list(out.get(key) or []) + list(incoming.get(key) or [])
             )
-        out["markers"] = list(out.get("markers") or []) + [
-            cls._marker_onto(m, local_ids) for m in incoming.get("markers") or []
-        ]
+        markers = list(out.get("markers") or [])
+        for marker in incoming.get("markers") or []:
+            marker = cls._marker_onto(marker, local_ids)
+            if marker not in markers:
+                markers.append(marker)
+        out["markers"] = markers
         gaps = [list(pair) for pair in out.get("locked_gaps") or []]
         for left, right in incoming.get("locked_gaps") or []:
-            if int(left) in local_ids and int(right) in local_ids:
-                gaps.append([local_ids[int(left)], local_ids[int(right)]])
+            pair = [local_ids.get(int(left)), local_ids.get(int(right))]
+            if None not in pair and pair not in gaps:
+                gaps.append(pair)
         out["locked_gaps"] = gaps
         # Canonical first (fresh lists): the ledger loads its legacy bare-time
         # records as unowned samples, so the merge takes them too.
@@ -651,6 +770,56 @@ class ShotTransfer(_ShotTransferInternal):
             id_map.update(local_ids)
         return out
 
+    @classmethod
+    def land_channels(
+        cls,
+        section: Dict[str, Any],
+        *,
+        write_channels: Callable[[str, Dict[str, Any]], Any],
+        resolve: Optional[Resolve] = None,
+        scene_fps: Optional[float] = None,
+        frame_offset: float = 0.0,
+    ) -> int:
+        """Land a ``shots`` section's :attr:`CHANNELS_KEY` records alone, as
+        :meth:`decode` does first; returns the objects landed.
+
+        The keys are content (an attribute's animation, which the carrier bakes
+        or drops), so an importer whose later steps read them -- a rig built
+        from the hand-off, driven by a keyed attribute -- lands them before
+        those steps and the section's shots after
+        (:meth:`~pythontk.ShotStore.land_channels`).
+
+        Parameters:
+            section: What :meth:`encode` wrote.
+            write_channels: ``write_channels(resolved object, records)``, times
+                on the receiving clock (:meth:`decode`'s).
+            resolve: Carrier spelling -> live object name; an object that does
+                not resolve is skipped. Default: names pass through unchanged.
+            scene_fps: The receiving scene's frame rate (:meth:`decode`'s).
+            frame_offset: Added to every time after the rescale.
+        """
+        resolve = resolve or cls._identity
+        source = dict((section or {}).get("store") or {})
+        ratio = cls._ratio(source.get("scene_fps"), scene_fps)
+        offset = float(frame_offset or 0.0)
+        landed = 0
+        for obj_name, records in ((section or {}).get(cls.CHANNELS_KEY) or {}).items():
+            node = resolve(str(obj_name))
+            if not node or not records:
+                continue
+            write_channels(
+                str(node),
+                {
+                    str(label): {
+                        "value": rec.get("value"),
+                        "keys": cls._retime(rec.get("keys") or [], ratio, offset),
+                    }
+                    for label, rec in records.items()
+                },
+            )
+            landed += 1
+        return landed
+
     # ---------------------------------------------------- the record's section
     @classmethod
     def section_out(cls, state: Dict[str, Any], ctx: Any) -> Optional[Dict[str, Any]]:
@@ -674,6 +843,7 @@ class ShotTransfer(_ShotTransferInternal):
             resolve=ctx.rename,
             frame_offset=float(ctx.adapter("frame_offset", 0.0) or 0.0),
             converted=ctx.adapter("converted"),
+            stand_in=ctx.adapter("stand_in"),
         )
 
     @classmethod

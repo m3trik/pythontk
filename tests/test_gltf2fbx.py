@@ -1,14 +1,12 @@
 # !/usr/bin/python
 # coding=utf-8
-"""MeshConvert.gltf_to_fbx -- glTF -> FBX + manifest with no DCC in the loop.
+"""MeshConvert.gltf_to_fbx -- glTF -> FBX with no DCC in the loop, and what
+``GltfScene`` tells a receiver beside a file of it (its ``sections``).
 
-The route a .glb takes into Maya when there is no Blender, or when the Blender at
-hand refuses the file (Blender 5.1 refuses any glTF that requires
-``KHR_texture_basisu``). Every assertion reads the FBX back through
-:class:`FbxFile` and the sidecar through :class:`HandoffManifest` -- the payload
-mayatk's ``BlenderSceneImport.import_payload`` consumes. Maya's own reading of it
-(transforms, joints following the animation, skins binding) was verified in a
-fresh mayapy on 2026-10-09. Added: 2026-10-09
+Every assertion reads the FBX back through :class:`FbxFile`. Maya's own reading of
+it (transforms, joints following the animation, skins binding) was verified in a
+fresh mayapy on 2026-10-09. The same scene as a ``.ma`` is ``test_gltf2ma``'s.
+Added: 2026-10-09
 """
 
 import base64
@@ -26,7 +24,7 @@ from unittest import mock
 from pythontk.core_utils.engines.scene_export.material_reading import MaterialReading
 from pythontk.core_utils.engines.scene_export.scene_records import SceneRecords
 from pythontk.core_utils.handoff.manifest import HandoffManifest
-from pythontk.file_utils.mesh_convert import _gltf2fbx
+from pythontk.file_utils.mesh_convert import _gltf_scene
 from pythontk.file_utils.mesh_convert._mesh_convert import MeshConvert
 from pythontk.file_utils.mesh_convert.fbx_file import FbxFile
 from pythontk.file_utils.mesh_convert.glb.reader import GlbReader
@@ -253,7 +251,11 @@ class _ConvertCase(unittest.TestCase):
             src, os.path.join(self.dir, "out.fbx"), overwrite=True, report=report, **kw
         )
         fbx = FbxFile.load(dst, decode_arrays=True)
-        return dst, fbx, HandoffManifest.read(dst), report
+        asked = {key: kw[key] for key in ("fps", "include_animation") if key in kw}
+        scene = _gltf_scene.GltfScene(
+            _gltf_scene.GltfDocument(src), texture_dir=self.temp.dir_path(), delivery=kw.get("records", False), **asked
+        )
+        return dst, fbx, scene.read().sections(), report
 
     # ------------------------------------------------------------ helpers
     @staticmethod
@@ -430,8 +432,8 @@ class Gltf2FbxTestCase(_ConvertCase):
             self.assertAlmostEqual(got, want, places=4)
         self.assertEqual(self._p70(turned, "Lcl Translation"), [0.0, 0.0, 200.0])
 
-    def test_a_shared_mesh_is_one_geometry_and_a_recorded_instance(self):
-        _, fbx, manifest, _ = self._convert()
+    def test_a_shared_mesh_is_one_geometry(self):
+        _, fbx, _, _ = self._convert()
         models = self._models(fbx)
         quad = next(
             g for g in self._objects(fbx, "Geometry") if self._name(g) == "Quad"
@@ -442,12 +444,6 @@ class Gltf2FbxTestCase(_ConvertCase):
         self.assertEqual(
             sorted(parents),
             sorted([models["Box_001"]["props"][0], models["Box_001_001"]["props"][0]]),
-        )
-        self.assertEqual(
-            manifest.get(HandoffManifest.INSTANCES), [["Box_001", "Box_001_001"]]
-        )
-        self.assertEqual(
-            manifest.get(HandoffManifest.FORMAT_KEY), HandoffManifest.FORMAT_NAMES
         )
 
     # ------------------------------------------------------------ geometry
@@ -479,6 +475,61 @@ class Gltf2FbxTestCase(_ConvertCase):
         # Corner 0 of the first triangle sat at glTF (0, 1): image bottom-left.
         self.assertEqual(uvs[index[0] * 2 : index[0] * 2 + 2], [0.0, 0.0])
         self.assertEqual(self._child(layer, "Name")["props"][0], b"map1")
+
+    def test_every_uv_set_and_color_is_carried(self):
+        """Two UV sets and one color crossed; the rest were left out, unsaid.
+        Fixed: 2026-12-15."""
+        b = scene_builder(animated=False)
+        for prim in b.gltf["meshes"][0]["primitives"]:
+            attributes = prim["attributes"]
+            for k in (1, 2, 3):
+                attributes[f"TEXCOORD_{k}"] = b.accessor([(k / 8, 1.0)] * 3, "VEC2")
+            for k, color in enumerate(((1.0, 0.0, 0.0), (0.0, 0.5, 0.0))):
+                attributes[f"COLOR_{k}"] = b.accessor([color] * 3, "VEC3")
+        _, fbx, _, _ = self._convert(b)
+        quad = next(g for g in self._objects(fbx, "Geometry") if self._name(g) == "Quad")
+        layers = {"LayerElementUV": {}, "LayerElementColor": {}}
+        for child in quad["children"]:
+            if child["name"] in layers:
+                layers[child["name"]][self._child(child, "Name")["props"][0].decode()] = list(
+                    self._child(child, "UV" if child["name"].endswith("UV") else "Colors")["props"][0]
+                )
+        self.assertEqual(sorted(layers["LayerElementUV"]), ["map1", "map2", "map3", "map4"])
+        self.assertEqual(layers["LayerElementUV"]["map4"], [0.375, 0.0])
+        self.assertEqual(
+            layers["LayerElementColor"], {"colorSet1": [1.0, 0.0, 0.0, 1.0], "colorSet2": [0.0, 0.5, 0.0, 1.0]}
+        )
+        # Each is in a layer of its own, where a reader finds it.
+        held = {}
+        for child in quad["children"]:
+            if child["name"] == "Layer":
+                for element in child["children"]:
+                    if element["name"] == "LayerElement":
+                        kind = self._child(element, "Type")["props"][0].decode()
+                        held.setdefault(kind, []).append(
+                            (child["props"][0], self._child(element, "TypedIndex")["props"][0])
+                        )
+        self.assertEqual(held["LayerElementUV"], [(0, 0), (1, 1), (2, 2), (3, 3)])
+        self.assertEqual(held["LayerElementColor"], [(0, 0), (1, 1)])
+
+    def test_a_nodes_custom_properties_are_carried_and_a_deliverys_records_are_not(self):
+        """What a node states of its own came in through Blender's importer, and
+        was lost, unsaid, without it. A module's carrier arrives as a plain node:
+        its records are the delivery's, never the scene's it lands in. Fixed:
+        2026-12-15."""
+        b = scene_builder(animated=False)
+        b.gltf["nodes"][0]["extras"] = {"note": "hello", "count": 3, "on": True, "aim": [1, 2, 3], "held": {"not": "a value"}}
+        b.gltf["nodes"].append({"name": "MOD:data_export", "extras": {"audio": "{}"}})
+        b.gltf["scenes"][0]["nodes"].append(len(b.gltf["nodes"]) - 1)
+        _, fbx, _, _ = self._convert(b)
+        models = self._models(fbx)
+
+        def own(model):
+            rows = self._child(models[model], "Properties70")["children"]
+            return {r["props"][0].decode(): r["props"][4:] for r in rows if r["props"][3] == b"U"}
+
+        self.assertEqual(own("Root"), {"note": [b"hello"], "count": [3], "on": [1], "aim": [1.0, 2.0, 3.0]})
+        self.assertEqual(own("MOD_data_export"), {})
 
     # ------------------------------------------------------------ skins
     def test_a_skin_binds_through_clusters_and_a_bind_pose(self):
@@ -1072,8 +1123,8 @@ class Gltf2FbxTestCase(_ConvertCase):
             MeshConvert.gltf_to_fbx(src, dst)
 
     # ------------------------------------------------------------ math
-    def test_map_suffix_matches_the_blender_pull_rules(self):
-        suffix = _gltf2fbx._map_suffix
+    def test_an_image_is_named_for_every_role_it_feeds(self):
+        suffix = _gltf_scene._Gltf.map_suffix
         self.assertEqual(suffix({"Base Color", "Alpha"}), "Base_Color")
         self.assertEqual(suffix({"Metallic", "Roughness"}), "ORM")
         self.assertEqual(suffix({"Occlusion"}), "Ambient_Occlusion")
@@ -1102,7 +1153,7 @@ class TestEveryTake(_ConvertCase):
 
     @staticmethod
     def _node_name(builder, index):
-        return _gltf2fbx._safe_name(builder.gltf["nodes"][index]["name"], "")
+        return _gltf_scene._Gltf.safe_name(builder.gltf["nodes"][index]["name"], "")
 
     def test_a_hidden_node_is_hidden_by_its_visibility_never_its_scale(self):
         """A GLB states presence twice: a stepped scale every viewer plays and
@@ -1598,16 +1649,16 @@ class TestDeliveredGlb(_ConvertCase):
             },
         )
 
-    def test_it_holds_no_transfer_document_unless_asked(self):
-        """What a host replays after an import is no part of a delivery; a payload
-        for a host holds it. Fixed: 2026-12-07."""
+    def test_it_holds_no_transfer_document(self):
+        """A delivery, and any FBX an application opens, says nothing beside its
+        own nodes. Fixed: 2026-12-17."""
         from pythontk.core_utils.handoff.manifest import HandoffManifest
 
         src, _records = self._delivered()
-        for asked, held in (({"records": True}, False), ({}, True), ({"records": True, "manifest": True}, True)):
-            with self.subTest(**asked):
-                dst = MeshConvert.gltf_to_fbx(src, os.path.join(self.dir, "asked.fbx"), overwrite=True, **asked)
-                self.assertEqual(bool(HandoffManifest.read(dst).get(HandoffManifest.MATERIALS)), held)
+        for records in (True, False):
+            with self.subTest(records=records):
+                dst = MeshConvert.gltf_to_fbx(src, os.path.join(self.dir, "asked.fbx"), overwrite=True, records=records)
+                self.assertFalse(HandoffManifest.read(dst))
 
     def test_a_sound_rides_in_the_fbxs_own_slot_as_it_is(self):
         from pythontk.file_utils.mesh_convert.fbx_media import FbxMedia

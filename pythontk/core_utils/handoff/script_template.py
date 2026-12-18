@@ -18,12 +18,13 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
+from pythontk.core_utils.handoff.script_declaration import ScriptDeclaration
 from pythontk.str_utils._str_utils import StrUtils
 
 
-# The three hand-off shapes, distinguished by *where the result lands*. THE mode
+# The hand-off shapes, distinguished by *where the result lands*. THE mode
 # vocabulary for the whole ecosystem -- every bridge (Blender / Maya / RizomUV /
 # Marmoset / Substance) imports these rather than spelling the strings itself. They
 # are an ON-DISK contract as much as a Python one: a template's ``BRIDGE_MODES`` tuple
@@ -50,7 +51,7 @@ SAVE_AS = "save_as"
 # The target writes a new artifact the bridge reads back (mayatk's Blender lightmap
 # bake returns a manifest of maps + UV layouts) -- mechanically a ``save_as`` run,
 # judged by the file it creates; see
-# :class:`~pythontk.core_utils.handoff.app_handoff.ScriptRunDeliverer`.
+# :class:`~pythontk.core_utils.handoff.script_launch.ScriptRunDeliverer`.
 ROUND_TRIP = "round_trip"
 
 # Legacy on-disk spellings, folded to the canon when a template is PARSED. The mode
@@ -80,6 +81,75 @@ class _ScriptTemplateInternal(object):
             rx = re.compile(rf"^\s*{re.escape(field)}\s*=\s*\(([^)]*)\)", re.MULTILINE)
             _MODE_FIELD_RE[field] = rx
         return rx
+
+    #: A comment line, and what it says.
+    _COMMENT = re.compile(r"^[ \t]*(?:#|//|--|;)[ \t]*(.*)$")
+    _ROWS_LINE = re.compile(r"^[ \t]*(?:#|//|--|;)[ \t]*Rows:[ \t]*(.*)$", re.MULTILINE)
+
+    @staticmethod
+    def _text(template_path) -> Optional[str]:
+        """The script as it is written, or ``None`` where it cannot be read. A file saved
+        in another encoding still reads: a declaration is ASCII, so a character that
+        does not decode as UTF-8 (in a comment) is replaced. The mark some editors
+        save before a UTF-8 file's first character is no part of its first line."""
+        try:
+            return Path(template_path).read_text(encoding="utf-8-sig", errors="replace")
+        except OSError:
+            return None
+
+    @staticmethod
+    def _values(text: str, field: str) -> Optional[Tuple[str, ...]]:
+        """The strings *text* declares as ``<field> = (...)``, verbatim, or ``None``."""
+        m = _ScriptTemplateInternal._mode_field_re(field).search(text)
+        if not m:
+            return None
+        return tuple(item.strip().strip("'\"") for item in m.group(1).split(",") if item.strip())
+
+    @staticmethod
+    def _rows(text: str) -> List[Dict[str, Any]]:
+        """Each ``Row:`` line of *text* that reads, a key's first."""
+        rows: List[Dict[str, Any]] = []
+        for line in ScriptTemplate._ROW_LINE.findall(text):
+            row = ScriptTemplate._parse_row(line)
+            if row is not None and all(r["key"] != row["key"] for r in rows):
+                rows.append(row)
+        return rows
+
+    @staticmethod
+    def _stated(word: str, values: List[str], tuple_of: bool = False) -> Any:
+        """What *values* state for a header's *word*; a tuple may state no mode.
+
+        Raises:
+            ValueError: They state none, more than the word's one, or not one it takes.
+        """
+        if word == "Mode":
+            modes = [mode for value in values for mode in value.replace(",", " ").split()]
+            if not modes and not tuple_of:
+                raise ValueError("Mode names no mode.")
+            return list(ScriptTemplate.normalize_modes(modes))
+        if len(values) > 1:
+            raise ValueError(f"{word} takes one value, not {' '.join(values)!r}.")
+        value = values[0] if values else ""
+        if word == "Output":
+            if value not in ScriptDeclaration.OUTPUTS:
+                choices = " or ".join(f'"{choice}"' for choice in ScriptDeclaration.OUTPUTS)
+                raise ValueError(f"Output is {choices}, not {value!r}.")
+            return value
+        if word == "Extension":
+            if not value.startswith(".") or len(value) < 2:
+                raise ValueError(f"Extension is a file's ending with its period (.json), not {value!r}.")
+            return value
+        if word == "Timeout":
+            try:
+                seconds = float(value)
+            except ValueError:
+                seconds = 0.0
+            if not seconds > 0.0:
+                raise ValueError(f"Timeout is a number of seconds, not {value!r}.")
+            return seconds
+        if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", value):
+            raise ValueError(f"{word} is one name, not {' '.join(values)!r}.")
+        return value
 
 
 class ScriptTemplate(_ScriptTemplateInternal):
@@ -183,10 +253,10 @@ class ScriptTemplate(_ScriptTemplateInternal):
     def declared_values(template_path, field: str) -> Optional[Tuple[str, ...]]:
         """Return the strings a template declares via ``<field> = (...)``, VERBATIM.
 
-        The generic reader: templates declare more than modes through this same
-        ``<FIELD> = (...)`` convention (mayatk's bake template also carries
-        ``BRIDGE_OUTPUT_EXT`` / ``BRIDGE_OUTPUT`` / ``BRIDGE_TIMEOUT``), so a template
-        stays the one place its own contract is written down. Nothing is interpreted
+        The reader of the spelling scripts had before their header lines
+        (:meth:`declared`, which reads both): ``BRIDGE_MODES`` and, on a script that
+        writes a file, ``BRIDGE_OUTPUT_EXT`` / ``BRIDGE_OUTPUT`` / ``BRIDGE_TIMEOUT``,
+        so a template stays the one place its own contract is written down. Nothing is interpreted
         here -- in particular NOT the mode aliasing, which would corrupt any other
         field whose value happened to collide with a legacy mode spelling.
 
@@ -197,16 +267,78 @@ class ScriptTemplate(_ScriptTemplateInternal):
         A file saved in another encoding still reads: a declaration is ASCII, so a
         character that does not decode as UTF-8 (in a comment) is replaced.
         """
-        try:
-            text = Path(template_path).read_text(encoding="utf-8", errors="replace")
-        except OSError:
-            return None
-        m = _ScriptTemplateInternal._mode_field_re(field).search(text)
-        if not m:
-            return None
-        return tuple(
-            item.strip().strip("'\"") for item in m.group(1).split(",") if item.strip()
-        )
+        text = _ScriptTemplateInternal._text(template_path)
+        return None if text is None else _ScriptTemplateInternal._values(text, field)
+
+    @staticmethod
+    def declared(template_path) -> ScriptDeclaration:
+        """What a script says of itself (:class:`~pythontk.ScriptDeclaration`), read
+        without running it, from the file as it is written.
+
+        Its header is the comment lines above its first line of code (``#``, ``//``,
+        ``--`` or ``;``), and a line of it that starts with one of the words states
+        that one (``# Mode: round_trip``). A comment in the code that starts with a
+        word is a comment; a ``Row:`` and a ``Rows:`` line read wherever they are, as
+        scripts written before the header have them (:meth:`declared_rows`).
+
+        A script written before the header states the first four as tuples
+        (``ScriptDeclaration.OLD``), which read too. A header line wins, and a script
+        that states one both ways, differently, is said. A line that does not read is
+        said by its number and the rest still reads, so one typo never hides the
+        script. A bridge says each when it runs the script.
+
+        Weighed: inline script metadata (PEP 723, a ``# /// script`` block of TOML),
+        the standard for a Python script's own declarations -- it is Python's alone,
+        and these scripts are also Lua, JavaScript and MaxScript (``//``, ``--``,
+        ``;``); its TOML needs a reader Python 3.9 lacks. So a word a line, in any
+        comment.
+
+        Returns:
+            The declaration; every word ``None`` (no rows) for a script that says
+            nothing or cannot be read. What could not be read is its ``problems``.
+        """
+        said = ScriptDeclaration()
+        text = _ScriptTemplateInternal._text(template_path)
+        if text is None:
+            return said
+        name = Path(template_path).name
+        header = [word for word in ScriptDeclaration.words() if word not in ScriptDeclaration.ANYWHERE]
+        where: Dict[str, int] = {}
+        for number, line in enumerate(text.splitlines(), 1):
+            if not line.strip():
+                continue
+            comment = _ScriptTemplateInternal._COMMENT.match(line)
+            if comment is None:
+                break  # its first line of code
+            word, colon, value = comment.group(1).partition(":")
+            if not colon or word not in header:
+                continue
+            if word in where:
+                said.problems.append(f"{name}, line {number}: {word} is stated on line {where[word]} already, which is used.")
+                continue
+            try:
+                said.state(word, _ScriptTemplateInternal._stated(word, value.split()))
+            except ValueError as error:
+                said.problems.append(f"{name}, line {number}: {error}")
+                continue  # it states nothing: a later line, or the old tuple, still may
+            where[word] = number
+        for word, old in ScriptDeclaration.OLD.items():
+            values = _ScriptTemplateInternal._values(text, old)
+            if values is None:
+                continue
+            try:
+                stated = _ScriptTemplateInternal._stated(word, list(values), tuple_of=True)
+            except ValueError as error:
+                said.problems.append(f"{name}: {old}: {error}")
+                continue
+            if word not in where:
+                said.state(word, stated)
+            elif said.stated(word) not in (None, stated):
+                said.problems.append(f"{name}: its {word} line and its {old} disagree; the line is used.")
+        said.rows = _ScriptTemplateInternal._rows(text)
+        keys = (key.group(1) for line in _ScriptTemplateInternal._ROWS_LINE.findall(text) for key in map(ScriptTemplate._ROW_KEY.match, line.split()) if key)
+        said.uses = list(dict.fromkeys(keys))
+        return said
 
     #: The kinds a script's ``Row:`` line may declare (a parameter row's kinds).
     ROW_KINDS = ("bool", "int", "float", "str", "choice", "path", "file")
@@ -266,16 +398,8 @@ class ScriptTemplate(_ScriptTemplateInternal):
             ``[{"key", "kind", "default", ...}, ...]`` in file order: a
             parameter row's fields (``AttributeSpec``'s), typed by the kind.
         """
-        try:
-            text = Path(template_path).read_text(encoding="utf-8", errors="replace")
-        except OSError:
-            return []
-        rows: List[Dict[str, Any]] = []
-        for line in ScriptTemplate._ROW_LINE.findall(text):
-            row = ScriptTemplate._parse_row(line)
-            if row is not None and all(r["key"] != row["key"] for r in rows):
-                rows.append(row)
-        return rows
+        text = _ScriptTemplateInternal._text(template_path)
+        return [] if text is None else _ScriptTemplateInternal._rows(text)
 
     @staticmethod
     def _parse_row(line: str) -> Optional[Dict[str, Any]]:
@@ -355,6 +479,9 @@ class ScriptTemplate(_ScriptTemplateInternal):
         table does not name passes through untouched, since deciding what is acceptable
         belongs to the bridge's ``allowed`` tuple, not to the reader.
         """
+        if field == ScriptDeclaration.OLD["Mode"]:  # the header's line, or the tuple
+            modes = ScriptTemplate.declared(template_path).modes
+            return None if modes is None else tuple(modes)
         declared = ScriptTemplate.declared_values(template_path, field)
         return None if declared is None else ScriptTemplate.normalize_modes(declared)
 
@@ -364,7 +491,8 @@ class ScriptTemplate(_ScriptTemplateInternal):
         allowed: Sequence[str] = (SEND_TO,),
         field: str = "BRIDGE_MODES",
     ) -> Tuple[str, ...]:
-        """Return the modes a template declares via its ``<field> = (...)`` tuple.
+        """Return the modes a template declares: its header's ``Mode`` line, or the
+        ``<field> = (...)`` tuple of a script written before the header.
 
         Falls back to ``(allowed[0],)`` when the file is unreadable, declares no such
         field, or declares only values outside *allowed* -- so a custom template a user
@@ -414,6 +542,37 @@ class ScriptTemplate(_ScriptTemplateInternal):
         from pythontk.core_utils.app_launcher import AppLauncher
 
         return str(AppLauncher.ansi_safe_path(str(path))).replace("\\", "/")
+
+    @classmethod
+    def import_text(cls, roots: Mapping[str, str]) -> str:
+        """The lines that let a launched app import *roots*' packages, and nothing
+        that lies beside them.
+
+        A folder on the child's ``sys.path`` offers it everything the folder holds,
+        and a pip folder holds what was built for the app that filled it: handed
+        one, a Maya loaded Blender's numpy and failed. These lines answer for the
+        named packages alone, and for a compiled one once: it cannot load twice in a
+        process, and an application's own imports the scripts of its name.
+
+        Parameters:
+            roots: ``{package: the folder that holds it}``
+                (:meth:`pythontk.HandoffBridge.package_roots`); one with no folder
+                is left to the child.
+        """
+        held = {name: cls.child_path(root) for name, root in roots.items() if root}
+        return (
+            "import importlib.machinery, sys\n"
+            "class _Toolkits:\n"
+            f"    ROOTS = {held!r}\n"
+            "    @classmethod\n"
+            "    def find_spec(cls, name, path=None, target=None):\n"
+            "        root = cls.ROOTS.get(name) if path is None else None\n"
+            "        spec = importlib.machinery.PathFinder.find_spec(name, [root]) if root else None\n"
+            "        if spec and (spec.origin or '').endswith(tuple(importlib.machinery.EXTENSION_SUFFIXES)):\n"
+            "            del cls.ROOTS[name]\n"
+            "        return spec\n"
+            "sys.meta_path.insert(0, _Toolkits)\n"
+        )
 
     @staticmethod
     def render_template(template_path, context: Dict[str, str]) -> str:

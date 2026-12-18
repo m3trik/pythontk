@@ -731,6 +731,56 @@ class TestGlbReader(_FixtureCase):
         self.assertTrue(bad.nan_findings(deep=True))
 
 
+class TestFbxSkinningMethods(unittest.TestCase):
+    """How each skin deforms, as the file states it (``SkinningType``): Maya
+    writes it, and an importer that reads none deforms every skin linearly.
+    Added: 2026-12-15"""
+
+    @staticmethod
+    def _file(skins):
+        """An FBX holding a skinned mesh per ``(uid, model name, SkinningType)``,
+        ``None`` a skin that states none."""
+
+        def record(name, props, children=()):
+            return {"name": name, "props": list(props), "children": list(children)}
+
+        objects, links = [], []
+        for uid, name, word in skins:
+            objects += [
+                record("Model", [uid, name + b"\x00\x01Model", b"Mesh"]),
+                record("Geometry", [uid + 1, b"\x00\x01Geometry", b"Mesh"]),
+                record(
+                    "Deformer",
+                    [uid + 2, b"\x00\x01Deformer", b"Skin"],
+                    [record("SkinningType", [word])] if word else [],
+                ),
+            ]
+            links += [(uid + 1, uid), (uid + 2, uid + 1), (uid, 0)]
+        wires = [record("C", [b"OO", child, parent]) for child, parent in links]
+        return FbxFile("x.fbx", 7500, [record("Objects", [], objects), record("Connections", [], wires)])
+
+    def test_each_method_by_its_mesh(self):
+        held = self._file(
+            [
+                (10, b"lin", b"Linear"),
+                (20, b"dqs", b"DualQuaternion"),
+                (30, b"mix", b"Blend"),
+                (40, b"unsaid", None),
+                (50, b"odd", b"SomethingNew"),
+            ]
+        )
+        self.assertEqual(
+            held.skinning_methods(),
+            {"lin": "classicLinear", "dqs": "dualQuaternion", "mix": "weightBlended"},
+        )
+
+    def test_a_name_the_file_repeats_is_told_by_its_id(self):
+        held = self._file([(10, b"hose", b"Linear"), (20, b"hose", b"DualQuaternion")])
+        self.assertEqual(
+            held.skinning_methods(), {"hose#10": "classicLinear", "hose#20": "dualQuaternion"}
+        )
+
+
 class TestFbxFile(_FixtureCase):
     def setUp(self):
         super().setUp()
@@ -1144,6 +1194,42 @@ class TestFbxCurveEvaluation(unittest.TestCase):
                 samples += 1
         self.assertEqual(len(truth["curves"]), 14)
         self.assertGreater(samples, 1400)
+
+    def test_a_maya_written_curve_reads_as_the_key_curve_maya_plays(self):
+        """``FbxFile.key_curve`` -- the file's keys, tangents, weights and
+        steps as a host-free curve, on a reader's frames -- plays Maya's own
+        samples of the same file, every tangent type, at its key times."""
+        folder = os.path.join(os.path.dirname(__file__), "test_assets", "fbx")
+        with open(os.path.join(folder, "maya_tangents.json"), encoding="utf-8") as fh:
+            truth = json.load(fh)
+        model = FbxFile.load(os.path.join(folder, "maya_tangents.fbx"))._take_model()
+        curves = {
+            model["labels"][key]: channel["curve"]
+            for key, channel in model["takes"][0]["channels"].items()
+        }
+        props = {"t": "Lcl Translation", "r": "Lcl Rotation", "s": "Lcl Scaling"}
+        tick = FbxFile.TICKS_PER_SECOND / truth["fps"]
+        weighted = 0
+        for name, entry in truth["curves"].items():
+            node, attr = name.split(".")
+            prop = props[attr[0]]
+            stored = curves[f"{node}.{prop}.d|{attr[1].upper()}"]
+            counts = [b - a for a, b in zip(stored.starts, [*stored.starts[1:], len(stored.times)])]
+            arrays = {
+                "KeyTime": stored.times,
+                "KeyValueFloat": stored.values,
+                "KeyAttrFlags": stored.flags,
+                "KeyAttrDataFloat": [x for run in stored.data for x in run],
+                "KeyAttrRefCount": counts,
+            }
+            curve = FbxFile.key_curve(arrays, prop, fps=truth["fps"], offset=0.0)
+            self.assertEqual(curve.times(), [t / tick for t in stored.times], name)
+            weighted += curve.weighted
+            first = entry["frames"][0]
+            for i, value in enumerate(entry["values"]):
+                frame = first + i * truth["step"]
+                self.assertAlmostEqual(curve.evaluate(frame), value, delta=1e-5, msg=(name, frame))
+        self.assertGreater(weighted, 0, "the fixture's weighted curve reads weighted")
 
     def test_a_gap_before_a_one_key_seam_meets_the_key_that_is_kept(self):
         """Bug (review 2026-10-12): the run-wise union of following takes

@@ -46,6 +46,7 @@ lazy_exports(
             "MaskMapHandler",
             "MetallicSmoothnessHandler",
             "OutputFallbackHandler",
+            "PackedMapHandler",
             "SeparateMetallicRoughnessHandler",
         ),
         "_map_factory": "MapFactory",

@@ -178,7 +178,7 @@ class AppInstaller:
         os.makedirs(install_dir, exist_ok=True)
         try:
             cls._download(url, archive_path, progress_callback)
-        except Exception:
+        except BaseException:  # a cancel (``OperationCancelled``) included
             # Remove partial download
             if os.path.isfile(archive_path):
                 os.remove(archive_path)
@@ -308,6 +308,8 @@ class AppInstaller:
                 A callable ``(question) -> bool`` -- asked once; its
                 truthiness is the verdict (a Qt dialog, a test stub).
                 ``True`` -- ask on the console (``[y/N]``).
+                One that also has ``progress(done, total)`` is told how far
+                the download it agreed to is (:meth:`progress_of`).
             question: What to ask, e.g. ``"FBX2glTF v0.13.1 is not installed.
                 Download to ~/.pythontk/tools/ now?"``.
 
@@ -326,6 +328,20 @@ class AppInstaller:
         sys.stdout.write(f"\n{question} [y/N] ")
         sys.stdout.flush()
         return sys.stdin.readline().strip().lower() in ("y", "yes")
+
+    @staticmethod
+    def progress_of(
+        prompt: Union[bool, Callable[[str], bool], None],
+    ) -> Optional[Callable[[int, int], None]]:
+        """The *progress_callback* a caller's *prompt* carries, or None.
+
+        A host that asks in its own dialog shows the download there too: the
+        object it passes as *prompt* (:meth:`consent`) may have
+        ``progress(bytes_downloaded, total_bytes)``, and every resolver hands
+        it to :meth:`ensure`. It may raise ``OperationCancelled`` to stop.
+        """
+        progress = getattr(prompt, "progress", None)
+        return progress if callable(progress) else None
 
     @staticmethod
     def _console_can_answer() -> bool:

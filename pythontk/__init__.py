@@ -5,7 +5,7 @@ import os as _os
 from pythontk.core_utils.module_resolver import bootstrap_package
 
 __package__ = "pythontk"
-__version__ = "0.31.3"
+__version__ = "0.32.0"
 
 """Expose toolkit utilities with explicit resolver include maps for clarity."""
 
@@ -59,14 +59,34 @@ DEFAULT_INCLUDE = {
     "file_utils._file_utils": "*",
     "file_utils.metadata": "Metadata",
     "file_utils.mesh_convert._mesh_convert": "MeshConvert",
+    # A glTF as Maya's scene text: what its receiver parks is named there
+    "file_utils.mesh_convert._gltf2ma": "GltfToMa",
     # Deliverable inspection/verification (read-only siblings of the
     # editors above): structured GLB access, a zero-dep binary-FBX
     # reader, and the gate runner the export pipelines point at files.
     "file_utils.mesh_convert.glb.reader": ["GlbReader"],
     "file_utils.mesh_convert.fbx_file": ["FbxFile"],
     # Its writer: a binary FBX from records (FbxNode), what a test or a sample builds a delivery with.
-    "file_utils.mesh_convert._fbx_writer": ["FbxWriter", "FbxNode"],
+    "file_utils.mesh_convert._fbx_writer": ["FbxDocument", "FbxWriter", "FbxNode"],
     "file_utils.mesh_convert.fbx_media": ["FbxMedia"],
+    "file_utils.mesh_convert.fbx_nodes": ["FbxNodes"],
+    # Maya's scene text: read, worked out at any frame, written
+    "file_utils.ma_file.ma_text": ["MaText", "MaNode", "MaNodeTypes"],
+    "file_utils.ma_file.ma_file": ["MaFile"],
+    "file_utils.ma_file.ma_math": ["MaMatrix", "MaCurve"],
+    "file_utils.ma_file.ma_expression": ["MaExpression"],
+    "file_utils.ma_file.ma_eval": ["MaEval"],
+    "file_utils.ma_file.ma_ik": ["MaIk"],
+    "file_utils.ma_file.ma_shapes": ["MaMesh", "MaSkin", "MaCurveShape"],
+    "file_utils.ma_file.ma_parts": ["MaParts"],
+    "file_utils.ma_file.ma_shaders": ["MaShaders"],
+    "file_utils.ma_file.ma_materials": ["MaMaterials"],
+    "file_utils.ma_file.ma_shading": ["MaShading"],
+    "file_utils.ma_file.ma_rigging": ["MaRigBuilder"],
+    "file_utils.ma_file.ma_landing": ["MaLanding"],
+    "file_utils.ma_file.ma_lights": ["MaLightTable"],
+    "file_utils.ma_file.ma_reading": ["MaReading"],
+    "file_utils.ma_file.ma_unread": ["MaUnread"],
     "file_utils.mesh_convert.export_verify": ["ExportVerifier"],
     "file_utils.mesh_convert.export_fingerprint": ["ExportFingerprint"],
     "file_utils.mesh_convert.gltf_validator": ["GltfValidator"],
@@ -112,6 +132,8 @@ DEFAULT_INCLUDE = {
     # (resolve, search order, claims, relocation) -- the lightmap markers of
     # both DCC bakers today; any record that names files that way.
     "file_utils.file_dependencies": ["FileDependencies"],
+    # A .blend asked from the file alone: which kinds of data its blocks hold
+    "file_utils.blend_file": ["BlendFile"],
     # Gather the files a set of readers use into one folder, keyed by reader:
     # names kept, a clash kept apart by its parent folders, identical files
     # shared (the Texture Path Editor's Find & Copy / Collect, both DCCs).
@@ -157,6 +179,7 @@ DEFAULT_INCLUDE = {
     "math_utils.weights": "Weights",
     "math_utils.ramp_keys": "RampKeys",
     "math_utils.key_curve": ["KeyCurve", "CurveKey"],
+    "math_utils.point_motion": "PointMotion",
     "math_utils.quaternion": "Quaternion",
     "geo_utils.polyline": "Polyline",
     "geo_utils.pointcloud": "PointCloud",
@@ -273,6 +296,9 @@ DEFAULT_INCLUDE = {
     # The lightmap record's model: what both hosts' bakers publish and every
     # reader reads, in one shape -- an FBX's and a GLB's alike.
     "core_utils.engines.scene_export.lightmap_record": ["LightmapRecord"],
+    # What a lightmap bake run in another app sends home: the one template its
+    # script writes and the asking app reads.
+    "core_utils.engines.scene_export.lightmap_return": ["LightmapReturn"],
     # The materials record's model: a material in its shading family's own
     # terms, stated as glTF states it -- what each host's producer and the
     # FBX reader of a record-less file share.
@@ -289,6 +315,7 @@ DEFAULT_INCLUDE = {
         "TransferContext",
         "RecordTransfer",
     ],
+    "core_utils.engines.scene_export.transfer_sections": ["TransferSections"],
     # The scene-data sidecar's format / naming / migration / diff report, and
     # the exporter's orchestration shell -- each DCC binds both to its host
     # (the sidecar's HOST adapter, the exporter's STORE), overriding nothing.
@@ -425,6 +452,7 @@ DEFAULT_INCLUDE = {
         "RigOpCapability",
     ],
     "core_utils.engines.rig_graph.rig_verify": ["RigVerify"],
+    "core_utils.engines.rig_graph.rig_landing": ["RigLanding"],
     "core_utils.engines.rig_graph.rig_transfer": ["RigTransfer"],
     "core_utils.engines.rig_graph.rig_machinery": ["RigMachinery"],
     "core_utils.engines.rig_graph.rig_plan": [
@@ -486,8 +514,9 @@ DEFAULT_INCLUDE = {
     ],
     # PBR texture engine — map taxonomy / preparation / packaging
     # (mayatk / blendertk material tools + extapps texture apps)
+    "core_utils.engines.textures.uv_placement": ["UvPlacement"],
     "core_utils.engines.textures.map_factory": ["MapFactory"],
-    "core_utils.engines.textures.map_registry": ["MapRegistry", "MapType"],
+    "core_utils.engines.textures.map_registry": ["MapRegistry", "MapType", "TextureTarget"],
     "core_utils.engines.textures.output_template": [
         "DeliveryBudget",
         "OutputSpec",
@@ -541,6 +570,10 @@ DEFAULT_INCLUDE = {
     ],
     # Same case: mayatk's blender_bridge imports ScriptTemplate and the three
     # mode constants straight from this module.
+    "core_utils.handoff.script_declaration": "ScriptDeclaration",
+    # What a script a bridge runs asks of the host by name (its header's Tool),
+    # and the bridge's table of them, read.
+    "core_utils.handoff.script_tool": ["ScriptTool", "PureScriptTool", "ScriptTools"],
     "core_utils.handoff.script_template": [
         "ScriptTemplate",
         "SEND_TO",
@@ -553,6 +586,7 @@ DEFAULT_INCLUDE = {
     "core_utils.hierarchy_utils.hierarchy_diff": "HierarchyDiff",
     "core_utils.singleton_mixin": "SingletonMixin",
     "core_utils.step_toggle": ["StepToggle"],
+    "core_utils.field_rules": ["FieldRules"],
     "core_utils.module_reloader": ["ModuleReloader", "ReloadReport"],
     "core_utils.execution_monitor._execution_monitor": "ExecutionMonitor",
     "core_utils.cancel_scope": ["CancelScope", "OperationCancelled"],
@@ -602,23 +636,38 @@ DEFAULT_INCLUDE = {
         "CARRIER_EXTENSIONS",
         "CARRIER_BY_EXTENSION",
         "HandoffBridge",
-        "ScriptLaunchBridge",
-        "ScriptLaunchDeliverer",
-        "ScriptRunDeliverer",
-        "ScriptLaunchSpec",
         "AppSpec",
         "Deliverer",
         "HandoffRequest",
         "Payload",
     ],
+    # The kit's script-launch half: a rendered script run in the target app, the
+    # spec that declares it, its two deliverers and the bridge over them.
+    "core_utils.handoff.script_launch": [
+        "ScriptLaunchBridge",
+        "ScriptLaunchDeliverer",
+        "ScriptRunDeliverer",
+        "ScriptLaunchSpec",
+    ],
     # A file delivered by copying it into a folder another application watches
     # (a game engine's project, a hot folder): the deliverer an app shapes, and
     # the bridge for a file already on disk.
     "core_utils.handoff.folder_delivery": ["FolderDeliverer", "FileDeliveryBridge"],
-    # The document a transfer's FBX / USD payload carries at its head, what the
-    # format has no form for: where it rides, the section vocabulary and the
-    # read/write rules. A section's CONTENTS stay with the codec that owns them
-    # (e.g. ShotTransfer for `shots`).
+    # The toolkit an application's child runs, where the person has only their own
+    # application's: looked for, and fetched into a private folder on their word.
+    "core_utils.handoff.child_packages": ["ChildModule", "ChildPackages"],
+    # Importing another application's scene: the conversion, its cache, the bakes a
+    # project keeps and the sections every host lands alike; a host subclasses it.
+    "core_utils.handoff.foreign_scene": ["ForeignSceneHost", "ForeignSceneImport", "PureForeignSceneHost"],
+    # A tool's own document at its payload's head, beyond what the format
+    # states: where it rides, the read/write rules, and the sections a tool
+    # declares, each at its own version.
+    "core_utils.sidecar.sidecar": ["Sidecar"],
+    "core_utils.sidecar.sidecar_section": ["SidecarSection"],
+    "core_utils.sidecar.sidecar_spec": ["SidecarSpec"],
+    # The transfer's sidecar, what an FBX / USD payload has no form for: its
+    # section vocabulary and landing order. A section's CONTENTS stay with the
+    # codec that owns them (e.g. ShotTransfer for `shots`).
     "core_utils.handoff.manifest": ["HandoffManifest"],
     # The Scope words (selected / all / visible) and their precedence: every
     # bridge panel, the preview push and the bakers resolve through the one
@@ -628,6 +677,9 @@ DEFAULT_INCLUDE = {
     # with one progress/cancel protocol, so adding a section is a line rather
     # than an edit to a hand-written chain in every consumer.
     "core_utils.handoff.manifest_plan": ["ManifestPlan"],
+    # One import's landing: the steps every importer runs, declared once as rows,
+    # each run by the part an importer registers for it, under one stop rule.
+    "core_utils.handoff.scene_landing": ["LandingStep", "SceneLanding"],
     # Blocking run-script-collect-artifact counterpart of ScriptLaunchDeliverer
     # (backs pull-direction bridges, e.g. blendertk's Maya-scene import).
     "core_utils.handoff.script_run": [
@@ -733,8 +785,17 @@ DEFAULT_INCLUDE = {
 #: read raises MovedNameError naming the new home. ``{name: (new home, version)}``;
 #: a move adds its names here in the same change set.
 MOVED_NAMES = {
+    # Where a light points is its node's own turn, which the file states (2026-12-17).
+    "LightTransfer.AIM": ("removed: the file states the light node's own turn", "0.32.0"),
+    "LightTransfer.RIGHT": ("removed: the file states the light node's own turn", "0.32.0"),
+    "LightTransfer.AXIS_UP": ("removed: the file states the light node's own turn", "0.32.0"),
+    "LightTransfer.AXES_UP": ("removed: the file states the light node's own turn", "0.32.0"),
+    "RigGraph.iter_edges": ("pythontk.RigGraph.iter_channel_edges", "0.32.0"),
     # A flat wrapper over the class it fronted (CODE_STANDARD section 4).
     "reload_package": ("pythontk.ModuleReloader().reload", "0.19.0"),
+    # The graph's own check, renamed when the graph took the schema base, whose
+    # ``validate(document)`` checks a saved document's shape (``SchemaSpec``).
+    "RigGraph.validate": ("pythontk.RigGraph.problems", "0.32.0"),
     # Generic names off the root, on the class that owns them (the policy above).
     "Kind": ("pythontk.SceneRecords.Kind", "0.19.0"),
     "Merge": ("pythontk.SceneRecords.Merge", "0.19.0"),
@@ -1115,6 +1176,43 @@ MOVED_NAMES = {
     # An engine works on its own: panel wording goes to its panels (2026-12-09).
     "ShotReport": ("tentacle.slots.tools._shots.report.ShotReport", "0.31.0"),
     "core_utils.engines.shots.EPSILON": ("removed: the report's own tolerance, gone with ShotReport", "0.31.0"),
+    # A hand-off carries each hand-set curve whole where its file states no
+    # keys (2026-12-14); an FBX states its steps itself.
+    "HandoffManifest.STEPPED_KEYS": (
+        "pythontk.HandoffManifest.KEYS (each hand-set curve whole, where the carrier states no keys)",
+        "0.32.0",
+    ),
+    # A manifest is a generic sidecar document read by the transfer's template
+    # (2026-12-15): HandoffManifest.read / of / build return a ptk.Sidecar,
+    # which holds what a manifest instance held.
+    "HandoffManifest.HOLDERS": ("pythontk.Sidecar.HOLDERS", "0.32.0"),
+    # A skeleton crosses as authored: the pull no longer flattens it (2026-12-15).
+    "HandoffManifest.BONES": ("removed: the file states each skeleton's own hierarchy", "0.32.0"),
+    # A skin's method is the file's own fact (an FBX's SkinningType, UsdSkel's
+    # skinningMethod), which every import reads there (2026-12-15).
+    "HandoffManifest.SKINS": ("pythontk.FbxFile.skinning_methods (the file states each skin's method)", "0.32.0"),
+    "HandoffManifest.SKINNING_METHODS": ("pythontk.FbxFile.SKINNING_TYPES", "0.32.0"),
+    "HandoffManifest.carries": ("pythontk.Sidecar.carries", "0.32.0"),
+    "HandoffManifest.data": ("pythontk.Sidecar.data", "0.32.0"),
+    "HandoffManifest.path": ("pythontk.Sidecar.path", "0.32.0"),
+    "HandoffManifest.payload_path": ("pythontk.Sidecar.payload_path", "0.32.0"),
+    "HandoffManifest.present": ("pythontk.Sidecar.present", "0.32.0"),
+    "HandoffManifest.refused": ("pythontk.Sidecar.refused", "0.32.0"),
+    "HandoffManifest.unreadable": ("pythontk.Sidecar.unreadable", "0.32.0"),
+    "HandoffManifest.version": ("pythontk.Sidecar.version", "0.32.0"),
+    "HandoffManifest.write": ("pythontk.Sidecar.write", "0.32.0"),
+    # A transfer is a scene file of the receiver's own (2026-12-17), which states
+    # its shared meshes and its shading groups: no section restates them.
+    "HandoffManifest.INSTANCES": ("removed: the file states which objects share a mesh", "0.32.0"),
+    "HandoffManifest.format": ("removed: the file states which objects share a mesh", "0.32.0"),
+    "HandoffManifest.FORMAT_KEY": ("removed: the file states which objects share a mesh", "0.32.0"),
+    "HandoffManifest.FORMAT_NAMES": ("removed: the file states which objects share a mesh", "0.32.0"),
+    "HandoffManifest.FORMAT_PATHS": ("removed: the file states which objects share a mesh", "0.32.0"),
+    "HandoffManifest.SHADING_GROUPS": ("removed: the file states its own shading groups", "0.32.0"),
+    # Nothing called them (2026-12-16): a rebuilt rig is measured frame by frame
+    # where it is built, and a conversion's cache is keyed by the code that makes it.
+    "RigVerify.compare_frames": ("pythontk.RigVerify.compare (per frame; the worst is the largest)", "0.32.0"),
+    "RigTransfer.capability_key": ("pythontk.CachedArtifact.code_key (what a cached conversion is keyed by)", "0.32.0"),
 }
 
 bootstrap_package(globals(), include=DEFAULT_INCLUDE, moved=MOVED_NAMES)

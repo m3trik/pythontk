@@ -20,20 +20,19 @@ from pathlib import Path
 
 from pythontk.core_utils.handoff import script_template
 from pythontk.core_utils.app_launcher import AppLauncher
-from pythontk.core_utils.handoff import app_handoff
+from pythontk.core_utils.handoff import script_launch
 from pythontk.core_utils.handoff.app_handoff import (
     AppSpec,
     HandoffBridge,
     HandoffRequest,
     Payload,
-    ScriptLaunchBridge,
-    ScriptLaunchSpec,
     CARRIER_EXTENSIONS,
     CARRIER_PARAM,
     ROUND_TRIP,
     SAVE_AS,
     SEND_TO,
 )
+from pythontk.core_utils.handoff.script_launch import ScriptLaunchBridge, ScriptLaunchSpec
 from pythontk.core_utils.handoff.script_run import ScriptRunResult
 
 
@@ -279,6 +278,29 @@ class TemplatesTest(unittest.TestCase):
             script_template.ScriptTemplate.list_template_modes(self.tmp),
             [("frame", "send_to"), ("import", "send_to")],
         )
+
+    def test_a_child_imports_the_named_packages_and_nothing_beside_them(self):
+        """Verified: 2026-12-16. Blender's numpy lay in the pip folder that held the
+        toolkits: the mayapy handed that folder failed on it in every conversion."""
+        import subprocess
+        import sys
+
+        folder = self.tmp / "pip"
+        (folder / "wanted").mkdir(parents=True)
+        (folder / "wanted" / "__init__.py").write_text("HERE = 'wanted'\n", encoding="utf-8")
+        (folder / "wanted" / "part.py").write_text("from wanted import HERE\n", encoding="utf-8")
+        for name in ("colorsys", "beside"):  # one the child has of its own, one it has not
+            (folder / f"{name}.py").write_text("HERE = 'pip'\n", encoding="utf-8")
+        script = self.tmp / "child.py"
+        script.write_text(
+            script_template.ScriptTemplate.import_text({"wanted": str(folder), "absent": ""})
+            + "import colorsys, importlib.util\n"
+            "from wanted.part import HERE\n"
+            "print(HERE, hasattr(colorsys, 'HERE'), importlib.util.find_spec('beside'), importlib.util.find_spec('absent'))\n",
+            encoding="utf-8",
+        )
+        ran = subprocess.run([sys.executable, "-I", str(script)], capture_output=True, text=True)
+        self.assertEqual(ran.stdout.split(), ["wanted", "False", "None", "None"], ran.stderr)
 
     def test_render_template_substitutes(self):
         path = self._write("t.py", 'FBX = r"__FBX_PATH__"\nN = __COUNT__\n')
@@ -545,16 +567,16 @@ class HandoffSendTest(unittest.TestCase):
         )
         self.launched = []
         # Patch the AppLauncher.launch the deliverer calls.
-        self._orig_launch = app_handoff.AppLauncher.launch
+        self._orig_launch = AppLauncher.launch
 
         def _fake_launch(app, args=None, detached=True, **kw):
             self.launched.append((app, list(args or []), detached))
             return object()  # truthy "process"
 
-        app_handoff.AppLauncher.launch = staticmethod(_fake_launch)
+        AppLauncher.launch = staticmethod(_fake_launch)
 
     def tearDown(self):
-        app_handoff.AppLauncher.launch = staticmethod(self._orig_launch)
+        AppLauncher.launch = staticmethod(self._orig_launch)
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     def _bridge(self):
@@ -568,7 +590,7 @@ class HandoffSendTest(unittest.TestCase):
             seen["env"] = env
             return object()
 
-        app_handoff.AppLauncher.launch = staticmethod(_capturing_launch)
+        AppLauncher.launch = staticmethod(_capturing_launch)
         br = self._bridge()
         var = AppLauncher.PYTHON_ARGV_VAR  # the script path, added to every env
 
@@ -600,7 +622,7 @@ class HandoffSendTest(unittest.TestCase):
             seen.update(args=list(args), env=env)
             return object()
 
-        app_handoff.AppLauncher.launch = staticmethod(_capturing_launch)
+        AppLauncher.launch = staticmethod(_capturing_launch)
         result = self._bridge().send(template="import", mode=SEND_TO)
         carried = json.loads(seen["env"][AppLauncher.PYTHON_ARGV_VAR])
         self.assertEqual(carried, [result["script"]])
@@ -613,7 +635,7 @@ class HandoffSendTest(unittest.TestCase):
             seen.update(args=list(args), env=env)
             return object()
 
-        app_handoff.AppLauncher.launch = staticmethod(_capturing_launch)
+        AppLauncher.launch = staticmethod(_capturing_launch)
         br = self._bridge()
         br.deliverer.spec = replace(br.deliverer.spec, launch_args=None)
         self.assertIsNotNone(br.send(template="import", mode=SEND_TO))
@@ -851,6 +873,15 @@ class HandoffScopeObjectsTest(unittest.TestCase):
 
     def test_an_unanswered_hook_narrows_to_the_selection(self):
         self.assertEqual(self._Host().scope_objects("all"), ["<selection>"])
+
+    def test_the_set_a_blocking_run_carries(self):
+        """``export_set``: the whole scene where no objects are named ("save the scene
+        as" means the scene), else the ones named, each as the send resolves it. What a
+        caller asks that holds one list across both legs of a round trip."""
+        host = self._Host(scene=["a", "b"])
+        self.assertEqual(host.export_set(), ["a", "b"])
+        self.assertEqual(host.export_set(("b",)), ["b"])
+        self.assertEqual(self._Host().export_set(), ["<selection>"])
 
 
 class HandoffWithoutDeliveryTest(unittest.TestCase):
@@ -1177,7 +1208,7 @@ class HandoffSaveAsTest(unittest.TestCase):
         self.launched, self.runs = [], []
 
         # Stub the blocking runner: record the call, create the artifact it promised.
-        self._orig_run = app_handoff.ScriptRunDeliverer.run
+        self._orig_run = script_launch.ScriptRunDeliverer.run
 
         def _fake_run(
             app_exe, script_text, *, artifact, launch_args, timeout, env=None
@@ -1201,10 +1232,10 @@ class HandoffSaveAsTest(unittest.TestCase):
                 script_path="S.py",
             )
 
-        app_handoff.ScriptRunDeliverer.run = staticmethod(_fake_run)
+        script_launch.ScriptRunDeliverer.run = staticmethod(_fake_run)
 
     def tearDown(self):
-        app_handoff.ScriptRunDeliverer.run = staticmethod(self._orig_run)
+        script_launch.ScriptRunDeliverer.run = staticmethod(self._orig_run)
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     def _bridge(self):
@@ -1249,10 +1280,97 @@ class HandoffSaveAsTest(unittest.TestCase):
         def _failing(*args, **kwargs):
             raise RuntimeError("no artifact")
 
-        app_handoff.ScriptRunDeliverer.run = staticmethod(_failing)
+        script_launch.ScriptRunDeliverer.run = staticmethod(_failing)
         self.assertIsNone(bridge.save_as(str(self.tmp / "lost.stub")))
         self.assertTrue(os.path.exists(payloads[-1]))
         bridge._release_payload(payloads[-1])
+
+    def _transfer_bridge(self):
+        """A bridge whose export writes a file where the request asks for it."""
+
+        class Bridge(_StubSaveBridge):
+            scene_params = {"WHOLE": True}
+
+            def _produce(self, objects, request):
+                path = request.get("payload_path") or self._make_payload_path(".fbx")
+                Path(path).write_text("fbx", encoding="utf-8")
+                self.carried = (list(objects), dict(request.params))
+                return Payload(primary=path)
+
+        return Bridge(self.tmp, self.launched, self.runs)
+
+    def test_a_transfer_file_is_written_with_no_app_started(self):
+        """The payload alone, where it was asked for: any route's other half
+        reads it, here or on another machine. Added: 2026-12-16"""
+        bridge = self._transfer_bridge()
+        out = self.tmp / "new folder" / "room"
+        written = bridge.write_transfer(str(out), ["sceneB"])
+        self.assertEqual(Path(written), self.tmp / "new folder" / "room.fbx")
+        self.assertEqual(Path(written).read_text(encoding="utf-8"), "fbx")
+        self.assertEqual(bridge.carried[0], ["sceneB"])
+        self.assertEqual((self.launched, self.runs), ([], []))
+
+    def test_a_whole_scene_carries_what_a_scene_holds(self):
+        """``objects=None`` is the scene, on either route, with the bridge's
+        ``scene_params`` over a hand-off's defaults; a given value still wins.
+        Added: 2026-12-16 (File > Export wrote a scene with no animation)"""
+        bridge = self._transfer_bridge()
+        scene = ["sceneA", "sceneB", "sceneC"]
+        bridge.write_transfer(str(self.tmp / "a.fbx"))
+        self.assertEqual((bridge.carried[0], bridge.carried[1].get("WHOLE")), (scene, True))
+        bridge.save_as(str(self.tmp / "a.stub"))
+        self.assertEqual((bridge.carried[0], bridge.carried[1].get("WHOLE")), (scene, True))
+        bridge.write_transfer(str(self.tmp / "a.fbx"), params={"WHOLE": False})
+        self.assertIs(bridge.carried[1]["WHOLE"], False)
+        bridge.save_as(str(self.tmp / "a.stub"), ["sceneA"])
+        self.assertNotIn("WHOLE", bridge.carried[1])
+
+    def test_a_transfer_file_that_fails_leaves_none(self):
+        """Added: 2026-12-16"""
+        bridge = self._transfer_bridge()
+        out = self.tmp / "lost.fbx"
+
+        def produce(objects, request):
+            Path(request.get("payload_path")).write_text("half", encoding="utf-8")
+            raise RuntimeError("no room")
+
+        bridge._produce = produce
+        self.assertIsNone(bridge.write_transfer(str(out), ["sceneA"]))
+        self.assertEqual(list(self.tmp.glob("lost*")), [])
+
+    def test_a_file_already_there_is_replaced_whole_or_not_at_all(self):
+        """The payload takes the old file's place in one step: it is never
+        copied onto it, which empties the old file before a byte of the new one
+        is in (Windows moves onto an existing file by a copy)."""
+        from unittest import mock
+
+        bridge = self._transfer_bridge()
+        out = self.tmp / "kept.fbx"
+        out.write_text("before", encoding="utf-8")
+
+        def broken(*_args, **_kwargs):
+            raise OSError("the disk is full")
+
+        with mock.patch("shutil.copyfileobj", broken), mock.patch("shutil.copyfile", broken):
+            written = bridge.write_transfer(str(out), ["sceneA"])
+        self.assertEqual(Path(written).read_text(encoding="utf-8"), "fbx")
+
+    def test_a_stored_image_lies_beside_the_file(self):
+        """One with no file of its own, in a folder by the file's name, and no other
+        file is written. Added: 2026-12-16"""
+
+        class Bridge(_StubSaveBridge):
+            def _produce(self, objects, request):
+                stored = Path(request.get("media_dir")) / "stored.png"
+                stored.parent.mkdir(parents=True, exist_ok=True)
+                stored.write_bytes(b"image")
+                Path(request.get("payload_path")).write_text("fbx", encoding="utf-8")
+                return Payload(primary=request.get("payload_path"))
+
+        out = self.tmp / "sent" / "room.fbx"
+        written = Bridge(self.tmp, self.launched, self.runs).write_transfer(str(out), ["sceneA"])
+        self.assertEqual(Path(written), out)
+        self.assertEqual(sorted(entry.name for entry in out.parent.iterdir()), ["room.fbx", "room.media"])
 
     def test_out_file_is_substituted_into_the_template(self):
         import re
@@ -1298,7 +1416,7 @@ class HandoffSaveAsTest(unittest.TestCase):
         where = root / "Zoë ★"
         where.mkdir(parents=True)
         self.addCleanup(shutil.rmtree, root, True)
-        if not (app_handoff.AppLauncher._short_name(str(where)) or "").isascii():
+        if not (AppLauncher._short_name(str(where)) or "").isascii():
             self.skipTest("no 8.3 short names on this volume")
         with mock.patch.dict(os.environ, {"PYTHONTK_TEMP_ROOT": str(where)}):
             result = self._bridge().save_as(str(where / "asset.stub"))
@@ -1347,7 +1465,7 @@ class HandoffSaveAsTest(unittest.TestCase):
         def _boom(*a, **kw):
             raise RuntimeError("no artifact")
 
-        app_handoff.ScriptRunDeliverer.run = staticmethod(_boom)
+        script_launch.ScriptRunDeliverer.run = staticmethod(_boom)
         self.assertIsNone(br.save_as(str(self.tmp / "asset.stub")))
 
     def test_a_failed_run_leaves_no_staging_file_behind(self):
@@ -1361,7 +1479,7 @@ class HandoffSaveAsTest(unittest.TestCase):
             Path(artifact).write_text("", encoding="utf-8")  # empty == failure
             raise RuntimeError("did not produce the expected artifact")
 
-        app_handoff.ScriptRunDeliverer.run = staticmethod(_half_written)
+        script_launch.ScriptRunDeliverer.run = staticmethod(_half_written)
         self.assertIsNone(br.save_as(str(out)))
         self.assertFalse(staging.exists(), "staging file left in the output folder")
 
@@ -1405,7 +1523,7 @@ class HandoffSaveAsTest(unittest.TestCase):
             part.write_bytes(b"x" * 20)
             raise RuntimeError("did not produce the expected artifact (exit code 3)")
 
-        app_handoff.ScriptRunDeliverer.run = staticmethod(_died_mid_save)
+        script_launch.ScriptRunDeliverer.run = staticmethod(_died_mid_save)
         self.assertIsNone(br.save_as(str(out)))
         self.assertEqual(out.read_text(encoding="utf-8"), "PRECIOUS")
         self.assertFalse(part.exists(), "a partial save left in the output folder")
@@ -1417,14 +1535,14 @@ class HandoffSaveAsTest(unittest.TestCase):
         out = self.tmp / "asset.stub"
         staging = Path(br.deliverers[SAVE_AS]._staging_path(str(out)))
 
-        orig_replace = app_handoff.os.replace
-        app_handoff.os.replace = lambda *a, **kw: (_ for _ in ()).throw(
+        orig_replace = os.replace
+        os.replace = lambda *a, **kw: (_ for _ in ()).throw(
             OSError("target is locked")
         )
         try:
             self.assertIsNone(br.save_as(str(out)))
         finally:
-            app_handoff.os.replace = orig_replace
+            os.replace = orig_replace
         self.assertTrue(staging.is_file(), "the written scene was discarded")
 
     def test_a_failed_save_leaves_an_existing_file_intact(self):
@@ -1440,14 +1558,14 @@ class HandoffSaveAsTest(unittest.TestCase):
         def _boom(*a, **kw):
             raise RuntimeError("target app died")
 
-        app_handoff.ScriptRunDeliverer.run = staticmethod(_boom)
+        script_launch.ScriptRunDeliverer.run = staticmethod(_boom)
         self.assertIsNone(br.save_as(str(out)))
         self.assertEqual(out.read_text(encoding="utf-8"), "PRECIOUS")
 
     def test_the_staging_sibling_keeps_the_extension_and_is_promoted(self):
         """Templates branch on the extension (``.mb`` -> mayaBinary), so it must survive."""
         out_dir = Path(os.path.abspath(os.sep)) / "out"  # C:\out, or /out
-        staging = app_handoff.ScriptRunDeliverer._staging_path(
+        staging = script_launch.ScriptRunDeliverer._staging_path(
             str(out_dir / "asset.mb")
         )
         self.assertTrue(staging.endswith(".mb"))
@@ -1471,8 +1589,8 @@ class HandoffSaveAsTest(unittest.TestCase):
 
     def test_modes_dispatch_to_distinct_deliverers(self):
         br = self._bridge()
-        self.assertIsInstance(br.deliverers[SEND_TO], app_handoff.ScriptLaunchDeliverer)
-        self.assertIsInstance(br.deliverers[SAVE_AS], app_handoff.ScriptRunDeliverer)
+        self.assertIsInstance(br.deliverers[SEND_TO], script_launch.ScriptLaunchDeliverer)
+        self.assertIsInstance(br.deliverers[SAVE_AS], script_launch.ScriptRunDeliverer)
         # An unregistered mode falls back to the default strategy (back-compat).
         self.assertIs(br._deliverer_for(HandoffRequest(mode="other")), br.deliverer)
 
@@ -1552,7 +1670,7 @@ class HandoffRoundTripTest(unittest.TestCase):
         )
         self.out = str(self.tmp / "unwrap.result")
         self.launched, self.runs = [], []
-        self._orig_run = app_handoff.ScriptRunDeliverer.run
+        self._orig_run = script_launch.ScriptRunDeliverer.run
 
         def _fake_run(
             app_exe,
@@ -1581,10 +1699,10 @@ class HandoffRoundTripTest(unittest.TestCase):
                 script_path="S.py",
             )
 
-        app_handoff.ScriptRunDeliverer.run = staticmethod(_fake_run)
+        script_launch.ScriptRunDeliverer.run = staticmethod(_fake_run)
 
     def tearDown(self):
-        app_handoff.ScriptRunDeliverer.run = staticmethod(self._orig_run)
+        script_launch.ScriptRunDeliverer.run = staticmethod(self._orig_run)
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     def _bridge(self):
@@ -1617,7 +1735,7 @@ class HandoffRoundTripTest(unittest.TestCase):
         def _boom(*a, **kw):
             raise RuntimeError("target app died")
 
-        app_handoff.ScriptRunDeliverer.run = staticmethod(_boom)
+        script_launch.ScriptRunDeliverer.run = staticmethod(_boom)
         self.assertIsNone(br.round_trip(objects=["a"], template="unwrap", out=self.out))
         self.assertEqual(br.ingested, [])
 
@@ -1704,7 +1822,7 @@ class RoundTripArtifactShapeTest(unittest.TestCase):
             encoding="utf-8",
         )
         self.launched, self.runs = [], []
-        self._orig_run = app_handoff.ScriptRunDeliverer.run
+        self._orig_run = script_launch.ScriptRunDeliverer.run
 
         def _fake_run(
             app_exe,
@@ -1725,10 +1843,10 @@ class RoundTripArtifactShapeTest(unittest.TestCase):
                 script_path="S.py",
             )
 
-        app_handoff.ScriptRunDeliverer.run = staticmethod(_fake_run)
+        script_launch.ScriptRunDeliverer.run = staticmethod(_fake_run)
 
     def tearDown(self):
-        app_handoff.ScriptRunDeliverer.run = staticmethod(self._orig_run)
+        script_launch.ScriptRunDeliverer.run = staticmethod(self._orig_run)
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     def _bridge(self):
@@ -1798,7 +1916,44 @@ class RoundTripArtifactShapeTest(unittest.TestCase):
         )
         self.assertIn("ROUND_TRIP", caught.exception.new_home)
         self.assertEqual(caught.exception.version, "0.29.0")
-        self.assertFalse(hasattr(app_handoff, "ScriptRoundTripDeliverer"))
+        self.assertFalse(hasattr(script_launch, "ScriptRoundTripDeliverer"))
+
+    def test_a_script_is_handed_the_targets_toolkit_and_the_one_landing(self):
+        """Every script that lands a payload runs one text, under the lines that let
+        the target import its toolkit; a bridge with none has none.
+        Added: 2026-12-16"""
+        self.assertIsNone(self._bridge().toolkit)
+        br = self._bridge()
+        br.target_package = "notoolkitofthisname"
+        landing = self.tmp / "_landing.py"
+        landing.write_text("LANDED = True\n", encoding="utf-8")
+        context = br.toolkit_context(landing)
+        self.assertTrue(context["LANDING"].endswith("LANDED = True\n"))
+        held = {}
+        exec(context["LANDING"], held)
+        self.assertTrue(held["LANDED"])
+        roots = br.toolkit.roots()
+        self.assertEqual(set(roots), {"pythontk"}, "this session's own, for the landing's plain way")
+        self.assertTrue(context["LANDING"].startswith(context["TOOLKITS"]))
+        self.assertNotIn("sys.path", context["TOOLKITS"], "a folder offers the child all it holds")
+
+    def test_a_template_states_what_it_writes(self):
+        """Its extension, whether a person names the file and how long it may take:
+        one home per template, for the panel and the bridge alike, the bridge's own
+        where it says nothing. Added: 2026-12-16 (from mayatk's BlenderBridge)"""
+        br = self._bridge()
+        declared = type("Declared", (type(br),), {"spec": br.spec, "save_extensions": (".stub",)})
+        self.assertEqual(declared.template_path("mine"), self.tmp / "mine.py")
+        for text, expected in (
+            ("", (".stub", "prompt", None)),
+            ('BRIDGE_OUTPUT = ("auto",)\nBRIDGE_OUTPUT_EXT = (".maps.json",)\nBRIDGE_TIMEOUT = ("3600",)\n',
+             (".maps.json", "auto", 3600.0)),
+            ('BRIDGE_TIMEOUT = ("soon",)\n', (".stub", "prompt", None)),
+        ):  # fmt: skip
+            path = declared.template_path("mine")
+            path.write_text(text, encoding="utf-8")
+            read = (declared.template_output_ext, declared.template_output_mode, declared.template_timeout)
+            self.assertEqual(tuple(ask(path) for ask in read), expected)
 
     def test_a_round_trip_spec_is_not_read(self):
         """A round trip is declared on ``run_spec``: a bridge that still sets
@@ -1832,12 +1987,14 @@ class RoundTripArtifactShapeTest(unittest.TestCase):
         silently falls back to its FIRST entry, so listing only ``spec.modes`` relabels
         every blocking template as the interactive send -- which the panel then routes
         through ``send()``, leaving ``__OUT_FILE__`` empty and the run to fail minutes
-        in. Derived from the deliverer registry so it cannot fall out of step.
+        in. Read off the specs, with no bridge made: a panel lists before it has one.
         """
         br = self._bridge()
         self.assertEqual(br.modes, (SEND_TO, SAVE_AS, ROUND_TRIP))
         self.assertEqual(br.modes[0], SEND_TO)  # the lenient fallback is preserved
-        self.assertIn(("bake", ROUND_TRIP), br.list_template_modes())
+        declared = type("Declared", (type(br),), {"spec": br.spec, "run_spec": br.run_spec})
+        self.assertEqual(declared.template_modes_allowed, (SEND_TO, SAVE_AS, ROUND_TRIP))
+        self.assertIn(("bake", ROUND_TRIP), declared.list_template_modes())
 
         # A send-only bridge is unaffected: no secondary spec, no extra modes.
         self.assertEqual(_StubScriptBridge(self.tmp, self.launched).modes, (SEND_TO,))

@@ -1435,10 +1435,15 @@ class GlbMedia:
 class SceneRecords:
     """The registry: every record, declared once, and what derives from it.
 
-    Add a record HERE and nowhere else.  The DCC producer tables key on these
+    Add a record HERE and nowhere else when a delivery ships it or several
+    tools read it.  The DCC producer tables key on these
     specs (an unregistered key cannot be produced), the FBX handoff block
     describes whatever of these the carrier holds, the doc tables and the
     C# importers' gate are generated from the same rows.
+
+    A private record only its own tool reads is declared by that tool instead,
+    on its owner (:attr:`SceneStoreBase.OWNERS`): the scene's store keeps it
+    alike, and this package names no tool for it.
     """
 
     #: The vocabularies a :class:`RecordSpec` declares a record with, on the
@@ -3217,7 +3222,7 @@ class SceneRecords:
                 for key, value in payload.items()
             }
 
-        return cls._remap_records(store, cls.with_stamps(), stamped)
+        return cls._remap_records(store, [s for s in store.records() if s.stamps], stamped)
 
     @classmethod
     def adopt_gone_stamps(cls, store, stamp: str, base: Optional[str]) -> int:
@@ -3257,7 +3262,7 @@ class SceneRecords:
                 for key, value in payload.items()
             }
 
-        return cls._remap_records(store, cls.with_stamps(), adopted)
+        return cls._remap_records(store, [s for s in store.records() if s.stamps], adopted)
 
     @staticmethod
     def _remap_records(
@@ -3329,7 +3334,7 @@ class SceneRecords:
 
         return cls._remap_records(
             store,
-            cls.with_paths(),
+            [s for s in store.records() if s.paths],
             lambda spec, payload: cls.map_paths(
                 payload,
                 lambda v: FileUtils.rebase_portable_path(v, old_base, new_base),

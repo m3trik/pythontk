@@ -13943,20 +13943,21 @@ class TestGlbHighlightProbes(unittest.TestCase):
         Exporter carries on its ``data_export`` node: the floor and table
         baked into a lightmap, the probe and two lights."""
         from pythontk.file_utils.mesh_convert._fbx_writer import FbxNode, FbxWriter
-        from pythontk.file_utils.mesh_convert._gltf2fbx import _GltfDocument, _GltfToFbx
+        from pythontk.file_utils.mesh_convert._gltf2fbx import _GltfToFbx
+        from pythontk.file_utils.mesh_convert._gltf_scene import GltfDocument
 
         _glb, manifest = self._delivery(lights=[self.HANGING, self._NEAR_STOOL])
         build = _GltfToFbx(
-            _GltfDocument(self._scene(uvs=True, moves=moves)),
+            GltfDocument(self._scene(uvs=True, moves=moves)),
             texture_dir=os.path.join(self.tmp, "textures"),
             include_animation=True,
             fps=24.0,
         )
         build.build()
-        uid = build._id()
-        carrier = build._object(FbxNode("Model", FbxWriter.i64(uid), "data_export\x00\x01Model", "Null"), "Model")
+        uid = build.new_id()
+        carrier = build.add_object(FbxNode("Model", FbxWriter.i64(uid), "data_export\x00\x01Model", "Null"), "Model")
         carrier.add("Properties70").p("lightmaps", "KString", "", "U", json.dumps(manifest))
-        build._link(uid, 0)
+        build.link(uid, 0)
         return FbxWriter.write(os.path.join(self.tmp, name), build.records("test_mesh_convert"))
 
     def test_the_copies_without_the_takes_are_the_copies_of_the_file_as_written(self):
