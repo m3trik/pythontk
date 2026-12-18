@@ -508,15 +508,18 @@ class TestOwnerDeclaredRecords(SceneRecordsCase):
 
     def test_paths_and_stamps_are_kept_up(self):
         """Both hooks a host's save runs: the stamp an unsaved scene left, and
-        the paths of a scene saved into another project."""
-        _Review.SENT.save(self.Store, {"mesh": "C:/one/cache/a.fbx", "scene": ""})
+        the paths of a scene saved into another project. The projects are
+        rooted as this OS roots a path: ``C:/one`` is a relative name on POSIX."""
+        drive = os.path.splitdrive(os.path.abspath(os.sep))[0]
+        one, two = f"{drive}/one", f"{drive}/two"
+        _Review.SENT.save(self.Store, {"mesh": f"{one}/cache/a.fbx", "scene": ""})
         self.assertEqual(SR.stamp_unsaved(self.Store, "scenes/a.ma"), 1)
-        self.assertEqual(SR.rebase_paths(self.Store, "C:/one", "C:/one"), 1)
+        self.assertEqual(SR.rebase_paths(self.Store, one, one), 1)
         self.assertEqual(
             _Review.SENT.load(self.Store), {"mesh": "cache/a.fbx", "scene": "scenes/a.ma"}
         )
         before = self.Store.path_records()
-        SR.rebase_paths(self.Store, "C:/one", "C:/two")
+        SR.rebase_paths(self.Store, one, two)
         self.assertEqual(_Review.SENT.load(self.Store)["mesh"], "../one/cache/a.fbx")
         self.assertEqual(self.Store.restore_path_records(before), 1)
         self.assertEqual(_Review.SENT.load(self.Store)["mesh"], "cache/a.fbx")
