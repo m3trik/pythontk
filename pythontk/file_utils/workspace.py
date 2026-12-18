@@ -123,6 +123,11 @@ _RULE_LINE_RE = re.compile(
     r'"((?:[^"\\]|\\.)*)"\s+"((?:[^"\\]|\\.)*)"\s*;\s*$'
 )
 
+# A numbered save of a Maya scene (autosave, Increment & Save): <stem>.0001.ma
+_BACKUP_NAME_RE = re.compile(r"(.+)\.\d{4}\.(ma|mb)$")
+#: The folders Maya saves numbered copies into: Increment & Save's and autosave's.
+_BACKUP_FOLDERS = ("incrementalsave", "autosave")
+
 
 class _WorkspaceInternal(object):
     """Internal helpers for Workspace."""
@@ -412,6 +417,34 @@ class Workspace(_WorkspaceInternal):
             os.path.dirname(scene), "incrementalSave", os.path.basename(scene)
         )
         return _WorkspaceInternal._ensure(os.path.normpath(folder), create)
+
+    @staticmethod
+    def is_backup(path: str) -> bool:
+        """True if *path* is a backup of a scene, not a scene: Maya's autosave and
+        ``Increment & Save`` both write ``<stem>.<4 digits>.ma`` (or ``.mb``), into
+        the ``autoSave`` rule's folder and :meth:`backup_dir`. A scene browser lists
+        none of them, on either DCC.
+
+        A path is read where it lies, since a scene may be named for its year or
+        its shot (``building.2026.ma``): a numbered save is a backup under one of
+        those folders or beside the scene it numbers. A bare name is read by its
+        name alone.
+
+        Parameters:
+            path: A file path or name.
+
+        Returns:
+            Whether the file is a numbered save.
+        """
+        path = str(path or "")
+        named = _BACKUP_NAME_RE.match(os.path.basename(path))
+        folder = os.path.dirname(path)
+        if not named or not folder:
+            return bool(named)
+        parts = os.path.normpath(os.path.abspath(folder)).lower().split(os.sep)
+        if any(part in _BACKUP_FOLDERS for part in parts):
+            return True
+        return os.path.isfile(os.path.join(folder, f"{named.group(1)}.{named.group(2)}"))
 
     def relative(self, path: str) -> str:
         """*path* spelled for storing: relative to the root (POSIX separators)

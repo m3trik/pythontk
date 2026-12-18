@@ -670,6 +670,71 @@ class MathUtils(
         return _MathClusteringInternal.connected_components(count, groups)
 
     @staticmethod
+    def strongly_connected(edges) -> List[List[Any]]:
+        """The strongly connected components of the directed graph *edges* make.
+
+        Tarjan's algorithm, iterative, so a deep graph cannot exhaust the
+        stack. A component of more than one vertex is a cycle; a vertex alone
+        is one only where an edge leads from it to itself.
+
+        Parameters:
+            edges: ``(source, target)`` pairs of hashable vertices.
+
+        Returns:
+            List[List]: Every component, each a list of its vertices; a
+                component comes before every component it can be reached
+                from (reverse topological order).
+
+        Example:
+            MathUtils.strongly_connected([("a", "b"), ("b", "a"), ("b", "c")])
+            # [["c"], ["b", "a"]]
+        """
+        adjacency: Dict[Any, List[Any]] = {}
+        for source, target in edges:
+            adjacency.setdefault(source, []).append(target)
+            adjacency.setdefault(target, [])
+        index: Dict[Any, int] = {}
+        low: Dict[Any, int] = {}
+        on_stack: set = set()
+        stack: List[Any] = []
+        components: List[List[Any]] = []
+        for root in adjacency:
+            if root in index:
+                continue
+            index[root] = low[root] = len(index)
+            stack.append(root)
+            on_stack.add(root)
+            work: List[Tuple[Any, int]] = [(root, 0)]  # an explicit call stack
+            while work:
+                node, position = work[-1]
+                successors = adjacency[node]
+                if position < len(successors):
+                    work[-1] = (node, position + 1)
+                    nxt = successors[position]
+                    if nxt not in index:
+                        index[nxt] = low[nxt] = len(index)
+                        stack.append(nxt)
+                        on_stack.add(nxt)
+                        work.append((nxt, 0))
+                    elif nxt in on_stack:
+                        low[node] = min(low[node], index[nxt])
+                    continue
+                work.pop()
+                if work:
+                    parent = work[-1][0]
+                    low[parent] = min(low[parent], low[node])
+                if low[node] == index[node]:
+                    component: List[Any] = []
+                    while True:
+                        member = stack.pop()
+                        on_stack.discard(member)
+                        component.append(member)
+                        if member == node:
+                            break
+                    components.append(component)
+        return components
+
+    @staticmethod
     @CoreUtils.listify
     def move_decimal_point(num, places) -> Union[float, List[float]]:
         """Move the decimal place in a given number.
@@ -2098,6 +2163,33 @@ class MathUtils(
         return _MathCurveFitInternal.evaluate_hermite(
             times, values, keep_indices, in_slopes, out_slopes, at
         )
+
+    @staticmethod
+    def keyed_every_frame(
+        times: Sequence[float], values: Sequence[float], tolerance: float = 1e-6
+    ) -> bool:
+        """Whether keys at *times* holding *values* are a bake's samples, not
+        an author's keys: some three in a row stand a frame apart, and every
+        span the value moves over is a frame long at most (a still run between
+        them may be longer, its frames dropped). An author's keys move over
+        longer spans or stand apart (a value held at a few keys, a step's pair
+        a frame apart), so what thins a bake leaves them as set.
+
+        Parameters:
+            times: Key times in frames, ascending.
+            values: One value per key.
+            tolerance: How far two values may stand apart and still hold,
+                relative to the larger of 1 and the value.
+        """
+        if len(times) < 3 or len(times) != len(values):
+            return False
+        # A sampler keys frame after frame; an author's keys stand apart.
+        if not any(t2 - t0 <= 2.0 + 2e-6 for t0, t2 in zip(times, times[2:])):
+            return False
+        for t0, t1, v0, v1 in zip(times, times[1:], values, values[1:]):
+            if t1 - t0 > 1.0 + 1e-6 and abs(v1 - v0) > tolerance * max(1.0, abs(v0), abs(v1)):
+                return False
+        return True
 
     @staticmethod
     def fit_spans(

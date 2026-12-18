@@ -16,14 +16,8 @@ class TestEntry(unittest.TestCase):
         entry = LightTransfer.entry(("rig", "key"), POINT)
         self.assertEqual(entry, {"path": ["rig", "key"], "light": POINT})
 
-    def test_hidden_and_placement_aids_ride_only_when_given(self):
-        entry = LightTransfer.entry(
-            ["key"], SUN, hidden=True, aim=(0, -1, 0), right=(1, 0, 0), axis_up="Y"
-        )
-        self.assertEqual(entry["hidden"], True)
-        self.assertEqual(entry["aim"], [0, -1, 0])
-        self.assertEqual(entry["right"], [1, 0, 0])
-        self.assertEqual(entry["axis_up"], "Y")
+    def test_hidden_rides_only_when_given(self):
+        self.assertEqual(LightTransfer.entry(["key"], SUN, hidden=True)["hidden"], True)
         self.assertNotIn("hidden", LightTransfer.entry(["key"], SUN, hidden=False))
 
     def test_samples_ride_only_when_given(self):
@@ -62,39 +56,14 @@ class TestRead(unittest.TestCase):
         self.assertTrue(any("bad" in n for n in notices))
 
     def test_nothing_to_read(self):
-        self.assertEqual(LightTransfer.read(HandoffManifest()), ([], []))
+        self.assertEqual(LightTransfer.read(HandoffManifest.of(None)), ([], []))
         self.assertEqual(LightTransfer.read(None), ([], []))
-
-    def test_a_bad_aim_right_or_up_axis_is_named_and_not_built(self):
-        """Each of ``aim`` and ``right`` is three finite numbers and ``axis_up``
-        is "Y" or "Z": an entry with another is named, not built, and the rest
-        read. Added: 2026-12-05"""
-        good = LightTransfer.entry(["good"], SUN, aim=(0, -1, 0), right=(1, 0, 0), axis_up="Z")
-        section = [
-            dict(LightTransfer.entry(["short"], SUN), aim=[0, -1]),
-            dict(LightTransfer.entry(["word"], SUN), right=["x", 0, 0]),
-            dict(LightTransfer.entry(["nan"], SUN), aim=[0, float("nan"), 0]),
-            dict(LightTransfer.entry(["flag"], SUN), aim=[True, 0, 0]),
-            dict(LightTransfer.entry(["text"], SUN), aim="down"),
-            dict(LightTransfer.entry(["sideways"], SUN), axis_up="X"),
-            good,
-        ]
-        entries, notices = LightTransfer.read(section)
-        self.assertEqual([e["path"] for e in entries], [["good"]])
-        self.assertEqual(len(notices), 6, notices)
-        for name, key in (("short", "aim"), ("word", "right"), ("nan", "aim"), ("flag", "aim"), ("text", "aim"), ("sideways", "axis_up")):
-            with self.subTest(entry=name):
-                said = next((n for n in notices if name in n), "")
-                self.assertIn(key, said, notices)
-                self.assertIn("not built", said)
 
     def test_a_writer_refuses_what_the_reader_would(self):
         """Added: 2026-12-05"""
-        for kwargs in ({"aim": (0, -1)}, {"right": (0, float("inf"), 0)}, {"axis_up": "x"}):
-            with self.subTest(**{k: repr(v) for k, v in kwargs.items()}):
-                with self.assertRaises(ValueError) as caught:
-                    LightTransfer.entry(["rig", "key"], SUN, **kwargs)
-                self.assertIn("rig|key", str(caught.exception))
+        with self.assertRaises(ValueError) as caught:
+            LightTransfer.entry(["rig", "key"], {"type": "Teapot"})
+        self.assertIn("rig|key", str(caught.exception))
 
 
 class TestMatch(unittest.TestCase):

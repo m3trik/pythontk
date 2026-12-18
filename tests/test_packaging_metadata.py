@@ -202,7 +202,7 @@ class TestDataFileParity(unittest.TestCase):
         block = re.search(
             r"\[tool\.setuptools\.package-data\]\s*\n(.*?)(?=\n\[|\Z)", text, re.S
         )
-        return sorted(set(re.findall(r'"(\*\.[A-Za-z0-9]+)"', block.group(1))))
+        return sorted(set(re.findall(r'"(\*\.[A-Za-z0-9.]+)"', block.group(1))))
 
     def _patterns(self):
         with open(os.path.join(self.ROOT, "MANIFEST.in"), encoding="utf-8") as f:

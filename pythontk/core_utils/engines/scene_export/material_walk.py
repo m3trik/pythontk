@@ -288,6 +288,8 @@ class MaterialWalk:
                 if not node.get("file"):
                     return "its image names no file"
                 stated: Dict[str, Any] = {"channel": channel, "file": node["file"]}
+                if node.get("uv"):
+                    stated["uv"] = node["uv"]
                 if whole:
                     pass
                 elif output in ("a", "r", "g", "b"):
@@ -633,6 +635,8 @@ class MaterialWalk:
                     listed["file"] = image["file"]
                 if image.get("tiles"):
                     listed["tiles"] = list(image["tiles"])
+                if image.get("uv"):  # how it is tiled (``UvPlacement.stated``)
+                    listed["uv"] = dict(image["uv"])
             if kind == "image" and cls._answer(node, entry.get("data")):
                 listed["data"] = True
             if kind == "shader" and entry.get("plain"):

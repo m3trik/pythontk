@@ -15,14 +15,26 @@ import os
 import tempfile
 import shutil
 import unittest
+from unittest import mock
 from unittest.mock import MagicMock
 
 from pythontk import ImgUtils
-from pythontk.core_utils.engines.textures.map_registry import WF, MapRegistry, MapType
+from pythontk.core_utils.engines.textures.map_registry import (
+    WF,
+    MapRegistry,
+    MapType,
+    TextureTarget,
+)
+from pythontk.core_utils.engines.textures.output_template import (
+    OutputSpec,
+    OutputTemplate,
+    OutputTemplates,
+)
 from pythontk.core_utils.engines.textures.map_factory import (
     MapFactory,
     TextureProcessor,
     ConversionRegistry,
+    WorkflowHandler,
 )
 
 
@@ -31,10 +43,13 @@ class RegistryStateGuard(unittest.TestCase):
 
     def setUp(self):
         self._saved_maps = dict(MapRegistry._maps)
+        self._saved_targets = dict(MapRegistry._targets)
 
     def tearDown(self):
         MapRegistry._maps.clear()
         MapRegistry._maps.update(self._saved_maps)
+        MapRegistry._targets.clear()
+        MapRegistry._targets.update(self._saved_targets)
         MapRegistry._invalidate_caches()
 
 
@@ -384,6 +399,222 @@ class TestPackedMapContract(RegistryStateGuard):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestTargetAndPackingAsData(RegistryStateGuard):
+    """A target this package does not list, and a packing of its own: both
+    registered as data, offered and written as the built-in ones are."""
+
+    TARGET = "Our Engine"
+
+    def setUp(self):
+        super().setUp()
+        self.registry = MapRegistry()
+        self.root = tempfile.mkdtemp(prefix="texture_target_")
+        self.addCleanup(shutil.rmtree, self.root, True)
+
+    @staticmethod
+    def _packing(**overrides):
+        fields = dict(
+            name="RMA",
+            aliases=["RoughMetalAO"],
+            is_packed=True,
+            replaces=["Roughness", "Metallic", "Ambient_Occlusion"],
+            channels={"R": "Roughness", "G": "Metallic", "B": "Ambient_Occlusion"},
+            config_key="rma_map",
+        )
+        fields.update(overrides)
+        return MapType(**fields)
+
+    def _target(self, **overrides):
+        fields = dict(
+            name=self.TARGET,
+            maps=["Base_Color", "RMA"],
+            description="The studio's own engine.",
+            normal_type="DirectX",
+            output=OutputTemplate(default=OutputSpec("tga", 8)),
+        )
+        fields.update(overrides)
+        return TextureTarget(**fields)
+
+    def _register(self, **packing):
+        self.registry.register(self._packing(**packing))
+        self.registry.register_target(self._target())
+
+    def _prepare(self, _files=None, _name="rock", **config):
+        """The written files of a set holding *_files* (``{type: value}``), by
+        the type each is named for."""
+        folder = tempfile.mkdtemp(dir=self.root)
+        sources = []
+        for map_type, value in (_files or self.FULL).items():
+            path = os.path.join(folder, f"{_name}_{map_type}.png")
+            ImgUtils.save_image(
+                ImgUtils.create_image("RGB" if isinstance(value, tuple) else "L", (8, 8), value),
+                path,
+            )
+            sources.append(path)
+        config = self.registry.resolve_config({"preset": self.TARGET, **config})
+        written = MapFactory.prepare_maps(
+            sources, output_dir=os.path.join(folder, "out"), logger=self._log(), **config
+        )
+        return {os.path.splitext(os.path.basename(p))[0][len(_name) + 1 :]: p for p in written}
+
+    FULL = {"Base_Color": (120, 80, 40), "Roughness": 100, "Metallic": 200, "Ambient_Occlusion": 250}
+
+    def _log(self):
+        self.log = MagicMock()
+        return self.log
+
+    def _warned(self):
+        return " ".join(str(call.args[0]) for call in self.log.warning.call_args_list)
+
+    @staticmethod
+    def _pixel(path):
+        return ImgUtils.ensure_image(path).getpixel((0, 0))
+
+    # -- the target ----------------------------------------------------------
+
+    def test_a_target_is_offered_and_resolved_as_a_built_in_one_is(self):
+        before = self.registry.get_workflow_presets()
+        self._register()
+        presets = self.registry.get_workflow_presets()
+        self.assertEqual({k: presets[k] for k in before}, before, "the built-in ones are as they were")
+        self.assertIn((self.TARGET, "The studio's own engine."), OutputTemplates.profile_choices())
+        config = self.registry.resolve_config(self.TARGET)
+        self.assertEqual((config["rma_map"], config["normal_type"]), (True, "DirectX"))
+        self.assertFalse(config["orm_map"])
+        self.assertEqual(OutputTemplates.resolve("RMA", self.TARGET).ext, "tga")
+        self.assertIs(self.registry.target(self.TARGET), self.registry.target(self.TARGET))
+        self.assertIsNone(self.registry.target(WF.UE), "a built-in one is no registered target")
+
+    def test_its_outline_names_what_it_writes(self):
+        self._register()
+        sections = dict(OutputTemplates.profile_outline(self.TARGET)["sections"])
+        self.assertIn("_RMA.tga", " ".join(sections["Writes"]))
+
+    def test_its_packing_is_native_to_it_and_foreign_elsewhere(self):
+        self._register()
+        files = ["/t/a_RMA.png", "/t/b_ORM.png"]
+        self.assertEqual(
+            MapFactory.foreign_packings(files, workflow=self.TARGET), {"/t/b_ORM.png": "ORM"}
+        )
+        self.assertEqual(MapFactory.foreign_packings(files, target="ORM"), {"/t/a_RMA.png": "RMA"})
+
+    def test_a_target_may_read_a_built_in_packing(self):
+        self.registry.register_target(self._target(maps=("Base_Color", "ORM"), output=None))
+        self.assertTrue(self.registry.resolve_config(self.TARGET)["orm_map"])
+        self.assertIn("ORM", self._prepare())
+        self.assertIs(OutputTemplates.get(self.TARGET), OutputTemplates.DEFAULT)
+
+    def test_registering_twice_is_a_reload_and_a_taken_name_is_refused(self):
+        self._register()
+        self._register()  # a module reload runs both again
+        with self.assertRaisesRegex(ValueError, "already registered"):
+            self.registry.register_target(self._target(normal_type="OpenGL"))
+        self.registry.register_target(self._target(normal_type="OpenGL"), overwrite=True)
+        self.assertEqual(self.registry.resolve_config(self.TARGET)["normal_type"], "OpenGL")
+        with self.assertRaisesRegex(ValueError, "built-in"):
+            self.registry.register_target(self._target(name=WF.UE), overwrite=True)
+
+    def test_a_target_that_cannot_work_is_refused(self):
+        with self.assertRaisesRegex(ValueError, "RMA"):
+            self.registry.register_target(self._target())  # its packing is not registered
+        with self.assertRaisesRegex(ValueError, "normal_type"):
+            self._target(normal_type="directx")
+        with self.assertRaises(TypeError):
+            self.registry.register_target({"name": self.TARGET})
+
+    # -- the packing ---------------------------------------------------------
+
+    def test_the_packing_is_written_from_its_layout(self):
+        self._register()
+        written = self._prepare()
+        self.assertEqual(sorted(written), ["Base_Color", "RMA"])
+        self.assertEqual(self._pixel(written["RMA"]), (100, 200, 250))
+
+    def test_it_is_written_only_for_a_run_that_asks(self):
+        self._register()
+        self.assertNotIn("RMA", self._prepare(preset=WF.UE))
+        self.assertNotIn("RMA", self._prepare(rma_map=False))
+        self.assertIn("RMA", self._prepare(preset=None, rma_map=True))
+
+    def test_a_stored_smoothness_fills_a_roughness_channel_inverted(self):
+        self._register()
+        files = {"Smoothness": 55, "Metallic": 200, "Ambient_Occlusion": 250}
+        self.assertEqual(self._pixel(self._prepare(files)["RMA"]), (200, 200, 250))
+
+    def test_an_occlusion_packed_in_another_map_is_found_whatever_the_layout(self):
+        """Read first, it was looked for before the packed map it sits in was
+        opened, and stored as white."""
+        self._register(channels={"R": "Ambient_Occlusion", "G": "Metallic", "B": "Roughness"})
+        written = self._prepare({"ORM": (250, 100, 200)})
+        self.assertEqual(self._pixel(written["RMA"]), (250, 200, 100))
+
+    def test_a_missing_map_follows_the_missing_maps_rule(self):
+        self._register()
+        files = {k: v for k, v in self.FULL.items() if k != "Metallic"}
+        written = self._prepare(files)
+        self.assertNotIn("RMA", written)
+        self.assertIn("Roughness", written, "what it would have packed is written loose")
+        self.assertIn("Metallic", self._warned())
+        forced = self._prepare(files, missing_map_rule=MapRegistry.MISSING_FORCE)
+        self.assertEqual(self._pixel(forced["RMA"]), (100, 0, 250))
+
+    def test_no_occlusion_is_white_and_an_optional_channel_is_never_missed(self):
+        self._register(
+            mode="RGBA",
+            channels={"R": "Roughness", "G": "Metallic", "B": "Ambient_Occlusion", "A": "Detail_Mask?"},
+        )
+        files = {k: v for k, v in self.FULL.items() if k != "Ambient_Occlusion"}
+        self.assertEqual(self._pixel(self._prepare(files)["RMA"])[:3], (100, 200, 255))
+
+    def test_one_already_packed_is_kept(self):
+        self._register()
+        self.assertEqual(self._pixel(self._prepare({"RMA": (1, 2, 3)})["RMA"]), (1, 2, 3))
+
+    def test_a_layout_it_cannot_write_says_so(self):
+        for layout, why in (
+            (dict(channels={"RGB": "Base_Color", "A": "Roughness"}, mode="RGBA"), "handler"),
+            (dict(channels={"R": "Metallic", "A": "Roughness"}), "alpha"),
+        ):
+            with self.subTest(layout=layout):
+                self.registry.register(
+                    self._packing(replaces=["Base_Color", "Metallic", "Roughness"], **layout),
+                    overwrite=True,
+                )
+                self.assertNotIn("RMA", self._prepare(preset=None, rma_map=True))
+                self.assertIn("RMA", self._warned())
+                self.assertIn(why, self._warned())
+
+    def test_a_handler_registered_for_the_packing_writes_it_alone(self):
+        """A script that registered both, from before a layout was enough."""
+
+        class Own(WorkflowHandler):
+            def can_handle(self, context):
+                return bool(context.config.get("rma_map"))
+
+            def process(self, context):
+                image = ImgUtils.create_image("RGB", (8, 8), (9, 9, 9))
+                return context.save_map(image, "RMA")
+
+            def get_consumed_types(self):
+                return ["Roughness", "Metallic", "Ambient_Occlusion"]
+
+        self._register()
+        with mock.patch.object(MapFactory, "_workflow_handlers", list(MapFactory._workflow_handlers)):
+            MapFactory.register_handler(Own)
+            written = self._prepare()
+        self.assertEqual(sorted(written), ["Base_Color", "RMA"])
+        self.assertEqual(self._pixel(written["RMA"]), (9, 9, 9))
+
+    def test_a_packed_map_never_takes_a_lossy_container(self):
+        self.registry.register(self._packing())
+        self.registry.register_target(
+            self._target(output=OutputTemplate(default=OutputSpec("jpg", 8)))
+        )
+        written = self._prepare(output_profile=self.TARGET)
+        self.assertTrue(written["RMA"].endswith(".png"), written["RMA"])
+        self.assertTrue(written["Base_Color"].endswith(".jpg"), written["Base_Color"])
 
 
 class TestSharesWorkflow(unittest.TestCase):

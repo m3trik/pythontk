@@ -201,11 +201,11 @@ class _EnvironmentMixin:
 
     #: Offending folders :meth:`ansi_safe_path` has already warned about (once each).
     _ANSI_WARNED = set()
-    #: The SYSTEM ANSI code page's codec, read once (see :meth:`_ansi_codec`).
+    #: The SYSTEM ANSI code page's codec, read once (see :meth:`ansi_codec`).
     _ANSI_CODEC = None
 
     @staticmethod
-    def _ansi_codec():
+    def ansi_codec():
         """The codec of the SYSTEM ANSI code page: the one a program without a
         UTF-8 manifest (Maya) reads paths in.
 
@@ -246,7 +246,7 @@ class _EnvironmentMixin:
         from pythontk.core_utils.app_launcher._app_launcher import AppLauncher
 
         try:
-            text.encode(AppLauncher._ansi_codec())
+            text.encode(AppLauncher.ansi_codec())
         except UnicodeEncodeError:
             return False
         return True

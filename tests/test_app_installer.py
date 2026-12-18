@@ -922,6 +922,63 @@ class TestAppInstaller(unittest.TestCase):
     # consent: the one prompt policy every resolve_*(auto_install=...) shares
     # ------------------------------------------------------------------
 
+    def test_a_canceled_download_leaves_nothing_behind(self):
+        """A progress callback stops a download by raising ``OperationCancelled``
+        (a ``BaseException``): the half-written archive goes with it."""
+        from pythontk import OperationCancelled
+
+        def stop(done, total):
+            raise OperationCancelled("canceled")
+
+        archive = self._make_zip("tool")
+        with (
+            patch("pythontk.net_utils.remote_file.RemoteFile.open", return_value=self._mock_urlopen(archive)),
+            patch.object(AppInstaller, "get_path", return_value=None),
+            patch.object(AppInstaller, "_resolve_location", return_value=os.path.join(self.tmp, "tools")),
+            self.assertRaises(OperationCancelled),
+        ):
+            AppInstaller.ensure("tool", self._make_platforms(), progress_callback=stop)
+        self.assertEqual(os.listdir(os.path.join(self.tmp, "tools")), [])
+
+    def test_every_resolver_tells_its_prompt_how_far_the_download_is(self):
+        """One object asks and is told: a panel shows the progress of each
+        managed download, not of the ones that thought of it."""
+        import pythontk as ptk
+        from pythontk.file_utils.mesh_convert.gltf_validator import GltfValidator
+
+        class Prompt:
+            def __call__(self, question):
+                return True
+
+            def progress(self, done, total):
+                """Told."""
+
+        resolvers = {
+            "ktx2": lambda p: ptk.ImgUtils.resolve_ktx2_encoder(auto_install=True, prompt=p),
+            "fbx2gltf": lambda p: ptk.MeshConvert.resolve_binary(auto_install=True, prompt=p),
+            "ffmpeg": lambda p: ptk.VidUtils.resolve_ffmpeg(auto_install=True, prompt=p),
+            "cloudflared": lambda p: ptk.ShareTunnel.settle("cloudflared", prompt=p),
+            "gltf validator": lambda p: GltfValidator.resolve(auto_install=True, prompt=p),
+            "narrator": lambda p: ptk.Narrator(prompt=p).engine.program(),
+        }
+        if sys.platform == "win32":  # BFF ships Windows builds only
+            resolvers["bff"] = lambda p: ptk.UvUnwrap.resolve_engine("bff", auto_install=True, prompt=p)
+        for name, resolve in resolvers.items():
+            prompt = Prompt()
+            with (
+                self.subTest(tool=name),
+                patch("shutil.which", return_value=None),
+                patch("pythontk.img_utils.ktx2_encoder.Ktx2Encoder.available", return_value=False),
+                patch("pythontk.core_utils.app_launcher.AppLauncher.resolve_app_path", return_value=None),
+                patch.object(ptk.ShareTunnel, "executable", return_value=None),
+                patch.object(AppInstaller, "get_path", return_value=None),
+                patch.object(AppInstaller, "ensure", return_value="C:/tools/tool.exe") as ensure,
+            ):
+                resolve(prompt)
+                self.assertEqual(ensure.call_args.kwargs["progress_callback"], prompt.progress)
+        self.assertIsNone(AppInstaller.progress_of(lambda question: True))
+        self.assertIsNone(AppInstaller.progress_of(False))
+
     def test_consent_policies(self):
         """``False`` = no consent needed; a callable is asked with the question
         and its answer is the verdict; ``True`` reads the console and reports

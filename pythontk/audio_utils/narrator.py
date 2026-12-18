@@ -235,6 +235,7 @@ class SherpaKokoro:
                 version=version,
                 sha256=sha256,
                 add_to_path=False,
+                progress_callback=AppInstaller.progress_of(prompt),
             )
 
     def program(self) -> str:

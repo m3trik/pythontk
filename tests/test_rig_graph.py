@@ -98,6 +98,51 @@ class TestPlugsAndPaths(unittest.TestCase):
         self.assertEqual(RigGraph.parent_of("/rig/ctrls/ctrl_L"), "/rig/ctrls")
         self.assertIsNone(RigGraph.parent_of("/rig"))
 
+    def test_a_measure_source_reads_every_node_it_names(self):
+        # A distance reads both ends; an arc length reads the curve AND the
+        # space it is measured in -- a rig reading only the first would plan
+        # a component that moves when an unlisted node does.
+        record = {
+            "id": "r1",
+            "shape": "channel",
+            "op": "expr",
+            "target": "/rig/grp.translate.y",
+            "sources": [
+                {"measure": "distance", "id": "/rig/a", "to": "/rig/b", "role": "a"},
+                {"measure": "arc_length", "id": "/rig/crv", "space": "/rig", "role": "b"},
+            ],
+            "params": {"expr": "a + b"},
+        }
+        self.assertEqual(
+            _ids(record, "source"), ["/rig/a", "/rig/b", "/rig/crv", "/rig"]
+        )
+
+    def test_an_aim_reads_where_its_target_and_up_object_stand(self):
+        # Bug/Fixed 2026-12-14: an aim at an up OBJECT turns toward where it
+        # stands (worldUpType object), so it reads its position, not all of it;
+        # an object's AXIS (objectrotation) reads its turn.
+        from pythontk.core_utils.engines.rig_graph.rig_model import RigRecord
+
+        def aim(kind):
+            return RigRecord.from_dict(
+                {
+                    "id": "r_aim",
+                    "shape": "transform",
+                    "op": "aim",
+                    "target": {"id": "/rig/a", "channels": ["rotate"]},
+                    "sources": [
+                        {"id": "/rig/b", "role": "target"},
+                        {"id": "/rig/up", "role": "up"},
+                    ],
+                    "params": {"up_ref": {"kind": kind, "role": "up"}},
+                }
+            )
+
+        self.assertEqual(
+            aim("object").reads(), {"/rig/b": {"translate"}, "/rig/up": {"translate"}}
+        )
+        self.assertEqual(aim("object_axis").reads()["/rig/up"], {RigGraph.ALL})
+
 
 class TestExpressionGrammar(unittest.TestCase):
     """The restricted grammar is the line that stops this becoming a language."""
@@ -138,24 +183,24 @@ class TestValidation(unittest.TestCase):
     """The schema validates its five shapes and nothing else — ops stay open."""
 
     def test_a_well_formed_graph_validates(self):
-        self.assertEqual(_graph([_blend()]).validate(), [])
+        self.assertEqual(_graph([_blend()]).problems(), [])
 
     def test_an_unknown_op_is_NOT_a_validation_error(self):
         # Openness is the point: an unknown op is a planner outcome
         # (`no_builder`), never a malformed document.
-        self.assertEqual(_graph([_blend(op="studio:rivet")]).validate(), [])
+        self.assertEqual(_graph([_blend(op="studio:rivet")]).problems(), [])
 
     def test_an_unknown_shape_is_an_error(self):
-        errors = _graph([_blend(shape="wobble")]).validate()
+        errors = _graph([_blend(shape="wobble")]).problems()
         self.assertTrue(any("unknown shape" in e for e in errors))
 
     def test_duplicate_record_ids_are_caught(self):
-        errors = _graph([_blend("r1"), _blend("r1", target="/c")]).validate()
+        errors = _graph([_blend("r1"), _blend("r1", target="/c")]).problems()
         self.assertTrue(any("duplicate record id" in e for e in errors))
 
     def test_a_reference_to_an_unlisted_node_is_caught(self):
         graph = _graph([_blend()], nodes=["/a"])  # '/b' is referenced, not listed
-        self.assertTrue(any("unknown node" in e for e in graph.validate()))
+        self.assertTrue(any("unknown node" in e for e in graph.problems()))
 
     def test_an_expr_record_is_validated_against_its_own_roles(self):
         record = {
@@ -167,16 +212,31 @@ class TestValidation(unittest.TestCase):
             "params": {"expr": "a * 2 + q"},  # 'q' is not a role
         }
         self.assertTrue(
-            any("unknown variable" in e for e in _graph([record]).validate())
+            any("unknown variable" in e for e in _graph([record]).problems())
         )
 
     def test_an_unknown_schema_version_is_refused_not_guessed(self):
         graph = RigGraph.from_dict({"version": 99, "nodes": [], "records": []})
-        self.assertTrue(any("unknown schema version" in e for e in graph.validate()))
+        self.assertTrue(any("unknown schema version" in e for e in graph.problems()))
 
     def test_round_trip_through_plain_values_is_stable(self):
         graph = _graph([_blend()])
         self.assertEqual(RigGraph.from_dict(graph.to_dict()).to_dict(), graph.to_dict())
+
+    def test_the_document_is_a_schema_payload_its_shape_unchanged(self):
+        """On the schema base (``ptk.SchemaSpec``), as a material's graph is:
+        a saved document passes its shape check, leaves out what nobody
+        stated, and a payload of the wrong shape is named before it is read."""
+        graph = _graph([_blend()], policy={"fallback": "drop"})
+        data = graph.to_dict()
+        self.assertEqual(RigGraph.validate(data).errors, [])
+        self.assertNotIn("policy", data["records"][0])  # nobody stated one
+        self.assertEqual(sorted(data), ["nodes", "policy", "records", "source", "version"])
+        errors = RigGraph.validate({"version": 1, "nodes": {"id": "/a"}, "records": [{"id": "r1"}]}).errors
+        self.assertTrue(any(e.startswith("nodes:") for e in errors), errors)
+        self.assertTrue(any("missing required key 'shape'" in e for e in errors), errors)
+        schema = RigGraph.json_schema()
+        self.assertIn("records", schema["properties"])
 
 
 class TestPolicyResolution(unittest.TestCase):
@@ -435,6 +495,28 @@ class TestPlanner(unittest.TestCase):
         self.assertEqual(result.verify["r1"]["tolerance"], 0.1)
         self.assertEqual(result.verify["r1"]["fidelity"], "approximate")
 
+    def test_a_points_record_is_not_held_to_where_its_node_stands(self):
+        """What is measured of a node is its place and its turn, and a skin
+        sets neither: a skinned mesh that landed under another parent, its
+        points exactly right, missed by 3.8 m and took its whole rig with it
+        (a production module, 2026-12-15)."""
+        skin = {
+            "id": "s",
+            "shape": "points",
+            "op": "skin",
+            "target": {"id": "/mesh"},
+            "sources": [{"id": "/a", "role": "influence"}],
+        }
+        ops = {
+            "transform/blend": dict(BLEND_OK["transform/blend"], fidelity="approximate"),
+            "points/skin": {"fidelity": "approximate", "roles": ["influence"]},
+        }
+        result = RigPlanner.plan(
+            _graph([_blend(), skin]), _capability(ops, shapes=("transform", "points"))
+        )
+        self.assertEqual(result.build, ["r1", "s"])
+        self.assertEqual(set(result.verify), {"r1"})
+
     def test_a_record_overrides_the_graphs_verify_default(self):
         cap = _capability(
             {
@@ -534,6 +616,23 @@ class TestComponents(unittest.TestCase):
             ]
         )
         self.assertEqual(graph.components(), [["r1", "r2"], ["r3"]])
+
+    def test_a_points_record_is_built_on_its_sources_axes_alone(self):
+        """A skinned mesh's points follow its binding, whatever frame the node
+        that holds them landed in: one that had turned since it was bound
+        refused its skin, and the whole rig with it (2026-12-15)."""
+        from pythontk.core_utils.engines.rig_graph.rig_model import RigRecord
+
+        sources = [{"id": "/j1", "role": "influence"}, {"id": "/j2", "role": "influence"}]
+        skin = RigRecord.from_dict(
+            {"id": "s", "shape": "points", "op": "skin", "target": {"id": "/mesh"}, "sources": sources}
+        )
+        blend = RigRecord.from_dict(
+            {"id": "b", "shape": "transform", "op": "blend", "target": {"id": "/n"}, "sources": sources[:1]}
+        )
+        self.assertEqual(skin.framed_ids(), ["/j1", "/j2"])
+        self.assertEqual(skin.node_ids(), ["/mesh", "/j1", "/j2"])
+        self.assertEqual(blend.framed_ids(), ["/n", "/j1"])
 
     def test_an_opaque_record_joins_through_its_target_ids(self):
         graph = _graph(
@@ -665,6 +764,61 @@ class TestCycles(unittest.TestCase):
         )
         self.assertEqual(result.report[0].kind, "cyclic")
 
+    AIM_OK = {
+        "transform/aim": {
+            "fidelity": "exact",
+            "channels": ["rotate"],
+            "roles": ["target"],
+            "params": {},
+            "plugs": [],
+        },
+        "channel/curve": {"fidelity": "exact", "params": {"points": True}, "plugs": []},
+    }
+
+    @staticmethod
+    def _aim(record_id, target, at):
+        return {
+            "id": record_id,
+            "shape": "transform",
+            "op": "aim",
+            "target": {"id": target, "channels": ["rotate"]},
+            "sources": [{"id": at, "role": "target"}],
+        }
+
+    def test_ends_aiming_at_each_other_are_not_a_cycle(self):
+        """Bug: a piston's two ends each aim at the other, so the planner,
+        reading nodes, found a cycle and baked the whole Telescope Rig. Each
+        reads the other's position and writes its own rotation: no channel
+        closes the loop, and a scale driven by their distance adds none.
+        Fixed: 2026-12-14"""
+        records = [
+            self._aim("r1", "/base", "/end"),
+            self._aim("r2", "/end", "/base"),
+            {
+                "id": "r3",
+                "shape": "channel",
+                "op": "curve",
+                "target": "/seg.scale.y",
+                "sources": [{"measure": "distance", "id": "/base", "to": "/end", "role": "a"}],
+                "params": {"points": [[0.0, 0.0, 0.0, 0.0], [1.0, 1.0, 0.0, 0.0]]},
+            },
+        ]
+        result = RigPlanner.plan(_graph(records), _capability(self.AIM_OK))
+        self.assertEqual(sorted(result.build), ["r1", "r2", "r3"])
+        self.assertNotIn("cyclic", result.counts())
+
+    def test_a_loop_its_channels_close_is_still_a_cycle(self):
+        # An aim reading the position its own target's blend writes from it.
+        records = [
+            self._aim("r1", "/a", "/b"),
+            _blend("r2", target="/b", sources=("/a",)),  # reads /a whole
+        ]
+        result = RigPlanner.plan(
+            _graph(records), _capability({**self.AIM_OK, **BLEND_OK})
+        )
+        self.assertEqual(result.build, [])
+        self.assertEqual(sorted(result.counts()), ["cyclic"])
+
     def test_a_long_chain_is_not_a_cycle_and_does_not_exhaust_the_stack(self):
         # Iterative Tarjan: a deep rig must not hit the recursion limit.
         depth = 3000
@@ -706,7 +860,7 @@ class TestCycles(unittest.TestCase):
             },
         ]
         graph = _graph(records, nodes=["/a"])
-        self.assertEqual(graph.validate(), [])
+        self.assertEqual(graph.problems(), [])
         result = RigPlanner.plan(graph, _capability(BLEND_OK))
         self.assertNotIn("cyclic", result.counts())
 
@@ -745,7 +899,7 @@ class TestModelExtras(unittest.TestCase):
                 "params": {},
             },
         ]
-        errors = _graph(records, nodes=["/a"]).validate()
+        errors = _graph(records, nodes=["/a"]).problems()
         self.assertTrue(any("ghost" in e for e in errors), errors)
 
 
@@ -938,16 +1092,6 @@ class TestRigVerify(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.verify.compare(self.tri, self.tri[:2])
 
-    def test_frames_take_the_worst_and_keep_each_frame(self):
-        far = [(x + 5.0, y, z) for x, y, z in self.tri]
-        m = self.verify.compare_frames(
-            {0: self.tri, 10: self.tri}, {0: self.tri, 10: far}
-        )
-        self.assertAlmostEqual(m["worst"], 5.0)
-        self.assertEqual(sorted(m["per_frame"]), [0, 10])
-        self.assertAlmostEqual(m["per_frame"][10], 5.0)
-        self.assertAlmostEqual(m["per_frame"][0], 0.0)
-
     def test_a_verdict_carries_both_numbers(self):
         ok = self.verify.verdict(0.05, tolerance=0.1)
         bad = self.verify.verdict(1.24, tolerance=0.1)
@@ -1127,6 +1271,126 @@ class TestRigVerifyPlan(unittest.TestCase):
         self.assertEqual(demoted, ["r2"])
         self.assertEqual(result["built"], ["r1", "r3"])
 
+    # A node's axes, Maya-side (Y up, cm): at rest, and turned 90 degrees about X.
+    _REST = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]
+    _TURNED = [[1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, -1.0, 0.0]]
+
+    @staticmethod
+    def _blender_axes(axes, local_turn=False):
+        """*axes* as a Z-up target holds them; with *local_turn*, as a bone
+        whose axes sit a fixed 90 degrees about its own Z from its joint's."""
+        z_up = [(x, -z, y) for x, y, z in axes]
+        if not local_turn:
+            return z_up
+        x, y, z = z_up
+        return [y, tuple(-v for v in x), z]
+
+    def _wheel(self, got_axes):
+        from pythontk import RigVerify
+
+        result = {
+            "built": ["r1"],
+            "baked": [],
+            "verify": {"r1": {}},
+            "report": [{"kind": "native", "record": "r1", "nodes": ["/wheel"]}],
+        }
+        RigVerify.verify_plan(
+            result,
+            {"/wheel": {"1": [0.0, 0.0, 0.0], "12": [0.0, 0.0, 0.0]}},
+            lambda node_id, frame: (0.0, 0.0, 0.0),
+            source_unit="cm",
+            source_up_axis="y",
+            remove=lambda rid: None,
+            axes={"/wheel": {"1": self._REST, "12": self._TURNED}},
+            sample_axes=lambda node_id, frame: got_axes[frame],
+        )
+        return result
+
+    def test_a_node_in_place_that_turns_wrong_diverges(self):
+        # Bug: the check compared each node's place only, so a record built
+        # wrong whose target only turns (a wheel's spin) passed and replaced a
+        # right bake. Fixed: 2026-12-14
+        still = self._blender_axes(self._REST)
+        result = self._wheel({1: still, 12: still})
+        self.assertEqual(result["built"], [])
+        entry = next(e for e in result["report"] if e["kind"] == "diverged")
+        self.assertAlmostEqual(entry["detail"]["turn"], 2 ** 0.5)  # 1 m out, in meters
+
+    def test_a_fixed_turn_between_the_two_hosts_axes_never_counts(self):
+        # A bone's axes sit a fixed turn from its joint's: only the motion counts.
+        got = {
+            1: self._blender_axes(self._REST, local_turn=True),
+            12: self._blender_axes(self._TURNED, local_turn=True),
+        }
+        result = self._wheel(got)
+        self.assertEqual(result["built"], ["r1"])
+        self.assertNotIn("diverged", {e["kind"] for e in result["report"]})
+
+    def test_every_record_is_measured_before_any_is_taken_back(self):
+        # Bug: a miss was taken back on the spot, so a record measured after
+        # it read the rig with that part gone (a hose's spline taken back,
+        # its joints' records then read 0.39 m off, as diverged). Fixed: 2026-12-14
+        from pythontk import RigVerify
+
+        gone = set()
+        result = {
+            "built": ["r1", "r2"],
+            "baked": [],
+            "verify": {"r1": {}, "r2": {}},
+            "report": [
+                {"kind": "native", "record": "r1", "nodes": ["/a"]},
+                {"kind": "native", "record": "r2", "nodes": ["/b"]},
+            ],
+        }
+
+        def sample(node_id, frame):  # /a is off; /b holds only while r1 stands
+            if node_id == "/a":
+                return (1.0, 0.0, 0.0)
+            return (0.0, 0.0, 0.0) if "r1" not in gone else (1.0, 0.0, 0.0)
+
+        demoted = RigVerify.verify_plan(
+            result,
+            {"/a": {"1": [0.0, 0.0, 0.0]}, "/b": {"1": [0.0, 0.0, 0.0]}},
+            sample,
+            source_unit="m",
+            source_up_axis="z",
+            remove=gone.add,
+        )
+        self.assertEqual(demoted, ["r1"])
+        self.assertEqual(result["built"], ["r2"])
+
+    def test_each_frame_is_visited_once_and_each_node_read_once_there(self):
+        # A host sampler sets the scene's frame when it changes (a whole-scene
+        # evaluation): read node by node, a module's check set it once per
+        # node and frame (19 s of a 187 s pull). Fixed: 2026-12-14
+        from pythontk import RigVerify
+
+        calls, frames_set = [], []
+
+        def sample(node_id, frame):
+            if not frames_set or frames_set[-1] != frame:
+                frames_set.append(frame)
+            calls.append((node_id, frame))
+            return (0.0, 0.0, 0.0)
+
+        nodes = ["/a", "/b", "/c"]
+        result = {
+            "built": ["r1", "r2"],
+            "baked": [],
+            "verify": {"r1": {}, "r2": {}},
+            "report": [
+                {"kind": "native", "record": "r1", "nodes": nodes},
+                {"kind": "native", "record": "r2", "nodes": ["/a"]},
+            ],
+        }
+        samples = {n: {"1": [0.0, 0.0, 0.0], "12": [0.0, 0.0, 0.0]} for n in nodes}
+        RigVerify.verify_plan(
+            result, samples, sample, source_unit="m", source_up_axis="z", remove=lambda r: None
+        )
+        self.assertEqual(frames_set, [1, 12])
+        self.assertEqual(sorted(calls), sorted({(n, f) for n in nodes for f in (1, 12)}))
+        self.assertEqual(result["built"], ["r1", "r2"])
+
     def test_the_default_tolerance_is_a_physical_centimetre_whatever_the_unit(self):
         from pythontk import RigVerify
 
@@ -1185,13 +1449,15 @@ class TestRigVerifyPlan(unittest.TestCase):
 class _FakeBuilder:
     """The builder protocol, recording the ORDER it was driven in."""
 
-    def __init__(self, result, points=None):
+    def __init__(self, result, points=None, axes=None):
         self._result = result
         self._points = points or {}
+        self._axes = axes or {}
         self.calls = []
 
-    def build(self, graph, imported, is_usd=False):
-        self.calls.append(("build", is_usd))
+    def build(self, graph, imported, landing=None):
+        self.calls.append(("build", len(imported)))
+        self.landing = landing
         return self._result
 
     def commit(self, record_id):
@@ -1205,6 +1471,9 @@ class _FakeBuilder:
     def sample_world(self, node_id, frame):
         self.calls.append(("sample", node_id))
         return self._points.get(node_id)
+
+    def sample_axes(self, node_id, frame):
+        return (self._axes.get(node_id) or {}).get(frame)
 
     @contextmanager
     def scope(self):
@@ -1234,8 +1503,83 @@ class _FakeLogger:
         self.warning_lines.append(str(message))
 
 
+class TestRigLanding(unittest.TestCase):
+    """How each node landed, measured against the source's own axes."""
+
+    # Blender's FBX importer points a Maya joint's bone down its chain by
+    # swapping axes: the joint's X (down the chain) becomes the bone's Y.
+    SOURCE = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]
+    REPOINTED = [[0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]]  # bone x, y, z
+
+    def test_a_node_that_landed_as_described_has_no_correction(self):
+        from pythontk import RigLanding
+
+        landing = RigLanding({"/j": {"1": self.SOURCE}}, source_up_axis="z")
+        corrections = landing.measure(lambda node, frame: self.SOURCE, ["/j"])
+        self.assertTrue(RigLanding.is_identity(corrections["/j"]))
+        self.assertEqual(RigLanding.swap(corrections["/j"]), {a: (a, 1.0) for a in "xyz"})
+
+    def test_a_repointed_bone_is_a_swap_of_its_joints_axes(self):
+        from pythontk import RigLanding
+
+        landing = RigLanding({"/j": {"1": self.SOURCE}}, source_up_axis="z")
+        c = landing.measure(lambda node, frame: self.REPOINTED, ["/j"])["/j"]
+        # the joint's X runs down the bone's Y; its Y is the bone's -X
+        self.assertEqual(RigLanding.swap(c), {"x": ("y", 1.0), "y": ("x", -1.0), "z": ("z", 1.0)})
+        self.assertFalse(RigLanding.is_identity(c))
+        # the source frame is the landed one turned by the correction's transpose
+        frame = RigLanding.frame(c)
+        source_x = [sum(self.REPOINTED[k][i] * frame[k][0] for k in range(3)) for i in range(3)]
+        self.assertEqual(source_x, [1.0, 0.0, 0.0])
+
+    def test_a_node_turned_off_its_axes_or_mirrored_is_no_swap(self):
+        from math import cos, radians, sin
+
+        from pythontk import RigLanding
+
+        a = radians(30.0)
+        turned = [[cos(a), sin(a), 0.0], [-sin(a), cos(a), 0.0], [0.0, 0.0, 1.0]]
+        self.assertIsNone(RigLanding.swap(turned))
+        self.assertFalse(RigLanding.is_identity(turned))
+        mirrored = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, -1.0]]
+        self.assertIsNone(RigLanding.swap(mirrored), "no turn takes a frame onto its mirror")
+
+    def test_the_source_is_turned_onto_the_targets_up_axis_and_read_frame_by_frame(self):
+        from pythontk import RigLanding
+
+        # A Y-up source's Y is a Z-up target's Z: a joint whose axes are the
+        # source's world axes lands as the target's world axes turned.
+        landing = RigLanding(
+            {"/a": {"12": self.SOURCE, "3": self.SOURCE}, "/b": {"7": self.SOURCE}, "/c": {}},
+            frame_offset=10.0,
+        )
+        read = []
+
+        def sample(node, frame):
+            read.append((node, frame))
+            return None if node == "/b" else [[1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, -1.0, 0.0]]
+
+        corrections = landing.measure(sample, ["/a", "/b", "/c", "/d"])
+        self.assertEqual(read, [("/a", 13), ("/b", 17)])  # each at its first frame, in order
+        self.assertEqual(sorted(corrections), ["/a"])  # unsampled nodes stay as described
+        self.assertTrue(RigLanding.is_identity(corrections["/a"]))
+
+
 class TestRigTransfer(unittest.TestCase):
     """The ONE orchestration both bridges run: build, verify, commit, report."""
+
+    def test_the_builder_is_handed_the_landing_to_measure(self):
+        from pythontk import RigLanding, RigTransfer
+
+        rest = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]
+        section = self._section({"/a": {"1": [0.0, 0.0, 0.0]}})
+        section["verify_axes"] = {"/a": {"1": rest}}
+        builder = _FakeBuilder(self._result(), {"/a": (0.0, 0.0, 0.0)})
+        RigTransfer.apply(section, builder, [], frame_offset=4.0)
+        self.assertIsInstance(builder.landing, RigLanding)
+        self.assertEqual(builder.landing.described("/a")[0], 5)
+        # a Maya graph is Y up, this builder Z up: the source's Y lands on Z
+        self.assertEqual(builder.landing.described("/a")[1][1], [0.0, 0.0, 1.0])
 
     def _section(self, samples=None):
         graph = _graph([_blend("r1", target="/a", sources=("/ctrl",))]).to_dict()
@@ -1282,6 +1626,30 @@ class TestRigTransfer(unittest.TestCase):
         self.assertEqual(result["built"], [])
         self.assertNotIn("commit", [c[0] for c in builder.calls])
         self.assertIn(("remove", "r1"), builder.calls)
+
+    def test_a_record_whose_target_only_turns_is_measured_by_its_axes(self):
+        # The section carries each node's sampled axes and the builder samples
+        # its own: a record that leaves its target in place but unturned is
+        # taken back, one that turns it as the source did is committed.
+        from pythontk import RigTransfer
+
+        rest = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]
+        turned = [[1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, -1.0, 0.0]]
+        section = self._section({"/a": {"1": [0.0, 0.0, 0.0], "12": [0.0, 0.0, 0.0]}})
+        section["verify_axes"] = {"/a": {"1": rest, "12": turned}}
+
+        def z_up(axes):  # the source is Maya's (Y up), the target Z up
+            return [(x, -z, y) for x, y, z in axes]
+
+        for target, committed in ((turned, True), (rest, False)):
+            builder = _FakeBuilder(
+                self._result(),
+                {"/a": (0.0, 0.0, 0.0)},
+                axes={"/a": {1: z_up(rest), 12: z_up(target)}},
+            )
+            result = RigTransfer.apply(section, builder, [])
+            self.assertEqual(result["built"], ["r1"] if committed else [])
+            self.assertEqual(("commit", "r1") in builder.calls, committed)
 
     def test_the_destructive_edits_are_reported_not_silent(self):
         from pythontk import RigTransfer
@@ -1368,15 +1736,22 @@ class TestRigTransfer(unittest.TestCase):
         self.assertIn(("commit", "r1"), builder.calls)
         self.assertEqual(logger.warning_lines, [])
 
-    def test_the_capability_key_tracks_content_not_dict_order(self):
+    def test_a_section_goes_without_the_records_of_nodes_left_out(self):
+        """Every node of a record named: the record goes. One that touches
+        another node stays, and with nothing left out the section is itself."""
         from pythontk import RigTransfer
 
-        a = RigTransfer.capability_key({"target": "x", "ops": {"a": 1, "b": 2}})
-        b = RigTransfer.capability_key({"ops": {"b": 2, "a": 1}, "target": "x"})
-        c = RigTransfer.capability_key({"target": "x", "ops": {"a": 1, "b": 3}})
-        self.assertEqual(a, b)
-        self.assertNotEqual(a, c)
-        self.assertEqual(len(a), 12)
+        section = self._section()
+        self.assertEqual(RigTransfer.without(section, ["a", "ctrl"])["graph"]["records"], [])
+        self.assertIs(RigTransfer.without(section, ["a"]), section)
+        self.assertIs(RigTransfer.without(section, []), section)
+        self.assertIsNone(RigTransfer.without(None, ["a"]))
+
+    def test_a_section_names_the_nodes_its_records_touch(self):
+        from pythontk import RigTransfer
+
+        self.assertEqual(RigTransfer.named(self._section()), {"a", "ctrl"})
+        self.assertEqual(RigTransfer.named(None), set())
 
 
 class TestMachineryClassify(unittest.TestCase):

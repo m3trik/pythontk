@@ -13,7 +13,6 @@ to carry a mesh's blend shapes, which USD states through one alone, is no object
 host's read.
 """
 
-import os
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from pythontk.core_utils.help_mixin import HelpMixin
@@ -433,16 +432,13 @@ class UsdJoints(_UsdJointsInternal, HelpMixin):
             The layer's path, or None when the stage has no such skeleton (import the file as it is).
         """
         from pxr import Sdf, Usd
-        from pxr import UsdUtils as PxrUsdUtils
 
         source = Usd.Stage.Open(str(usd_path))
         carriers = cls._shape_carriers(source)
         if not carriers:
             return None
         dst = dst or TempArtifacts("usd_shapes", policy="session").path(extension=".usdc")
-        layer = Sdf.Layer.CreateNew(str(dst))
-        PxrUsdUtils.CopyLayerMetadata(source.GetRootLayer(), layer, skipSublayers=True)
-        layer.subLayerPaths.append(os.path.abspath(str(usd_path)).replace("\\", "/"))
+        layer = _UsdLayersInternal._over(source, usd_path, dst)
         stage = Usd.Stage.Open(layer)
         for skeleton, bound in carriers.items():
             Sdf.CreatePrimInLayer(layer, skeleton).specifier = Sdf.SpecifierClass

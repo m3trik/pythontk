@@ -22,6 +22,7 @@ need one installed).
 import hashlib
 import json
 import logging
+import math
 import os
 import re
 from collections import Counter
@@ -33,7 +34,9 @@ from pythontk.file_utils.temp_artifacts import TempArtifacts
 
 logger = logging.getLogger(__name__)
 
-USD_CORE_PYPI_URL = "https://pypi.org/project/usd-core/"
+#: The wheel that ships Pixar's USD as ``pxr`` on a bare interpreter.
+USD_CORE_DISTRIBUTION = "usd-core"
+USD_CORE_PYPI_URL = f"https://pypi.org/project/{USD_CORE_DISTRIBUTION}/"
 
 
 class _UsdLayersInternal:
@@ -99,6 +102,18 @@ class _UsdLayersInternal:
     def _editable(cls, usd_path: str) -> Any:
         """:meth:`_layer`, for a pass that edits it in place (:meth:`_writable`)."""
         return cls._writable(cls._layer(usd_path), usd_path)
+
+    @staticmethod
+    def _over(source: Any, usd_path: str, dst: str) -> Any:
+        """A new layer at *dst* that reads as the stage *source* at *usd_path*, for what is to be stated over it: the
+        file is its sublayer, and it bears what USD reads from a root layer alone (the unit, the up axis, the time)."""
+        from pxr import Sdf
+        from pxr import UsdUtils as PxrUsdUtils
+
+        layer = Sdf.Layer.CreateNew(str(dst))
+        PxrUsdUtils.CopyLayerMetadata(source.GetRootLayer(), layer, skipSublayers=True)
+        layer.subLayerPaths.append(os.path.abspath(str(usd_path)).replace("\\", "/"))
+        return layer
 
     @staticmethod
     def _repoint(layer: Any, moved: Mapping[Any, Any]) -> None:
@@ -234,6 +249,11 @@ class UsdLayers(HelpMixin, _UsdLayersInternal):
     #: record rides a prim, as ``userProperties:<key>``.
     RECORD_NAMESPACE = "userProperties"
 
+    #: The wheel USD comes in on a bare interpreter, and the package it
+    #: imports as. A host application's own ``pxr`` serves inside it.
+    DISTRIBUTION = USD_CORE_DISTRIBUTION
+    MODULE = "pxr"
+
     # ------------------------------------------------------------ gating
     @classmethod
     def resolve(cls, required: bool = True):
@@ -256,6 +276,23 @@ class UsdLayers(HelpMixin, _UsdLayersInternal):
     def available(cls) -> bool:
         """True when ``pxr`` imports."""
         return cls.resolve(required=False) is not None
+
+    @classmethod
+    def requirement(cls) -> str:
+        """The pip requirement that installs USD on a bare interpreter: what a
+        front end offering the install hands its installer (it imports as
+        :attr:`MODULE`). Never for a host application's own interpreter, which
+        has its own ``pxr``.
+
+        Returns:
+            The row pythontk's ``usd`` extra declares, read from the installed
+            package's own metadata so the range is stated once; the wheel's
+            bare name (:attr:`DISTRIBUTION`) from a checkout with no metadata.
+        """
+        from pythontk.core_utils.package_requirement import PackageRequirement
+
+        declared = PackageRequirement.declared_by("pythontk", cls.DISTRIBUTION, extra="usd")
+        return str(declared) if declared else cls.DISTRIBUTION
 
     @staticmethod
     def _install_note() -> str:
@@ -630,7 +667,6 @@ class UsdLayers(HelpMixin, _UsdLayersInternal):
         """
         cls.resolve()
         from pxr import Sdf, Usd, UsdGeom
-        from pxr import UsdUtils as PxrUsdUtils
 
         source = Usd.Stage.Open(str(usd_path))
         sent: Dict[str, Optional[str]] = {}
@@ -649,9 +685,7 @@ class UsdLayers(HelpMixin, _UsdLayersInternal):
         if not moves:
             return None
         dst = dst or TempArtifacts("usd_redirected", policy="session").path(extension=".usda")
-        layer = Sdf.Layer.CreateNew(str(dst))
-        PxrUsdUtils.CopyLayerMetadata(source.GetRootLayer(), layer, skipSublayers=True)
-        layer.subLayerPaths.append(os.path.abspath(str(usd_path)).replace("\\", "/"))
+        layer = cls._over(source, usd_path, dst)
         stage = Usd.Stage.Open(layer)
         for path, there in moves:
             stage.GetAttributeAtPath(path).Set(Sdf.AssetPath(there))
@@ -659,6 +693,70 @@ class UsdLayers(HelpMixin, _UsdLayersInternal):
         return str(dst)
 
     # ------------------------------------------------------------ time samples
+    @classmethod
+    def clock(cls, usd_path: str) -> Dict[str, float]:
+        """The time setup the stage at *usd_path* states, by the keys a scene's settings have: the one reading of it,
+        for every application that imports a stage.
+
+        Returns:
+            ``fps`` where it states a rate above zero: its ``timeCodesPerSecond``, else its ``framesPerSecond`` (USD's
+            own rule, by which a stage with no time codes a second is read at its frames a second). ``anim_start`` and
+            ``anim_end`` where it states a range, as the time codes they are (an application whose frames are whole
+            rounds them). What it does not state is left out; ``{}`` for a stage that states none, cannot be opened,
+            or where ``pxr`` is not here: a reading, never a failed import.
+        """
+        if not cls.available():
+            return {}
+        from pxr import Tf, Usd
+
+        try:
+            stage = Usd.Stage.Open(str(usd_path))
+        except Tf.ErrorException:
+            return {}
+        if stage is None:
+            return {}
+        stated: Dict[str, float] = {}
+        if any(map(stage.HasAuthoredMetadata, ("timeCodesPerSecond", "framesPerSecond"))):
+            fps = float(stage.GetTimeCodesPerSecond())
+            if fps > 0:
+                stated["fps"] = fps
+        if stage.HasAuthoredTimeCodeRange():
+            stated["anim_start"] = float(stage.GetStartTimeCode())
+            stated["anim_end"] = float(stage.GetEndTimeCode())
+        return stated
+
+    @classmethod
+    def paced(cls, usd_path: str, fps: float, dst: Optional[str] = None) -> Optional[str]:
+        """A layer that reads as the stage at *usd_path* told at *fps*, each time the same second, for an importer that
+        takes a stage's time codes for its scene's frames.
+
+        Adopted: USD's own rule, by which a layer reads its sublayers' times at its own ``timeCodesPerSecond``. So
+        every sample is told, whatever it is of, and the file is read, never changed.
+
+        Parameters:
+            usd_path: The stage's root layer.
+            fps: The frames a second to tell it at.
+            dst: The layer to write; default a :class:`TempArtifacts` file, kept for the session.
+
+        Returns:
+            The layer's path, or None when the stage is at *fps* already (import the file as it is).
+        """
+        cls.resolve()
+        from pxr import Usd
+
+        source = Usd.Stage.Open(str(usd_path))
+        own = source.GetTimeCodesPerSecond()
+        if abs(own - fps) <= 1e-4:
+            return None
+        dst = dst or TempArtifacts("usd_paced", policy="session").path(extension=".usda")
+        layer = cls._over(source, usd_path, dst)
+        layer.timeCodesPerSecond = layer.framesPerSecond = fps
+        if source.HasAuthoredTimeCodeRange():  # the whole frames that hold it
+            layer.startTimeCode = math.floor(source.GetStartTimeCode() * fps / own + 1e-6)
+            layer.endTimeCode = math.ceil(source.GetEndTimeCode() * fps / own - 1e-6)
+        layer.Save()
+        return str(dst)
+
     @classmethod
     def collapse_static_xforms(cls, usd_path: str, tolerance: float = 1e-4, distance: float = 1e-5) -> int:
         """Hold each prim of the layer at *usd_path* whose local transform never changes at one value, in place: its

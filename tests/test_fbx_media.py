@@ -1340,6 +1340,54 @@ class FbxFileStatementsTestCase(unittest.TestCase):
             with self.subTest(keys=len(keys)):
                 self.assertIsNone(FbxFile.sampled_keys(self._arrays(keys), fps=30))
 
+    def test_each_key_states_how_its_span_plays(self):
+        """A key's interpolation is the span after it, in the words a key
+        travels with between the DCCs; a run of keys sharing one attribute
+        states it for each, and a mode no reader places reads as linear."""
+        keys = [
+            (0, 3.0, self.CONSTANT | FbxFile._CONSTANT_NEXT),
+            (10, 3.0, self.CUBIC),
+            (20, 5.0, self.LINEAR),
+            (30, 5.0, 0),
+        ]
+        self.assertEqual(
+            FbxFile.key_interpolations(self._arrays(keys)), ["step", "smooth", "linear", "linear"]
+        )
+        shared = dict(self._arrays(keys[:3]), KeyAttrFlags=[self.CONSTANT], KeyAttrRefCount=[3])
+        shared["KeyAttrDataFloat"] = [0.0] * 4
+        self.assertEqual(FbxFile.key_interpolations(shared), ["step"] * 3)
+        self.assertEqual(FbxFile.key_interpolations(self._arrays([])), [])
+
+    def test_a_curve_reads_as_the_key_curve_it_states(self):
+        """``key_curve``: each key's span (a step to the next value kept), its
+        slopes a weight's fraction of the span out, and the extrapolation the
+        file states at either end, on the reader's frames."""
+        weighted = self.CUBIC | FbxFile._WEIGHTED_RIGHT
+        quarter = struct.unpack("<f", struct.pack("<HH", 2500, 0))[0]  # a right weight of 0.25
+        arrays = self._arrays(
+            [(0, 0.0, weighted), (10, 6.0, self.CONSTANT | FbxFile._CONSTANT_NEXT), (20, 6.0, self.LINEAR)]
+        )
+        arrays["KeyAttrDataFloat"] = [30.0, 0.0, quarter, 0.0] + [0.0] * 8
+        arrays["Pre-Extrapolation"], arrays["Post-Extrapolation"] = ord("R"), b"A"
+        curve = FbxFile.key_curve(arrays, fps=30, offset=1.0)
+        self.assertEqual(curve.times(), [1.0, 11.0, 21.0])
+        self.assertEqual([k.interpolation for k in curve.keys], ["bezier", "stepnext", "linear"])
+        self.assertTrue(curve.weighted)
+        out = curve.keys[0].out_handle
+        self.assertAlmostEqual(out[0], 2.5, places=3)  # a quarter of the 10-frame span
+        self.assertAlmostEqual(out[1], 2.5, places=3)  # 30 per second is 1 per frame
+        self.assertEqual((curve.pre_infinity, curve.post_infinity), ("cycle", "cycle_offset"))
+        self.assertEqual(FbxFile.key_curve(self._arrays([])).keys, [])
+
+    def test_a_curve_says_how_it_repeats_without_being_read(self):
+        """``infinities``: what a reader decides on before it reads a curve
+        whole (a bake it leaves to the host's importer), in every spelling a
+        parser hands the letter, ``constant`` where the file states none."""
+        spelled = {"Pre-Extrapolation": "M", "Post-Extrapolation": ord("K")}
+        self.assertEqual(FbxFile.infinities(spelled), ("oscillate", "linear"))
+        self.assertEqual(FbxFile.infinities({"Post-Extrapolation": b"R"}), ("constant", "cycle"))
+        self.assertEqual(FbxFile.infinities({}), ("constant", "constant"))
+
     def test_a_reader_that_draws_no_line_gets_every_frame_that_changes(self):
         """A rotation read through a matrix keeps no whole turn: two keys a turn
         apart read as a still. Holds and steps stay as they are."""
@@ -4506,8 +4554,8 @@ class StateMaterialsTestCase(unittest.TestCase):
         self.assertEqual(rounded(props["EmissiveColor"]), (0.0, 0.5, 1.0))
         self.assertEqual(props["EmissiveFactor"], 1.0)
         self.assertNotIn("Emissive", props, "a computed product it never wrote")
-        self.assertEqual(rounded(props["TransparentColor"]), (0.4, 0.4, 0.4))
-        self.assertEqual(props["TransparencyFactor"], 1.0)
+        self.assertEqual(props["TransparentColor"], (1.0, 1.0, 1.0))
+        self.assertAlmostEqual(props["TransparencyFactor"], 0.4, places=6)
         self.assertAlmostEqual(props["Opacity"], 0.6, places=6)
         self.assertEqual(self._stated(path, "untold")["props"], {}, "no entry, untouched")
 
@@ -4551,7 +4599,8 @@ class StateMaterialsTestCase(unittest.TestCase):
         props = self._stated(path)["props"]
         self.assertEqual(props["DiffuseColor"], (1.0, 1.0, 1.0))
         self.assertEqual(props["DiffuseFactor"], 0.5)
-        self.assertEqual(props["TransparentColor"], (0.0, 0.0, 0.0), "opaque, as Maya writes it")
+        self.assertEqual(props["TransparentColor"], (0.0, 0.0, 0.0), "opaque by either row")
+        self.assertEqual(props["TransparencyFactor"], 0.0)
 
     def test_a_name_without_its_namespace_joins_by_its_leaf(self):
         path = build_placeholder_fbx(
@@ -5274,7 +5323,7 @@ class TestFbxMediaIsAFacade(unittest.TestCase):
     class it is read through, and every public call the facade's own.
     Added: 2026-12-08"""
 
-    PARTS = ("_embedded", "_records", "_stated", "_takes", "_surgery")
+    PARTS = ("_deformation", "_embedded", "_plain", "_records", "_stated", "_takes", "_surgery")
 
     def test_the_facade_inherits_the_container_alone(self):
         from pythontk.file_utils.mesh_convert.fbx._codec import _FbxMediaInternal
@@ -5331,6 +5380,8 @@ class TestFbxMediaIsAFacade(unittest.TestCase):
     #: each would pull its helpers down into the base with it, so they stay
     #: declared here, and a new one is a choice made on purpose.
     CROSSINGS = {
+        ("_deformation", "_stated", "_model_paths"),
+        ("_deformation", "_takes", "_declare"),
         ("_records", "_embedded", "_add_media"),
         ("_records", "_takes", "_hold"),
         ("_records", "_takes", "_moved"),

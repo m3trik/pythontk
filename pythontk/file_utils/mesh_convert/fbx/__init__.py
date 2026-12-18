@@ -12,6 +12,9 @@ module holds one of its jobs:
   head.
 - ``_stated``: FBX's own forms written from a record or a statement: material
   rows, presence, lights, LOD heights.
+- ``_deformation``: a mesh's sampled deformation, stated as blend shapes.
+- ``_plain``: the copy an importer reads for its meshes alone, its nodes' place and
+  motion left out.
 - ``_takes``: an FBX's animation takes: dropped, kept, fitted, held and merged.
 - ``_surgery``: what a delivery removes or repairs in an FBX's scene: pivots,
   normals, materials, apparatus, machine paths.

@@ -123,6 +123,7 @@ class _Stated:
         diffuse, diffuse_factor = color(base[:3], files.get("baseColorTexture"))
         emissive, emissive_factor = color(glow, files.get("emissiveTexture"))
         alpha = min(1.0, max(0.0, base[3]))
+        clear = 1.0 - alpha
         return {
             "DiffuseColor": diffuse,
             "DiffuseFactor": (diffuse_factor,),
@@ -130,8 +131,8 @@ class _Stated:
             "EmissiveColor": emissive,
             "EmissiveFactor": (emissive_factor,),
             "Emissive": tuple(c * emissive_factor for c in emissive),
-            "TransparentColor": (1.0 - alpha,) * 3,
-            "TransparencyFactor": (1.0,),
+            "TransparentColor": (1.0 if clear else 0.0,) * 3,
+            "TransparencyFactor": (clear,),
             "Opacity": (alpha,),
         }
 

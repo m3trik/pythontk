@@ -63,6 +63,21 @@ class TestPathRules(unittest.TestCase):
         self.assertIsNone(HandoffManifest.build(scene={}).payload_path)
 
 
+class TestKeyChannels(unittest.TestCase):
+    """A ``keys`` channel names its family and axis in one vocabulary both
+    hosts read: a quaternion's parts are its turn's, after the three axes."""
+
+    def test_each_channel_is_its_family_and_axis(self):
+        self.assertEqual(HandoffManifest.key_channel("translateX"), ("translate", 0))
+        self.assertEqual(HandoffManifest.key_channel("scaleZ"), ("scale", 2))
+        self.assertEqual(HandoffManifest.key_channel("quaternionW"), ("rotate", 3))
+        self.assertEqual(HandoffManifest.key_channel("quaternionZ"), ("rotate", 6))
+
+    def test_a_name_outside_the_vocabulary_is_none(self):
+        for name in ("visibility", "rotateW", "translate", "translateXY", "glow"):
+            self.assertIsNone(HandoffManifest.key_channel(name), name)
+
+
 class TestReading(_SidecarCase):
     """Reading is tolerant: a damaged sidecar never costs a landed payload."""
 
@@ -126,8 +141,40 @@ class TestVersions(_SidecarCase):
     """A reader says which versions it reads, and refuses any other by number."""
 
     def test_the_version_every_producer_writes(self):
-        self.assertEqual(HandoffManifest.VERSION, 5)
+        self.assertEqual(HandoffManifest.VERSION, 8)
         self.assertLessEqual(HandoffManifest.OLDEST, HandoffManifest.VERSION)
+
+    def test_a_version_6_document_is_refused(self):
+        """It states no section's version: read as 7, a section a later
+        release changed would land in a shape this reader does not know.
+        Added: 2026-12-15"""
+        self.write_sidecar({"version": 6, "keys": {"cube": {}}})
+        refused = HandoffManifest.read(self.payload).refused or ""
+        self.assertIn("version 6", refused)
+        self.assertIn(HandoffManifest.OLDEST_RELEASE, refused)
+
+    def test_a_section_at_a_version_this_reader_does_not_read_refuses_the_hand_off(self):
+        """Each section states its own version; one this reader does not read
+        refuses the whole hand-off, naming it, never a scene landed without
+        it. Added: 2026-12-15"""
+        newer = HandoffManifest.SPEC.section(HandoffManifest.KEYS).version + 1
+        self.write_sidecar(
+            {"version": HandoffManifest.VERSION, "keys": {"cube": {}}, "materials": [], "versions": {"keys": newer}}
+        )
+        m = HandoffManifest.read(self.payload)
+        self.assertIn(f"The 'keys' section of the hand-off's manifest is version {newer}", m.refused or "")
+        self.assertIn("update the toolkit on this side", m.refused)
+        self.assertTrue(m.unreadable)
+        self.assertFalse(m.carries("keys"))
+
+    def test_a_version_5_document_is_refused(self):
+        """Its ``stepped_keys`` listed step frames alone, where version 6 carries
+        each hand-set curve whole (``keys``): read as 6, its steps would be
+        dropped without a word. Added: 2026-12-15"""
+        self.write_sidecar({"version": 5, "stepped_keys": {"cube": {"translate": [12.0]}}})
+        m = HandoffManifest.read(self.payload)
+        self.assertIn("5", m.refused or "")
+        self.assertIn(HandoffManifest.OLDEST_RELEASE, m.refused or "")
 
     def test_a_version_4_sidecar_is_refused(self):
         """Its lights are a host's watts: built as statements they would be wrong."""
@@ -141,14 +188,14 @@ class TestVersions(_SidecarCase):
         is on the sending side, a hand-off written by the release that writes
         the oldest version this reads -- never "update this side", which is
         already the newer one. Added: 2026-12-05"""
-        self.assertEqual(HandoffManifest.OLDEST_RELEASE, "pythontk 0.29.0")
+        self.assertEqual(HandoffManifest.OLDEST_RELEASE, "pythontk 0.32.0")
         for version in (HandoffManifest.OLDEST - 1, 1):
             self.write_sidecar({"version": version, "materials": [{"name": "M"}]})
             refused = HandoffManifest.read(self.payload).refused
             self.assertIn(f"version {version}", refused)
             self.assertIn(f"{HandoffManifest.OLDEST} to {HandoffManifest.VERSION}", refused)
             self.assertIn("sent by an older toolkit", refused)
-            self.assertIn("export the hand-off again with pythontk 0.29.0 or later", refused)
+            self.assertIn(f"export the hand-off again with {HandoffManifest.OLDEST_RELEASE} or later", refused)
             self.assertNotIn("update", refused)
             self.assertTrue(refused.endswith("."), refused)
 
@@ -168,7 +215,9 @@ class TestVersions(_SidecarCase):
         for version in ("5", 2.5, True):
             self.write_sidecar({"version": version, "materials": [{"name": "M"}]})
             refused = HandoffManifest.read(self.payload).refused
-            self.assertIn("export the hand-off again with pythontk 0.29.0 or later", refused, repr(version))
+            self.assertIn(
+                f"export the hand-off again with {HandoffManifest.OLDEST_RELEASE} or later", refused, repr(version)
+            )
             self.assertNotIn("older", refused)
             self.assertNotIn("newer", refused)
 
@@ -213,7 +262,7 @@ class TestMappingSurface(unittest.TestCase):
     """It stands in for the plain dict the appliers used to pass around."""
 
     def setUp(self):
-        self.m = HandoffManifest({"rig": {"graph": {}}, "materials": []})
+        self.m = HandoffManifest.of({"rig": {"graph": {}}, "materials": []})
 
     def test_getitem_get_and_contains(self):
         self.assertEqual(self.m["rig"], {"graph": {}})
@@ -226,7 +275,7 @@ class TestMappingSurface(unittest.TestCase):
 
     def test_truthiness_follows_the_sections(self):
         self.assertTrue(self.m)
-        self.assertFalse(HandoffManifest())
+        self.assertFalse(HandoffManifest.of(None))
 
     def test_data_is_a_copy(self):
         self.m.data["materials"].append("x")
@@ -247,22 +296,26 @@ class TestBuildAndWrite(_SidecarCase):
 
     def test_build_drops_none_and_keeps_empty(self):
         m = HandoffManifest.build(materials=[], shots=None, rig={"graph": {}})
-        self.assertEqual(sorted(m), ["materials", "rig"])
+        self.assertEqual(sorted(m), ["materials", "rig", "version", "versions"])
+
+    def test_build_states_the_version_of_each_section_it_carries(self):
+        m = HandoffManifest.build(materials=[], rig={"graph": {}})
+        self.assertEqual(m.version, HandoffManifest.VERSION)
+        self.assertEqual(m[HandoffManifest.VERSIONS_KEY], HandoffManifest.SPEC.stamp(["materials", "rig"]))
 
     def test_write_lands_beside_the_payload(self):
         path = HandoffManifest.build(scene={"fps": 24}).write(self.payload)
         self.assertEqual(path, self.payload + HandoffManifest.SUFFIX)
         with open(path, "r", encoding="utf-8") as fh:
-            self.assertEqual(json.load(fh), {"scene": {"fps": 24}})
+            self.assertEqual(json.load(fh)["scene"], {"fps": 24})
 
     def test_write_round_trips_through_read(self):
         HandoffManifest.build(
-            version=HandoffManifest.VERSION, format=HandoffManifest.FORMAT_PATHS, instances=[["a", "b"]]
+            version=HandoffManifest.VERSION, scene_materials=["a", "b"]
         ).write(self.payload)
         m = HandoffManifest.read(self.payload)
         self.assertEqual(m.version, HandoffManifest.VERSION)
-        self.assertEqual(m.format, "paths")
-        self.assertEqual(m[HandoffManifest.INSTANCES], [["a", "b"]])
+        self.assertEqual(m[HandoffManifest.SCENE_MATERIALS], ["a", "b"])
 
     def test_write_without_a_path_raises(self):
         with self.assertRaises(ValueError):
@@ -279,7 +332,7 @@ class TestInsideThePayload(_SidecarCase):
     file beside it is only what a producer without pythontk could write.
     Added: 2026-12-06"""
 
-    DOCUMENT = {"version": HandoffManifest.VERSION, "scene": {"fps": 24.0}, "instances": []}
+    DOCUMENT = {"version": HandoffManifest.VERSION, "scene": {"fps": 24.0}, "empties": []}
 
     def _fbx(self):
         """A minimal binary FBX with a header, at the payload's path."""
@@ -292,7 +345,7 @@ class TestInsideThePayload(_SidecarCase):
 
     def test_an_fbx_holds_it_and_nothing_lies_beside(self):
         self._fbx()
-        manifest = HandoffManifest(self.DOCUMENT)
+        manifest = HandoffManifest.of(self.DOCUMENT)
         self.assertEqual(manifest.write(self.payload), self.payload)
         self.assertFalse(self._beside())
         self.assertEqual(ptk.FbxMedia.document(self.payload, HandoffManifest.KEY), self.DOCUMENT)
@@ -310,7 +363,7 @@ class TestInsideThePayload(_SidecarCase):
             with self.subTest(extension):
                 payload = os.path.join(self.dir, "payload" + extension)
                 Sdf.Layer.CreateNew(payload).Save()
-                self.assertEqual(HandoffManifest(self.DOCUMENT).write(payload), payload)
+                self.assertEqual(HandoffManifest.of(self.DOCUMENT).write(payload), payload)
                 self.assertFalse(self._beside(payload))
                 self.assertEqual(dict(HandoffManifest.read(payload)), self.DOCUMENT)
 
@@ -326,17 +379,20 @@ class TestInsideThePayload(_SidecarCase):
                 fh.write(b"not one this writer can open")
         for payload in (self.payload, text, package):
             with self.subTest(os.path.basename(payload)):
-                self.assertEqual(HandoffManifest(self.DOCUMENT).write(payload), payload + HandoffManifest.SUFFIX)
+                self.assertEqual(HandoffManifest.of(self.DOCUMENT).write(payload), payload + HandoffManifest.SUFFIX)
                 self.assertEqual(dict(HandoffManifest.read(payload)), self.DOCUMENT)
 
     def test_fold_puts_a_bare_producers_document_inside(self):
+        """A child script without pythontk states no section's version; its
+        parent, of the same release, states them as it folds."""
         self._fbx()
         self.write_sidecar(self.DOCUMENT)
         self.assertEqual(dict(HandoffManifest.read(self.payload)), self.DOCUMENT, "read beside, until it is folded")
         folded = HandoffManifest.fold(self.payload)
-        self.assertEqual((dict(folded), folded.path), (self.DOCUMENT, self.payload))
+        stated = dict(self.DOCUMENT, versions=HandoffManifest.SPEC.stamp(self.DOCUMENT))
+        self.assertEqual((dict(folded), folded.path), (stated, self.payload))
         self.assertFalse(self._beside())
-        self.assertEqual(dict(HandoffManifest.fold(self.payload)), self.DOCUMENT, "folded again: the same")
+        self.assertEqual(dict(HandoffManifest.fold(self.payload)), stated, "folded again: the same")
 
     def test_fold_leaves_a_damaged_one_where_it_lies(self):
         self._fbx()
@@ -348,7 +404,7 @@ class TestInsideThePayload(_SidecarCase):
     def test_the_one_inside_is_the_payloads_whatever_lies_beside(self):
         """A stale file from an earlier transfer of the same name answers nothing."""
         self._fbx()
-        HandoffManifest(self.DOCUMENT).write(self.payload)
+        HandoffManifest.of(self.DOCUMENT).write(self.payload)
         self.write_sidecar({"scene": {"fps": 60.0}})
         self.assertEqual(HandoffManifest.read(self.payload)["scene"], {"fps": 24.0})
 
@@ -374,7 +430,7 @@ class TestInsideThePayload(_SidecarCase):
 
     def test_an_unencodable_value_leaves_the_payload_as_it_was(self):
         self._fbx()
-        HandoffManifest(self.DOCUMENT).write(self.payload)
+        HandoffManifest.of(self.DOCUMENT).write(self.payload)
         with self.assertRaises(TypeError):
             HandoffManifest.build(scene={"fps": object()}).write(self.payload)
         self.assertEqual(dict(HandoffManifest.read(self.payload)), self.DOCUMENT)
@@ -384,7 +440,7 @@ class TestOf(_SidecarCase):
     """``of`` -- what an applier takes: a manifest, its sections or a payload."""
 
     def test_a_manifest_is_itself(self):
-        manifest = HandoffManifest({"materials": []})
+        manifest = HandoffManifest.of({"materials": []})
         self.assertIs(HandoffManifest.of(manifest), manifest)
 
     def test_a_mapping_is_its_sections_whatever_version_it_states(self):
@@ -416,23 +472,30 @@ class TestSectionVocabulary(unittest.TestCase):
             self.assertTrue(hasattr(HandoffManifest, attr), f"no constant for {name!r}")
             self.assertEqual(getattr(HandoffManifest, attr), name)
 
-    def test_the_dialect_values_are_pinned(self):
-        # The instance gates in both consumers compare against these, and cached
-        # sidecars on disk already carry them.
-        self.assertEqual(HandoffManifest.FORMAT_NAMES, "names")
-        self.assertEqual(HandoffManifest.FORMAT_PATHS, "paths")
-
-    def test_the_skins_methods_are_pinned_by_their_index(self):
-        # Every producer writes a skin's method from this table, keyed by the
-        # index its skin node stores; a consumer reads the UsdSkel tokens.
-        self.assertEqual(
-            dict(HandoffManifest.SKINNING_METHODS),
-            {0: "classicLinear", 1: "dualQuaternion", 2: "weightBlended"},
-        )
-
     def test_the_document_keys_are_not_sections(self):
-        for key in (HandoffManifest.VERSION_KEY, HandoffManifest.FORMAT_KEY):
+        for key in (HandoffManifest.VERSION_KEY, HandoffManifest.VERSIONS_KEY):
             self.assertNotIn(key, HandoffManifest.SECTIONS)
+
+    def test_the_transfer_gives_the_sidecar_a_template_and_carries_the_bakes_section(self):
+        """The transfer uses the sidecar, never is one: its template is data
+        (``SPEC``) and every manifest is a plain ``ptk.Sidecar`` read by it.
+        The bake's one section rides the same send, declared as the bake's.
+        The head key is the one older readers look for, so they refuse it by
+        its version. Added: 2026-12-15"""
+        self.assertFalse(issubclass(HandoffManifest, ptk.Sidecar))
+        self.assertIsInstance(HandoffManifest.SPEC, ptk.SidecarSpec)
+        self.assertIs(type(HandoffManifest.build(materials=[])), ptk.Sidecar)
+        self.assertIs(HandoffManifest.of({}).spec, HandoffManifest.SPEC)
+        self.assertEqual(
+            (HandoffManifest.SPEC.key, HandoffManifest.SPEC.suffix, HandoffManifest.SPEC.version),
+            (HandoffManifest.KEY, HandoffManifest.SUFFIX, HandoffManifest.VERSION),
+        )
+        self.assertEqual(HandoffManifest.KEY, "transfer")
+        self.assertEqual([s.name for s in HandoffManifest.SPEC.declared("bake")], [HandoffManifest.LIGHTMAP])
+        self.assertEqual(len(HandoffManifest.SPEC.declared("transfer")), len(HandoffManifest.SECTIONS) - 1)
+        self.assertEqual(
+            HandoffManifest.SPEC.section(HandoffManifest.KEYS).words, {"families": HandoffManifest.KEY_FAMILIES}
+        )
 
     def test_the_on_disk_spellings_are_pinned(self):
         # These strings are the wire format: four producer templates, two
@@ -443,44 +506,148 @@ class TestSectionVocabulary(unittest.TestCase):
             (
                 "materials",
                 "scene_materials",
-                "shading_groups",
                 "empties",
                 "transforms",
-                "instances",
+                # 2026-12-14: a curve-shaped transform's drawn reach (a rig's
+                # control), for a consumer whose importer reads no curve.
+                "curves",
                 "visibility",
-                "stepped_keys",
+                # 2026-12-14: each hand-set curve whole, where the writer
+                # bakes; it replaced "stepped_keys".
+                "keys",
                 "lights",
                 "world",
-                "skins",
-                "bones",
                 "scene",
+                # 2026-12-16: the scene a sender's own file was taken from, and what
+                # came along only to be read (MaReading reads it, no landing does).
+                "source",
                 "shots",
                 "rig",
                 "machinery",
                 # 2026-09-19: every portable scene record, keyed by record --
                 # RecordTransfer writes and reads it (its RECORDS_SECTION).
                 "records",
+                # 2026-12-15: the bake's lightmap Exclude set and claims, which
+                # rode the send before it was declared here.
+                "lightmap",
             ),
         )
         self.assertEqual(HandoffManifest.SUFFIX, ".manifest.json")
+
+
+class TestSectionShapes(unittest.TestCase):
+    """What each section holds is declared once (``TransferSections``), and what
+    each codec writes is held to it. The documents the hosts write are held to
+    it by the round trips (``m3trik/tests``). Added: 2026-12-15"""
+
+    def problems(self, **sections):
+        return ptk.TransferSections.problems(HandoffManifest.build(**sections))
+
+    def test_every_section_has_its_shape_and_no_other_is_declared(self):
+        declared = list(ptk.TransferSections.json_schema()["properties"])
+        self.assertEqual(sorted(declared), sorted(HandoffManifest.SECTIONS))
+
+    def test_every_section_says_what_it_holds(self):
+        """A section typed as anything is declared in name only; the records'
+        payloads alone are each record's own, pinned under its name."""
+        shape = ptk.TransferSections.json_schema()
+        for name, entry in shape["properties"].items():
+            self.assertTrue(entry.get("description"), name)
+            if name != HandoffManifest.RECORDS:
+                self.assertTrue(
+                    "$ref" in entry or "enum" in entry or "items" in entry or "additionalProperties" in entry, name
+                )
+
+    def test_a_hand_set_curve(self):
+        key = ptk.CurveKey
+        curve = ptk.KeyCurve(
+            [
+                key(1.0, 0.0, broken=True, samples=[(2.0, 0.5)]),
+                key(5.0, 2.0, interpolation="step"),
+                key(9.0, 1.0, interpolation="linear"),
+            ],
+            pre_infinity="cycle",
+            post_infinity="linear",
+        )
+        self.assertEqual(self.problems(keys={"ball": {"translateX": curve.to_dict()}}), [])
+        plain = ptk.KeyCurve([key(1.0, 0.0)], weighted=False).to_dict()
+        self.assertEqual(self.problems(keys={"ball": {"translateX": plain}}), [])
+        (found,) = self.problems(keys={"ball": {"translateX": dict(plain, values=["a"])}})
+        self.assertTrue(found.startswith("keys.ball.translateX.values[0]:"), found)
+
+    def test_a_light(self):
+        statement = {"type": "SphereLight", "intensity": 2.0, "radius": 0.1}
+        entry = ptk.LightTransfer.entry(
+            ["rig", "lamp"],
+            statement,
+            hidden=True,
+            samples={"intensity": [(1, 2.0), (9, 4.0)], "color": [(1, (1.0, 0.5, 0.0))]},
+        )
+        self.assertEqual(self.problems(lights=[entry]), [])
+        self.assertEqual(len(self.problems(lights=[dict(entry, watts=40)])), 1)
+
+    def test_a_material(self):
+        reading = {
+            "name": "wood",
+            "family": "pbr",
+            "props": {"roughness": 0.5},
+            "maps": [{"channel": "baseColor", "file": "C:/t/wood.png"}],
+        }
+        entry = ptk.MaterialReading.entry(
+            reading, files=["C:/t/loose.png"], objects=["box"], shader_type="lambert"
+        )
+        self.assertEqual(self.problems(materials=[entry], scene_materials=["wood"]), [])
+        self.assertEqual(len(self.problems(scene_materials={"wood": ["woodSG"]})), 1)
+
+    def test_a_shot_list(self):
+        store = ptk.ShotStore()
+        store.define_shot("a", 1, 10, objects=["box"])
+        section = ptk.ShotTransfer.encode(
+            store.to_dict(),
+            channels={"box": {"opacity": {"value": 1.0, "keys": [[1.0, 0.0, "linear"], [9.0, 1.0, "step"]]}}},
+            audio=[{"name": "hum", "file": "C:/hum.wav", "start": 1.0, "end": 9.0, "offset": 0.0}],
+        )
+        self.assertEqual(self.problems(shots=section), [])
+        section["channels"]["box"]["opacity"]["tangent"] = "flat"
+        self.assertEqual(len(self.problems(shots=section)), 1)
+
+    def test_a_rig_and_what_is_left_of_one(self):
+        graph = ptk.RigGraph(
+            source={"census": {"pointConstraint": 2}, "linear_unit": "cm"},
+            nodes=[ptk.RigNode(id="/a", path="|a"), ptk.RigNode(id="/b", path="|b")],
+        )
+        plan = ptk.RigPlanner.plan(graph, ptk.RigCapability("there"))
+        section = {
+            "graph": graph.to_dict(),
+            "coverage": graph.coverage(),
+            "plan": plan.to_dict(),
+            "verify_samples": {"/a": {"1.0": [0.0, 1.0, 2.0]}},
+            "verify_axes": {"/a": {"1.0": [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]}},
+        }
+        self.assertEqual(self.problems(rig=section, machinery={"|a": "constraint"}), [])
+        self.assertEqual(len(self.problems(machinery={"|a": "mesh"})), 1)
+
+    def test_a_show_hide_is_a_state_or_its_keys(self):
+        self.assertEqual(self.problems(visibility={"a": 0, "b": [[1.0, 1.0], [5, 0]]}), [])
+        self.assertEqual(len(self.problems(visibility={"a": "hidden"})), 1)
 
 
 class TestPlanGating(unittest.TestCase):
     """A plan's length is the number of steps that will really run."""
 
     def setUp(self):
-        self.m = HandoffManifest({"materials": [{"name": "M"}], "lights": []})
+        self.m = HandoffManifest.of({"materials": [{"name": "M"}], "lights": []})
 
     def test_admits_a_carried_section(self):
-        plan = self.m.plan().add("materials", "Materials", lambda: None)
+        plan = ManifestPlan(self.m).add("materials", "Materials", lambda: None)
         self.assertEqual(plan.labels, ["Materials"])
 
     def test_drops_an_absent_section(self):
-        plan = self.m.plan().add("shots", "Shots", lambda: None)
+        plan = ManifestPlan(self.m).add("shots", "Shots", lambda: None)
         self.assertEqual(plan.labels, [])
 
     def test_drops_an_empty_section(self):
-        plan = self.m.plan().add("lights", "Lights", lambda: None)
+        plan = ManifestPlan(self.m).add("lights", "Lights", lambda: None)
         self.assertEqual(plan.labels, [])
 
     def test_none_section_always_runs(self):
@@ -488,11 +655,11 @@ class TestPlanGating(unittest.TestCase):
         self.assertEqual(plan.labels, ["Import"])
 
     def test_when_false_drops_a_carried_section(self):
-        plan = self.m.plan().add("materials", "Materials", lambda: None, when=False)
+        plan = ManifestPlan(self.m).add("materials", "Materials", lambda: None, when=False)
         self.assertEqual(plan.labels, [])
 
     def test_gates_are_and_not_or(self):
-        plan = self.m.plan().add("shots", "Shots", lambda: None, when=True)
+        plan = ManifestPlan(self.m).add("shots", "Shots", lambda: None, when=True)
         self.assertEqual(
             plan.labels, [], "a when=True must not resurrect an absent section"
         )
@@ -502,7 +669,7 @@ class TestPlanGating(unittest.TestCase):
         self.assertEqual(plan.labels, [])
 
     def test_add_chains(self):
-        plan = self.m.plan().add(None, "A", lambda: None).add(None, "B", lambda: None)
+        plan = ManifestPlan(self.m).add(None, "A", lambda: None).add(None, "B", lambda: None)
         self.assertEqual(plan.labels, ["A", "B"])
 
 
@@ -518,9 +685,9 @@ class TestPlanRun(unittest.TestCase):
         self.assertEqual(seen, ["a", "b"])
 
     def test_progress_counts_only_admitted_steps(self):
-        m = HandoffManifest({"materials": []})
+        m = HandoffManifest.of({"materials": []})
         ticks = []
-        plan = m.plan()
+        plan = ManifestPlan(m)
         plan.add(None, "A", lambda: None)
         plan.add("materials", "Dropped", lambda: None)
         plan.add(None, "B", lambda: None)
@@ -606,6 +773,58 @@ class TestPlanErrorPolicy(unittest.TestCase):
         with self.assertRaises(ptk.OperationCancelled):
             plan.run()
         self.assertEqual(seen, [], "a cancel outranks any step's error policy")
+
+
+class TestPlanOrder(unittest.TestCase):
+    """A plan made with an order runs each step in its stage's place."""
+
+    def test_each_step_runs_in_its_stages_place_whatever_its_add_order(self):
+        seen = []
+        plan = ManifestPlan(order=("a", "b", "c"))
+        plan.add(None, "C", lambda: seen.append("c"), stage="c")
+        plan.add(None, "A", lambda: seen.append("a"), stage="a")
+        plan.add(None, "B", lambda: seen.append("b"), stage="b")
+        self.assertEqual(plan.labels, ["A", "B", "C"])
+        plan.run()
+        self.assertEqual(seen, ["a", "b", "c"])
+
+    def test_steps_sharing_a_stage_keep_their_add_order(self):
+        plan = ManifestPlan(order=("a", "b"))
+        plan.add(None, "B1", lambda: None, stage="b")
+        plan.add(None, "A1", lambda: None, stage="a")
+        plan.add(None, "B2", lambda: None, stage="b")
+        plan.add(None, "A2", lambda: None, stage="a")
+        self.assertEqual(plan.labels, ["A1", "A2", "B1", "B2"])
+
+    def test_an_ordered_plan_refuses_a_step_with_no_stage_or_one_outside_it(self):
+        plan = ManifestPlan(order=("a",))
+        with self.assertRaises(ValueError):
+            plan.add(None, "Unplaced", lambda: None)
+        with self.assertRaises(ValueError):
+            plan.add(None, "Elsewhere", lambda: None, stage="z", when=False)
+
+    def test_a_plan_with_no_order_refuses_a_stage(self):
+        with self.assertRaises(ValueError):
+            ManifestPlan().add(None, "A", lambda: None, stage="a")
+
+    def test_a_hand_off_lands_in_one_order_whoever_receives_it(self):
+        plan = HandoffManifest.plan(HandoffManifest.of({"rig": {"graph": {}}, "lights": [{}]}))
+        plan.add("rig", "Building the rig", lambda: None, stage="rig")
+        plan.add("lights", "Rebuilding lights", lambda: None, stage="lights")
+        plan.add(None, "Importing", lambda: None, stage="import")
+        self.assertEqual(plan.labels, ["Importing", "Rebuilding lights", "Building the rig"])
+
+    def test_landing_puts_each_stage_after_what_it_reads(self):
+        at = HandoffManifest.LANDING.index
+        # the rig reads the clock, the final nodes and the attribute keys
+        self.assertLess(at("clock"), at("rig"))
+        self.assertLess(at("lights"), at("rig"))
+        self.assertLess(at("channels"), at("rig"))
+        # the apparatus and the keys go once the rig is built; records name what is left
+        self.assertLess(at("rig"), at("machinery"))
+        self.assertLess(at("machinery"), at("keys"))
+        self.assertLess(at("keys"), at("records"))
+        self.assertEqual(HandoffManifest.LANDING[-1], "records")
 
 
 class TestPublicSurface(unittest.TestCase):

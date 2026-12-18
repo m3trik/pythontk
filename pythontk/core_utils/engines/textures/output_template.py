@@ -266,10 +266,12 @@ class OutputTemplates:
 
     @classmethod
     def get(cls, profile: Optional[str]) -> OutputTemplate:
-        """Return the built-in template for *profile* (a ``WF`` key), or the default."""
+        """The template for *profile*: a built-in one's (a ``WF`` key), a
+        registered target's (``MapRegistry.register_target``), else the default."""
         if profile and profile in cls.BUILTIN:
             return cls.BUILTIN[profile]
-        return cls.DEFAULT
+        target = MapRegistry().target(profile)
+        return target.output if target and target.output else cls.DEFAULT
 
     @classmethod
     def resolve(
@@ -433,7 +435,7 @@ class OutputTemplates:
         declared = [
             entry
             for entry in (registry.get(name) for name in registry.get_map_types())
-            if entry and profile in entry.workflows
+            if entry and profile in registry.workflows_of(entry)
         ]
 
         def written(map_type: str, contents: str) -> str:
@@ -483,8 +485,9 @@ class OutputTemplates:
                 # sources are not all there (BaseColorHandler keeps a plain
                 # Base_Color "to avoid misleading filenames";
                 # MetallicSmoothnessHandler saves a loose Metallic). The
-                # Missing Maps rule is deliberately NOT cited: only the ORM /
-                # MRAO / MSAO handlers consult it, and it is the header
+                # Missing Maps rule is deliberately NOT cited: only some packing
+                # handlers consult it (ORM, MRAO, MSAO, and one written from its
+                # layout alone), and it is the header
                 # control's own tooltip to explain — this note stays inside
                 # what the PROFILE decides.
                 note = (

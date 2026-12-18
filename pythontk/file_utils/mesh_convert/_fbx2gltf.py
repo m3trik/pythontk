@@ -238,6 +238,7 @@ class _Fbx2Gltf:
                 platforms=FBX2GLTF_PLATFORMS,
                 executable=platform_exe,
                 version=FBX2GLTF_VERSION,
+                progress_callback=AppInstaller.progress_of(prompt),
             )
         except (RuntimeError, OSError, LookupError) as exc:
             if required:
@@ -686,7 +687,7 @@ class _Fbx2Gltf:
         camera with neither keeps its node as written, its turn reaching
         nothing else. Run on the converter's own output; a second run changes
         nothing (a camera on a child of its own has neither)."""
-        from pythontk.file_utils.mesh_convert._gltf2fbx import _mat_mul, _trs_matrix
+        from pythontk.file_utils.mesh_convert._gltf_scene import _Gltf
         from pythontk.file_utils.mesh_convert._lights import _Lights
         from pythontk.math_utils.quaternion import Quaternion
 
@@ -701,8 +702,8 @@ class _Fbx2Gltf:
         for index in moving:
             node = nodes[index]
             if "matrix" in node:  # column-major, as glTF states it; never keyed
-                unturn = _trs_matrix((0.0, 0.0, 0.0), back, (1.0, 1.0, 1.0))
-                node["matrix"] = _mat_mul([float(v) for v in node["matrix"]], unturn)
+                unturn = _Gltf.trs_matrix((0.0, 0.0, 0.0), back, (1.0, 1.0, 1.0))
+                node["matrix"] = _Gltf.mul([float(v) for v in node["matrix"]], unturn)
             else:
                 rest = node.get("rotation", Quaternion.IDENTITY)
                 node["rotation"] = list(Quaternion.normalize(Quaternion.multiply(rest, back)))
@@ -729,7 +730,7 @@ class _Fbx2Gltf:
         the camera alone, turned by :attr:`CAMERA_TURN`, named
         ``<node>_camera``); else None. Whether the node kept another child or
         a rotation key, the other half of a move, is the caller's to ask
-        (``_Gltf2Fbx._cameras_held``). The GLB-to-FBX conversion folds it
+        (``GltfScene._cameras_held``). Reading the glTF back folds it
         back onto its node."""
         from pythontk.file_utils.mesh_convert._lights import _Lights
 

@@ -16,6 +16,7 @@ from unittest import mock
 from pythontk.file_utils.mesh_convert._fbx_writer import (
     FBX_VERSION,
     FbxNode,
+    FbxDocument,
     FbxWriter,
 )
 from pythontk.file_utils.mesh_convert.fbx_file import FbxFile
@@ -101,6 +102,12 @@ class FbxWriterTestCase(unittest.TestCase):
         self.assertEqual(data[-16:], bytes.fromhex("f85a8c6adef5d97eece90ce3758f290b"))
         self.assertEqual(struct.unpack("<I", data[-140:-136])[0], FBX_VERSION)
 
+    def test_a_file_says_who_wrote_it(self):
+        _path, fbx = self._round_trip(FbxWriter.header_records("pythontk test") + [FbxNode("Objects")])
+        self.assertEqual(fbx.creator(), "pythontk test")
+        _path, bare = self._round_trip([FbxNode("Objects")])
+        self.assertEqual(bare.creator(), "")
+
     def test_an_animation_stack_closes_with_a_null_record(self):
         """A stack or layer with no children still ends in the 13-byte null
         record the readers this targets expect of them."""
@@ -136,6 +143,15 @@ class FbxWriterTestCase(unittest.TestCase):
         self.assertEqual(sorted(os.listdir(folder)), listing)
         with open(path, "rb") as fh:
             self.assertEqual(fh.read(), before)
+
+
+class FbxDocumentTestCase(unittest.TestCase):
+    """A file built object by object."""
+
+    def test_a_scene_that_stands_on_z_says_so(self):
+        settings = next(r for r in FbxDocument(up_axis="z").records("a test") if r.name == "GlobalSettings")
+        rows = {p.props[0]: p.props[4] for p in settings.children[1].children}
+        self.assertEqual((rows["UpAxis"], rows["FrontAxis"], rows["FrontAxisSign"]), (2, 1, -1))
 
 
 if __name__ == "__main__":

@@ -12,7 +12,7 @@ at class-definition time, so importing it here would form a cycle).
 """
 
 from abc import ABC, abstractmethod
-from typing import List, Optional
+from typing import Any, List, Optional, Tuple
 
 # From this package:
 from pythontk.img_utils._img_utils import ImgUtils
@@ -46,6 +46,10 @@ def _factory():
 
 class WorkflowHandler(ABC):
     """Abstract base for workflow-specific map processing."""
+
+    #: The packed map types this handler writes by rules of its own, which
+    #: :class:`PackedMapHandler` leaves to it.
+    PACKS: Tuple[str, ...] = ()
 
     @abstractmethod
     def can_handle(self, context: TextureProcessor) -> bool:
@@ -85,6 +89,8 @@ class WorkflowHandler(ABC):
 
 class ORMMapHandler(WorkflowHandler):
     """Handles Unreal Engine / glTF ORM packing."""
+
+    PACKS = ("ORM",)
 
     def can_handle(self, context: TextureProcessor) -> bool:
         if not self.packing_enabled(context):
@@ -182,6 +188,8 @@ class MRAOMapHandler(WorkflowHandler):
     ``"rgba"``) to optionally produce a 4-channel layout parallel to MSAO.
     """
 
+    PACKS = ("MRAO",)
+
     def can_handle(self, context: TextureProcessor) -> bool:
         if not self.packing_enabled(context):
             return False
@@ -271,6 +279,8 @@ class MRAOMapHandler(WorkflowHandler):
 
 class MaskMapHandler(WorkflowHandler):
     """Handles the HDRP Mask Map (MSAO)."""
+
+    PACKS = ("MSAO",)
 
     def can_handle(self, context: TextureProcessor) -> bool:
         if not self.packing_enabled(context):
@@ -398,6 +408,8 @@ class MaskMapHandler(WorkflowHandler):
 class MetallicSmoothnessHandler(WorkflowHandler):
     """Handles packed Metallic+Smoothness."""
 
+    PACKS = ("Metallic_Smoothness",)
+
     def can_handle(self, context: TextureProcessor) -> bool:
         if not self.packing_enabled(context):
             return False
@@ -468,6 +480,127 @@ class MetallicSmoothnessHandler(WorkflowHandler):
         ]
 
 
+class PackedMapHandler(WorkflowHandler):
+    """Writes each packing a run asks for that no other handler writes, from its
+    declaration alone: ``MapType.channels`` names what each channel holds and
+    ``config_key`` the flag that asks for it.
+
+    What a packing registered as data needs (``MapRegistry.register``). One with
+    rules of its own takes a handler of its own.
+
+    A channel's map follows the rules the built-in packings share: roughness is
+    found from a stored smoothness and the reverse, an absent one stores its
+    type's absent value, and one that would pass for authored (anything but an
+    occlusion or a channel marked optional) is written only as the Missing Maps
+    rule allows.
+    """
+
+    #: Found together, so one packed is none written loose.
+    _SAME_MAP = {
+        "Roughness": ("Smoothness", "Glossiness"),
+        "Smoothness": ("Roughness", "Glossiness"),
+        "Metallic": ("Specular",),
+    }
+
+    def __init__(self) -> None:
+        self._consumed: set = set()
+
+    def _wanted(self, context: TextureProcessor) -> List[Any]:
+        """The packings this run asks for that are this handler's to write."""
+        if not self.packing_enabled(context):
+            return []
+        owned = {
+            name
+            for handler in _factory()._workflow_handlers
+            for name in getattr(handler, "PACKS", ())
+        }
+        registry = MapRegistry()
+        return [
+            entry
+            for entry in map(registry.get, registry.get_map_types())
+            if entry.is_packed
+            and context.config.get(entry.config_key)
+            and entry.name not in owned
+            and entry.name not in context.written
+        ]
+
+    def can_handle(self, context: TextureProcessor) -> bool:
+        return bool(self._wanted(context))
+
+    def process(self, context: TextureProcessor) -> List[str]:
+        """Returns a list: a run may ask for several packings."""
+        return [path for path in (self._write(e, context) for e in self._wanted(context)) if path]
+
+    def _write(self, entry: Any, context: TextureProcessor) -> Optional[str]:
+        """*entry*'s packed map written; ``None``, and why logged, when it is not."""
+
+        def refused(why: str) -> None:
+            if context.logger:
+                context.logger.warning(f"{entry.name} not packed: {why}")
+
+        existing = context.inventory.get(entry.name)
+        if existing:
+            self._consumed.update((entry.name, *entry.replaces))
+            return context.save_map(existing, entry.name, source_images=[existing])
+
+        layout = {channel: name.rstrip("?") for channel, name in entry.channels.items()}
+        if not set(layout) <= set("RGBA"):
+            return refused(
+                f"its layout ({', '.join(layout)}) is not one map per channel, which "
+                "takes a handler of its own (MapFactory.register_handler)"
+            )
+        if "A" in layout and entry.mode not in ("RGBA", None):
+            return refused(f"it fills an alpha its mode ({entry.mode}) does not have")
+
+        # Occlusion last: it is never converted, and one packed in another map
+        # is in the inventory only once a channel beside it was asked for.
+        found = {
+            channel: self._source(context, name)
+            for channel, name in sorted(
+                layout.items(), key=lambda item: item[1] == "Ambient_Occlusion"
+            )
+        }
+        sources = [image for image, _invert in found.values() if image]
+        missing = [
+            name
+            for channel, name in entry.channels.items()
+            if not found[channel][0] and name != "Ambient_Occlusion" and not name.endswith("?")
+        ]
+        if not sources:
+            return refused("the set has none of its maps")
+        if missing and not MapRegistry.allow_incomplete_pack(context.config, sources):
+            return refused(f"no {' or '.join(missing)} map")
+        try:
+            image = ImgUtils.pack_channels(
+                channel_files={channel: image for channel, (image, _) in found.items()},
+                out_mode="RGBA" if "A" in layout else "RGB",
+                fill_values=MapRegistry.absent_fills(layout),
+                invert_channels=[c for c, (image, invert) in found.items() if image and invert],
+            )
+            path = context.save_map(image, entry.name, source_images=sources)
+        except Exception as e:
+            if context.logger:
+                context.logger.error(f"Error creating {entry.name} map: {str(e)}")
+            return None
+        self._consumed.update((entry.name, *entry.replaces, *layout.values()))
+        return path
+
+    @staticmethod
+    def _source(context: TextureProcessor, map_type: str) -> Tuple[Any, bool]:
+        """``(map, whether it is stored inverted)`` for a channel of *map_type*."""
+        if map_type == "Roughness":
+            return context.resolve_roughness_channel()
+        if map_type == "Smoothness":
+            return context.resolve_smoothness_channel()
+        # An occlusion no file holds is white, never one made from another map.
+        convert = map_type != "Ambient_Occlusion"
+        return context.resolve_map(map_type, allow_conversion=convert), False
+
+    def get_consumed_types(self) -> List[str]:
+        alike = (name for used in self._consumed for name in self._SAME_MAP.get(used, ()))
+        return sorted(self._consumed.union(alike))
+
+
 class SeparateMetallicRoughnessHandler(WorkflowHandler):
     """Handles separate metallic and roughness maps."""
 
@@ -507,6 +640,8 @@ class SeparateMetallicRoughnessHandler(WorkflowHandler):
 
 class BaseColorHandler(WorkflowHandler):
     """Handles base color / albedo with optional packing."""
+
+    PACKS = ("Albedo_Transparency",)
 
     def can_handle(self, context: TextureProcessor) -> bool:
         return True  # Always processes if base color exists

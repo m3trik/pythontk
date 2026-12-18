@@ -27,10 +27,12 @@ from typing import (
     List,
     Mapping,
     Optional,
+    Set,
     Tuple,
 )
 
 from pythontk.core_utils.engines.scene_export.scene_records import (
+    Merge,
     RecordSpec,
     SceneRecords,
     Scope,
@@ -41,6 +43,9 @@ from pythontk.core_utils.engines.scene_export.record_transfer import (
 )
 
 logger = logging.getLogger(__name__)
+
+#: The owners' records a store left out, each already named in a warning.
+_refused: Set[Tuple[Tuple[str, str], str]] = set()
 
 
 class StoreWriteRefused(RuntimeError):
@@ -259,7 +264,7 @@ class SceneStoreBase:
             The retired keys this scene held, in the order handled.
         """
         found: List[str] = []
-        for spec in SceneRecords.all():
+        for spec in cls.records():
             for old in spec.renamed_from:
                 text = cls.read(spec.scope, old)
                 if text is not None and cls.read(spec.scope, spec.key) is None:
@@ -344,12 +349,13 @@ class SceneStoreBase:
         (:meth:`SceneRecords.problems`, the verifier's test), that the
         scene's own carrier does not hold -- where it does, the scene's own
         wins. The handoff describes the carrier it rides, so it goes with the
-        rest."""
+        rest; a transient record (:attr:`RecordSpec.transient`) rides each
+        write alone, which states the scene's own, so no reader takes another's."""
         own = cls.channels(Scope.DELIVERABLE)
         read: List[str] = []
         for key, text in values.items():
             spec = SceneRecords.by_key(key, Scope.DELIVERABLE)
-            if spec is None or spec is SceneRecords.HANDOFF or key in own:
+            if spec is None or spec is SceneRecords.HANDOFF or spec.transient or key in own:
                 continue
             try:
                 payload = json.loads(text)
@@ -559,12 +565,13 @@ class SceneStoreBase:
 
     @classmethod
     def path_records(cls) -> Dict[Tuple[Scope, str], Optional[str]]:
-        """The stored text of every path record (:meth:`SceneRecords.with_paths`),
+        """The stored text of every path record (:attr:`RecordSpec.paths`),
         by ``(scope, key)`` -- the snapshot :meth:`restore_path_records` puts
         back exactly, where re-spelling back could normalize an entry."""
         return {
             (spec.scope, spec.key): cls.read(spec.scope, spec.key)
-            for spec in SceneRecords.with_paths()
+            for spec in cls.records()
+            if spec.paths
         }
 
     @classmethod
@@ -610,6 +617,11 @@ class SceneStoreBase:
     #:   records).
     #:
     #: *other* is ``{RecordSpec: payload}`` (:meth:`RecordTransfer.payloads`).
+    #: A private record :class:`SceneRecords` does not declare is declared by
+    #: its owner, in ``RECORDS`` (a tuple of :class:`RecordSpec`): the tool's
+    #: own bookkeeping, which no other package reads, so none has to list it.
+    #: The store keeps it as it keeps the library's (:meth:`records`).
+    #:
     #: A record needing none of this has no row: declaring it
     #: (:class:`SceneRecords`) is all it takes to cross -- a record with a
     #: section of its own through its codec's ``section_out`` /
@@ -636,6 +648,59 @@ class SceneStoreBase:
                     continue
                 rows[key] = (module, owner)
         return rows
+
+    @classmethod
+    def records(cls) -> List[RecordSpec]:
+        """Every record this store keeps: :class:`SceneRecords`' own, then each
+        private one its owner declares (:attr:`OWNERS`: ``RECORDS``), the
+        owner's module imported on first use.
+
+        What a scene's upkeep walks (a renamed key, a moved path, a writer's
+        stamp) and how another scene's copy meets this one's, so a tool's
+        record gets both by being declared. One a store cannot keep
+        (:meth:`_unkept`) is left out and named once, never raised: this runs
+        inside a save and a scene's open."""
+        specs = SceneRecords.all()
+        taken = {key for s in specs for key in (s.key, *s.renamed_from)}
+        for key, row in cls.owner_rows().items():
+            if key in taken:
+                continue  # the library's own, or declared by an earlier row
+            if SceneRecords.resolve_row(f"Owner of {key!r}", *row, log=logger) is None:
+                continue
+            declared = getattr(SceneRecords.resolve_class(*row), "RECORDS", ())
+            spec = next((s for s in declared if s.key == key), None)
+            if spec is None:
+                continue
+            problem = cls._unkept(spec, taken)
+            if problem:
+                if (row, key) not in _refused:
+                    _refused.add((row, key))
+                    logger.warning("%s.%s.RECORDS: %r %s; not kept.", *row, key, problem)
+                continue
+            taken.update((spec.key, *spec.renamed_from))
+            specs.append(spec)
+        return specs
+
+    @staticmethod
+    def _unkept(spec: RecordSpec, taken: Iterable[str]) -> Optional[str]:
+        """Why a store cannot keep *spec*, declared by its owner; ``None`` when
+        it can. *taken* are the keys other records hold."""
+        if spec.scope is not Scope.PRIVATE:
+            return "ships with a delivery, so SceneRecords declares it"
+        if spec.merge not in (Merge.OWN, Merge.UNION):
+            return "says nothing of another scene's copy (merge: Merge.OWN or Merge.UNION)"
+        held = sorted({spec.key, *spec.renamed_from} & set(taken))
+        if held:
+            return f"takes a key another record has ({', '.join(held)})"
+        if spec.stamps and (
+            not spec.paths
+            or (
+                spec.path_keys is not None
+                and not set(spec.stamp_keys or ("",)) <= set(spec.path_keys)
+            )
+        ):
+            return "has a writer stamp that is not among its paths"
+        return None
 
     @classmethod
     def owner(cls, key: str) -> Optional[Any]:
@@ -699,7 +764,7 @@ class SceneStoreBase:
         (:meth:`RecordTransfer.receive`): each to its owner's ``transfer_in``,
         else merged by its rule.  *resolve* maps the carrier's spelling to the
         imported object; *adapters* are what an owner asks for by name
-        (``converted``, ``frame_offset``).  Best-effort per record: the
+        (``converted``, ``frame_offset``, ``stand_in``).  Best-effort per record: the
         returned context's notes are the report, each logged as well."""
         ctx = TransferContext(
             rename=resolve,

@@ -22,6 +22,7 @@ from typing import (
     Any,
     Callable,
     Dict,
+    Iterable,
     List,
     Mapping,
     Optional,
@@ -161,27 +162,33 @@ class RecordTransfer:
         self,
         own: Mapping[Any, Mapping[str, Any]],
         other: Mapping[Any, Mapping[str, Any]],
+        records: Optional[Iterable[RecordSpec]] = None,
     ) -> None:
         def strings(values: Mapping[str, Any]) -> Dict[str, str]:
             return {k: v for k, v in values.items() if isinstance(v, str) and v}
 
+        #: The records both sides are read by: the store's
+        #: (``SceneStoreBase.records``), else the library's.
+        self.records = list(SceneRecords.all() if records is None else records)
         self.own = {Scope(s): strings(v) for s, v in own.items()}
         # The other scene's at the current keys, as this scene's own are
         # (SceneStoreBase.migrate runs when a scene opens).
         self.other = {
-            Scope(s): self._at_current_keys(strings(v), Scope(s))
+            Scope(s): self._at_current_keys(strings(v), Scope(s), self.records)
             for s, v in other.items()
         }
 
     @staticmethod
-    def _at_current_keys(values: Mapping[str, Any], scope: Scope) -> Dict[str, Any]:
-        """*values* -- another scene's channels in *scope* -- at the current
-        keys, as ``SceneStoreBase.migrate`` brings a scene's own: a record
+    def _at_current_keys(
+        values: Mapping[str, Any], scope: Scope, records: Iterable[RecordSpec]
+    ) -> Dict[str, Any]:
+        """*values* -- another scene's channels in *scope* -- at *records*'
+        current keys, as ``SceneStoreBase.migrate`` brings a scene's own: a record
         under a key it was renamed from (:attr:`RecordSpec.renamed_from`) is
         read under its key, a value already there winning, and one retired
         whole (:attr:`SceneRecords.RETIRED`) is none."""
         found = dict(values)
-        for spec in SceneRecords.all():
+        for spec in records:
             if spec.scope is not scope:
                 continue
             for old in spec.renamed_from:
@@ -196,7 +203,9 @@ class RecordTransfer:
     @classmethod
     def between(cls, store, other: Mapping[Any, Mapping[str, Any]]) -> "RecordTransfer":
         """*store*'s channels, per scope, against *other*'s (``{scope: values}``)."""
-        return cls({scope: store.channels(scope) for scope in Scope}, other)
+        return cls(
+            {scope: store.channels(scope) for scope in Scope}, other, store.records()
+        )
 
     # ------------------------------------------------------------- the plan
     def _entries(self) -> List[Tuple[Scope, str, Optional[RecordSpec]]]:
@@ -205,7 +214,7 @@ class RecordTransfer:
         ones by name."""
         declared = [
             (spec.scope, spec.key, spec)
-            for spec in SceneRecords.all()
+            for spec in self.records
             if spec.key in self.other.get(spec.scope, {})
         ]
         known = {(scope, key) for scope, key, _ in declared}
@@ -269,8 +278,9 @@ class RecordTransfer:
         whose counted list is empty holds something else (a shot store with
         markers alone), so it is named without a count."""
         lines = []
+        declared = {(spec.scope, spec.key): spec for spec in self.records}
         for scope, key in self.incoming:
-            spec = SceneRecords.by_key(key, scope)
+            spec = declared.get((scope, key))
             label = spec.owner if spec is not None else key
             count = self._count(self.other[scope][key])
             lines.append(
@@ -550,7 +560,7 @@ class RecordTransfer:
         noted and the others still ship.
         """
         out: Dict[str, Any] = {}
-        for spec in SceneRecords.portable():
+        for spec in (s for s in store.records() if s.portable):
             owner = (owners or {}).get(spec.key)
             hook = getattr(owner, "transfer_out", None)
             section_out = cls._section_hook(spec, "section_out")
@@ -611,10 +621,11 @@ class RecordTransfer:
             *ctx*, its notes the report.
         """
         generic = manifest.get(cls.RECORDS_SECTION) if manifest else None
+        records = store.records()
         generic = cls._at_current_keys(
-            generic if isinstance(generic, Mapping) else {}, Scope.PRIVATE
+            generic if isinstance(generic, Mapping) else {}, Scope.PRIVATE, records
         )
-        for spec in SceneRecords.portable():
+        for spec in (s for s in records if s.portable):
             payload = (
                 manifest.get(spec.section) if spec.section else generic.get(spec.key)
             )

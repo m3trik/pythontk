@@ -182,6 +182,22 @@ class TestTheStatement(unittest.TestCase):
         self.assertEqual(out.stdout.strip(), "False")
 
 
+class TestALightsLevel(unittest.TestCase):
+    """A light's level is its intensity times 2 to its exposure stops (UsdLux's
+    definition): the one statement of it, which every reader and writer of a light asks."""
+
+    def test_each_stop_doubles_the_intensity(self):
+        self.assertEqual(LightStatement.level(2.0, 0.0), 2.0)
+        self.assertEqual(LightStatement.level(2.0, 5.0), 64.0)
+        self.assertEqual(LightStatement.level(8.0, -3.0), 1.0)
+        self.assertEqual(LightStatement.level("3", "1"), 6.0)
+
+    def test_the_punctual_form_is_at_that_level(self):
+        stated = {"type": "DistantLight", "intensity": 2.0, "exposure": 3.0, "angle": 0.0}
+        plain = {"type": "DistantLight", "intensity": LightStatement.level(2.0, 3.0), "angle": 0.0}
+        self.assertEqual(LightStatement.punctual(stated), LightStatement.punctual(plain))
+
+
 class TestAPunctualLight(unittest.TestCase):
     """A statement as the punctual light a format with no UsdLux states
     (glTF's ``KHR_lights_punctual``): lux and candela, by UsdLux's definition."""

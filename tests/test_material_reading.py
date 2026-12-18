@@ -122,7 +122,6 @@ class TestTheShape(unittest.TestCase):
         entry = dict(
             _reading(FIXTURE["cases"][0]),
             objects=["|group|body", "|group|lid"],
-            carrier_material="ns_Painted",
             shader_type="standardSurface",
             unread=["a mix of two images into roughness"],
         )
@@ -150,12 +149,11 @@ class TestTheEntry(unittest.TestCase):
 
     def test_an_entry_is_the_reading_and_what_binds_it(self):
         entry = MaterialReading.entry(
-            self.READING, objects=["body", "lid"], carrier_material="Crate_phong", shader_type="standardSurface"
+            self.READING, objects=["body", "lid"], shader_type="standardSurface"
         )
         self.assertEqual(entry["maps"], self.READING["maps"])
         self.assertEqual((entry["name"], entry["family"]), ("Crate", "pbr"))
         self.assertEqual(entry["objects"], ["body", "lid"])
-        self.assertEqual(entry["carrier_material"], "Crate_phong")
         self.assertEqual(entry["shader_type"], "standardSurface")
         self.assertEqual(entry["unread"], self.READING["unread"])
         self.assertEqual(MaterialReading.check(entry), [])
@@ -164,10 +162,6 @@ class TestTheEntry(unittest.TestCase):
         before = copy.deepcopy(self.READING)
         MaterialReading.entry(self.READING, files=["C:/src/crate.png"], spell=lambda file: None)
         self.assertEqual(self.READING, before)
-
-    def test_the_carriers_name_is_stated_only_where_it_differs(self):
-        self.assertNotIn("carrier_material", MaterialReading.entry(self.READING, carrier_material="Crate"))
-        self.assertNotIn("carrier_material", MaterialReading.entry(self.READING))
 
     def test_files_are_the_images_no_map_states(self):
         """A file the reader could not place still crosses: a receiver places it by its name.
@@ -276,11 +270,9 @@ class TestTheOlderEntry(unittest.TestCase):
 
     def test_what_bound_it_is_read_by_its_newer_name(self):
         read = self._read([], {}, fbx_material="Crate_fbxsafe", shader_type="gltf_pbr")
-        self.assertEqual(read["carrier_material"], "Crate_fbxsafe")
         self.assertEqual((read["family"], read["shader_type"], read["objects"]), ("pbr", "gltf_pbr", ["body"]))
         self.assertNotIn("slots", read)
         self.assertNotIn("fbx_material", read)
-        self.assertNotIn("carrier_material", self._read([], {}))
 
     def test_the_older_shape_is_read_under_a_notice_that_names_its_release(self):
         """Its window is a version the release gate holds (``Deprecation``), not a
@@ -468,6 +460,71 @@ class TestNamedMaps(unittest.TestCase):
             self.assertEqual(len({m["file"] for m in maps}), 1, maps)
             self.assertEqual({m["channel"] for m in maps}, {"metallic", "roughness", "ambientOcclusion"})
             self.assertEqual(sorted(os.listdir(folder)), sorted(map(os.path.basename, files)))
+
+
+class TestPlan(unittest.TestCase):
+    """What a receiver builds of an entry, and what it says, decided once for both hosts."""
+
+    COLOR = {"channel": "baseColor", "file": "/tex/wall_BaseColor.png"}
+    ROUGH = {"channel": "roughness", "file": "/tex/wall_Roughness.png"}
+
+    def _plan(self, maps=(), files=(), props=None, on_disk=None, **options):
+        entry = {"name": "wall", "family": "pbr", "maps": list(maps), "files": list(files)}
+        if props:
+            entry["props"] = props
+        placed = MaterialReading.placement(entry, built=options.pop("built", None))
+        on_disk = set(m["file"] for m in maps) | set(files) if on_disk is None else set(on_disk)
+        return MaterialReading.plan(entry, placed, exists=on_disk.__contains__, **options)
+
+    def test_named_files_on_disk_go_to_the_engine(self):
+        plan = self._plan(maps=[self.COLOR, self.ROUGH])
+        self.assertEqual(plan["files"], [self.COLOR["file"], self.ROUGH["file"]])
+        self.assertEqual(plan["maps"], [])
+        self.assertTrue(plan["builds"])
+        self.assertEqual(plan["said"], [])
+
+    def test_a_receiver_that_prepares_nothing_builds_each_named_map(self):
+        plan = self._plan(maps=[self.COLOR, self.ROUGH], prepared=False)
+        self.assertEqual(plan["files"], [])
+        self.assertEqual([m["channel"] for m in plan["maps"]], ["baseColor", "roughness"])
+
+    def test_a_lost_image_is_built_as_its_name_tells_it_and_said(self):
+        plan = self._plan(maps=[self.COLOR, self.ROUGH], on_disk=[self.COLOR["file"]])
+        self.assertEqual(plan["files"], [self.COLOR["file"]])
+        self.assertEqual([m["file"] for m in plan["maps"]], [self.ROUGH["file"]])
+        self.assertEqual(
+            plan["said"],
+            [("warning", "1 texture file(s) not on disk, e.g. /tex/wall_Roughness.png -- the material names it all the same.")],
+        )
+
+    def test_a_bake_leaves_out_occlusion_and_every_lost_image(self):
+        occlusion = {"channel": "ambientOcclusion", "file": "/tex/wall_AO.png"}
+        plan = self._plan(
+            maps=[self.COLOR, self.ROUGH, occlusion], built=lambda stated: True,
+            on_disk=[self.COLOR["file"], occlusion["file"]], ambient_occlusion=False,
+        )
+        self.assertEqual([m["channel"] for m in plan["maps"]], ["baseColor"])
+        self.assertEqual(plan["said"], [("warning", "1 texture file(s) not on disk, e.g. /tex/wall_Roughness.png -- left out.")])
+
+    def test_nothing_to_build_is_said_with_its_reason(self):
+        lost = self._plan(maps=[self.COLOR], on_disk=[], ambient_occlusion=False, built=lambda stated: True)
+        self.assertFalse(lost["builds"])
+        self.assertEqual(
+            lost["said"],
+            [("warning", "manifest texture file(s) missing on disk, e.g. /tex/wall_BaseColor.png -- material stays untextured.")],
+        )
+        bare = self._plan(unresolved="the images may need relinking.")
+        self.assertFalse(bare["builds"])
+        self.assertEqual(
+            bare["said"],
+            [("warning", "no texture paths resolved during conversion -- the images may need relinking. Material stays untextured.")],
+        )
+
+    def test_a_material_of_values_alone_builds_and_warns_of_nothing(self):
+        plan = self._plan(props={"baseColor": [1, 0, 0]})
+        self.assertTrue(plan["builds"])
+        self.assertEqual(plan["props"], {"baseColor": [1, 0, 0]})
+        self.assertEqual(plan["said"], [])
 
 
 class TestWholeImages(unittest.TestCase):

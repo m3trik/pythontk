@@ -380,6 +380,20 @@ class _Takes:
             for key, hit in found.items()
         )
 
+    def _declare(self, takes: _TakeCurves, name: str, lo: int, hi: int, hlen: int) -> None:
+        """Make *name* a take of *takes*' file playing *lo* to *hi* (ticks), added
+        where the file lacks it."""
+        stack = takes.stack(name)
+        times = {
+            b"LocalStart": lo,
+            b"LocalStop": hi,
+            b"ReferenceStart": lo,
+            b"ReferenceStop": hi,
+        }
+        if self._fm._named_times(stack) != times:
+            self._set_times(stack, times, hlen)
+        self._declare_take(takes.sections, name, lo, hi, hlen)
+
     def _hold(
         self,
         roots: List[_Record],
@@ -429,16 +443,7 @@ class _Takes:
             [0.0, 0.0, 0.0],
         )
         for name, (lo, hi) in windows.items():
-            stack = takes.stack(name)
-            times = {
-                b"LocalStart": lo,
-                b"LocalStop": hi,
-                b"ReferenceStart": lo,
-                b"ReferenceStop": hi,
-            }
-            if self._fm._named_times(stack) != times:
-                self._set_times(stack, times, hlen)
-            self._declare_take(takes.sections, name, lo, hi, hlen)
+            self._declare(takes, name, lo, hi, hlen)
             curve = takes.curve(
                 name,
                 holder_id,

@@ -2457,6 +2457,54 @@ class TestUniquePath(unittest.TestCase):
         self.assertEqual(os.path.basename(path), "Crate_1.exr")
 
 
+class TestCopyInto(unittest.TestCase):
+    """``FileUtils.copy_into``: one copy of a file in a folder, under its own name where
+    that is free or already holds it. The loop two importers each wrote to move a
+    texture out of temp."""
+
+    def setUp(self):
+        import tempfile
+
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.away, self.home = os.path.join(folder.name, "away"), os.path.join(folder.name, "home")
+        os.makedirs(self.away)
+
+    def _file(self, folder, name, text):
+        os.makedirs(folder, exist_ok=True)
+        path = os.path.join(folder, name)
+        with open(path, "w", encoding="utf-8") as out:
+            out.write(text)
+        return path
+
+    def test_a_file_lands_under_its_own_name_in_a_folder_made_for_it(self):
+        target = FileUtils.copy_into(self._file(self.away, "wood.png", "grain"), self.home)
+        self.assertEqual(target, os.path.join(self.home, "wood.png"))
+        self.assertEqual(open(target, encoding="utf-8").read(), "grain")
+
+    def test_the_same_file_already_there_is_the_copy(self):
+        there = self._file(self.home, "wood.png", "grain")
+        stamp = os.path.getmtime(there)
+        self.assertEqual(FileUtils.copy_into(self._file(self.away, "wood.png", "grain"), self.home), there)
+        self.assertEqual(os.path.getmtime(there), stamp)
+        self.assertEqual(os.listdir(self.home), ["wood.png"])
+
+    def test_another_file_of_that_name_keeps_it(self):
+        there = self._file(self.home, "wood.png", "other")
+        target = FileUtils.copy_into(self._file(self.away, "wood.png", "grain"), self.home)
+        self.assertNotEqual(target, there)
+        self.assertEqual(open(there, encoding="utf-8").read(), "other")
+        self.assertEqual(open(target, encoding="utf-8").read(), "grain")
+
+    def test_a_batch_copies_a_file_once(self):
+        source, copied = self._file(self.away, "wood.png", "grain"), {}
+        first = FileUtils.copy_into(source, self.home, copied)
+        os.remove(first)  # a second copy would put it back
+        self.assertEqual(FileUtils.copy_into(os.path.join(self.away, ".", "wood.png"), self.home, copied), first)
+        self.assertFalse(os.path.exists(first))
+        self.assertEqual(list(copied.values()), [first])
+
+
 class TestMoveToTrash(unittest.TestCase):
     """``FileUtils.move_to_trash`` -- the platform trash, never a permanent delete.
 

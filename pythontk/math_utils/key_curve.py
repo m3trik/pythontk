@@ -17,7 +17,8 @@ units (frames along, value up), so the two hosts meet in one shape:
 ``CurveUtils.build_curve_path`` draws, so a track row's mini curve and a
 graph editor's full curve are one reading.  ``MathUtils.evaluate_hermite`` is
 the vectorized cousin for dense sample runs (key reduction); this class
-evaluates one curve at a time, numpy-free, with the host's infinity modes.
+evaluates one curve at a time, with the host's infinity modes. numpy is needed only
+where a curve is read at many times at once (:meth:`KeyCurve.values_at` and the fits).
 """
 
 from __future__ import annotations
@@ -26,7 +27,14 @@ import bisect
 import copy
 import math
 from dataclasses import dataclass, field, replace
-from typing import Iterable, List, Optional, Sequence, Tuple
+from typing import TYPE_CHECKING, Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
+
+from pythontk.core_utils.schema_spec import SchemaSpec
+
+if TYPE_CHECKING:
+    import numpy as np
+
+_field = SchemaSpec.spec_field
 
 Vec = Tuple[float, float]
 
@@ -81,6 +89,33 @@ class CurveKey:
                 f"interpolation must be one of {INTERPOLATIONS}, "
                 f"got {self.interpolation!r}"
             )
+
+
+@dataclass
+class KeyCurveData(SchemaSpec):
+    """A :class:`KeyCurve` as plain data, column by column, each key's value at
+    its place in each: what :meth:`KeyCurve.to_dict` writes. The host's
+    tangent-type names, breakdowns and hidden keys are a display's, not the
+    curve's, and are left out."""
+
+    TYPED = True
+
+    times: List[float] = _field(help="Each key's frame, in order.", required=True)
+    values: List[float] = _field(help="Each key's value, in the source's units.", required=True)
+    in_: List[Vec] = _field(
+        help="Each key's handle into it: the vector from the key, frames along and value up.", key="in", required=True
+    )
+    out: List[Vec] = _field(help="Each key's handle out of it, likewise.", required=True)
+    interpolation: List[str] = _field(
+        help="Each key's span after it: " + ", ".join(INTERPOLATIONS) + ". Absent: every span is bezier."
+    )
+    broken: List[int] = _field(help="The keys, by place, whose two handles move apart.")
+    samples: Dict[str, List[Vec]] = _field(
+        help="``[time, value]`` inside the span after a key, by the key's place, for one no cubic draws."
+    )
+    weighted: bool = _field(help="Whether a handle's length counts. Absent: its slope alone does.")
+    pre: str = _field(help="What the curve does before its first key. Absent: constant.", choices=INFINITY_MODES)
+    post: str = _field(help="What it does after its last one. Absent: constant.", choices=INFINITY_MODES)
 
 
 @dataclass
@@ -235,6 +270,53 @@ class KeyCurve:
             return self._infinity(t, pre=False)
         return self._inside(t)
 
+    def values_at(self, times: Sequence[float]) -> "np.ndarray":
+        """The curve's value at each of *times*: :meth:`evaluate` for many at once
+        (numpy), a thousand frames in the time it reads a few.
+
+        Parameters:
+            times: The frames, in any order.
+
+        Returns:
+            One value per time (zeros for a curve with no keys).
+        """
+        import numpy as np
+
+        at = np.asarray(times, float)
+        if not self.keys:
+            return np.zeros(at.shape)
+        time, value = np.array([(k.time, k.value) for k in self.keys], float).T
+        outside = (at < time[0]) | (at > time[-1])
+        first = np.clip(np.searchsorted(time, at, side="right") - 1, 0, len(time) - 1)
+        out = value[first]
+        shapes = np.array([k.interpolation if not k.samples else "samples" for k in self.keys])[first]
+        inside = ~outside & (first < len(time) - 1) & (at > time[first])
+        for shape in set(shapes[inside].tolist()) - {"step"}:
+            some = np.flatnonzero(inside & (shapes == shape))
+            i, t = first[some], at[some]
+            if shape == "samples":
+                out[some] = [self._span_value(int(n), float(x)) for n, x in zip(i, t)]
+                continue
+            t0, t1, v0, v1 = time[i], time[i + 1], value[i], value[i + 1]
+            if shape == "stepnext":
+                out[some] = v1
+            elif shape == "linear":
+                out[some] = v0 + (v1 - v0) * (t - t0) / (t1 - t0)
+            else:
+                spans, where = np.unique(i, return_inverse=True)
+                (x0, y0), (x1, y1), (x2, y2), (x3, y3) = np.array(
+                    [self.control_points(int(n)) for n in spans], float
+                ).transpose(1, 2, 0)[:, :, where]
+                s = self._parameters(t, x0, x1, x2, x3) if self.weighted else (t - x0) / (x3 - x0)
+                out[some] = self._bez(y0, y1, y2, y3, s)
+        for n in np.flatnonzero(outside).tolist():
+            early = at[n] < time[0]
+            if (self.pre_infinity if early else self.post_infinity) == "constant":
+                out[n] = value[0 if early else -1]
+            else:
+                out[n] = self._infinity(float(at[n]), pre=bool(early))
+        return out
+
     def value_bounds(
         self,
         t0: Optional[float] = None,
@@ -358,11 +440,348 @@ class KeyCurve:
             "val_max": max(vals),
         }
 
+    # -- as data (what a hand-off carries) --------------------------------------
+
+    def to_dict(self) -> dict:
+        """The curve as plain data (:class:`KeyCurveData`), a key with a
+        default only where it differs. :meth:`from_dict` reads it back."""
+        keys = self.keys
+        out = {
+            "times": [k.time for k in keys],
+            "values": [k.value for k in keys],
+            "in": [list(k.in_handle) for k in keys],
+            "out": [list(k.out_handle) for k in keys],
+        }
+        if any(k.interpolation != "bezier" for k in keys):
+            out["interpolation"] = [k.interpolation for k in keys]
+        broken = [i for i, k in enumerate(keys) if k.broken]
+        if broken:
+            out["broken"] = broken
+        samples = {str(i): [list(s) for s in k.samples] for i, k in enumerate(keys) if k.samples}
+        if samples:
+            out["samples"] = samples
+        if self.weighted:
+            out["weighted"] = True
+        if self.pre_infinity != "constant":
+            out["pre"] = self.pre_infinity
+        if self.post_infinity != "constant":
+            out["post"] = self.post_infinity
+        return out
+
+    @classmethod
+    def from_dict(cls, data: dict) -> "KeyCurve":
+        """The curve :meth:`to_dict` made *data* of.
+
+        Raises:
+            ValueError: Columns of unequal length, or an unknown
+                interpolation or infinity.
+        """
+        times, values = list(data["times"]), list(data["values"])
+        ins, outs = list(data["in"]), list(data["out"])
+        interps = list(data.get("interpolation") or ["bezier"] * len(times))
+        if not len(times) == len(values) == len(ins) == len(outs) == len(interps):
+            raise ValueError("a key curve's columns must be of one length")
+        broken = {int(i) for i in data.get("broken") or ()}
+        samples = {int(i): [tuple(s) for s in run] for i, run in (data.get("samples") or {}).items()}
+        return cls(
+            [
+                CurveKey(
+                    float(t),
+                    float(v),
+                    in_handle=(float(i[0]), float(i[1])),
+                    out_handle=(float(o[0]), float(o[1])),
+                    interpolation=str(interp),
+                    broken=n in broken,
+                    samples=samples.get(n),
+                )
+                for n, (t, v, i, o, interp) in enumerate(zip(times, values, ins, outs, interps))
+            ],
+            weighted=bool(data.get("weighted", False)),
+            pre_infinity=str(data.get("pre", "constant")),
+            post_infinity=str(data.get("post", "constant")),
+        )
+
+    def mapped_onto(
+        self, times: Sequence[float], values: Sequence[float], tolerance: Optional[float] = None
+    ) -> Optional[Tuple[float, float]]:
+        """``(scale, offset)`` taking this curve onto *values* at *times*, or
+        None where no one scale and offset holds.
+
+        How an import landed the curve, measured rather than assumed: a unit
+        change is a scale, an axis it swapped a negative one, a rest it moved
+        an offset. Where it holds at every frame it holds between them too,
+        since an import converts every time alike, so the arrived curve is
+        this one's keys scaled. A curve held over *times* (moving by less than
+        a 32-bit value keeps of it) maps onto held values as ``(0.0, their
+        value)``; a moving one never does (a scale of 0 would hold any curve).
+        An offset the values cannot tell from none is none, so a value the
+        curve holds at zero lands at zero: an aim straight along its up axis
+        turns by whatever sign a stray 1e-9 gives it.
+
+        Parameters:
+            times: Frames the values were landed at, in this curve's time.
+            values: The landed values, one per frame.
+            tolerance: Largest allowed miss, in the values' units; None is a
+                ten-thousandth of their range plus what a 32-bit value keeps.
+        """
+        if not len(values) or len(values) != len(times):
+            return None
+        return self._mapping(self.values_at(times), values, tolerance)
+
+    @staticmethod
+    def _mapping(
+        xs: "np.ndarray", values: Sequence[float], tolerance: Optional[float] = None
+    ) -> Optional[Tuple[float, float]]:
+        """:meth:`mapped_onto`, of a curve whose values there are *xs*."""
+        import numpy as np
+
+        ys = np.asarray(values, float)
+        y_lo, y_hi = float(ys.min()), float(ys.max())
+        bound = (
+            float(tolerance)
+            if tolerance is not None
+            else 1e-4 * (y_hi - y_lo) + 2e-6 * max(1.0, abs(y_lo), abs(y_hi))
+        )
+        mx, my = float(xs.mean()), float(ys.mean())
+        x_lo, x_hi = float(xs.min()), float(xs.max())
+        x_range = x_hi - x_lo
+        if x_range <= 2e-6 * max(1.0, abs(x_lo), abs(x_hi)):
+            if y_hi - y_lo > bound:
+                return None
+            return 0.0, (0.0 if abs(my) <= bound else my)
+        scale = float(((xs - mx) * (ys - my)).sum() / ((xs - mx) ** 2).sum())
+        offset = my - scale * mx
+        if abs(scale) * x_range <= bound:
+            return None  # this curve moves; the values do not
+        if float(np.abs(scale * xs + offset - ys).max()) > bound:
+            return None
+        if abs(offset) <= bound:  # none it can tell: the scale alone, through zero
+            through = float((xs * ys).sum() / (xs * xs).sum())
+            if float(np.abs(through * xs - ys).max()) <= bound:
+                return through, 0.0
+        return scale, offset
+
+    @classmethod
+    def fit(
+        cls,
+        times: Sequence[float],
+        values: Sequence[float],
+        key_times: Iterable[float],
+        held: Iterable[float] = (),
+        max_error: Optional[float] = None,
+    ) -> "KeyCurve":
+        """The curve keyed at *key_times* that plays these samples: the keys a
+        curve was sampled from, put back (``MathUtils.fit_spans``, which needs
+        numpy).
+
+        Each span between two keys is one cubic, its slopes fitted to the
+        samples, or a line where the samples make one; a span no one cubic
+        holds within *max_error* is cut into the longest runs one does. A span
+        from a *held* key steps where the samples hold: to the next key, where
+        they jump.
+
+        Parameters:
+            times: Sample times, ascending; two or more.
+            values: One value per sample.
+            key_times: The keys' frames; each lands on its nearest sample (one
+                outside the samples is dropped), and the first and the last
+                samples are always keys.
+            held: Key frames whose span to the next key holds.
+            max_error: Largest allowed miss, in the values' units; None is a
+                ten-thousandth of their range plus what a 32-bit value keeps.
+
+        Returns:
+            An unweighted curve (slopes at the span thirds), held past its ends.
+
+        Raises:
+            ValueError: Fewer than two samples, or a value count unlike the
+                time count.
+        """
+        from pythontk.math_utils._math_utils import MathUtils
+
+        ts, vs = [float(t) for t in times], [float(v) for v in values]
+        n = len(ts)
+        if n < 2 or len(vs) != n:
+            raise ValueError("a fit needs two or more samples, one value per time")
+
+        def nearest(t: float) -> Optional[int]:
+            if t < ts[0] - 0.5 or t > ts[-1] + 0.5:
+                return None
+            i = bisect.bisect_left(ts, t)
+            return min((j for j in (i - 1, i) if 0 <= j < n), key=lambda j: abs(ts[j] - t))
+
+        keyed = sorted({0, n - 1} | {i for i in map(nearest, key_times) if i is not None})
+        lo, hi = min(vs), max(vs)
+        bound = (
+            float(max_error)
+            if max_error is not None
+            else 1e-4 * (hi - lo) + 2e-6 * max(1.0, abs(lo), abs(hi))
+        )
+        # A held key steps where its samples hold to the next key, which jumps.
+        after = dict(zip(keyed, keyed[1:]))
+        holds = {
+            i
+            for i in map(nearest, held)
+            if i in after and all(abs(vs[m] - vs[i]) <= bound for m in range(i, after[i]))
+        }
+        # The runs one fit spans: a held span ends one and the next key opens one.
+        runs, run = [], [keyed[0]]
+        for a, b in zip(keyed, keyed[1:]):
+            if a in holds:
+                runs.append(run)
+                run = [b]
+            else:
+                run.append(b)
+        runs.append(run)
+        keys: List[CurveKey] = []
+        for run in runs:
+            first, last = run[0], run[-1]
+            if first == last:
+                kept, into, out = [0], [0.0], [0.0]
+            else:
+                kept, into, out = MathUtils.fit_spans(
+                    ts[first : last + 1], vs[first : last + 1], [i - first for i in run], bound
+                )
+            for k, local in enumerate(kept):
+                i = first + int(local)
+                mode = "bezier"
+                if k + 1 < len(kept):
+                    j = first + int(kept[k + 1])
+                    chord = (vs[j] - vs[i]) / (ts[j] - ts[i])
+                    near = 1e-9 * max(1.0, abs(chord))
+                    if abs(out[k] - chord) <= near and abs(into[k + 1] - chord) <= near:
+                        mode = "linear"
+                keys.append(
+                    CurveKey(
+                        ts[i],
+                        vs[i],
+                        in_handle=(-1.0, -float(into[k])),  # it points back
+                        out_handle=(1.0, float(out[k])),
+                        interpolation=mode,
+                        broken=abs(into[k] - out[k]) > 1e-12 * max(1.0, abs(into[k])),
+                    )
+                )
+            if last in holds:
+                keys[-1].interpolation = "step"
+                keys[-1].out_handle = (1.0, 0.0)
+        return cls(keys, weighted=False)
+
+    @classmethod
+    def land(
+        cls,
+        sources: Sequence[Tuple[int, "KeyCurve"]],
+        channels: Sequence[Tuple[int, bool, Sequence[float], Sequence[float]]],
+        write: Callable[[int, "KeyCurve"], bool],
+    ) -> List[str]:
+        """Put one family's curves back on the channels an import landed them
+        on as a value per frame (a translate's three, a rotate's three or
+        four): the source's keys, tangents and steps, where the arrived
+        channel plays them.
+
+        Each channel takes the source curve that maps onto it under a scale
+        and offset measured at every frame (:meth:`mapped_onto`: the unit
+        change, an axis the conversion swapped), its own axis first. A curve
+        that holds maps onto any channel that holds, so it lands once. A
+        moving channel no curve maps onto (a turn the conversion composed with
+        another, a quaternion) is refit at the family's key frames, stepping
+        where all of the family's curves step (:meth:`fit`); so is a composed
+        channel that holds (a quaternion's part a turn about one axis leaves
+        still), keyed where its moving parts are. A value is as near as 32
+        bits keep of the family's largest: an import composes a channel from
+        its siblings.
+
+        Parameters:
+            sources: ``(axis, curve)``: the family's curves as the source
+                keyed them, on the receiver's frames, each with the
+                receiver's axis it is keyed for: a caller whose crossing
+                exchanges two says so, since a curve that holds is told from
+                no other by its values.
+            channels: ``(axis, mappable, frames, played)`` per arrived
+                channel: its axis, whether one source curve may map onto it
+                (False for a quaternion's or an axis-angle's), whole frames
+                over its keys, and its value at each.
+            write: ``write(channel index, curve)`` keys that channel with the
+                curve; False where the host cannot state it (a step to the
+                next key's value), which the channel is then refit for.
+
+        Returns:
+            Per channel: ``"keys"`` (a source curve's), ``"refit"`` or ``""``
+            (it stays: a mappable channel that holds with no curve left for
+            it, or one with no two frames to fit).
+        """
+        axes = {axis for axis, _curve in sources}
+        unclaimed = [curve for _axis, curve in sources]
+        reach = max((abs(v) for channel in channels for v in channel[3]), default=0.0)
+        keyed = sorted({t for _axis, curve in sources for t in curve.times()})
+        held = [t for t in keyed if all(curve._holds_from(t) for _axis, curve in sources)]
+        landed = [""] * len(channels)
+        read: Dict[Tuple[int, Tuple[float, ...]], "np.ndarray"] = {}  # a family's channels share their frames
+        for index in sorted(range(len(channels)), key=lambda i: (channels[i][0] not in axes, i)):
+            axis, mappable, frames, played = channels[index]
+            frames, played = [float(f) for f in frames], [float(v) for v in played]
+            if len(frames) < 2 or len(frames) != len(played):
+                continue
+            lo, hi = min(played), max(played)
+            near = 1e-4 * (hi - lo) + 2e-6 * max(1.0, abs(lo), abs(hi), reach)
+            if mappable:
+                at = tuple(frames)
+                for _axis, curve in sorted(sources, key=lambda source: source[0] != axis):
+                    if (id(curve), at) not in read:
+                        read[id(curve), at] = curve.values_at(frames)
+                    measured = cls._mapping(read[id(curve), at], played, near)
+                    if measured is None:
+                        continue
+                    holds = measured[0] == 0.0
+                    if holds and not any(other is curve for other in unclaimed):
+                        continue  # landed on another held channel
+                    if write(index, curve.with_values_mapped(*measured)):
+                        if holds:
+                            unclaimed[:] = [other for other in unclaimed if other is not curve]
+                        landed[index] = "keys"
+                    break  # mapped; a refusal is refit below
+                if landed[index]:
+                    continue
+            if not keyed or (mappable and hi - lo <= near):
+                continue  # it holds, and no curve of the family is its
+            # Past the family's keys the source holds: the fit's ends are its keys.
+            first = next((i for i, f in enumerate(frames) if f >= keyed[0] - 1e-3), 0)
+            last = max((i for i, f in enumerate(frames) if f <= keyed[-1] + 1e-3), default=len(frames) - 1)
+            if any(abs(v - played[first]) > near for v in played[:first]) or any(
+                abs(v - played[last]) > near for v in played[last + 1 :]
+            ):
+                first, last = 0, len(frames) - 1
+            if last - first < 1:
+                continue
+            fitted = cls.fit(frames[first : last + 1], played[first : last + 1], keyed, held=held)
+            if write(index, fitted):
+                landed[index] = "refit"
+        return landed
+
+    def _holds_from(self, t: float) -> bool:
+        """Whether this curve holds from frame *t* to its next key: a step
+        there, a span inside a step, or past its last key (held as it is)."""
+        i = self._key_before(t + 1e-3)
+        if i < 0:
+            return self.pre_infinity == "constant"
+        if i >= len(self.keys) - 1:
+            return self.post_infinity == "constant"
+        return self.keys[i].interpolation == "step"
+
     # -- editing (previews: every edit returns a new curve) --------------------
 
     def copy(self) -> "KeyCurve":
-        """A deep copy -- what a live preview mutates."""
-        return copy.deepcopy(self)
+        """A copy whose keys are its own -- what a live preview mutates."""
+        # Key by key, for a baked curve holds thousands: ``copy.deepcopy`` visits
+        # each key's every value (24 times slower, 20 s of a production import).
+        out = copy.copy(self)
+        out.keys = []
+        for key in self.keys:
+            own = object.__new__(type(key))
+            own.__dict__.update(key.__dict__)
+            if key.samples is not None:
+                own.samples = list(key.samples)
+            out.keys.append(own)
+        return out
 
     def with_keys_moved(
         self, indices: Iterable[int], dt: float = 0.0, dv: float = 0.0
@@ -442,6 +861,28 @@ class KeyCurve:
             setattr(k, f"{other}_handle", (px, py))
         return out
 
+    def with_values_mapped(self, scale: float, offset: float = 0.0) -> "KeyCurve":
+        """A copy whose every value is ``scale * value + offset``: the keys,
+        the handles' rise and the span samples, so it plays this curve so
+        mapped at every time (a unit change, a swapped axis; what
+        :meth:`mapped_onto` measures).
+
+        Parameters:
+            scale: The factor (negative flips the curve; 0 holds it at *offset*).
+            offset: Added after the scale.
+
+        Returns:
+            The mapped copy; this curve is unchanged.
+        """
+        out = self.copy()
+        for k in out.keys:
+            k.value = scale * k.value + offset
+            k.in_handle = (k.in_handle[0], scale * k.in_handle[1])
+            k.out_handle = (k.out_handle[0], scale * k.out_handle[1])
+            if k.samples:
+                k.samples = [(t, scale * v + offset) for t, v in k.samples]
+        return out
+
     def with_infinity(
         self, pre: Optional[str] = None, post: Optional[str] = None
     ) -> "KeyCurve":
@@ -490,6 +931,18 @@ class KeyCurve:
         return (lo + hi) / 2.0
 
     # -- internals -------------------------------------------------------------
+
+    @staticmethod
+    def _parameters(x: "np.ndarray", x0: Any, x1: Any, x2: Any, x3: Any) -> "np.ndarray":
+        """:meth:`bezier_parameter` of many times, each on its own span."""
+        import numpy as np
+
+        lo, hi = np.zeros(x.shape), np.ones(x.shape)
+        for _ in range(60):
+            s = (lo + hi) / 2.0
+            early = KeyCurve._bez(x0, x1, x2, x3, s) < x
+            lo, hi = np.where(early, s, lo), np.where(early, hi, s)
+        return (lo + hi) / 2.0
 
     @staticmethod
     def _slope(handle: Vec) -> float:
@@ -542,9 +995,22 @@ class KeyCurve:
         s = self.bezier_parameter(t, p0[0], p1[0], p2[0], p3[0])
         return self._bez(p0[1], p1[1], p2[1], p3[1], s)
 
+    def _key_before(self, t: float) -> int:
+        """The index of the last key at or before frame *t*, -1 before the
+        first: ``bisect_right`` on the key times, searched on the keys
+        themselves, so a read of a long curve costs log n, not a list of its
+        every time."""
+        lo, hi = 0, len(self.keys)
+        while lo < hi:
+            mid = (lo + hi) // 2
+            if t < self.keys[mid].time:
+                hi = mid
+            else:
+                lo = mid + 1
+        return lo - 1
+
     def _inside(self, t: float) -> float:
-        times = self.times()
-        i = bisect.bisect_right(times, t) - 1
+        i = self._key_before(t)
         if i >= len(self.keys) - 1:
             return self.keys[-1].value
         return self._span_value(max(i, 0), t)

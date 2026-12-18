@@ -315,7 +315,9 @@ class SceneExporterBase(LoggingMixin):
         the box's rich-text pipeline turns each one into a break.
         """
         error = self.LOG_COLORS["ERROR"]
-        muted = self.LOG_COLORS["DEBUG"]
+        # Secondary, but read before choosing a button: the log's own gray
+        # (DEBUG) is too faint on the box at this size.
+        muted = "#B4B4B4"
 
         def flat(text) -> str:
             # Whitespace collapsed: a newline inside a label or message is a

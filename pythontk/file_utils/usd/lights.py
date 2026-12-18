@@ -448,6 +448,27 @@ class UsdLightPass(HelpMixin, _UsdLightPassInternal):
         return statement
 
     @classmethod
+    def statements(cls, usd_path: str) -> Dict[str, Dict[str, Any]]:
+        """``{prim path: statement}`` of every light the USD at *usd_path*
+        holds, whoever wrote it (:meth:`statement_of`). A host's importer reads
+        a light by its own convention; with this, a host lands the light the
+        file states. A light of no type a statement has (a dome, a mesh light)
+        is left out.
+
+        Raises:
+            RuntimeError: ``pxr`` does not import, or cannot read the file.
+        """
+        from pythontk.file_utils.usd.layers import UsdLayers
+
+        UsdLayers.resolve()
+        from pxr import Usd, UsdGeom
+
+        stage = Usd.Stage.Open(str(usd_path))
+        mpu = UsdGeom.GetStageMetersPerUnit(stage)
+        read = ((str(p.GetPath()), cls.statement_of(p, mpu)) for p in stage.Traverse())
+        return {path: statement for path, statement in read if statement}
+
+    @classmethod
     def apply(cls, usd_path: str, entries: Iterable[Mapping[str, Any]]) -> List[str]:
         """Make each light of the USD layer at *usd_path* the light its entry
         states, in place (saved), and return what it reports.

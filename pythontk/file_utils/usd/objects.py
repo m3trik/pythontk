@@ -6,10 +6,11 @@ An application's object with a mesh (a light, a camera) is one node there, in it
 in a GLB. In USD it is one prim only while nothing hangs under it: USD keeps geometry at
 the leaves, so an object with children is written as an ``Xform`` that holds its data as a
 prim of its own beside them, and an importer, which takes each prim for an object, makes
-two of it: an empty one and its mesh. These keep it one object.
+two of it: an empty one and its mesh. An object whose data is several curves (a rig's
+control drawn by more than one) is one prim per curve beside its children, so it arrives
+as one object per curve. These keep it one object.
 """
 
-import os
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Tuple
 
 from pythontk.core_utils.help_mixin import HelpMixin
@@ -44,23 +45,65 @@ class _UsdObjectsInternal:
         return bool(attr) and UsdGeom.Tokens.invisible in [attr.Get(), *map(attr.Get, attr.GetTimeSamples())]
 
     @classmethod
-    def _pairs(cls, stage: Any, hidden: bool, kind: str = "Xform") -> List[Tuple[Any, Any]]:
-        """``(object, data)`` of each object *stage* states in two prims (:meth:`UsdObjects.mark`), the object a
-        *kind*, that may be read as one: the data stands where its object does, which holds no other's, and (but for
-        *hidden*) hides only with it."""
+    def _pairs(cls, stage: Any, hidden: bool, kind: str = "Xform") -> List[Tuple[Any, List[Any]]]:
+        """``(object, [data, ...])`` of each object *stage* states apart from its data (:meth:`UsdObjects.mark`), the
+        object a *kind*, that may be read as one prim: the data stands where its object does and (but for *hidden*)
+        hides only with it; several are curves one prim states whole (:meth:`_curves_as_one`), none hiding."""
         found = {}
         for prim in stage.Traverse():
             if prim.GetCustomDataByKey(UsdObjects.DATA_KEY):
                 found.setdefault(prim.GetParent(), []).append(prim)
-        return [
-            (parent, data[0])
-            for parent, data in found.items()
-            if len(data) == 1
-            and parent.GetTypeName() == kind
-            and cls._is_data(data[0])
-            and not cls._placed(data[0])
-            and (hidden or not cls._hides(data[0]))
-        ]
+        pairs = []
+        for parent, data in found.items():
+            if parent.GetTypeName() != kind or any(cls._placed(d) for d in data):
+                continue
+            if len(data) == 1:
+                if cls._is_data(data[0]) and (hidden or not cls._hides(data[0])):
+                    pairs.append((parent, data))
+            elif not any(cls._hides(d) for d in data) and cls._curves_as_one(data) is not None:
+                pairs.append((parent, data))
+        return pairs
+
+    @staticmethod
+    def _curves_as_one(curves: List[Any]) -> Optional[Dict[str, Any]]:
+        """The values one prim of *curves*' type states them all with, by name: each array end to end, their extents
+        one box. USD's curves hold any number in one prim, every array per curve or per point but a constant
+        primvar's, so this is the one prim a writer that writes one per shape would have written. None where one prim
+        cannot: they differ in type, in what they state or in what they bind (a material), hold anything, change over time, index a primvar, or
+        differ in a value stated once for all (a basis, a constant width)."""
+        from pxr import UsdGeom
+
+        def stated(curve):
+            """What *curve* states besides its values: its type, schemas and attributes, and what it binds."""
+            return (
+                curve.GetTypeName(),
+                sorted(curve.GetPrimTypeInfo().GetAppliedAPISchemas()),
+                sorted(a.GetName() for a in curve.GetAuthoredAttributes()),
+                sorted((r.GetName(), [str(t) for t in r.GetTargets()]) for r in curve.GetAuthoredRelationships()),
+            )
+
+        first = curves[0]
+        names = sorted(a.GetName() for a in first.GetAuthoredAttributes())
+        if not all(c.IsA(UsdGeom.Curves) and not c.GetAllChildren() and stated(c) == stated(first) for c in curves):
+            return None
+        values = {}
+        for name in names:
+            attrs = [c.GetAttribute(name) for c in curves]
+            if name.endswith(":indices") or any(a.GetNumTimeSamples() for a in attrs):
+                return None
+            got = [a.Get() for a in attrs]
+            if name == UsdGeom.Tokens.extent:
+                if all(e is not None and len(e) == 2 for e in got):
+                    low = [min(e[0][k] for e in got) for k in range(3)]
+                    high = [max(e[1][k] for e in got) for k in range(3)]
+                    values[name] = type(got[0])([type(got[0][0])(*low), type(got[0][1])(*high)])
+                continue
+            each = hasattr(got[0], "__len__") and not isinstance(got[0], str)
+            if each and attrs[0].GetMetadata("interpolation") != UsdGeom.Tokens.constant:
+                values[name] = type(got[0])([v for value in got for v in value])
+            elif any(list(v) != list(got[0]) if each else v != got[0] for v in got[1:]):
+                return None
+        return values
 
     @classmethod
     def _data_at(cls, stage: Any, path: str) -> Optional[Any]:
@@ -225,12 +268,13 @@ class UsdObjects(HelpMixin, _UsdObjectsInternal):
     @classmethod
     def pairs(cls, usd_path: str, hidden: bool = False) -> Dict[str, str]:
         """``{object's prim: its data's}`` of each object the stage at *usd_path* states in two prims (:meth:`mark`) and
-        :meth:`joined`, asked as this is, makes one: what the file states at the second is at the first there."""
+        :meth:`joined`, asked as this is, makes one: what the file states at the second is at the first there. An
+        object whose curves it joins is not named: no one prim of the file is its data."""
         UsdLayers.resolve()
         from pxr import Usd
 
         stage = Usd.Stage.Open(str(usd_path))
-        return {str(a.GetPath()): str(b.GetPath()) for a, b in cls._pairs(stage, hidden)}
+        return {str(a.GetPath()): str(b[0].GetPath()) for a, b in cls._pairs(stage, hidden) if len(b) == 1}
 
     @classmethod
     def skel_pairs(cls, usd_path: str) -> Dict[str, str]:
@@ -243,14 +287,19 @@ class UsdObjects(HelpMixin, _UsdObjectsInternal):
         from pxr import Usd
 
         stage = Usd.Stage.Open(str(usd_path))
-        return {str(a.GetPath()): str(b.GetPath()) for a, b in cls._pairs(stage, False, "SkelRoot")}
+        return {str(a.GetPath()): str(b[0].GetPath()) for a, b in cls._pairs(stage, False, "SkelRoot") if len(b) == 1}
 
     @classmethod
     def joined(cls, usd_path: str, dst: Optional[str] = None, hidden: bool = False) -> Optional[str]:
-        """A layer that reads as the stage at *usd_path* (a package too) with each object it states in two prims as the
-        one it is, for a host's import: the data at its object's path, with the object's children under it. Such a prim
-        is no valid asset, and both hosts' importers read it as their own object with children (measured: a mesh, a
-        light and a camera, their keys too), so this is made for the read and never delivered.
+        """A layer that reads as the stage at *usd_path* (a package too) with each object it states apart from its data
+        as the one it is, for a host's import: the data at its object's path, with the object's children under it. Such
+        a prim is no valid asset, and both hosts' importers read it as their own object with children (measured: a mesh,
+        a light and a camera, their keys too), so this is made for the read and never delivered.
+
+        An object whose data is several curves of one kind is read as one prim holding them all, as USD's curves may
+        (:meth:`_curves_as_one`): measured on both hosts' importers, each lands such a prim as the one object its own
+        writer wrote, its curves held by one curves object or by one transform over a shape per curve. Several that one
+        prim cannot state stay apart.
 
         Written over the file with USD's own composition (a root layer that names the file as its sublayer), so it
         holds the joined prims' data alone and every other value, and each texture's path, is the file's own.
@@ -271,20 +320,22 @@ class UsdObjects(HelpMixin, _UsdObjectsInternal):
             The layer's path, or None when the stage states no such object (import the file as it is).
         """
         UsdLayers.resolve()
-        from pxr import Sdf, Usd
-        from pxr import UsdUtils as PxrUsdUtils
+        from pxr import Usd
 
         source = Usd.Stage.Open(str(usd_path))
-        pairs = [(a.GetPath(), b.GetPath()) for a, b in cls._pairs(source, hidden)]
+        pairs = [(a.GetPath(), [d.GetPath() for d in b]) for a, b in cls._pairs(source, hidden)]
         if not pairs:
             return None
         dst = dst or TempArtifacts("usd_joined", policy="session").path(extension=".usdc")
-        layer = Sdf.Layer.CreateNew(str(dst))
-        PxrUsdUtils.CopyLayerMetadata(source.GetRootLayer(), layer, skipSublayers=True)
-        layer.subLayerPaths.append(os.path.abspath(str(usd_path)).replace("\\", "/"))
+        layer = _UsdLayersInternal._over(source, usd_path, dst)
         stage = Usd.Stage.Open(layer)
-        for path, data_path in pairs:
-            cls._state(source.GetPrimAtPath(data_path), stage.OverridePrim(path))
-            stage.GetPrimAtPath(data_path).SetActive(False)
+        for path, data_paths in pairs:
+            data = [source.GetPrimAtPath(p) for p in data_paths]
+            prim = stage.OverridePrim(path)
+            cls._state(data[0], prim)
+            for name, value in (cls._curves_as_one(data) if len(data) > 1 else {}).items():
+                prim.GetAttribute(name).Set(value)
+            for data_path in data_paths:
+                stage.GetPrimAtPath(data_path).SetActive(False)
         layer.Save()
         return str(dst)

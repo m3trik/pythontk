@@ -1979,7 +1979,7 @@ class TestEngineDoor(unittest.TestCase):
     def setUpClass(cls):
         TestStage.setUpClass()
         cls.out = TestStage.out
-        cls.fbx = ptk.MeshConvert.gltf_to_fbx(TestStage.glb, os.path.join(cls.out, "scene.fbx"), records=True, manifest=False)
+        cls.fbx = ptk.MeshConvert.gltf_to_fbx(TestStage.glb, os.path.join(cls.out, "scene.fbx"), records=True)
 
     @classmethod
     def tearDownClass(cls):
@@ -2003,7 +2003,7 @@ class TestEngineDoor(unittest.TestCase):
             self.assertIn(uri.lower(), embedded)
 
     def test_without_records_nothing_is_carried(self):
-        plain = ptk.MeshConvert.gltf_to_fbx(TestStage.glb, os.path.join(self.out, "plain.fbx"), manifest=False)
+        plain = ptk.MeshConvert.gltf_to_fbx(TestStage.glb, os.path.join(self.out, "plain.fbx"))
         self.assertEqual(ptk.FbxMedia.records(plain, ["materials"]), {})
 
 

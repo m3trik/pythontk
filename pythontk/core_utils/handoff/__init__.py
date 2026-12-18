@@ -5,8 +5,11 @@
 One family, formerly five flat ``core_utils`` modules:
 
 * :mod:`.app_handoff` -- the Template-Method / Strategy bridge: ``HandoffBridge``,
-  ``HandoffRequest``, ``Payload``, the ``Deliverer`` strategies (launch, run) and
-  the carrier vocabulary (``CARRIER_*``, ``RIG_MODES``).
+  ``HandoffRequest``, ``Payload``, the ``Deliverer`` strategy and the carrier
+  vocabulary (``CARRIER_*``, ``RIG_MODES``).
+* :mod:`.script_launch` -- the bridge whose delivery is a script: ``ScriptLaunchSpec``,
+  ``ScriptLaunchBridge`` and its two deliverers (launch the app on a rendered
+  script, or run one and wait for what it writes).
 * :mod:`.script_template` -- ``ScriptTemplate``: on-disk templates with ``__KEY__``
   slots and their declared modes (``SEND_TO`` / ``SAVE_AS`` / ``ROUND_TRIP``).
 * :mod:`.script_run` -- ``ScriptRunner`` / ``ScriptRunResult`` / ``ProgressRelay``:

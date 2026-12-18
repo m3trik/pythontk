@@ -49,7 +49,7 @@ from typing import (
 )
 
 from pythontk.file_utils.mesh_convert._take_setups import Take, TakeSetups
-from pythontk.math_utils.key_curve import KeyCurve
+from pythontk.math_utils.key_curve import CurveKey, KeyCurve
 
 #: The 23-byte magic every binary FBX starts with.
 FBX_MAGIC = b"Kaydara FBX Binary  \x00\x1a\x00"
@@ -1399,6 +1399,16 @@ class FbxFile(_FbxFileInternal):
             )
         return found
 
+    def creator(self) -> str:
+        """The program that wrote the file, as its header names it (``Creator``); ``""``
+        where it names none."""
+        header = (self.section("FBXHeaderExtension") or {}).get("children", ())
+        for row in (*header, self.section("Creator") or {}):
+            if row.get("name") == "Creator" and row.get("props"):
+                said = row["props"][0]
+                return said if isinstance(said, str) else bytes(said).decode("utf-8", "replace")
+        return ""
+
     def meters_per_unit(self) -> float:
         """The file's length unit in meters: its ``UnitScaleFactor`` is
         centimeters per unit, 1 where it states none."""
@@ -1459,6 +1469,42 @@ class FbxFile(_FbxFileInternal):
             if len(film) == 2 and film[b"FilmHeight"]:
                 found[holds[record["props"][0]]] = film[b"FilmWidth"] / film[b"FilmHeight"]
         return found
+
+    #: A skin's ``SkinningType`` by the word UsdSkel has for it, so one reader
+    #: asks an FBX and a USD (``UsdLayers.skinning_methods``) alike; the last is
+    #: Maya's per-vertex blend of the two, which UsdSkel has no word for.
+    SKINNING_TYPES = {
+        "Rigid": "classicLinear",
+        "Linear": "classicLinear",
+        "DualQuaternion": "dualQuaternion",
+        "Blend": "weightBlended",
+    }
+
+    def skinning_methods(self) -> Dict[str, str]:
+        """``{Model name: method}`` of each mesh whose skin states how it
+        deforms, a method one of :attr:`SKINNING_TYPES`' words. A name more
+        than one Model carries is spelled ``name#uid``, as :meth:`take_keys`
+        spells it. A host whose importer binds a skin and never reads the
+        method deforms it linearly whatever the file says."""
+        models = self._model_names()
+        repeats = Counter(models.values())
+        stated: Dict[Any, str] = {}
+        for record in self.iter_objects():
+            props = record["props"]
+            if record["name"] != "Deformer" or len(props) < 3 or props[2] != b"Skin":
+                continue
+            for child in record["children"]:
+                if child["name"] == "SkinningType" and child["props"]:
+                    word = bytes(child["props"][0]).decode("ascii", "replace")
+                    if word in self.SKINNING_TYPES:
+                        stated[props[0]] = self.SKINNING_TYPES[word]
+        links = [(c, p) for kind, c, p, _ in self.connections() if kind == "OO"]
+        meshes = {parent: stated[child] for child, parent in links if child in stated}
+        return {
+            f"{models[parent]}#{parent}" if repeats[models[parent]] > 1 else models[parent]: meshes[child]
+            for child, parent in links
+            if child in meshes and parent in models
+        }
 
     def user_properties(
         self, name: str, kind: str = "Model", named: bool = False, paths: bool = False
@@ -1695,6 +1741,140 @@ class FbxFile(_FbxFileInternal):
         _FbxFileInternal._CUBIC: "smooth",
     }
 
+    @classmethod
+    def key_interpolations(cls, arrays: Mapping[str, Any]) -> List[str]:
+        """How each key of one curve plays the span after it, in
+        :attr:`KEY_INTERPOLATIONS`' words: a run of keys that shares one
+        attribute states it for each.
+
+        Parameters:
+            arrays: The curve's :attr:`CURVE_ARRAYS`.
+
+        Raises:
+            ValueError: The curve has a different number of times and values.
+        """
+        return cls._interpolations_of(cls._key_curve(arrays))
+
+    @classmethod
+    def _interpolations_of(cls, curve: _FbxCurve) -> List[str]:
+        """:meth:`key_interpolations` of a parsed *curve*."""
+        return [
+            cls.KEY_INTERPOLATIONS.get(cls._key_attr(curve, i)[0] & cls._INTERPOLATION, "linear")
+            for i in range(len(curve.times))
+        ]
+
+    #: An ``AnimationCurve``'s ``Pre-Extrapolation`` / ``Post-Extrapolation``
+    #: ``Type`` (the FBX SDK's ``EExtrapolationType``) -> the
+    #: :class:`KeyCurve` infinity it plays: constant, repetition, relative
+    #: repetition, mirror repetition, keep slope.
+    EXTRAPOLATIONS = {
+        "C": "constant",
+        "R": "cycle",
+        "A": "cycle_offset",
+        "M": "oscillate",
+        "K": "linear",
+    }
+
+    @classmethod
+    def infinities(cls, arrays: Mapping[str, Any]) -> Tuple[str, str]:
+        """``(pre, post)``: the :class:`KeyCurve` infinities a curve's
+        ``Pre-Extrapolation`` / ``Post-Extrapolation`` ``Type`` states (a
+        letter of :attr:`EXTRAPOLATIONS`: a str, bytes or its character code;
+        ``constant`` where it states none), read without the curve.
+
+        Parameters:
+            arrays: The curve's arrays, as :meth:`key_curve` takes them.
+        """
+
+        def side(name: str) -> str:
+            kind = arrays.get(f"{name}-Extrapolation")
+            if isinstance(kind, int):
+                kind = chr(kind)
+            elif isinstance(kind, (bytes, bytearray)):
+                kind = bytes(kind).decode("ascii", "replace")
+            return cls.EXTRAPOLATIONS.get(str(kind or "C")[:1].upper(), "constant")
+
+        return side("Pre"), side("Post")
+
+    @classmethod
+    def key_curve(
+        cls,
+        arrays: Mapping[str, Any],
+        prop: str = "",
+        fps: float = 30.0,
+        ticks: float = _FbxFileInternal.TICKS_PER_SECOND,
+        offset: float = 0.0,
+    ) -> KeyCurve:
+        """One curve as the :class:`KeyCurve` it states, on a reader's frames.
+
+        Each key keeps its time, its value and the span after it: a step (to
+        the next key's value, where the file says so), a line or a cubic. A
+        cubic's handles are its slopes, computed as Maya's importer computes an
+        auto key's (:meth:`take_samplers` plays the same curve), a weight's
+        fraction of the span out (a third where unweighted); the ends repeat
+        as the file's extrapolation says. An end key's outer handle is its
+        slope a third of its one span out.
+
+        Parameters:
+            arrays: The curve's :attr:`CURVE_ARRAYS`, and its
+                ``Pre-Extrapolation`` / ``Post-Extrapolation`` ``Type`` where it
+                states one (a letter of :attr:`EXTRAPOLATIONS`: a str, bytes or
+                its character code).
+            prop: The property it keys, as :meth:`sampled_keys` takes it.
+            fps: The reader's frames per second.
+            ticks: The file's ticks per second.
+            offset: Frames added to every key time (where the reader starts).
+
+        Returns:
+            The curve in the file's values; weighted where any key states a
+            weight.
+
+        Raises:
+            ValueError: The curve has a different number of times and values.
+        """
+        curve = cls._key_curve(arrays, cls._clamp_threshold(prop))
+        scale = cls.TICKS_PER_SECOND / ticks
+        if scale != 1.0:  # the slopes are per second of the ticks the reader counts in
+            curve = curve._replace(times=[round(t * scale) for t in curve.times])
+        frame = cls.TICKS_PER_SECOND / fps
+        frames = [t / frame + offset for t in curve.times]
+        last = len(frames) - 1
+        spans = [b - a for a, b in zip(frames, frames[1:])]
+        weights = cls._WEIGHTED_RIGHT | cls._WEIGHTED_NEXT_LEFT
+        keys: List[CurveKey] = []
+        for i, (time, value) in enumerate(zip(frames, curve.values)):
+            flags, data = cls._key_attr(curve, i)
+            mode = flags & cls._INTERPOLATION
+            # Slopes per frame; each side a weight's fraction of its span out.
+            out_slope, in_slope = cls._out_slope(curve, i) / fps, cls._in_slope(curve, i) / fps
+            after = spans[i] if i < last else (spans[-1] if spans else 1.0)
+            before = spans[i - 1] if i > 0 else (spans[0] if spans else 1.0)
+            right = cls._weights(flags, data)[0] if i < last else 1.0 / 3.0
+            left = cls._weights(*cls._key_attr(curve, i - 1))[1] if i > 0 else 1.0 / 3.0
+            if mode == cls._CONSTANT:
+                shape = "stepnext" if flags & cls._CONSTANT_NEXT else "step"
+            else:
+                shape = "bezier" if mode == cls._CUBIC else "linear"
+            keys.append(
+                CurveKey(
+                    time,
+                    value,
+                    in_handle=(-left * before, -in_slope * left * before),
+                    out_handle=(right * after, out_slope * right * after),
+                    interpolation=shape,
+                    broken=bool(flags & cls._TANGENT_BREAK)
+                    or abs(in_slope - out_slope) > 1e-6 * max(1.0, abs(in_slope), abs(out_slope)),
+                )
+            )
+
+        pre, post = cls.infinities(arrays)
+        return KeyCurve(
+            keys,
+            weighted=any(cls._key_attr(curve, i)[0] & weights for i in range(len(frames))),
+            pre_infinity=pre,
+            post_infinity=post,
+        )
+
     def take_keys(
         self,
         properties: Collection[str] = (),
@@ -1733,15 +1913,10 @@ class FbxFile(_FbxFileInternal):
         return {
             take: {
                 key: [
-                    [
-                        time,
-                        value,
-                        self.KEY_INTERPOLATIONS.get(
-                            self._key_attr(curve, i)[0] & self._INTERPOLATION,
-                            "linear",
-                        ),
-                    ]
-                    for i, (time, value) in enumerate(zip(curve.times, curve.values))
+                    [time, value, mode]
+                    for time, value, mode in zip(
+                        curve.times, curve.values, self._interpolations_of(curve)
+                    )
                 ]
                 for key, curve in channels.items()
             }

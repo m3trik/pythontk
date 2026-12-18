@@ -2,7 +2,10 @@
 # coding=utf-8
 """Extending ``MapFactory`` without touching core code.
 
-Three extension points:
+A target of your own (``TextureTarget``) and a packing only it reads (a packed
+``MapType``) are data, and need none of the code below: see section 0.
+
+Three extension points take code:
 
 1. **Map types** (``MapType``) — teach the taxonomy a new map so its files
    resolve by name and enter the inventory. Registered via
@@ -28,7 +31,11 @@ import os
 from typing import List, Optional
 
 from pythontk import ImgUtils
-from pythontk.core_utils.engines.textures.map_registry import MapRegistry, MapType
+from pythontk.core_utils.engines.textures.map_registry import (
+    MapRegistry,
+    MapType,
+    TextureTarget,
+)
 from pythontk.core_utils.engines.textures.map_factory import (
     MapFactory,
     MapConversion,
@@ -38,8 +45,29 @@ from pythontk.core_utils.engines.textures.map_factory import (
 
 
 # ---------------------------------------------------------------------------
-# 1. A custom workflow handler: pack Metallic (R), Roughness (G), AO (B),
-#    Height (A) for a hypothetical engine.
+# 0. A target and its packing, as data: ``channels`` is all the factory needs
+#    to write the packed map, and the target joins the presets:
+#    ``prepare_maps(source, **MapRegistry().resolve_config("Example Engine"))``.
+# ---------------------------------------------------------------------------
+MapRegistry().register(
+    MapType(
+        name="RMA",
+        aliases=["RoughMetalAO"],
+        is_packed=True,
+        config_key="rma_map",
+        channels={"R": "Roughness", "G": "Metallic", "B": "Ambient_Occlusion"},
+        replaces=["Roughness", "Metallic", "Ambient_Occlusion"],
+    )
+)
+MapRegistry().register_target(
+    TextureTarget("Example Engine", maps=("Base_Color", "RMA"), normal_type="DirectX")
+)
+
+
+# ---------------------------------------------------------------------------
+# 1. A custom workflow handler, for a packing with rules of its own: pack
+#    Metallic (R), Roughness (G), AO (B), Height (A, mid-gray where absent) for
+#    a hypothetical engine.
 # ---------------------------------------------------------------------------
 class SubstancePackedHandler(WorkflowHandler):
     """Packs M/R/AO/H when config requests ``substance_packed=True``."""

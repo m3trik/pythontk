@@ -94,6 +94,22 @@ class MathTest(BaseTestCase):
         self.assertEqual(MathUtils.connected_components(3, []), [0, 1, 2])
         self.assertEqual(MathUtils.connected_components(0, []), [])
 
+    def test_strongly_connected_finds_each_cycle_and_orders_sinks_first(self):
+        """A loop is one component; a vertex alone is its own; a component
+        comes before every component that reaches it; a deep chain does not
+        exhaust the stack (the walk is iterative)."""
+        found = MathUtils.strongly_connected(
+            [("a", "b"), ("b", "c"), ("c", "a"), ("c", "d"), ("d", "e"), ("e", "d"), ("f", "f")]
+        )
+        as_sets = [set(component) for component in found]
+        self.assertEqual(
+            sorted(as_sets, key=sorted), [{"a", "b", "c"}, {"d", "e"}, {"f"}]
+        )
+        self.assertLess(as_sets.index({"d", "e"}), as_sets.index({"a", "b", "c"}))
+        chain = [(i, i + 1) for i in range(5000)]
+        self.assertEqual(len(MathUtils.strongly_connected(chain)), 5001)
+        self.assertEqual(MathUtils.strongly_connected([]), [])
+
     def test_connected_components_matches_a_union_find_on_scattered_rows(self):
         """Pairs and triangles alike, against a plain union-find -- on a strip
         whose indices are shuffled, where member-only hooking crept a row a pass."""
@@ -1625,6 +1641,24 @@ class MathTest(BaseTestCase):
         self.assertEqual(keep, sorted(set(keep)))
         self.assertEqual(len(in_s), len(keep))
         self.assertEqual(len(out_s), len(keep))
+
+    def test_keyed_every_frame_tells_a_bake_from_an_authors_keys(self):
+        """A bake keys every frame it moves on (its still frames may be gone);
+        an author's keys move over a span longer than a frame, or stand apart:
+        a value held at sparse keys, a step's pair a frame apart."""
+        bake = ([1, 2, 3, 4, 5, 6], [0.0, 0.5, 1.2, 2.0, 2.5, 2.7])
+        self.assertTrue(MathUtils.keyed_every_frame(*bake))
+        held = ([1, 2, 3, 40, 41, 42], [0.0, 1.0, 2.0, 2.0, 3.0, 1.0])
+        self.assertTrue(MathUtils.keyed_every_frame(*held), "a still run between samples")
+        self.assertTrue(MathUtils.keyed_every_frame([1, 2, 3, 4], [2.0] * 4), "a held bake")
+        authored = ([1, 12, 13], [0.0, 4.0, 4.5])
+        self.assertFalse(MathUtils.keyed_every_frame(*authored))
+        sparse = ([10, 50, 90, 130], [1.0] * 4)
+        self.assertFalse(MathUtils.keyed_every_frame(*sparse), "one value held at an author's keys")
+        steps = ([10, 11, 50, 51, 90], [0.0, 1.0, 1.0, 0.0, 0.0])
+        self.assertFalse(MathUtils.keyed_every_frame(*steps), "a step's pair a frame apart")
+        self.assertFalse(MathUtils.keyed_every_frame([1, 5], [2.0, 2.0]), "two keys: an author's")
+        self.assertFalse(MathUtils.keyed_every_frame([3], [1.0]))
 
     def test_fit_spans_puts_back_the_keys_a_curve_was_sampled_from(self):
         """Each span between two kept samples is one cubic of its own: an ease,

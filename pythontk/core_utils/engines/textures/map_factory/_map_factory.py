@@ -60,6 +60,7 @@ from .handlers import (
     MaskMapHandler,
     MetallicSmoothnessHandler,
     OutputFallbackHandler,
+    PackedMapHandler,
     SeparateMetallicRoughnessHandler,
 )
 
@@ -124,6 +125,7 @@ class MapFactory(
         MRAOMapHandler,
         MaskMapHandler,
         MetallicSmoothnessHandler,
+        PackedMapHandler,
         OutputFallbackHandler,
         SeparateMetallicRoughnessHandler,
     ]
@@ -574,8 +576,9 @@ class MapFactory(
             if (existing.__module__, existing.__qualname__) == key:
                 cls._workflow_handlers[i] = handler_class
                 return
-        # Before the trailing fallback/default handlers.
-        cls._workflow_handlers.insert(-2, handler_class)
+        # Before the trailing generic handlers: the packing one, which leaves a
+        # map this one wrote alone, the fallback and the default.
+        cls._workflow_handlers.insert(-3, handler_class)
 
     @classmethod
     def register_conversion(cls, conversion: MapConversion):

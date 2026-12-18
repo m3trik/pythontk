@@ -1,9 +1,12 @@
+import logging
 import os
 import re
 from dataclasses import dataclass, field, asdict
-from typing import List, Dict, Mapping, Optional, Tuple, Any, Union
+from typing import Any, ClassVar, Dict, List, Mapping, Optional, Tuple, Union
 from pythontk.core_utils.singleton_mixin import SingletonMixin
 from pythontk.file_utils.tiled_path import TiledPath
+
+logger = logging.getLogger(__name__)
 
 
 class WF:
@@ -201,6 +204,44 @@ class MapType:
                     "but does not list them in `replaces` — the loose map a "
                     "channel duplicates must be retired when the packed map wins."
                 )
+
+
+@dataclass(frozen=True)
+class TextureTarget:
+    """What a texture set is made for, as data: the maps a target (an engine, a
+    renderer, a studio's own standard) reads, and how it wants them.
+
+    Registered (:meth:`MapRegistry.register_target`), it is offered and resolved
+    as the built-in targets are.
+
+    Parameters:
+        name: What a config's ``preset`` and an ``output_profile`` name it by.
+        maps: The map types it reads, packed ones included
+            (``("Base_Color", "ORM")``).
+        description: What a panel says of it.
+        normal_type: ``"OpenGL"`` or ``"DirectX"``: the green channel's sign.
+        output: The ``OutputTemplate`` its files are written by (container, bit
+            depth, budget); ``None`` for the default one.
+
+    Raises:
+        ValueError: *normal_type* is neither.
+    """
+
+    NORMAL_TYPES: ClassVar[Tuple[str, ...]] = ("OpenGL", "DirectX")
+
+    name: str
+    maps: Tuple[str, ...]
+    description: str = ""
+    normal_type: str = "OpenGL"
+    output: Optional[Any] = None
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "maps", tuple(self.maps))
+        if self.normal_type not in self.NORMAL_TYPES:
+            raise ValueError(
+                f"Target {self.name!r}: normal_type is {self.normal_type!r}, not "
+                f"{' or '.join(map(repr, self.NORMAL_TYPES))}."
+            )
 
 
 class MapRegistry(SingletonMixin):
@@ -1246,6 +1287,64 @@ class MapRegistry(SingletonMixin):
         self._invalidate_caches()
         return map_type
 
+    #: The targets registered beside the built-in ones
+    #: (:attr:`_workflow_settings`), by name; class state, as :attr:`_maps` is.
+    _targets: Dict[str, TextureTarget] = {}
+
+    def register_target(
+        self, target: TextureTarget, overwrite: bool = False
+    ) -> TextureTarget:
+        """Register a target of your own, offered and resolved as a built-in
+        one is: a preset (:meth:`resolve_config`), an output profile
+        (``OutputTemplates``) and the packings native to it
+        (:meth:`shares_workflow`).
+
+        A packing only it reads is registered first (:meth:`register`), as data
+        too: its ``channels`` are all ``MapFactory`` needs to write it.
+        Process-wide and idempotent, as :meth:`register` is.
+
+        Parameters:
+            target: The target.
+            overwrite: Replace a registered one of its name that differs.
+
+        Returns:
+            TextureTarget: The registered target.
+
+        Raises:
+            TypeError: *target* is not a :class:`TextureTarget`.
+            ValueError: It reads a map no type is registered for, its name is a
+                built-in target's, or one that differs has it and *overwrite*
+                is False.
+        """
+        if not isinstance(target, TextureTarget):
+            raise TypeError(f"Expected a TextureTarget, got {type(target).__name__!r}")
+        unknown = [name for name in target.maps if name not in self._maps]
+        if unknown:
+            raise ValueError(
+                f"Target {target.name!r} reads maps no type is registered for: "
+                f"{', '.join(unknown)}."
+            )
+        if target.name in self._workflow_settings:
+            raise ValueError(f"{target.name!r} is a built-in target's name.")
+        if not overwrite and self._targets.get(target.name, target) != target:
+            raise ValueError(
+                f"Target {target.name!r} is already registered with a different "
+                "definition. Pass overwrite=True to replace it."
+            )
+        self._targets[target.name] = target
+        return target
+
+    def target(self, name: Optional[str]) -> Optional[TextureTarget]:
+        """The registered target *name*; ``None`` for a built-in or unknown one."""
+        return self._targets.get(name)
+
+    def workflows_of(self, entry: MapType) -> List[str]:
+        """Every target that reads *entry*: the built-in ones its declaration
+        names (:attr:`MapType.workflows`), and each registered one naming it."""
+        return [name for name in entry.workflows if name not in self._targets] + [
+            target.name for target in self._targets.values() if entry.name in target.maps
+        ]
+
     def _get_sorted_candidates(self):
         """Return the pre-computed sorted alias→map_name list."""
         if self._sorted_candidates is None:
@@ -1834,30 +1933,41 @@ class MapRegistry(SingletonMixin):
         entry, against = self.get(name), self.get(other)
         if entry is None or against is None:
             return None
-        if not entry.workflows or not against.workflows:
+        own, other_own = self.workflows_of(entry), self.workflows_of(against)
+        if not own or not other_own:
             return None
-        return bool(set(entry.workflows) & set(against.workflows))
+        return bool(set(own) & set(other_own))
 
     def get_workflow_presets(self) -> Dict[str, Dict[str, Any]]:
-        """Generate the workflow presets dictionary."""
+        """Generate the workflow presets dictionary: the built-in targets, then
+        the registered ones (:meth:`register_target`)."""
         presets = {}
 
-        for workflow_name, settings in self._workflow_settings.items():
+        declared = dict(self._workflow_settings)
+        for target in self._targets.values():
+            declared[target.name] = {
+                "description": target.description,
+                "normal_type": target.normal_type,
+            }
+        for workflow_name, settings in declared.items():
             # Create preset with defaults
             preset = _WorkflowPreset(**settings)
+            registered = {}  # a registered packing's own flag, no field of it
 
             # Enable the flag for every map this workflow uses. config_key is
             # the SSoT for the flag gating a packed map (e.g. MSAO ->
             # "mask_map"); loose maps fall back to name inference.
             for m in self._maps.values():
-                if workflow_name in m.workflows:
+                if workflow_name in self.workflows_of(m):
                     key = m.config_key or m.name.lower()
                     if hasattr(preset, key):
                         setattr(preset, key, True)
                     elif hasattr(preset, f"{key}_map"):
                         setattr(preset, f"{key}_map", True)
+                    elif m.is_packed:
+                        registered[key] = True
 
-            presets[workflow_name] = preset.to_dict()
+            presets[workflow_name] = {**preset.to_dict(), **registered}
 
         return presets
 
@@ -1957,7 +2067,7 @@ class MapRegistry(SingletonMixin):
                 level = 1
             else:
                 level = 0
-            return (-level, -len(m.workflows), index)
+            return (-level, -len(self.workflows_of(m)), index)
 
         packed = [
             (i, name) for i, (name, m) in enumerate(self._maps.items()) if m.is_packed
@@ -2169,7 +2279,8 @@ class MapRegistry(SingletonMixin):
         """Resolve configuration from presets, dicts, and kwargs.
 
         Args:
-            config: Configuration preset name (str) or dictionary.
+            config: Configuration preset name (str) or dictionary. A name no
+                preset has adds nothing and is warned about.
             **kwargs: Configuration overrides.
 
         Returns:
@@ -2178,15 +2289,18 @@ class MapRegistry(SingletonMixin):
         cfg = {}
         presets = self.get_workflow_presets()
 
-        if isinstance(config, str):
-            if config in presets:
-                cfg = presets[config].copy()
-        elif isinstance(config, dict):
-            # Check for preset inheritance
-            preset_name = config.get("preset")
-            if preset_name and preset_name in presets:
-                cfg = presets[preset_name].copy()
+        # A preset by name, alone or inherited by a dict.
+        name = config.get("preset") if isinstance(config, dict) else config
+        if isinstance(name, str) and name in presets:
+            cfg = presets[name].copy()
+        elif name and isinstance(name, str):
+            logger.warning(
+                "Unknown texture preset %r: nothing of it is applied. Known presets: %s.",
+                name,
+                ", ".join(presets),
+            )
 
+        if isinstance(config, dict):
             # Apply overrides from dict. "preset" is consumed above — it is
             # not itself a config option and must not leak into the result.
             overrides = {

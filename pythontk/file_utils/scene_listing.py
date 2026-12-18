@@ -20,6 +20,8 @@ import os
 from fnmatch import fnmatchcase
 from typing import Iterable, List, NamedTuple, Optional, Sequence
 
+from pythontk.file_utils._file_utils import FileUtils
+from pythontk.file_utils.bake_cache import BakeCache
 from pythontk.file_utils.workspace import Workspace
 from pythontk.str_utils._str_utils import StrUtils
 
@@ -105,6 +107,19 @@ class SceneListing:
         except Exception:  # noqa: BLE001 - an unreadable workspace.mel
             rule = None
         return rule if rule and not os.path.isabs(rule) else "scenes"
+
+    @staticmethod
+    def _derived_folders(workspace: str) -> List[str]:
+        """Where *workspace* keeps the files made from its scenes, which a listing
+        never shows: the bakes its bridges keep (its :attr:`BakeCache.KIND` cache).
+        None with no workspace, or one whose ``workspace.mel`` cannot be read."""
+        if not workspace:
+            return []
+        try:
+            home = Workspace.load(workspace)
+        except Exception:  # noqa: BLE001 - an unreadable workspace.mel
+            return []
+        return [home.cache_dir(BakeCache.KIND)]
 
     @staticmethod
     def format_name(name: str, case_style: str = "None", suffix: str = "") -> str:
@@ -261,6 +276,42 @@ class SceneListing:
         the file system folds case."""
         return os.path.normcase(os.path.normpath(path)) if path else ""
 
+    @staticmethod
+    def _is_scene(path: str, derived: Sequence[str]) -> bool:
+        """False for a backup (:meth:`Workspace.is_backup`) and for a file in one
+        of the *derived* folders (:meth:`_derived_folders`): neither is a scene a
+        browser lists."""
+        return not (
+            Workspace.is_backup(path)
+            or any(FileUtils.is_under(path, folder) for folder in derived)
+        )
+
+    @classmethod
+    def _kept_by_naming(
+        cls,
+        paths: List[str],
+        workspace: str,
+        suffix: str,
+        pattern: str,
+        structure_suffix: str,
+    ) -> List[str]:
+        """The *paths* the Naming filters keep: a stem ending in *suffix*
+        (blank: no filter), a folder ending in the normalized structure
+        *pattern* (blank: no filter; ``{name}`` is the stem less
+        *structure_suffix*)."""
+        if suffix:
+            paths = [
+                p
+                for p in paths
+                if os.path.splitext(os.path.basename(p))[0].endswith(suffix)
+            ]
+        if pattern:
+            scenes = cls.scenes_folder(workspace)
+            paths = cls.filter_by_folder_structure(
+                paths, workspace, pattern, structure_suffix, scenes
+            )
+        return paths
+
     @classmethod
     def rows(
         cls,
@@ -287,28 +338,36 @@ class SceneListing:
         *foreign* scenes found (a row stands for its reference), once, labeled
         by its home workspace (``"<name> (<workspace>)"``, else ``"<name>
         (External)"``). Last, the *foreign* scenes of a checked foreign type
-        (*foreign_extensions* among *extensions*) not listed yet. Each label is
+        (*foreign_extensions* among *extensions*) not listed yet, kept by the
+        same Naming filters: a scene type native to one host is foreign to the
+        other, and one preset lists the same files on both. A backup
+        (:meth:`Workspace.is_backup`) or a bridge's bake (the project's
+        :attr:`BakeCache.KIND` cache) is never a row. Each label is
         :meth:`display_name`'s, less the extension and/or a trailing *suffix*.
 
         Returns:
             :class:`SceneListing.Rows`: ``(paths, labels, filtered)``.
         """
         files = list(files)
+        foreign = list(foreign)
         included = {e.lower() for e in extensions}
-        listing = [f for f in files if os.path.splitext(f)[1].lower() in included]
-        checked = len(listing)
-        if filter_suffix and suffix:
-            listing = [
-                f
-                for f in listing
-                if os.path.splitext(os.path.basename(f))[0].endswith(suffix)
-            ]
         pattern = cls.normalize_structure_pattern(structure)
-        if pattern:
-            listing = cls.filter_by_folder_structure(
-                listing, workspace, pattern, suffix, cls.scenes_folder(workspace)
-            )
-        filtered = checked - len(listing)
+        naming = dict(
+            workspace=workspace,
+            suffix=suffix if filter_suffix else "",
+            pattern=pattern,
+            structure_suffix=suffix,
+        )
+        derived = cls._derived_folders(workspace)
+
+        checked = [
+            f
+            for f in files
+            if os.path.splitext(f)[1].lower() in included
+            and cls._is_scene(f, derived)
+        ]
+        listing = cls._kept_by_naming(checked, **naming)
+        filtered = len(checked) - len(listing)
 
         listed = {cls._key(f) for f in files} | {cls._key(p) for p in foreign}
         external, seen = [], set()
@@ -321,13 +380,16 @@ class SceneListing:
 
         foreign_types = {e.lower() for e in foreign_extensions} & included
         if foreign_types:
-            existing = {cls._key(p) for p in listing}
-            listing += [
+            checked = [
                 p
                 for p in foreign
                 if os.path.splitext(p)[1].lower() in foreign_types
-                and cls._key(p) not in existing
+                and cls._is_scene(p, derived)
             ]
+            kept = cls._kept_by_naming(checked, **naming)
+            filtered += len(checked) - len(kept)
+            existing = {cls._key(p) for p in listing}
+            listing += [p for p in kept if cls._key(p) not in existing]
 
         hidden = suffix if hide_suffix else ""
         labels = []

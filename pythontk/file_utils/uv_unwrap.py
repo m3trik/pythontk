@@ -357,6 +357,7 @@ class UvUnwrap(HelpMixin, _UvUnwrapInternal):
                 executable=spec.install["executable"],
                 version=spec.install["version"],
                 sha256=spec.install["sha256"],
+                progress_callback=AppInstaller.progress_of(prompt),
             )
         except (RuntimeError, OSError, LookupError) as exc:
             if required:

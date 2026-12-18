@@ -448,10 +448,10 @@ class _ChannelPackingInternal:
                 continue
             map_type = cls.resolve_map_type(src)
             entry = registry.get(map_type) if map_type else None
-            if not entry or not entry.is_packed or not entry.workflows:
+            if not entry or not entry.is_packed or not registry.workflows_of(entry):
                 continue
             if workflow is not None:
-                if workflow not in entry.workflows:
+                if workflow not in registry.workflows_of(entry):
                     found[src] = map_type
             elif registry.shares_workflow(map_type, target) is False:
                 found[src] = map_type
@@ -533,8 +533,8 @@ class _ChannelPackingInternal:
                 "the conversion.",
                 os.path.basename(src),
                 map_type,
-                ", ".join(registry.get(map_type).workflows) or "unspecified",
-                ", ".join(registry.get("ORM").workflows),
+                ", ".join(registry.workflows_of(registry.get(map_type))) or "unspecified",
+                ", ".join(registry.workflows_of(registry.get("ORM"))),
             )
 
         for src, map_type in packed.items():  # one unpack per distinct map

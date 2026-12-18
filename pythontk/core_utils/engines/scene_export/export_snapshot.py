@@ -701,6 +701,12 @@ class ExportSnapshot:
         -- cleared for the write, kept whole in :attr:`scene_wide` --
         whatever the write names.
 
+        A hand-off leaves the scene as it found it: into a store that holds
+        nothing, every record it writes rides the write alone (the scene's
+        own copy, in :attr:`scene_wide`, is none), so the exporter's restore
+        clears them and removes the carrier made for them. One that holds a
+        record has its derived records refreshed, as a hand-off does.
+
         Returns:
             :attr:`written` -- key -> the text stored (``None`` = cleared).
         """
@@ -709,6 +715,7 @@ class ExportSnapshot:
             StoreWriteRefused,
         )
 
+        held_nothing = self.ctx.mode == ExportContext.HANDOFF and not store.values(Scope.DELIVERABLE)
         refused: Dict[str, List[str]] = {}
 
         def write(spec: RecordSpec, record: Optional[Record]) -> None:
@@ -771,6 +778,10 @@ class ExportSnapshot:
                 )
             self.noted.setdefault(keys[0], []).append(why)
         self._state_the_lighting(store)
+        if held_nothing:
+            for key, text in self.written.items():
+                if text is not None:
+                    self.scene_wide.setdefault(key, None)
         return self.written
 
     def _state_the_lighting(self, store) -> None:

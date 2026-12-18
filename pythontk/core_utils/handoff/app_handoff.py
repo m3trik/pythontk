@@ -27,13 +27,17 @@ launch-or-attach + RPC round-trip (a texturing app, a baker):
   branch in the skeleton: :meth:`~HandoffBridge.send` (``SEND_TO``, a detached launch),
   :meth:`~HandoffBridge.save_as` (``SAVE_AS``, a blocking run that keeps a native file
   of the target's format) and :meth:`~HandoffBridge.round_trip` (``ROUND_TRIP``, a
-  blocking run whose artifact :meth:`~HandoffBridge._ingest` folds back onto the
-  host's objects). The mode strings are declared once, in :mod:`.script_template`:
-  each template's ``BRIDGE_MODES`` names them on disk, so a local copy would be a
-  second dialect of a file format.
+  blocking run whose artifact the script's tool, else
+  :meth:`~HandoffBridge._ingest`, folds back onto the host's objects). The mode
+  strings are declared once, in :mod:`.script_template`: each script's ``# Mode:``
+  line names them on disk, so a local copy would be a second dialect of a file format.
 * **Data, not subclass attrs** -- per-app discovery is an :class:`AppSpec` dataclass;
   the script-launch deliverer is configured by a :class:`ScriptLaunchSpec` dataclass.
   A bridge declares *usage* as data and contributes only what truly differs.
+
+This module is the skeleton: the bridge, its deliverer seam, the request, the payload
+and the carrier vocabulary. The script-launch half (the spec, its two deliverers and
+:class:`~pythontk.ScriptLaunchBridge`) is :mod:`.script_launch`.
 
 This is the bottom-of-stack rule: no ``maya`` / ``bpy`` / ``PySide`` here. DCC bridges
 defer their ``import maya.cmds`` / ``import bpy`` into call bodies so the surface
@@ -44,7 +48,6 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass, field
-from pathlib import Path
 from typing import (
     Any,
     Callable,
@@ -58,11 +61,12 @@ from typing import (
 
 from pythontk.core_utils.app_launcher import AppLauncher
 from pythontk.core_utils.logging_mixin import LoggingMixin
-from pythontk.core_utils.handoff import script_template
+from pythontk.core_utils.handoff import script_template, script_tool
 from pythontk.core_utils.handoff.handoff_scope import HandoffScope
 from pythontk.file_utils.usd._usd import USD_EXTENSIONS
 
 if TYPE_CHECKING:  # import-time only: the runtime import is deferred into the body
+    from pythontk.core_utils.handoff.child_packages import ChildPackages
     from pythontk.file_utils.temp_artifacts import TempArtifacts
 
 # Re-export so callers get the canonical mode constants from one place.
@@ -78,7 +82,7 @@ CARRIER_PARAM = "CARRIER"
 #: once, and a bridge only declares the subset its TARGET can read
 #: (:attr:`HandoffBridge.carriers`). The DCC-side mixins turn a carrier into the
 #: matching export call; nothing here knows how either format is written.
-CARRIER_EXTENSIONS: Dict[str, str] = {"fbx": ".fbx", "usd": ".usd"}
+CARRIER_EXTENSIONS: Dict[str, str] = {"fbx": ".fbx", "usd": ".usd", "ma": ".ma"}
 #: The inverse, widened to every spelling a carrier's files come in (a ``.usda``
 #: / ``.usdc`` / ``.usdz`` payload is still the ``usd`` carrier) -- what a writer
 #: table is keyed on once a path exists (:meth:`HandoffBridge.carrier_of`).
@@ -93,11 +97,12 @@ CARRIER_BY_EXTENSION: Dict[str, str] = {
 #: every producer, and a bridge declares nothing -- every hand-off offers all four.
 RIG_MODE_PARAM = "RIG_MODE"
 #: In order, because the FIRST is what an undecided request gets (like
-#: :attr:`HandoffBridge.carriers`): ``auto`` bakes when the cheap driver probe
-#: fires, else imports raw; ``bake`` smart-bakes every driven channel to keys;
-#: ``rig`` extracts a RigGraph, plans it against the consumer's capability and
-#: bakes ONLY what the plan says (so it can never carry less than ``bake``);
-#: ``raw`` touches nothing. The engine is :mod:`pythontk.core_utils.engines.rig_graph`.
+#: :attr:`HandoffBridge.carriers`): ``auto`` and ``bake`` carry the motion the rig
+#: makes, as keys, and name its apparatus for the reader to drop; ``rig`` carries
+#: the rig as a RigGraph beside that same motion, so the reader builds what it can
+#: and keeps the keys of what it cannot (it never carries less than ``bake``);
+#: ``raw`` leaves the apparatus in too. The engine is
+#: :mod:`pythontk.core_utils.engines.rig_graph`.
 RIG_MODES: Tuple[str, ...] = ("auto", "bake", "rig", "raw")
 
 
@@ -287,6 +292,13 @@ class HandoffBridge(LoggingMixin):
     # panel can render the choice from the same tuple the engine enforces.
     carriers: Tuple[str, ...] = ("fbx",)
 
+    #: The toolkit the target's scripts run on, by its import name; ``None`` where
+    #: they run on the target alone. The sender brings it (:attr:`toolkit`).
+    target_package: Optional[str] = None
+    #: What a hand-off still does where that toolkit is absent, for the question a person
+    #: is asked (``ChildPackages.without``); "" where nothing goes on without it.
+    target_without: str = ""
+
     # Modes whose staged artifacts the run itself CONSUMES, so it may delete
     # them -- a blocking round trip that relocates its real output somewhere
     # durable. See :meth:`_scratch_policy`, which reads this; the panel-side
@@ -303,6 +315,25 @@ class HandoffBridge(LoggingMixin):
     def __init__(self, app_path: Optional[str] = None):
         super().__init__()
         self._app_path = app_path
+
+    # ------------------ The target's toolkit --------------------------------
+    @property
+    def toolkit(self) -> Optional["ChildPackages"]:
+        """The :attr:`target_package` and the pythontk it runs on: where they are,
+        whether a fetch would bring them, and the fetch. ``None`` without one."""
+        from pythontk.core_utils.handoff.child_packages import ChildPackages
+
+        return ChildPackages(self.target_package, without=self.target_without) if self.target_package else None
+
+    def toolkit_context(self, landing: Any) -> Dict[str, str]:
+        """The render context of a script that uses :attr:`toolkit`: ``TOOLKITS``, the
+        lines that let the target import it (:meth:`ScriptTemplate.import_text`); and
+        ``LANDING``, those lines and the text of *landing*, the file the scripts that
+        land a scene share. Such a script runs either way: *landing* does what the
+        target can alone where the toolkit is not to be found."""
+        lines = script_template.ScriptTemplate.import_text(self.toolkit.roots())
+        with open(landing, encoding="utf-8") as fh:
+            return {"TOOLKITS": lines, "LANDING": lines + fh.read()}
 
     # ------------------ Executable discovery (data-driven) ------------------
     @property
@@ -438,13 +469,21 @@ class HandoffBridge(LoggingMixin):
             )
             return None
 
+        # What shapes the payload and takes the result: the bridge alone, or the tool
+        # the script names. One it asks for and the bridge has not stops the run here.
+        try:
+            tool = self._tool(request)
+        except ValueError as error:
+            self.logger.error(str(error))
+            return None
+
         # Preflight lets the deliverer abort (bad mode, missing exe, missing project)
         # *before* the potentially expensive produce step.
         if not self._preflight(resolved, request):
             return None
 
         try:
-            payload = self._produce(resolved, request)
+            payload = tool.produce(resolved, request)
         except Exception as e:  # noqa: BLE001
             self.logger.error(f"Failed to produce the export payload: {e}")
             return None
@@ -457,7 +496,7 @@ class HandoffBridge(LoggingMixin):
 
         # The return leg. A one-way hand-off's default ingest is the identity, so
         # send-only bridges pay nothing for the step existing.
-        ingested = self._ingest(result, resolved, payload, request)
+        ingested = tool.land(result, resolved, payload, request)
         if ingested is not None:
             # The run completed end to end, so a scoped scratch has served its
             # purpose. HERE rather than in ``_ingest``: that hook is routinely
@@ -470,6 +509,16 @@ class HandoffBridge(LoggingMixin):
             if deliverer is not None and deliverer.consumes:
                 self._release_payload(payload.primary)
         return ingested
+
+    def _tool(self, request: HandoffRequest) -> "script_tool.ScriptTool":
+        """What shapes *request*'s payload and takes its result: the bridge alone
+        (:meth:`_produce`, :meth:`_ingest`). A bridge that runs scripts answers
+        with the tool the script names (``ScriptLaunchBridge.tool``).
+
+        Raises:
+            ValueError: The script asks for a tool the bridge has not.
+        """
+        return script_tool.PureScriptTool(self)
 
     def _deliverer_for(self, request: HandoffRequest) -> Optional[Deliverer]:
         """The strategy for *request*'s mode: :attr:`deliverers`, else :attr:`deliverer`."""
@@ -671,11 +720,21 @@ class HandoffBridge(LoggingMixin):
         "parent directory" is the unusable repo root. When the spec has no real
         ``__init__.py`` this looks one level in for the actual package and returns
         that directory instead.
+
+        A folder offers all it holds: a child that must not see the rest is given
+        the packages by name (:meth:`package_roots`).
         """
+        return list(dict.fromkeys(HandoffBridge.package_roots(*packages).values()))
+
+    @staticmethod
+    def package_roots(*packages: str) -> Dict[str, str]:
+        """``{package: the folder that holds it}`` for each of *packages* this
+        session can import (as :meth:`import_roots` finds them), for
+        :meth:`pythontk.ScriptTemplate.import_text`."""
         import os
         import importlib.util
 
-        roots: List[str] = []
+        roots: Dict[str, str] = {}
         for name in packages:
             try:
                 spec = importlib.util.find_spec(name)
@@ -693,8 +752,8 @@ class HandoffBridge(LoggingMixin):
                     if os.path.isfile(os.path.join(loc, name, "__init__.py")):
                         root = os.path.abspath(loc)
                         break
-            if root and root not in roots:
-                roots.append(root)
+            if root:
+                roots[name] = root
         return roots
 
     @staticmethod
@@ -816,6 +875,20 @@ class HandoffBridge(LoggingMixin):
         """
         return None
 
+    def export_set(self, objects: Optional[Sequence[Any]] = None) -> List[Any]:
+        """What a blocking run of *objects* carries, each as the send itself resolves
+        it: the whole scene where none are named ("save the scene as ..." means the
+        scene, not whatever is selected), else the ones named.
+
+        Public because a caller that holds one set across both legs of a round trip
+        (a tool that lands what it sent) must hold the list the send will make. A host
+        that cannot enumerate itself narrows to the selection, as :meth:`scope_objects`
+        does.
+        """
+        if objects is None:
+            objects = self._scene_objects()  # None -> the host selection
+        return self._resolve_objects(objects)
+
     def scope_objects(self, scope: str = HandoffScope.SELECTED) -> List[Any]:
         """The objects *scope* resolves to, through the host hooks.
 
@@ -884,632 +957,11 @@ class HandoffBridge(LoggingMixin):
         scaffolding, and return an enriched result dict -- or ``None`` to report a
         handled, already-logged failure.
 
-        Deliberately a hook rather than a Strategy: every real inbound leg is
-        irreducibly host-specific, so there is no shared algorithm to inject and a
-        strategy object would be indirection with a single implementation each.
+        The hook of a bridge whose return leg is its own. A return leg that
+        belongs to one script is that script's tool instead
+        (:class:`~pythontk.ScriptTool`, named in the script's header): the bridge
+        then holds no word of it. Decided 2026-12-17, in place of "a hook, never a
+        strategy": one bridge held a whole tool's send and return, by its script's
+        name.
         """
         return result
-
-
-# ------------------------------------------------- script-launch deliverer + spec
-@dataclass(frozen=True)
-class ScriptLaunchSpec:
-    """Declarative config for the render-a-script-then-launch-a-fresh-app deliverer.
-
-    *launch_args* maps the rendered script's path to the argv that makes the target
-    run it on startup (e.g. ``lambda s: ["--python", s]``). ``None`` = the target is
-    a Python interpreter (``mayapy``), run as ``python script.py`` would with the path
-    off its command line (:meth:`pythontk.AppLauncher.python_args_via_env`). The child
-    env always carries the path in :attr:`pythontk.AppLauncher.PYTHON_ARGV_VAR` too,
-    so a target that decodes its command line in the ANSI code page (``maya.exe``)
-    can read it from there instead: ``lambda s: ["-command", mel_reading_the_env]``.
-    """
-
-    app: AppSpec
-    template_dir: Path
-    launch_args: Optional[Callable[[str], Sequence[str]]] = None
-    template_extension: str = ".py"
-    modes: Tuple[str, ...] = (SEND_TO,)
-    payload_prefix: str = "handoff"
-    # Seconds a BLOCKING run (:class:`ScriptRunDeliverer`) may take before the child is
-    # killed; ``None`` = no limit. Ignored by the detached launch deliverer.
-    timeout: Optional[float] = 600
-    # Optional launch-time child-env factory (``None`` = inherit this process's env).
-    # A callable, not a dict: the env must reflect launch-time state, and the spec is
-    # built at import time. Bridges use it to keep source-app-private vars (e.g. an
-    # ``OCIO`` pointing inside the source install -- see ``AppLauncher.handoff_env``)
-    # from leaking into the target app.
-    launch_env: Optional[Callable[[], Optional[Dict[str, str]]]] = None
-
-
-class ScriptLaunchDeliverer(Deliverer):
-    """Render a template, write it next to the payload, launch a **fresh** app on it.
-
-    Shared by Maya / Blender / RizomUV bridges: validate the requested mode against
-    the template's declared modes, render the ``templates/<stem>`` file with the
-    payload path + the bridge's :meth:`render_context` substituted, write it to a temp
-    script beside the payload, and launch a **fresh** detached instance of the target
-    app pointed at that script (never attach to a running session -- the ecosystem
-    session-safety rule).
-    """
-
-    def __init__(self, spec: ScriptLaunchSpec):
-        self.spec = spec
-
-    def _template_path(self, template: str) -> Path:
-        return (
-            Path(self.spec.template_dir) / f"{template}{self.spec.template_extension}"
-        )
-
-    def _exe(self, bridge: HandoffBridge) -> Optional[str]:
-        """The executable this deliverer runs (the interactive one)."""
-        return bridge.app_path
-
-    def _env(self, bridge: HandoffBridge) -> Optional[Dict[str, str]]:
-        """The child env from the spec hook; ``None`` = inherit this process's.
-
-        Sanitizing the child env is best-effort by contract: a failing hook must never
-        cost the user the hand-off -- degrade to the inherited env.
-        """
-        if self.spec.launch_env is None:
-            return None
-        try:
-            return self.spec.launch_env()
-        except Exception:
-            bridge.logger.warning(
-                "launch_env hook failed; running with the inherited environment.",
-                exc_info=True,
-            )
-            return None
-
-    # When False (the launch route), an UNANNOTATED template is assumed to support the
-    # spec's primary mode, so a custom template a user drops in just works. The blocking
-    # route flips it: its template has to write a specific artifact, which an
-    # unannotated script demonstrably does not do -- see :class:`ScriptRunDeliverer`.
-    strict_modes: bool = False
-
-    def _declared_modes(self, template_path: Path) -> Tuple[str, ...]:
-        """Modes *template_path* offers, read per :attr:`strict_modes`."""
-        if not template_path.is_file():
-            return ()
-        if self.strict_modes:
-            return script_template.ScriptTemplate.declared_modes(template_path) or ()
-        return script_template.ScriptTemplate.template_modes(
-            template_path, self.spec.modes
-        )
-
-    def preflight(self, bridge: HandoffBridge, request: HandoffRequest) -> bool:
-        spec = self.spec
-        template_path = self._template_path(request.template)
-        allowed = self._declared_modes(template_path)
-        if request.mode not in allowed:
-            bridge.logger.error(
-                f"Template '{request.template}' does not support mode "
-                f"'{request.mode}'. Declared: {allowed}"
-            )
-            return False
-        if not self._exe(bridge):
-            bridge.logger.error(spec.app.not_found_message)
-            return False
-        return True
-
-    def deliver(
-        self, bridge: HandoffBridge, payload: Payload, request: HandoffRequest
-    ) -> Optional[Dict[str, Any]]:
-        script = self.render(bridge, payload, request)
-        if script is None:
-            return None
-
-        script_path = str(
-            Path(payload.primary).with_suffix(self.spec.template_extension)
-        )
-        Path(script_path).write_text(script, encoding="utf-8")
-        bridge.logger.info(
-            f"Sending to {self.spec.app.name} ({request.template}) with script "
-            f"{script_path}"
-        )
-
-        # The script sits beside the payload under %TEMP%, which holds the user's
-        # name, and mayapy / maya.exe decode their command line in the ANSI code
-        # page -- so the path always rides in the child's env as well, where a
-        # launch that must not name it reads it (see ScriptLaunchSpec).
-        shim_args, env = AppLauncher.python_args_via_env(
-            [script_path], self._env(bridge)
-        )
-        launch_args = self.spec.launch_args
-        # FRESH instance every time -- never attach to a running session. Detached:
-        # control returns immediately.
-        proc = AppLauncher.launch(
-            self._exe(bridge),
-            args=launch_args(script_path) if launch_args else shim_args,
-            detached=True,
-            env=env,
-        )
-        if proc is None:
-            bridge.logger.error(
-                f"Failed to launch {self.spec.app.name}: {self._exe(bridge)}"
-            )
-            return None
-
-        bridge.logger.info(f"Sent to {self.spec.app.name} (interactive session).")
-        return {
-            "script": script_path,
-            "template": request.template,
-            "mode": request.mode,
-            "payload": payload.primary,
-        }
-
-    def _context(
-        self, bridge: HandoffBridge, payload: Payload, request: HandoffRequest
-    ) -> Dict[str, str]:
-        """The ``__KEY__`` substitution context: the payload path + the bridge's params.
-
-        The payload path is exposed under two tokens: ``PAYLOAD_PATH``, the
-        carrier-neutral name, and ``FBX_PATH``, the name every template was written
-        against before a payload could be anything but FBX. Both always hold the
-        same path -- a USD payload arrives under ``FBX_PATH`` too -- so a template
-        that must know the format reads the path's extension, not the token name.
-        """
-        primary = script_template.ScriptTemplate.child_path(payload.primary)
-        context = {"PAYLOAD_PATH": primary, "FBX_PATH": primary}
-        context.update(bridge.render_context(request.params))
-        return context
-
-    def render(
-        self, bridge: HandoffBridge, payload: Payload, request: HandoffRequest
-    ) -> Optional[str]:
-        """Return the rendered script body for *request*'s template, or ``None``
-        (logged) when it is missing or not saved as UTF-8."""
-        template_path = self._template_path(request.template)
-        if not template_path.is_file():
-            available = sorted(
-                p.stem
-                for p in script_template.ScriptTemplate.list_templates(
-                    self.spec.template_dir, self.spec.template_extension
-                )
-            )
-            bridge.logger.error(
-                f"Template '{request.template}' not found at {template_path}. "
-                f"Available: {available}"
-            )
-            return None
-        context = self._context(bridge, payload, request)
-        try:
-            return script_template.ScriptTemplate.render_template(template_path, context)
-        except UnicodeDecodeError:
-            bridge.logger.error(
-                f"Template '{template_path}' is not saved as UTF-8: save it as UTF-8 "
-                "and send again."
-            )
-            return None
-
-
-class ScriptRunDeliverer(ScriptLaunchDeliverer):
-    """Render a template, run a **fresh** app on it ATTACHED, and keep what it wrote.
-
-    The blocking sibling of :class:`ScriptLaunchDeliverer`: same template discovery,
-    mode validation, rendering and env sanitizing (inherited) -- only the delivery
-    differs. Instead of launching a detached GUI and returning immediately, this runs
-    the target headlessly through :meth:`pythontk.ScriptRunner.run_script_to_artifact`
-    and judges the hand-off by the **artifact** the script was asked to write (the exit
-    code is advisory: a DCC that crashes in teardown after saving still succeeded).
-
-    The artifact path rides on :attr:`HandoffRequest.extras` under ``"output"``; the
-    rendered template writes it at ``__OUT_PART__`` and renames that to ``__OUT_FILE__``
-    (a hidden staging sibling, promoted on success: :meth:`deliver`) as its last step,
-    so an app that dies part way through its save leaves no artifact and the run
-    fails (:meth:`_partial_path`); it reads its own name as ``__ARTIFACT_FILE__``, for
-    whatever it names after the file the user gets. That is what turns a one-way
-    "send" into "write me a file" -- and the file's *destination* is what distinguishes
-    the two modes this serves. ``save_as`` hands it to the user (the target app's native
-    scene format); ``round_trip`` hands it to :meth:`HandoffBridge._ingest`, which folds
-    it back into the host and leaves the artist with changed scene state rather than a
-    deliverable. Identical mechanics, so one deliverer covers both: a bridge registers
-    whichever modes apply via its spec's ``modes=``.
-
-    Mode declarations are read STRICTLY here: the template must name the mode itself.
-    The lenient reading the launch route uses would green-light any template -- including
-    the interactive ``import`` recipe, which has no ``__OUT_FILE__`` and never saves, so
-    the run would fail on the missing artifact minutes later instead of in preflight.
-    """
-
-    strict_modes = True
-    consumes = True
-
-    def _exe(self, bridge: HandoffBridge) -> Optional[str]:
-        """The HEADLESS executable (``mayapy`` where the GUI target is ``maya.exe``)."""
-        return bridge.headless_app_path
-
-    def _context(
-        self, bridge: HandoffBridge, payload: Payload, request: HandoffRequest
-    ) -> Dict[str, str]:
-        context = super()._context(bridge, payload, request)
-        # The template is pointed at the STAGING sibling, never the caller's path --
-        # see :meth:`deliver`. Recomputed rather than threaded through the request so
-        # there is one definition of where the child writes.
-        output = request.get("output")
-        staged = self._staging_path(output) if output else ""
-        context["OUT_FILE"] = script_template.ScriptTemplate.child_path(staged)
-        # What the save writes before it renames to OUT_FILE: "exists" then
-        # means "finished" (:meth:`_partial_path`).
-        context["OUT_PART"] = script_template.ScriptTemplate.child_path(
-            self._partial_path(staged) if staged else ""
-        )
-        # The file the user gets: what a script names something after (the
-        # folder its media goes to), where the staging sibling's name would do.
-        context["ARTIFACT_FILE"] = script_template.ScriptTemplate.child_path(output)
-        return context
-
-    @staticmethod
-    def _staging_path(artifact: str) -> str:
-        """A hidden sibling of *artifact* with the SAME extension.
-
-        Same directory so promoting it is an atomic same-filesystem
-        :func:`os.replace`; same extension because templates branch on it (a ``.mb``
-        target must still be written as mayaBinary). A leftover from a killed run is
-        cleared by the runner before the next one.
-        """
-        path = Path(artifact)
-        return str(path.with_name(f".{path.stem}.saving{path.suffix}"))
-
-    @staticmethod
-    def _partial_path(staged: str) -> str:
-        """Where a save template writes before it renames to *staged*
-        (``__OUT_PART__``): a sibling with the SAME extension, for
-        :meth:`_staging_path`'s reasons.
-
-        The runner judges a run by its artifact (the exit code is advisory), so
-        the artifact must exist only once the save finished: an app that dies
-        part way through its save leaves this file and no artifact, the run
-        fails, and the user's file stands. Cleared before a run and after a
-        failed one. The runner's one rule (``ScriptRunner.part_path``), which
-        every script that writes an artifact follows.
-        """
-        from pythontk.core_utils.handoff.script_run import ScriptRunner
-
-        return ScriptRunner.part_path(staged)
-
-    # Seam for tests: stub the headless run without patching pythontk internals.
-    @staticmethod
-    def run(app_exe, script_text, *, artifact, launch_args, timeout, env=None):
-        from pythontk.core_utils.handoff import script_run
-
-        return script_run.ScriptRunner.run_script_to_artifact(
-            app_exe,
-            script_text,
-            artifact=artifact,
-            launch_args=launch_args,
-            timeout=timeout,
-            env=env,
-            script_prefix="handoff_run",
-        )
-
-    def _timeout(self, request: HandoffRequest) -> Optional[float]:
-        """Per-request timeout override, else the spec's."""
-        timeout = request.get("timeout")
-        return self.spec.timeout if timeout is None else timeout
-
-    def deliver(
-        self, bridge: HandoffBridge, payload: Payload, request: HandoffRequest
-    ) -> Optional[Dict[str, Any]]:
-        artifact = request.get("output")
-        if not artifact:
-            bridge.logger.error(
-                f"Mode '{request.mode}' needs an output path (request.extras['output'])."
-            )
-            return None
-
-        script = self.render(bridge, payload, request)
-        if script is None:
-            return None
-
-        os.makedirs(os.path.dirname(os.path.abspath(artifact)) or ".", exist_ok=True)
-        timeout = self._timeout(request)
-        bridge.logger.info(
-            f"Running {self.spec.app.name} headlessly ({request.template}) -> {artifact}"
-        )
-        # The target app writes to a staging sibling, promoted only on success. The
-        # runner CLEARS the artifact path before running (a leftover would fake
-        # success), which for a save-over is destructive: a failed run would take the
-        # user's existing scene with it. Same directory, so the promotion is an atomic
-        # same-filesystem replace; the extension is preserved because templates branch
-        # on it (``.mb`` -> mayaBinary).
-        staging = self._staging_path(artifact)
-        partial = self._partial_path(staging)
-        try:
-            os.remove(partial)  # a killed run's: the template must start clean
-        except OSError:
-            pass
-        try:
-            result = self.run(
-                self._exe(bridge),
-                script,
-                artifact=staging,
-                launch_args=self.spec.launch_args,
-                timeout=timeout,
-                env=self._env(bridge),
-            )
-        except Exception as error:  # noqa: BLE001 - reported, never raised at the caller
-            # A killed (timeout) or half-finished child can leave a partial file, and
-            # an EMPTY one is a failure the runner reports without removing. Neither
-            # may be left sitting in the user's output folder.
-            for leftover in (staging, partial):
-                try:
-                    os.remove(leftover)
-                except OSError:
-                    pass
-            bridge.logger.error(
-                f"{self.spec.app.name} did not produce {artifact}: {error}"
-            )
-            return None
-
-        from pythontk.file_utils._file_utils import FileUtils
-
-        try:
-            FileUtils.replace_file(staging, artifact)
-        except OSError as error:
-            # The scene WAS written and only the promotion failed (target open in
-            # another app, read-only, ...). The staged file is KEPT and named: the
-            # result the user waited minutes for must not be discarded over a rename.
-            bridge.logger.error(
-                f"{self.spec.app.name} saved successfully but {artifact} could not be "
-                f"replaced ({error}). The result is at {staging}."
-            )
-            return None
-
-        bridge.logger.info(
-            f"Saved {artifact} in {result.duration:.1f}s "
-            f"({os.path.getsize(artifact) // 1024} KB)."
-        )
-        return {
-            "output": artifact,
-            "template": request.template,
-            "mode": request.mode,
-            "payload": payload.primary,
-            "duration": result.duration,
-            "returncode": result.returncode,
-        }
-
-
-class ScriptLaunchBridge(HandoffBridge):
-    """A :class:`HandoffBridge` whose delivery is :class:`ScriptLaunchDeliverer`.
-
-    Subclasses set the :attr:`spec` (:class:`ScriptLaunchSpec`) and implement
-    :meth:`render_context` (+ the :meth:`_resolve_objects` / :meth:`_produce` hooks,
-    typically via a DCC export mixin). The deliverer and discovery are wired from the
-    spec, so a concrete bridge is just data + the DCC-specific export.
-    """
-
-    spec: Optional[ScriptLaunchSpec] = None
-    # Optional second spec for the BLOCKING route (headless argv, and a different
-    # executable where the target has one). Set it and the bridge gains
-    # :meth:`save_as`; leave it None and the bridge stays send-only. A round trip
-    # rides it too: its target writes a NEW file (mayatk's lightmap bake returns a
-    # manifest), mechanically a ``save_as`` run, so the spec declares
-    # ``modes=(SAVE_AS, ROUND_TRIP)`` and the bridge overrides :meth:`_ingest` --
-    # the mode says where the result lands, the spec says how it is written.
-    run_spec: Optional[ScriptLaunchSpec] = None
-    # Template + accepted extensions for :meth:`save_as` (the first is the default
-    # appended when the caller's path has none).
-    save_template: str = "_save_scene"
-    save_extensions: Tuple[str, ...] = ()
-
-    def __init__(self, app_path: Optional[str] = None):
-        super().__init__(app_path=app_path)
-        if self.spec is None:
-            raise TypeError(
-                f"{type(self).__name__} must set a ScriptLaunchSpec `spec`."
-            )
-        self.app_spec = self.spec.app
-        self.payload_prefix = self.spec.payload_prefix
-        self.deliverer = ScriptLaunchDeliverer(self.spec)
-        # Per-mode registry (instance-owned: a class-level dict would leak one
-        # bridge's strategies into every other).
-        self.deliverers = {mode: self.deliverer for mode in self.spec.modes}
-        if self.run_spec is not None:
-            # A run_spec that forgets `modes=` inherits ScriptLaunchSpec's default
-            # `(SEND_TO,)` and would REPLACE the interactive send deliverer here --
-            # send() would then run the target headlessly and report a missing
-            # artifact, with nothing pointing at the one-word omission that caused
-            # it. Registering a mode twice is always a declaration bug, so refuse at
-            # construction rather than mis-dispatch at send time.
-            clash = sorted(set(self.run_spec.modes) & set(self.deliverers))
-            if clash:
-                raise ValueError(
-                    f"{type(self).__name__}.run_spec claims mode(s) {clash}, already "
-                    f"served by another spec. Set `modes=` on it (e.g. "
-                    f"`modes=({SAVE_AS!r},)`)."
-                )
-            run = ScriptRunDeliverer(self.run_spec)
-            self.deliverers.update({mode: run for mode in self.run_spec.modes})
-
-    def render_context(self, params: Dict[str, Any]) -> Dict[str, str]:
-        """Format *params* into a ``__KEY__`` substitution context.
-
-        Plain Python source literals -- ``repr`` renders bool / str / number / tuple
-        exactly as a ``.py`` template needs them, which is what every template in the
-        ecosystem is. Subclasses override to reach a richer, spec-aware formatter (or a
-        different target language), and can call back here as the dependency-free
-        fallback when that formatter's UI toolkit is unavailable (a DCC running
-        headless).
-        """
-        return {key: repr(value) for key, value in params.items()}
-
-    # ------------------ save_as (write the TARGET app's native format) ------
-    def save_as(
-        self,
-        out_path: str,
-        objects: Optional[List[Any]] = None,
-        *,
-        template: Optional[str] = None,
-        params: Optional[Dict[str, Any]] = None,
-        timeout: Optional[float] = None,
-        **extras: Any,
-    ) -> Optional[Dict[str, Any]]:
-        """Write *out_path* in the TARGET app's native scene format (blocking).
-
-        The same hand-off the interactive ``send()`` performs -- identical FBX export,
-        identical material sidecar -- delivered to a **headless** instance of the target
-        that imports the payload and saves the result. So a Maya artist gets a real
-        ``.blend`` (and a Blender artist a real ``.ma``) without either app being open
-        for it, and without a second export pipeline to maintain.
-
-        Unlike ``send()``, ``objects=None`` means the WHOLE SCENE (via
-        :meth:`_scene_objects`) -- "save the scene as ..." is about the scene, not the
-        selection. Pass an explicit list to save just those.
-
-        Returns the deliverer's result dict (``output`` / ``duration`` / ``returncode``)
-        or ``None`` on a handled, already-logged failure. Requires :attr:`run_spec`.
-        """
-        if self.run_spec is None:
-            self.logger.error(
-                f"{type(self).__name__} has no `run_spec`; save_as is unavailable."
-            )
-            return None
-        if objects is None:
-            objects = self._scene_objects()  # None -> the host selection
-
-        request = HandoffRequest(
-            template=template or self.save_template,
-            mode=SAVE_AS,
-            params=self.merge_params(params),
-            extras={
-                "output": self.resolve_save_path(out_path),
-                "timeout": timeout,
-                **extras,
-            },
-        )
-        return self._run(objects, request)
-
-    # ------------------ round_trip (send it out, bring the result back) -----
-    def round_trip(
-        self,
-        objects: Optional[List[Any]] = None,
-        *,
-        template: str = "import",
-        params: Optional[Dict[str, Any]] = None,
-        timeout: Optional[float] = None,
-        out: str,
-        **extras: Any,
-    ) -> Optional[Dict[str, Any]]:
-        """Export *objects*, let the target app work on them, and re-ingest the result.
-
-        The third hand-off shape. ``send()`` is one-way and ``save_as()`` writes a file
-        for the user; this one closes the loop: the same export pipeline feeds a
-        **headless** target, and :meth:`_ingest` brings the result back onto the host's
-        own objects (transfer, clean up). That is what makes "unwrap these in RizomUV"
-        or "bake these lightmaps in Blender" a mode of the shared skeleton rather than
-        a parallel pipeline with its own discovery, preflight and logging.
-
-        What the caller gets back is CHANGED HOST STATE, never a file to go looking for
-        -- which is the whole reason this is not spelled ``save_as``. The target writes
-        a NEW intermediate (a manifest, a map set) that :meth:`_ingest` reads, through
-        the :class:`ScriptRunDeliverer` registered for :data:`ROUND_TRIP`: *out* names it,
-        as ``save_as``'s does, and is required; the difference is purely what happens to the file
-        after.
-
-        Requires a deliverer registered for the mode (a ``modes=`` entry on
-        :attr:`run_spec`) and an :meth:`_ingest` override -- without the latter the
-        result is delivered and then simply reported, which is a silent no-op rather
-        than a round trip.
-
-        Returns whatever :meth:`_ingest` returns, or ``None`` on a handled,
-        already-logged failure.
-        """
-        if ROUND_TRIP not in (self.deliverers or {}):
-            self.logger.error(
-                f"{type(self).__name__} has no deliverer for '{ROUND_TRIP}'; "
-                "round_trip is unavailable. Declare it on `run_spec`, via its "
-                "`modes=`."
-            )
-            return None
-        if type(self)._ingest is HandoffBridge._ingest:
-            # The target WILL run and write its result; the default identity ingest
-            # then throws that away and reports success. Warn rather than refuse --
-            # the work is already worth reporting by the time this could be detected
-            # on the far side, and the run itself is not wrong, only pointless.
-            self.logger.warning(
-                f"{type(self).__name__} does not override `_ingest`; the round trip "
-                "will run and discard its result."
-            )
-        request = HandoffRequest(
-            template=template,
-            mode=ROUND_TRIP,
-            params=self.merge_params(params),
-            extras={
-                "timeout": timeout,
-                # Normalized the same way ``save_as`` normalizes its destination, so
-                # the deliverer gets an identical contract.
-                "output": self.resolve_save_path(out) if out else None,
-                **extras,
-            },
-        )
-        return self._run(objects, request)
-
-    @classmethod
-    def resolve_save_path(cls, out_path: str) -> str:
-        """Absolute *out_path*, with :attr:`save_extensions`' default appended if bare."""
-        path = os.path.abspath(os.path.expanduser(os.path.expandvars(str(out_path))))
-        if cls.save_extensions and not path.lower().endswith(cls.save_extensions):
-            path += cls.save_extensions[0]
-        return path
-
-    def render_template(
-        self, template: str, payload_path: str, params: Dict[str, Any]
-    ) -> Optional[str]:
-        """Render *template*'s body with *payload_path* + *params* (no launch).
-
-        A convenience for previewing/testing the rendered script. *params* is used
-        as-is (already merged by the caller).
-        """
-        return self.deliverer.render(
-            self,
-            Payload(primary=payload_path),
-            HandoffRequest(template=template, params=params),
-        )
-
-    # ------------------ Template helpers (for the slot/UI layer) ------------
-    @property
-    def modes(self) -> Tuple[str, ...]:
-        """Every mode this bridge can deliver -- the registry, not one spec's slice.
-
-        Derived rather than restated, because the discovery helpers filter a template's
-        declaration against this and silently fall back to ``[0]`` for anything outside
-        it. A list that omits a mode some spec DOES serve therefore relabels that
-        template as the primary one, and the panel then routes a blocking recipe through
-        the detached launch: no ``__OUT_FILE__``, an app that opens and fails minutes
-        later, and nothing pointing at the omission. Insertion order puts
-        :attr:`spec`'s modes first, so ``[0]`` stays the lenient fallback.
-        """
-        return tuple(self.deliverers or ()) or tuple(self.spec.modes)
-
-    def list_template_modes(self) -> List[Tuple[str, str]]:
-        """``[(stem, mode), ...]`` for the bridge's template directory."""
-        return script_template.ScriptTemplate.list_template_modes(
-            self.spec.template_dir, self.spec.template_extension, self.modes
-        )
-
-    def list_templates(self) -> List[Path]:
-        """User-visible template paths for the bridge."""
-        return script_template.ScriptTemplate.list_templates(
-            self.spec.template_dir, self.spec.template_extension
-        )
-
-
-__all__ = [
-    "SEND_TO",
-    "SAVE_AS",
-    "ROUND_TRIP",
-    "CARRIER_PARAM",
-    "CARRIER_EXTENSIONS",
-    "CARRIER_BY_EXTENSION",
-    "AppSpec",
-    "HandoffRequest",
-    "Payload",
-    "Deliverer",
-    "HandoffBridge",
-    "ScriptLaunchSpec",
-    "ScriptLaunchDeliverer",
-    "ScriptRunDeliverer",
-    "ScriptLaunchBridge",
-]

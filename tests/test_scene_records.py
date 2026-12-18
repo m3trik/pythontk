@@ -8,12 +8,14 @@ own suites; everything about records, ordering, contexts and the commit is
 decided here, once.
 """
 
+import contextlib
 import json
 import logging
 import math
 import os
 import pathlib
 import sys
+import tempfile
 import unittest
 from typing import Any, Dict
 from unittest import mock
@@ -440,6 +442,145 @@ class TestRegisteredHooks(SceneRecordsCase):
             },
         )
         self.assertEqual(DictStore.owner_rows(), {})  # no host: nothing registered is read
+
+
+class _Review:
+    """A tool's owner class declaring the records the tool keeps in a scene."""
+
+    NOTES = RecordSpec(
+        "review_notes",
+        Scope.PRIVATE,
+        1,
+        owner="Review",
+        description="each object's review note",
+        envelope=False,
+        merge=Merge.UNION,
+        portable=True,
+        renamed_from=("old_review_notes",),
+    )
+    SENT = RecordSpec(
+        "review_sent",
+        Scope.PRIVATE,
+        1,
+        owner="Review",
+        description="the file last sent, and the scene that sent it",
+        envelope=False,
+        merge=Merge.OWN,
+        paths=True,
+        stamps=("scene",),
+    )
+    RECORDS = (NOTES, SENT)
+
+
+class _Misdeclared:
+    """An owner whose declarations a store cannot keep."""
+
+    @staticmethod
+    def _spec(key, scope=Scope.PRIVATE, **kwargs):
+        kwargs.setdefault("merge", Merge.OWN)
+        return RecordSpec(key, scope, 1, owner="Tool", description="d", envelope=False, **kwargs)
+
+    RECORDS = (
+        _spec.__func__("ships", Scope.DELIVERABLE, merge=Merge.DERIVE),
+        _spec.__func__("no_merge", merge=Merge.DERIVE),
+        _spec.__func__("takes_a_key", renamed_from=("shot_store",)),
+        _spec.__func__("stamp_is_no_path", stamps=("scene",)),
+    )
+
+
+class TestOwnerDeclaredRecords(SceneRecordsCase):
+    """A tool's private record, declared by the tool's own class and given to
+    the store by its :attr:`OWNERS` row, is kept as the library's own are: no
+    tool's bookkeeping has to be listed in this package."""
+
+    class Store(DictStore):
+        OWNERS = {"review_notes": (__name__, "_Review"), "review_sent": (__name__, "_Review")}
+
+    def test_the_store_keeps_them_beside_the_librarys(self):
+        self.assertEqual(self.Store.records(), SR.all() + [_Review.NOTES, _Review.SENT])
+        self.assertEqual(DictStore.records(), SR.all(), "another store keeps none of them")
+        self.assertIsNone(SR.by_key("review_notes"), "nor is it a record of the library")
+
+    def test_a_renamed_key_is_moved(self):
+        self.Store.write(Scope.PRIVATE, "old_review_notes", '{"a": "dent"}')
+        self.assertEqual(self.Store.migrate(), ["old_review_notes"])
+        self.assertEqual(_Review.NOTES.load(self.Store), {"a": "dent"})
+
+    def test_paths_and_stamps_are_kept_up(self):
+        """Both hooks a host's save runs: the stamp an unsaved scene left, and
+        the paths of a scene saved into another project."""
+        _Review.SENT.save(self.Store, {"mesh": "C:/one/cache/a.fbx", "scene": ""})
+        self.assertEqual(SR.stamp_unsaved(self.Store, "scenes/a.ma"), 1)
+        self.assertEqual(SR.rebase_paths(self.Store, "C:/one", "C:/one"), 1)
+        self.assertEqual(
+            _Review.SENT.load(self.Store), {"mesh": "cache/a.fbx", "scene": "scenes/a.ma"}
+        )
+        before = self.Store.path_records()
+        SR.rebase_paths(self.Store, "C:/one", "C:/two")
+        self.assertEqual(_Review.SENT.load(self.Store)["mesh"], "../one/cache/a.fbx")
+        self.assertEqual(self.Store.restore_path_records(before), 1)
+        self.assertEqual(_Review.SENT.load(self.Store)["mesh"], "cache/a.fbx")
+
+    def test_a_gone_writers_stamp_is_adopted(self):
+        with tempfile.TemporaryDirectory() as root:
+            _Review.SENT.save(self.Store, {"mesh": "a.fbx", "scene": "gone.ma"})
+            self.assertEqual(SR.adopt_gone_stamps(self.Store, "here.ma", root), 1)
+        self.assertEqual(_Review.SENT.load(self.Store), {"mesh": "a.fbx", "scene": "here.ma"})
+
+    def test_another_scenes_copy_meets_it_by_its_rule(self):
+        _Review.NOTES.save(self.Store, {"a": "mine"})
+        theirs = {
+            "old_review_notes": '{"a": "theirs", "b": "theirs"}',
+            "review_sent": '{"mesh": "b.fbx", "scene": "b.ma"}',
+        }
+        plan = RecordTransfer.between(self.Store, {Scope.PRIVATE: theirs})
+        self.assertEqual(plan.summary(), ["Review: 2 entries"])
+        plan.apply(self.Store)
+        self.assertEqual(_Review.NOTES.load(self.Store), {"a": "mine", "b": "theirs"})
+        self.assertIsNone(_Review.SENT.load(self.Store), "another scene's own")
+
+    def test_a_portable_one_crosses_a_hand_off(self):
+        _Review.NOTES.save(self.Store, {"a": "dent"})
+        _Review.SENT.save(self.Store, {"mesh": "a.fbx", "scene": "a.ma"})
+        out = RecordTransfer.sections(self.Store, TransferContext())
+        self.assertEqual(out, {RecordTransfer.RECORDS_SECTION: {"review_notes": {"a": "dent"}}})
+        DictStore.reset()
+        RecordTransfer.receive(out, self.Store, TransferContext())
+        self.assertEqual(_Review.NOTES.load(self.Store), {"a": "dent"})
+
+    def test_an_installed_package_gives_its_own(self):
+        """Its ``owner`` row is enough: nothing imports it before a store asks."""
+
+        class Host(DictStore):
+            HOST = "maya"
+
+        hooks = {"review_notes": (__name__, "_Review", None)}
+        with mock.patch.object(SR, "registered_hooks", return_value=hooks):
+            self.assertEqual(Host.records(), SR.all() + [_Review.NOTES])
+
+    def test_one_a_store_cannot_keep_is_left_out_and_named_once(self):
+        """Never raised: ``records`` runs inside a save and a scene's open."""
+
+        class Store(DictStore):
+            OWNERS = {spec.key: (__name__, "_Misdeclared") for spec in _Misdeclared.RECORDS}
+
+        with self.assertLogs("pythontk", "WARNING") as logs:
+            self.assertEqual(Store.records(), SR.all())
+            Store.records()
+        self.assertEqual(len(logs.output), len(Store.OWNERS), logs.output)
+        for key in Store.OWNERS:
+            self.assertEqual(sum(repr(key) in line for line in logs.output), 1, key)
+
+    def test_an_owner_that_declares_none_or_is_not_installed_is_quiet(self):
+        class Store(DictStore):
+            OWNERS = {
+                "plain": (__name__, "_Misdeclared"),
+                "elsewhere": ("no_such_package.tool", "Tool"),
+                SR.SHOT_STORE.key: ("no_such_package.shots", "Shots"),
+            }
+
+        with self.assertNoLogs("pythontk", "WARNING") if hasattr(self, "assertNoLogs") else contextlib.nullcontext():
+            self.assertEqual(Store.records(), SR.all())
 
 
 class TestContracts(SceneRecordsCase):
@@ -1469,6 +1610,19 @@ class TestLeftoverCarriers(unittest.TestCase):
         SR.LIGHTMAPS.save(_LeftoverStore, {"objects": ["own"]})
         _LeftoverStore.migrate()
         self.assertEqual(_LeftoverStore.deleted, [current])
+
+    def test_a_record_every_write_restates_is_none_read(self):
+        """A transient record rides each write alone: the scene's own holds it
+        cleared, and the next write states its own. A Maya scene's carrier
+        came home from Blender beside the scene's own holding Blender's last
+        materials, and stayed (2026-12-15)."""
+        written = self._carrier(
+            materials={"version": SR.MATERIALS.version, "asset": {"version": "2.0"}, "materials": []}
+        )
+        self.assertEqual(SR.problems(SR.MATERIALS, json.loads(written["materials"])), [])
+        _LeftoverStore.leftovers = {"data_export1": (Scope.DELIVERABLE, written)}
+        _LeftoverStore.migrate()
+        self.assertEqual(_LeftoverStore.deleted, [written])
 
     def test_one_holding_what_a_merge_keeps_stays_and_is_named(self):
         """Shots, a file map, a channel no record declares: what a merge

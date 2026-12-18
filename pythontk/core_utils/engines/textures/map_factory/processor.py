@@ -81,6 +81,8 @@ class TextureProcessor:
     output_profile: Optional[str] = None
     logger: Any = None
     used_maps: set = field(default_factory=set)
+    # The map types this set's outputs were saved as (:meth:`save_map`).
+    written: set = field(default_factory=set)
     created_files: set = field(default_factory=set)
     # The set's files, and what every set of one run shares: the output paths
     # claimed (``FileDependencies.claim_path``) and the file written at each.
@@ -228,14 +230,24 @@ class TextureProcessor:
         ``Metallic_Smoothness`` declares ``mode="RGBA"``, but ``MSAO`` leaves
         ``mode`` as None and names its alpha only in ``channels``.
         """
-        registry = MapRegistry()
-        resolved = registry.resolve_type_from_path(f"{map_type}.png") or map_type
-        map_def = registry.get(resolved)
+        map_def = TextureProcessor._declaration(map_type)
         if map_def is None:
             return False
         if "A" in (map_def.channels or {}):
             return True
         return str(map_def.mode or "").endswith("A")
+
+    @staticmethod
+    def _is_packed(map_type: str) -> bool:
+        """Does *map_type* pack several maps, as the registry declares it?"""
+        map_def = TextureProcessor._declaration(map_type)
+        return map_def is not None and map_def.is_packed
+
+    @staticmethod
+    def _declaration(map_type: str) -> Any:
+        """The ``MapType`` *map_type* names, an alias or not; ``None`` for none."""
+        registry = MapRegistry()
+        return registry.get(registry.resolve_type_from_path(f"{map_type}.png") or map_type)
 
     def _warn_mode_discards_data(self, image, target_mode: str, map_type: str):
         """Name a channel the declared mode is about to throw away.
@@ -287,6 +299,8 @@ class TextureProcessor:
         Returns:
             Path to the saved file.
         """
+        self.written.add(map_type)
+
         # Determine optimization setting
         if optimize is None:
             optimize = self.config.get("optimize", True)
@@ -314,25 +328,11 @@ class TextureProcessor:
             else:
                 ext = DEFAULT_EXTENSION  # Fallback for generated images
 
-        # Force PNG for maps requiring alpha if source was JPG.
-        #
-        # The hand-written list below is a FLOOR, not the whole rule: it
-        # omitted Metallic_Smoothness, whose alpha carries URP's smoothness,
-        # so a JPG output profile wrote a .jpg that reopens RGB and the
-        # smoothness was gone. Ask the registry instead, and keep the list so
-        # MRAO/ORM (packed, but no alpha band) hold the protection they have
-        # today -- whether every lossy-unsafe map should escalate is a wider
-        # policy question than this rule answers.
+        # A JPG smears a packed map's channels into each other and drops an
+        # alpha (a Metallic_Smoothness reopened RGB, its smoothness gone), so
+        # neither is written as one, whatever the output profile says.
         if ext.lower() in ["jpg", "jpeg"] and (
-            map_type
-            in [
-                "MaskMap",
-                "MSAO",
-                "MRAO",
-                "ORM",
-                "Albedo_Transparency",
-            ]
-            or self._map_type_carries_alpha(map_type)
+            self._is_packed(map_type) or self._map_type_carries_alpha(map_type)
         ):
             ext = ALPHA_EXTENSION
 

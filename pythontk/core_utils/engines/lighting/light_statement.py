@@ -209,6 +209,17 @@ class LightStatement(SchemaSpec):
             resolved["treatAsPoint"] or float(resolved["radius"]) == 0.0
         )
 
+    @staticmethod
+    def level(intensity: Any, exposure: Any = 0.0) -> float:
+        """A light's level: its *intensity* times 2 to its *exposure* stops. UsdLux's
+        definition, stated once: every reader and writer of a light asks it.
+
+        Example:
+            >>> LightStatement.level(2.0, 5.0)
+            64.0
+        """
+        return float(intensity) * 2.0 ** float(exposure)
+
     @classmethod
     def punctual(cls, statement: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
         """*statement* as a punctual light -- a sun, a point or a spot, with no
@@ -260,7 +271,7 @@ class LightStatement(SchemaSpec):
         light_type = resolved["type"]
         if light_type in cls.AREAS:
             return None
-        level = float(resolved["intensity"]) * 2.0 ** float(resolved["exposure"])
+        level = cls.level(resolved["intensity"], resolved["exposure"])
         if level < 0.0:  # a light that takes light away: glTF's intensity has a minimum of 0
             return None
         color = [float(c) for c in resolved["color"]]

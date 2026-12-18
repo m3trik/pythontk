@@ -835,7 +835,7 @@ class TestAnsiCodecFallback(unittest.TestCase):
         try:
             with mock.patch("builtins.__import__", no_winreg):
                 with mock.patch("codecs.lookup", no_mbcs):
-                    codec = AppLauncher._ansi_codec()
+                    codec = AppLauncher.ansi_codec()
                     no_mbcs(codec)  # one this host has; raises for mbcs off Windows
             self.assertTrue(AppLauncher._ansi_encodable("/tmp/plain"))
             self.assertFalse(AppLauncher._ansi_encodable("/tmp/★"))
@@ -961,7 +961,7 @@ class TestAnsiSafePath(unittest.TestCase):
         with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, key) as handle:
             acp = winreg.QueryValueEx(handle, "ACP")[0]
         expected = "utf-8" if acp == "65001" else f"cp{acp}"
-        self.assertEqual(AppLauncher._ansi_codec(), expected)
+        self.assertEqual(AppLauncher.ansi_codec(), expected)
 
     def test_off_windows_it_is_a_no_op(self):
         from unittest.mock import patch

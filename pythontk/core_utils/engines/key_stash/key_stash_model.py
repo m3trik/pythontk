@@ -53,6 +53,7 @@ from typing import (
     List,
     Optional,
     Protocol,
+    Sequence,
     Tuple,
     runtime_checkable,
 )
@@ -136,14 +137,23 @@ class StashedClip:
 
     # ---- serialization ---------------------------------------------------
 
+    @staticmethod
+    def _copied(curves: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        """*curves* shared with nobody: a record's "times" list and any nested
+        adapter ref must not be the clip's and its serialized form's at once.
+        The times, most of a record, are numbers: one list copy, where a deep
+        copy visits each."""
+        return [
+            {key: list(value) if key == "times" else copy.deepcopy(value) for key, value in rec.items()}
+            for rec in curves
+        ]
+
     def to_dict(self) -> Dict[str, Any]:
         return {
             "clip_id": self.clip_id,
             "label": self.label,
             "objects": list(self.objects),
-            # Deep: a record's "times" list (and any nested adapter ref) must
-            # not be shared between the clip and its serialized form.
-            "curves": copy.deepcopy(self.curves),
+            "curves": self._copied(self.curves),
             "created": self.created,
             "source_shot_id": self.source_shot_id,
             "metadata": copy.deepcopy(self.metadata),
@@ -155,7 +165,7 @@ class StashedClip:
             clip_id=int(data["clip_id"]),
             label=str(data.get("label", "")),
             objects=list(data.get("objects", [])),
-            curves=copy.deepcopy(list(data.get("curves", []))),
+            curves=cls._copied(data.get("curves", [])),
             created=str(data.get("created", "")),
             source_shot_id=data.get("source_shot_id"),
             metadata=copy.deepcopy(dict(data.get("metadata", {}))),

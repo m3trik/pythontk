@@ -727,38 +727,10 @@ class PackageManager(
         Raises:
             RuntimeError: A pip invocation failed, or pip produced no report.
         """
-        from pythontk.file_utils.temp_artifacts import TempArtifacts
-
         if isinstance(specs, str):
             specs = [specs]
         env = {**os.environ, "PYTHONPATH": target_dir}
-
-        with TempArtifacts("pip_plan", policy="scoped") as tmp:
-            report = tmp.path(".json")
-            plan_cmd = ["install", "--dry-run", "--report", report]
-            if upgrade:
-                plan_cmd.append("--upgrade")
-            self._run_pip(plan_cmd + specs, python_flags=["-s"], env=env)
-            if not os.path.isfile(report):
-                # Zero exit but no report: pip is too old for --dry-run --report
-                # (needs 22.2+). Reading that as "nothing to install" would claim
-                # an install that never happened, so fail loudly instead.
-                raise RuntimeError(
-                    f"pip produced no install report for {specs!r} - "
-                    "--dry-run --report needs pip 22.2 or newer."
-                )
-            with open(report, "r", encoding="utf-8") as fh:
-                plan = json.load(fh)
-
-        # Skip malformed rows rather than KeyError on them: the report's shape is
-        # pip's to change, and a row carrying no name is nothing we could install.
-        pins = [
-            f"{m['name']}=={m['version']}"
-            for m in (
-                (i or {}).get("metadata") or {} for i in plan.get("install") or []
-            )
-            if m.get("name") and m.get("version")
-        ]
+        pins = self._plan(specs, env, ["--upgrade"] if upgrade else [])
         if not pins:
             return []
 
@@ -772,6 +744,82 @@ class PackageManager(
         )
         self._prune_superseded(target_dir, pins)
         return pins
+
+    def _plan(self, specs, env, options=()) -> List[str]:
+        """``"name==version"`` for each dist pip's resolver would install for
+        *specs*, with what *env* offers counted as installed. Installs nothing."""
+        from pythontk.file_utils.temp_artifacts import TempArtifacts
+
+        with TempArtifacts("pip_plan", policy="scoped") as tmp:
+            report = tmp.path(".json")
+            self._run_pip(
+                ["install", "--dry-run", "--report", report, *options, *specs],
+                python_flags=["-s"],
+                env=env,
+            )
+            if not os.path.isfile(report):
+                # Zero exit but no report: pip is too old for --dry-run --report
+                # (needs 22.2+). Reading that as "nothing to install" would claim
+                # an install that never happened, so fail loudly instead.
+                raise RuntimeError(
+                    f"pip produced no install report for {specs!r} - "
+                    "--dry-run --report needs pip 22.2 or newer."
+                )
+            with open(report, "r", encoding="utf-8") as fh:
+                plan = json.load(fh)
+
+        # Skip malformed rows rather than KeyError on them: the report's shape is
+        # pip's to change, and a row carrying no name is nothing we could install.
+        return [
+            f"{m['name']}=={m['version']}"
+            for m in (
+                (i or {}).get("metadata") or {} for i in plan.get("install") or []
+            )
+            if m.get("name") and m.get("version")
+        ]
+
+    def install_apart(self, specs, target_dir, beside=None) -> List[str]:
+        """Install the named packages alone into a folder of their own, at
+        releases that work together.
+
+        For packages another interpreter imports, which has dependencies of its
+        own: pip resolves *specs* as a whole, so each is the newest release that
+        takes the others, and only they are written. What *beside* holds counts
+        as installed while it resolves, so nothing the session already has is
+        downloaded to be thrown away.
+
+        Parameters:
+            specs (list): pip requirements, e.g. ``["toolkit", "base==1.4.0"]``;
+                one *beside* satisfies is installed as written here.
+            target_dir (str): The folder to write (created when absent).
+            beside (list): Folders whose packages count as installed (default:
+                this session's ``sys.path``).
+
+        Returns:
+            list[str]: The requirement installed for each of *specs*, in order.
+
+        Raises:
+            RuntimeError: A pip invocation failed (no connection, no release
+                that fits), or pip produced no report.
+        """
+        from pythontk.core_utils.package_requirement import PackageRequirement
+
+        specs = [specs] if isinstance(specs, str) else list(specs)
+        paths = sys.path if beside is None else beside
+        held = os.pathsep.join(str(p) for p in paths if p and os.path.isdir(p))
+        env = {**os.environ, "PYTHONPATH": held}
+
+        def key(spec):
+            return re.sub(r"[-_.]+", "-", PackageRequirement(spec).name).lower()
+
+        planned = {key(pin): pin for pin in self._plan(specs, env)}
+        wanted = [planned.get(key(spec), spec) for spec in specs]
+        self._run_pip(
+            ["install", "--no-deps", "--no-compile", "--target", target_dir, *wanted],
+            python_flags=["-s"],
+            env={**os.environ, "PYTHONPATH": ""},
+        )
+        return wanted
 
     @staticmethod
     def _prune_superseded(target_dir, pins):

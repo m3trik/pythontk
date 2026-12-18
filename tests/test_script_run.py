@@ -159,6 +159,23 @@ class TestSuccess(ScriptRunBase):
         self.assertIsNotNone(self.run_script(script))
 
 
+class TestWarnings(unittest.TestCase):
+    """What a child warned of reaches whoever ran it. Added: 2026-12-15 (a
+    conversion named the meshes it had to leave frozen in a log nobody opens)."""
+
+    def test_the_lines_marked_as_warnings_are_the_results(self):
+        output = "::INFO:: all well\n  ::WARNING:: left out: a (why)\r\nWARNING: a library's own\n::WARNING:: b"
+        result = ScriptRunResult("out.fbx", 0, output, 1.0, "s.py")
+        self.assertEqual(result.warnings, ["left out: a (why)", "b"])
+
+    def test_logging_writes_the_mark(self):
+        import logging
+
+        record = logging.LogRecord("n", logging.WARNING, __file__, 1, "left %s", ("a",), None)
+        line = logging.Formatter("::%(levelname)s:: %(message)s").format(record)
+        self.assertEqual(ScriptRunResult("", 0, line, 0.0, "").warnings, ["left a"])
+
+
 class TestWorkingDirectory(ScriptRunBase):
     """A child given no ``cwd`` inherited the caller's, so what a DCC drops
     in its working directory (``mayaDiskCache_*``) landed wherever the caller
@@ -540,6 +557,33 @@ class TestFailureSummary(ScriptRunBase):
             self.run_script("print('noise'); raise ValueError('summary-17')\n")
         self.assertEqual(ctx.exception.summary, "summary-17")
         self.assertIn("noise", str(ctx.exception))  # the log keeps the tail
+
+    def test_a_readable_failure_is_one_line_and_the_log_has_the_rest(self):
+        log = mock.Mock()
+        with self.assertRaises(RuntimeError) as ctx:
+            with ScriptRunner.readable_failure("Maya could not convert a.ma", log):
+                self.run_script("print('noise'); raise OSError(28, 'No space left')\n")
+        error = ctx.exception
+        self.assertEqual(
+            str(error), "Maya could not convert a.ma: [Errno 28] No space left"
+        )
+        self.assertIn("noise", log.warning.call_args.args[0])
+        self.assertIn("noise", error.output)
+        self.assertTrue(os.path.isfile(error.script_path))
+        self.assertEqual(error.summary, "[Errno 28] No space left")
+
+    def test_a_readable_failure_without_an_error_line_points_at_the_log(self):
+        with self.assertRaises(RuntimeError) as ctx:
+            with ScriptRunner.readable_failure("lead", mock.Mock()):
+                self.run_script("import sys; sys.exit(7)\n")
+        self.assertEqual(str(ctx.exception), "lead: exit code 7; its output is in the log")
+
+    def test_an_error_that_is_not_the_runners_passes_as_raised(self):
+        raised = RuntimeError("not the runner's")
+        with self.assertRaises(RuntimeError) as ctx:
+            with ScriptRunner.readable_failure("lead", mock.Mock()):
+                raise raised
+        self.assertIs(ctx.exception, raised)
 
 
 class TestRootExport(unittest.TestCase):

@@ -20,6 +20,10 @@ what a given target can actually build.
 - :mod:`~pythontk.core_utils.engines.rig_graph.rig_verify` measures what was
   built against the source's own samples (:class:`RigVerify`) and takes back
   what diverged, so "transferred" means the same thing in both directions.
+- :mod:`~pythontk.core_utils.engines.rig_graph.rig_landing` measures how each
+  node LANDED against how its source holds it (:class:`RigLanding`), so a
+  builder turns a node an importer re-pointed back onto its source's axes
+  before it builds, never building on a guess.
 - :mod:`~pythontk.core_utils.engines.rig_graph.rig_transfer` is the ONE
   orchestration both bridges run (:class:`RigTransfer`): plan-and-build, verify,
   hand the survivors their channels, report.

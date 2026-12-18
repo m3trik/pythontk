@@ -330,6 +330,13 @@
   },
   {
     "kind": "function",
+    "module": "pythontk.file_utils._file_utils",
+    "name": "copy_into",
+    "qualname": "FileUtils.copy_into",
+    "tier": "bare"
+  },
+  {
+    "kind": "function",
     "module": "pythontk.str_utils._str_utils",
     "name": "counted",
     "qualname": "StrUtils.counted",
@@ -1171,6 +1178,13 @@
   {
     "kind": "function",
     "module": "pythontk.math_utils._math_utils",
+    "name": "keyed_every_frame",
+    "qualname": "MathUtils.keyed_every_frame",
+    "tier": "bare"
+  },
+  {
+    "kind": "function",
+    "module": "pythontk.math_utils._math_utils",
     "name": "kmeans_1d",
     "qualname": "MathUtils.kmeans_1d",
     "tier": "bare"
@@ -1933,6 +1947,13 @@
   },
   {
     "kind": "function",
+    "module": "pythontk.math_utils._math_utils",
+    "name": "strongly_connected",
+    "qualname": "MathUtils.strongly_connected",
+    "tier": "bare"
+  },
+  {
+    "kind": "function",
     "module": "pythontk.img_utils._img_utils",
     "name": "swap_bands",
     "qualname": "ImgUtils.swap_bands",
@@ -2283,6 +2304,13 @@
   },
   {
     "kind": "class",
+    "module": "pythontk.file_utils.blend_file",
+    "name": "BlendFile",
+    "qualname": "BlendFile",
+    "tier": "root"
+  },
+  {
+    "kind": "class",
     "module": "pythontk.geo_utils.spot_placement",
     "name": "BoxRays",
     "qualname": "BoxRays",
@@ -2398,6 +2426,20 @@
     "module": "pythontk.core_utils.operation_catalog.outcome",
     "name": "Change",
     "qualname": "Change",
+    "tier": "root"
+  },
+  {
+    "kind": "class",
+    "module": "pythontk.core_utils.handoff.child_packages",
+    "name": "ChildModule",
+    "qualname": "ChildModule",
+    "tier": "root"
+  },
+  {
+    "kind": "class",
+    "module": "pythontk.core_utils.handoff.child_packages",
+    "name": "ChildPackages",
+    "qualname": "ChildPackages",
     "tier": "root"
   },
   {
@@ -2668,6 +2710,13 @@
   },
   {
     "kind": "class",
+    "module": "pythontk.file_utils.mesh_convert._fbx_writer",
+    "name": "FbxDocument",
+    "qualname": "FbxDocument",
+    "tier": "root"
+  },
+  {
+    "kind": "class",
     "module": "pythontk.file_utils.mesh_convert.fbx_file",
     "name": "FbxFile",
     "qualname": "FbxFile",
@@ -2689,6 +2738,13 @@
   },
   {
     "kind": "class",
+    "module": "pythontk.file_utils.mesh_convert.fbx_nodes",
+    "name": "FbxNodes",
+    "qualname": "FbxNodes",
+    "tier": "root"
+  },
+  {
+    "kind": "class",
     "module": "pythontk.file_utils.mesh_convert._fbx_writer",
     "name": "FbxWriter",
     "qualname": "FbxWriter",
@@ -2699,6 +2755,13 @@
     "module": "pythontk.core_utils.schema_spec",
     "name": "FieldDoc",
     "qualname": "FieldDoc",
+    "tier": "root"
+  },
+  {
+    "kind": "class",
+    "module": "pythontk.core_utils.field_rules",
+    "name": "FieldRules",
+    "qualname": "FieldRules",
     "tier": "root"
   },
   {
@@ -2752,6 +2815,20 @@
   },
   {
     "kind": "class",
+    "module": "pythontk.core_utils.handoff.foreign_scene",
+    "name": "ForeignSceneHost",
+    "qualname": "ForeignSceneHost",
+    "tier": "root"
+  },
+  {
+    "kind": "class",
+    "module": "pythontk.core_utils.handoff.foreign_scene",
+    "name": "ForeignSceneImport",
+    "qualname": "ForeignSceneImport",
+    "tier": "root"
+  },
+  {
+    "kind": "class",
     "module": "pythontk.vid_utils.frame_extractor",
     "name": "FrameExtractor",
     "qualname": "FrameExtractor",
@@ -2797,6 +2874,13 @@
     "module": "pythontk.file_utils.mesh_convert.glb.reader",
     "name": "GlbReader",
     "qualname": "GlbReader",
+    "tier": "root"
+  },
+  {
+    "kind": "class",
+    "module": "pythontk.file_utils.mesh_convert._gltf2ma",
+    "name": "GltfToMa",
+    "qualname": "GltfToMa",
     "tier": "root"
   },
   {
@@ -3060,6 +3144,13 @@
   },
   {
     "kind": "class",
+    "module": "pythontk.core_utils.handoff.scene_landing",
+    "name": "LandingStep",
+    "qualname": "LandingStep",
+    "tier": "root"
+  },
+  {
+    "kind": "class",
     "module": "pythontk.core_utils.engines.lighting.light_layers",
     "name": "LayerKind",
     "qualname": "LayerKind",
@@ -3193,6 +3284,13 @@
   },
   {
     "kind": "class",
+    "module": "pythontk.core_utils.engines.scene_export.lightmap_return",
+    "name": "LightmapReturn",
+    "qualname": "LightmapReturn",
+    "tier": "root"
+  },
+  {
+    "kind": "class",
     "module": "pythontk.file_utils.lod_chain",
     "name": "LodChain",
     "qualname": "LodChain",
@@ -3301,6 +3399,153 @@
     "module": "pythontk.core_utils.engines.lighting.look_match.target",
     "name": "LookTarget",
     "qualname": "LookTarget",
+    "tier": "root"
+  },
+  {
+    "kind": "class",
+    "module": "pythontk.file_utils.ma_file.ma_math",
+    "name": "MaCurve",
+    "qualname": "MaCurve",
+    "tier": "root"
+  },
+  {
+    "kind": "class",
+    "module": "pythontk.file_utils.ma_file.ma_shapes",
+    "name": "MaCurveShape",
+    "qualname": "MaCurveShape",
+    "tier": "root"
+  },
+  {
+    "kind": "class",
+    "module": "pythontk.file_utils.ma_file.ma_eval",
+    "name": "MaEval",
+    "qualname": "MaEval",
+    "tier": "root"
+  },
+  {
+    "kind": "class",
+    "module": "pythontk.file_utils.ma_file.ma_expression",
+    "name": "MaExpression",
+    "qualname": "MaExpression",
+    "tier": "root"
+  },
+  {
+    "kind": "class",
+    "module": "pythontk.file_utils.ma_file.ma_file",
+    "name": "MaFile",
+    "qualname": "MaFile",
+    "tier": "root"
+  },
+  {
+    "kind": "class",
+    "module": "pythontk.file_utils.ma_file.ma_ik",
+    "name": "MaIk",
+    "qualname": "MaIk",
+    "tier": "root"
+  },
+  {
+    "kind": "class",
+    "module": "pythontk.file_utils.ma_file.ma_landing",
+    "name": "MaLanding",
+    "qualname": "MaLanding",
+    "tier": "root"
+  },
+  {
+    "kind": "class",
+    "module": "pythontk.file_utils.ma_file.ma_lights",
+    "name": "MaLightTable",
+    "qualname": "MaLightTable",
+    "tier": "root"
+  },
+  {
+    "kind": "class",
+    "module": "pythontk.file_utils.ma_file.ma_materials",
+    "name": "MaMaterials",
+    "qualname": "MaMaterials",
+    "tier": "root"
+  },
+  {
+    "kind": "class",
+    "module": "pythontk.file_utils.ma_file.ma_math",
+    "name": "MaMatrix",
+    "qualname": "MaMatrix",
+    "tier": "root"
+  },
+  {
+    "kind": "class",
+    "module": "pythontk.file_utils.ma_file.ma_shapes",
+    "name": "MaMesh",
+    "qualname": "MaMesh",
+    "tier": "root"
+  },
+  {
+    "kind": "class",
+    "module": "pythontk.file_utils.ma_file.ma_text",
+    "name": "MaNode",
+    "qualname": "MaNode",
+    "tier": "root"
+  },
+  {
+    "kind": "class",
+    "module": "pythontk.file_utils.ma_file.ma_text",
+    "name": "MaNodeTypes",
+    "qualname": "MaNodeTypes",
+    "tier": "root"
+  },
+  {
+    "kind": "class",
+    "module": "pythontk.file_utils.ma_file.ma_parts",
+    "name": "MaParts",
+    "qualname": "MaParts",
+    "tier": "root"
+  },
+  {
+    "kind": "class",
+    "module": "pythontk.file_utils.ma_file.ma_reading",
+    "name": "MaReading",
+    "qualname": "MaReading",
+    "tier": "root"
+  },
+  {
+    "kind": "class",
+    "module": "pythontk.file_utils.ma_file.ma_rigging",
+    "name": "MaRigBuilder",
+    "qualname": "MaRigBuilder",
+    "tier": "root"
+  },
+  {
+    "kind": "class",
+    "module": "pythontk.file_utils.ma_file.ma_shaders",
+    "name": "MaShaders",
+    "qualname": "MaShaders",
+    "tier": "root"
+  },
+  {
+    "kind": "class",
+    "module": "pythontk.file_utils.ma_file.ma_shading",
+    "name": "MaShading",
+    "qualname": "MaShading",
+    "tier": "root"
+  },
+  {
+    "kind": "class",
+    "module": "pythontk.file_utils.ma_file.ma_shapes",
+    "name": "MaSkin",
+    "qualname": "MaSkin",
+    "tier": "root"
+  },
+  {
+    "kind": "class",
+    "module": "pythontk.file_utils.ma_file.ma_text",
+    "name": "MaText",
+    "qualname": "MaText",
+    "tier": "root"
+  },
+  {
+    "kind": "class",
+    "module": "pythontk.file_utils.ma_file.ma_unread",
+    "name": "MaUnread",
+    "qualname": "MaUnread",
     "tier": "root"
   },
   {
@@ -3802,6 +4047,13 @@
   },
   {
     "kind": "class",
+    "module": "pythontk.math_utils.point_motion",
+    "name": "PointMotion",
+    "qualname": "PointMotion",
+    "tier": "root"
+  },
+  {
+    "kind": "class",
     "module": "pythontk.geo_utils.polyline",
     "name": "Polyline",
     "qualname": "Polyline",
@@ -3942,6 +4194,13 @@
   },
   {
     "kind": "class",
+    "module": "pythontk.core_utils.handoff.foreign_scene",
+    "name": "PureForeignSceneHost",
+    "qualname": "PureForeignSceneHost",
+    "tier": "root"
+  },
+  {
+    "kind": "class",
     "module": "pythontk.core_utils.engines.key_stash.key_stash_model",
     "name": "PureKeyStashHost",
     "qualname": "PureKeyStashHost",
@@ -3966,6 +4225,13 @@
     "module": "pythontk.core_utils.operation_catalog.batch_operation_host",
     "name": "PureSceneFiles",
     "qualname": "PureSceneFiles",
+    "tier": "root"
+  },
+  {
+    "kind": "class",
+    "module": "pythontk.core_utils.handoff.script_tool",
+    "name": "PureScriptTool",
+    "qualname": "PureScriptTool",
     "tier": "root"
   },
   {
@@ -4180,6 +4446,13 @@
   },
   {
     "kind": "class",
+    "module": "pythontk.core_utils.engines.rig_graph.rig_landing",
+    "name": "RigLanding",
+    "qualname": "RigLanding",
+    "tier": "root"
+  },
+  {
+    "kind": "class",
     "module": "pythontk.core_utils.engines.rig_graph.rig_machinery",
     "name": "RigMachinery",
     "qualname": "RigMachinery",
@@ -4355,6 +4628,13 @@
   },
   {
     "kind": "class",
+    "module": "pythontk.core_utils.handoff.scene_landing",
+    "name": "SceneLanding",
+    "qualname": "SceneLanding",
+    "tier": "root"
+  },
+  {
+    "kind": "class",
     "module": "pythontk.file_utils.scene_listing",
     "name": "SceneListing",
     "qualname": "SceneListing",
@@ -4425,28 +4705,35 @@
   },
   {
     "kind": "class",
-    "module": "pythontk.core_utils.handoff.app_handoff",
+    "module": "pythontk.core_utils.handoff.script_declaration",
+    "name": "ScriptDeclaration",
+    "qualname": "ScriptDeclaration",
+    "tier": "root"
+  },
+  {
+    "kind": "class",
+    "module": "pythontk.core_utils.handoff.script_launch",
     "name": "ScriptLaunchBridge",
     "qualname": "ScriptLaunchBridge",
     "tier": "root"
   },
   {
     "kind": "class",
-    "module": "pythontk.core_utils.handoff.app_handoff",
+    "module": "pythontk.core_utils.handoff.script_launch",
     "name": "ScriptLaunchDeliverer",
     "qualname": "ScriptLaunchDeliverer",
     "tier": "root"
   },
   {
     "kind": "class",
-    "module": "pythontk.core_utils.handoff.app_handoff",
+    "module": "pythontk.core_utils.handoff.script_launch",
     "name": "ScriptLaunchSpec",
     "qualname": "ScriptLaunchSpec",
     "tier": "root"
   },
   {
     "kind": "class",
-    "module": "pythontk.core_utils.handoff.app_handoff",
+    "module": "pythontk.core_utils.handoff.script_launch",
     "name": "ScriptRunDeliverer",
     "qualname": "ScriptRunDeliverer",
     "tier": "root"
@@ -4470,6 +4757,20 @@
     "module": "pythontk.core_utils.handoff.script_template",
     "name": "ScriptTemplate",
     "qualname": "ScriptTemplate",
+    "tier": "root"
+  },
+  {
+    "kind": "class",
+    "module": "pythontk.core_utils.handoff.script_tool",
+    "name": "ScriptTool",
+    "qualname": "ScriptTool",
+    "tier": "root"
+  },
+  {
+    "kind": "class",
+    "module": "pythontk.core_utils.handoff.script_tool",
+    "name": "ScriptTools",
+    "qualname": "ScriptTools",
     "tier": "root"
   },
   {
@@ -4698,9 +4999,30 @@
   },
   {
     "kind": "class",
+    "module": "pythontk.core_utils.sidecar.sidecar",
+    "name": "Sidecar",
+    "qualname": "Sidecar",
+    "tier": "root"
+  },
+  {
+    "kind": "class",
     "module": "pythontk.core_utils.engines.scene_export.scene_data_sidecar",
     "name": "SidecarHost",
     "qualname": "SidecarHost",
+    "tier": "root"
+  },
+  {
+    "kind": "class",
+    "module": "pythontk.core_utils.sidecar.sidecar_section",
+    "name": "SidecarSection",
+    "qualname": "SidecarSection",
+    "tier": "root"
+  },
+  {
+    "kind": "class",
+    "module": "pythontk.core_utils.sidecar.sidecar_spec",
+    "name": "SidecarSpec",
+    "qualname": "SidecarSpec",
     "tier": "root"
   },
   {
@@ -4866,6 +5188,13 @@
   },
   {
     "kind": "class",
+    "module": "pythontk.core_utils.engines.textures.map_registry",
+    "name": "TextureTarget",
+    "qualname": "TextureTarget",
+    "tier": "root"
+  },
+  {
+    "kind": "class",
     "module": "pythontk.file_utils.tiled_path",
     "name": "TiledPath",
     "qualname": "TiledPath",
@@ -4904,6 +5233,13 @@
     "module": "pythontk.geo_utils.uv.transfer_run",
     "name": "TransferRun",
     "qualname": "TransferRun",
+    "tier": "root"
+  },
+  {
+    "kind": "class",
+    "module": "pythontk.core_utils.engines.scene_export.transfer_sections",
+    "name": "TransferSections",
+    "qualname": "TransferSections",
     "tier": "root"
   },
   {
@@ -5023,6 +5359,13 @@
     "module": "pythontk.geo_utils.uv.pack",
     "name": "UvPack",
     "qualname": "UvPack",
+    "tier": "root"
+  },
+  {
+    "kind": "class",
+    "module": "pythontk.core_utils.engines.textures.uv_placement",
+    "name": "UvPlacement",
+    "qualname": "UvPlacement",
     "tier": "root"
   },
   {

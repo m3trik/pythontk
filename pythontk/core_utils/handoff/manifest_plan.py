@@ -2,33 +2,39 @@
 # coding=utf-8
 """Ordered, gated replay of the steps a hand-off manifest asks for.
 
-A conversion payload (an FBX or USD intermediate) lands in the receiving app and
+A hand-off's payload lands in the receiving app and
 the :class:`~pythontk.HandoffManifest` in it says what else has to be rebuilt
--- materials, instances, lights, the clock, the shots, the rig.  Each consumer
+-- materials, lights, the clock, the shots, the rig.  Each consumer
 used to sequence those appliers by hand, so the *order*, the *gate* ("only when
 the producer sent that section"), the *error policy* ("a fidelity step logs, the
-instance replay raises") and the *progress/cancel* protocol were re-decided per
+rig rebuild raises") and the *progress/cancel* protocol were re-decided per
 call site and drifted between them.
 
 A plan is that sequencing made declarative.  The consumer names its steps once,
 in order; this class decides which ones survive their gate, runs them, reports
 progress, honors a stop request and applies the per-step error policy::
 
-    plan = manifest.plan(on_error=self._log_failure)
-    plan.add(None, "Importing the FBX", import_file)
-    plan.add(manifest.MATERIALS, "Rebuilding materials", rebuild_materials,
+    plan = HandoffManifest.plan(manifest, on_error=self._log_failure)
+    plan.add(None, "Importing the file", import_file)
+    plan.add(HandoffManifest.MATERIALS, "Rebuilding materials", rebuild_materials,
              best_effort=True)
-    plan.add(manifest.INSTANCES, "Rebuilding instances", replay_instances)
-    plan.add(manifest.SHOTS, "Rebuilding shots", rebuild_shots,
+    plan.add(HandoffManifest.RIG, "Rebuilding the rig", rebuild_rig)
+    plan.add(HandoffManifest.SHOTS, "Rebuilding shots", rebuild_shots,
              when=shots, best_effort=True)
     plan.run(progress=progress, done_label="Imported")
 
 Adding a section to the hand-off is then one ``add`` line at the right position,
 rather than an edit to a hand-written chain in every consumer.
 
+**The order can be declared once.**  A plan made with an *order* (a sequence of
+stage names, :attr:`~pythontk.HandoffManifest.LANDING` for a hand-off) runs
+each step by its stage, whatever order the consumer added them in, and steps
+sharing a stage keep their add order.  Two consumers of one hand-off then
+cannot land it in two orders: a step's place is its stage's, written once.
+
 **Error policy is opt-in, not default.**  A step raises unless it is declared
-``best_effort``, because the failure that must never be silent -- a guaranteed
-instance replay that quietly leaves the scene flattened -- is exactly the one an
+``best_effort``, because the failure that must never be silent -- a rig
+rebuild that quietly leaves the scene with no rig -- is exactly the one an
 author would forget to mark.  A loud cosmetic failure is recoverable; a silent
 structural one is not.
 
@@ -40,7 +46,7 @@ fidelity step's error policy.
 
 from __future__ import annotations
 
-from typing import Any, Callable, List, Mapping, NamedTuple, Optional
+from typing import Any, Callable, List, Mapping, NamedTuple, Optional, Sequence
 
 from pythontk.core_utils.cancel_scope import OperationCancelled
 
@@ -55,7 +61,8 @@ OnError = Callable[[str, BaseException], Any]
 
 
 class _Step(NamedTuple):
-    """One admitted step: what to run, what to call it, and what a failure costs.
+    """One admitted step: what to run, what to call it, what a failure costs
+    and where its stage stands in the plan's order (0 in a plan with none).
 
     It keeps no section name: the section decided whether the step is here at
     all, and nothing downstream asks again.
@@ -64,6 +71,7 @@ class _Step(NamedTuple):
     label: str
     apply: Apply
     best_effort: bool
+    rank: int = 0
 
 
 class _ManifestPlanInternal(object):
@@ -73,6 +81,26 @@ class _ManifestPlanInternal(object):
     _CANCEL_PREFIX = "Stopped before"
 
     _cancel_prefix: str
+    _order: Optional[List[str]]
+
+    def _rank(self, stage: Optional[str], label: str) -> int:
+        """*stage*'s place in the plan's order (0 in a plan with none).
+
+        Raises:
+            ValueError: An ordered plan was given no stage, or one outside its
+                order; a plan with no order was given one. Both are a
+                consumer's mistake, refused whether or not the step's gates
+                pass.
+        """
+        if self._order is None:
+            if stage is not None:
+                raise ValueError(f"{label!r}: this plan has no order to place stage {stage!r} in")
+            return 0
+        if stage not in self._order:
+            raise ValueError(
+                f"{label!r}: stage {stage!r} is not in the plan's order {tuple(self._order)}"
+            )
+        return self._order.index(stage)
 
     @staticmethod
     def _carries(manifest: Optional[Mapping], section: Optional[str]) -> bool:
@@ -84,7 +112,7 @@ class _ManifestPlanInternal(object):
         section that arrived empty asks for the same no-op as one that never
         arrived.  A step needing the subtler distinction passes it as *when*.
 
-        The same rule as :meth:`~pythontk.HandoffManifest.carries`, spelled again
+        The same rule as :meth:`~pythontk.Sidecar.carries`, spelled again
         here because a plan gates on any ``Mapping`` and must not import the
         manifest type; change one and change the other.
         """
@@ -125,6 +153,9 @@ class ManifestPlan(_ManifestPlanInternal):
             policy says -- a plan never swallows an exception it cannot report.
         cancel_prefix: Lead of the :class:`~pythontk.OperationCancelled`
             message, so a consumer keeps its own wording.
+        order: Stage names, first to last. Given, every step names its stage
+            and runs in its stage's place (steps sharing one in add order);
+            omitted, the steps run in add order.
     """
 
     def __init__(
@@ -133,11 +164,13 @@ class ManifestPlan(_ManifestPlanInternal):
         *,
         on_error: Optional[OnError] = None,
         cancel_prefix: Optional[str] = None,
+        order: Optional[Sequence[str]] = None,
     ) -> None:
         self._manifest = manifest
         self._on_error = on_error
         self._steps: List[_Step] = []
         self._cancel_prefix = str(cancel_prefix or self._CANCEL_PREFIX)
+        self._order = None if order is None else [str(stage) for stage in order]
 
     def __len__(self) -> int:
         """The number of admitted steps -- what :meth:`run` will execute."""
@@ -159,6 +192,7 @@ class ManifestPlan(_ManifestPlanInternal):
         *,
         when: bool = True,
         best_effort: bool = False,
+        stage: Optional[str] = None,
     ) -> "ManifestPlan":
         """Admit a step when its gates pass; return the plan, so calls chain.
 
@@ -174,12 +208,21 @@ class ManifestPlan(_ManifestPlanInternal):
             best_effort: A failure is reported to *on_error* and the run
                 continues.  The default lets it propagate: a step whose failure
                 would leave the scene structurally wrong must never be silent.
+            stage: Where the step runs, in a plan made with an *order*: after
+                every step of an earlier stage and of its own added before it.
 
         Returns:
             This plan.
+
+        Raises:
+            ValueError: *stage* does not fit the plan (:meth:`_rank`).
         """
+        rank = self._rank(stage, str(label))
         if when and self._carries(self._manifest, section):
-            self._steps.append(_Step(str(label), apply, bool(best_effort)))
+            at = len(self._steps)
+            while at and self._steps[at - 1].rank > rank:
+                at -= 1
+            self._steps.insert(at, _Step(str(label), apply, bool(best_effort), rank))
         return self
 
     def run(

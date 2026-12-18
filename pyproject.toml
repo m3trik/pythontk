@@ -86,7 +86,7 @@ include = ["pythontk*"]
 [tool.setuptools.package-data]
 # Keep byte-identical to the recursive-include line in MANIFEST.in -- see the
 # note there. Gated by test_packaging_metadata.TestDataFileParity.
-"*" = ["*.csv", "*.gif", "*.glsl", "*.html", "*.js", "*.json", "*.md", "*.png", "*.txt", "*.ui"]
+"*" = ["*.csv", "*.gif", "*.glsl", "*.html", "*.js", "*.json", "*.json.gz", "*.md", "*.png", "*.txt", "*.ui"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
@@ -119,11 +119,13 @@ order = [
     "net_utils/preview/kernel",
     "net_utils/preview",
     "file_utils/mesh_convert",
+    "file_utils/ma_file",
     "file_utils/usd/delivery",
     "file_utils/usd/lights",
     "core_utils/engines",
     "core_utils/operation_catalog",
     "core_utils/handoff",
+    "core_utils/sidecar",
     "audio_utils",
     "net_utils",
     "vid_utils",
@@ -166,5 +168,39 @@ forbid = [
 "pythontk/core_utils/engines/scene_export/scene_records.py" = ["Unity"]
 "pythontk/core_utils/engines/scene_export/scene_records.schema.json" = ["Unity"]
 "docs/reference/formats/deliverable_format.md" = ["Unity"]
+# Maya's own file format, read and written with no Maya: its readers and writers
+# say whose words they hold (a node type's "blender" input among them), and its
+# shader table holds Arnold's shaders, as a .ma does.
+"pythontk/file_utils/ma_file/__init__.py" = ["Maya"]
+"pythontk/file_utils/ma_file/ma_edits.py" = ["Maya"]
+"pythontk/file_utils/ma_file/ma_eval.py" = ["Maya", "Blender"]
+"pythontk/file_utils/ma_file/ma_expression.py" = ["Maya"]
+"pythontk/file_utils/ma_file/ma_file.py" = ["Maya"]
+"pythontk/file_utils/ma_file/ma_ik.py" = ["Maya"]
+"pythontk/file_utils/ma_file/ma_landing.py" = ["Maya"]
+"pythontk/file_utils/ma_file/ma_lights.py" = ["Maya", "Arnold"]
+"pythontk/file_utils/ma_file/ma_materials.py" = ["Maya", "Arnold", "Blender"]
+"pythontk/file_utils/ma_file/ma_math.py" = ["Maya"]
+"pythontk/file_utils/ma_file/ma_nodes.py" = ["Maya"]
+"pythontk/file_utils/ma_file/ma_parts.py" = ["Maya"]
+"pythontk/file_utils/ma_file/ma_reading.py" = ["Maya"]
+"pythontk/file_utils/ma_file/ma_rig_reading.py" = ["Maya", "Blender"]
+"pythontk/file_utils/ma_file/ma_rigging.py" = ["Maya"]
+"pythontk/file_utils/ma_file/ma_scene.py" = ["Maya"]
+"pythontk/file_utils/ma_file/ma_shaders.py" = ["Maya", "Arnold"]
+"pythontk/file_utils/ma_file/ma_shading.py" = ["Maya"]
+"pythontk/file_utils/ma_file/ma_shapes.py" = ["Maya"]
+"pythontk/file_utils/ma_file/ma_text.py" = ["Maya"]
+"pythontk/file_utils/ma_file/ma_unread.py" = ["Maya"]
+"pythontk/file_utils/mesh_convert/_gltf2ma.py" = ["Maya"]
+"tests/data_shape.json" = ["Maya"]
+"tests/test_gltf2ma.py" = ["Maya"]
+"tests/test_ma_file.py" = ["Maya", "Blender"]
+"tests/test_ma_reading.py" = ["Maya"]
+"tests/test_ma_rigging.py" = ["Maya", "Blender"]
+# Blender's own file format, asked with no Blender (which kinds of data a file
+# holds), as the .ma readers above ask Maya's.
+"pythontk/file_utils/blend_file.py" = ["Blender"]
+"tests/test_blend_file.py" = ["Blender"]
 # The texture workflows' names (WF), which saved presets store.
 "pythontk/core_utils/engines/textures/map_registry.py" = ["Unity"]

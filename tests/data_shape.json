@@ -1,0 +1,627 @@
+{
+  "accepted": [
+    {
+      "changed": [
+        "carriers: added {'digest': 'a869949ed1232c2e'}",
+        "frame: added {'digest': '394290053fa976a6'}",
+        "media: added {'digest': '32e2cf8ace5ce045'}",
+        "record:animation: added {'version': 3, 'digest': '48235cee289d6609'}",
+        "record:articulation: added {'version': 2, 'digest': 'f2f3f22145fb2dda'}",
+        "record:audio: added {'version': 3, 'digest': '70a7a3aed55e91bd'}",
+        "record:emissive_registry: added {'version': 2, 'digest': '33acc785ce9afe73'}",
+        "record:handoff: added {'version': 4, 'digest': '785510fa91a47115'}",
+        "record:lightmap_dirs: added {'version': 1, 'digest': '1665deecb56b233e'}",
+        "record:lightmap_writers: added {'version': 1, 'digest': '1665deecb56b233e'}",
+        "record:lightmaps: added {'version': 4, 'digest': 'abe4f2d0b4efe132'}",
+        "record:lods: added {'version': 1, 'digest': '53bb94eee62bde6a'}",
+        "record:materials: added {'version': 2, 'digest': '34c2e76da09f9286'}",
+        "record:render_effects: added {'version': 3, 'digest': '49418ccd29c30f4f'}",
+        "record:rendering: added {'version': 1, 'digest': 'b4dc09f0cd2624ac'}",
+        "record:shadows: added {'version': 4, 'digest': '58fb8f402b95054f'}",
+        "record:shot_store: added {'version': 1, 'digest': '33acc785ce9afe73'}",
+        "transfer: added {'version': 6, 'sections': ['bones', 'curves', 'empties', 'instances', 'keys', 'lights', 'machinery', 'materials', 'native', 'records', 'rig', 'scene', 'scene_materials', 'shading_groups', 'shots', 'skins', 'transforms', 'visibility', 'world'], 'digest': '08f08d9a6222d5e6'}",
+        "transport: added {'digest': 'd86bff61a65dcfc5'}"
+      ],
+      "date": "2026-12-15",
+      "why": "goal 3: the data shape as declared on 2026-12-15 (the hand-off document at version 6), pinned so every later change to it is deliberate and names the goals it serves"
+    },
+    {
+      "changed": [
+        "transfer: sections ['bones', 'curves', 'empties', 'instances', 'keys', 'lights', 'machinery', 'materials', 'native', 'records', 'rig', 'scene', 'scene_materials', 'shading_groups', 'shots', 'skins', 'transforms', 'visibility', 'world'] -> None, version 6 -> 7",
+        "transfer:bones: added {'version': 1, 'digest': 'b868194ceb7fc7a9'}",
+        "transfer:curves: added {'version': 1, 'digest': 'b868194ceb7fc7a9'}",
+        "transfer:empties: added {'version': 1, 'digest': 'ba7715dbf4bd1773'}",
+        "transfer:instances: added {'version': 1, 'digest': '2cdfd02993b5dbe6'}",
+        "transfer:keys: added {'version': 1, 'digest': '354c0db03da2d4dc'}",
+        "transfer:lightmap: added {'version': 1, 'digest': '3e15c6a9405bd5ef'}",
+        "transfer:lights: added {'version': 1, 'digest': 'b868194ceb7fc7a9'}",
+        "transfer:machinery: added {'version': 1, 'digest': 'b868194ceb7fc7a9'}",
+        "transfer:materials: added {'version': 1, 'digest': 'b868194ceb7fc7a9'}",
+        "transfer:native: added {'version': 1, 'digest': 'b868194ceb7fc7a9'}",
+        "transfer:records: added {'version': 1, 'digest': 'b868194ceb7fc7a9'}",
+        "transfer:rig: added {'version': 1, 'digest': 'b868194ceb7fc7a9'}",
+        "transfer:scene: added {'version': 1, 'digest': 'b868194ceb7fc7a9'}",
+        "transfer:scene_materials: added {'version': 1, 'digest': 'b868194ceb7fc7a9'}",
+        "transfer:shading_groups: added {'version': 1, 'digest': 'b868194ceb7fc7a9'}",
+        "transfer:shots: added {'version': 1, 'digest': 'b868194ceb7fc7a9'}",
+        "transfer:skins: added {'version': 1, 'digest': '1d37203efd13246c'}",
+        "transfer:transforms: added {'version': 1, 'digest': 'b868194ceb7fc7a9'}",
+        "transfer:visibility: added {'version': 1, 'digest': 'b868194ceb7fc7a9'}",
+        "transfer:world: added {'version': 1, 'digest': 'b868194ceb7fc7a9'}"
+      ],
+      "date": "2026-12-15",
+      "why": "transfer goals 5 and 6: the document becomes the transfer's sidecar (version 7); each section states its own version, owner and words, so a section that changes moves its own version alone and a reader refuses a hand-off only for a section it carries in a shape it does not know; the bake's lightmap section, which rode the send undeclared, is declared as the bake's"
+    },
+    {
+      "changed": [
+        "transfer:skins: removed"
+      ],
+      "date": "2026-12-15",
+      "why": "transfer goals 3 and 4: the FBX and the USD state each skin's method, and every import reads it there (ptk.FbxFile.skinning_methods, ptk.UsdLayers.skinning_methods), so no section restates it"
+    },
+    {
+      "changed": [
+        "transfer:bones: shape None -> '2c41481218b59708'",
+        "transfer:curves: shape None -> '80015654ba5c902a'",
+        "transfer:empties: shape None -> '155aaf152f70edd5'",
+        "transfer:instances: shape None -> '459ec4b951fc0b4b'",
+        "transfer:keys: shape None -> 'c0c35d31da7ed958'",
+        "transfer:lightmap: shape None -> '035965dae0dd3c7d'",
+        "transfer:lights: shape None -> 'a19babba0dbcacf6'",
+        "transfer:machinery: shape None -> '23423c5e7c85a4fc'",
+        "transfer:materials: shape None -> '594dd6cce2ecfda7'",
+        "transfer:native: shape None -> 'c97914a6a62195d2'",
+        "transfer:records: shape None -> '3eb05b5c05644823'",
+        "transfer:rig: shape None -> '456978eac5ce295c'",
+        "transfer:scene: shape None -> '96e19107ecb235f4'",
+        "transfer:scene_materials: shape None -> '7001618032959fc7'",
+        "transfer:shading_groups: shape None -> '2c41481218b59708'",
+        "transfer:shots: shape None -> '3c3774bf4e2add8f'",
+        "transfer:transforms: shape None -> '012466c127583234'",
+        "transfer:visibility: shape None -> '4db9d0c94ad614c7'",
+        "transfer:world: shape None -> '49fee66472ee7ae0'"
+      ],
+      "date": "2026-12-15",
+      "why": "transfer goal 6: what each section holds is declared (TransferSections) and pinned to its version, so a writer that changes one moves its version and the other side refuses it instead of misreading it"
+    },
+    {
+      "changed": [
+        "transfer:instances: version 1 -> 2",
+        "transfer:shading_groups: removed"
+      ],
+      "date": "2026-12-15",
+      "why": "transfer goals 4 and 6: the transfer travels as FBX alone, so its instances have one spelling, the names the file holds, and need no key naming it; the shading groups were a USD stage's material names, which an FBX has by shader"
+    },
+    {
+      "changed": [
+        "transfer:bones: removed"
+      ],
+      "date": "2026-12-15",
+      "why": "transfer goal 4: a skeleton's hierarchy and its joints' places are the file's own facts, which the import reads there; the bones section restated a hierarchy the pull had taken apart, and goes with that pass"
+    },
+    {
+      "changed": [
+        "transfer:native: shape 'c97914a6a62195d2' -> '18c2f24cfcf65079', version 1 -> 2"
+      ],
+      "date": "2026-12-15",
+      "why": "transfer goal 2: an edited joint comes home on its own axes, not on those of the bone it was there, so nothing under it moves"
+    },
+    {
+      "changed": [
+        "transfer:native: shape '18c2f24cfcf65079' -> '0b6fcc3f12c2769b', version 2 -> 3"
+      ],
+      "date": "2026-12-16",
+      "why": "transfer goal 1: the stored copy says what it calls a node the payload names another way, so one of two namesakes comes back into an empty scene under its own name"
+    },
+    {
+      "changed": [
+        "transfer:native: shape '0b6fcc3f12c2769b' -> 'a981d2bf436d0556', version 3 -> 4"
+      ],
+      "date": "2026-12-16",
+      "why": "transfer goal 2: a node hidden or shown in the other app comes home as it was left"
+    },
+    {
+      "changed": [
+        "transfer:native: shape 'a981d2bf436d0556' -> 'f9d8c520f1322862', version 4 -> 5"
+      ],
+      "date": "2026-12-16",
+      "why": "transfer goal 2: a custom attribute changed in the other app comes home as made"
+    },
+    {
+      "changed": [
+        "transfer:curves: version 1 -> 2"
+      ],
+      "date": "2026-12-16",
+      "why": "transfer goal 1: a rig's control is drawn there as it is here, so it shows how it is turned"
+    },
+    {
+      "changed": [
+        "transfer:curves: shape '80015654ba5c902a' -> 'e1fdfc66071be4d9', version 2 -> 3"
+      ],
+      "date": "2026-12-16",
+      "why": "transfer goal 1: a control's look is declared, so a document that carries it passes its own check"
+    },
+    {
+      "changed": [
+        "transfer: version 7 -> 8",
+        "transfer:native: shape 'f9d8c520f1322862' -> '9c9d7de81b157962', version 5 -> 6"
+      ],
+      "date": "2026-12-16",
+      "why": "transfer goal 1: a .ma holds the document, and the stored copy in it is text, so what left comes home word for word with no Maya, and what stays as it arrived says why"
+    },
+    {
+      "changed": [
+        "transfer:source: added {'version': 1, 'digest': 'b868194ceb7fc7a9', 'shape': 'a6be63a5c3512d3f'}"
+      ],
+      "date": "2026-12-16",
+      "why": "transfer goal 1: a .ma Maya saved to be sent says what of it was sent and where its scene lies, so what came along only to be read does not arrive, and its textures and its way home are found"
+    },
+    {
+      "changed": [
+        "transfer:lights: shape 'a19babba0dbcacf6' -> '169a09a39f6d5d4e', version 1 -> 2"
+      ],
+      "date": "2026-12-17",
+      "why": "transfer goal 4: where a light points is read from the file's own node, so the section states it no second time"
+    },
+    {
+      "changed": [
+        "transfer:materials: shape '594dd6cce2ecfda7' -> '46b960109bd05480', version 1 -> 2"
+      ],
+      "date": "2026-12-17",
+      "why": "transfer goal 1: a tiled, turned or moved texture arrives as it lies, which no statement held before"
+    },
+    {
+      "changed": [
+        "transfer:materials: shape '46b960109bd05480' -> '4bc6e39e4c11348a', version 2 -> 3"
+      ],
+      "date": "2026-12-17",
+      "why": "transfer goal 1: a map says which of a surface's UV sets it reads, where a lightmap on the second landed on the first"
+    },
+    {
+      "changed": [
+        "transfer:instances: removed",
+        "transfer:materials: shape '4bc6e39e4c11348a' -> 'fdf6dc6ceb2be5c8', version 3 -> 4"
+      ],
+      "date": "2026-12-17",
+      "why": "transfer goal 4: an FBX carries no transfer document any more, so the sections only it needed go: which objects share a mesh and a material's second name in a carrier are both stated by the .ma itself"
+    },
+    {
+      "changed": [
+        "transfer:native: removed"
+      ],
+      "date": "2026-12-17",
+      "why": "transfer goal 1: each conversion stands alone, so a file carries no copy of the scene it was taken from and no word of what to bring back (the native section is gone)"
+    }
+  ],
+  "shapes": {
+    "carriers": {
+      "digest": "a869949ed1232c2e"
+    },
+    "frame": {
+      "digest": "394290053fa976a6"
+    },
+    "media": {
+      "digest": "32e2cf8ace5ce045"
+    },
+    "record:animation": {
+      "digest": "48235cee289d6609",
+      "version": 3
+    },
+    "record:articulation": {
+      "digest": "f2f3f22145fb2dda",
+      "version": 2
+    },
+    "record:audio": {
+      "digest": "70a7a3aed55e91bd",
+      "version": 3
+    },
+    "record:emissive_registry": {
+      "digest": "33acc785ce9afe73",
+      "version": 2
+    },
+    "record:handoff": {
+      "digest": "785510fa91a47115",
+      "version": 4
+    },
+    "record:lightmap_dirs": {
+      "digest": "1665deecb56b233e",
+      "version": 1
+    },
+    "record:lightmap_writers": {
+      "digest": "1665deecb56b233e",
+      "version": 1
+    },
+    "record:lightmaps": {
+      "digest": "abe4f2d0b4efe132",
+      "version": 4
+    },
+    "record:lods": {
+      "digest": "53bb94eee62bde6a",
+      "version": 1
+    },
+    "record:materials": {
+      "digest": "34c2e76da09f9286",
+      "version": 2
+    },
+    "record:render_effects": {
+      "digest": "49418ccd29c30f4f",
+      "version": 3
+    },
+    "record:rendering": {
+      "digest": "b4dc09f0cd2624ac",
+      "version": 1
+    },
+    "record:shadows": {
+      "digest": "58fb8f402b95054f",
+      "version": 4
+    },
+    "record:shot_store": {
+      "digest": "33acc785ce9afe73",
+      "version": 1
+    },
+    "transfer": {
+      "digest": "8b5c10cb4e399413",
+      "version": 8
+    },
+    "transfer:curves": {
+      "digest": "6864db45f7c1bebc",
+      "shape": "e1fdfc66071be4d9",
+      "version": 3
+    },
+    "transfer:empties": {
+      "digest": "ba7715dbf4bd1773",
+      "shape": "155aaf152f70edd5",
+      "version": 1
+    },
+    "transfer:keys": {
+      "digest": "354c0db03da2d4dc",
+      "shape": "c0c35d31da7ed958",
+      "version": 1
+    },
+    "transfer:lightmap": {
+      "digest": "3e15c6a9405bd5ef",
+      "shape": "035965dae0dd3c7d",
+      "version": 1
+    },
+    "transfer:lights": {
+      "digest": "31bfb335da990375",
+      "shape": "169a09a39f6d5d4e",
+      "version": 2
+    },
+    "transfer:machinery": {
+      "digest": "b868194ceb7fc7a9",
+      "shape": "23423c5e7c85a4fc",
+      "version": 1
+    },
+    "transfer:materials": {
+      "digest": "20e7cd9a0419bd82",
+      "shape": "fdf6dc6ceb2be5c8",
+      "version": 4
+    },
+    "transfer:records": {
+      "digest": "b868194ceb7fc7a9",
+      "shape": "3eb05b5c05644823",
+      "version": 1
+    },
+    "transfer:rig": {
+      "digest": "b868194ceb7fc7a9",
+      "shape": "456978eac5ce295c",
+      "version": 1
+    },
+    "transfer:scene": {
+      "digest": "b868194ceb7fc7a9",
+      "shape": "96e19107ecb235f4",
+      "version": 1
+    },
+    "transfer:scene_materials": {
+      "digest": "b868194ceb7fc7a9",
+      "shape": "7001618032959fc7",
+      "version": 1
+    },
+    "transfer:shots": {
+      "digest": "b868194ceb7fc7a9",
+      "shape": "3c3774bf4e2add8f",
+      "version": 1
+    },
+    "transfer:source": {
+      "digest": "b868194ceb7fc7a9",
+      "shape": "a6be63a5c3512d3f",
+      "version": 1
+    },
+    "transfer:transforms": {
+      "digest": "b868194ceb7fc7a9",
+      "shape": "012466c127583234",
+      "version": 1
+    },
+    "transfer:visibility": {
+      "digest": "b868194ceb7fc7a9",
+      "shape": "4db9d0c94ad614c7",
+      "version": 1
+    },
+    "transfer:world": {
+      "digest": "b868194ceb7fc7a9",
+      "shape": "49fee66472ee7ae0",
+      "version": 1
+    },
+    "transport": {
+      "digest": "d86bff61a65dcfc5"
+    }
+  },
+  "versions": {
+    "record:animation": {
+      "3": {
+        "digest": "48235cee289d6609"
+      }
+    },
+    "record:articulation": {
+      "2": {
+        "digest": "f2f3f22145fb2dda"
+      }
+    },
+    "record:audio": {
+      "3": {
+        "digest": "70a7a3aed55e91bd"
+      }
+    },
+    "record:emissive_registry": {
+      "2": {
+        "digest": "33acc785ce9afe73"
+      }
+    },
+    "record:handoff": {
+      "4": {
+        "digest": "785510fa91a47115"
+      }
+    },
+    "record:lightmap_dirs": {
+      "1": {
+        "digest": "1665deecb56b233e"
+      }
+    },
+    "record:lightmap_writers": {
+      "1": {
+        "digest": "1665deecb56b233e"
+      }
+    },
+    "record:lightmaps": {
+      "4": {
+        "digest": "abe4f2d0b4efe132"
+      }
+    },
+    "record:lods": {
+      "1": {
+        "digest": "53bb94eee62bde6a"
+      }
+    },
+    "record:materials": {
+      "2": {
+        "digest": "34c2e76da09f9286"
+      }
+    },
+    "record:render_effects": {
+      "3": {
+        "digest": "49418ccd29c30f4f"
+      }
+    },
+    "record:rendering": {
+      "1": {
+        "digest": "b4dc09f0cd2624ac"
+      }
+    },
+    "record:shadows": {
+      "4": {
+        "digest": "58fb8f402b95054f"
+      }
+    },
+    "record:shot_store": {
+      "1": {
+        "digest": "33acc785ce9afe73"
+      }
+    },
+    "transfer": {
+      "6": {
+        "digest": "08f08d9a6222d5e6",
+        "sections": [
+          "bones",
+          "curves",
+          "empties",
+          "instances",
+          "keys",
+          "lights",
+          "machinery",
+          "materials",
+          "native",
+          "records",
+          "rig",
+          "scene",
+          "scene_materials",
+          "shading_groups",
+          "shots",
+          "skins",
+          "transforms",
+          "visibility",
+          "world"
+        ]
+      },
+      "7": {
+        "digest": "04070c5ae8ac08f0"
+      },
+      "8": {
+        "digest": "8b5c10cb4e399413"
+      }
+    },
+    "transfer:bones": {
+      "1": {
+        "digest": "b868194ceb7fc7a9",
+        "shape": "2c41481218b59708"
+      }
+    },
+    "transfer:curves": {
+      "1": {
+        "digest": "b868194ceb7fc7a9",
+        "shape": "80015654ba5c902a"
+      },
+      "2": {
+        "digest": "31bfb335da990375",
+        "shape": "80015654ba5c902a"
+      },
+      "3": {
+        "digest": "6864db45f7c1bebc",
+        "shape": "e1fdfc66071be4d9"
+      }
+    },
+    "transfer:empties": {
+      "1": {
+        "digest": "ba7715dbf4bd1773",
+        "shape": "155aaf152f70edd5"
+      }
+    },
+    "transfer:instances": {
+      "1": {
+        "digest": "2cdfd02993b5dbe6",
+        "shape": "459ec4b951fc0b4b"
+      },
+      "2": {
+        "digest": "31bfb335da990375",
+        "shape": "459ec4b951fc0b4b"
+      }
+    },
+    "transfer:keys": {
+      "1": {
+        "digest": "354c0db03da2d4dc",
+        "shape": "c0c35d31da7ed958"
+      }
+    },
+    "transfer:lightmap": {
+      "1": {
+        "digest": "3e15c6a9405bd5ef",
+        "shape": "035965dae0dd3c7d"
+      }
+    },
+    "transfer:lights": {
+      "1": {
+        "digest": "b868194ceb7fc7a9",
+        "shape": "a19babba0dbcacf6"
+      },
+      "2": {
+        "digest": "31bfb335da990375",
+        "shape": "169a09a39f6d5d4e"
+      }
+    },
+    "transfer:machinery": {
+      "1": {
+        "digest": "b868194ceb7fc7a9",
+        "shape": "23423c5e7c85a4fc"
+      }
+    },
+    "transfer:materials": {
+      "1": {
+        "digest": "b868194ceb7fc7a9",
+        "shape": "594dd6cce2ecfda7"
+      },
+      "2": {
+        "digest": "31bfb335da990375",
+        "shape": "46b960109bd05480"
+      },
+      "3": {
+        "digest": "6864db45f7c1bebc",
+        "shape": "4bc6e39e4c11348a"
+      },
+      "4": {
+        "digest": "20e7cd9a0419bd82",
+        "shape": "fdf6dc6ceb2be5c8"
+      }
+    },
+    "transfer:native": {
+      "1": {
+        "digest": "b868194ceb7fc7a9",
+        "shape": "c97914a6a62195d2"
+      },
+      "2": {
+        "digest": "31bfb335da990375",
+        "shape": "18c2f24cfcf65079"
+      },
+      "3": {
+        "digest": "6864db45f7c1bebc",
+        "shape": "0b6fcc3f12c2769b"
+      },
+      "4": {
+        "digest": "20e7cd9a0419bd82",
+        "shape": "a981d2bf436d0556"
+      },
+      "5": {
+        "digest": "794867cbc35abf56",
+        "shape": "f9d8c520f1322862"
+      },
+      "6": {
+        "digest": "0964b6295e0e2245",
+        "shape": "9c9d7de81b157962"
+      }
+    },
+    "transfer:records": {
+      "1": {
+        "digest": "b868194ceb7fc7a9",
+        "shape": "3eb05b5c05644823"
+      }
+    },
+    "transfer:rig": {
+      "1": {
+        "digest": "b868194ceb7fc7a9",
+        "shape": "456978eac5ce295c"
+      }
+    },
+    "transfer:scene": {
+      "1": {
+        "digest": "b868194ceb7fc7a9",
+        "shape": "96e19107ecb235f4"
+      }
+    },
+    "transfer:scene_materials": {
+      "1": {
+        "digest": "b868194ceb7fc7a9",
+        "shape": "7001618032959fc7"
+      }
+    },
+    "transfer:shading_groups": {
+      "1": {
+        "digest": "b868194ceb7fc7a9",
+        "shape": "2c41481218b59708"
+      }
+    },
+    "transfer:shots": {
+      "1": {
+        "digest": "b868194ceb7fc7a9",
+        "shape": "3c3774bf4e2add8f"
+      }
+    },
+    "transfer:skins": {
+      "1": {
+        "digest": "1d37203efd13246c"
+      }
+    },
+    "transfer:source": {
+      "1": {
+        "digest": "b868194ceb7fc7a9",
+        "shape": "a6be63a5c3512d3f"
+      }
+    },
+    "transfer:transforms": {
+      "1": {
+        "digest": "b868194ceb7fc7a9",
+        "shape": "012466c127583234"
+      }
+    },
+    "transfer:visibility": {
+      "1": {
+        "digest": "b868194ceb7fc7a9",
+        "shape": "4db9d0c94ad614c7"
+      }
+    },
+    "transfer:world": {
+      "1": {
+        "digest": "b868194ceb7fc7a9",
+        "shape": "49fee66472ee7ae0"
+      }
+    }
+  }
+}
