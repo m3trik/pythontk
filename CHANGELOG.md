@@ -1,6 +1,7 @@
 # pythontk — Changelog
 
 ## 2026
+- **2026-12-31 -- Fixed: a turn about one axis, played by a quaternion whose other numbers stay, goes to Maya as that one angle's keys (`file_utils/ma_file/ma_landing.py` `MaLanding._turn`).** It took a flat curve on each of the other two angles too, off zero by what single precision leaves. One keyed on all four numbers still goes as Maya's own quaternion curves.
 - **2026-12-31 -- Tests: the joined Maya scene keeps joints that layers play apart from the Time Editor's clips (`tests/ma_cases.py`).** One armature holds the joints at a scene's top and plays layers or clips, so the clips came home as keys, which the conversion page now says.
 - **2026-12-31 -- Fixed: an IK chain turns and folds as Maya's does where its goal is right behind it, or where it rests straight (`file_utils/ma_file/ma_ik.py`).** It stood pointing away from such a goal, and every straight chain folded toward its pole; Maya folds only two bones under a rotate plane, by a preferred angle it writes itself, and turns any other whole (measured in Maya 2025). Added: `MaIk.BEHIND`, `behind=` on `MaIk.swing`. Tests (red first): `test_ma_ik.py`.
 - **2026-12-31 -- Fixed: a network or a chain of constraints of any length is read (`MaEval.get`).** From about 130 nodes on it ended the read of the rig. Tests (red first): `test_ma_long_networks.py`.

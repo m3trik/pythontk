@@ -180,12 +180,14 @@ class TestWriting(unittest.TestCase):
 
     def landed(self, family, curves, kind="transform", said=""):
         """``(what the scene read again plays, its node)``, *curves* stated of a node the file
-        plays them on a frame at a time, as a writer has it."""
+        plays them on a frame at a time, as a writer has it: no angle that stays."""
         scene = MaText.new()
         node = scene.make(kind, "ball", None, *said)
         turns, frames = TurnFit.reads(curves, axis_angle=family == "axisAngle"), np.arange(1.0, 25.0)
         rows = np.degrees(np.unwrap([TurnFit(turns, [(1.0, "linear")])._spelled(turns(frames))], axis=1, period=360.0)[0] * math.radians(1.0))
         for at, axis in enumerate("XYZ"):
+            if np.ptp(rows[:, at]) < 1e-3:
+                continue
             curve = scene.make("animCurveTA", f"ball_rotate{axis}")
             scene.run(curve, "ktv[]", [str(v) for pair in zip(frames, rows[:, at]) for v in pair], 2)
             scene.wire(curve, "o", node, f"rotate{axis}")
@@ -212,6 +214,23 @@ class TestWriting(unittest.TestCase):
             said = {values.scene.find(f"ball_rotate{axis}")[0].values.get("rotationInterpolation", 0) for axis in "XYZ"}
             self.assertEqual(said, {way})
             self.assertEqual(values.plays_quaternion(node), bool(way))
+
+    def test_an_angle_the_four_numbers_leave_alone_takes_no_curve(self):
+        """Bug, fixed 2026-12-31: a turn about one axis, keyed as a quaternion of which two numbers stay, came home as
+        a flat curve on each of the other two angles too, off zero by what single precision leaves."""
+        rows = {at: (1e-7, -1e-8, math.sin(turn / 2.0), math.cos(turn / 2.0)) for at, turn in ((1.0, 0.0), (12.0, 0.4), (24.0, 0.9))}
+        for kind in ("bezier", "linear", "step"):  # Maya's own curves play the last two, and take all three angles
+            w, x, y, z = quaternion(rows, kind)
+            values, node = self.landed("quaternion", (w, *(KeyCurve(curve.keys[:1]) for curve in (x, y)), z))
+            self.assertEqual([axis for axis in "XYZ" if values.source(node, f"rotate{axis}")], ["Z"], kind)
+            self.assertFalse(values.plays_quaternion(node), kind)
+            made = values.key_curve(values.keyed(node, "rotateZ"), 24.0).with_values_mapped(math.degrees(1.0))
+            self.assertEqual(theirs(made), [1.0, 12.0, 24.0], kind)
+            still = KeyCurve([CurveKey(1.0, 0.0)])
+            self.assertLess(apart(of_angles((still, still, made), QUARTERS), TurnFit.reads(quaternion(rows, kind))(QUARTERS)), 0.02, kind)
+        values, node = self.landed("quaternion", quaternion(rows, "step"))  # each keyed on all four: as Maya had it
+        self.assertTrue(values.plays_quaternion(node))
+        self.assertTrue(all(values.source(node, f"rotate{axis}") for axis in "XYZ"))
 
     def test_a_limited_angle_keeps_a_curve_of_its_own(self):
         """A limit holds one angle back: no curve that plays the three together says it."""

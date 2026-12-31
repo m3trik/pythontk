@@ -594,12 +594,10 @@ class _MaLandingInternal:
             return index in landed
 
         turn = self._turn(node, sources, arrived) if family == "rotate" and len(curves) == 3 else None
-        if turn is not None:
-            landed = dict(enumerate(turn[1]))
-        elif curves:
+        if turn is None and curves:
             KeyCurve.land(sources, arrived, take)
             turn = self._told(node, landed) if family == "rotate" and len(landed) == 3 else None
-            landed = landed if turn is None else dict(enumerate(turn[1]))
+        landed = landed if turn is None else {index: curve for index, curve in enumerate(turn[1]) if curve is not None}
         for index, stated in landed.items():
             curve = plug = curves[index]
             if isinstance(plug, tuple):
@@ -623,10 +621,10 @@ class _MaLandingInternal:
     def _turn(self, node: MaNode, sources: List[Tuple[int, KeyCurve]], arrived: Sequence[Tuple[int, bool, List[float], List[float]]]) -> Optional[Tuple[int, List[KeyCurve]]]:
         """``(rotationInterpolation, the three curves)`` that turn *node* as *sources* do, the
         four numbers of a quaternion or of an axis and its angle together (:meth:`key_channel`):
-        at a person's own keys, and at as few more as that takes, each marked as such. Maya's
-        own quaternion curves where they play it (0: none, each angle by its own curve), and
-        nothing sets, reads or limits one angle alone. ``None`` where no four do, or the node
-        as the file has it (*arrived*) does not turn with them."""
+        at a person's own keys, and at as few more as that takes, each marked as such. Maya's own quaternion curves
+        where they play it (0: none, each angle by its own curve) and nothing sets, reads or limits one angle alone.
+        Where one angle alone turns, and a number that so stays is not keyed with the rest, that one's curve (``None`` of
+        the others). ``None`` where no four do, or the node as the file has it (*arrived*) does not turn with them."""
         import numpy as np
 
         held = dict(sources)
@@ -653,9 +651,11 @@ class _MaLandingInternal:
         if pair is None:
             return None
         fit = TurnFit(turns, TurnFit.keys_of(said), order=order).past(pair)
-        way, curves = (None if self.eval.spells(node) else fit.own()) or (0, fit.angles(near=np.degrees(played[0] * unit)))
+        moves = np.ptp(played, axis=0) > 0.0
+        alone = not angled and np.count_nonzero(moves) == 1 and any(len(curve.keys) == 1 for curve in said)
+        way, curves = (None if self.eval.spells(node) or alone else fit.own()) or (0, fit.angles(near=np.degrees(played[0] * unit)))
         by = math.radians(1.0) / unit
-        return way, [curve.with_infinity(pre, post).with_values_mapped(by) for curve in curves]
+        return way, [curve.with_infinity(pre, post).with_values_mapped(by) if moved or not alone else None for curve, moved in zip(curves, moves)]
 
     @staticmethod
     def _angled(held: Mapping[int, KeyCurve], order: int) -> Callable[[Any], Any]:
