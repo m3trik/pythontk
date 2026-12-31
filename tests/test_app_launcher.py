@@ -23,6 +23,10 @@ def _has_interactive_display():
     """Return True if the current session can show and detect GUI windows."""
     if sys.platform != "win32":
         return False
+    # Over SSH a program has windows and none is ever visible, hidden run or not: the
+    # session's window station has no screen.
+    if not AppLauncher.is_interactive_session():
+        return False
     try:
         import ctypes
 
@@ -34,12 +38,7 @@ def _has_interactive_display():
         # A hidden test run (affected_tests.py) is on pythontk's private desktop,
         # in the user's interactive window station: it shows and finds windows
         # there, though a fresh one may hold none yet for the check below.
-        from pythontk.core_utils.app_launcher import _hidden
-
-        name = ctypes.create_unicode_buffer(256)
-        here = user32.GetThreadDesktop(ctypes.windll.kernel32.GetCurrentThreadId())
-        user32.GetUserObjectInformationW(here, 2, name, 512, None)  # UOI_NAME
-        if name.value == _hidden._DESKTOP_NAME:
+        if AppLauncher.on_hidden_desktop():
             return True
         # Also verify EnumWindows works (fails in some CI containers)
         results = []
@@ -205,8 +204,8 @@ class TestAppLauncher(unittest.TestCase):
         """``get_running_processes("maya")`` finds maya.exe -- the documented form.
 
         Regression: on Windows the bare name went to tasklist's IMAGENAME filter and
-        the row check verbatim, so it matched nothing -- and MayaConnection's
-        "is our PID still a Maya?" guard never let it close the stale instance it
+        the row check verbatim, so it matched nothing -- and a launcher's
+        "is our PID still that app?" guard never let it close the stale instance it
         had launched before relaunching.
         """
         image = os.path.basename(sys.executable)
@@ -214,6 +213,19 @@ class TestAppLauncher(unittest.TestCase):
             self.skipTest(f"this process is not listed under {image}")
         bare = os.path.splitext(image)[0]
         self.assertIn(os.getpid(), AppLauncher.get_running_processes(bare))
+
+    @unittest.skipUnless(sys.platform == "win32", "Windows' own process list")
+    def test_get_running_processes_waits_on_no_other_program(self):
+        """Regression: ``tasklist`` can hang for hours, and took its caller along."""
+        from unittest.mock import patch
+
+        image = os.path.basename(sys.executable)
+        with patch("subprocess.Popen", side_effect=AssertionError("a program ran")):
+            self.assertIn(os.getpid(), AppLauncher.get_running_processes(image))
+            self.assertIn(
+                os.getpid(), AppLauncher.get_running_processes(image.upper())
+            )
+            self.assertEqual(AppLauncher.get_running_processes(image[1:]), [])
 
     def test_find_system_apps(self):
         """Test finding OS specific apps."""
@@ -294,6 +306,48 @@ class TestAppLauncher(unittest.TestCase):
                     AppLauncher.find_app("PtkFake"),
                     os.path.join(vendor, "PtkFake 4.10", "PtkFake.exe"),
                 )
+
+
+@unittest.skipUnless(os.name == "nt", "Windows priority classes")
+class TestRaisedPriority(unittest.TestCase):
+    """``raised_priority``: one step above normal for a block, then back."""
+
+    CODE = (
+        "import ctypes, sys, pythontk as ptk\n"
+        "k = ctypes.WinDLL('kernel32'); k.GetCurrentProcess.restype = ctypes.c_void_p\n"
+        "me = ctypes.c_void_p(k.GetCurrentProcess()); at = lambda: k.GetPriorityClass(me)\n"
+        # Loaded before, and ended after, the class asked for: an idle process gets
+        # next to no time on a busy machine.
+        "raised = ptk.AppLauncher.raised_priority\n"
+        "k.SetPriorityClass(me, int(sys.argv[1])); seen = [at()]\n"
+        "try:\n"
+        "    with raised():\n"
+        "        with raised():\n"
+        "            seen.append(at())\n"
+        "        seen.append(at())\n"
+        "        raise KeyError\n"
+        "except KeyError: pass\n"
+        "seen.append(at()); k.SetPriorityClass(me, 0x20); print(*seen)\n"
+    )
+
+    def _seen(self, priority):
+        """The class before, in a nested block, in the block, and after it raised."""
+        import subprocess
+
+        done = subprocess.run(
+            [sys.executable, "-c", self.CODE, str(priority)],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return [int(v) for v in done.stdout.split()]
+
+    def test_a_normal_process_is_raised_and_put_back(self):
+        self.assertEqual(self._seen(0x20), [0x20, 0x8000, 0x8000, 0x20])
+
+    def test_a_priority_someone_chose_stands(self):
+        for chosen in (0x40, 0x4000, 0x80):  # idle, below normal, high
+            self.assertEqual(self._seen(chosen), [chosen] * 4)
 
 
 class TestHandoffEnv(unittest.TestCase):
@@ -617,6 +671,30 @@ class TestInstallDiscovery(unittest.TestCase):
 class TestLiveEnviron(unittest.TestCase):
     """process_environ reads what a child inherits; desktop_env keeps a host's
     loader overrides away from the desktop programs it hands a path to."""
+
+    def test_a_windows_environment_has_no_platform_that_draws_nowhere(self):
+        """A test run's ``QT_QPA_PLATFORM=offscreen`` reached a windowed host and the
+        helpers it starts, whose own ``platforms/`` hold only the display's: each
+        opened "no Qt platform plugin could be initialized". A platform that draws is
+        the person's choice and stays."""
+        from unittest import mock
+
+        for value, kept in (
+            ("offscreen", False),
+            ("Minimal:fontdir=x", False),
+            ("offscreen;windows", False),
+            ("windows:darkmode=1", True),
+            ("wayland;xcb", True),
+            ("", True),
+        ):
+            with self.subTest(value):
+                given = {"QT_QPA_PLATFORM": value, "PROBE": "1"}
+                env = AppLauncher.window_environ(given)
+                self.assertEqual(env, given if kept else {"PROBE": "1"})
+                self.assertIn("QT_QPA_PLATFORM", given)  # not modified
+        with mock.patch.dict(os.environ, {"QT_QPA_PLATFORM": "offscreen", "PROBE": "2"}):
+            env = AppLauncher.window_environ()
+        self.assertEqual((env.get("QT_QPA_PLATFORM"), env.get("PROBE")), (None, "2"))
 
     @unittest.skipIf(sys.platform == "win32", "POSIX: libc environ")
     def test_process_environ_sees_a_c_level_setenv(self):
@@ -1572,6 +1650,16 @@ class _ChildScripts(unittest.TestCase):
         self.fail(f"{os.path.basename(path)} was never written")
 
     @staticmethod
+    def _room(seconds):
+        """*seconds*, and what a child and its own child take to start here now:
+        a tenth of one on a free machine, half a minute on a crowded one."""
+        import subprocess
+
+        start = time.monotonic()
+        subprocess.run([_PY, "-c", "pass"], check=True)
+        return seconds + 4 * (time.monotonic() - start)
+
+    @staticmethod
     def _alive(pid) -> bool:
         if os.name != "nt":
             try:
@@ -1716,43 +1804,53 @@ class _HiddenChildren(_ChildScripts):
 class TestRunCaptured(_ChildScripts):
     """``run()`` with its output captured waits on the app, not on its pipes."""
 
-    #: How long the helper an app starts holds the pipes it inherited.
-    HELPER_SECONDS = 10
+    def setUp(self):
+        super().setUp()
+        self.helper = os.path.join(self.root, "helper.pid")
 
     def _app(self, name, then):
-        """A script that starts a helper holding its output pipes open, then runs *then*."""
+        """A script that starts a helper holding its output pipes open longer than
+        any run here lasts, says which it is, then runs *then*."""
         return self._script(
             name,
             f"""
             import subprocess, sys, time
-            subprocess.Popen([sys.executable, "-c", "import time; time.sleep({self.HELPER_SECONDS})"])
+            helper = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(600)"])
+            open({self.helper!r}, "w").write(str(helper.pid))
             {then}
             """,
         )
+
+    def assertHelperHolds(self, message):
+        """The helper still holds the pipes, so nothing waited for it; it is ended."""
+        import signal
+
+        pid = int(self._wait_for(self.helper))
+        holds = self._alive(pid)
+        if holds:
+            os.kill(pid, signal.SIGTERM)
+        self.assertTrue(holds, message)
 
     def test_a_helper_holding_the_pipes_does_not_hold_the_run(self):
         """The app printed and exited; the run returned only when the helper it had
         started let go of the pipes (seen in production as a run held to its timeout)."""
         app = self._app("app.py", 'print("done"); sys.stderr.write("warned\\n")')
-        started = time.monotonic()
 
-        result = ptk.AppLauncher.run(sys.executable, [app], timeout=60)
+        result = ptk.AppLauncher.run(_PY, [app], timeout=self._room(60))
 
-        took = time.monotonic() - started
+        self.assertHelperHolds("the run waited on the helper")
         self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "done\n", "warned\n"))
-        self.assertLess(took, self.HELPER_SECONDS - 3, "the run waited on the helper")
 
     def test_a_timeout_does_not_wait_on_the_helper_either(self):
         """The timeout killed the app, then waited for end of file on pipes the helper held."""
         import subprocess
 
-        app = self._app("slow.py", 'print("started", flush=True); time.sleep(60)')
-        started = time.monotonic()
+        app = self._app("slow.py", 'print("started", flush=True); time.sleep(600)')
 
         with self.assertRaises(subprocess.TimeoutExpired) as raised:
-            ptk.AppLauncher.run(sys.executable, [app], timeout=2)
+            ptk.AppLauncher.run(_PY, [app], timeout=self._room(2))
 
-        self.assertLess(time.monotonic() - started, self.HELPER_SECONDS - 3, "the timeout waited on the helper")
+        self.assertHelperHolds("the timeout waited on the helper")
         self.assertEqual(raised.exception.stdout, "started\n")
 
     def test_output_is_text_as_a_plain_run_gives_it(self):
@@ -1827,6 +1925,51 @@ class TestRunHidden(_HiddenChildren):
         self.assertEqual(streamed.returncode, 3)
         self.assertEqual(report(lines[0]), expected)
 
+    def test_it_draws_whatever_platform_the_caller_runs_on(self):
+        """An app is hidden because it has a window: a test run's own offscreen
+        platform would leave it with nothing to show or to read."""
+        child = self._script(
+            "platform.py", "import os; print(os.environ.get('QT_QPA_PLATFORM'), flush=True)"
+        )
+        env, log = dict(os.environ, QT_QPA_PLATFORM="offscreen"), os.path.join(self.root, "p.log")
+        ran = AppLauncher.run(_PY, [child], hidden=True, env=env, timeout=60)
+        self.assertEqual(ran.stdout.strip(), "None")
+        AppLauncher.launch(_PY, [child], hidden=True, env=env, log=log).wait(60)
+        with open(log, encoding="utf-8") as handle:
+            self.assertEqual(handle.read().strip(), "None")
+
+    def test_an_exit_code_is_the_end_of_it(self):
+        """A windowed app that had exited, its code set, was held by Windows with one
+        kernel thread left for 1 to 230 s more: a run waiting for the process
+        itself waited all of it. Every shape of ``run`` ends at the code."""
+        import subprocess
+        from unittest import mock
+
+        from pythontk.core_utils.app_launcher import _hidden
+
+        def never_signaled(_popen, timeout=None):
+            time.sleep(min(timeout or 0.05, 0.05))
+            raise subprocess.TimeoutExpired("held", timeout)
+
+        child, log = self._report(), os.path.join(self.root, "held.log")
+        limit = self._room(5)  # measured on a plain start, so before the patch
+        shapes = {
+            "captured": {},
+            "to a file": {"output_file": log},
+            "streamed": {"on_output": lambda line: None},
+        }
+        with mock.patch.multiple(
+            _hidden._HiddenPopen, _internal_poll=lambda *a, **k: None, _wait=never_signaled
+        ):
+            for shape, kwargs in shapes.items():
+                with self.subTest(shape):
+                    result = AppLauncher.run(
+                        _PY, [child], hidden=True, timeout=limit, **kwargs
+                    )
+                    self.assertEqual(result.returncode, 3)
+                    if shape != "to a file":
+                        self.assertIn("to stderr", result.stdout + result.stderr)
+
     def test_an_emoji_in_its_environment_reaches_it(self):
         """The block CreateProcess reads is UTF-16, where an emoji is two units:
         a block sized in code points refused the start ("string too long")."""
@@ -1880,10 +2023,11 @@ class TestRunHidden(_HiddenChildren):
         output pipe its grandchild still holds -- until the grandchild ends."""
         import subprocess
 
+        timeout = self._room(5)
         start = time.monotonic()
         with self.assertRaises(subprocess.TimeoutExpired):
-            AppLauncher.run(_PY, [self.tree, self.pids], timeout=5, hidden=True)
-        self.assertLess(time.monotonic() - start, 30, "the timeout did not end it")
+            AppLauncher.run(_PY, [self.tree, self.pids], timeout=timeout, hidden=True)
+        self.assertLess(time.monotonic() - start, timeout + 25, "the timeout did not end it")
         self.assertEnds(int(self._wait_for(self.pids)), "the grandchild outlived it")
 
     def test_a_cancel_ends_it_all_and_returns_at_once(self):
@@ -1928,11 +2072,15 @@ class TestRunHidden(_HiddenChildren):
                 if os.path.exists(self.pids):
                     os.remove(self.pids)
 
+                waits, wait = [], subprocess.Popen.wait
+
                 def interrupted(proc, *args, **kwargs):
-                    self._wait_for(self.pids)
+                    if waits:  # raised once, as a Ctrl+C is: the end is waited for
+                        return wait(proc, *args, **kwargs)
+                    waits.append(self._wait_for(self.pids))
                     raise error
 
-                with mock.patch.object(subprocess.Popen, "communicate", interrupted):
+                with mock.patch.object(subprocess.Popen, "wait", interrupted):
                     with self.assertRaises(type(error)):
                         AppLauncher.run(_PY, [self.tree, self.pids], timeout=60, hidden=True)
                 self.assertEnds(int(self._wait_for(self.pids)), "the grandchild outlived it")
@@ -2072,7 +2220,7 @@ class TestRunHidden(_HiddenChildren):
 @unittest.skipUnless(sys.platform == "win32", "a hidden launch is a Windows desktop")
 class TestLaunchHidden(_HiddenChildren):
     """``launch(hidden=True)``: a GUI a caller drives through its own channel (a
-    GUI Maya's command port) starts on the private desktop, where it can take
+    file queue, a port) starts on the private desktop, where it can take
     neither the user's focus nor their input, and -- one no one can see could
     never be closed once its launcher is gone -- ends with its caller, whatever
     ``detached`` says."""
@@ -2125,8 +2273,8 @@ class TestLaunchHidden(_HiddenChildren):
 
     @unittest.skipUnless(_INTERACTIVE, "needs an interactive desktop")
     def test_its_launcher_finds_its_window_by_pid_and_the_user_never_sees_it(self):
-        """A launcher reads its app's state from the window title (MayaConnection
-        reads the port its Maya bound there); ``EnumWindows`` sees only the
+        """A launcher reads its app's state from the window title (a dialog
+        it opened, the file it holds); ``EnumWindows`` sees only the
         caller's desktop, so the titles look on the private one too."""
         process = AppLauncher.launch(_PY, [self._window(30)], hidden=True)
         self.addCleanup(process.kill)
@@ -2146,6 +2294,252 @@ class TestLaunchHidden(_HiddenChildren):
         with mock.patch.object(AppLauncher, "can_hide", staticmethod(lambda: False)):
             self.assertEqual(self._desktop_of(hidden=True), here)
 
+
+class TestHideAll(_HiddenChildren):
+    """``hide_all()``: a program started in the block by anyone, asked to hide or
+    not, opens where no one sees it. A tool's button pressed unattended started
+    its application on the user's desktop."""
+
+    @unittest.skipUnless(sys.platform == "win32", "the private desktop is Windows'")
+    def test_a_program_started_by_any_road_is_unseen(self):
+        import subprocess
+
+        from pythontk.core_utils.app_launcher import _hidden
+
+        report, log = self._report(), os.path.join(self.root, "launch.log")
+        with AppLauncher.hide_all():
+            process = AppLauncher.launch(_PY, [report], log=log)
+            self.assertEqual(process.wait(60), 3)
+            with open(log, encoding="utf-8") as f:
+                seen = {"launch": f.read()}
+            seen["run"] = AppLauncher.run(_PY, [report], timeout=60).stdout
+            seen["subprocess"] = subprocess.run(
+                [_PY, report], capture_output=True, text=True
+            ).stdout
+        self.assertEqual(
+            {road: text.split("|")[0] for road, text in seen.items()},
+            dict.fromkeys(seen, _hidden._DESKTOP_NAME),
+        )
+
+    @unittest.skipUnless(sys.platform == "win32", "the private desktop is Windows'")
+    def test_the_desktop_a_network_logon_made_opens_again(self):
+        # A program started over SSH starts a hidden one of its own: what Windows lets a
+        # person do there leaves out the input journals and the switch to that desktop,
+        # and every right asked for at once was refused.
+        import ctypes
+        from ctypes import wintypes
+        from unittest import mock
+
+        from pythontk.core_utils.app_launcher import _hidden
+
+        class Attributes(ctypes.Structure):
+            _fields_ = [("size", wintypes.DWORD), ("descriptor", ctypes.c_void_p), ("inherit", wintypes.BOOL)]
+
+        descriptor = ctypes.c_void_p()
+        as_over_ssh = "D:(A;;CCDCLCSWDTLOSDRCWDWO;;;WD)"
+        ctypes.WinDLL("advapi32").ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            ctypes.c_wchar_p(as_over_ssh), 1, ctypes.byref(descriptor), None
+        )
+        attributes = Attributes(ctypes.sizeof(Attributes), descriptor, False)
+        name, own = f"pythontk-test-{os.getpid()}", ctypes.WinDLL("user32")
+        own.CreateDesktopW.restype = own.OpenDesktopW.restype = wintypes.HANDLE
+        made = own.CreateDesktopW(
+            ctypes.c_wchar_p(name), None, None, 0, 0x0001 | 0x0002, ctypes.byref(attributes)
+        )
+        self.assertTrue(made)
+        self.addCleanup(own.CloseDesktop, wintypes.HANDLE(made))
+        with mock.patch.multiple(_hidden, _DESKTOP_NAME=name, _desktop_handle=None):
+            self.assertEqual(_hidden._desktop(), name)
+            own.CloseDesktop(wintypes.HANDLE(_hidden._desktop_handle))
+
+    @unittest.skipUnless(sys.platform == "win32", "the private desktop is Windows'")
+    def test_a_hidden_process_says_so(self):
+        root = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+        child = self._script(
+            "where.py",
+            f"""
+            import sys
+            sys.path.insert(0, {root!r})
+            from pythontk.core_utils.app_launcher import AppLauncher
+            print(AppLauncher.on_hidden_desktop())
+            """,
+        )
+        hidden = AppLauncher.run(_PY, [child], hidden=True, timeout=60)
+        self.assertEqual(hidden.stdout.strip(), "True")
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "a display is Linux's")
+    def test_a_program_started_is_given_no_display(self):
+        import subprocess
+        from unittest import mock
+
+        child = [_PY, "-c", "import os; print(os.environ.get('DISPLAY'), os.environ.get('KEPT'))"]
+        with mock.patch.dict(os.environ, {"DISPLAY": ":0", "KEPT": "1"}):
+            with AppLauncher.hide_all():
+                mine = subprocess.run(child, capture_output=True, text=True).stdout
+                given = subprocess.run(
+                    child, capture_output=True, text=True, env=dict(os.environ)
+                ).stdout
+        self.assertEqual([mine.split(), given.split()], [["None", "1"]] * 2)
+
+    @unittest.skipIf(sys.platform == "darwin", "nothing hides there")
+    def test_it_is_as_it_was_after_the_block(self):
+        import subprocess
+
+        before = subprocess.Popen
+        self.assertFalse(AppLauncher.hides_all())
+        with self.assertRaises(KeyError), AppLauncher.hide_all():
+            self.assertTrue(AppLauncher.hides_all())
+            self.assertIsNot(subprocess.Popen, before)
+            raise KeyError("a step that failed")
+        self.assertIs(subprocess.Popen, before)
+        self.assertFalse(AppLauncher.hides_all())
+
+    def test_where_nothing_hides_the_block_never_runs(self):
+        import subprocess
+        from unittest import mock
+
+        from pythontk.core_utils.app_launcher import _hidden
+
+        before, ran = subprocess.Popen, []
+        if os.name == "nt":  # Windows refuses the private desktop
+            broken = mock.patch.object(_hidden, "_desktop", side_effect=OSError("refused"))
+        else:
+            broken = mock.patch.object(_hidden.sys, "platform", "darwin")
+        with broken, self.assertRaises(OSError):
+            with AppLauncher.hide_all():
+                ran.append(1)
+        self.assertEqual(ran, [])
+        self.assertIs(subprocess.Popen, before)
+
+    def test_a_program_it_did_not_start_is_not_closed(self):
+        import subprocess
+
+        wait = "import time; time.sleep(60)"
+        users = subprocess.Popen([_PY, "-c", wait])
+        self.addCleanup(users.kill)
+        with AppLauncher.hide_all():
+            self.assertFalse(AppLauncher.close_process(users.pid, force=True))
+            self.assertIsNone(users.poll())
+            self.assertFalse(AppLauncher.started_unseen(users.pid))
+            # A launcher (a venv's python, a DCC's script) starts the program meant.
+            starts = f"import subprocess as s; print(s.Popen([{_PY!r}, '-c', {wait!r}]).pid, flush=True); {wait}"
+            mine = subprocess.Popen([_PY, "-c", starts], stdout=subprocess.PIPE, text=True)
+            self.addCleanup(mine.stdout.close)
+            self.addCleanup(mine.kill)
+            inner = int(mine.stdout.readline())
+            self.assertTrue(AppLauncher.started_unseen(mine.pid))
+            self.assertTrue(AppLauncher.started_unseen(inner))
+            self.assertTrue(AppLauncher.close_process(inner, force=True))
+            mine.kill()
+            mine.wait(10)
+            self.assertFalse(AppLauncher.started_unseen(mine.pid), "its pid is anyone's now")
+        self.assertFalse(AppLauncher.started_unseen(users.pid))
+        self.assertTrue(AppLauncher.close_process(users.pid, force=True))
+
+    def test_one_launched_hidden_in_the_block_is_the_blocks_own(self):
+        """A bridge starts its host with ``hidden=True``: its port was then refused,
+        and it could not be closed, as a program of the user's."""
+        wait = ["-c", "import time; time.sleep(60)"]
+        with AppLauncher.hide_all():
+            process = AppLauncher.launch(_PY, wait, hidden=True)
+            self.addCleanup(process.wait, 10)
+            self.addCleanup(process.kill)
+            self.assertTrue(AppLauncher.started_unseen(process.pid))
+            self.assertTrue(AppLauncher.close_process(process.pid, force=True))
+
+    @unittest.skipIf(sys.platform == "darwin", "nothing hides there")
+    def test_a_program_by_another_road_than_subprocess_is_refused(self):
+        roads = [name for name in dir(os) if name == "system" or name.startswith("spawn")]
+        before = [getattr(os, name) for name in roads]
+        with AppLauncher.hide_all():
+            with self.assertRaisesRegex(OSError, "hide_all"):
+                os.system("exit 0")
+            for name in filter("system".__ne__, roads):
+                with self.subTest(name), self.assertRaisesRegex(OSError, "hide_all"):
+                    getattr(os, name)(os.P_WAIT, _PY, [_PY, "-c", "pass"])
+        self.assertEqual([getattr(os, name) for name in roads], before)
+
+    @unittest.skipIf(sys.platform == "darwin", "nothing hides there")
+    def test_the_class_kept_past_the_block_starts_a_program_as_ever(self):
+        """A module imported in the block (``from subprocess import Popen``) keeps the
+        stand-in: its programs stayed hidden, and ended with this process, for good."""
+        import subprocess
+
+        report = [_PY, self._report()] if os.name == "nt" else [_PY, "-c", "pass"]
+        seen = subprocess.run(report, capture_output=True, text=True).stdout
+        with AppLauncher.hide_all():
+            kept = subprocess.Popen
+        with kept(report, stdout=subprocess.PIPE, text=True) as process:
+            self.assertEqual(process.communicate(timeout=60)[0], seen)
+        self.assertFalse(AppLauncher.started_unseen(process.pid))
+        with AppLauncher.hide_all():
+            self.assertIs(subprocess.Popen, kept)
+            with kept([_PY, "-c", "import time; time.sleep(60)"]) as process:
+                self.assertTrue(AppLauncher.started_unseen(process.pid))
+                process.kill()
+
+    @unittest.skipIf(sys.platform == "darwin", "nothing hides there")
+    def test_a_program_named_by_a_path_object(self):
+        import subprocess
+        from pathlib import Path
+        from unittest import mock
+
+        given = dict(input="print(6 * 7)", capture_output=True, text=True, timeout=60)
+        with AppLauncher.hide_all():
+            for args, more in (
+                (Path(_PY), {}),
+                ([Path(_PY)], {}),
+                (["any name"], {"executable": Path(_PY)}),
+            ):
+                with self.subTest(args=args):
+                    self.assertEqual(subprocess.run(args, **more, **given).stdout, "42\n")
+            openers = ((Path("explorer.exe"), {}), ("x", {"executable": "xdg-open"}))
+            with mock.patch.object(subprocess.Popen.__mro__[1], "__init__") as start:
+                for args, more in openers:
+                    with self.assertRaisesRegex(OSError, "desktop's own"):
+                        subprocess.Popen(args, **more)
+            start.assert_not_called()
+
+    def test_no_shortcut_is_written_where_the_user_would_find_it(self):
+        from unittest import mock
+
+        folder = mock.patch.object(
+            AppLauncher, "_shortcut_folder", staticmethod(lambda location: self.root)
+        )
+        before = os.listdir(self.root)
+        with folder, AppLauncher.hide_all():
+            for location in AppLauncher.SHORTCUT_LOCATIONS:
+                with self.assertRaisesRegex(OSError, "hide_all"):
+                    AppLauncher.create_shortcut("unseen", _PY, location=location)
+        self.assertEqual(os.listdir(self.root), before)
+
+    def test_a_file_manager_is_refused(self):
+        """``explorer <folder>`` hands the folder to the Explorer the user's desktop
+        runs on, whichever desktop it was itself started on (as ``xdg-open`` does
+        over D-Bus): there is no hiding it. The start is stood in for: none is run."""
+        from unittest import mock
+
+        from pythontk.core_utils.app_launcher import _hidden
+        from pythontk.file_utils._file_utils import FileUtils
+
+        base = _hidden._HiddenPopen if os.name == "nt" else _hidden.subprocess.Popen
+        with mock.patch.object(base, "__init__", autospec=True) as start:
+            with AppLauncher.hide_all():
+                with self.assertRaisesRegex(OSError, "desktop's own"):
+                    FileUtils.reveal_in_file_manager(self.root)
+        start.assert_not_called()
+
+    @unittest.skipUnless(sys.platform == "win32", "Windows sessions")
+    def test_what_asks_the_user_another_way_is_refused(self):
+        """An administrator's consent prompt and a launch into the user's session
+        do not go through ``subprocess`` on this process's desktop."""
+        from pythontk.core_utils.app_installer import AppInstaller
+
+        with AppLauncher.hide_all():
+            with self.assertRaisesRegex(RuntimeError, "hide_all"):
+                AppInstaller._run_elevated(r"C:\nonexistent\nothing.exe", "")
+            with self.assertRaisesRegex(RuntimeError, "hide_all"):
+                AppLauncher.launch_in_session(r"C:\nonexistent\nothing.exe")
 
 
 class TestSecretArgsStayOutOfTheLog(unittest.TestCase):

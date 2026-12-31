@@ -1,17 +1,11 @@
 # !/usr/bin/python
 # coding=utf-8
-"""Portable hotkey-token helpers shared by the ecosystem's macro managers.
+"""The hotkey token a saved macro preset holds, and what reads and writes it.
 
-Both mayatk's and blendertk's ``edit_utils.macros.MacroManager`` speak the same
-on-disk hotkey-token convention (``"ctl+sht+i"``, modifier-order-canonical,
-single-character keys lowercased) and the same Qt-key-sequence <-> token
-round-trip, plus a shared snake_case-name-to-Title-Case humanizer for macro
-labels. None of this touches a DCC API (``cmds``/``bpy``) — it is pure
-string/dict manipulation — so it belongs here rather than being hand-maintained
-twice. Each package's ``MacroManager`` still owns its own DCC-specific pieces
-(Maya ``runTimeCommand``/hotkey registration vs. Blender keymap items) and its
-own class-hierarchy introspection (macro discovery/category/conflict methods
-that walk ``cls.__mro__``); only the DCC-agnostic conversion logic lives here.
+A token is ``"ctl+sht+i"``: modifiers in one order, a single-character key
+lowercased. Here are its round trip with a Qt key sequence and the label of a
+snake_case command name, all pure strings. How a key is registered is the
+application's.
 """
 
 from typing import Dict, Optional, Tuple

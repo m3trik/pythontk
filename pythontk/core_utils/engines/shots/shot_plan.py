@@ -26,7 +26,7 @@ from __future__ import annotations
 
 import bisect
 from dataclasses import dataclass, field
-from typing import Dict, Iterable, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from pythontk.core_utils.engines.shots.shot_model import ShotStore
 
@@ -47,15 +47,22 @@ class ShotBoundaryConflict(RuntimeError):
     writes anything rather than silently dropping a pose.
 
     ``conflicts`` is ``[(curve, frame, [value, ...]), ...]`` — enough for a
-    caller to name the curves and let the user widen the gap instead.
+    caller to name the curves and let the user widen the gap instead.  An edit
+    refused the same way for another reason, keys that would stay behind, says
+    it in *said* and lists none.
     """
 
-    def __init__(self, conflicts: Sequence[Tuple[str, float, Sequence[float]]]):
+    def __init__(
+        self,
+        conflicts: Sequence[Tuple[str, float, Sequence[float]]] = (),
+        said: str = "",
+    ):
         self.conflicts = list(conflicts)
         names = sorted({str(c[0]) for c in self.conflicts})
         shown = ", ".join(names[:5]) + (" ..." if len(names) > 5 else "")
         super().__init__(
-            f"Collapsing this gap would force {len(self.conflicts)} pair(s) of "
+            said
+            or f"Collapsing this gap would force {len(self.conflicts)} pair(s) of "
             f"different poses onto one frame ({shown}). Use a gap of at least "
             "1 frame so each shot keeps its own opening and closing pose."
         )
@@ -229,11 +236,26 @@ class _ShotPlannerInternal(object):
         lo_open = index > 0 and abs(sorted_shots[index - 1].end - shot.start) <= _EPS
         return env_start, env_end, lo_open, hi_closed
 
+    @staticmethod
+    def _move_to(sorted_shots: List, index: int, start: float, end: float) -> ShotMove:
+        """The move of ``sorted_shots[index]`` whole, its envelope as the shots
+        lie now, to ``[start, end]``."""
+        shot = sorted_shots[index]
+        env = _ShotPlannerInternal._envelope_for(sorted_shots, index)
+        return ShotMove(shot.shot_id, shot.start, shot.end, start, end, *env)
+
+    @staticmethod
+    def _move_by(store: ShotStore, shots: List, index: int, delta: float) -> ShotMove:
+        """The move of ``shots[index]`` whole by *delta* frames."""
+        shot = shots[index]
+        start, end = store.snap(shot.start + delta), store.snap(shot.end + delta)
+        return _ShotPlannerInternal._move_to(shots, index, start, end)
+
 
 class ShotPlanner(_ShotPlannerInternal):
     """Compute WHAT moves WHERE for a multi-shot timeline edit.
 
-    The pure planning layer: pivots, respaces, gap retimes, ripples and
+    The pure planning layer: respaces, gap retimes, ripples and
     reorders are each turned into a plan of intended moves, with boundary
     splits and key collisions resolved up front. Nothing here touches a
     DCC — :class:`ShotApply` commits the plan.
@@ -310,65 +332,43 @@ class ShotPlanner(_ShotPlannerInternal):
             plan: The resolved plan about to be applied.
 
         Returns:
-            ``[(lo, hi, lo_open, hi_closed, delta), ...]`` — one per shot
-            that moves.  Non-moving shots are omitted: their keys stay put,
-            which is what a collision test means by "stationary".
+            ``[(lo, hi, lo_open, hi_closed, delta), ...]`` — one per run of
+            neighbors that move by the same frames.  Non-moving shots are
+            omitted: their keys stay put, which is what a collision test
+            means by "stationary".
         """
-        return [
-            (m.env_start, m.env_end, m.env_lo_open, m.env_hi_closed, m.delta)
-            for m in plan.moves.values()
-            if m.moves
-        ]
+        moving = sorted(
+            (m for m in plan.moves.values() if m.moves), key=lambda m: m.env_start
+        )
+        return [ShotPlanner.run_window(r) for r in ShotPlanner.move_runs(moving)]
 
     @staticmethod
-    def plan_pivot_move(
-        store: ShotStore,
-        shot_id: int,
-        new_start: float,
-    ) -> MovePlan:
-        """A plan that moves one shot to ``new_start``, rippling nothing.
+    def move_runs(
+        moves: Iterable[ShotMove], key: Callable[[ShotMove], Any] = lambda move: None
+    ) -> List[List[ShotMove]]:
+        """*moves*, in timeline order or against it, as runs of neighbors that
+        move by the same frames, and answer *key* alike: one window holds such
+        a run (:meth:`run_window`)."""
+        runs: List[List[ShotMove]] = []
+        for move in moves:
+            last = runs[-1][-1] if runs else None
+            if last is not None and abs(move.delta - last.delta) <= _EPS:
+                a, b = sorted((last, move), key=lambda m: m.env_start)
+                if (
+                    abs(a.env_end - b.env_start) <= _EPS
+                    and a.env_hi_closed == b.env_lo_open
+                    and key(a) == key(b)
+                ):
+                    runs[-1].append(move)
+                    continue
+            runs.append([move])
+        return runs
 
-        For the movers that shift a single shot outside a multi-shot plan:
-        they still need that shot's envelope — fencepost flags included —
-        and a plan to reconcile boundaries against.  Deriving those
-        separately per DCC is how the two key movers drifted apart in the
-        first place, so the derivation lives here.
-
-        The envelope comes from the layout as it stands NOW, which is the
-        point: when a ripple has already moved a neighbor away there is no
-        shared sample left to decline, and when it has not, the neighbor
-        still owns its own fencepost.
-
-        Parameters:
-            store: Store holding the current layout.
-            shot_id: The shot to move.
-            new_start: Desired first frame (snapped by the store).
-
-        Returns:
-            A :class:`MovePlan` with that single move, or an empty plan when
-            the store does not hold the shot.
-        """
-        shots = store.sorted_shots()
-        idx = next((i for i, s in enumerate(shots) if s.shot_id == shot_id), None)
-        if idx is None:
-            return MovePlan()
-        shot = shots[idx]
-        env_start, env_end, lo_open, hi_closed = _ShotPlannerInternal._envelope_for(
-            shots, idx
-        )
-        start = store.snap(new_start)
-        move = ShotMove(
-            shot_id=shot_id,
-            old_start=shot.start,
-            old_end=shot.end,
-            new_start=start,
-            new_end=store.snap(start + (shot.end - shot.start)),
-            env_start=env_start,
-            env_end=env_end,
-            env_lo_open=lo_open,
-            env_hi_closed=hi_closed,
-        )
-        return MovePlan(moves={shot_id: move}, sequence=[shot_id] if move.moves else [])
+    @staticmethod
+    def run_window(run: List[ShotMove]) -> Tuple[float, float, bool, bool, float]:
+        """``(lo, hi, lo_open, hi_closed, delta)`` of a run (:meth:`move_runs`)."""
+        a, b = sorted((run[0], run[-1]), key=lambda m: m.env_start)
+        return a.env_start, b.env_end, a.env_lo_open, b.env_hi_closed, a.delta
 
     @staticmethod
     def boundary_splits(
@@ -380,8 +380,10 @@ class ShotPlanner(_ShotPlannerInternal):
         """Shared samples this plan pulls apart.
 
         Two contiguous shots share one sample, which the fencepost rule gives
-        to the PRECEDING shot.  When a plan opens a gap between them that
-        sample stops being shared: it stays with the preceding shot, and the
+        to the PRECEDING shot.  When a plan opens a gap between them, or lays
+        the following shot before the preceding one (not flush after another:
+        that frame shows the other's pose), that sample stops being shared: it
+        stays with the preceding shot, and the
         following shot — whose opening pose it also was — is left starting on
         nothing.  Each entry names both shots, the frame the shared sample
         sat on, and the frame the following shot now opens at, so the caller
@@ -450,7 +452,13 @@ class ShotPlanner(_ShotPlannerInternal):
                 new_prev_end = final_prev_end
             if final_next_start is not None:
                 new_next_start = final_next_start
-            if new_next_start - new_prev_end > eps:
+            opened = new_next_start - new_prev_end > eps
+            if new_next_start < (prev_mv.new_start if prev_mv else prev.start) - eps:
+                opened = all(
+                    abs(mv.new_end - new_next_start) > eps
+                    for mv in plan.moves.values()
+                )
+            if opened:
                 out.append(
                     (
                         prev.shot_id,
@@ -608,19 +616,8 @@ class ShotPlanner(_ShotPlannerInternal):
             duration = shot.end - shot.start
             new_start = store.snap(cursor)
             new_end = store.snap(new_start + duration)
-            env_start, env_end, lo_open, hi_closed = _ShotPlannerInternal._envelope_for(
-                shots, i
-            )
-            moves[shot.shot_id] = ShotMove(
-                shot_id=shot.shot_id,
-                old_start=shot.start,
-                old_end=shot.end,
-                new_start=new_start,
-                new_end=new_end,
-                env_start=env_start,
-                env_end=env_end,
-                env_lo_open=lo_open,
-                env_hi_closed=hi_closed,
+            moves[shot.shot_id] = _ShotPlannerInternal._move_to(
+                shots, i, new_start, new_end
             )
             effective_gap = locked_widths.get(i, gap)
             if seam_gaps and i + 1 < len(shots):
@@ -667,8 +664,14 @@ class ShotPlanner(_ShotPlannerInternal):
         return out
 
     @staticmethod
-    def plan_gap_retimes(store: ShotStore, plan: MovePlan) -> List[GapRetime]:
+    def plan_gap_retimes(
+        store: ShotStore,
+        plan: MovePlan,
+        pending: Optional[Dict[int, Tuple[Optional[float], Optional[float]]]] = None,
+    ) -> List[GapRetime]:
         """Every gap in *plan* whose width changes, as a :class:`GapRetime`.
+        *pending*: the bounds the caller is about to write, which win over the
+        plan's (:meth:`boundary_splits`).
 
         Derived from a finished plan rather than built alongside one, so every
         constructor here (respace, ripple, slide, reorder) gets the same answer
@@ -694,6 +697,10 @@ class ShotPlanner(_ShotPlannerInternal):
             left_delta = left_move.delta if left_move else 0.0
             new_lo = left_move.new_end if left_move else left.end
             new_hi = right_move.new_start if right_move else right.start
+            if pending:
+                end, start = (pending.get(s.shot_id, (None, None)) for s in (left, right))
+                new_lo = new_lo if end[1] is None else end[1]
+                new_hi = new_hi if start[0] is None else start[0]
             new_width = max(0.0, new_hi - new_lo)
             if abs(new_width - (hi - lo)) <= _EPS:
                 continue
@@ -763,29 +770,31 @@ class ShotPlanner(_ShotPlannerInternal):
                     continue
             elif shot.start < after_frame:
                 continue
-            env_start, env_end, lo_open, hi_closed = _ShotPlannerInternal._envelope_for(
-                shots, i
+            move = moves[shot.shot_id] = _ShotPlannerInternal._move_by(
+                store, shots, i, delta
             )
             if carry_gap and first and after_frame < shot.start - _EPS:
                 # The window opens just past ``after_frame``, so the gap's
                 # content beyond the pivot's bound rides.  Only in the gap: a
                 # bound on or past this shot's start leaves its own envelope
                 # (and fencepost) alone, or its own samples stay behind.
-                env_start, lo_open = after_frame, True
+                move.env_start, move.env_lo_open = after_frame, True
             first = False
-            moves[shot.shot_id] = ShotMove(
-                shot_id=shot.shot_id,
-                old_start=shot.start,
-                old_end=shot.end,
-                new_start=store.snap(shot.start + delta),
-                new_end=store.snap(shot.end + delta),
-                env_start=env_start,
-                env_end=env_end,
-                env_lo_open=lo_open,
-                env_hi_closed=hi_closed,
-            )
 
         return _ShotPlannerInternal._finalize_plan(moves)
+
+    @staticmethod
+    def plan_shift(store: ShotStore, by: Dict[int, float]) -> MovePlan:
+        """Build a plan that moves each shot of *by* (``{shot_id: frames}``)
+        whole by its own frames; a shot not in it stays."""
+        shots = store.sorted_shots()
+        return _ShotPlannerInternal._finalize_plan(
+            {
+                s.shot_id: _ShotPlannerInternal._move_by(store, shots, i, by[s.shot_id])
+                for i, s in enumerate(shots)
+                if s.shot_id in by
+            }
+        )
 
     @staticmethod
     def plan_reorder(
@@ -846,11 +855,7 @@ class ShotPlanner(_ShotPlannerInternal):
         if len(shots) < 2 or order == ids:
             return MovePlan()
 
-        # Current owned key windows + adjacency widths, captured before any move.
-        old_env = {
-            s.shot_id: _ShotPlannerInternal._envelope_for(shots, i)
-            for i, s in enumerate(shots)
-        }
+        # Adjacency widths, captured before any move.
         old_width = {
             (shots[i].shot_id, shots[i + 1].shot_id): max(
                 0.0, shots[i + 1].start - shots[i].end
@@ -858,8 +863,7 @@ class ShotPlanner(_ShotPlannerInternal):
             for i in range(len(shots) - 1)
         }
 
-        by_id = {s.shot_id: s for s in shots}
-        new_order = [by_id[i] for i in order]
+        new_order = [shots[ids.index(i)] for i in order]
 
         moves: Dict[int, ShotMove] = {}
         cursor = shots[0].start
@@ -867,17 +871,8 @@ class ShotPlanner(_ShotPlannerInternal):
             duration = shot.end - shot.start
             new_start = store.snap(cursor)
             new_end = store.snap(new_start + duration)
-            env_start, env_end, lo_open, hi_closed = old_env[shot.shot_id]
-            moves[shot.shot_id] = ShotMove(
-                shot_id=shot.shot_id,
-                old_start=shot.start,
-                old_end=shot.end,
-                new_start=new_start,
-                new_end=new_end,
-                env_start=env_start,
-                env_end=env_end,
-                env_lo_open=lo_open,
-                env_hi_closed=hi_closed,
+            moves[shot.shot_id] = _ShotPlannerInternal._move_to(
+                shots, ids.index(shot.shot_id), new_start, new_end
             )
             if i < len(new_order) - 1:
                 pair = (shot.shot_id, new_order[i + 1].shot_id)
@@ -930,21 +925,8 @@ class ShotPlanner(_ShotPlannerInternal):
                     continue
             elif shot.end > before_frame + _EPS:
                 continue
-            env_start, env_end, lo_open, hi_closed = _ShotPlannerInternal._envelope_for(
-                shots, i
-            )
             last_id = shot.shot_id
-            moves[shot.shot_id] = ShotMove(
-                shot_id=shot.shot_id,
-                old_start=shot.start,
-                old_end=shot.end,
-                new_start=store.snap(shot.start + delta),
-                new_end=store.snap(shot.end + delta),
-                env_start=env_start,
-                env_end=env_end,
-                env_lo_open=lo_open,
-                env_hi_closed=hi_closed,
-            )
+            moves[last_id] = _ShotPlannerInternal._move_by(store, shots, i, delta)
         if carry_gap and last_id is not None:
             mv = moves[last_id]
             if mv.old_end + _EPS < before_frame and (

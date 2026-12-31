@@ -173,6 +173,11 @@ class Issue(SchemaSpec):
         nested=OpCall,
     )
 
+    @property
+    def sentence(self) -> str:
+        """The message, led by where it is."""
+        return f"{self.location}: {self.message}" if self.location else self.message
+
 
 @dataclass
 class Outcome(SchemaSpec):

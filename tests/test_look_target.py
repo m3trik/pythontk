@@ -11,11 +11,17 @@ import unittest
 import numpy as np
 from PIL import Image
 
+from pythontk import ImgUtils
 from pythontk.core_utils.engines.lighting.look_match.target import (
     LookRegion,
     LookTarget,
     RegionShape,
 )
+
+try:
+    import cv2
+except ImportError:
+    cv2 = None
 
 
 class TestLookRegion(unittest.TestCase):
@@ -171,6 +177,94 @@ class TestLookTarget(unittest.TestCase):
         self.assertAlmostEqual(
             float(mid), 0.7354, places=3
         )  # half the light, encoded: not 0.5
+
+    def test_an_image_reads_at_the_depth_it_has(self):
+        """A 16-bit gray file read as all white, a 16-bit array as thousands, and
+        light (EXR, HDR) did not open."""
+        shown = np.linspace(0.1, 0.9, 24, dtype=np.float32).reshape(4, 6)
+        color = shown[..., None].repeat(3, axis=2)
+        deep = np.round(shown * 65535).astype(np.uint16)
+        path = os.path.join(self.dir, "g16.png")
+        Image.fromarray(deep).save(path)
+        with_alpha = np.dstack([color, np.zeros_like(shown)])
+        for name, image in {"a 16-bit file": path, "a 16-bit array": deep, "gray": shown, "alpha": with_alpha}.items():
+            with self.subTest(name):
+                np.testing.assert_allclose(LookTarget.display_at(image), color, atol=1e-4)
+        if cv2 is not None:
+            light = os.path.join(self.dir, "light.exr")
+            self.assertTrue(ImgUtils.cv2_write(light, ImgUtils.srgb_to_linear(color)))
+            np.testing.assert_allclose(LookTarget.display_at(light), color, atol=2e-3)
+            np.testing.assert_allclose(
+                LookTarget.display_at(light, (3, 2)), LookTarget.display_at(color, (3, 2)), atol=2e-3
+            )
+
+    def test_a_pixel_that_is_no_number_stays_that_and_spoils_no_other(self):
+        """At another size one of them left none, or was shown as white."""
+        shown = np.full((40, 60, 3), 0.5, np.float32)
+        for bad in (np.nan, np.inf, -np.inf):
+            torn = shown.copy()
+            torn[20, 30, 0] = bad
+            for size, most in ((None, 1), ((30, 20), 1), ((59, 39), 4)):
+                with self.subTest(bad=bad, size=size):
+                    out = LookTarget.display_at(torn, size)
+                    lost = ~np.isfinite(out).all(axis=2)
+                    self.assertTrue(1 <= lost.sum() <= most, lost.sum())
+                    np.testing.assert_allclose(out[~lost], 0.5, atol=1e-5)
+
+    def test_values_past_white_are_light_or_are_asked_about(self):
+        bright = np.full((4, 6, 3), 4.0, np.float32)
+        with self.assertRaisesRegex(ValueError, "goes past 1 .*linear=True"):
+            LookTarget.display_at(bright)
+        for linear in (True, False):
+            for size in (None, (3, 2)):
+                self.assertAlmostEqual(float(LookTarget.display_at(bright, size, linear=linear).max()), 1.0, places=6)
+        dim = np.full((4, 6, 3), 0.25, np.float32)
+        self.assertAlmostEqual(float(LookTarget.display_at(dim, linear=True).max()), 0.5371, places=3)
+
+    @unittest.skipIf(cv2 is None, "cv2 not installed")
+    def test_a_reference_of_light_is_compared_and_painted_like_any_other(self):
+        """An EXR's size was asked of Pillow, which cannot open it."""
+        shown = np.full((40, 60, 3), 0.5, np.float32)
+        shown[:, 30:] = 0.8
+        for name in ("ref.exr", "ref.hdr"):
+            with self.subTest(name):
+                path = os.path.join(self.dir, name)
+                self.assertTrue(ImgUtils.cv2_write(path, ImgUtils.srgb_to_linear(shown)))
+                target = LookTarget(path, [LookRegion("box", "area", {"rect": [0.1, 0.1, 0.4, 0.5]})])
+                self.assertEqual(target.reference_size(), (60, 40))
+                self.assertTrue(target.one_geometry((30, 20)))
+                before = target.region("box").mask("ref", (60, 40)).copy()
+                target.paint_template(self.dir, side="ref")
+                np.testing.assert_array_equal(target.region("box").mask("ref", (60, 40)), before)
+                with Image.open(os.path.join(self.dir, "ref_markers_guide.png")) as guide:
+                    self.assertAlmostEqual(guide.convert("RGB").getpixel((50, 35))[0], 204, delta=2)  # as it is shown
+        with self.assertRaises(OSError):
+            LookTarget(os.path.join(self.dir, "gone.png")).reference_size()
+
+    def test_an_image_of_another_shape_can_be_refused(self):
+        frame = np.zeros((24, 40, 3), np.float32)
+        self.assertEqual(LookTarget.display_at(frame, (20, 20)).shape, (20, 20, 3))  # a reference may be
+        self.assertEqual(LookTarget.display_at(frame, (20, 12), one_shape=True).shape, (12, 20, 3))
+        with self.assertRaisesRegex(ValueError, "40 x 24.*20 x 20"):
+            LookTarget.display_at(frame, (20, 20), one_shape=True)
+
+    def test_a_reference_saved_again_is_read_again(self):
+        target = LookTarget(self.ref)
+        self.assertGreater(target.reference_display((6, 4)).mean(), 0.4)
+        self.assertIs(target.reference_display((6, 4)), target.reference_display((6, 4)))
+        Image.fromarray(np.zeros((40, 60, 3), np.uint8)).save(self.ref)
+        os.utime(self.ref, ns=(1, 1))
+        self.assertEqual(target.reference_display((6, 4)).max(), 0)
+
+    def test_whether_the_reference_shows_what_our_frames_do(self):
+        """As the target states it: its regions lie at the same places on both."""
+        box, moved = {"rect": [0, 0, 0.5, 1]}, {"rect": [0.1, 0, 0.5, 1]}
+        same = LookTarget(self.ref, [LookRegion("a", "area", box)])
+        self.assertTrue(same.one_geometry((30, 20)))
+        self.assertFalse(same.one_geometry((30, 30)))  # the reference is 60 x 40
+        self.assertFalse(LookTarget(self.ref, [LookRegion("a", "area", box, moved)]).one_geometry((30, 20)))
+        named = LookRegion("a", "area", {"objects": ["box*"]}, box)  # says nothing of where it lies
+        self.assertTrue(LookTarget(self.ref, [named]).one_geometry((30, 20)))
 
     def test_saves_the_reference_relative_to_the_target(self):
         target = LookTarget(

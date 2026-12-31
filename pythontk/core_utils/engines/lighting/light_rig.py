@@ -82,6 +82,7 @@ from pythontk.core_utils.engines.lighting.light_rig_payload import (
 from pythontk.core_utils.engines.lighting.light_factors import LightFactors
 from pythontk.core_utils.engines.lighting.light_statement import LightStatement
 from pythontk.core_utils.engines.scene_export.scene_records import SceneRecords
+from pythontk.math_utils.quaternion import Quaternion
 
 if TYPE_CHECKING:
     from pythontk.core_utils.presets.store import PresetStore
@@ -291,28 +292,10 @@ class _LightRigInternal(object):
     #: Upgrade notices said this session: each is said once.
     _said: ClassVar[Set[str]] = set()
 
-    @classmethod
-    def _rotation_matrix(cls, rot, order: int = 0) -> List[List[float]]:
-        """The 3x3 rotation of Euler *rot* (degrees) in rotate order *order*."""
-        out = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]
-        for axis in cls.ROTATE_ORDERS[order or 0]:
-            a = math.radians(rot["xyz".index(axis)])
-            c, s = math.cos(a), math.sin(a)
-            m = {
-                "x": [[1, 0, 0], [0, c, -s], [0, s, c]],
-                "y": [[c, 0, s], [0, 1, 0], [-s, 0, c]],
-                "z": [[c, -s, 0], [s, c, 0], [0, 0, 1]],
-            }[axis]
-            out = [
-                [sum(m[i][k] * out[k][j] for k in range(3)) for j in range(3)]
-                for i in range(3)
-            ]
-        return out
-
-    @classmethod
-    def _same_rotation(cls, a, order_a: int, b, order_b: int, tolerance: float) -> bool:
-        """Whether two Eulers (each in its own rotate order) are one orientation."""
-        ma, mb = cls._rotation_matrix(a, order_a), cls._rotation_matrix(b, order_b)
+    @staticmethod
+    def _same_rotation(a, b, tolerance: float) -> bool:
+        """Whether two ``rotateXYZ`` (degrees) are one orientation."""
+        ma, mb = (Quaternion.to_matrix(Quaternion.from_euler("xyz", rot)) for rot in (a, b))
         return all(
             abs(ma[i][j] - mb[i][j]) <= tolerance for i in range(3) for j in range(3)
         )
@@ -667,7 +650,7 @@ class LightRig(_LightRigInternal, LoggingMixin):
                 out.append(
                     f"{name}: translate {cls._fmt(x['translate'])} -> {cls._fmt(y['translate'])}"
                 )
-            if not cls._same_rotation(x["rotateXYZ"], 0, y["rotateXYZ"], 0, tolerance):
+            if not cls._same_rotation(x["rotateXYZ"], y["rotateXYZ"], tolerance):
                 out.append(
                     f"{name}: rotateXYZ {cls._fmt(x['rotateXYZ'])} -> {cls._fmt(y['rotateXYZ'])}"
                 )

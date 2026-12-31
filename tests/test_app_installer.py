@@ -713,6 +713,16 @@ class TestAppInstaller(unittest.TestCase):
                     )
         self.assertTrue(os.path.isfile(elsewhere))
 
+    def test_a_replaced_version_goes_from_a_tools_folder_that_is_a_drives_root(self):
+        """The root ends in a separator already: the path was held against it
+        with a second one, matched nothing, and every old version stayed."""
+        root = os.path.abspath(os.sep)
+        old = os.path.join(root, "pinned_1.0")
+        replaced = {"path": os.path.join(old, "pinned"), "version": "1.0"}
+        with patch("pythontk.core_utils.app_installer.shutil.rmtree") as rmtree:
+            AppInstaller._remove_replaced(root, "pinned", replaced, os.path.join(root, "pinned_2.0"))
+        rmtree.assert_called_once_with(os.path.normcase(old), ignore_errors=True)
+
     def test_every_resolver_that_pins_a_version_asks_for_it(self):
         """Each ``resolve_*`` asks the catalog for the version it would
         install, so a tool cataloged at an older pin reads as not installed

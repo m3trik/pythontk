@@ -13,17 +13,26 @@ byte for byte.
 import hashlib
 import io
 import json
+import logging
 import os
+import re
 import struct
 import sys
 import unittest
+from unittest import mock
+
+from conftest import placed
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 from pythontk.core_utils.engines.scene_export.scene_records import (  # noqa: E402
     SceneRecords,
+    Scope,
 )
-from pythontk.file_utils.mesh_convert.fbx_file import FbxFile  # noqa: E402
+from pythontk.core_utils.engines.scene_export.scene_store import (  # noqa: E402
+    SceneStoreBase,
+)
+from pythontk.file_utils.mesh_convert.fbx_file import FBX_MAGIC, FbxFile  # noqa: E402
 from pythontk.file_utils.mesh_convert.fbx_media import FbxMedia  # noqa: E402
 from pythontk.file_utils.temp_artifacts import TempArtifacts  # noqa: E402
 
@@ -44,6 +53,10 @@ class F32(float):
     """A property written with the ``F`` (float32) tag rather than ``D``."""
 
 
+class Packed(bytes):
+    """A property given whole, its tag with it."""
+
+
 class Doubles(list):
     """An array property written with the ``d`` (float64 array) tag."""
 
@@ -53,6 +66,8 @@ class Ints(list):
 
 
 def _prop(value) -> bytes:
+    if isinstance(value, Packed):
+        return bytes(value)
     if isinstance(value, Raw):
         return b"R" + struct.pack("<I", len(value)) + value
     if isinstance(value, bytes):
@@ -514,7 +529,13 @@ def build_fbx(path: str, media, models: int = 1, takes=None) -> str:
     return _write_fbx(path, roots)
 
 
-def build_animated_fbx(path: str, takes, declared=None, media=None, channels=None) -> str:
+def _named_models(names, first=6001):
+    """A ``Model`` of each of *names*, at the file's root, and their connections."""
+    models = [("Model", [first + i, name.encode() + b"\x00\x01Model", b"Mesh"], []) for i, name in enumerate(names)]
+    return models, [("C", [b"OO", first + i, 0], []) for i in range(len(names))]
+
+
+def build_animated_fbx(path: str, takes, declared=None, media=None, channels=None, others=()) -> str:
     """An FBX shaped like a Maya take split: one stack per take in *takes*.
 
     Each take owns a layer, a curve node (wired to the model's translation)
@@ -523,7 +544,7 @@ def build_animated_fbx(path: str, takes, declared=None, media=None, channels=Non
     ``Definitions`` counts match the objects. *declared* take names are
     published the way the exporters do -- each a clip of the ``animation``
     record on a ``data_export`` model, with its range -- and *channels*
-    ``{record key: payload}`` ride the same carrier.
+    ``{record key: payload}`` ride the same carrier. *others* names further models.
     """
     objects = [("Model", [1001, b"cube0\x00\x01Model", b"Mesh"], [])]
     connections = []
@@ -569,10 +590,11 @@ def build_animated_fbx(path: str, takes, declared=None, media=None, channels=Non
             )
         )
     media_objects, media_connections = _media_records(media or {})
-    objects += media_objects
-    connections += media_connections
+    models, wires = _named_models(others)
+    objects += media_objects + models
+    connections += media_connections + wires
     counts = {
-        b"Model": 1 + bool(held),
+        b"Model": 1 + bool(held) + len(models),
         b"AnimationStack": len(takes),
         b"AnimationLayer": len(takes),
         b"AnimationCurveNode": len(takes) + 1,
@@ -1293,6 +1315,24 @@ class FbxFileStatementsTestCase(unittest.TestCase):
     FRAME = FbxFile.TICKS_PER_SECOND // 30
     CONSTANT, LINEAR, CUBIC = FbxFile._CONSTANT, FbxFile._LINEAR, FbxFile._CUBIC | FbxFile._TANGENT_USER
 
+    def test_a_value_of_one_byte_is_read(self):
+        """Bug (2026-12-29): the FBX SDK writes a ``char`` or ``byte`` attribute of a DCC as a
+        ``Z``, which was no property type here: the file could not be read at all, and an
+        export that had its takes to state failed. A ``B`` is a bool in the format's other
+        writers. The row's own type says whether the byte has a sign: of a ``UByte``, 200
+        was read as -56."""
+        rows = [
+            ("P", [b"grade", b"Byte", b"", b"A+U", *map(Packed, (b"Z\x41", b"Z\x00", b"Z\xff"))], []),
+            ("P", [b"level", b"UByte", b"", b"A+U", *map(Packed, (b"Z\xc8", b"Z\x00", b"Z\xff"))], []),
+            ("P", [b"worn", b"Bool", b"", b"A+U", Packed(b"B\x01")], []),
+            ("P", [b"after", b"KString", b"", b"U", b"read"], []),
+        ]
+        with TempArtifacts.scoped("test_fbx_bytes") as store:
+            path = store.path(extension=".fbx")
+            _write_fbx(path, [("Objects", [], [("Model", [11, b"box\x00\x01Model", b"Mesh"], [("Properties70", [], rows)])])])
+            read = {name: value for _owner, name, value in FbxFile.load(path).user_property_items()}
+        self.assertEqual(read, {"grade": [65, 0, -1], "level": [200, 0, 255], "worn": True, "after": b"read"})
+
     def _arrays(self, keys, data=(0.0, 0.0, 0.0, 0.0)):
         """Curve arrays of *keys* (``(frame, value, flags)``)."""
         return {
@@ -1831,7 +1871,7 @@ class HoldTakesTestCase(unittest.TestCase):
             ({}, False),
             ({"audio": {"version": audio, "cues": []}}, False),
             ({"audio": cue}, True),
-            ({"render_effects": {"version": 3, "tracks": [], "curves": [curve]}}, True),
+            ({"render_effects": {"version": 4, "tracks": [], "curves": [curve]}}, True),
         ):
             with self.subTest(records=sorted(records)):
                 build_curve_fbx(self.path, {}, poses={"box": {"Lcl Translation": (0, 0, 0)}}, records=records)
@@ -1887,6 +1927,7 @@ class StatePresenceTestCase(unittest.TestCase):
             records={"render_effects": record},
             **kw,
         )
+        FbxMedia.state_records(self.path, {"render_effects": json.dumps(placed({"render_effects": record})["render_effects"])})
 
     def _shown(self):
         """``{take: {model: [(frame, value), ...]}}`` of every Visibility."""
@@ -2000,6 +2041,28 @@ class StatePresenceTestCase(unittest.TestCase):
         build_curve_fbx(self.path, {"In": self.LATE}, records={"render_effects": {"version": 2, "tracks": []}})
         with self.assertLogs("pythontk.file_utils.mesh_convert.fbx_media", "WARNING"):
             self.assertEqual(FbxMedia.state_presence(self.path), {"models": []})
+
+    def test_a_file_without_the_record_is_never_parsed_or_written(self):
+        """Each host states it on every FBX it writes. Added: 2026-12-25"""
+        build_curve_fbx(self.path, {"In": self.LATE})
+        with open(self.path, "rb") as fh:
+            before = fh.read()
+        with mock.patch.object(FbxMedia, "_load", side_effect=AssertionError("parsed")):
+            self.assertEqual(FbxMedia.state_presence(self.path), {"models": []})
+        with open(self.path, "rb") as fh:
+            self.assertEqual(fh.read(), before)
+
+    def test_a_hosts_step_warns_of_a_file_it_cannot_state(self):
+        """The file is written: an ASCII one with the record, which this writer
+        does not re-emit, is named and nothing raised. Added: 2026-12-25"""
+        with open(self.path, "w", encoding="utf-8") as fh:
+            fh.write('; FBX 7.7.0 project file\nP: "render_effects", "KString", "", "U", "{}"\n')
+        with self.assertRaises(ValueError):
+            FbxMedia.state_presence(self.path)
+        log = logging.getLogger("test_state_presence")
+        with self.assertLogs(log, "WARNING") as said:
+            self.assertEqual(FbxMedia.state_presence(self.path, logger=log), {"models": []})
+        self.assertIn(os.path.basename(self.path), said.output[0])
 
 
 class MergeTakesTestCase(unittest.TestCase):
@@ -2472,7 +2535,7 @@ RIG_SECTION = {
 }
 
 
-def build_rigged_fbx(path: str, curve_pose: bool = False) -> str:
+def build_rigged_fbx(path: str, curve_pose: bool = False, **records) -> str:
     """A skinned tube with the rig that drove it, laid out as Maya writes one.
 
     The mesh is skinned to ``tube_jnt_1/2``. The apparatus: a proxy chain
@@ -2483,7 +2546,7 @@ def build_rigged_fbx(path: str, curve_pose: bool = False) -> str:
     a joint deforming a curve that stays (``tube_aux_curve`` is not named) and
     the ``data_export`` carrier holding a scene record. *curve_pose* adds the
     IK curve's own bind pose, holding the curve alone -- Maya writes one per
-    skinCluster.
+    skinCluster. *records* are on the carrier too, by their keys.
     """
 
     def p(*values):
@@ -2494,6 +2557,7 @@ def build_rigged_fbx(path: str, curve_pose: bool = False) -> str:
         props = []
         if name == "data_export":
             props.append(p(b"animation", b"KString", b"", b"U", b"{}"))
+            props.extend(p(key.encode(), b"KString", b"", b"U", json.dumps(value).encode()) for key, value in records.items())
         objects.append(
             (
                 "Model",
@@ -2705,6 +2769,20 @@ class DropApparatusTestCase(unittest.TestCase):
             ["data_export", "tube_aux_jnt", "tube_marker_GRP", "tube_settings_CTRL"],
         )
 
+    def test_a_node_a_scene_record_names_stays(self):
+        """A reader binds a record's names in the file. Bug: a shadow's contact and the light it falls from are
+        locators, one of them constrained as a rig's helper is, and both left the file: the engine drew the shadow
+        where it lay, moved by nothing.
+        Fixed: 2026-12-26"""
+        shadows = {"planes": [{"name": "body_shadow", "source": "tube_tweak_CTRL", "contact": "rig|ns:tube_driver_GRP"}]}
+        src = build_rigged_fbx(os.path.join(self.dir, "shaded.fbx"), shadows=shadows)
+        plain, shaded = (
+            FbxMedia.drop_apparatus(path, os.path.join(self.dir, "lean.fbx"), section=RIG_SECTION) for path in (self.src, src)
+        )
+        kept = set(shaded["refused"]) - set(plain["refused"])
+        self.assertLessEqual({"tube_tweak_CTRL", "tube_driver_GRP"}, kept)
+        self.assertGreater(shaded["models"], 0, "what no record names still goes")
+
     def test_a_curve_influence_stays_while_its_curve_does(self):
         section = {
             k: v for k, v in RIG_SECTION.items() if not k.endswith("tube_ik_curve")
@@ -2770,6 +2848,7 @@ def build_carrier_fbx(
     scene_info=None,
     materials=(),
     takes=(),
+    models=(),
 ) -> str:
     """An FBX shaped like a Scene Exporter's: a mesh, a ``data_export`` carrier
     holding *channels* ``{record key: payload}`` as user properties, and the
@@ -2781,15 +2860,15 @@ def build_carrier_fbx(
     Model of that name (a grouped module's own ``data_export``). *scene_info*
     ``{name: text}`` writes the header's ``SceneInfo`` rows, as every writer
     does (Maya's, Blender's). *materials* and *takes* name the file's
-    ``Material`` and ``AnimationStack`` objects (their names alone)."""
+    ``Material`` and ``AnimationStack`` objects (their names alone, or a material's
+    with its user properties), *models* further meshes of it."""
+
+    def rows(held):
+        return [("P", [k.encode(), b"KString", b"", b"U", json.dumps(v).encode()], []) for k, v in held.items()]
 
     def carrier(uid, name, held):
-        props = [
-            ("P", [k.encode(), b"KString", b"", b"U", json.dumps(v).encode()], [])
-            for k, v in held.items()
-        ]
         label = name.encode() + b"\x00\x01Model"
-        return ("Model", [uid, label, b"Null"], [("Properties70", [], props)])
+        return ("Model", [uid, label, b"Null"], [("Properties70", [], rows(held))])
 
     extra = [
         carrier(2001 + i, name, held)
@@ -2799,7 +2878,10 @@ def build_carrier_fbx(
         ("Model", [1001, b"Crate\x00\x01Model", b"Mesh"], []),
         *extra,
         carrier(1002, "data_export", channels),
-        *(("Material", [4001 + i, name.encode() + b"\x00\x01Material", b""], []) for i, name in enumerate(materials)),
+        *(
+            ("Material", [4001 + i, name.encode() + b"\x00\x01Material", b""], [("Properties70", [], rows(held))] if held else [])
+            for i, (name, held) in enumerate((entry, None) if isinstance(entry, str) else entry for entry in materials)
+        ),
         *(("AnimationStack", [5001 + i, name.encode() + b"\x00\x01AnimStack", b""], []) for i, name in enumerate(takes)),
     ]
     groups = {}
@@ -2812,8 +2894,9 @@ def build_carrier_fbx(
         if name in (parents or {})
     }
     media_objects, media_connections = _media_records(media or {})
-    objects += media_objects
-    connections = [
+    named, wires = _named_models(models)
+    objects += media_objects + named
+    connections = wires + [
         ("C", [b"OO", 1001, 0], []),
         ("C", [b"OO", 1002, 0], []),
         *(("C", [b"OO", record[1][0], under.get(record[1][0], 0)], []) for record in extra),
@@ -2843,6 +2926,199 @@ def build_carrier_fbx(
         )
     roots += [("Objects", [], objects), ("Connections", [], connections)]
     return _write_fbx(path, roots)
+
+
+class StateRecordsTestCase(unittest.TestCase):
+    """``state_records``: what a write states of the scene goes in the file it wrote,
+    which holds nothing else a carrier of the scene stored. Added: 2026-12-26"""
+
+    # An object none of these files holds, which gets no id (test_record_ids).
+    LIT = {"version": 5, "objects": [{"name": "Barrel", "map": "New.exr"}]}
+    OLD = {"version": 5, "objects": [{"name": "Barrel", "map": "Old.exr"}]}
+
+    def setUp(self):
+        self.temp = TempArtifacts("test_fbx_state_records", policy="scoped")
+        self.addCleanup(self.temp.cleanup)
+        self.path = os.path.join(self.temp.dir_path(), "scene.fbx")
+
+    @staticmethod
+    def _held(path):
+        """``{carrier: {key: text}}`` as the file holds them, and its object counts."""
+        with open(path, "rb") as fh:
+            _version, roots, _fid, _magic = FbxMedia._load(fh.read())
+        parents = FbxMedia._model_parents(roots)
+        held = {}
+        for name, model in FbxMedia._models(roots):
+            if SceneStoreBase.is_carrier(name):
+                over = parents.get(FbxMedia._scalars(model)[0])
+                rows = FbxMedia._find_properties(model)
+                held[f"{over}|{name}" if over else name] = {
+                    head[0].decode(): head[4].decode()
+                    for head in map(FbxMedia._scalars, rows.children if rows else ())
+                    if head[1] == b"KString"
+                }
+        sections = {record.name: record for record in roots}
+        stated = {
+            FbxMedia._scalars(kind)[0]: FbxMedia._scalars(kind.children[0])[0]
+            for kind in sections[b"Definitions"].children
+            if kind.name == b"ObjectType"
+        }
+        found = [record.name for record in sections[b"Objects"].children]
+        assert {kind: n for kind, n in stated.items() if n} == {kind: found.count(kind) for kind in set(found)}
+        return held
+
+    def _place(self):
+        """The ``Lcl`` channels of the file's own carrier."""
+        with open(self.path, "rb") as fh:
+            _version, roots, _fid, _magic = FbxMedia._load(fh.read())
+        model = dict(FbxMedia._models(roots))["data_export"]
+        rows = map(FbxMedia._decoded, FbxMedia._find_properties(model).children)
+        return {row[0].decode(): tuple(row[4:7]) for row in rows if row[0].startswith(b"Lcl")}
+
+    def test_the_scenes_carrier_states_these_and_no_other(self):
+        """A record it holds is replaced where it stands, one it lacks added, one the
+        write states nothing of goes, one an older version spelled otherwise too; what
+        a person keeps beside them stays."""
+        build_carrier_fbx(
+            self.path,
+            {"lightmaps": self.OLD, "shadows": {"version": 5}, "lightmap_metadata": {}, "mine": "note"},
+        )
+        said = {"lightmaps": json.dumps(self.LIT), "audio": json.dumps({"version": 2, "tracks": []})}
+        self.assertTrue(FbxMedia.state_records(self.path, said))
+        self.assertEqual(self._held(self.path), {"data_export": {"mine": '"note"', **said}})
+        self.assertEqual(FbxMedia.record(self.path, "lightmaps"), self.LIT)
+
+    def test_a_modules_carrier_states_none_and_goes_once_it_holds_nothing(self):
+        """One record on one carrier: what a module states is in the scene's own."""
+        build_carrier_fbx(
+            self.path,
+            {},
+            others={"MOD:data_export": {"lightmaps": self.OLD}, "data_export1": {"shadows": {}, "mine": 1}},
+        )
+        FbxMedia.state_records(self.path, {"lightmaps": json.dumps(self.LIT)})
+        self.assertEqual(
+            self._held(self.path),
+            {"data_export": {"lightmaps": json.dumps(self.LIT)}, "data_export1": {"mine": "1"}},
+        )
+
+    def test_a_file_with_no_carrier_of_the_scenes_gets_one(self):
+        """A group's own ``data_export`` is a module's."""
+        build_carrier_fbx(self.path, {})
+        FbxMedia.state_records(self.path, {})
+        self.assertEqual(self._held(self.path), {}, "a bare one is not kept")
+        said = {"lightmaps": json.dumps(self.LIT)}
+        for _again in range(2):  # and only one
+            FbxMedia.state_records(self.path, said)
+            self.assertEqual(self._held(self.path), {"data_export": said})
+        self.assertEqual(FbxMedia._records.PLACE, self._place(), "where a host writes a node at the origin")
+        build_carrier_fbx(self.path, {})
+        FbxMedia.state_records(self.path, {})
+        turned = {"Lcl Rotation": (-90.0, 0.0, 0.0), "Lcl Scaling": (100.0, 100.0, 100.0)}
+        FbxMedia.state_records(self.path, said, place=turned)
+        self.assertEqual(self._place(), turned)
+        grouped = {"data_export1": {"lightmaps": self.OLD}}
+        build_carrier_fbx(self.path, {}, others=grouped, parents={"data_export1": "Module"})
+        FbxMedia.state_records(self.path, said)
+        self.assertEqual(self._held(self.path), {"data_export": said})
+
+    def test_nothing_is_written_where_nothing_changes(self):
+        said = {"lightmaps": json.dumps(self.LIT)}
+        build_carrier_fbx(self.path, {"lightmaps": self.LIT})
+        before = os.stat(self.path).st_mtime_ns
+        self.assertTrue(FbxMedia.state_records(self.path, said))
+        self.assertEqual(os.stat(self.path).st_mtime_ns, before)
+
+    def test_a_write_that_fails_leaves_the_file_as_it_was(self):
+        build_carrier_fbx(self.path, {"lightmaps": self.OLD})
+        with open(self.path, "rb") as fh:
+            before = fh.read()
+        with mock.patch.object(FbxMedia, "_write", side_effect=OSError("disk full")):
+            with self.assertRaises(OSError):
+                FbxMedia.state_records(self.path, {"lightmaps": json.dumps(self.LIT)})
+        with open(self.path, "rb") as fh:
+            self.assertEqual(fh.read(), before)
+        self.assertEqual(os.listdir(os.path.dirname(self.path)), ["scene.fbx"])
+
+    ASCII = """; FBX 7.7.0 project file
+FBXHeaderExtension:  {
+	FBXVersion: 7700
+}
+Objects:  {
+	NodeAttribute: 11, "NodeAttribute::", "Null" {
+		TypeFlags: "Null"
+	}
+	Model: 1, "Model::Crate", "Mesh" {
+		Version: 232
+		Properties70:  {
+			P: "lightmaps", "KString", "", "U", "an artist's own"
+		}
+	}
+	Model: 2, "Model::data_export", "Null" {
+		Version: 232
+		Properties70:  {
+			P: "InheritType", "enum", "", "",1
+			P: "lightmaps", "KString", "", "U", "{&quot;version&quot;: 1}"
+			P: "shadows", "KString", "", "U", "{}"
+			P: "mine", "KString", "", "U", "a &quot;note&quot;"
+		}
+		Shading: T
+	}
+	Model: 3, "Model::MOD:data_export", "Null" {
+		Version: 232
+		Properties70:  {
+			P: "lightmaps", "KString", "", "U", "{}"
+		}
+	}
+}
+Connections:  {
+	;Model::Crate, Model::RootNode
+	C: "OO",1,0
+	C: "OO",2,0
+	C: "OO",3,0
+	C: "OO",11,2
+}
+"""
+
+    def _ascii(self, text):
+        with open(self.path, "w", encoding="utf-8", newline="") as fh:
+            fh.write(text)
+        return text
+
+    def _read(self):
+        with open(self.path, encoding="utf-8", newline="") as fh:
+            return fh.read()
+
+    def test_an_ascii_file_states_them_in_its_text(self):
+        """A person's export dialog writes one with a checkbox."""
+        said = {"lightmaps": '{"version": 4}', "audio": '{"version": 2}', "mine": 'a "note"'}
+        row = '\t\t\tP: "%s", "KString", "", "U", "%s"\n'
+        for end in ("\n", "\r\n"):
+            with self.subTest(end=end):
+                text = self._ascii(self.ASCII.replace("\n", end)).replace("\r", "")
+                self.assertTrue(FbxMedia.state_records(self.path, said))
+                want = text.replace("{&quot;version&quot;: 1}", "{&quot;version&quot;: 4}")
+                want = want.replace(row % ("shadows", "{}"), "").replace(row % ("lightmaps", "{}"), "")
+                note = row % ("mine", "a &quot;note&quot;")
+                want = want.replace(note, note + row % ("audio", "{&quot;version&quot;: 2}"))
+                self.assertEqual(self._read(), want.replace("\n", end))
+
+    def test_an_ascii_file_with_no_carrier_gets_one(self):
+        start, stop = self.ASCII.index("\tModel: 2,"), self.ASCII.index("\tModel: 3,")
+        self._ascii((self.ASCII[:start] + self.ASCII[stop:]).replace('\tC: "OO",2,0\n', ""))
+        FbxMedia.state_records(self.path, {"lightmaps": '{"version": 4}'})
+        text = self._read()
+        node = re.search(r'\tModel: (\d+), "Model::data_export", "Null" \{\n(.*?)\n\t\}', text, re.S)
+        self.assertIn('P: "lightmaps", "KString", "", "U", "{&quot;version&quot;: 4}"', node[2])
+        self.assertIn(f'\tC: "OO",{node[1]},0\n', text)
+        self.assertEqual(text.count('P: "lightmaps"'), 2, "the artist's stays")
+
+    def test_a_file_of_fbx_2010_is_left_and_said(self):
+        self._ascii("; FBX 6.1.0 project file\nFBXHeaderExtension:  {\n\tFBXVersion: 6100\n}\n")
+        before = self._read()
+        with self.assertLogs("pythontk", level="WARNING") as said:
+            self.assertFalse(FbxMedia.state_records(self.path, {"lightmaps": "{}"}))
+        self.assertIn("as they were last saved", said.output[0])
+        self.assertEqual(self._read(), before)
 
 
 class EmbedTestCase(unittest.TestCase):
@@ -3967,7 +4243,8 @@ class RecordTestCase(unittest.TestCase):
         self.assertEqual(
             report["embedded"], ["Room_Probe_Environment.exr", "Room_Probe_Highlight1.exr"]
         )
-        self.assertEqual(FbxMedia.record(src, "lightmaps"), payload)
+        held = FbxMedia.record(src, "lightmaps")
+        self.assertEqual(SceneRecords.LIGHTMAPS.without_ids(held), payload)
         loaded = FbxFile.load(src)
         # The other channels and the module's copy are as they were.
         carried = dict(
@@ -4001,7 +4278,7 @@ class NoteTestCase(unittest.TestCase):
     Added: 2026-12-05"""
 
     NOTE = {"version": 4, "instructions": "x", "assembly": [], "records": {}, "left_out": []}
-    OLD = {"version": 4, "instructions": "on the node", "assembly": [], "records": {}, "left_out": []}
+    OLD = {"version": 5, "instructions": "on the node", "assembly": [], "records": {}, "left_out": []}
 
     def setUp(self):
         self.temp = TempArtifacts("test_fbx_media_note", policy="scoped")
@@ -4068,7 +4345,7 @@ class DropRecordsTestCase(unittest.TestCase):
             os.path.join(self.dir, "room.fbx"),
             {"lightmaps": RecordTestCase.OWN},
             media={"wood.png": b"wood"},
-            others=others or {"MOD:data_export": {"lods": {"version": 1, "groups": []}}},
+            others=others or {"MOD:data_export": {"lods": {"version": 2, "groups": []}}},
             parents=parents,
             scene_info={"Original|ApplicationName": "Maya"},
         )
@@ -4147,6 +4424,119 @@ class DropRecordsTestCase(unittest.TestCase):
         before = os.stat(src).st_mtime_ns
         self.assertEqual(FbxMedia.drop_records(src), [])
         self.assertEqual(os.stat(src).st_mtime_ns, before)
+
+
+class DropPrivateTestCase(unittest.TestCase):
+    """``drop_private``: a host's private carrier out of a written FBX, whatever
+    put a node of its name in the scene, and nothing else touched.
+    Added: 2026-12-25"""
+
+    NAME = SceneStoreBase.name(Scope.PRIVATE)
+    HELD = {spec.key: "C:/a/private/folder" for spec in SceneRecords.private()}
+
+    def setUp(self):
+        self.temp = TempArtifacts("test_fbx_media_private", policy="scoped")
+        self.addCleanup(self.temp.cleanup)
+        self.dir = self.temp.dir_path()
+
+    def _fbx(self, others, parents=None):
+        src = build_carrier_fbx(
+            os.path.join(self.dir, "room.fbx"),
+            {"lightmaps": RecordTestCase.OWN},
+            media={"wood.png": b"wood"},
+            others=others,
+            parents=parents,
+            scene_info={"Original|ApplicationName": "Maya"},
+        )
+        lightmap = os.path.join(self.dir, "Room_Lightmap.exr")
+        with open(lightmap, "wb") as fh:
+            fh.write(b"light")
+        FbxMedia.embed(src, files=[lightmap])
+        FbxMedia.set_note(src, NoteTestCase.NOTE)
+        return src
+
+    def test_every_private_carrier_goes_and_the_records_that_ship_stay(self):
+        held = dict(self.HELD, retired="C:/a/private/folder")
+        src = self._fbx({self.NAME: held, f"{self.NAME}.001": held, f"NS:{self.NAME}": held})
+        self.assertEqual(FbxMedia.drop_private(src), sorted(held))
+        with open(src, "rb") as fh:
+            data = fh.read()
+        self.assertNotIn(b"C:/a/private/folder", data)
+        self.assertNotIn(self.NAME.encode(), data)
+        self.assertEqual(DropRecordsTestCase._models(FbxFile.load(src)), ["Crate", "data_export"])
+        self.assertEqual(FbxMedia.records(src), {"lightmaps": RecordTestCase.OWN})
+        self.assertEqual(FbxMedia.note(src), NoteTestCase.NOTE)
+        self.assertEqual(
+            sorted(m["name"] for m in FbxMedia.embedded(src)),
+            ["Room_Lightmap.exr", "wood.png"],
+            "a file only a record names is still the record's",
+        )
+
+    def test_one_with_content_under_it_stays_bare(self):
+        src = self._fbx({self.NAME: self.HELD, "Shelf": {"shot_store": "the artist's own"}}, {"Shelf": self.NAME})
+        self.assertEqual(FbxMedia.drop_private(src), sorted(self.HELD))
+        loaded = FbxFile.load(src)
+        self.assertCountEqual(DropRecordsTestCase._models(loaded), ["Crate", "Shelf", "data_export", self.NAME])
+        self.assertEqual(len(loaded.user_properties("shot_store")), 1, "no carrier's: the artist's")
+
+    def test_a_file_holding_none_is_not_written(self):
+        src = self._fbx({"MOD:data_export": {"lods": {"version": 2, "groups": []}}})
+        before = os.stat(src).st_mtime_ns
+        self.assertEqual(FbxMedia.drop_private(src), [])
+        self.assertEqual(os.stat(src).st_mtime_ns, before)
+
+    def test_the_folder_an_old_bakes_marker_names_goes_and_the_marker_stays(self):
+        """A referenced object keeps the marker an older bake wrote, its map's
+        folder in it: no write edits a reference, so the file is cleaned."""
+        old = {"map": "Room.exr", "uv_set": "map1", "dir": "C:/a/private/folder"}
+        kept = {"map": "Lid.exr", "uv_set": "map1"}
+        src = self._fbx({"Shelf": {"lightmapInfo": old, "dir": "theirs"}, "Lid": {"lightmapInfo": kept}})
+        self.assertEqual(FbxMedia.drop_private(src), ["lightmapInfo.dir"])
+        with open(src, "rb") as fh:
+            self.assertNotIn(b"C:/a/private/folder", fh.read())
+        markers = [json.loads(v) for v in FbxFile.load(src).user_properties("lightmapInfo")]
+        del old["dir"]
+        self.assertCountEqual(markers, [old, kept])
+        self.assertEqual(FbxMedia.records(src), {"lightmaps": RecordTestCase.OWN})
+        before = os.stat(src).st_mtime_ns
+        self.assertEqual(FbxMedia.drop_private(src), [])
+        self.assertEqual(os.stat(src).st_mtime_ns, before)
+
+    def test_an_empty_file_holds_none(self):
+        src = os.path.join(self.dir, "empty.fbx")
+        open(src, "wb").close()
+        self.assertEqual(FbxMedia.drop_private(src), [])
+
+    def test_an_ascii_file_that_holds_one_is_said(self):
+        """This writer re-emits no ASCII file, so the person is told."""
+        src = os.path.join(self.dir, "ascii.fbx")
+        with open(src, "w", encoding="utf-8") as fh:
+            fh.write('; FBX 7.7.0 project file\nObjects: { Model: 1, "Model::%s", "Null" { } }\n' % self.NAME)
+        with self.assertLogs("pythontk", "WARNING") as said:
+            self.assertEqual(FbxMedia.drop_private(src), [])
+        self.assertIn("ascii.fbx", said.output[0])
+
+    def test_a_file_of_fbx_2010_that_holds_one_is_said(self):
+        """FBX 6 (an exporter's FBX 2010) names its models, which this writer does
+        not read: the step raised, and a File > Export shipped the private text
+        behind a traceback. Measured 2026-12-25 on Maya's own file."""
+        marker = '{"map": "Room.exr", "dir": "C:/a/private/folder"}'
+        for name, held in (("node", self.NAME), ("marker", "lightmapInfo " + marker), ("none", "Shelf")):
+            src = os.path.join(self.dir, f"{name}.fbx")
+            with open(src, "wb") as fh:
+                fh.write(FBX_MAGIC + struct.pack("<I", 6100) + held.encode() + b"\0" * 64)
+            before = os.stat(src).st_mtime_ns
+            with self.subTest(name):
+                if name == "none":
+                    with self.assertNoLogs("pythontk", "WARNING"):
+                        self.assertEqual(FbxMedia.drop_private(src), [])
+                else:
+                    with self.assertLogs("pythontk", "WARNING") as said:
+                        self.assertEqual(FbxMedia.drop_private(src), [])
+                    self.assertIn("FBX 2011", said.output[0])
+                self.assertEqual(os.stat(src).st_mtime_ns, before)
+        with self.assertRaisesRegex(ValueError, "FBX 2010"):
+            FbxMedia.drop_records(src)
 
 
 class DocumentTestCase(unittest.TestCase):
@@ -4716,6 +5106,19 @@ class DropRedundantPropertiesTestCase(unittest.TestCase):
         self.assertEqual(loaded.user_properties("lightmapInfo"), [])
         self.assertEqual(len(loaded.user_properties("interactable")), 1, "the artist's own")
         self.assertEqual(len(loaded.user_properties("articulation")), 1, "the record")
+
+    def test_a_hosts_own_marks_leave_all_that_holds_one(self):
+        """A mark a host noted on a material, or on a model, goes from both; a marker goes from
+        the models alone, and an artist's property stays on each. Added: 2026-12-29"""
+        held = {"came_as": "oak", "stamp": "1", "grade": "A"}
+        path = build_carrier_fbx(
+            os.path.join(self.dir, "marked.fbx"), {}, others={"Crate2": held}, materials=[("oak1", held)]
+        )
+        report = FbxMedia.drop_redundant_properties(path, markers=["stamp"], marks=["came_as"])
+        self.assertEqual(report, {"markers": 3, "empty": 0})
+        with open(path, "rb") as fh:
+            data = fh.read()
+        self.assertEqual([data.count(name) for name in (b"came_as", b"stamp", b"grade")], [0, 1, 2])
 
 
 class DropHostLightingTestCase(unittest.TestCase):
@@ -5380,7 +5783,6 @@ class TestFbxMediaIsAFacade(unittest.TestCase):
     #: each would pull its helpers down into the base with it, so they stay
     #: declared here, and a new one is a choice made on purpose.
     CROSSINGS = {
-        ("_deformation", "_stated", "_model_paths"),
         ("_deformation", "_takes", "_declare"),
         ("_records", "_embedded", "_add_media"),
         ("_records", "_takes", "_hold"),

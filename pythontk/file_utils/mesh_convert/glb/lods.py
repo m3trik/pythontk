@@ -167,6 +167,8 @@ class GlbLods:
         import json
         import shutil
 
+        from pythontk.file_utils._file_utils import FileUtils
+
         if isinstance(sources, (str, os.PathLike)):
             with open(sources, encoding="utf-8") as fh:
                 record = json.load(fh)
@@ -187,7 +189,7 @@ class GlbLods:
         shutil.copyfile(glbs[0], work)
         try:
             report = cls._merge_into(work, glbs, heights)
-            os.replace(work, dst)
+            FileUtils.replace_file(work, dst)
         finally:
             if os.path.exists(work):
                 os.remove(work)

@@ -63,9 +63,12 @@ back to a module's stale copy, and writes it onto the scene's own.
 Zero-dep and DCC-agnostic, like everything in ``pythontk``.
 """
 
+import contextlib
+import copy
 import json
 import math
 import logging
+import os
 import re
 import sys
 from dataclasses import asdict, dataclass
@@ -75,7 +78,9 @@ from typing import (
     Callable,
     ClassVar,
     Dict,
+    FrozenSet,
     Iterable,
+    Iterator,
     List,
     Mapping,
     Optional,
@@ -101,43 +106,6 @@ class NodeNames:
     (:meth:`RecordSpec.narrowed`, ``ExportContext.ships``)."""
 
     __slots__ = ("names", "leaves", "_by_leaf")
-
-    #: How every reader binds a record's name to a node, in one statement for
-    #: the generated references: :meth:`resolve`'s ladder, the hierarchy's
-    #: tie-break (:meth:`hierarchy_score`), a list's entries settled as one
-    #: assignment (``_Media.resolve_entries``, ``kernel/resolve.js``), and
-    #: the one join that reads a ``|`` path (:meth:`Transport.join`), which
-    #: the engine reader's port and the WebXR viewer's ``kernel/resolve.js``
-    #: do not; and what ignoring case means wherever the format matches a
-    #: name so (:meth:`GlbMedia.fold`: ``str.lower``).
-    TEXT = (
-        "A record names a node as the file spells it, namespace included, "
-        "and every reader binds it alike: the exact name first, else each "
-        "node whose name has the record name's leaf (in each, the part after "
-        "its last ':'), so a namespace an import drops or adds still joins. "
-        "Where several nodes answer, an entry's 'hierarchy' (its names from the "
-        "scene root down, its own last; `[]` states none) tells them apart "
-        "by how many trailing names their paths share, compared from the "
-        "node up and namespace-blind, so a root the file adds above the "
-        "scene's (a converter's 'RootNode') changes nothing; a tie nothing "
-        "settles binds no node. The entries of one list of objects (the "
-        "lightmaps record's 'objects', each highlight copy's, the shadows "
-        "record's 'planes', the lods record's 'groups', and every rig's "
-        "joints together) bind as one assignment, so two never take one "
-        "node: an entry and a node bind "
-        "only where each is the other's unique best match, ranked by those "
-        "shared names and then an exact name over a leaf, and an entry whose "
-        "best nodes all bind better matches binds none, its object not in "
-        "the file; every other name binds alone. A name is never a path: "
-        "the engine reader and the browser viewer read no `|` in it; the "
-        "tools that write and verify a file read a render effect's "
-        "`|`-joined target as a path's tail, the nodes whose paths end with "
-        "its steps. A name the format matches ignoring case (a take's, a "
-        "file's) matches another where both are equal once lower-cased as "
-        "Python's `str.lower` and JavaScript's `toLowerCase` lower-case "
-        "them: by Unicode's full mapping, never by upper-casing or case "
-        "folding"
-    )
 
     def __init__(self, names: Iterable[str]) -> None:
         paths = {self._steps(n) for n in names if n} - {()}
@@ -231,41 +199,28 @@ class NodeNames:
         )
 
     @staticmethod
-    def resolve(
-        name: Optional[str],
-        nodes_by_name: Mapping[str, Sequence[Any]],
-        leaf_index: Mapping[str, Sequence[str]],
-    ) -> Tuple[Optional[List[Any]], str, List[str]]:
-        """The nodes a record names *name*, by name alone: the one ladder
-        every reader binds a name by -- exact first, then the one name its
-        namespace-stripped leaf matches, a leaf several names share never
-        guessed. ``MeshConvert``'s record resolver (``_Media.resolve_node``),
-        the transport's name fallback (:meth:`Transport.join`) and the WebXR
-        viewer's ``kernel/resolve.js`` read it so.
-
-        Parameters:
-            name: The name as the record states it.
-            nodes_by_name: ``{node name: [node, ...]}`` -- names are not
-                unique, so a name holds every node of it.
-            leaf_index: ``{leaf: [node name, ...]}``, each name's leaf the
-                part after its last ``:``.
+    def resolve(name: Optional[str], names: Sequence[str]) -> Tuple[List[int], str, List[str]]:
+        """What a record names *name* alone and no id (a material; the viewer's start
+        node, which a person names), by index of a file's *names*: exact first, then the
+        one name its namespace-stripped leaf matches, a leaf several names share never
+        guessed. The WebXR viewer's ``kernel/resolve.js`` reads it so.
 
         Returns:
-            ``(nodes, status, leaves)``: *status* is ``"exact"``, ``"leaf"``,
+            ``(found, status, leaves)``: *status* is ``"exact"``, ``"leaf"``,
             ``"ambiguous"`` (in the file, unbindable; *leaves* names the
             candidates) or ``"absent"``.
         """
         if not name:
-            return None, "absent", []  # "" indexes the file's NAMELESS nodes
-        nodes = nodes_by_name.get(name)
-        if nodes:
-            return list(nodes), "exact", []
-        leaves = list(leaf_index.get(name.rsplit(":", 1)[-1]) or [])
-        if len(leaves) == 1:
-            return list(nodes_by_name[leaves[0]]), "leaf", leaves
+            return [], "absent", []  # "" is the file's NAMELESS ones
+        found = [index for index, held in enumerate(names) if held == name]
+        if found:
+            return found, "exact", []
+        leaf = NodeNames.leaf(name)
+        leaves = list(dict.fromkeys(held for held in names if NodeNames.leaf(held) == leaf))
         if len(leaves) > 1:
-            return None, "ambiguous", leaves
-        return None, "absent", []
+            return [], "ambiguous", leaves
+        found = [index for index, held in enumerate(names) if held in leaves]
+        return found, "leaf" if found else "absent", leaves
 
 
 class Scope(str, Enum):
@@ -280,19 +235,17 @@ class Scope(str, Enum):
 
 
 class Kind(str, Enum):
-    """What a record is a function of, which decides WHEN it is refreshed."""
+    """What a record is a function of, which decides whether what the scene has
+    stored of it stands beside what its producer states now."""
 
-    #: A projection of state the artist authors (a store, markers, a rig).
-    #: Republished at authoring time; refreshed again by an export PIPELINE,
-    #: which is the authority on every channel.  A hand-off that merely ships
-    #: the carrier leaves it as authored: a producer with nothing to say
-    #: CLEARS its record, and a bridge is not the authority on a bake the
-    #: scene's markers no longer describe (measured: a preview push wiped a
-    #: lightmap manifest and previewed the asset unlit).
+    #: A projection of what a tool put in the scene (a bake's marks, a rig).
+    #: Republished at authoring time and produced again for every write; and
+    #: what the scene has stored of it stands, entry by entry, where its node
+    #: still ships and the producer states nothing in its place: a delivery
+    #: opened again holds the record and none of the marks (``StoredEntries``).
     AUTHORED = "authored"
-    #: Computed from the live scene (the curves themselves) and therefore
-    #: stale the moment an artist edits; refreshed before EVERY write,
-    #: hand-offs included.
+    #: Computed whole from the live scene (the curves themselves): produced
+    #: again for every write, and nothing stored of it stands.
     DERIVED = "derived"
 
 
@@ -320,6 +273,23 @@ class Merge(str, Enum):
     #: A domain merge owns it (:meth:`SceneRecords.codec`): the shot store
     #: renumbers shots.
     CODEC = "codec"
+
+
+class Away(str, Enum):
+    """What becomes of a private record no hand-off carries (one that is not
+    :attr:`RecordSpec.portable`) when its scene is made into the other
+    application's (:attr:`RecordSpec.away`)."""
+
+    #: It goes along as it is stored, held for its own application
+    #: (:attr:`SceneRecords.HELD`): read by nothing there, and the scene's own
+    #: again once it is home.
+    HELD = "held"
+    #: The file tells what it says in its own nodes: a parked key is a curve,
+    #: a sound names its file.
+    TOLD = "told"
+    #: It stays behind, and the crossing says so: it undoes a step on nodes
+    #: the other application has not.
+    STAYS = "stays"
 
 
 class Nature(str, Enum):
@@ -374,11 +344,15 @@ def _located(where: str, error: str) -> str:
     return f"{path}: {found['message']}"
 
 
-def _declared(key: str, shape: Any, body: Dict[str, Any]) -> Dict[str, Any]:
-    """*body* pruned to *shape* (:meth:`SchemaSpec.prune`), each key it cut
-    warned under the record's *key*: a writer's drift said, never shipped."""
+def _declared(spec: "RecordSpec", key: str, body: Dict[str, Any]) -> Dict[str, Any]:
+    """*body* pruned to *spec*'s shape (:meth:`SchemaSpec.prune`), each key it cut
+    warned under the record's *key*: a writer's drift said, never shipped. What
+    its maker says where each node stands by stays (:attr:`RecordSpec.PATH`)."""
     dropped: List[str] = []
-    body = shape.prune(body, dropped)
+    given, shape = body, SceneRecords.resolve_class(*spec.shape)
+    body = shape.prune(spec.without_ids(given, paths_only=True), dropped)
+    for (was, field), (now, _field) in zip(spec.pointers(given), spec.pointers(body)):
+        now.update({key: was[key] for key in (field + spec.PATH,) if key in was})
     if dropped:
         # One name per field, however many entries carried it.
         fields = sorted({re.sub(r"\[\d+\]", "[]", path) for path in dropped})
@@ -570,7 +544,7 @@ class RecordSpec:
         owner: The tool that produces it (a role name, DCC-agnostic).
         description: What the record holds, for the handoff block and the
             docs -- the one sentence a standalone reader gets.
-        kind: :class:`Kind`; decides when the record is refreshed.
+        kind: :class:`Kind`; decides whether what is stored of it stands.
         after: Keys of the records this one's producer READS, so the
             coordinator orders producers by declaration rather than by dict
             order and a comment.
@@ -596,6 +570,8 @@ class RecordSpec:
             respelled, or its DCC owner makes it so.  A record bound to one
             DCC's constructs (a restore manifest of Maya plugs, parked curves)
             does not; a deliverable never does -- the far side re-derives it.
+        away: :class:`Away` -- what becomes of a private record that is not
+            portable when its scene is made into the other application's.
         section: The hand-off manifest's section a portable record rides as a
             whole (``"shots"`` -- the section it had before records were
             generic, which older producers still write); ``None`` rides the
@@ -616,6 +592,11 @@ class RecordSpec:
             A tuple of keys names the only values that are (the hierarchy
             baseline's ``scene``).  A stamp is a path too: declare it in
             :attr:`paths` as well.
+        stamps_files: Whether a stamp says who wrote a FILE ON DISK (a map, a
+            sent mesh), which the scene a Save As came from may still read once
+            it is gone itself, or only who wrote the record, which is kept in
+            the scene alone (``False``: the hierarchy baseline). The two rules
+            are ``SceneStoreBase.written_here``'s.
         shape: ``(module, class)`` of the :class:`~pythontk.SchemaSpec`
             declaring the payload (:meth:`SceneRecords.shape`) -- resolved
             lazily, like :attr:`SceneRecords.CODECS`, so declaring a record
@@ -637,10 +618,8 @@ class RecordSpec:
             and an entry for a node the write leaves out ships that node's
             data (and the files it names) with nothing to bind it to. Its
             producer narrows it, and the snapshot narrows what the producer
-            returns and a copy shipped as stored by :attr:`nodes`. The
-            scene's own copy stays whole: a scoped assembly keeps it
-            (:attr:`ExportSnapshot.scene_wide`) for the exporter to put back.
-            A timeline-level record (the shots, the audio) is not: every
+            returns and what the scene stored by :attr:`nodes`. The scene's own
+            copy is only read, and stays whole. A timeline-level record (the shots, the audio) is not: every
             write ships it whole.
         nodes: Where an export-scoped record lists the nodes it describes:
             ``(list field, name field)``, one entry per node -- the name field
@@ -648,10 +627,21 @@ class RecordSpec:
             kept when any node it names ships (:meth:`narrowed`). ``None``
             when the payload names no node a reader could narrow it by (a
             material entry names a material, not a node).
-        names: Where the record names a node or a material AS THE FILE SPELLS
-            IT, the join key of its reader: field paths, ``"*"`` walking a
-            list. A format that cannot hold a scene's name is written with
-            each of them respelled (:meth:`renamed`).
+        names: Where the record names a node or a material: field paths, ``"*"``
+            walking a list. A material's name, as the file spells it, is what a
+            reader joins it by, so a format that cannot hold a scene's name is
+            written with each respelled (:meth:`renamed`). A node's is a label: its
+            entry points at it by the id the node carries in the file
+            (:attr:`ID`); whoever makes the record says which node by where it
+            stands, which no file holds (:meth:`pointers`, :attr:`PATH`).
+        materials: Which of :attr:`names` are a material's, which every format
+            joins by name: ``(path, field, values)``, one that is so only where
+            the entry's *field* holds one of *values* (``""``: always).
+        links: Which fields of an entry (:attr:`nodes`) name another node its
+            producer finds by a connection of the scene, each with the fields
+            read off that node. A file carries no connection, so where the
+            producer finds none these stand as the scene stored them
+            (``StoredEntries``).
         files: Where the record names a file by its FILE NAME, what a
             delivery that carries the record depends on: field paths, ``"*"``
             walking a list (:meth:`named_files`). Each such file rides in the
@@ -666,9 +656,8 @@ class RecordSpec:
         transient: Whether the record describes one WRITE rather than the
             scene: produced from the scene as staged for that write (an
             export's converted maps, its baked keys), carried by the file, and
-            never held by the scene -- the exporter clears it once the write
-            is done (:meth:`ExportSnapshot.restore_scene_wide`) and no crossing
-            takes one in (:class:`RecordTransfer`).  So a later write that
+            never held by the scene, where a write stores nothing
+            (:meth:`ExportSnapshot.compose`) and no crossing takes one in (:class:`RecordTransfer`).  So a later write that
             does not produce it (a File > Export) ships none rather than a
             stale one naming files the export's restore deleted.  A
             :attr:`Kind.DERIVED` record: it is refreshed for every write.
@@ -705,6 +694,10 @@ class RecordSpec:
         floor: A behavior's floor, in one phrase: what a reader that does not
             run the behavior still draws, from the standard data written
             beside the record. ``""`` for any other record.
+        stored: The oldest version a scene may hold this record in: from that one on
+            it says what :attr:`version` does, and is read off the scene as that. ``0``:
+            none but this one. A file's is refused (:meth:`is_current`): it is
+            exported again, and a scene is a person's.
     """
 
     key: str
@@ -720,9 +713,11 @@ class RecordSpec:
     merge_key: Optional[str] = None
     respell: bool = True
     portable: bool = False
+    away: Away = Away.HELD
     section: Optional[str] = None
     paths: Union[bool, Tuple[str, ...]] = False
     stamps: Union[bool, Tuple[str, ...]] = False
+    stamps_files: bool = True
     shape: Optional[Tuple[str, str]] = None
     glb_verbatim: bool = False
     export_scoped: bool = False
@@ -732,6 +727,8 @@ class RecordSpec:
     clauses: Tuple[Clause, ...] = ()
     nodes: Optional[Tuple[str, Union[str, Tuple[str, ...]]]] = None
     names: Tuple[Tuple[str, ...], ...] = ()
+    materials: Tuple[Tuple[Tuple[str, ...], str, Tuple[str, ...]], ...] = ()
+    links: Tuple[Tuple[str, Tuple[str, ...]], ...] = ()
     files: Tuple[Tuple[str, ...], ...] = ()
     in_frame: bool = False
     outside_frame: str = ""
@@ -739,6 +736,7 @@ class RecordSpec:
     since: str = ""
     nature: Optional[Nature] = None
     floor: str = ""
+    stored: int = 0
 
     def narrowed(self, payload: Any, nodes: Iterable[str]) -> Any:
         """*payload* with only the entries (:attr:`nodes`) describing a node
@@ -805,6 +803,63 @@ class RecordSpec:
 
         for path in self.names:
             payload = IterUtils.map_at(payload, path, change)
+        return payload
+
+    #: What an entry's field that names a node takes at its end to hold that node's
+    #: id beside the name (``source``, ``source_id``): a list of names a list of ids.
+    #: None, or an empty one in a list: the file does not hold the node.
+    ID: ClassVar[str] = "_id"
+    #: And to hold where it stands in the scene (:meth:`place`), each place an
+    #: instanced one has: a list, of a list of names a list of lists. Whoever makes
+    #: the record states it, and the file's writer takes it off once the object
+    #: there has its id (``RecordIds``).
+    PATH: ClassVar[str] = "_path"
+    #: The field an entry states its node's names from the root in, for a reader.
+    HIERARCHY: ClassVar[str] = "hierarchy"
+
+    @staticmethod
+    def place(names: Iterable[Any], alone: bool = False) -> str:
+        """Where a node stands in its scene, as a maker states it (:attr:`PATH`) and a
+        file's writer finds it: *names*, from the root to its own, as files of the
+        scene spell them.
+
+        Parameters:
+            alone: Of a host that gives no two of its objects one name and leaves
+                what is above one out of a file: *names* begin at the object, or at
+                the armature of a bone, and what is above them is not said.
+        """
+        steps = (str(name).replace("|", "\0") for name in names)  # which no name holds
+        return ("||" if alone else "|") + "|".join(steps)
+
+    def pointers(self, payload: Any) -> Iterator[Tuple[Dict[str, Any], str]]:
+        """Each place *payload* points at a node of its file (:attr:`names`):
+        ``(entry, field)``, the entry's *field* holding a name (an empty one: no node)
+        or listing several. Which node is said beside it, in ``<field>_id``
+        (:attr:`ID`) or ``<field>_path`` (:attr:`PATH`)."""
+        a_material = {path: (field, values) for path, field, values in self.materials}
+        for path in self.names:
+            *steps, field = path[:-1] if path[-1] == "*" else path
+            told_by, values = a_material.get(path, (None, ()))
+            if field == self.HIERARCHY or told_by == "":
+                continue
+            for entry in IterUtils.values_at(payload, steps):
+                if isinstance(entry, dict) and field in entry and entry.get(told_by) not in values:
+                    yield entry, field
+
+    def without_ids(self, payload: Any, paths_only: bool = False) -> Any:
+        """*payload* pointing at nodes by name alone (:meth:`pointers`), in a copy;
+        itself where nothing is said beside a name.
+
+        Parameters:
+            paths_only: Take off the paths alone, which are for a file's writer: a
+                scene keeps the ids of a delivery brought into it.
+        """
+        ends = (self.PATH,) if paths_only else (self.ID, self.PATH)
+        if any(field + end in entry for entry, field in self.pointers(payload) for end in ends):
+            payload = copy.deepcopy(payload)
+            for entry, field in self.pointers(payload):
+                for end in ends:
+                    entry.pop(field + end, None)
         return payload
 
     def named_files(self, payload: Any) -> List[str]:
@@ -894,9 +949,7 @@ class RecordSpec:
             body = {"version": self.version}
             body.update(payload)
             if self.shape:
-                body = _declared(
-                    self.key, SceneRecords.resolve_class(*self.shape), body
-                )
+                body = _declared(self, self.key, body)
             return Record(self, body)
         return Record(self, payload)
 
@@ -945,6 +998,21 @@ class RecordSpec:
         return payload
 
     # ------------------------------------------------------------------ store
+    def text_in(self, values: Mapping[str, Any]) -> Optional[str]:
+        """This record's text on a carrier holding *values*, by channel, under a key it
+        had before (:attr:`renamed_from`) too; ``None`` without one."""
+        texts = (values.get(key) for key in (self.key, *self.renamed_from))
+        return next((text for text in texts if isinstance(text, str) and text), None)
+
+    def _off_scene(self, payload: Any) -> Any:
+        """*payload*, as a scene holds it, in this version (:attr:`stored`)."""
+        found = _whole(payload.get("version")) if self.stored and isinstance(payload, Mapping) else None
+        return payload if found is None or found < self.stored else {**payload, "version": self.version}
+
+    def stored_in(self, values: Mapping[str, Any]) -> Any:
+        """:meth:`text_in`, decoded."""
+        return self._off_scene(self.decode(self.text_in(values)))
+
     def read_text(self, store) -> Optional[str]:
         """The raw stored text, or ``None``."""
         return store.read(self.scope, self.key)
@@ -955,7 +1023,7 @@ class RecordSpec:
 
     def load(self, store, default: Any = None) -> Any:
         """The decoded payload from *store*, or *default*."""
-        return self.decode(self.read_text(store), default)
+        return self._off_scene(self.decode(self.read_text(store), default))
 
     def save(self, store, payload: Any) -> Optional[str]:
         """Publish *payload* (the publish / clear idiom in one call).
@@ -986,8 +1054,8 @@ class RecordSpec:
 # change them together. test_scene_records pins the constants quoted here to
 # the code's and implements the text cold.
 _SHADOW_PLANE = (
-    "A plane, its source and its contact are the nodes named 'name', "
-    "'source' and 'contact', the contact hung on the prop (the engine reader "
+    "A plane, its source and its contact are the nodes carrying 'name_id', "
+    "'source_id' and 'contact_id', the contact hung on the prop (the engine reader "
     "takes the node it hangs on as the object the shadow is of). Each plane "
     "is a ground quad, centered on its "
     "node's origin, showing the shadow its source casts from the prop "
@@ -1106,8 +1174,10 @@ _SHADOW_SILHOUETTE = Clause(
 )
 _SHADOW_CLAUSES = (_SHADOW_PLACEMENT, _SHADOW_SILHOUETTE)
 
-#: The release whose writers write lightmaps 4 and shadows 4 (rule 6's cure).
-_FRAME_RELEASE = "pythontk 0.29.0"
+#: The release from which each record that points at objects does so by the ids they
+#: carry (:attr:`RecordSpec.ID`): the version each moved to then refuses one that names
+#: them alone, and this is where to export it again (rule 6's cure).
+_ID_RELEASE = "pythontk 0.33.0"
 
 #: What a lightmap texel is, stated once: the lightmaps record's assembly
 #: and the note's probe text (``HandoffRecord._PROBE``) both read it.
@@ -1154,11 +1224,11 @@ class Frame:
 @dataclass(frozen=True)
 class Transport:
     """The channels a ``render_effects`` curve animates, and how a curve's
-    target joins a file's node or material (:attr:`SceneRecords.TRANSPORT`).
+    target is a file's node or material (:attr:`SceneRecords.TRANSPORT`).
 
     The record states each curve itself, per take (version 3); a file carries
-    nothing beside it. A curve's target is a NODE (:attr:`node_channels`) or a
-    MATERIAL (:attr:`material_channels`), joined by name (:meth:`join`). A
+    nothing beside it. A curve's target is a NODE (:attr:`node_channels`), by the
+    id it carries, or a MATERIAL (:attr:`material_channels`), by its name. A
     GLB also plays each curve per clip on the property itself, through
     :attr:`glb` -- the presence channels (:attr:`stepped`) as a stepped
     ``scale`` of the node, which glTF can play.
@@ -1185,81 +1255,14 @@ class Transport:
         emission's weight (:attr:`material_channels`)."""
         return self.material_channels[1:]
 
-    @staticmethod
-    def target_name(name: str) -> str:
-        """*name* -- a node or material as a record or a host names it -- by
-        its leaf, with no DAG path and no namespace (``|grp|ns:Box`` ->
-        ``Box``): how a reader keys a curve's target. The leaf names a curve,
-        never a node: two nodes may share it (``a:Box``, ``b:Box``), and the
-        node a curve plays on is the one :meth:`join` finds."""
-        return str(name).split("|")[-1].split(":")[-1]
-
-    def join(self, name: str, paths: Sequence[str]) -> Tuple[List[int], str]:
-        """The node a record's target *name* plays on, among a file's nodes.
-
-        The one rule every reader of a node channel shares, the ladder every
-        reader binds a name by (:meth:`NodeNames.resolve`: exact, then the one
-        name its leaf matches), a DAG path in the name narrowing the nodes it
-        names to those whose paths end with it (exactly, else namespace-blind,
-        :meth:`NodeNames.ends`). A path no such node's ends with falls to the
-        leaf rung: the one node is a ``"leaf"`` join (an export may drop an
-        ancestor it was not given), several a tie. Nodes sharing one name are
-        one name (glTF names are not unique: every one plays it); a tie is
-        never guessed: it is ``"ambiguous"``, which a reader says.
-
-        Parameters:
-            name: The target as the record names it (a host's name: a leaf, a
-                namespaced name or a DAG path).
-            paths: Every node of the file, by index, as its path from the root
-                (``"|grp|a:Box"``); a node's name alone is a one-step path.
-
-        Returns:
-            ``(indices, status)``: *status* is ``"exact"``, ``"leaf"``,
-            ``"ambiguous"`` or ``"absent"`` (no node).
-        """
-        steps = [step for step in str(name or "").split("|") if step]
-        if not steps:
-            return [], "absent"
-
-        def lineage(index: int) -> List[str]:
-            return [step for step in str(paths[index] or "").split("|") if step]
-
-        def exact(index: int) -> bool:
-            return lineage(index)[-len(steps):] == steps
-
-        def named(index: int) -> str:
-            return str(paths[index] or "").split("|")[-1]
-
-        by_name: Dict[str, List[int]] = {}
-        for index in range(len(paths)):
-            if paths[index]:
-                by_name.setdefault(named(index), []).append(index)
-        leaf_index: Dict[str, List[str]] = {}
-        for full in by_name:
-            leaf_index.setdefault(full.rsplit(":", 1)[-1], []).append(full)
-        nodes, status, _leaves = NodeNames.resolve(steps[-1], by_name, leaf_index)
-        if not nodes:
-            return [], status
-        if len(steps) > 1:  # a DAG path narrows the nodes its name names
-            on_path = [i for i in nodes if exact(i)]
-            if not on_path:
-                status = "leaf"
-                on_path = [i for i in nodes if NodeNames.ends(name, lineage(i))]
-            if on_path:
-                nodes = on_path
-            elif len(nodes) > 1:
-                return [], "ambiguous"
-        return sorted(nodes), status
-
     @property
     def text(self) -> str:
-        """The channels and the join in one phrase, for the generated references."""
+        """The channels and their targets in one phrase, for the generated references."""
         return (
             f"A render effect's curve animates a node's channel "
             f"({', '.join(self.node_channels)}) or a material's "
             f"({', '.join(self.material_channels)}), stated in the record per take; "
-            f"its target joins a node or a material by name, the exact name "
-            f"first, then the one of its leaf, a tie never guessed; "
+            f"its target is a node by the id it carries, or a material by name; "
             f"{', '.join(self.stepped)} steps. In a GLB each curve also plays on "
             f"the property itself, per clip, through `{self.glb}` channels, "
             f"presence as a stepped scale of the node"
@@ -1449,6 +1452,7 @@ class SceneRecords:
     #: The vocabularies a :class:`RecordSpec` declares a record with, on the
     #: registry that holds every record -- ``SceneRecords.Kind.DERIVED`` --
     #: since their bare names are too generic for the package root.
+    Away = Away
     Kind = Kind
     Merge = Merge
     Nature = Nature
@@ -1494,6 +1498,7 @@ class SceneRecords:
         # an openPBRSurface reaches an FBX as a placeholder with no slot.
         files=(("images", "*", "uri"),),
         names=(("materials", "*", "name"),),
+        materials=((("materials", "*", "name"), "", ()),),
         # Its producer reads the lightmaps the write ships: a material only
         # their objects wear states no occlusion map (``MaterialFamilies.
         # export_record``).
@@ -1652,13 +1657,13 @@ class SceneRecords:
     LIGHTMAPS = RecordSpec(
         "lightmaps",
         Scope.DELIVERABLE,
-        4,
+        5,
         owner="Lightmap Baker",
         renamed_from=("lightmap_metadata",),
         description=(
             "per-object baked-lightmap records: map file name, scaleOffset, and "
-            "the object's scene hierarchy (which tells apart objects that share "
-            "a name); and the bake's reflection probe, when it captured one -- "
+            "the object's scene hierarchy; and the bake's reflection probe, when "
+            "it captured one -- "
             "its HDR's file name, capture point and projection box -- with the "
             "bake's lights drawn in, the image without them, and copies of it "
             "for groups of receivers"
@@ -1673,6 +1678,7 @@ class SceneRecords:
         ),
         glb_verbatim=True,
         export_scoped=True,
+        stored=4,
         nodes=("objects", "name"),
         names=(
             ("objects", "*", "name"),
@@ -1687,7 +1693,7 @@ class SceneRecords:
             ("probe", "highlights", "*", "map"),
         ),
         in_frame=True,
-        since=_FRAME_RELEASE,
+        since=_ID_RELEASE,
         assembly=(
             "Each 'objects' entry lights one object with a baked lightmap: "
             "the image 'map' names, wired to no material, read through the "
@@ -1699,10 +1705,8 @@ class SceneRecords:
             "+ offsetX, v * scaleY + 1 - scaleY - offsetY). It is "
             "non-directional and applied as stored, linear. "
             f"{_LIGHTMAP_TEXEL}. The object "
-            "is the node 'name' names (its namespace aside), 'hierarchy' -- "
-            "its path from the scene root, namespaces kept, its own name "
-            "last -- telling apart objects that share a name; a tie nothing "
-            "settles is left unlit rather than guessed. The map is the "
+            "is the node carrying 'name_id', each of them where several do; "
+            "'name' and 'hierarchy' are labels. The map is the "
             "object's whole diffuse light, its occlusion included ('materials' "
             "says what that leaves of its material's occlusion map)."
         ),
@@ -1725,7 +1729,7 @@ class SceneRecords:
                 "'probe.highlights' are COMPLETE copies of the probe, one per "
                 "group of receivers: each names a 'map', the environment with "
                 "the bake's lights drawn where box projection shows them true "
-                "for that group, and the 'objects' ('name' and 'hierarchy', as above) "
+                "for that group, and the 'objects' (each by its 'name_id', as above) "
                 "that take it in the probe's place (diffuse irradiance and "
                 "reflections alike), box-projected from the same 'position' "
                 "and 'box'; a node is under one copy at most.",
@@ -1748,7 +1752,7 @@ class SceneRecords:
     SHADOWS = RecordSpec(
         "shadows",
         Scope.DELIVERABLE,
-        4,
+        5,
         owner="Shadow Rig",
         renamed_from=("shadow_metadata",),
         description=(
@@ -1767,15 +1771,17 @@ class SceneRecords:
         shape=("pythontk.geo_utils.shadow_record", "ShadowRecord"),
         glb_verbatim=True,
         export_scoped=True,
+        stored=4,
         nodes=("planes", "name"),
         names=(("planes", "*", "name"), ("planes", "*", "source"), ("planes", "*", "contact")),
+        links=(("source", ("source_type", "source_size", "source_angle")), ("contact", ())),
         files=(
             ("planes", "*", "silhouette", "texture"),
             ("planes", "*", "silhouette", "atlas", "texture"),
             ("planes", "*", "horizon", "texture"),
         ),
         in_frame=True,
-        since=_FRAME_RELEASE,
+        since=_ID_RELEASE,
         assembly=" ".join(
             (_SHADOW_PLANE, _SHADOW_MODEL, _SHADOW_FADE, _SHADOW_HORIZON)
         ),
@@ -1790,8 +1796,10 @@ class SceneRecords:
     LODS = RecordSpec(
         "lods",
         Scope.DELIVERABLE,
-        1,
+        2,
         owner="LODs",
+        since=_ID_RELEASE,
+        stored=1,
         kind=Kind.DERIVED,
         description=(
             "LOD groups: per group its node name, its level nodes (LOD0, the "
@@ -1806,7 +1814,8 @@ class SceneRecords:
         names=(("groups", "*", "name"), ("groups", "*", "levels", "*")),
         usd="the variant set `LOD`",
         assembly=(
-            "Each group's node gets one LOD group over its levels, in order, "
+            "Each group's node, the one carrying 'name_id', gets one LOD group "
+            "over its levels, the nodes carrying 'levels_id', in order, "
             "each level drawn down to its height on screen, the object culled "
             "below the last. A GLB carries no copy of this record: it states "
             "each group in MSFT_lod on the group's LOD0 node, "
@@ -1822,19 +1831,21 @@ class SceneRecords:
     #: The payload's model is ``ArticulationRecord``. Version 2 (2026-11-08):
     #: one layout, two containers -- a GLB carries the record as it stands
     #: (the index-bound v1 block, its joints and grabbed parts by node index,
-    #: retired), each reader resolving the joints and parts by name; the
+    #: retired); the
     #: record is stated in glTF's frame (:attr:`FRAME`: meters, where v1's
     #: lengths were the file's own and a runtime measured their unit off the
     #: rest pose); and every joint carries an anchor frame its channels turn
     #: and slide in, the identity where a DCC rig nests the joint on its
     #: pivot. Version 1 is refused: re-export. Its lengths are the frame's,
     #: its channels' rotations and limits degrees (2026-12-05: the frame
-    #: states radians), so it is in the frame at version 3.
+    #: states radians), so it is in the frame at version 4.
     ARTICULATION = RecordSpec(
         "articulation",
         Scope.DELIVERABLE,
-        2,
+        3,
         owner="Articulated Rig",
+        since=_ID_RELEASE,
+        stored=2,
         description=(
             "articulated rigs: per rig its joints (node name, parent joint, "
             "rest translate and rotation, the anchor frame its channels turn "
@@ -1877,9 +1888,8 @@ class SceneRecords:
             "the root chain alike), and a grabbed part rides its joint; a "
             "grab moves the channels of the joints from the part up to the "
             "rig's root, each in proportion to its 'weight' and within its "
-            "limits. Joints and grabbed parts are found by node name (the "
-            "name after the last ':' where an import drops the namespace; a "
-            "name two nodes answer binds neither). Every value is in its "
+            "limits. A joint is the node carrying its 'name_id', a grabbed "
+            "part the one carrying its 'node_id'. Every value is in its "
             "parent joint's frame as the file holds that node: lengths (the "
             "rest and anchor translations, a slide and its limits) in meters "
             "as glTF frames the file -- an FBX's own value x 0.01 whatever its "
@@ -1906,9 +1916,10 @@ class SceneRecords:
     VISIBILITY = RecordSpec(
         "render_effects",
         Scope.DELIVERABLE,
-        3,
+        4,
         owner="Render Effects",
-        since="pythontk 0.31.0",
+        since=_ID_RELEASE,
+        stored=3,
         renamed_from=("visibility_tracks",),
         shape=(
             "pythontk.file_utils.mesh_convert.render_effects_record",
@@ -1932,6 +1943,10 @@ class SceneRecords:
         # names no node a reader could narrow it by.
         export_scoped=True,
         names=(("tracks", "*", "node"), ("materials", "*", "material"), ("curves", "*", "target")),
+        materials=(
+            (("materials", "*", "material"), "", ()),
+            (("curves", "*", "target"), "channel", TRANSPORT.material_channels),
+        ),
         glb_verbatim=True,
         usd=(
             "time samples within each shot's range, written from the record: "
@@ -1962,9 +1977,10 @@ class SceneRecords:
             "0 to 1, scaling 'emission_color' times 'emission_strength' (the "
             "material's own where absent), its map kept; 'tint_r', 'tint_g' "
             "and 'tint_b' multiply its emission color (rest: the entry's "
-            "'tint', else white). A target joins a node or a material by name: "
-            "the exact name first, then the one of its leaf (after the last "
-            "':'), a tie never guessed. Each channel follows the takes in "
+            "'tint', else white). A node is the one carrying 'target_id' (a "
+            "track's 'node_id'), each of them where several do; a material is "
+            "found by name: the exact one, else the one of its leaf (after the "
+            "last ':'), a tie never guessed. Each channel follows the takes in "
             "play, a take a player holds at its last pose among them: where "
             "takes blend, a continuous channel blends by their weights and "
             "'visibility' follows the heavier; where no take in play states "
@@ -2120,6 +2136,7 @@ class SceneRecords:
             "objects, parked curves, source shot and metadata"
         ),
         envelope=False,
+        away=Away.TOLD,
         # Declared after the shot store: a parked clip follows its source
         # shot through the renumbering the shot store's merge publishes.
         merge=Merge.CODEC,
@@ -2134,6 +2151,7 @@ class SceneRecords:
             "under its 'id': what the bake replaced, to put it back"
         ),
         envelope=False,
+        away=Away.STAYS,
         merge=Merge.UNION,
         merge_key="id",
     )
@@ -2151,6 +2169,7 @@ class SceneRecords:
         merge=Merge.OWN,
         paths=("scene",),
         stamps=("scene",),
+        stamps_files=False,
     )
     #: Version 2 (2026-11-07): a group is materials, each copy tagged on the
     #: material itself, so nothing is stored here any more; the key is the
@@ -2191,13 +2210,13 @@ class SceneRecords:
             "values -- read to restore them, then cleared"
         ),
         envelope=False,
+        away=Away.STAYS,
         merge=Merge.UNION,
     )
-    #: Each texture combine the scene holds, by name: the meshes it moved
-    #: (their original UVs and the material each face wore), the source maps
-    #: it read, its settings and table overrides -- what restores the
-    #: originals exactly, and re-combines in place when a source map is
-    #: revised.  Scene nodes and absolute source paths, so it never crosses.
+    #: Each texture combine a version before this one made, by name: the meshes it
+    #: moved (their original UVs and the material each face wore), the source maps
+    #: it read, its settings and table overrides. The tool reads one until it is
+    #: updated or restored; those made since are a record of its own.
     TEXTURE_COMBINE = RecordSpec(
         "texture_combine",
         Scope.PRIVATE,
@@ -2236,6 +2255,7 @@ class SceneRecords:
         owner="Audio Clips",
         description="track id to audio file path",
         envelope=False,
+        away=Away.TOLD,
         merge=Merge.UNION,
         respell=False,
         paths=True,
@@ -2323,6 +2343,45 @@ class SceneRecords:
         merge=Merge.OWN,
         respell=False,
     )
+    #: The files this scene was saved from under another name, each under a
+    #: number that says nothing, as long as a writer stamp names them.  A writer
+    #: that is gone reads as this scene renamed; one of these was another file
+    #: when the scene left it, and still is once it is archived or deleted.  Kept
+    #: by the save (:meth:`SceneRecords.note_saved_from`).
+    SAVED_FROM = RecordSpec(
+        "saved_from",
+        Scope.PRIVATE,
+        1,
+        owner="Scene records",
+        description=(
+            "the scene files this one was saved from under another name, as "
+            "long as a record names them as the writer of a file"
+        ),
+        envelope=False,
+        merge=Merge.OWN,
+        paths=True,
+    )
+    #: What the tools of ANOTHER application keep for this scene alone
+    #: (:attr:`Away.HELD`), by application and record key, each as its own
+    #: scene stored it: the scene was made of that application's, whose rigs of
+    #: lights, export baseline and bake state mean nothing here and are its own
+    #: again when it goes home. Read by no tool, so a scene converted there and
+    #: back has lost none of them (:meth:`RecordTransfer.sections`).
+    HELD = RecordSpec(
+        "held_records",
+        Scope.PRIVATE,
+        1,
+        owner="Scene conversion",
+        description=(
+            "what another application's tools keep for this scene alone, by "
+            "application and record key, each the text its own scene stored: "
+            "read by nothing here, given back when the scene goes home"
+        ),
+        envelope=False,
+        merge=Merge.OWN,
+        respell=False,
+        portable=True,
+    )
 
     #: The domain codecs: record key -> (module, class) whose classmethod
     #: ``merge_record(own, other, ctx)`` is a :attr:`Merge.CODEC` record's
@@ -2370,8 +2429,8 @@ class SceneRecords:
             host: The DCC the hooks serve (``"maya"``, ``"blender"``).
             role: ``"producer"``, ``"stager"`` or ``"owner"``, or a single
                 call a library makes into tool code (``FbxUtils.HOOKS``:
-                ``take_stash``, ``offset_fold``, ``dependency_dirs``; see
-                :meth:`hook_row`).
+                ``take_stash``, ``offset_fold``, ``dependency_dirs``,
+                ``shadow_planes``; see :meth:`hook_row`).
 
         Returns:
             ``{key: (module, class, method)}``, *method* ``None`` for an owner.
@@ -2455,6 +2514,56 @@ class SceneRecords:
             )
         module, owner, method = found[first]
         return (module, owner, method)
+
+    @staticmethod
+    def dependency_dirs(
+        hook: Callable[[str], Optional[Callable]],
+        objects: Optional[Iterable[Any]] = None,
+        *,
+        images_of: Callable[[Any], Iterable[str]],
+        texture_dirs: Callable[[], Iterable[str]],
+    ) -> List[str]:
+        """The folders of the files a scene's records name, in the order a
+        reader that joins a name to a folder is to try them
+        (:meth:`FileDependencies.search_dirs`): those of its lightmaps and of
+        the images its shadow planes show, by how many read each, then the
+        project's texture folders. A rig's maps lie beside the image its plane
+        shows, which for a rig of another file is that file's project, and
+        during a write beside the image a staged copy stands for. The rule
+        of each host's ``FbxUtils.dependency_dirs``.
+
+        Parameters:
+            hook: The host's hooks by role (``FbxUtils.hook``):
+                ``shadow_planes`` (the planes of some objects) and
+                ``dependency_dirs`` (the lightmaps' folders, weighed with the
+                dependencies given as ``also``).
+            objects: Whose files are asked for, descendants included; none for
+                the whole scene's.
+            images_of: The image files a plane shows.
+            texture_dirs: The project's texture folders.
+        """
+        from pythontk.file_utils.file_dependencies import FileDependencies
+
+        objects = list(objects) if objects else None
+        planes, dirs = hook("shadow_planes"), hook("dependency_dirs")
+
+        def beside(path: str) -> str:
+            # The folder is the scene's own; the name, the one the file ships under.
+            folder = os.path.dirname(FileDependencies.stood_for(path))
+            return os.path.join(folder, os.path.basename(path))
+
+        shown = [
+            {"path": beside(path), "owners": [plane]}
+            for plane in (planes(objects) if planes else ())
+            for path in images_of(plane)
+        ]
+        if dirs is not None:
+            return dirs(objects, also=shown)
+        logger.warning(
+            "No dependency-folder hook resolved (the lightmap records'): the "
+            "lightmaps are searched for in the project's texture folders only."
+        )
+        return FileDependencies.search_dirs(shown, then=texture_dirs())
 
     @classmethod
     def producer_rows(
@@ -2648,6 +2757,78 @@ class SceneRecords:
                 out[name] = resolved
         return out
 
+    @staticmethod
+    def run_stagers(
+        phase: str,
+        table: Mapping[str, Tuple[Optional[Callable], Optional[Callable]]],
+        log: Optional[logging.Logger] = None,
+        standing: Optional[Set[str]] = None,
+    ) -> None:
+        """Run one *phase* of every stager in *table*, ``"finish"`` in reverse
+        order: one that fails is a WARNING and blocks no other. A cancel raised
+        in one (no ``Exception``) stops the ``"prepare"``, for the finish of the
+        whole table to follow, and goes on up from the ``"finish"`` once every
+        stager has had its own. The finish it stopped runs once more, for what
+        it had not put back yet: a stager notes a thing before it changes it,
+        and strikes it out once it is back.
+
+        Parameters:
+            phase: ``"prepare"`` or ``"finish"``.
+            table: ``{name: (prepare, finish)}`` (:meth:`resolved_stagers`), a
+                column ``None`` where the stage is one-way.
+            log: As :meth:`resolve_row`'s.
+            standing: The names prepared and not finished yet, which this
+                keeps: a ``"prepare"`` adds the table's, a ``"finish"`` takes
+                them out (:meth:`staged`).
+        """
+        column = ("prepare", "finish").index(phase)
+        items = list(table.items())
+        if standing is not None:
+            (standing.difference_update if column else standing.update)(table)
+        canceled: Optional[BaseException] = None
+        for name, stages in reversed(items) if column else items:
+            if stages[column] is None:
+                continue
+            for _run in ("the phase", "what a canceled finish left"):
+                try:
+                    stages[column]()
+                except Exception:  # one subsystem's failure must not block others
+                    (log or logger).warning("Export stager %r failed to %s.", name, phase, exc_info=True)
+                except BaseException as error:  # noqa: BLE001 - re-raised below
+                    if not column:
+                        raise
+                    canceled = canceled or error
+                    continue
+                break
+        if canceled is not None:
+            raise canceled
+
+    @classmethod
+    @contextlib.contextmanager
+    def staged(
+        cls,
+        table: Mapping[str, Tuple[Optional[Callable], Optional[Callable]]],
+        standing: Set[str],
+        log: Optional[logging.Logger] = None,
+    ):
+        """*table*'s stagers prepared for the block, and exactly those this
+        call prepared finished after it, however it ends: what a publish with
+        no write around it stages (``FbxUtils.publish``). One already in
+        *standing* is left as it is: whoever prepared it finishes it, after a
+        write still to come.
+
+        Parameters:
+            table: ``{name: (prepare, finish)}``, as :meth:`run_stagers`'.
+            standing: The host's names prepared and not finished yet.
+            log: As :meth:`resolve_row`'s.
+        """
+        own = {name: stages for name, stages in table.items() if name not in standing}
+        try:
+            cls.run_stagers("prepare", own, log, standing)
+            yield
+        finally:
+            cls.run_stagers("finish", own, log, standing)
+
     # -- stack-shaped records ------------------------------------------------
     # A record holding a list of ``{"id": ...}`` entries, oldest first, that a
     # host pushes onto and takes back off (``SMART_BAKE_SESSIONS``): the latest
@@ -2739,9 +2920,8 @@ class SceneRecords:
         spec = cls.resolve(item)
         body: Dict[str, Any] = {"version": spec.version}
         body.update(block)
-        shape = cls.shape(spec)
-        if shape is not None:
-            body = _declared(cls.glb_address(spec.key), shape, body)
+        if spec.shape is not None:
+            body = _declared(spec, cls.glb_address(spec.key), body)
         _finite_json(cls.glb_address(spec.key), body)
         extras = gltf.get("extras")
         if not isinstance(extras, dict):
@@ -2787,6 +2967,10 @@ class SceneRecords:
         )
 
         return f"{SceneStoreBase.name(Scope.DELIVERABLE)}.{text}"
+
+    #: The property an object of a file holds the id a record points at it by in,
+    #: and ``data_export`` the stamp of them all (``RecordIds``).
+    OBJECT_ID = "data_export_id"
 
     #: The node a converter roots a converted file's hierarchy under, the
     #: source's root nodes its children (FBX2glTF's): it stands for them.
@@ -2912,7 +3096,8 @@ class SceneRecords:
         """Lift each record the scene's carrier node holds as a JSON object
         into *gltf*'s root ``extras``, in place, over a released copy there:
         the open document every pass edits (:meth:`glb_block`,
-        :meth:`put_glb_block`) holds them so, and :meth:`glb_dump` puts them
+        :meth:`put_glb_block`) holds them so, the stamp of their ids
+        (:attr:`OBJECT_ID`) beside them, and :meth:`glb_dump` puts them
         back. A text that is no JSON object stays on the node, where the
         reader refuses it and says why. ``GlbEdit.read`` calls it.
 
@@ -2933,19 +3118,23 @@ class SceneRecords:
                 if isinstance(record, dict):
                     lifted[spec.key] = record
                     del extras[spec.key]
+        keys = list(lifted)
+        if lifted and cls.OBJECT_ID in extras:
+            lifted[cls.OBJECT_ID] = extras.pop(cls.OBJECT_ID)
         if not extras:
             del node["extras"]
         if lifted:
             if not isinstance(gltf.get("extras"), dict):
                 gltf["extras"] = {}
             gltf["extras"].update(lifted)
-        return list(lifted)
+        return keys
 
     @classmethod
     def glb_dump(cls, gltf: Dict[str, Any]) -> Dict[str, Any]:
         """The glTF document *gltf* as a GLB file holds it: each record in
-        its root ``extras`` moved, as its JSON text, onto the scene's carrier
-        node (:meth:`glb_carrier`, made where none stands), the one node a
+        its root ``extras`` moved, as its JSON text, and the stamp of their
+        ids, onto the scene's carrier node (:meth:`glb_carrier`, made where
+        none stands), the one node a
         stock importer brings in with its properties (as string custom
         properties, as from an FBX). *gltf* is left as it is; a
         document holding no record is returned as it is. ``GlbEdit.write``
@@ -2959,7 +3148,8 @@ class SceneRecords:
         if not records:
             return gltf
         doc = dict(gltf)
-        rest = {key: value for key, value in extras.items() if key not in records}
+        moved = {*records, cls.OBJECT_ID}
+        rest = {key: value for key, value in extras.items() if key not in moved}
         if rest:
             doc["extras"] = rest
         else:
@@ -2977,6 +3167,8 @@ class SceneRecords:
         node_extras = dict(node.get("extras") or {})
         for key, record in records.items():
             node_extras[key] = cls.resolve(key).encode(record)
+        if cls.OBJECT_ID in extras:
+            node_extras[cls.OBJECT_ID] = extras[cls.OBJECT_ID]
         node["extras"] = node_extras
         doc["nodes"][index] = node
         return doc
@@ -3109,9 +3301,27 @@ class SceneRecords:
         )
 
     @classmethod
+    def unmet(cls, item: Union[RecordSpec, str], names: Iterable[Any]) -> str:
+        """The sentence a reader says of the *names* a delivered *item* record gives
+        what no object of the file carries the id of (``RecordIds.find``), with its
+        cure: a write the application makes by itself (File > Export) states no ids."""
+        spec = cls.resolve(item)
+        return (
+            f"the delivery's {spec.key} record names {', '.join(map(str, names))}, which no "
+            "object of the delivery carries the id of: export it again with the Scene Exporter"
+        )
+
+    @classmethod
     def portable(cls) -> List[RecordSpec]:
         """The records that cross a DCC hand-off, in declaration order."""
         return [s for s in cls.all() if s.portable]
+
+    @classmethod
+    def scene_own(cls) -> List[RecordSpec]:
+        """Each private record that is its scene's alone, so no hand-off merges it into
+        another's: the keys a person parked, an export's baseline, what a light bake last
+        saw. Not the sounds' files, which ride the shots."""
+        return [s for s in cls.all() if s.scope is Scope.PRIVATE and not s.portable and s is not cls.AUDIO_FILE_MAP]
 
     # ------------------------------------------------------------- catalog
     @classmethod
@@ -3125,7 +3335,7 @@ class SceneRecords:
     ) -> Set[str]:
         """Every node name the records in *dump* name (``SceneStoreBase.dump``:
         ``{carrier: {key: payload}}``), with each name's namespace-stripped
-        leaf: a reader binds a name exactly, else by that leaf. The records
+        leaf, for a host that asks of a node by its name alone. The records
         keyed in *skip* are not read (the LOD generation skips the ``lods``
         record an earlier export stored: it describes the groups, it does not
         pin them)."""
@@ -3141,6 +3351,29 @@ class SceneRecords:
                     names.add(name)
                     names.add(name.rsplit("|", 1)[-1].rsplit(":", 1)[-1])
         return names
+
+    @classmethod
+    def bound_names(
+        cls, records: Mapping[str, Any], spell: Optional[Callable[[str], str]] = None
+    ) -> Set[str]:
+        """Every name *records* (``{record key: payload}``) state a node by
+        (:attr:`RecordSpec.names`): what each entry describes, and what it is
+        placed or lit by, a shadow's contact and source say, which
+        :meth:`named_nodes` leaves out. A name counts by its leaf, with its
+        namespace and without: a cleanup of a file whose objects have no ids yet
+        drops none that may be one a record means. *spell* gives each name as
+        the file spells it (:meth:`RecordSpec.renamed`)."""
+        found: Set[str] = set()
+        for key, payload in (records or {}).items():
+            spec = cls.by_key(key)
+            if spec is not None and spell is not None:
+                payload = spec.renamed(payload, spell)
+            for path in spec.names if spec is not None else ():
+                for name in IterUtils.values_at(payload, path):
+                    if isinstance(name, str) and name:
+                        leaf = name.rsplit("|", 1)[-1]
+                        found.update((leaf, leaf.rsplit(":", 1)[-1]))
+        return found
 
     @classmethod
     def with_files(cls) -> List[RecordSpec]:
@@ -3234,7 +3467,9 @@ class SceneRecords:
         there. A file that came back to that path -- a Save As back to the old
         name, a restored backup -- then owned the same maps, and its re-bake
         wrote over what this scene reads. Written down at the save, the
-        ownership no longer depends on what is missing.
+        ownership no longer depends on what is missing. A file the scene was
+        saved from under another name (:attr:`SAVED_FROM`) is no old name of it
+        where the stamps are of files on disk (:attr:`RecordSpec.stamps_files`).
 
         Parameters:
             store: The scene store (a :class:`SceneStoreBase`).
@@ -3248,6 +3483,8 @@ class SceneRecords:
             return 0
         from pythontk.file_utils.file_dependencies import FileDependencies
 
+        left = cls.SAVED_FROM.load(store, {}).values()
+
         def adopted(spec: RecordSpec, payload: Mapping) -> Dict[str, Any]:
             keys = spec.stamp_keys
             return {
@@ -3256,6 +3493,7 @@ class SceneRecords:
                     if isinstance(value, str)
                     and (keys is None or key in keys)
                     and value != stamp
+                    and not (spec.stamps_files and value in left)
                     and FileDependencies.writer_gone(value, base)
                     else value
                 )
@@ -3263,6 +3501,31 @@ class SceneRecords:
             }
 
         return cls._remap_records(store, [s for s in store.records() if s.stamps], adopted)
+
+    @classmethod
+    def note_saved_from(cls, store, source: str, target: str) -> None:
+        """Have *store* hold the file a Save As leaves behind beside those before
+        it (:attr:`SAVED_FROM`), each as long as a file on disk is stamped so -- what a
+        DCC's save hook calls at every save of the open scene.
+
+        Parameters:
+            store: The scene store (a :class:`SceneStoreBase`).
+            source: The file saved from, still on disk, spelled as a writer
+                stamp; ``""`` when there is none.
+            target: The file written, spelled so too: left behind no more.
+        """
+        held = cls.SAVED_FROM.load(store, {})
+        left = {str(path).lower() for path in (*held.values(), source)} - {target.lower()}
+        stamps = {
+            value
+            for spec in store.records()
+            if spec.stamps and spec.stamps_files
+            for key, value in dict(spec.load(store, {})).items()
+            if isinstance(value, str) and (spec.stamp_keys is None or key in spec.stamp_keys)
+        }
+        now = {str(i): v for i, v in enumerate(sorted(v for v in stamps if v.lower() in left))}
+        if now != held:
+            cls.SAVED_FROM.save(store, now or None)
 
     @staticmethod
     def _remap_records(
@@ -3345,6 +3608,14 @@ class SceneRecords:
     @classmethod
     def deliverable(cls) -> List[RecordSpec]:
         return [s for s in cls.all() if s.scope is Scope.DELIVERABLE]
+
+    @classmethod
+    def carried_keys(cls) -> FrozenSet[str]:
+        """Every channel a deliverable record is stored under, or was by an older
+        version: what on a carrier is a record's, and not a person's own."""
+        return frozenset(
+            key for spec in cls.deliverable() for key in (spec.key, *spec.renamed_from)
+        ).union(cls.RETIRED)
 
     @classmethod
     def json_schema(cls) -> Dict[str, Any]:
@@ -3550,6 +3821,7 @@ class SceneRecords:
                 "consumers": list(s.consumers),
                 "merge": s.merge.value,
                 "portable": s.portable,
+                "away": None if s.portable or s.scope is not Scope.PRIVATE else s.away.value,
                 "transient": s.transient,
                 "glb": s.version if s.glb_verbatim else None,
                 "description": s.description,

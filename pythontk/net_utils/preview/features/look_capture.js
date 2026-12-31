@@ -80,9 +80,9 @@ export function status() {
  *   images?: Object<string, {width: number, height: number, b64: string}>,
  *   probe?: {width: number, height: number, b64: string, position: number[], box?: any} | null,
  *   emissive?: {pattern: string, intensity: number} | null,
- *   highlights?: {width: number, height: number, b64: string, objects?: {name: string, hierarchy?: string[]}[], materials?: string[]}[] | null,
+ *   highlights?: {width: number, height: number, b64: string, nodes?: number[], materials?: string[]}[] | null,
  * }} payload `highlights`: the bake's lights as the deliverable draws them --
- *   complete copies of the probe for the nodes each names, or layers added to
+ *   complete copies of the probe for `nodes`, by glTF index, or layers added to
  *   it for the materials each names (`viewer.lighting.relight`); absent, none.
  * @returns {number} How many materials took a map.
  */

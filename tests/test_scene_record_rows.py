@@ -13,6 +13,7 @@ import logging
 import unittest
 from unittest import mock
 
+from pythontk import OperationCancelled
 from pythontk.core_utils.engines.scene_export.scene_records import SceneRecords as SR
 
 #: A class every interpreter has, so a row resolves without a host.
@@ -109,6 +110,113 @@ class TestResolvedTables(unittest.TestCase):
         self.assertIsNone(stagers["typo"][1])
         with mock.patch.object(SR, "registered_hooks", return_value={}):
             self.assertEqual(sorted(SR.resolved_stagers(table, "maya", names=["fx"])), ["fx"])
+
+    def test_a_cancel_runs_every_finish_and_goes_on_up(self):
+        """A cancel is no ``Exception``: raised in one stager's finish it left
+        the ones after it prepared. Added: 2026-12-24"""
+        ran = []
+
+        def cancel():
+            raise OperationCancelled("Esc")
+
+        table = {
+            "a": (None, lambda: ran.append("a")),
+            "b": (cancel, cancel),
+            "c": (None, lambda: ran.append("c")),
+        }
+        standing = set()
+        with self.assertRaises(OperationCancelled):
+            SR.run_stagers("prepare", table, standing=standing)
+        self.assertEqual(standing, {"a", "b", "c"}, "for the finish that must follow")
+        with self.assertRaises(OperationCancelled):
+            SR.run_stagers("finish", table, standing=standing)
+        self.assertEqual((ran, standing), (["c", "a"], set()))
+
+    def test_a_finish_a_cancel_stopped_is_run_again_for_what_it_left(self):
+        """A cancel inside a stager's finish left what it had not put back yet as
+        the write had it, until another write. Added: 2026-12-24"""
+        held, back = ["one", "two", "three"], []
+
+        def finish():
+            while held:
+                if held[0] == "two" and "stopped" not in back:
+                    back.append("stopped")
+                    raise KeyboardInterrupt
+                back.append(held.pop(0))
+
+        with self.assertRaises(KeyboardInterrupt):
+            SR.run_stagers("finish", {"a": (None, finish)})
+        self.assertEqual((held, back), ([], ["one", "stopped", "two", "three"]))
+
+        # One canceled again is left at that; a failure is no cancel.
+        ran = []
+
+        def cancel():
+            ran.append("cancel")
+            raise OperationCancelled("Esc")
+
+        def fails():
+            ran.append("fails")
+            raise RuntimeError("no node")
+
+        log = logging.getLogger("test_scene_record_rows")
+        with self.assertLogs(log, level="WARNING"), self.assertRaises(OperationCancelled):
+            SR.run_stagers("finish", {"a": (None, fails), "b": (None, cancel)}, log=log)
+        self.assertEqual(ran, ["cancel", "cancel", "fails"])
+
+    def test_the_stagers_prepare_in_order_and_finish_in_reverse(self):
+        """Added: 2026-12-23"""
+        ran = []
+
+        def both(name):
+            return tuple(lambda phase=phase: ran.append((phase, name)) for phase in ("prepare", "finish"))
+
+        table = {"a": both("a"), "one_way": (both("one_way")[0], None), "b": both("b")}
+        SR.run_stagers("prepare", table)
+        self.assertEqual(ran, [("prepare", "a"), ("prepare", "one_way"), ("prepare", "b")])
+        ran.clear()
+        SR.run_stagers("finish", table)
+        self.assertEqual(ran, [("finish", "b"), ("finish", "a")])
+
+    def test_a_stager_that_fails_is_named_and_blocks_no_other(self):
+        """Added: 2026-12-23"""
+        ran = []
+
+        def fails():
+            raise RuntimeError("no node")
+
+        log = logging.getLogger("test_scene_record_rows")
+        with self.assertLogs(log, level="WARNING") as seen:
+            SR.run_stagers("prepare", {"a": (fails, None), "b": (lambda: ran.append("b"), None)}, log=log)
+        self.assertEqual(ran, ["b"])
+        self.assertIn("Export stager 'a' failed to prepare.", seen.output[0])
+
+    def test_a_staged_block_finishes_exactly_the_stagers_it_prepared(self):
+        """One another holder prepared stays prepared: its finish is its
+        holder's, else a preview came back up under the exporter that had
+        stood it down.
+        Added: 2026-12-24"""
+        ran, standing = [], set()
+
+        def both(name):
+            return tuple(lambda phase=phase: ran.append(f"{phase} {name}") for phase in ("prepare", "finish"))
+
+        table = {"a": both("a"), "b": both("b"), "c": both("c")}
+        SR.run_stagers("prepare", {"b": table["b"]}, standing=standing)
+        self.assertEqual(standing, {"b"})
+        ran.clear()
+        with self.assertRaises(ValueError):
+            with SR.staged(table, standing):
+                self.assertEqual(ran, ["prepare a", "prepare c"])
+                self.assertEqual(standing, {"a", "b", "c"})
+                with SR.staged(table, standing):  # nested: the outer block holds them all
+                    ran.clear()
+                self.assertEqual(ran, [])
+                raise ValueError("the block fails")
+        self.assertEqual(ran, ["finish c", "finish a"])
+        self.assertEqual(standing, {"b"})
+        SR.run_stagers("finish", table, standing=standing)
+        self.assertEqual(standing, set())
 
 
 class TestStackEntries(unittest.TestCase):

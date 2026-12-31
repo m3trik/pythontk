@@ -12,14 +12,32 @@ mix looks right it is saved as a light rig a DCC builds and bakes for real.
 | `LightLayers`, `LightMix` | The layer store (one linear frame per light, captured alone) and a mix of it: a weight, a color temperature and a highlight level per layer. `LayerKind` says what a kind of layer is (a light, the scene's emission, a viewer-only panel); `register_kind` adds one. |
 | `LightPredictor` | A mix's frame: the tinted, weighted sum of its layers, through the viewer's display transform. |
 | `LookTarget`, `LookRegion` | The reference image and the regions measured on both sides (rectangles, ellipses, polygons, quads, lines, painted markers, objects -- `RegionShape` registers a new shape). |
-| `LookScore` | The target's measures on a frame against the reference. `summary()` reads each region the way a person does: within tolerance or not, how much brighter on screen, and a word for a color that is off. |
+| `LookScore` | The target's measures on a frame against the reference. `summary()` reads each region the way a person does: within tolerance or not, how much brighter on screen, and a word for a color that is off, or why it could not be measured. |
 | `LookFit`, `LookMatch.solve` | Weights fitted to the measures; one layer's weight that brings a region's brightness to the reference's. |
-| `LookSheet` | Comparison sheets a person judges by; `region_row` is one region close up, `difference` where one frame is brighter than another. |
+| `LookSheet` | Comparison sheets a person judges by; `region_row` is one region close up, `difference` where one frame is brighter than another. Two frames of one geometry are held to each other by `ptk.ImageCheck`, pixel by pixel. |
 | `LookMatch` | The facade over a session, and the command line. |
 | `LookSession` | The session file, declared once. |
 | `LookCapture` | The real WebXR viewer, headless: the ground truth a prediction is held to, and how a bake becomes a layer. |
 | `LookLoop` | A round from a rig by role -- bake what changed (a DCC worker), capture it, fit, judge -- and `rebake`, the layers an older save of the scene made. |
 | `LightRigPayload`, `LightLayerInfo` | The two contracts a host's tools trade with: the rig a mix becomes, and a bake folder's `layer.json`. |
+
+## What is measured
+
+A region takes its kind's own measures unless it names others (`LookMeasures.register` adds one):
+
+| Kind | Measures |
+|---|---|
+| area | `mean` and `peak` (brightness as the screen shows it), `tint` |
+| quad | `columns` and `rows` (the brightness along each side), `tint` |
+| line | `profile` (the brightness along it), `peak_floor` (its brightest over its darkest) |
+
+`tint` is how far the region's mean color is from the reference's, in two parts, red against green and yellow against
+blue: 2 of 100 is the default tolerance. It took the place of `chroma`, `hue` and `warmth`, which a target may still
+name; they read as before.
+
+A region of which nothing is left to measure, or that holds a pixel that is no number, has no score, never a good one:
+`LookScore.unmeasured()` names each with its reason, and a fit refuses unless the region weighs 0. The whole frame is
+measured on the pixels that are numbers on both sides. A measure is given only the context its signature names.
 
 ## The session file
 

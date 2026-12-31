@@ -12,7 +12,12 @@ the WebXR preview read them to place, fade and draw each plane every frame.
   the imported keys play.
 - **Its fade is evaluated, never keyed**: `ShadowProjection.fade`, from the record's terms, every frame. The plane
   draws at its shadow times the fade, never past `intensity`; one whose source or contact does not resolve draws at
-  `intensity`.
+  `intensity`. A rig from before version 3 may still hold its fade as keys on the plane's `opacity` in its scene:
+  they stay there, and the file states the fade in this record alone. Its `render_effects` record says only that the
+  plane is shown, so an importer that ignores the record shows the plane at one fixed strength.
+- **A fade the scene gives the plane multiplies it**: an `opacity` of its own in `render_effects`, held or animated. The
+  alpha the plane's material rests at is no fade: it is the DCC's own preview, and no reader of this record draws by it.
+  A plane the scene hides draws nothing, whether or not it follows its source.
 - **Every plane carries a horizon map; the silhouette is an extension.** A **Projected** rig draws its silhouette
   (`silhouette.draw: true`); a **Horizon** rig marches its map and keeps the silhouette as the fallback. A reader that
   does not read the silhouette (unitytk) marches the map.

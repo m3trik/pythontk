@@ -11,10 +11,9 @@ ten-minute conversion, with no DCC open and nothing written.
 
 Two rules carry the design:
 
-**Degrade, never break.** Every record decides its own fallback, so an exotic
-rig loses the parts a target cannot build and keeps the rest. "Drop and bake"
-is not a second code path -- it is this planner against a target that registers
-no builders.
+**Degrade, never break.** What a target cannot build is baked: its motion holds and
+its driver is gone, so an exotic rig loses that part and keeps the rest. To bake a
+whole rig is no second code path: it is this planner against a target of no builders.
 
 **A half-built node is worse than a baked one.** A node stays procedural only
 if EVERY record targeting it was built; if any was not, the node is baked and
@@ -30,54 +29,14 @@ of caveats always does.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional, Set
+from typing import Any, Dict, List, Set
 
 from pythontk.core_utils.engines.rig_graph.rig_capability import RigCapability
-from pythontk.core_utils.engines.rig_graph.rig_model import RigGraph, RigRecord
-from pythontk.core_utils.engines.rig_graph.rig_verify import RigVerify
+from pythontk.core_utils.engines.rig_graph.rig_model import SCHEMA_VERSION, RigGraph, RigRecord, RigRefusal
+from pythontk.core_utils.engines.rig_graph.rig_report import ReportData, ReportEntry
 from pythontk.core_utils.schema_spec import SchemaSpec
 
 _field = SchemaSpec.spec_field
-
-#: What happened to a record, as a UI can render it.
-KINDS = ("native", "baked", "degraded", "diverged", "dropped", "cyclic", "failed")
-
-# How a report kind reads to someone deciding whether to proceed. `baked` is
-# INFO on purpose: motion is preserved and only editability is lost, so it is
-# the expected outcome for most of a production rig, not a problem.
-_SEVERITY = {
-    "native": "info",
-    "baked": "info",
-    "degraded": "warn",
-    "diverged": "warn",
-    "dropped": "warn",
-    "cyclic": "warn",
-    "failed": "error",
-}
-
-
-class RigPlanRefused(RuntimeError):
-    """A record whose fallback is ``"fail"`` could not be built.
-
-    Raised instead of returning a plan, because ``fail`` is the caller saying
-    this relationship is not optional -- a rig without it is not worth shipping.
-    """
-
-
-@dataclass
-class ReportData(SchemaSpec):
-    """A :class:`ReportEntry` as plain data."""
-
-    TYPED = True
-
-    kind: str = _field(help="What happened.", choices=KINDS, required=True)
-    severity: str = _field(help="How it reads.", choices=("info", "warn", "error"), required=True)
-    reason: str = _field(help="Why, in words.", required=True)
-    recoverable: bool = _field(help="Whether the motion survived.", required=True)
-    record: str = _field(help="The record it happened to.")
-    nodes: List[str] = _field(help="The nodes it touched.")
-    detail: Dict[str, Any] = _field(help="What the code that said it adds; for a person.")
-
 
 @dataclass
 class PlanData(SchemaSpec):
@@ -87,49 +46,8 @@ class PlanData(SchemaSpec):
 
     build: List[str] = _field(help="Record ids to build, in document order.", required=True)
     bake: List[str] = _field(help="Node ids whose motion is baked instead.", required=True)
-    verify: Dict[str, Dict[str, Any]] = _field(
-        help="How each record its target cannot build exactly is measured, by record id: its policy's ``verify``, "
-        "and the fidelity the target grades it.",
-        required=True,
-    )
+    verify: List[str] = _field(help="Record ids to measure once built: those that place a node.", required=True)
     report: List[ReportData] = _field(help="What happened to each record.", required=True)
-
-
-@dataclass
-class ReportEntry:
-    """One thing that happened to one record, and what it cost."""
-
-    kind: str
-    reason: str
-    record: Optional[str] = None
-    nodes: List[str] = field(default_factory=list)
-    detail: Dict[str, Any] = field(default_factory=dict)
-
-    @property
-    def severity(self) -> str:
-        """``info`` / ``warn`` / ``error``, from :data:`KINDS`."""
-        return _SEVERITY.get(self.kind, "warn")
-
-    @property
-    def recoverable(self) -> bool:
-        """Whether the motion survived even though the relationship did not."""
-        return self.kind in ("baked", "degraded", "diverged", "cyclic")
-
-    def to_dict(self) -> Dict[str, Any]:
-        """Plain-value form (:class:`ReportData`)."""
-        out: Dict[str, Any] = {
-            "kind": self.kind,
-            "severity": self.severity,
-            "reason": self.reason,
-            "recoverable": self.recoverable,
-        }
-        if self.record:
-            out["record"] = self.record
-        if self.nodes:
-            out["nodes"] = self.nodes
-        if self.detail:
-            out["detail"] = self.detail
-        return out
 
 
 @dataclass
@@ -140,9 +58,8 @@ class PlanResult:
     build: List[str] = field(default_factory=list)
     #: Node ids whose motion must be baked instead.
     bake: List[str] = field(default_factory=list)
-    #: Record id -> the ``verify`` spec the planner attached, because the op
-    #: did not grade ``exact`` on this target.
-    verify: Dict[str, Dict[str, Any]] = field(default_factory=dict)
+    #: Record ids to measure once built: every one that places a node.
+    verify: List[str] = field(default_factory=list)
     report: List[ReportEntry] = field(default_factory=list)
 
     def counts(self) -> Dict[str, int]:
@@ -155,18 +72,6 @@ class PlanResult:
         for entry in self.report:
             tally[entry.kind] = tally.get(entry.kind, 0) + 1
         return tally
-
-    def worst_severity(self) -> str:
-        """The highest severity present: ``error`` > ``warn`` > ``info``."""
-        levels = {entry.severity for entry in self.report}
-        for level in ("error", "warn", "info"):
-            if level in levels:
-                return level
-        return "info"
-
-    def entries(self, severity: str) -> List[ReportEntry]:
-        """Report entries at exactly *severity*."""
-        return [e for e in self.report if e.severity == severity]
 
     def to_dict(self) -> Dict[str, Any]:
         """Plain-value form (:class:`PlanData`), as written beside the graph."""
@@ -193,136 +98,74 @@ class RigPlanner:
 
         Parameters:
             graph (RigGraph): the rig's intent.
-            capability (RigCapability): what the target can build, as measured
-                by its conformance run.
+            capability (RigCapability): what the target can build.
 
         Returns:
-            PlanResult: records to build, nodes to bake, verifications to run,
-                and a report entry for every record that did not arrive whole.
+            PlanResult: records to build, nodes to bake, records to measure, and a report
+                entry for every record.
 
         Raises:
-            RigPlanRefused: a record whose fallback is ``"fail"`` could not be
-                built.
+            RigRefusal: *graph* is of another version of the document.
         """
+        if graph.version != SCHEMA_VERSION:
+            raise RigRefusal(f"a rig graph of version {graph.version}, where this build reads version {SCHEMA_VERSION}")
         cyclic = cls._cyclic_nodes(graph)
         buildable: Dict[str, RigRecord] = {}
-        baked_nodes: List[str] = []
+        baked: List[str] = []  # what no record may drive now: a node, or one number of it
         report: List[ReportEntry] = []
-        verify: Dict[str, Dict[str, Any]] = {}
-        considered: List[str] = []  # enabled records: what the component rule sees
-        unit = str(graph.source.get("linear_unit", "cm"))
-
-        def bake_targets(record: RigRecord) -> None:
-            for node_id in record.target_ids():
-                if node_id not in baked_nodes:
-                    baked_nodes.append(node_id)
+        considered: List[str] = []  # what the component rule sees
+        faults = {record.id: record.params["unread"] for record in graph.records if record.params.get("unread")}
+        unread = set(graph.sharing(faults))
 
         for record in graph.records:
-            policy = graph.effective_policy(record)
-            if not policy.enabled:
-                continue  # switched off by its author: not a loss, not reported
-            considered.append(record.id)
-
-            targets = record.target_ids()
-            if any(node_id in cyclic for node_id in targets):
-                report.append(
-                    ReportEntry(
-                        kind="cyclic",
-                        reason="cyclic",
-                        record=record.id,
-                        nodes=targets,
-                        detail={"op": record.key},
-                    )
-                )
-                bake_targets(record)
+            if record.id in unread:  # a fault of the reader's: the rest of its component stands
+                why = [("unread", faults.get(record.id, ""))]
+            else:
+                considered.append(record.id)
+                if any(part in cyclic for part in record.driven_parts()):
+                    why = [("cyclic", "")]
+                else:
+                    why = [("malformed", what) for what in graph.faults(record)] or capability.rejects(record)
+            if not why:
+                buildable[record.id] = record
                 continue
+            (reason, detail), also = why[0], [f"{r}:{d}" for r, d in why[1:]]
+            said = {"op": record.key, **({"detail": detail} if detail else {}), **({"also": also} if also else {})}
+            report.append(ReportEntry("cyclic" if reason == "cyclic" else "baked", reason, record.id, record.target_ids(), said))
+            cls._bake(record, baked)
 
-            failures = capability.rejects(record)
-            if failures:
-                reason, detail = failures[0]
-                if policy.fallback == "fail":
-                    raise RigPlanRefused(
-                        f"{record.id} ({record.key}): {reason} [{detail}] — "
-                        "its policy says this relationship is not optional"
-                    )
-                dropped = policy.fallback == "drop"
-                report.append(
-                    ReportEntry(
-                        kind="dropped" if dropped else "baked",
-                        reason=reason,
-                        record=record.id,
-                        nodes=targets,
-                        detail={
-                            "op": record.key,
-                            "detail": detail,
-                            "also": [f"{r}:{d}" for r, d in failures[1:]],
-                        },
-                    )
-                )
-                if not dropped:
-                    bake_targets(record)
-                continue
+        cls._demote_to_fixpoint(buildable, baked, report)
+        cls._demote_components(graph, considered, buildable, baked, report)
 
-            buildable[record.id] = record
-            entry = capability.op(record)
-            # A points record moves its node's points and never the node, whose
-            # place and turn are all the check measures: what moves the points
-            # is measured by its own records.
-            if entry is not None and entry.fidelity != "exact" and record.shape != "points":
-                # Never trust an approximate solver silently: what the record
-                # asked for becomes mandatory. `policy` has already fallen back
-                # to the graph's default, so there is nothing further to consult.
-                wanted = dict(policy.verify or {})
-                # A tolerance nobody stated is a physical centimeter in the
-                # graph's unit, never "1.0" of whatever unit that happens to be.
-                wanted.setdefault("tolerance", RigVerify.default_tolerance(unit))
-                verify[record.id] = dict(wanted, fidelity=entry.fidelity)
-
-        cls._demote_to_fixpoint(buildable, baked_nodes, report)
-        cls._demote_components(graph, considered, buildable, baked_nodes, report)
-
-        # A demoted record is baked, so whatever it was going to be measured
-        # against is moot.
-        verify = {k: v for k, v in verify.items() if k in buildable}
-
-        for record in graph.records:
-            if record.id in buildable:
-                report.append(
-                    ReportEntry(
-                        kind="native",
-                        reason="built",
-                        record=record.id,
-                        nodes=record.target_ids(),
-                        detail={
-                            "op": record.key,
-                            **(
-                                {"verify": verify[record.id]}
-                                if record.id in verify
-                                else {}
-                            ),
-                        },
-                    )
-                )
-
+        report += [ReportEntry("native", "built", record.id, record.target_ids(), {"op": record.key}) for record in buildable.values()]
         return PlanResult(
-            build=[r.id for r in graph.records if r.id in buildable],
-            bake=baked_nodes,
-            verify=verify,
+            build=list(buildable),
+            bake=[part for part in baked if "." not in part],
+            # Every build is measured, none trusted. The check measures where a node stands, so
+            # what no record places by this one (a skin's points, a number of the node's own)
+            # is measured by the records that move it.
+            verify=[record.id for record in buildable.values() if record.placed_ids()],
             report=report,
         )
 
     @staticmethod
+    def _bake(record: RigRecord, baked: List[str]) -> None:
+        """Add to *baked* what *record* drives, or stands, now that nothing builds it."""
+        baked.extend(part for part in (*record.driven_parts(), *record.stood_ids()) if part not in baked)
+
+    @classmethod
     def _demote_components(
+        cls,
         graph: RigGraph,
         considered: List[str],
         buildable: Dict[str, RigRecord],
-        baked_nodes: List[str],
+        baked: List[str],
         report: List[ReportEntry],
     ) -> None:
         """The component rule: a rig component is all-or-nothing.
 
-        A component (:meth:`RigGraph.components`) with one record that bakes,
-        drops or cycles is baked WHOLE. The records above the baked link would
+        A component (:meth:`RigGraph.components`) with one record that bakes
+        or cycles is baked WHOLE. The records above the baked link would
         drive a bake and the ones below would follow one, so what remained
         would not be a rig but a bake with constraints as clutter -- measured
         on a production module: 119 records built and verified, not one of
@@ -340,9 +183,7 @@ class RigPlanner:
                 record = buildable.pop(record_id, None)
                 if record is None:
                     continue
-                for node_id in record.target_ids():
-                    if node_id not in baked_nodes:
-                        baked_nodes.append(node_id)
+                cls._bake(record, baked)
                 report.append(
                     ReportEntry(
                         kind="baked",
@@ -358,13 +199,14 @@ class RigPlanner:
                     )
                 )
 
-    @staticmethod
+    @classmethod
     def _demote_to_fixpoint(
+        cls,
         buildable: Dict[str, RigRecord],
-        baked_nodes: List[str],
+        baked: List[str],
         report: List[ReportEntry],
     ) -> None:
-        """Bake every record left driving a node that is already baked.
+        """Bake every record left driving a node, or a number of one, that is already baked.
 
         A node with one baked driver cannot be left partly procedural, and
         demoting a record bakes its OTHER targets too — so this repeats until
@@ -374,7 +216,7 @@ class RigPlanner:
             doomed = [
                 record
                 for record in buildable.values()
-                if any(node_id in baked_nodes for node_id in record.target_ids())
+                if any(part in baked for part in record.driven_parts())
             ]
             if not doomed:
                 return
@@ -392,13 +234,12 @@ class RigPlanner:
                         },
                     )
                 )
-                for node_id in record.target_ids():
-                    if node_id not in baked_nodes:
-                        baked_nodes.append(node_id)
+                cls._bake(record, baked)
 
     @staticmethod
     def _cyclic_nodes(graph: RigGraph) -> Set[str]:
-        """Node ids inside a dependency cycle, found ONCE for the whole graph.
+        """What of its nodes a dependency cycle holds (:meth:`RigGraph.part_of`), found ONCE
+        for the whole graph.
 
         The strongly connected components of the graph's channel edges
         (:meth:`RigGraph.iter_channel_edges`, ``MathUtils.strongly_connected``):
@@ -408,7 +249,7 @@ class RigPlanner:
         plays once baked — it is only frozen.
 
         Returns:
-            set: the node ids no record may drive procedurally.
+            set: the nodes, and the numbers of them, no record may drive procedurally.
         """
         from pythontk.math_utils._math_utils import MathUtils
 
@@ -417,4 +258,4 @@ class RigPlanner:
         for component in MathUtils.strongly_connected(edges):
             if len(component) > 1:
                 cyclic.update(component)
-        return {node_id for node_id, _channel in cyclic}
+        return {RigGraph.part_of(*held) for held in cyclic}

@@ -23,7 +23,6 @@ component" from "the whole image"); a host without one leaves the case out.
 """
 
 import os
-import struct
 import zlib
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple, Union
 
@@ -303,6 +302,8 @@ class MaterialCorpus:
         Returns:
             ``{file name on disk: its path}``, in the case's order.
         """
+        from pythontk.img_utils._img_utils import ImgUtils
+
         os.makedirs(folder, exist_ok=True)
         written: Dict[str, str] = {}
         for files in cls.images(case).values():
@@ -311,23 +312,9 @@ class MaterialCorpus:
                 seed = zlib.crc32(name.encode("utf-8"))
                 rgba = bytes(((seed >> 16) & 0xFF, (seed >> 8) & 0xFF, seed & 0xFF, 255))
                 with open(path, "wb") as fh:
-                    fh.write(cls._png(rgba, 4))
+                    fh.write(ImgUtils.encode_png(rgba * 16, 4, 4))
                 written[name] = path
         return written
-
-    @staticmethod
-    def _png(rgba: bytes, size: int) -> bytes:
-        """A *size* x *size* PNG of one color, written by hand: a host's
-        builder writes the case images inside the host, whose Python need not
-        carry Pillow, and one color needs only the format's three chunks."""
-
-        def chunk(kind: bytes, data: bytes) -> bytes:
-            body = kind + data
-            return struct.pack(">I", len(data)) + body + struct.pack(">I", zlib.crc32(body) & 0xFFFFFFFF)
-
-        header = struct.pack(">IIBBBBB", size, size, 8, 6, 0, 0, 0)
-        rows = (b"\x00" + rgba * size) * size
-        return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b"")
 
     # ------------------------------------------------------------ its own check
     @classmethod

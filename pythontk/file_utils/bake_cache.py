@@ -108,9 +108,7 @@ class BakeCache(LoggingMixin):
 
     def store(self, project: str, create: bool = False) -> CachedArtifact:
         """*project*'s slots, as a never-aged :class:`CachedArtifact` (one per
-        cache folder: a rule that moves the folder gets another). Each
-        :meth:`CachedArtifact.get` still produces into its own scoped scratch,
-        so a shared store never shares a write."""
+        cache folder: a rule that moves the folder gets another)."""
         folder = self.cache_dir(project, create=create)
         key = os.path.normcase(os.path.abspath(folder))
         store = self._stores.get(key)
@@ -232,9 +230,10 @@ class BakeCache(LoggingMixin):
         key: Optional[str] = None,
     ) -> str:
         """Bake *src* into its slot: ``produce(out, record)`` writes the bake,
-        carrying *record* (:meth:`record`), to the scratch path *out*, which
-        then replaces the slot in one move -- a killed bake never leaves a
-        partial slot.
+        carrying *record* (:meth:`record`), to *out*, a path beside the slot,
+        which then replaces it in one move (``FileUtils.atomic_write``) -- a
+        killed bake never leaves a partial slot. Beside it, since a scene file
+        names what it reads by its own place in the project.
 
         Parameters:
             src: The source.
@@ -247,17 +246,12 @@ class BakeCache(LoggingMixin):
             The slot.
 
         Raises:
-            Whatever *produce* raises (its partial output is kept + logged);
-            OSError when the bake cannot be moved into the slot.
+            Whatever *produce* raises; OSError when the bake cannot be moved into
+            the slot (which is as it was either way).
         """
-        store = self.store(project, create=True)
-        slot_key = self.slot_key(src, project)
+        slot = self.store(project, create=True).slot(self.slot_key(src, project))
         info = self.record(src, project, key)
-        got = store.get(slot_key, lambda out: produce(out, info), use_cache=False)
-        try:
-            return store.promote(slot_key, got.path)
-        finally:
-            got.scratch.cleanup()
+        return FileUtils.atomic_write(slot, lambda out: produce(out, info), typed=True)
 
     def rehome(
         self,

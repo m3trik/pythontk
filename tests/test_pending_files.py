@@ -151,6 +151,44 @@ class TestPendingFiles(BaseTestCase):
         self.assertEqual(self.pending.take_retiring(), [])
 
 
+    # -------------------------------------------- written straight to their home
+    def _new(self, name, data=b"drawn"):
+        path = self._write(os.path.join(self.home, name), data)
+        self.pending.add_new(path)
+        return path
+
+    def test_a_scene_closed_unsaved_leaves_its_new_files_where_they_are(self):
+        """Bug: they were set aside, and with them the images an autosave, a paste
+        into another session or an application's own export names. Fixed: 2026-12-26"""
+        drawn, held = self._new("Box.png"), ptk.TestSandbox.trashed
+        before = list(held)
+        self.assertTrue(self.pending.is_new(drawn))
+        self.assertFalse(self.pending, "nothing of them waits for the save")
+        self.pending.discard()
+        self.assertEqual((os.listdir(self.home), held), (["Box.png"], before))
+        self.assertFalse(self.pending.is_new(drawn), "the next scene's to leave alone")
+
+    def test_a_file_that_names_them_makes_new_files_old(self):
+        scene = os.path.join(self.home, "scene.ma")
+        for name, act in (
+            ("saved.png", lambda: self.pending.saving(scene)),
+            ("exported.png", self.pending.settle),
+        ):
+            with self.subTest(name):
+                path = self._new(name)
+                act()
+                self.assertFalse(self.pending.is_new(path))
+
+    def test_the_token_of_a_scene_is_its_own_until_the_next(self):
+        first = self.pending.token
+        self.assertTrue(first)
+        self.assertEqual(self.pending.token, first)
+        self.pending.saving(os.path.join(self.home, "scene.ma"))
+        self.assertEqual(self.pending.token, first, "the scene is the same one")
+        self.pending.discard()
+        self.assertNotEqual(self.pending.token, first)
+
+
 class TestSuperseded(BaseTestCase):
     def setUp(self):
         self.store = ptk.TempArtifacts("ptk_pending_files")

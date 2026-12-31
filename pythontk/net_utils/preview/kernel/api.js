@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import {
-  clipInfo, clips, mixer, playing, seek, selectClip, shotDescription, shotLabel, togglePlay,
+  clipInfo, clips, fadeOf, mixer, playing, seek, selectClip, shotDescription, shotLabel, togglePlay,
 } from './animation.js';
 import { showDialog } from './dialog.js';
 import { download } from './dom.js';
@@ -8,6 +8,7 @@ import { environment } from './environment.js';
 import { formatBytes } from './format.js';
 import { grab } from './grab.js';
 import { addHeadsetCard } from './headset.js';
+import { nodeObjects } from './lightmaps.js';
 import { locomotion } from './locomotion.js';
 import { menuFor } from './menus.js';
 import { current, materialsOf, modelBounds } from './model.js';
@@ -57,33 +58,13 @@ export function isGuest() {
   return guestView;
 }
 
-// glTF node index -> Object3D, through the loader's association table rather
-// than by name (the production assembly ships duplicate names). A name-verified
-// entry wins over an unverified one, and an index the table lacks (a mesh
-// shared by several nodes shares one association record) falls back to the
-// unique object carrying that glTF name in its userData. Null when neither
-// says. Every manifest a script binds by node index resolves through this.
-function nodeResolver(gltf, model) {
-  const parser = gltf.parser;
-  const defs = parser.json.nodes || [];
-  const table = new Map();
-  for (const [object, assoc] of parser.associations) {
-    if (!object?.isObject3D || assoc?.nodes === undefined) continue;
-    const index = assoc.nodes;
-    const def = defs[index];
-    const named = !def?.name || object.name === THREE.PropertyBinding.sanitizeNodeName(def.name);
-    if (named || !table.has(index)) table.set(index, object);
-  }
-  return (index) => {
-    if (!Number.isInteger(index)) return null;
-    if (table.has(index)) return table.get(index);
-    const name = defs[index]?.name;
-    if (!name) return null;
-    const matches = [];
-    model.traverse((object) => { if (object.userData?.name === name) matches.push(object); });
-    return matches.length === 1 ? matches[0] : null;
-  };
-}
+// glTF node index -> the Object3D the loader made of it (lightmaps.js
+// nodeObjects), null for an index the file has no node of. Every manifest a
+// script binds by node index resolves through this.
+const nodeResolver = (gltf) => {
+  const objects = nodeObjects(gltf);
+  return (index) => objects[index] ?? null;
+};
 
 // glTF node *index*'s name as the file spells it (three.js sanitises its own
 // copy: a Maya namespace's ':' is dropped), else `node <index>` -- what a
@@ -148,10 +129,9 @@ export const viewer = {
    */
   grab,
   /**
-   * `nodeResolver(gltf, model)` -> `(index) => Object3D | null`: a glTF node
-   * index (what a manifest in the file's extras binds by) to the object the
-   * loader made of it -- by the loader's own association, never by a name a
-   * production assembly repeats.
+   * `nodeResolver(gltf)` -> `(index) => Object3D | null`: a glTF node index
+   * (what a manifest in the file's extras binds by) to the object the loader
+   * made of it, never by a name a production assembly repeats.
    */
   nodeResolver,
   /**
@@ -406,6 +386,14 @@ export const viewer = {
    * skips half a mesh's materials -- one normalization, the page's own.
    */
   materialsOf,
+  /**
+   * `fadeOf(material)` -> how much of a file's material the scene's own fade
+   * shows now, 0 to 1: the opacity the clip in play states for it in
+   * `render_effects`, and 1 where it states none. A script that draws a mesh
+   * with a shader of its own multiplies by it; the page's materials play
+   * their fades themselves.
+   */
+  fadeOf,
   /**
    * Ask for options before an action, in a modal wearing the page's chrome.
    *

@@ -22,13 +22,15 @@ CLI (the deliverable-side twin of the exporters' in-scene checks)::
 
 import glob as _glob
 import json
+import math
 import os
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple, Union
 
 from pythontk.core_utils.engines.scene_export.export_profile import ExportProfile
 from pythontk.core_utils.engines.scene_export.handoff_record import HandoffRecord
-from pythontk.core_utils.engines.scene_export.scene_records import SceneRecords, Scope
+from pythontk.core_utils.engines.scene_export.record_ids import RecordIds
+from pythontk.core_utils.engines.scene_export.scene_records import NodeNames, SceneRecords, Scope
 from pythontk.core_utils.engines.scene_export.scene_store import SceneStoreBase
 from pythontk.file_utils._file_utils import FileUtils
 from pythontk.file_utils.mesh_convert._mesh_convert import MeshConvert
@@ -392,28 +394,27 @@ class ExportVerifier(_ExportVerifierInternal):
         return [Finding(PASS, "glb_lods", f"{groups} LOD group(s)" if groups else "no LOD group")]
 
     #: A level whose surface strays further than this from its LOD0's, in
-    #: percent of LOD0's size (``MeshOps.compare``'s ``hausdorff_peak_pct``),
+    #: percent of LOD0's size (``ShapeCheck.stray``),
     #: is warned: past it a level reads as another shape, and pops at its switch.
     LOD_DEVIATION_WARN_PCT = 10.0
     #: What the deviation gate measures at most, so a production scene's
-    #: verification stays seconds (a 350k-triangle group took 2.5 s, measured
-    #: 2026-11-10): this many groups, each with no more LOD0 triangles; the
+    #: verification stays seconds (a level of a 250,000-triangle LOD0 takes
+    #: about 5): this many groups, and this many LOD0 triangles in all; the
     #: rest are named "not measured".
     LOD_DEVIATION_MAX_GROUPS = 24
-    LOD_DEVIATION_MAX_TRIANGLES = 250_000
+    LOD_DEVIATION_MAX_TRIANGLES = 500_000
 
     def check_glb_lod_deviation(self) -> List[Finding]:
         """Each level of every ``MSFT_lod`` group, measured against its LOD0 in
-        world space (``MeshOps.compare``, both ways), so a level that lost its
+        world space (``ShapeCheck``, both ways), so a level that lost its
         shape -- a reduction gone wrong, a stale or misplaced level -- is said
         before a viewer sees it pop. WARN past :attr:`LOD_DEVIATION_WARN_PCT`;
-        SKIP without ``pythontk[mesh]`` ("not measured"), or when no level's
+        SKIP when no level's
         geometry could be read (a compressed buffer); a level that could not be
         read, and the groups past :attr:`LOD_DEVIATION_MAX_GROUPS` or
         :attr:`LOD_DEVIATION_MAX_TRIANGLES`, are named "not measured".
         """
-        from pythontk.file_utils.mesh_ops import MeshOps
-        from pythontk.file_utils.temp_artifacts import TempArtifacts
+        from pythontk.geo_utils.shape_check import ShapeCheck
 
         name = "glb_lod_deviation"
         if self.reader is None:
@@ -426,51 +427,52 @@ class ExportVerifier(_ExportVerifierInternal):
         ]
         if not groups:
             return [Finding(SKIP, name, "no LOD group")]
-        if not MeshOps.available():
-            return [Finding(SKIP, name, "not measured: needs pythontk[mesh]")]
         measured, strays, unread, skipped = [], [], [], []
-        scratch = TempArtifacts("glb_lod_deviation", policy="scoped")
-        try:
-            done = 0
-            for lod0, ids in groups:
-                group_name = nodes[lod0].get("name") or str(lod0)
-                if done >= self.LOD_DEVIATION_MAX_GROUPS or self._triangle_count(lod0) > self.LOD_DEVIATION_MAX_TRIANGLES:
-                    skipped.append(group_name)
+        done = triangles = 0
+        for lod0, ids in groups:
+            group_name = nodes[lod0].get("name") or str(lod0)
+            count = self._triangle_count(lod0)
+            if done >= self.LOD_DEVIATION_MAX_GROUPS or triangles + count > self.LOD_DEVIATION_MAX_TRIANGLES:
+                skipped.append(group_name)
+                continue
+            done, triangles = done + 1, triangles + count
+            try:
+                check = ShapeCheck(*self._world_triangles(lod0))
+            except ValueError:  # nothing read, or no surface
+                unread.append(group_name)
+                continue
+            for level in ids:
+                known = 0 <= level < len(nodes)
+                label = nodes[level].get("name") or str(level) if known else str(level)
+                surface = self._world_triangles(level) if known else ((), ())
+                if not len(surface[1]):
+                    unread.append(label)
                     continue
-                done += 1
-                reference = self._world_obj(lod0, scratch)
-                if reference is None:
-                    unread.append(nodes[lod0].get("name") or str(lod0))
+                pct = check.stray(*surface, limit=self.LOD_DEVIATION_WARN_PCT)
+                if not math.isfinite(pct):  # read, and it has none: crushed, or not finite
+                    strays.append(f"{label} (no surface)")
                     continue
-                for level in ids:
-                    label = nodes[level].get("name") or str(level) if 0 <= level < len(nodes) else str(level)
-                    derived = self._world_obj(level, scratch) if 0 <= level < len(nodes) else None
-                    if derived is None:
-                        unread.append(label)
-                        continue
-                    pct = MeshOps.compare(derived, reference, sample_num=20000)["hausdorff_peak_pct"]
-                    if pct is None:
-                        unread.append(label)
-                        continue
-                    measured.append(f"{label} {pct:.2f}%")
-                    if pct > self.LOD_DEVIATION_WARN_PCT:
-                        strays.append(f"{label} {pct:.1f}%")
-        finally:
-            scratch.cleanup()
-        detail = f"each level's peak from its LOD0, in percent of LOD0's size: {', '.join(measured) or 'none read'}"
+                measured.append(f"{label} {pct:.2f}%")
+                if pct > self.LOD_DEVIATION_WARN_PCT:
+                    strays.append(f"{label} {pct:.1f}%")
+        # One that holds is known to, and measured no closer: its figure is what was found on the way.
+        detail = (
+            f"the farthest point found on each level from its LOD0, in percent of LOD0's size: "
+            f"{', '.join(measured) or 'none read'}"
+        )
         if unread:
             detail += f"; not measured (geometry unreadable): {', '.join(unread)}"
         if skipped:
             shown = ", ".join(skipped[:10]) + (f" and {len(skipped) - 10} more" if len(skipped) > 10 else "")
             detail += (
                 f"; not measured (past {self.LOD_DEVIATION_MAX_GROUPS} groups or "
-                f"{self.LOD_DEVIATION_MAX_TRIANGLES} LOD0 triangles): {shown}"
+                f"{self.LOD_DEVIATION_MAX_TRIANGLES:,} LOD0 triangles in all): {shown}"
             )
         if strays:
             return [Finding(WARN, name, f"past {self.LOD_DEVIATION_WARN_PCT:g}%, a level strays from its LOD0's shape: {', '.join(strays)}; {detail}")]
         if not measured:
             return [Finding(SKIP, name, detail)]
-        return [Finding(PASS, name, detail)]
+        return [Finding(PASS, name, f"no level strays past {self.LOD_DEVIATION_WARN_PCT:g}% of its LOD0's size; {detail}")]
 
     def _triangle_count(self, index: int) -> int:
         """The triangles node *index* and its subtree draw, from the accessors'
@@ -492,9 +494,9 @@ class ExportVerifier(_ExportVerifierInternal):
                     total += int(accessors[key].get("count") or 0) // 3
         return total
 
-    def _world_obj(self, index: int, scratch) -> Optional[str]:
-        """An OBJ of node *index*'s triangles with its subtree's, in world
-        space, written to *scratch*; ``None`` when none can be read."""
+    def _world_triangles(self, index: int) -> Tuple[List[Tuple[float, float, float]], List[Tuple[int, int, int]]]:
+        """Node *index*'s vertices and triangles with its subtree's, in world
+        space; none of either where one of them cannot be read."""
         nodes = self.reader.gltf.get("nodes") or []
         meshes = self.reader.gltf.get("meshes") or []
         vertices: List[Tuple[float, float, float]] = []
@@ -516,25 +518,19 @@ class ExportVerifier(_ExportVerifierInternal):
                     continue  # points and lines hold no surface
                 points = self.reader.accessor((primitive.get("attributes") or {}).get("POSITION"))
                 if not points:
-                    return None
+                    return [], []
                 indices = (
                     self.reader.accessor(primitive["indices"]) if "indices" in primitive
                     else [(i,) for i in range(len(points))]
                 )
                 if indices is None:
-                    return None
-                base = len(vertices) + 1
+                    return [], []
+                base = len(vertices)
                 for x, y, z in points:  # row vectors: p @ M (translation in row 3)
                     vertices.append(tuple(x * world[0][c] + y * world[1][c] + z * world[2][c] + world[3][c] for c in range(3)))
                 flat = [int(i[0]) for i in indices]
                 faces.extend(tuple(base + k for k in flat[t:t + 3]) for t in range(0, len(flat) - 2, 3))
-        if not faces:
-            return None
-        path = scratch.path(extension=".obj")
-        with open(path, "w", encoding="utf-8") as handle:
-            handle.writelines(f"v {x:.9g} {y:.9g} {z:.9g}\n" for x, y, z in vertices)
-            handle.writelines(f"f {a} {b} {c}\n" for a, b, c in faces)
-        return path
+        return vertices, faces
 
     def check_glb_images(self) -> List[Finding]:
         """Texture sources resolve; basisu usage is declared, and falls back
@@ -1137,6 +1133,19 @@ class ExportVerifier(_ExportVerifierInternal):
             names.append(os.path.basename(text))
         return names
 
+    def _fbx_objects(self) -> Tuple[List[str], RecordIds]:
+        """The path of each of the FBX's Models, and those Models as a record points at
+        them, by the same order."""
+        paths = [self.fbx.object_path(r) for r in self.fbx.iter_objects() if r["name"] == "Model" and r["props"]]
+        at = {path: index for index, path in enumerate(paths)}
+        held = {
+            path: bytes(value).decode("utf-8", "replace")
+            for path, value in self.fbx.user_properties(RecordIds.KEY, named=True, paths=True)
+            if isinstance(value, (bytes, bytearray))
+        }
+        rows = ((held.get(path), ()) for path in paths)
+        return paths, RecordIds(rows, [at.get(path.rpartition("|")[0]) for path in paths])
+
     def check_fbx_lods(self) -> List[Finding]:
         """Each LOD group the FBX names (``LodChain``: a node over its
         ``<base>_LOD<n>`` levels) reads as the exporter meant it, by every reader.
@@ -1157,11 +1166,7 @@ class ExportVerifier(_ExportVerifierInternal):
         name = "fbx_lods"
         if self.fbx is None:
             return [Finding(SKIP, name, "no readable FBX")]
-        paths = [
-            self.fbx.object_path(record)
-            for record in self.fbx.iter_objects()
-            if record["name"] == "Model" and record["props"]
-        ]
+        paths, objects = self._fbx_objects()
         nodes = [{"path": p, "parent": p.rpartition("|")[0] or None} for p in paths if p]
         groups = [g for g in LodChain.groups(nodes) if not g["issues"]]
         entries = []
@@ -1177,7 +1182,12 @@ class ExportVerifier(_ExportVerifierInternal):
                     entries.append(entry)
         if not groups and not entries:
             return [Finding(PASS, name, "no LOD group")]
-        bound, unbound = self._bind_lod_groups(entries, groups)
+        stated = {
+            paths[node]: (entry, [paths[i] for id in entry.get("levels_id") or () for i in objects.find(id, node)])
+            for entry in entries
+            for node in objects.of(entry, "name")
+        }
+        unmet = [entry["name"] for entry in entries if not objects.of(entry, "name")]
 
         hidden = {
             self._unqualified(owner.rsplit("|", 1)[-1])
@@ -1186,31 +1196,31 @@ class ExportVerifier(_ExportVerifierInternal):
         }
         heights = {self._unqualified(k): v for k, v in FbxMedia.lod_heights(self.fbx).items()}
         fails, warns = [], []
-        recorded = bool(entries)
         for group in groups:
             node = self._unqualified(group["parent"].rsplit("|", 1)[-1])
             levels = [self._unqualified(p.rsplit("|", 1)[-1]) for p in group["levels"] if p]
-            stated = heights.get(node)
-            if stated is None:
+            switches = heights.get(node)
+            if switches is None:
                 warns.append(f"{node}: no LodGroup attribute in screen percent (DCCs read its levels as plain meshes)")
-            elif len(stated) != len(levels):
-                fails.append(f"{node}: {len(stated) - 1} threshold(s) for {len(levels)} levels")
+            elif len(switches) != len(levels):
+                fails.append(f"{node}: {len(switches) - 1} threshold(s) for {len(levels)} levels")
             drawn_hidden = [level for level in levels if level in hidden]
             if drawn_hidden:
                 fails.append(f"{node}: level(s) written hidden, never drawn in an engine's group: {', '.join(drawn_hidden)}")
-            entry = bound.get(id(group))
+            entry, held = stated.pop(group["parent"], (None, ()))
             if entry is None:
-                if recorded:  # a record of other groups: this one gets an engine's merged default
+                if entries:  # a record of other groups: this one gets an engine's merged default
                     warns.append(f"{node}: not in the lods record (an engine builds no group of its own for it)")
                 continue
-            named = [self._unqualified(level) for level in entry.get("levels") or []]
-            if named != levels:
-                fails.append(f"{node}: the lods record names levels {named}, the file holds {levels}")
-            elif stated is not None and len(stated) == len(levels) and any(
-                abs(float(a) - float(b)) > 1e-4 for a, b in zip(stated, entry.get("heights") or [])
+            if held != group["levels"]:
+                named = [self._unqualified(path.rsplit("|", 1)[-1]) for path in held]
+                fails.append(f"{node}: the lods record means levels {named}, the file holds {levels}")
+            elif switches is not None and len(switches) == len(levels) and any(
+                abs(float(a) - float(b)) > 1e-4 for a, b in zip(switches, entry.get("heights") or [])
             ):
-                warns.append(f"{node}: the lods record's heights {entry.get('heights')} differ from its LodGroup's {stated}")
-        fails += [f"{entry['name']}: in the lods record, no LOD group in the file" for entry in unbound]
+                warns.append(f"{node}: the lods record's heights {entry.get('heights')} differ from its LodGroup's {switches}")
+        fails += [f"{entry['name']}: in the lods record, no LOD group in the file" for entry, _held in stated.values()]
+        fails += [SceneRecords.unmet(SceneRecords.LODS, unmet)] if unmet else []
         if fails:
             return [Finding(FAIL, name, "; ".join(fails + warns))]
         if warns:
@@ -1218,44 +1228,8 @@ class ExportVerifier(_ExportVerifierInternal):
         return [Finding(PASS, name, f"{len(groups)} LOD group(s)")]
 
     @staticmethod
-    def _bind_lod_groups(
-        entries: List[Dict[str, Any]], groups: List[Dict[str, Any]]
-    ) -> Tuple[Dict[int, Dict[str, Any]], List[Dict[str, Any]]]:
-        """The ``lods`` record's *entries* bound to the file's LOD *groups*
-        (``LodChain.groups``) by the format guide's name rule as ONE
-        assignment (``NodeNames.TEXT``, ``_Media.resolve_entries``): the guide
-        gives each group's node one LOD group, so two entries never take one
-        node -- ``chair`` takes the file's ``chair`` and ``props:chair``,
-        whose one node a better match took, binds none.
-
-        Returns:
-            ``({id(group): entry}, [entry that binds no group])``.
-        """
-        from pythontk.file_utils.mesh_convert._media import _Media
-
-        by_name: Dict[str, List[Dict[str, Any]]] = {}
-        lineage: Dict[int, Tuple[str, ...]] = {}
-        for group in groups:
-            steps = tuple(step for step in group["parent"].split("|") if step)
-            node = {"group": group}
-            by_name.setdefault(steps[-1], []).append(node)
-            lineage[id(node)] = steps
-        leaves: Dict[str, List[str]] = {}
-        for full in by_name:
-            leaves.setdefault(full.rsplit(":", 1)[-1], []).append(full)
-        bound: Dict[int, Dict[str, Any]] = {}
-        unbound: List[Dict[str, Any]] = []
-        joined = _Media(None).resolve_entries(entries, by_name, leaves, lineage)
-        for entry, (found, _status, _tied) in zip(entries, joined):
-            if found and len(found) == 1:
-                bound[id(found[0]["group"])] = entry
-            else:
-                unbound.append(entry)
-        return bound, unbound
-
-    @staticmethod
     def _unqualified(name: str) -> str:
-        """*name* without its namespace: how a record binds a node."""
+        """*name* without its namespace, as the findings name a node."""
         return str(name).rsplit(":", 1)[-1]
 
     def check_fbx_records(self) -> List[Finding]:
@@ -1326,11 +1300,10 @@ class ExportVerifier(_ExportVerifierInternal):
     def check_fbx_render_effects(self) -> List[Finding]:
         """Every curve the ``render_effects`` record states plays in the FBX:
         its ``clip`` is a take the file carries (``""``, a file's one take:
-        a file of one take or none), and its target joins what its channel
-        animates -- a node channel's, one node by name, a tie never guessed
-        (``SceneRecords.TRANSPORT.join``); a material channel's, a material
-        of the file, by name or leaf. A curve that joins nothing plays
-        nowhere, silently, in every reader. The record is the one a reader
+        a file of one take or none), and its target is what its channel
+        animates -- a node channel's, a node by its id; a material channel's, a
+        material of the file, by name (``NodeNames.resolve``). A curve of neither
+        plays nowhere, silently, in every reader. The record is the one a reader
         applies: the scene's own carrier's, else the first module's
         (``SceneStoreBase.reader_values``).
         """
@@ -1354,15 +1327,8 @@ class ExportVerifier(_ExportVerifierInternal):
         curves = [c for c in (record or {}).get("curves") or () if isinstance(c, dict)]
         if not curves:
             return [Finding(PASS, name, "the record states no curve")]
-        paths = [
-            "|" + path
-            for path in (
-                self.fbx.object_path(r) for r in self.fbx.iter_objects() if r["name"] == "Model"
-            )
-            if path
-        ]
-        materials = set(self.fbx.object_names("Material"))
-        leaves = {transport.target_name(m) for m in materials}
+        objects = self._fbx_objects()[1]
+        materials = list(self.fbx.object_names("Material"))
         takes = {str(name).lower() for name in self.fbx.take_names()}
         problems = []
         for curve in curves:
@@ -1374,13 +1340,10 @@ class ExportVerifier(_ExportVerifierInternal):
                     f"{target}'s {channel} plays in the file's one take, and the file carries {len(takes)}"
                 )
             if channel in transport.node_channels:
-                _nodes, status = transport.join(target, paths)
-                if status == "ambiguous":
-                    problems.append(f"{target}'s {channel} names a node several nodes share: it plays nowhere")
-                elif status == "absent":
-                    problems.append(f"{target}'s {channel} names no node of the file: it plays nowhere")
+                if not objects.of(curve, "target"):
+                    problems.append(f"{SceneRecords.unmet(spec, [target])}; its {channel} plays nowhere")
             elif channel in transport.material_channels:
-                if target not in materials and transport.target_name(target) not in leaves:
+                if not NodeNames.resolve(target, materials)[0]:
                     problems.append(f"{target}'s {channel} names no material of the file: it plays nowhere")
         if problems:
             return [Finding(FAIL, name, problem) for problem in dict.fromkeys(problems)]

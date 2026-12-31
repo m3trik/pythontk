@@ -210,7 +210,7 @@ class _ImgCodecInternal:
         back to an 8-bit save. Either way the degrade is announced, never silent.
 
         Grayscale uses Pillow's ``I;16``; a color PNG is written by
-        :meth:`_write_png16` (standard library), a color TIFF through OpenCV
+        :meth:`encode_png` (standard library), a color TIFF through OpenCV
         ``uint16`` (:meth:`cv2_write`). 8-bit sources are promoted (value*257);
         existing 16-bit data is preserved.
 
@@ -242,7 +242,10 @@ class _ImgCodecInternal:
         rgb = im.convert("RGBA") if im.mode == "RGBA" else im.convert("RGB")
         arr = np.asarray(rgb, dtype=np.uint16) * 257
         if ext == "png":
-            cls._write_png16(arr, name)
+            height, width, channels = arr.shape
+            samples = arr.astype(">u2").tobytes()  # big-endian, as the format has it
+            with open(name, "wb") as fh:
+                fh.write(cls.encode_png(samples, width, height, channels, bit_depth=16))
             return True
         try:
             import cv2
@@ -255,56 +258,96 @@ class _ImgCodecInternal:
             raise OSError(f"Failed to write image: {name}")
         return True
 
+    _PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+
     @staticmethod
-    def _write_png16(arr: "np.ndarray", name: str) -> None:
-        """Write a ``(height, width, 3 | 4)`` ``uint16`` array as a 16-bit
-        RGB / RGBA PNG with the standard library alone: one IDAT, filter type
-        0 on every row, big-endian samples as the format requires.
-        """
+    def _png_chunk(kind: bytes, data: bytes) -> bytes:
+        """One chunk of a PNG file."""
         import zlib
 
-        height, width, channels = arr.shape
-        if channels not in (3, 4):
-            raise ValueError(f"_write_png16: {channels} channels; expected 3 or 4.")
-        samples = np.ascontiguousarray(arr, dtype=">u2").view(np.uint8)
-        rows = samples.reshape(height, width * channels * 2)
-        raw = np.concatenate([np.zeros((height, 1), np.uint8), rows], axis=1)
+        body = kind + data
+        return struct.pack(">I", len(data)) + body + struct.pack(">I", zlib.crc32(body))
 
-        def chunk(kind: bytes, data: bytes) -> bytes:
-            body = kind + data
-            crc = zlib.crc32(body) & 0xFFFFFFFF
-            return struct.pack(">I", len(data)) + body + struct.pack(">I", crc)
+    @classmethod
+    def png_with_text(cls, data: bytes, key: str, text: str) -> bytes:
+        """Body of :meth:`ImgUtils.png_with_text`: one ``tEXt`` of *key*, right
+        after the header."""
+        head = len(cls._PNG_SIGNATURE)
+        if data[:head] != cls._PNG_SIGNATURE or data[head + 4 : head + 8] != b"IHDR":
+            return data
+        label = key.encode("latin-1") + b"\0"
+        out, at, view = [data[:head]], head, memoryview(data)
+        while at + 12 <= len(data):
+            end = at + 12 + struct.unpack_from(">I", data, at)[0]
+            if data[at + 4 : at + 8] != b"tEXt" or not data.startswith(label, at + 8):
+                out.append(view[at:end])
+            if at == head:
+                out.append(cls._png_chunk(b"tEXt", label + text.encode("latin-1")))
+            at = end
+        return b"".join(out)
 
-        colour_type = 6 if channels == 4 else 2
-        header = struct.pack(">IIBBBBB", width, height, 16, colour_type, 0, 0, 0)
-        with open(name, "wb") as fh:
-            fh.write(b"\x89PNG\r\n\x1a\n")
-            fh.write(chunk(b"IHDR", header))
-            fh.write(chunk(b"IDAT", zlib.compress(raw.tobytes(), 6)))
-            fh.write(chunk(b"IEND", b""))
+    @classmethod
+    def encode_png(
+        cls,
+        pixels: bytes,
+        width: int,
+        height: int,
+        channels: int = 4,
+        bit_depth: int = 8,
+        compress_level: int = 6,
+    ) -> bytes:
+        """Body of :meth:`ImgUtils.encode_png`: one IDAT, filter type 0 on every row."""
+        import zlib
+
+        color_type = {1: 0, 2: 4, 3: 2, 4: 6}.get(channels)
+        if color_type is None or bit_depth not in (8, 16):
+            raise ValueError(
+                f"encode_png: {channels} channels of {bit_depth} bits; expected 1 to 4 of 8 or 16."
+            )
+        if width < 1 or height < 1:
+            raise ValueError(f"encode_png: {width} x {height}; a PNG has at least one pixel.")
+        pixels = memoryview(pixels)
+        stride = width * channels * bit_depth // 8
+        if pixels.nbytes != stride * height:
+            raise ValueError(
+                f"encode_png: {pixels.nbytes} bytes of pixels; {width} x {height} takes {stride * height}."
+            )
+
+        header = struct.pack(">IIBBBBB", width, height, bit_depth, color_type, 0, 0, 0)
+        rows = b"".join(
+            part
+            for row in range(height)
+            for part in (b"\x00", pixels[row * stride : (row + 1) * stride])
+        )
+        return (
+            cls._PNG_SIGNATURE
+            + cls._png_chunk(b"IHDR", header)
+            + cls._png_chunk(b"IDAT", zlib.compress(rows, compress_level))
+            + cls._png_chunk(b"IEND", b"")
+        )
 
     @staticmethod
     def _full_scale(mode: str, data: "np.ndarray") -> float:
         """The value an integer image stores its white as: 255 for 8-bit data,
-        65535 for a 16-bit mode (``I;16`` and its byte orders) whatever its
-        values; a 32-bit ``I`` (which also holds what an older Pillow read a
-        16-bit file as) is read by its values -- up to 255 as 8-bit, up to
-        65535 as 16-bit, above that its dtype's maximum.
+        65535 for 16-bit (``uint16``, or a mode that says so: ``I;16`` and its
+        byte orders, half of it where it is signed) whatever its values. A
+        signed or a wider type is what maths on one of those leaves, or an older
+        Pillow's reading of a 16-bit file, and is read by its values: up to 255
+        as 8-bit, up to 65535 as 16-bit, never past what the type holds.
 
         Parameters:
-            mode: The image's PIL mode.
+            mode: The image's PIL mode, or the raw mode a file stores.
             data: Its pixels (``np.asarray(image)``), an integer dtype.
         """
         if data.dtype == np.uint8:
             return 255.0
         if mode.startswith("I;16"):
+            return 32767.0 if mode.endswith("S") else 65535.0
+        if data.dtype.kind == "u" and data.dtype.itemsize == 2:
             return 65535.0
-        peak = int(data.max(initial=0))
-        if peak <= 255:
-            return 255.0
-        if peak <= 65535:
-            return 65535.0
-        return float(np.iinfo(data.dtype).max)
+        most = float(np.iinfo(data.dtype).max)
+        peak = max(int(data.max(initial=0)), -int(data.min(initial=0)))
+        return min(next((full for full in (255.0, 65535.0) if peak <= full), most), most)
 
     @classmethod
     def _save_via_cv2(cls, im: "Image.Image", name: str) -> None:
@@ -459,6 +502,70 @@ class _ImgCodecInternal:
                             os.environ.pop(key, None)
                         else:
                             os.environ[key] = value
+
+    @classmethod
+    def read_values(cls, source) -> "np.ndarray":
+        """Body of :meth:`ImgUtils.read_values`."""
+        if isinstance(source, (str, os.PathLike)):
+            values = cls._file_values(os.fspath(source))
+        elif isinstance(source, Image.Image):
+            values = cls._mode_values(source)
+        else:
+            values = cls._scaled("", np.asarray(source))
+        if values.ndim == 2:
+            values = values[..., None]
+        if values.ndim != 3 or not 1 <= values.shape[2] <= 4 or not values.size:
+            raise ValueError(
+                f"A picture is rows of pixels of 1 to 4 channels, not {values.shape}."
+            )
+        return values
+
+    @classmethod
+    def _file_values(cls, path: str) -> "np.ndarray":
+        """A file's pixels, by OpenCV where Pillow would drop some of them."""
+        if not cls.holds_light(path):
+            with cls.allow_large_images():
+                try:
+                    with Image.open(path) as im:
+                        # 16 bits a channel stored, 8 held: Pillow has no
+                        # deeper color. (BGR;16 is 5 and 6 bits a channel.)
+                        stored = im.tile[0][3] if im.tile else ""
+                        stored = str(stored[0] if isinstance(stored, tuple) and stored else stored)
+                        if im.mode.startswith("I") or ";16" not in stored or stored == "BGR;16":
+                            return cls._mode_values(im, stored)
+                except Image.UnidentifiedImageError:
+                    if os.path.splitext(path)[1].lower() not in (".tif", ".tiff"):
+                        raise  # else a TIFF of float color, perhaps
+        try:
+            import cv2
+        except ImportError as e:
+            raise ImportError(
+                f"OpenCV (cv2) is required to read {os.path.basename(path)!r} whole."
+            ) from e
+        raw = cls.cv2_read(path, cv2.IMREAD_UNCHANGED | cv2.IMREAD_ANYDEPTH)
+        if raw is None:
+            os.stat(path)  # a file that is not there says so
+            raise OSError(f"Not a picture that can be read: {path}")
+        if raw.ndim == 3 and raw.shape[2] >= 3:
+            raw = raw[..., [2, 1, 0, 3][: raw.shape[2]]]
+        return cls._scaled("", raw)
+
+    @classmethod
+    def _mode_values(cls, im: "Image.Image", stored: str = "") -> "np.ndarray":
+        """A Pillow image's pixels; *stored*: the raw mode of the file it came of."""
+        if im.mode in ("P", "PA"):
+            clear = im.mode == "PA" or "transparency" in im.info
+            im = im.convert("RGBA" if clear else "RGB")
+        elif im.mode not in ("1", "L", "LA", "RGB", "RGBA", "I", "F"):
+            im = im if im.mode.startswith("I;16") else im.convert("RGB")
+        return cls._scaled(stored if stored.startswith("I;16") else im.mode, np.asarray(im))
+
+    @classmethod
+    def _scaled(cls, mode: str, data: "np.ndarray") -> "np.ndarray":
+        """Integers as a part of their full scale (:meth:`_full_scale`), floats as they are."""
+        if data.dtype.kind not in "ui":
+            return data.astype(np.float32)  # a copy: the caller's may change
+        return data.astype(np.float32) / np.float32(cls._full_scale(mode, data))
 
     @classmethod
     def cv2_read(cls, path, flags: Optional[int] = None):

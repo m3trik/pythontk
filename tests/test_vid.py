@@ -20,6 +20,7 @@ import os
 import unittest
 import shutil
 import tempfile
+from unittest.mock import patch
 
 from pythontk import VidUtils
 
@@ -190,6 +191,18 @@ class VidTest(BaseTestCase):
         # Explicit output equal to input must also raise.
         with self.assertRaises(ValueError):
             VidUtils.compress_video(src, src)
+
+    def test_compress_video_never_overwrites_the_source_behind_another_name(self):
+        """Two names of one file (a link here, a mapped drive and its UNC path
+        alike) differ as text: the guard passed, and ffmpeg truncated its input."""
+        src = os.path.join(self.temp_dir, "linked.mov")
+        with open(src, "w") as f:
+            f.write("source bytes")
+        alias = os.path.join(self.temp_dir, "linked.mp4")
+        os.link(src, alias)
+        with patch.object(VidUtils, "resolve_ffmpeg", side_effect=AssertionError("ffmpeg was reached")):
+            with self.assertRaises(ValueError):
+                VidUtils.compress_video(src, alias)
 
     # -------------------------------------------------------------------------
     # Edge Case Tests
@@ -556,6 +569,35 @@ class ImageCuratorTest(BaseTestCase):
             sorted(names),
             "source capture was destroyed by the overwrite purge",
         )
+
+    @unittest.skipUnless(
+        __import__("importlib").util.find_spec("cv2"),
+        "cv2 not available",
+    )
+    def test_overwrite_never_purges_a_source_spelled_another_way(self) -> None:
+        """An output root relative to the working folder names the source by
+        another text, and the purge deleted the capture. Its survivors are in
+        place then: copying one onto itself was an error each."""
+        import numpy as np
+        import cv2 as _cv2
+        from pythontk import ImageCurator
+        from pythontk.img_utils import image_curator
+
+        src = os.path.join(self.temp_dir, "respelled_src")
+        os.makedirs(src)
+        for i, base in enumerate((30, 90, 150)):
+            arr = np.full((64, 64, 3), base, dtype=np.uint8)
+            arr[:: (i + 2), :] = 255
+            _cv2.imwrite(os.path.join(src, f"img_{i}.jpg"), arr)
+        before = sorted(os.listdir(src))
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(self.temp_dir)
+
+        with patch.object(image_curator.logger, "error") as failed:
+            ImageCurator().curate([src], os.curdir, suffix="")
+
+        self.assertEqual(sorted(os.listdir(src)), before)
+        failed.assert_not_called()
 
     @unittest.skipUnless(
         __import__("importlib").util.find_spec("cv2"),
@@ -1078,6 +1120,52 @@ class PrepRegressionTest(BaseTestCase):
             sorted(names),
             "source capture was destroyed by the overwrite purge",
         )
+
+    @unittest.skipUnless(
+        __import__("importlib").util.find_spec("cv2"),
+        "cv2 not available",
+    )
+    def test_no_source_of_the_batch_is_emptied_for_an_output(self) -> None:
+        """Only a source's own output folder was looked at: one that held the
+        source, or was the next source, was emptied before its images were read.
+        Added: 2026-12-23"""
+        from pythontk import ExposureEqualizer, ImageCurator
+
+        for name, run in (
+            ("equalize", ExposureEqualizer().equalize_directories),
+            ("curate", ImageCurator().curate),
+        ):
+            root = os.path.join(self.temp_dir, name)
+            held = os.path.join(root, "cap_out", "cap")
+            names = self._write_frames(held)
+            with self.subTest(name, case="the output folder holds the source"):
+                (out,) = run([held], root, suffix="_out")
+                self.assertEqual(sorted(os.listdir(held)), sorted(names))
+                self.assertTrue(set(names) <= set(os.listdir(out)))
+            first, second = (os.path.join(root, n) for n in ("a", "a_out"))
+            for folder in (first, second):
+                self._write_frames(folder)
+            with self.subTest(name, case="the output folder is another source"):
+                with self.assertRaisesRegex(ValueError, "choose another"):
+                    run([first, second], root, suffix="_out")
+                self.assertEqual(sorted(os.listdir(second)), sorted(names))
+
+    @unittest.skipUnless(
+        __import__("importlib").util.find_spec("cv2"),
+        "cv2 not available",
+    )
+    def test_equalize_never_purges_a_source_spelled_another_way(self) -> None:
+        """Mirrors ImageCuratorTest's: the purge ran before a frame was read."""
+        from pythontk import ExposureEqualizer
+
+        src = os.path.join(self.temp_dir, "respelled_cap")
+        names = self._write_frames(src)
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(self.temp_dir)
+
+        ExposureEqualizer().equalize_directories([src], os.curdir, suffix="", strength=0.5)
+
+        self.assertEqual(sorted(os.listdir(src)), sorted(names))
 
     @unittest.skipUnless(
         __import__("importlib").util.find_spec("cv2"),

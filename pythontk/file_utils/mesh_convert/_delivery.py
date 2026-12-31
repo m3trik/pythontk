@@ -40,6 +40,7 @@ class _Delivery:
         *,
         take_spans: Optional[Mapping[str, float]] = None,
         effect_offsets: Optional[Mapping[str, float]] = None,
+        own_curves: Sequence[Dict[str, Any]] = (),
         own_materials: Optional[List[Mapping[str, Any]]] = None,
         lod_heights: Any = None,
         lods: bool = True,
@@ -70,6 +71,8 @@ class _Delivery:
             effect_offsets: ``{take: seconds}`` each take's effect curves
                 shift by, where the converter's clip starts off the take's
                 start; none where each clip starts with its take.
+            own_curves: When *src* itself shows its objects
+                (``_Visibility.fbx_curves``), for those no record says it of.
             own_materials: The statements of *src*'s own materials
                 (``_FbxMaterials._read_statements``): read off *src* when
                 ``None``, and ``[]`` where the converter read them itself.
@@ -121,16 +124,19 @@ class _Delivery:
                 logger.warning("Take clips not made: %s", exc)
         # Right after the overlay (a panel's preview states its own
         # record), ahead of the passes that read it: the render
-        # effects' curves, off the record, each take's shifted to its
-        # clip's t=0, and every clip they play in a clip of the file --
-        # a write with no animation carries none, and the page plays it
-        # as one -- held to its take's end like a take's.
+        # effects' curves, off the record and the file's own keys, each
+        # take's shifted to its clip's t=0, and every clip they play in
+        # a clip of the file -- a write with no animation carries none,
+        # and the page plays it as one -- held to its take's end like a
+        # take's.
         effect_curves: Dict[str, Any] = {}
         try:
             effect_curves, made = self._mc._visibility.record_clips(
                 edit.gltf,
                 self._mc._visibility.record_curves(
-                    self._mc.glb_record(edit.gltf, SceneRecords.VISIBILITY),
+                    self._mc._visibility.with_own(
+                        self._mc.glb_record(edit.gltf, SceneRecords.VISIBILITY), own_curves
+                    ),
                     effect_offsets or {},
                 ),
             )
@@ -265,8 +271,8 @@ class _Delivery:
             )
             shadows = self._mc.apply_glb_shadows(
                 edit,
+                own_dirs=own,
                 search_dirs=[
-                    *own,
                     *shadow_dirs,
                     *self._mc.fbx_media_dirs(src),
                     *lightmap_dirs,
@@ -305,7 +311,7 @@ class _Delivery:
         # this has run, and would be reported empty and passed over as
         # the file's default clip.
         try:
-            self._mc.apply_glb_visibility(edit, curves=effect_curves)
+            self._mc._visibility.gate(edit, effect_curves, own=bool(own_curves))
         except Exception as exc:  # noqa: BLE001
             logger.warning("GLB visibility skipped: %s", exc)
         # After the gate (which makes a fading node present) and before
@@ -469,9 +475,10 @@ class _Delivery:
         try:
             if report is not None:
                 # What the scene's own record of this export keeps:
-                # the record as the file ships it (its probe drawn).
-                report["lightmap_manifest"] = SceneRecords.glb_block(
-                    edit.gltf, SceneRecords.LIGHTMAPS
+                # the record as the file ships it (its probe drawn), but for
+                # its ids, which are of that file alone.
+                report["lightmap_manifest"] = SceneRecords.LIGHTMAPS.without_ids(
+                    SceneRecords.glb_block(edit.gltf, SceneRecords.LIGHTMAPS)
                 )
             self._mc._finish_glb_handoff(edit, rendering)
         except Exception as exc:  # noqa: BLE001

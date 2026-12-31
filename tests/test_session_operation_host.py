@@ -219,6 +219,17 @@ class TestSessionOperationHost(_SessionFixture):
         starter.close()
         self.assertEqual(starter.queue.worker()["state"], "stopped")
 
+    @unittest.skipUnless(os.name == "nt", "a program is hidden on Windows alone")
+    def test_a_hidden_runners_session_is_hidden_and_never_kept_beyond_this_process(self):
+        """The session starts its instance itself, so it hides it as the runner says:
+        one that outlived its starter where no one sees it could never be closed."""
+        catalog = self.catalog(self.host(hidden=True))
+        code = "import pythontk as ptk; ptk.AppLauncher.on_hidden_desktop()"
+        outcome = catalog.run("py.python.exec", {"code": code}, apply=True)
+        self.assertEqual((outcome.result or {}).get("value"), True, outcome.error)
+        with self.assertRaisesRegex(ValueError, "hidden"):
+            SessionOperationHost(self.batch(hidden=True), self.session, "py", keep=5)
+
     def test_scenes_open_first_a_live_plan_saves_them_and_a_call_without_works_on_what_it_holds(
         self,
     ):
@@ -904,7 +915,7 @@ class TestOperationServerSessions(_SessionFixture):
             outcome = Outcome(
                 op="py.view",
                 status=status,
-                result=str(result),
+                result=result if isinstance(result, dict) else str(result),
                 error=None if status == "done" else "x",
             )
             return OperationServer._image(outcome)
@@ -916,6 +927,10 @@ class TestOperationServerSessions(_SessionFixture):
             self.assertIsNone(image(made, status="failed"))
             self.assertIsNone(image(texture))
             self.assertIsNone(image("no image"))
+            # The value code ends in (a panel's picture), never what it printed.
+            self.assertTrue(image({"value": str(made), "output": ""}))
+            for value, output in ((str(texture), ""), (3, str(made)), (None, "")):
+                self.assertIsNone(image({"value": value, "output": output}))
 
 
 if __name__ == "__main__":

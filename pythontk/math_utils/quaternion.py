@@ -15,7 +15,8 @@ angles in ONE convention, the one every consumer here shares.
 Zero-dependency and written to port: the articulated rig's web and engine
 runtimes carry ports of the same arithmetic, pinned by golden cases, so a step
 changed here is a step changed in every port. :meth:`Quaternion.decompose`
-alone takes whole clips, on numpy, and no runtime ports it.
+and :meth:`Quaternion.turning_axes` alone take whole clips, on numpy, and no
+runtime ports them.
 """
 
 import math
@@ -235,6 +236,55 @@ class Quaternion:
             flips = np.where((q[1:] * q[:-1]).sum(axis=1) < 0.0, -1.0, 1.0)
             q[1:] *= np.cumprod(flips)[:, None]
         return m[:, :3, 3].copy(), q + 0.0, scale + 0.0, float(max(leans))
+
+    @classmethod
+    def turning_axes(cls, order: str, angles: Any, within: float) -> List[int]:
+        """The axes of keyed Euler *angles* that turn: the fewest whose motion,
+        the others held at their first row, leaves every rotation within
+        *within* of its own (the largest change of a matrix entry: about
+        radians). Near gimbal lock single precision spreads the inner and outer
+        angles together, far past any threshold of one angle, while the turn
+        they make stands; held together they leave it where it was. Of the
+        sets held alike, the least spread is held.
+
+        Parameters:
+            order: Maya's rotate order of *angles*.
+            angles: ``(N, 3)`` degrees ``(x, y, z)``, one row a key.
+            within: How far a matrix entry may move and still stand: what the
+                precision the angles were read in leaves.
+
+        Returns:
+            The axes that turn, in ascending order; numpy, like :meth:`decompose`.
+        """
+        import itertools
+
+        import numpy as np
+
+        rows = np.asarray(angles, float).reshape(-1, 3)
+
+        def turned(degrees: Any) -> Any:
+            out = np.broadcast_to(np.eye(3), (len(degrees), 3, 3)).copy()
+            radians = np.radians(degrees)
+            for letter in order:  # innermost first; each later one is applied after
+                i = cls.AXES[letter]
+                j, k = (i + 1) % 3, (i + 2) % 3
+                about = np.broadcast_to(np.eye(3), (len(degrees), 3, 3)).copy()
+                about[:, j, j] = about[:, k, k] = np.cos(radians[:, i])
+                about[:, k, j] = np.sin(radians[:, i])
+                about[:, j, k] = -about[:, k, j]
+                out = about @ out
+            return out
+
+        spread = np.ptp(rows, axis=0) if len(rows) else np.zeros(3)
+        moving = [axis for axis in range(3) if spread[axis] > 0.0]
+        turns = turned(rows)
+        for size in range(len(moving), 0, -1):
+            for held in sorted(itertools.combinations(moving, size), key=lambda held: spread[list(held)].sum()):
+                still = rows.copy()
+                still[:, list(held)] = rows[0, list(held)]
+                if np.abs(turned(still) - turns).max() <= within:
+                    return [axis for axis in moving if axis not in held]
+        return moving
 
     @classmethod
     def look_rotation(

@@ -800,6 +800,7 @@ class Mapping(_MappingInternal):
                 to ask (no console: pass ``prompt=False`` to install it).
         """
         from pythontk.audio_utils.narrator import Narrator
+        from pythontk.file_utils._file_utils import FileUtils
 
         loaded = Mapping.apply_options(Mapping.load_mapping(mapping), options)
         settings = Mapping.audio_method(loaded, "narrate", base)
@@ -811,15 +812,11 @@ class Mapping(_MappingInternal):
         directory = settings["directory"]
         steps = Mapping.resolve(sheet, mapping=loaded, base=base)
         lines, recordings = {}, {}
-        inside = os.path.normcase(os.path.abspath(directory))
+        inside = os.path.abspath(directory)
 
         def narrated(path: str) -> bool:
             """Whether *path* is in the narration folder (``narration_takes/`` is not in ``narration/``)."""
-            path = os.path.normcase(os.path.abspath(path))
-            try:
-                return os.path.commonpath([path, inside]) == inside
-            except ValueError:  # another drive
-                return False
+            return FileUtils.is_under(os.path.abspath(path), inside)
 
         for step in steps:
             if not step.audio or step.audio.strip().upper() == "N/A":

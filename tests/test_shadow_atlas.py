@@ -6,7 +6,7 @@ import unittest
 
 import numpy as np
 
-from pythontk import ImgUtils, ShadowAtlas
+from pythontk import ImgUtils, ShadowAtlas, ShadowRecord
 
 
 class TestShadowAtlas(unittest.TestCase):
@@ -43,6 +43,21 @@ class TestShadowAtlas(unittest.TestCase):
             ShadowAtlas.uv_rect(pixel_rects["a"], (16, 16)), (0.5, 0.5, 0.0, 0.5)
         )
         self.assertEqual(atlas[8:16, 8:16, 3].max(), 0)  # the empty cell
+
+    def test_a_planes_stamps_state_the_size_of_its_atlas(self):
+        """Whatever the gutter was and however the cells lie."""
+        for kind in ShadowAtlas.KINDS.values():
+            for size, count, gutter in ((8, 1, 2), (16, 3, 2), (64, 6, 0), (16, 5, 3)):
+                tiles = {str(i): self._tile(size, 1 + i) for i in range(count)}
+                atlas, rects, texels = kind.pack(tiles, gutter)
+                for name in tiles:
+                    stamps = kind.packed("a.png", "b.png", rects[name], texels[name])
+                    size_of = kind.atlas_size(lambda n, d=None, s=stamps: s.get(n, d))
+                    self.assertEqual(size_of, (atlas.shape[1], atlas.shape[0]))
+
+    def test_a_blank_atlas_is_empty(self):
+        self.assertEqual(ShadowAtlas.blank((16, 8)).shape, (8, 16, 4))
+        self.assertFalse(ShadowAtlas.blank((16, 8)).any())
 
     def test_write_tile_rewrites_one_cell_only(self):
         tiles = {"a": self._tile(8, 10), "b": self._tile(8, 20)}
@@ -133,6 +148,117 @@ class TestShadowAtlas(unittest.TestCase):
     def test_empty_input_is_an_error(self):
         with self.assertRaises(ValueError):
             ShadowAtlas.pack({})
+
+
+class TestTileKinds(unittest.TestCase):
+    """The tiles a shadow plane packs and the stamps it carries them under:
+    saved data, so the names are pinned."""
+
+    STAMPS = {
+        "projected": (
+            "shadow_atlas_projected.png",
+            "silhouetteTexture",
+            "atlasTexture",
+            ("atlasScaleX", "atlasScaleY", "atlasOffsetX", "atlasOffsetY"),
+            ("atlasRow0", "atlasRow1", "atlasCol0", "atlasCol1"),
+        ),
+        "horizon": (
+            "shadow_atlas_horizon.png",
+            "horizonTexture",
+            "horizonAtlas",
+            ("horizonScaleX", "horizonScaleY", "horizonOffsetX", "horizonOffsetY"),
+            ("horizonRow0", "horizonRow1", "horizonCol0", "horizonCol1"),
+        ),
+    }
+
+    @staticmethod
+    def _read(stamps):
+        return lambda name, default=None: stamps.get(name, default)
+
+    def test_the_names_a_saved_scene_holds(self):
+        kinds = {
+            k: (t.file, t.texture, t.atlas, t.rect, t.pixels)
+            for k, t in ShadowAtlas.KINDS.items()
+        }
+        self.assertEqual(kinds, self.STAMPS)
+        self.assertEqual(tuple(kinds), ShadowRecord.RIG_TYPES)
+
+    def test_what_a_pack_stamps_is_what_a_plane_reads_back(self):
+        for kind, tile in ShadowAtlas.KINDS.items():
+            with self.subTest(kind=kind):
+                stamps = tile.packed(
+                    "C:/tex/Box_x.png",
+                    r"C:\tex\shadow_atlas_1.png",
+                    np.array([0.5, 0.5, 0.0, 0.5]),
+                    np.array([0, 32, 0, 64]),
+                )
+                self.assertEqual({type(v) for v in stamps.values()}, {str, float, int})
+                read = self._read(stamps)
+                self.assertEqual(stamps[tile.texture], "Box_x.png")
+                self.assertEqual(tile.atlas_of(read), "shadow_atlas_1.png")
+                self.assertEqual(tile.rect_of(read), [0.5, 0.5, 0.0, 0.5])
+                self.assertEqual(tile.pixels_of(read), (0, 32, 0, 64))
+                self.assertEqual(ShadowAtlas.sampled(read), {kind: "shadow_atlas_1.png"})
+
+    def test_an_images_file_is_named_for_its_rig(self):
+        shadow, horizon = ShadowAtlas.KINDS.values()
+        self.assertEqual(shadow.file_name("Box"), "Box_shadow.png")
+        self.assertEqual(horizon.file_name("Box1"), "Box1_horizon.png")
+        self.assertEqual(shadow.file_name("ns:Box/1"), "ns_Box_1_shadow.png")
+
+    def test_an_atlas_is_told_by_its_name(self):
+        shadow = ShadowAtlas.KINDS["projected"]
+        numbered = (r"C:\t\Shadow_Atlas_projected_12.PNG", "shadow_atlas_3_projected.png")
+        for name in ("shadow_atlas_projected.png", *numbered):
+            self.assertTrue(shadow.is_atlas(name), name)
+        for name in ("shadow_atlas_horizon.png", "shadow_atlas_projected_shadow.png",
+                     "shadow_atlas_projected_plane.png", "my_shadow_atlas_projected.png", "", None):
+            self.assertFalse(shadow.is_atlas(name), name)
+
+    def test_an_images_name_tells_the_stamp_it_is_read_by(self):
+        for tile in ShadowAtlas.KINDS.values():
+            own, atlas = tile.file_name("Box"), r"C:\t\%s" % tile.file
+            named = {own: tile.texture, atlas: tile.atlas, own.replace("Box", "Box_2").upper(): tile.texture}
+            self.assertEqual({name: ShadowAtlas.stamp_of(name) for name in named}, named)
+        self.assertEqual([ShadowAtlas.stamp_of(name) for name in ("Box.png", "", None)], ["", "", ""])
+
+    def test_a_packed_image_keeps_its_size(self):
+        for kind, tile in ShadowAtlas.KINDS.items():
+            with self.subTest(kind=kind):
+                stamps = tile.packed("a.png", "b.png", (1, 1, 0, 0), (0, 32, 64, 96))
+                self.assertEqual(tile.size_of(self._read(stamps)), 32)
+                self.assertIsNone(tile.size_of(self._read({**stamps, **tile.cleared()})))
+                self.assertIsNone(tile.size_of(self._read({tile.atlas: "b.png"})))
+
+    def test_a_plane_out_of_the_atlas_reads_the_whole_tile(self):
+        for kind, tile in ShadowAtlas.KINDS.items():
+            with self.subTest(kind=kind):
+                self.assertEqual(tile.rect_of(self._read({})), [1.0, 1.0, 0.0, 0.0])
+                packed = tile.packed("a.png", "b.png", (0.5, 0.5, 0.5, 0.5), (0, 1, 0, 1))
+                out = {**packed, **tile.cleared()}
+                self.assertEqual(ShadowAtlas.sampled(self._read(out)), {})
+                self.assertEqual(tile.rect_of(self._read(out)), [1.0, 1.0, 0.0, 0.0])
+                self.assertEqual(out[tile.texture], "a.png", "it keeps its own image")
+
+    def test_a_map_read_by_texel_is_never_inset(self):
+        tiles = {"a": np.full((8, 8, 4), 9, np.uint8), "b": np.full((8, 8, 4), 7, np.uint8)}
+        _, rects, _ = ShadowAtlas.KINDS["horizon"].pack(tiles)
+        self.assertEqual(rects["a"], (0.5, 1.0, 0.0, 0.0))
+        _, rects, _ = ShadowAtlas.KINDS["projected"].pack(tiles)
+        self.assertLess(rects["a"][0], 0.5)
+        _, rects, _ = ShadowAtlas.KINDS["projected"].pack(tiles, gutter=0)
+        self.assertEqual(rects["a"], (0.5, 1.0, 0.0, 0.0))
+
+    def test_a_uv_moves_from_one_rect_to_the_next(self):
+        first, second = (0.5, 0.25, 0.5, 0.75), (0.1, 0.2, 0.3, 0.4)
+        whole = (1.0, 1.0, 0.0, 0.0)
+        for corner, unit in zip(ShadowAtlas.uv_corners(first), ShadowAtlas.uv_corners(whole)):
+            self.assertEqual(ShadowAtlas.remap_uv(unit, whole, first), corner)
+            np.testing.assert_allclose(ShadowAtlas.remap_uv(corner, first, whole), unit)
+        np.testing.assert_allclose(
+            ShadowAtlas.remap_uv((1.0, 1.0), first, second), (0.4, 0.6)
+        )
+        self.assertEqual(ShadowAtlas.remap_uv((3.0, 3.0), (0, 0, 0, 0), second), (0.3, 0.4))
 
 
 if __name__ == "__main__":

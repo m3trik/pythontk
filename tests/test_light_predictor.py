@@ -8,6 +8,7 @@ import tempfile
 import unittest
 
 import numpy as np
+from PIL import Image
 
 from pythontk import ImgUtils
 from pythontk.core_utils.engines.lighting.light_layers import LightLayers, LightMix
@@ -159,6 +160,15 @@ class TestPredictor(unittest.TestCase):
         image = LightPredictor.read_bake(path)
         self.assertEqual((image.dtype, image.shape), (np.float32, (1, 1, 3)))
         np.testing.assert_allclose(image[0, 0], [2.0, 0.5, 0.25])
+
+    def test_a_bake_in_whole_numbers_reads_as_a_part_of_white(self):
+        """An 8-bit one read 255 times as bright, a 16-bit one 65,535 times."""
+        for kind, half in ((np.uint8, 128 / 255), (np.uint16, 0.5)):
+            path = os.path.join(self.root, f"{kind.__name__}.png")
+            Image.fromarray(np.full((2, 3), 128 if kind is np.uint8 else 32768, kind)).save(path)
+            image = LightPredictor.read_bake(path)
+            self.assertEqual(image.shape, (2, 3, 3))
+            np.testing.assert_allclose(image, half, atol=1e-4)
 
     def test_a_mix_ships_its_layers_lights_at_their_weight_and_tint(self):
         """What a deliverable carries for the highlights: each light layer's own

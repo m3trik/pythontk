@@ -9,6 +9,8 @@ generic script-template discovery / mode parsing / ``__KEY__`` substitution
 (``core_utils.handoff.app_handoff``). No DCC runtime required.
 """
 
+import contextlib
+from types import SimpleNamespace
 import os
 import shutil
 import sys
@@ -270,6 +272,44 @@ class TemplatesTest(unittest.TestCase):
             script_template.ScriptTemplate.template_modes(path, field="MODES"),
             ("send_to",),
         )
+
+    def test_a_script_is_a_template_a_file_or_its_own_text(self):
+        """What a caller names it by; no name and no script is no script.
+        Added: 2026-12-23 (two bridges each resolved their own)"""
+        source = script_template.ScriptTemplate.source
+        self._write("pack.lua", "ZomPack()")
+        self._write("_helper.lua", "nothing a person runs")
+        mine = self._write("mine.txt", "ZomSave()")
+        self.assertEqual(source(self.tmp, "pack", extension=".lua"), "ZomPack()")
+        self.assertEqual(source(self.tmp, script=str(mine)), "ZomSave()")
+        self.assertEqual(source(self.tmp, script=mine), "ZomSave()")
+        self.assertEqual(source(self.tmp, script="ZomQuit()\nZomQuit()"), "ZomQuit()\nZomQuit()")
+        self.assertEqual(source(self.tmp, script=""), "")
+        self.assertIsNone(source(self.tmp))
+        with self.assertRaises(FileNotFoundError) as caught:
+            source(self.tmp, "pakc", extension=".lua")
+        for said in ("pakc", str(self.tmp), "['pack']"):
+            self.assertIn(said, str(caught.exception))
+        with self.assertRaises(ValueError):
+            source(self.tmp, "pack", "ZomQuit()", ".lua")
+
+    def test_a_token_nothing_replaced_is_found_outside_a_comment(self):
+        """Added: 2026-12-23 (a misspelled setting ran as Lua's nil, and nothing said so)"""
+        unresolved = script_template.ScriptTemplate.unresolved
+        text = "a = __ITERATION__ -- __IN_CODE_STILL__\n  -- see __NOTE__\nb = __A2__ + __A2__\nc = __init__\n"
+        self.assertEqual(unresolved(text, "--"), ["A2", "IN_CODE_STILL", "ITERATION"])
+        self.assertEqual(unresolved("  # see __NOTE__\na = 4\n"), [])
+
+    def test_what_opens_a_comment_is_the_scripts_languages(self):
+        """One language's comment is another's code: Lua ends a statement with ``;`` and
+        counts with ``#``, and Python negates twice with ``--``. Added: 2026-12-23"""
+        unresolved = script_template.ScriptTemplate.unresolved
+        for line in (";ZomSet({Value=__TYPO__})", "#__TYPO__", "// __TYPO__", "# __TYPO__"):
+            self.assertEqual(unresolved(line, "--"), ["TYPO"], line)
+        for line in ("--__TYPO__", "// __TYPO__", "; __TYPO__"):
+            self.assertEqual(unresolved(line), ["TYPO"], line)
+        for mark in ("--", "//", ";", "#"):
+            self.assertEqual(unresolved(f"\t{mark} __NOTE__", mark), [], mark)
 
     def test_list_template_modes_pairs(self):
         self._write("import.py", "BRIDGE_MODES = ('send_to',)\n")
@@ -884,6 +924,69 @@ class HandoffScopeObjectsTest(unittest.TestCase):
         self.assertEqual(self._Host().export_set(), ["<selection>"])
 
 
+class HandoffPublishedTest(unittest.TestCase):
+    """``_published``: the host's bracket around a send's write."""
+
+    @staticmethod
+    @contextlib.contextmanager
+    def _bracket(steps, refuses=False):
+        if refuses:
+            raise ValueError("the store refused")
+        steps.append("open")
+        try:
+            yield SimpleNamespace(lost={})
+        finally:
+            steps.append("close")
+
+    def test_a_bracket_that_does_not_open_stops_the_send_and_says_so(self):
+        steps = []
+        with self.assertRaises(RuntimeError) as stopped:
+            with HandoffBridge()._published(self._bracket(steps, refuses=True)):
+                steps.append("write")
+        self.assertIn("nothing was sent", str(stopped.exception))
+        self.assertIn("ValueError: the store refused", str(stopped.exception))
+        self.assertIsInstance(stopped.exception.__cause__, ValueError)
+        self.assertEqual(steps, [])
+
+    def test_an_error_of_the_write_goes_on_as_raised_and_closes_the_bracket(self):
+        steps = []
+        with self.assertRaisesRegex(KeyError, "the write"):
+            with HandoffBridge()._published(self._bracket(steps)) as snapshot:
+                self.assertEqual(snapshot.lost, {})
+                raise KeyError("the write")
+        self.assertEqual(steps, ["open", "close"])
+
+    def test_a_send_that_lost_a_record_says_so_last_and_names_it(self):
+        """The file holds none of a record its scene could not state; the run
+        ended as any other did. The next send starts clean. Added: 2026-12-25"""
+        lost = {"shadows": "Scene record 'shadows' was not written: locked."}
+
+        class Bridge(HandoffBridge):
+            carriers = ("fbx",)
+
+            def _resolve_objects(self, objects):
+                return list(objects or ["x"])
+
+            def _preflight(self, objects, request):
+                return True
+
+            def _produce(self, objects, request):
+                with self._published(contextlib.nullcontext(SimpleNamespace(lost=lost))):
+                    return Payload(primary="x.fbx")
+
+            def _deliver(self, payload, request):
+                self.logger.warning("delivered")
+                return {"output": "x.fbx"}
+
+        bridge = Bridge()
+        with self.assertLogs(bridge.logger, level="WARNING") as logs:
+            result = bridge.send()
+        self.assertEqual(result["lost_records"], ["shadows"])
+        self.assertIn(lost["shadows"], logs.output[-1])
+        lost = {}
+        self.assertNotIn("lost_records", bridge.send())
+
+
 class HandoffWithoutDeliveryTest(unittest.TestCase):
     """A bridge with neither a deliverer nor a ``_deliver`` of its own refuses
     BEFORE it produces: the export is the expensive step, and paying for it
@@ -1163,6 +1266,86 @@ class RunScratchTest(unittest.TestCase):
         self.assertTrue(os.path.isdir(seen["root"]))
 
 
+class RunOutputTest(unittest.TestCase):
+    """The steps a producer that writes a folder of files takes, whatever it writes:
+    where they go, a model written and said, a sidecar written and said. Added:
+    2026-12-23 (two bridges each wrote them)."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+
+        class _B(HandoffBridge):
+            payload_prefix = "ptk_output_test"
+
+        self.bridge = _B()
+        self.bridge.logger.setLevel("INFO")
+
+    def test_a_run_writes_where_it_was_told_or_in_its_scratch(self):
+        told = HandoffRequest(extras={"output_dir": str(self.tmp / "new" / "out"), "output_name": "hero"})
+        self.assertEqual(self.bridge._run_output(told, "scene"), (str(self.tmp / "new" / "out"), "hero"))
+        self.assertTrue((self.tmp / "new" / "out").is_dir())
+        untold = HandoffRequest()
+        folder, name = self.bridge._run_output(untold, "scene")
+        self.addCleanup(shutil.rmtree, os.path.dirname(folder), True)
+        self.assertEqual((os.path.isdir(folder), name), (True, "scene"))
+        self.assertEqual(folder, self.bridge._scratch_dir(untold, "handoff"))
+        # The deliverer reads the same two off the request.
+        self.assertEqual((untold.extras["output_dir"], untold.extras["output_name"]), (folder, "scene"))
+
+    def test_a_write_is_said_and_a_failed_one_stops_the_run(self):
+        path = str(self.tmp / "a b.fbx")
+        with self.assertLogs(self.bridge.logger, "INFO") as logs:
+            self.assertTrue(self.bridge._write_model("FBX", path, lambda: Path(path).write_text("mesh")))
+        self.assertIn("Exporting FBX", logs.output[0])
+        self.assertIn("FBX written", logs.output[-1])
+        self.assertIn(self.bridge.logger.log_link(path, "open", path=path), logs.output[-1])
+
+        def broken():
+            raise RuntimeError("the plug-in is not loaded")
+
+        with self.assertLogs(self.bridge.logger, "ERROR") as logs:
+            self.assertFalse(self.bridge._write_model("FBX", path, broken))
+        self.assertIn("FBX export failed: the plug-in is not loaded", logs.output[0])
+
+    def test_a_model_is_named_in_a_sentence_and_its_count_said_once(self):
+        """Added: 2026-12-23 (four companion exports each worded the same three lines)"""
+        path = str(self.tmp / "hero_source.fbx")
+        with self.assertLogs(self.bridge.logger, "INFO") as logs:
+            self.bridge._write_model("bake source", path, lambda: None, "2 object(s)")
+            self.bridge._write_model("bake source", path, lambda: 1 / 0, "2 object(s)")
+        said = [record.getMessage() for record in logs.records]
+        self.assertEqual(said[0], "Exporting bake source (2 object(s)) ...")
+        self.assertTrue(said[1].startswith("Bake source written: <a "), said[1])
+        self.assertEqual(said[3], "Bake source export failed: division by zero")
+
+    def test_a_sidecar_is_written_and_said(self):
+        path = str(self.tmp / "hero.materials.json")
+        with self.assertLogs(self.bridge.logger, "INFO") as logs:
+            self.bridge._write_sidecar("Manifest", path, {"materials": {}})
+        self.assertEqual(Path(path).read_text(encoding="utf-8").split(), ['{', '"materials":', '{}', '}'])
+        self.assertIn("Manifest written", logs.output[0])
+        self.assertIn(path, logs.output[0])
+
+    def test_a_payload_is_the_model_written_and_the_sidecars_beside_it(self):
+        """Added: 2026-12-24 (both hosts of one bridge wrote the same steps)"""
+        request = HandoffRequest(extras={"output_dir": str(self.tmp), "output_name": "hero.v2"})
+        with self.assertLogs(self.bridge.logger, "INFO") as logs:
+            payload = self.bridge._model_payload(request, "scene", lambda path: Path(path).write_text("mesh"))
+            told = self.bridge._add_sidecar(payload, "pairs", ".pairs.json", "Pairs", {"a": "b"})
+        self.assertIs(told, payload)
+        self.assertEqual(payload.primary, str(self.tmp / "hero.v2.fbx"))
+        self.assertEqual(payload.extras, {"pairs": str(self.tmp / "hero.v2.pairs.json")})
+        self.assertEqual(sorted(os.listdir(self.tmp)), ["hero.v2.fbx", "hero.v2.pairs.json"])
+        self.assertEqual(
+            [record.getMessage().split(":")[0] for record in logs.records],
+            ["Exporting FBX ...", "FBX written", "Pairs written"],
+        )
+        with self.assertLogs(self.bridge.logger, "ERROR") as logs:
+            self.assertIsNone(self.bridge._model_payload(request, "scene", lambda path: 1 / 0))
+        self.assertIn("FBX export failed: division by zero", logs.output[0])
+
+
 class _StubSaveBridge(_StubScriptBridge):
     """A stub bridge with BOTH routes wired: detached send + blocking save_as."""
 
@@ -1256,6 +1439,21 @@ class HandoffSaveAsTest(unittest.TestCase):
         self.assertEqual(len(self.runs), 1)
         self.assertEqual(self.runs[0]["args"], ["--headless", "S.py"])
         self.assertEqual(self.runs[0]["timeout"], 42)  # from the run spec
+
+    def test_what_the_app_lost_is_said_and_returned(self):
+        run = script_launch.ScriptRunDeliverer.run
+
+        def lossy(*args, **options):
+            result = run(*args, **options)
+            result.output = "[WARNING] stub.engine.Engine: a volume was left out\n"
+            return result
+
+        script_launch.ScriptRunDeliverer.run = staticmethod(lossy)
+        br = self._bridge()
+        with self.assertLogs(br.logger, "WARNING") as logged:
+            result = br.save_as(str(self.tmp / "asset.stub"))
+        self.assertEqual(result["warnings"], ["a volume was left out"])
+        self.assertIn("a volume was left out", logged.output[0])
 
     def test_a_blocking_run_leaves_no_payload(self):
         """The target has read it when the run returns; a failed one keeps it,
@@ -2012,10 +2210,11 @@ class RigModeVocabularyTest(unittest.TestCase):
         from pythontk import RIG_MODE_PARAM, RIG_MODES
 
         self.assertEqual(RIG_MODE_PARAM, "RIG_MODE")
-        self.assertEqual(RIG_MODES, ("auto", "bake", "rig", "raw"))
+        self.assertEqual(RIG_MODES, ("rig", "bake", "raw"))
 
-    def test_auto_is_first_because_first_is_what_an_undecided_request_gets(self):
-        # Mirrors ``HandoffBridge.carriers[0]``: order is the default.
+    def test_rig_is_first_because_first_is_what_an_undecided_request_gets(self):
+        # Mirrors ``HandoffBridge.carriers[0]``: order is the default. 2026-12-20: an
+        # undecided transfer baked every rig ("auto"); a bake is the caller's choice.
         from pythontk import RIG_MODES
 
-        self.assertEqual(RIG_MODES[0], "auto")
+        self.assertEqual(RIG_MODES[0], "rig")

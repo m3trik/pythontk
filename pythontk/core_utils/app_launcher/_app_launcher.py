@@ -7,8 +7,8 @@
 ``spawn`` (a helper that runs beside this process and dies with it), plus
 ``write_batch_script``.
 Install discovery, the process environment, desktop sessions and windows, the
-process table and hidden runs are private mixins in sibling modules; every
-member resolves on this class, and
+process table, hidden runs and the performance cores are private mixins in
+sibling modules; every member resolves on this class, and
 every cross-call is spelled ``AppLauncher.<name>`` so patching the facade
 reaches it.
 """
@@ -18,6 +18,7 @@ import subprocess
 import platform
 import logging
 
+from pythontk.core_utils.app_launcher._cores import _CoresMixin
 from pythontk.core_utils.app_launcher._desktop import _DesktopMixin
 from pythontk.core_utils.app_launcher._discovery import _DiscoveryMixin
 from pythontk.core_utils.app_launcher._environment import _EnvironmentMixin
@@ -96,9 +97,24 @@ class _AppLauncherInternal(object):
             logger.warning(f"Process {proc.pid} did not exit after kill.")
 
     @staticmethod
-    def _run_captured(cmd, timeout=None, **kwargs):
-        """``subprocess.run`` with the child's output captured as text, through
-        files, not pipes: the same result and ``TimeoutExpired``.
+    def _run_child(cmd, timeout=None, **kwargs):
+        """``subprocess.run``, which keeps its child to itself, over one that has the
+        performance cores by :meth:`share_cores` where it has no window. It takes no pipe."""
+        with subprocess.Popen(cmd, **kwargs) as process:
+            try:
+                if kwargs.get("creationflags"):
+                    AppLauncher.share_cores(process.pid)
+                process.wait(timeout)
+            except BaseException:  # the timeout, and as much a Ctrl+C
+                process.kill()
+                raise
+            return subprocess.CompletedProcess(process.args, process.returncode)
+
+    @staticmethod
+    def _run_captured(cmd, run, timeout=None, **kwargs):
+        """*run* (:meth:`_run_child`, or :meth:`_run_hidden`) with the child's output
+        captured as text, through files, not pipes: the same result and
+        ``TimeoutExpired``.
 
         A helper the app started inherits its output pipes and can hold them
         open long after the app exits, and a run that captures through pipes
@@ -124,7 +140,7 @@ class _AppLauncherInternal(object):
         # Self-deleting: a helper still holding one keeps it only until it exits.
         with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
             try:
-                done = subprocess.run(cmd, stdout=out, stderr=err, timeout=timeout, **kwargs)
+                done = run(cmd, stdout=out, stderr=err, timeout=timeout, **kwargs)
             except subprocess.TimeoutExpired as error:
                 error.stdout, error.stderr = text(out, error.stdout), text(err, error.stderr)
                 raise
@@ -169,6 +185,8 @@ class _AppLauncherInternal(object):
             shell=False,
             creationflags=creationflags,
         )
+        if creationflags:
+            AppLauncher.share_cores(proc.pid)
         stream = OutputStream()
         lines: "queue.Queue[str]" = queue.Queue()
         unsubscribe = stream.subscribe(lambda _source, line: lines.put(line))
@@ -218,6 +236,7 @@ class AppLauncher(
     _DesktopMixin,
     _ProcessesMixin,
     _HiddenMixin,
+    _CoresMixin,
     _ShortcutsMixin,
 ):
     """
@@ -249,11 +268,12 @@ class AppLauncher(
                     detached worker's only record of what it did. None: it inherits
                     this process's.
         :param hidden: Windows only -- start a GUI the caller drives through its own
-                    channel (a GUI Maya's command port) on the private desktop a
+                    channel (a file queue, a port) on the private desktop a
                     hidden :meth:`run` uses: it runs as usual, but its windows can
                     take neither the user's focus nor their input, and they open
                     and save where they always do. :meth:`get_window_titles` finds
-                    them. It ends with this process, however that ends, whatever
+                    them. It gets no Qt platform that draws nowhere
+                    (:meth:`window_environ`). It ends with this process, however that ends, whatever
                     *detached* says: an app no one can see could never be closed
                     once its launcher is gone. Elsewhere a no-op (:meth:`can_hide`).
         :return: The subprocess.Popen object or None if launch failed.
@@ -279,6 +299,8 @@ class AppLauncher(
                 from pythontk.core_utils.test_sandbox import TestSandbox
 
                 env = TestSandbox.host_environ(env) or env
+            if hidden and AppLauncher.can_hide():
+                env = AppLauncher.window_environ(env)
 
             if env is not None:
                 kwargs["env"] = env
@@ -299,13 +321,15 @@ class AppLauncher(
                 return popen(cmd, **kwargs)
             os.makedirs(os.path.dirname(os.path.abspath(log)), exist_ok=True)
             with open(log, "a", encoding="utf-8") as handle:  # the child keeps its own
-                return popen(
+                process = popen(
                     cmd,
                     stdin=subprocess.DEVNULL,
                     stdout=handle,
                     stderr=subprocess.STDOUT,
                     **kwargs,
                 )
+            AppLauncher.share_cores(process.pid)  # a worker, which runs unseen
+            return process
 
         except Exception as e:
             logger.error(f"Failed to launch '{app_identifier}': {e}")
@@ -368,6 +392,8 @@ class AppLauncher(
                         (RizomUV, Marmoset Toolbag) where no one sees it: on a
                         private desktop with the user's own monitors, so the
                         windows it opens and saves stay where they always are.
+                        It gets no Qt platform that draws nowhere
+                        (:meth:`window_environ`).
                         Nothing it starts outlives the run: its exit, the
                         timeout, an error or an interrupt -- or this process
                         ending, however -- ends the whole tree. Elsewhere a
@@ -398,12 +424,14 @@ class AppLauncher(
         )
         logger.debug(f"Running (blocking{', hidden' if hidden else ''}): {AppLauncher._loggable(cmd)}")
         popen = AppLauncher._popen(hidden)
+        if hidden and AppLauncher.can_hide():
+            env = AppLauncher.window_environ(env)
         if on_output is not None:
             return AppLauncher._run_streaming(
                 cmd, cwd, timeout, env, creationflags, on_output, poll_interval, popen
             )
         hidden_run = popen is not subprocess.Popen
-        run = AppLauncher._run_hidden if hidden_run else subprocess.run
+        run = AppLauncher._run_hidden if hidden_run else AppLauncher._run_child
         if output_file:
             with open(output_file, "w", encoding="utf-8", errors="replace") as fh:
                 return run(
@@ -431,9 +459,7 @@ class AppLauncher(
             env=env,
             creationflags=creationflags,
         )
-        if hidden_run:
-            return run(cmd, capture_output=True, **captured)
-        return AppLauncher._run_captured(cmd, **captured)
+        return AppLauncher._run_captured(cmd, run, **captured)
 
     @staticmethod
     def spawn(
@@ -501,6 +527,8 @@ class AppLauncher(
         proc.bound_to_parent = bool(bind_lifetime) and AppLauncher._bind_lifetime(
             proc.pid
         )
+        if creationflags:  # last: a job that holds others takes no process that is in one
+            AppLauncher.share_cores(proc.pid)
         return proc
 
     @staticmethod

@@ -24,6 +24,7 @@ import unittest
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
+from conftest import placed
 from pythontk.file_utils.mesh_convert.export_verify import (
     ExportVerifier,
     FAIL,
@@ -2596,7 +2597,7 @@ class TestFbxDependenciesGate(_FixtureCase):
 class TestFbxRenderEffectsGate(_FixtureCase):
     """``fbx_render_effects``: every curve the ``render_effects`` record
     states plays in the FBX -- its take one the file carries, its target a
-    node (joined by name, a tie never guessed) or a material of the file.
+    node (by the id it carries) or a material of the file (by its name).
     Added: 2026-11-05; the record's own curves since version 3 (2026-12-06)."""
 
     def _rows(self, record, nodes=(), materials=(), takes=()):
@@ -2610,6 +2611,8 @@ class TestFbxRenderEffectsGate(_FixtureCase):
             materials=materials,
             takes=takes,
         )
+        if record and record.get("curves"):
+            FbxMedia.state_records(fbx, {key: json.dumps(held) for key, held in placed(channels).items()})
         report = ExportVerifier(fbx=fbx, sidecar=None).run(["check_fbx_render_effects"])
         return [(row.status, row.detail) for row in report.rows]
 
@@ -2635,13 +2638,14 @@ class TestFbxRenderEffectsGate(_FixtureCase):
         from test_fbx_media import build_carrier_fbx
 
         key = SceneRecords.VISIBILITY.key
-        own = self._record(("", "Crate", "opacity"))
+        own = self._record(("", "screen", "emission"))
         module = self._record(("", "Gone", "visibility"))
         fbx = build_carrier_fbx(
             self.path("grouped_effects.fbx"),
             {key: own},
             others={"data_export": {key: module}},
             parents={"data_export": "Module"},
+            materials=["screen"],
         )
         report = ExportVerifier(fbx=fbx, sidecar=None).run(["check_fbx_render_effects"])
         rows = [(row.status, row.detail) for row in report.rows]
@@ -2652,14 +2656,13 @@ class TestFbxRenderEffectsGate(_FixtureCase):
         rows = self._rows(record, materials=["screen"], takes=["A01"])  # a take matched ignoring case
         self.assertEqual(rows, [(PASS, "2 curve(s), each on its node or material and take")])
 
-    def test_a_namespaced_target_joins_by_its_leaf(self):
+    def test_a_namespaced_material_joins_by_its_leaf(self):
         """The record names a material as the delivery does, namespace
-        included (``ns:screen``), and a node as its host does: each joins the
-        file's by its leaf (``SceneRecords.TRANSPORT.join``)."""
-        record = self._record(("", "ns:Crate", "opacity"), ("", "ns:screen", "emission"))
+        included (``ns:screen``): it joins the file's by its leaf
+        (``NodeNames.resolve``)."""
         self.assertEqual(
-            self._rows(record, materials=["screen"]),
-            [(PASS, "2 curve(s), each on its node or material and take")],
+            self._rows(self._record(("", "ns:screen", "emission")), materials=["screen"]),
+            [(PASS, "1 curve(s), each on its node or material and take")],
         )
         self.assertEqual(
             self._rows(self._record(("", "ns:screen", "emission"))),
@@ -2677,23 +2680,22 @@ class TestFbxRenderEffectsGate(_FixtureCase):
             [(FAIL, "Crate's opacity plays in the file's one take, and the file carries 2")],
         )
 
-    def test_a_node_no_one_name_names_fails(self):
-        """Two nodes sharing the leaf ``box``: a curve naming ``box`` plays on
-        neither, never guessed; one naming ``a:box`` plays on its own. A
-        target the file lacks plays nowhere. Added: 2026-11-08"""
+    def test_a_node_no_id_points_at_fails(self):
+        """A curve plays on the node that carries its id, whatever the others are
+        called; a target the file lacks plays nowhere, and the cure is said."""
         nodes = ["a:box", "b:box"]
-        self.assertEqual(
-            self._rows(self._record(("", "box", "opacity")), nodes=nodes),
-            [(FAIL, "box's opacity names a node several nodes share: it plays nowhere")],
-        )
         self.assertEqual(
             self._rows(self._record(("", "a:box", "opacity")), nodes=nodes),
             [(PASS, "1 curve(s), each on its node or material and take")],
         )
-        self.assertEqual(
-            self._rows(self._record(("", "Gone", "visibility"))),
-            [(FAIL, "Gone's visibility names no node of the file: it plays nowhere")],
-        )
+        for name in ("Gone", "box"):
+            with self.subTest(name=name):
+                self.assertEqual(
+                    self._rows(self._record(("", name, "visibility")), nodes=nodes),
+                    [(FAIL, f"the delivery's render_effects record names {name}, which no object of the "
+                      "delivery carries the id of: export it again with the Scene Exporter; its "
+                      "visibility plays nowhere")],
+                )
 
     def test_a_record_of_no_curve_passes(self):
         self.assertEqual(

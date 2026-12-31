@@ -1970,13 +1970,7 @@ class MapOptimizer(LoggingMixin, HelpMixin):
         folder moves whole. A slot that refuses it leaves the encode in
         scratch, shipped uncached.
         """
-
-        def same(a: str, b: str) -> bool:
-            return os.path.normcase(os.path.abspath(a)) == os.path.normcase(
-                os.path.abspath(b)
-            )
-
-        if not key or not same(os.path.dirname(written), scratch_dir):
+        if not key or not FileUtils.is_same_file(os.path.dirname(written), scratch_dir):
             return written
         try:
             slot = cache.promote(key, scratch_dir)

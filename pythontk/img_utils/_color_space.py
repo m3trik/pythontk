@@ -32,6 +32,8 @@ class _ImgColorSpaceInternal:
         kelvin: float, normalize: bool = True
     ) -> Tuple[float, float, float]:
         """Body of :meth:`ImgUtils.kelvin_to_linear_rgb`."""
+        from pythontk.core_utils.color import Color
+
         temperature = max(1000.0, min(40000.0, float(kelvin))) / 100.0
 
         if temperature <= 66.0:
@@ -49,14 +51,11 @@ class _ImgColorSpaceInternal:
             blue = 138.5177312231 * math.log(temperature - 10.0) - 305.0447927307
 
         srgb = [max(0.0, min(255.0, channel)) / 255.0 for channel in (red, green, blue)]
-        # sRGB EOTF -- the fit outputs display-referred values.
-        linear = [
-            c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4 for c in srgb
-        ]
+        linear = Color.linear_from_srgb(srgb)  # the fit gives display-encoded values
         if normalize:
             peak = max(linear) or 1.0
-            linear = [c / peak for c in linear]
-        return tuple(linear)
+            linear = tuple(c / peak for c in linear)
+        return linear
 
     #: USD's blackbody table (``pxr/usd/usdLux/blackbody.cpp``, OpenUSD,
     #: Copyright 2016 Pixar, TOST 1.0: its notice and license text are in
@@ -161,11 +160,8 @@ class _ImgColorSpaceInternal:
             a = a[..., :3]
 
         a = np.clip(a, 0.0, 1.0)
-        k0 = 0.04045
-        out = np.empty_like(a, dtype=np.float32)
-        low = a <= k0
-        out[low] = a[low] / 12.92
-        out[~low] = ((a[~low] + 0.055) / 1.055) ** 2.4
+        out = np.where(a <= 0.04045, a / 12.92, ((a + 0.055) / 1.055) ** 2.4)
+        out = out.astype(np.float32, copy=False)
 
         if alpha is not None:
             out = np.concatenate([out, alpha], axis=-1)
@@ -187,11 +183,8 @@ class _ImgColorSpaceInternal:
             a = a[..., :3]
 
         a = np.clip(a, 0.0, 1.0)
-        k1 = 0.0031308
-        out = np.empty_like(a, dtype=np.float32)
-        low = a <= k1
-        out[low] = a[low] * 12.92
-        out[~low] = 1.055 * (a[~low] ** (1.0 / 2.4)) - 0.055
+        out = np.where(a <= 0.0031308, a * 12.92, 1.055 * a ** (1.0 / 2.4) - 0.055)
+        out = out.astype(np.float32, copy=False)
 
         if alpha is not None:
             out = np.concatenate([out, alpha], axis=-1)

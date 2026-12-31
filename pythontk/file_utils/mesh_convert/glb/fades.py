@@ -441,23 +441,6 @@ class _GlbFadesInternal:
                     parents.setdefault(child, index)
         return parents
 
-    @classmethod
-    def _paths(cls, gltf: Dict[str, Any]) -> List[str]:
-        """Every node's path from its root, by index (``"|grp|a:Box"``)."""
-        nodes = gltf.get("nodes") or []
-        parents = cls._parents(gltf)
-        paths: List[str] = []
-        for index in range(len(nodes)):
-            steps: List[str] = []
-            seen: Set[int] = set()
-            at: Optional[int] = index
-            while at is not None and at not in seen:
-                seen.add(at)
-                steps.append(str((nodes[at] or {}).get("name") or ""))
-                at = parents.get(at)
-            paths.append("|" + "|".join(reversed(steps)))
-        return paths
-
     @staticmethod
     def _existing_pointers(animations: Sequence[Dict[str, Any]]) -> Set[Tuple[str, str]]:
         """``(clip, pointer)`` for every pointer target a clip already animates."""
@@ -608,6 +591,7 @@ class GlbFades(_GlbFadesInternal):
         edit: Any,
         record: Dict[str, Any],
         curves: Dict[str, Dict[Tuple[str, str], Curve]],
+        nodes_of: Callable[[str], List[int]],
     ) -> Optional[Dict[str, Any]]:
         """Write every pointer channel the *record* names, per clip, from *curves*.
 
@@ -619,10 +603,9 @@ class GlbFades(_GlbFadesInternal):
                 color stops), its ``materials`` the material channels.
             curves: ``{clip name: {(target, channel): curve}}`` -- each curve
                 ``[(seconds, value, interpolation), ...]`` from the clip's t=0
-                (``MeshConvert.record_curves``), each target named as the
-                record names it. A clip of another name writes nothing. A
-                node channel joins its node by name, a tie never guessed
-                (``SceneRecords.TRANSPORT.join``).
+                (``MeshConvert.record_curves``), each target the ``key`` of
+                its entry in *record*. A clip of another name writes nothing.
+            nodes_of: The nodes such a key is, by index.
 
         Returns:
             ``{"nodes", "materials", "channels", "by_channel"}``, or ``None``
@@ -637,9 +620,7 @@ class GlbFades(_GlbFadesInternal):
         # What moves where, per target and channel, resolved BEFORE anything is
         # cloned: a curve that holds its rest in every clip costs no copy.
         missing: List[str] = []
-        tied: List[str] = []
         planned: List[Tuple[str, str, PointerChannel, Dict[str, Any], Stops]] = []
-        paths = cls._paths(gltf)
         wanted: List[Tuple[str, str, Dict[str, Any]]] = []
         for track in record.get("tracks") or ():
             if isinstance(track, dict) and track.get("node"):
@@ -670,8 +651,8 @@ class GlbFades(_GlbFadesInternal):
                         (
                             clip,
                             (
-                                (by_target or {}).get((target, "emission")),
-                                [(by_target or {}).get((target, c)) for c in TINT_CHANNELS],
+                                (by_target or {}).get((entry["key"], "emission")),
+                                [(by_target or {}).get((entry["key"], c)) for c in TINT_CHANNELS],
                             ),
                         )
                         for clip, by_target in curves.items()
@@ -682,7 +663,7 @@ class GlbFades(_GlbFadesInternal):
                 per_clip = {
                     clip: keys
                     for clip, keys in (
-                        (clip, (by_target or {}).get((target, spec.name)))
+                        (clip, (by_target or {}).get((entry["key"], spec.name)))
                         for clip, by_target in curves.items()
                     )
                     if keys and clip in clips
@@ -691,9 +672,9 @@ class GlbFades(_GlbFadesInternal):
                 continue
             roots: List[int] = []
             if kind == "node":
-                roots, status = SceneRecords.TRANSPORT.join(target, paths)
+                roots = nodes_of(entry["key"])
                 if not roots:
-                    (tied if status == "ambiguous" else missing).append(f"{target}.{spec.name}")
+                    missing.append(f"{target}.{spec.name}")
                     continue
             if kind == "material" and not cls._named(gltf, target):
                 missing.append(f"{target}.{spec.name}")
@@ -723,14 +704,6 @@ class GlbFades(_GlbFadesInternal):
                     {"curves": per_clip, "entry": entry, "roots": roots, "tinted": tinted},
                     stops,
                 )
-            )
-        if tied:
-            logger.warning(
-                "Pointer channels: %d curve(s) name a node several nodes share "
-                "(%s) -- never guessed, they play nowhere here. Give each node "
-                "its own name.",
-                len(tied),
-                ", ".join(sorted(tied)),
             )
         if missing:
             logger.warning(

@@ -131,7 +131,8 @@ class TestUnfold(JointsCase):
 
         path = self.rigid()
         moved = ptk.UsdJoints.unfold(path, {"/Prop/base": {"/Prop/shade": "arm", "/Prop/bulb": "base/arm"}})
-        self.assertEqual(moved, {"/Prop/shade": "/Prop/base/arm/shade", "/Prop/bulb": "/Prop/base/arm/bulb"})
+        joints = {"/Prop/base/base": "/Prop/base", "/Prop/base/base/arm": "/Prop/base/arm"}
+        self.assertEqual(moved, {"/Prop/shade": "/Prop/base/arm/shade", "/Prop/bulb": "/Prop/base/arm/bulb", **joints})
         self.assertEqual(
             self.shape(path),
             {
@@ -181,7 +182,8 @@ class TestUnfold(JointsCase):
         moved = ptk.UsdJoints.unfold(
             path, {"/Prop/Armature": {"/Prop/base": "base", "/Prop/Armature/lamp": "base/arm", "/Prop/notes": "base"}}
         )
-        self.assertEqual(moved, {"/Prop/base": "/Prop/base/base", "/Prop/Armature/lamp": "/Prop/base/arm/lamp"})
+        joints = {"/Prop/Armature/base": "/Prop/base", "/Prop/Armature/base/arm": "/Prop/base/arm"}
+        self.assertEqual(moved, {"/Prop/base": "/Prop/base/base", "/Prop/Armature/lamp": "/Prop/base/arm/lamp", **joints})
         self.assertEqual(
             self.shape(path),
             {
@@ -211,6 +213,7 @@ class TestUnfold(JointsCase):
         binding.CreateSkeletonRel().SetTargets(["/Prop/base"])
         stage.GetRootLayer().Save()
         self.assertEqual(ptk.UsdJoints.skinned(path), ["/Prop/base"])
+        self.assertEqual(ptk.UsdJoints.skins(path), {"/Prop/hose": "/Prop/base"})
         before = open(path).read()
         self.assertEqual(ptk.UsdJoints.unfold(path, {"/Prop/base": {"/Prop/shade": "arm"}}), {})
         self.assertEqual(open(path).read(), before)
@@ -289,6 +292,60 @@ class TestGraft(JointsCase):
         self.assertEqual([(op.GetOpName(), op.GetNumTimeSamples()) for op in clip.GetOrderedXformOps()], [("xformOp:transform:joint", 0)])
         self.assertStands(path, "/Prop/clip", {1.0: Gf.Matrix4d().SetTranslate(Gf.Vec3d(3, 4, 0))})
         self.assertEqual(lid.GetOrderedXformOps(), [], "one that stood where it stands now gets none")
+
+    def test_what_goes_together_is_bound_together(self):
+        """A mesh and the skeleton its blend shapes play on, beside another's of that name.
+        Bug (2026-12-29): the mesh was bound to the other's, or to one under no ``SkelRoot``."""
+        from pxr import Usd, UsdGeom, UsdSkel
+
+        for own in (True, False):
+            with self.subTest(its_own=own):
+                paths = {}
+                for name, held in (("side", True), ("main", own)):
+                    stage, paths[name] = self.stage(f"{name}{own}.usda")
+                    face = self.cube(stage, "/Prop/face")
+                    if held:
+                        stage.GetPrimAtPath("/Prop").SetTypeName("SkelRoot")
+                        skeleton = UsdSkel.Skeleton.Define(stage, "/Prop/face_Skeleton")
+                        UsdSkel.Animation.Define(stage, "/Prop/face_Skeleton/Animation").CreateBlendShapesAttr().Set([name])
+                        UsdSkel.BindingAPI.Apply(skeleton.GetPrim()).CreateAnimationSourceRel().SetTargets(["/Prop/face_Skeleton/Animation"])
+                        UsdSkel.BindingAPI.Apply(face.GetPrim()).CreateSkeletonRel().SetTargets(["/Prop/face_Skeleton"])
+                    stage.GetRootLayer().Save()
+                moves = {"/Prop/face": "/Prop/face_1", "/Prop/face_Skeleton": "/Prop/face_1_Skeleton"}
+                self.assertEqual(ptk.UsdJoints.graft(paths["side"], paths["main"], moves), list(moves.values()))
+                stage = Usd.Stage.Open(paths["main"])
+                face = stage.GetPrimAtPath("/Prop/face_1")
+                self.assertTrue(UsdSkel.Root.Find(face))
+                skeleton = UsdSkel.BindingAPI(face).GetInheritedSkeleton()
+                self.assertEqual(str(skeleton.GetPath()), "/Prop/face_1_Skeleton")
+                played = UsdSkel.Animation(UsdSkel.BindingAPI(skeleton).GetAnimationSource())
+                self.assertEqual(list(played.GetBlendShapesAttr().Get()), ["side"])
+                self.assertEqual(bool(stage.GetPrimAtPath("/Prop/face_Skeleton")), own, "and no copy where it stood")
+                self.assertTrue(UsdGeom.Mesh(stage.GetPrimAtPath("/Prop/face")))
+
+    def test_one_moved_from_under_another_moved_points_at_its_own(self):
+        """Bug (2026-12-29): what already pointed into the part's new place, where the other
+        had stood, was moved on with the other: its material led nowhere."""
+        from pxr import Usd, UsdShade
+
+        moves = {"/Prop/tray": "/Prop/tray_1", "/Prop/tray/cup": "/Prop/tray/cup_1"}
+        for i, order in enumerate((list(moves), list(moves)[::-1])):
+            with self.subTest(order=order):
+                source, source_path = self.stage(f"nested_side{i}.usda")
+                main, path = self.stage(f"nested_main{i}.usda")
+                self.cube(main, "/Prop/tray/cup")
+                main.GetRootLayer().Save()
+                for part in ("tray/lid", "tray/cup"):
+                    look = UsdShade.Material.Define(source, f"/Prop/{part}/look")
+                    UsdShade.MaterialBindingAPI.Apply(self.cube(source, f"/Prop/{part}").GetPrim()).Bind(look)
+                source.GetRootLayer().Save()
+                ptk.UsdJoints.graft(source_path, path, {old: moves[old] for old in order})
+                stage = Usd.Stage.Open(path)
+                worn = {}
+                for part in ("tray_1/lid", "tray_1/cup", "tray/cup_1"):
+                    prim = stage.GetPrimAtPath(f"/Prop/{part}")
+                    worn[part] = [str(t) for t in prim.GetRelationship("material:binding").GetTargets()]
+                self.assertEqual(worn, {part: [f"/Prop/{part}/look"] for part in worn})
 
 
 class TestBlendShapesAlone(JointsCase):

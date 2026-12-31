@@ -18,9 +18,9 @@ import os
 import struct
 import sys
 import unittest
-import zlib
 from unittest import mock
 
+from conftest import by_name, pointed
 from pythontk.core_utils.engines.scene_export.material_reading import MaterialReading
 from pythontk.core_utils.engines.scene_export.scene_records import SceneRecords
 from pythontk.core_utils.handoff.manifest import HandoffManifest
@@ -29,6 +29,7 @@ from pythontk.file_utils.mesh_convert._mesh_convert import MeshConvert
 from pythontk.file_utils.mesh_convert.fbx_file import FbxFile
 from pythontk.file_utils.mesh_convert.glb.reader import GlbReader
 from pythontk.file_utils.temp_artifacts import TempArtifacts
+from pythontk.img_utils._img_utils import ImgUtils
 from pythontk.math_utils.quaternion import Quaternion
 
 TICKS = 46186158000
@@ -36,18 +37,7 @@ TICKS = 46186158000
 
 def png_bytes(rgba=(255, 0, 0, 255)):
     """A valid 1x1 RGBA PNG."""
-
-    def chunk(kind, data):
-        body = kind + data
-        return struct.pack(">I", len(data)) + body + struct.pack(">I", zlib.crc32(body))
-
-    raw = b"\x00" + bytes(rgba)
-    return (
-        b"\x89PNG\r\n\x1a\n"
-        + chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 6, 0, 0, 0))
-        + chunk(b"IDAT", zlib.compress(raw))
-        + chunk(b"IEND", b"")
-    )
+    return ImgUtils.encode_png(bytes(rgba), 1, 1)
 
 
 class GltfBuilder:
@@ -255,7 +245,8 @@ class _ConvertCase(unittest.TestCase):
         scene = _gltf_scene.GltfScene(
             _gltf_scene.GltfDocument(src), texture_dir=self.temp.dir_path(), delivery=kw.get("records", False), **asked
         )
-        return dst, fbx, scene.read().sections(), report
+        read = scene.read()
+        return dst, fbx, {**read.sections(), "empties": read.empties()}, report
 
     # ------------------------------------------------------------ helpers
     @staticmethod
@@ -410,6 +401,20 @@ class Gltf2FbxTestCase(_ConvertCase):
         self.assertEqual(kinds["Marker"], "Null")
         self.assertEqual(kinds["J1"], "LimbNode")
         self.assertEqual(report["nodes"], 8)
+
+    def test_a_mesh_that_ships_no_normals_is_flat_shaded(self):
+        """glTF's rule, on a triangle a hundredth of a millimeter wide too. Added: 2026-12-23"""
+        builder = scene_builder(animated=False)
+        for primitive in builder.gltf["meshes"][0]["primitives"]:
+            del primitive["attributes"]["NORMAL"]
+        tilted = [(0, 0, 0), (1e-5, 0, 0), (0, 3e-5, 4e-5)]  # its normal: X across (0, 3, 4)
+        builder.gltf["meshes"][0]["primitives"][1]["attributes"]["POSITION"] = builder.accessor(tilted, "VEC3")
+        src = builder.write_glb(os.path.join(self.dir, "flat.glb"))
+        scene = _gltf_scene.GltfScene(_gltf_scene.GltfDocument(src), texture_dir=self.temp.dir_path()).read()
+        normals = list(next(mesh for key, mesh in scene.geometries.items() if key[0] == 0).normals)
+        for got, want in zip(normals, [0, 0, 1] * 3 + [0, -0.8, 0.6] * 3):
+            self.assertAlmostEqual(got, want, places=6)
+        self.assertEqual(len(normals), 18)
 
     def test_lengths_arrive_in_centimetres(self):
         _, fbx, _, _ = self._convert()
@@ -570,7 +575,7 @@ class Gltf2FbxTestCase(_ConvertCase):
         self.assertEqual(
             self._p70(models["Skinned"], "Lcl Translation"), [0.0, 0.0, 0.0]
         )
-        empties = {e["name"] for e in manifest.get(HandoffManifest.EMPTIES)}
+        empties = {e["name"] for e in manifest["empties"]}
         self.assertIn("Skinned_pivot", empties)
         # The bind pose holds the joints and the mesh, never the pivot.
         pose = self._objects(fbx, "Pose")[0]
@@ -955,7 +960,7 @@ class Gltf2FbxTestCase(_ConvertCase):
 
     def test_empties_are_recorded_for_the_locator_repair(self):
         _, _, manifest, _ = self._convert()
-        empties = {e["name"] for e in manifest.get(HandoffManifest.EMPTIES)}
+        empties = {e["name"] for e in manifest["empties"]}
         self.assertEqual(empties, {"Root", "Turned", "Marker"})
 
     def test_an_undecodable_ktx2_image_costs_its_texture_not_the_file(self):
@@ -1475,7 +1480,7 @@ class TestAnFbxFromAGlbStatesItsLights(_ConvertCase):
             self._p70(models["KEY"], "PostRotation")
         self.assertEqual((self._parent(fbx, "Rig_light"), self._parent(fbx, "Held")), ("Rig", "Rig"))
         self.assertEqual(self._parent(fbx, "Glow_light"), "Glow")
-        self.assertNotIn("Lamp", [e["name"] for e in manifest.get(HandoffManifest.EMPTIES) or []])
+        self.assertNotIn("Lamp", [e["name"] for e in manifest["empties"]])
 
     def test_each_light_shines_where_the_gltf_light_does(self):
         """Down its model's -Y, as every reader of the convention takes it,
@@ -1587,7 +1592,7 @@ class TestDeliveredGlb(_ConvertCase):
                 "media": {"knock.wav": hashlib.sha256(self.KNOCK).hexdigest()},
             },
             "render_effects": {
-                "version": 3,
+                "version": SceneRecords.VISIBILITY.version,
                 "tracks": [],
                 "curves": [
                     {
@@ -1599,6 +1604,8 @@ class TestDeliveredGlb(_ConvertCase):
                 ],
             },
         }
+        for index, held in pointed([(node["name"], None) for node in b.gltf["nodes"]], records).items():
+            b.gltf["nodes"][index].setdefault("extras", {})[SceneRecords.OBJECT_ID] = held
         b.gltf["nodes"].append(
             {"name": "data_export", "extras": {key: json.dumps(record) for key, record in records.items()}}
         )
@@ -1619,8 +1626,8 @@ class TestDeliveredGlb(_ConvertCase):
 
         src, records = self._delivered()
         dst, _fbx, _report = self._deliver(src)
-        held = FbxMedia.records(dst)
-        for key, record in records.items():
+        held = by_name(FbxMedia.records(dst))
+        for key, record in by_name(records).items():
             self.assertEqual(held.get(key), record, key)
         self.assertIn("materials", held)
         note = FbxMedia.note(dst)

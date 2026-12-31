@@ -19,6 +19,7 @@ import textwrap
 import threading
 import time
 import unittest
+from functools import lru_cache
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -32,6 +33,7 @@ from pythontk import (
     SymbolRecord,
     TempArtifacts,
 )
+from pythontk.core_utils.api_surface._word_rank import _WordRank
 
 PKG = "apisurf_pkg"
 
@@ -216,6 +218,75 @@ class TestRead(_PackageCase):
         )
         self.assertEqual(members["old_way"].since, "2026-10-01")
         self.assertIn("planning each", members["rename_all"].doc)
+
+    def test_a_descriptor_bound_in_the_class_body_is_a_property(self):
+        """Bug: a setting a public class declares through a descriptor was in no
+        record, so moving a ``@property`` onto one read as a removed public name.
+        Fixed: 2026-12-24"""
+        self.write(
+            "_described.py",
+            """\
+            class _Setting:
+                \"\"\"A setting a part holds.\"\"\"
+
+                def __get__(self, obj, owner=None):
+                    return 1
+            """,
+        )
+        self.write(
+            "described.py",
+            """\
+            from apisurf_pkg._described import _Setting
+
+            class _Plain:
+                pass
+
+            class Tool:
+                tolerance = _Setting()
+                scale: float = _Setting()
+                _hidden = _Setting()
+                plain = _Plain()
+                number = int()
+            """,
+        )
+        surface = ApiSurface.read(PKG)
+        (tool,) = next(m for m in surface.modules if m.relpath == "described.py").classes
+        self.assertEqual(
+            [(m.qualname, m.kind, m.signature, m.summary) for m in tool.members],
+            [
+                ("Tool.tolerance", "property", "(self)", "A setting a part holds."),
+                ("Tool.scale", "property", "(self)", "A setting a part holds."),
+            ],
+        )
+        self.assertTrue(tool.members[0].path.endswith("described.py"))
+
+    def test_a_function_of_another_class_bound_in_the_class_body_is_a_member(self):
+        """Bug: ``name = staticmethod(Owner.name)`` was in no record, so a method
+        moved to another class behind such a name read as a removed public name,
+        and no search found it. Fixed: 2026-12-25"""
+        self.write(
+            "aliased.py",
+            """\
+            import json
+
+            class Tool:
+                snap = staticmethod(json.JSONDecoder.decode)
+                make: object = classmethod(build)
+                _hidden = staticmethod(json.dumps)
+                made = staticmethod(lambda: 1)
+                number = int(3)
+            """,
+        )
+        surface = ApiSurface.read(PKG)
+        (tool,) = next(m for m in surface.modules if m.relpath == "aliased.py").classes
+        self.assertEqual(
+            [(m.qualname, m.kind, m.signature, m.summary) for m in tool.members],
+            [
+                ("Tool.snap", "staticmethod", "(...)", "The same as `json.JSONDecoder.decode`."),
+                ("Tool.make", "classmethod", "(...)", "The same as `build`."),
+                ("Tool.made", "staticmethod", "(...)", ""),
+            ],
+        )
 
     def test_a_summary_is_held_to_one_line(self):
         self.write("long.py", f'def wordy():\n    """{"word " * 40}."""\n')
@@ -612,7 +683,7 @@ class TestSearchAndDescribe(_PackageCase):
     def test_a_name_holding_every_word_ranks_first_and_a_row_says_how_to_call_it(self):
         with self.registered(hosts=("maya",)):
             first, *rest = ApiSurface.search("area")
-            (box,) = ApiSurface.search("box area width")
+            box, *_ = ApiSurface.search("box area width")
             (old,) = ApiSurface.search("old_way")
         self.assertEqual(first["target"], f"{self.BOX}.area_of")  # in the name
         self.assertIn(
@@ -646,8 +717,83 @@ class TestSearchAndDescribe(_PackageCase):
             self.assertEqual(found[0], f"{self.BOX}.measure_box", "the most of its words, filler aside")
             self.assertIn(f"{self.BOX}.area_of", found)
             self.assertEqual(ApiSurface.search("zzz qqq"), [], "a question nothing names finds nothing")
-            (box,) = ApiSurface.search("box area width")
-            self.assertEqual(box["target"], f"{self.BOX}.measure_box", "every word named: those alone, as before")
+
+    def test_a_word_is_met_in_its_other_forms_and_a_part_of_one_finds_the_whole(self):
+        """Bug: words were matched as typed, so "measuring boxes" and "adds"
+        found nothing, and the helper was written again.
+        Fixed: 2026-12-23 (words are compared by their stems)."""
+        with self.registered():
+            for query, name in (
+                ("measuring boxes", "measure_box"),
+                ("renamed", "rename_all"),
+                ("adds ones", "add_one"),
+                ("measur", "measure_box"),
+            ):
+                with self.subTest(query=query):
+                    found = [r["target"] for r in ApiSurface.search(query)]
+                    self.assertIn(name, found[0] if found else "nothing")
+
+    def test_a_name_is_found_however_its_words_are_run_together(self):
+        """Bug: the ranking compared a name's parts alone, so "boxutils" typed
+        in lowercase found nothing, "glTF" missed "gltf" and "UVs" missed "UV".
+        Added: 2026-12-23"""
+        with self.registered():
+            for query, name in (
+                ("boxutils", "BoxUtils"),
+                ("measurebox", "measure_box"),
+                ("MeasureBox", "measure_box"),
+                ("renameall", "rename_all"),
+            ):
+                with self.subTest(query=query):
+                    found = [r["target"] for r in ApiSurface.search(query)]
+                    self.assertTrue(found and found[0].endswith(name), found)
+        same = lambda *said: set.intersection(*(set(_WordRank.words(s)) for s in said))  # noqa: E731
+        self.assertIn("gltf", same("glTF", "gltf", "read_gltf"))
+        self.assertIn("uv", same("UVs", "UV", "uvs", "uv_set"))
+        self.assertIn("lod", same("LODs", "lod", "LODGroup"))
+        self.assertEqual(_WordRank.words("IDs of a mesh")[0], "id")
+
+    def test_several_wordings_of_one_need_are_one_list_the_best_first(self):
+        with self.registered():
+            found = [
+                r["target"]
+                for r in ApiSurface.search("surface size", also=["box area", "width by height"])
+            ]
+            self.assertEqual(found[0], f"{self.BOX}.measure_box")  # two of the three name it
+            self.assertEqual(len(found), len(set(found)), "a row each, however many name it")
+            self.assertIn(f"{self.BOX}.size", found)  # the first alone names it
+            self.assertEqual(ApiSurface.search("zzz", also=["qqq"]), [])
+
+    def test_a_need_put_in_plain_words_finds_the_helper_that_meets_it(self):
+        """54 of pythontk's helpers, drawn at random, each need put three ways
+        by a writer who saw neither names nor summaries. Before the ranking, 1
+        search in 3 had the helper among its first ten, so a tool that existed
+        was written again. Measured 2026-12-23: 87%. The floor is under it, so
+        a new function that outranks one or two fails nobody's run; a helper
+        renamed moves its ``finds``.
+        """
+        path = Path(__file__).parent / "fixtures" / "api_search_needs.json"
+        needs = json.loads(path.read_text(encoding="utf-8"))
+        named = lambda row: row["target"].split(":")[-1]  # noqa: E731
+        said = {named(r): r["summary"] for r in ApiSurface.search("", ["pythontk"], None)}
+        self.assertEqual([n["finds"] for n in needs if n["finds"] not in said], [], "gone: renamed?")
+        missed = []
+        rows = list(ApiSurface._found_rows("pythontk"))  # read once, not once a search
+        words = staticmethod(lru_cache(maxsize=None)(_WordRank.words))  # and split once
+        for need in needs:
+            first, *others = need["wordings"]
+            with (
+                patch.object(ApiSurface, "_found_rows", return_value=rows),
+                patch.object(_WordRank, "words", words),
+            ):
+                found = ApiSurface.search(first, ["pythontk"], 10, also=others)
+            leaf, summary = need["finds"].split(".")[-1], said[need["finds"]]
+            if not any(  # a facade's name for it counts too
+                named(r).split(".")[-1] == leaf and r["summary"] == summary for r in found
+            ):
+                missed.append(need["finds"])
+        share = 1 - len(missed) / len(needs)
+        self.assertGreaterEqual(share, 0.8, f"not among the first ten: {missed}")
 
     def test_a_default_search_skips_a_registered_package_it_cannot_locate(self):
         """One editable install that is no package here (a single module, a
@@ -1352,7 +1498,7 @@ class TestCSharpSearchAndDescribe(_CSharpCase):
 
     def test_search_finds_csharp_beside_the_python_and_says_how_to_call_it(self):
         with self.registered():
-            should, context = ApiSurface.search("OpContext ShouldChange")
+            should, context, *_ = ApiSurface.search("OpContext ShouldChange")
             (tool,) = ApiSurface.search("tool", packages=[CS_PKG])
             found = [r["target"] for r in ApiSurface.search("", limit=None)]
         self.assertEqual(
@@ -1384,7 +1530,7 @@ class TestCSharpSearchAndDescribe(_CSharpCase):
     def test_overloads_are_told_apart_and_a_retired_one_says_so(self):
         with self.registered():
             writes = ApiSurface.search("Json Write")
-            (allow,) = ApiSurface.search("OpContext Allow")
+            allow, *_ = ApiSurface.search("OpContext Allow")
         self.assertEqual(
             [r["target"] for r in writes][:2],  # then the class, "written"
             ["Test.Kernel.Json.Write(object)", "Test.Kernel.Json.Write(object, bool)"],

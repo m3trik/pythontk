@@ -10,13 +10,15 @@ before they were routed here, so these pin the behavior the hoist preserved.
 """
 
 import logging
+import math
 import unittest
 
 from pythontk import InstanceGrouping
+from pythontk.core_utils.engines.instancing.geometry_matcher import GeometryMatcherBase
 
-# ``(verts, edges, faces, pca_sig, materials, uv_signature)`` -- the
-# GeometryMatcher mesh-signature layout both DCC matchers produce.
-_A = (8, 12, 6, (1.0, 0.5, 0.25), ("m1",), ())
+# ``(verts, edges, faces, pca_sig, materials)`` -- the GeometryMatcher
+# mesh-signature layout both DCC matchers produce.
+_A = (8, 12, 6, (1.0, 0.5, 0.25), ("m1",))
 
 
 class TestMergeSimilarSignatures(unittest.TestCase):
@@ -24,18 +26,18 @@ class TestMergeSimilarSignatures(unittest.TestCase):
         signature_map = {
             _A: ["a"],
             # Same topology, PCA within the 0.1 absolute tolerance: merges.
-            (8, 12, 6, (1.05, 0.5, 0.25), ("m1",), ()): ["b"],
+            (8, 12, 6, (1.05, 0.5, 0.25), ("m1",)): ["b"],
             # Same topology, PCA 0.2 apart: stays its own bucket.
-            (8, 12, 6, (1.2, 0.5, 0.25), ("m1",), ()): ["c"],
+            (8, 12, 6, (1.2, 0.5, 0.25), ("m1",)): ["c"],
             # Different material (sig[4:]): never merges.
-            (8, 12, 6, (1.0, 0.5, 0.25), ("m2",), ()): ["d"],
+            (8, 12, 6, (1.0, 0.5, 0.25), ("m2",)): ["d"],
             # Topology differs but the PCA is near-identical (relative diff
             # < 0.005): the combine-mode merge.
-            (9, 12, 6, (1.0, 0.5, 0.2501), ("m1",), ()): ["e"],
+            (9, 12, 6, (1.0, 0.5, 0.2501), ("m1",)): ["e"],
             # No PCA on either side of a same-topology pair: only equal
             # signatures merge, so empty vs. None stay apart.
-            (8, 12, 6, (), ("m1",), ()): ["f"],
-            (8, 12, 6, None, ("m1",), ()): ["g"],
+            (8, 12, 6, (), ("m1",)): ["f"],
+            (8, 12, 6, None, ("m1",)): ["g"],
         }
         return InstanceGrouping.merge_similar_signatures(signature_map)
 
@@ -50,12 +52,12 @@ class TestMergeSimilarSignatures(unittest.TestCase):
         )
 
     def test_input_map_is_not_mutated(self):
-        signature_map = {_A: ["a"], (8, 12, 6, (1.05, 0.5, 0.25), ("m1",), ()): ["b"]}
+        signature_map = {_A: ["a"], (8, 12, 6, (1.05, 0.5, 0.25), ("m1",)): ["b"]}
         InstanceGrouping.merge_similar_signatures(signature_map)
         self.assertEqual(signature_map[_A], ["a"])
 
     def test_logs_a_cross_topology_merge_to_the_given_logger(self):
-        signature_map = {_A: ["a"], (9, 12, 6, (1.0, 0.5, 0.2501), ("m1",), ()): ["e"]}
+        signature_map = {_A: ["a"], (9, 12, 6, (1.0, 0.5, 0.2501), ("m1",)): ["e"]}
         logger = logging.getLogger("test_instance_grouping")
         with self.assertLogs(logger, level="DEBUG") as captured:
             InstanceGrouping.merge_similar_signatures(signature_map, logger=logger)
@@ -73,10 +75,14 @@ class TestSummary(unittest.TestCase):
                 "matched_groups": 0,
                 "instanced_groups": 0,
                 "instances_created": 0,
+                "shared_groups": 0,
                 "simple_groups": 0,
                 "kept_separate_groups": 0,
                 "micro_threshold": 300,
                 "details": [],
+                "left": [],
+                "apart": {},
+                "apart_combined": {},
             },
         )
 
@@ -89,11 +95,11 @@ class TestSummary(unittest.TestCase):
         summary = InstanceGrouping.default_summary(300)
         self.assertEqual(
             InstanceGrouping.format_summary(summary, 0, 300),
-            "Auto Instance: no geometrically identical meshes were found.",
+            "Auto Instance: no identical meshes were found.",
         )
         self.assertEqual(
             InstanceGrouping.format_summary(summary, 3, 300),
-            "Auto Instance: no geometrically identical meshes to instance; "
+            "Auto Instance: no identical meshes to instance; "
             "combined loose geometry into 3 mesh(es).",
         )
 
@@ -135,6 +141,41 @@ class TestSummary(unittest.TestCase):
         self.assertIn("(< 50 tris)", InstanceGrouping.format_summary(summary, 1, 300))
         del summary["micro_threshold"]
         self.assertIn("(< 300 tris)", InstanceGrouping.format_summary(summary, 1, 300))
+
+    def test_what_the_uvs_or_the_shading_alone_kept_apart_is_said(self):
+        """Numbered crates stay as they are, and the report says why.
+        Added: 2026-12-25"""
+        summary = dict(
+            InstanceGrouping.default_summary(300),
+            apart={"shading": ["a", "b"], "UVs": [f"crate{i}" for i in range(7)]},
+        )
+        self.assertEqual(
+            InstanceGrouping.format_summary(summary, 0, 300),
+            "Auto Instance: no identical meshes were found.\n"
+            "- 7 more have the shape of another mesh and other UVs (crate0, crate1, crate2, "
+            "crate3, crate4 and 2 more): with Check UVs off they could share it, and would "
+            "show its part of the texture.\n"
+            "- 2 more have the shape of another mesh and are shaded otherwise (a, b): their "
+            "normals differ by more than 8 degrees.",
+        )
+        summary["apart_combined"] = {"shading": 1}
+        self.assertIn(
+            "differ by more than 8 degrees. 1 of them was combined instead.",
+            InstanceGrouping.format_summary(summary, 1, 300),
+        )
+        least = math.degrees(math.acos(GeometryMatcherBase.CORNER_AGREEMENT_THRESHOLD))
+        self.assertEqual(round(least), 8)
+
+    def test_what_was_left_is_counted_and_named_by_reason(self):
+        """Nothing said why a copy was no instance. Fixed: 2026-12-24"""
+        left = [{"name": f"box{i}", "reason": "hidden"} for i in range(1, 8)]
+        summary = dict(InstanceGrouping.default_summary(300),
+                       left=[*left, {"name": "crate", "reason": "own shape keys"}])
+        line = ("- 8 left as they were: hidden (box1, box2, box3, box4, box5 and 2 more); "
+                "own shape keys (crate).")
+        for matched in (0, 1):
+            said = InstanceGrouping.format_summary(dict(summary, matched_groups=matched), 0, 300)
+            self.assertEqual(said.splitlines()[-1], line)
 
     def test_report_is_ascii(self):
         # Maya's script editor / Windows consoles: the DCC tests assert this.

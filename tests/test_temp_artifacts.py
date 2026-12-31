@@ -295,6 +295,19 @@ class TestRelease(TempArtifactsBase):
         self.assertEqual(ta.cleanup(), [p], "the retry never happened")
 
 
+    def test_a_path_its_caller_knows_is_held_is_left_without_a_warning(self):
+        """A windowed application that had exited held its working folder for minutes: each
+        run warned of a folder the sweep takes. It stays tracked, as any other."""
+        ta = TempArtifacts("pfx", dir=self.dir, policy="scoped")
+        p = self.touch(ta.path())
+        with mock.patch("os.remove", side_effect=OSError("held")), mock.patch.object(ta.logger, "warning") as warned:
+            self.assertEqual(ta.cleanup(quiet=True), [])
+            warned.assert_not_called()
+            self.assertEqual(ta.cleanup(), [])
+            warned.assert_called_once()
+        self.assertEqual(ta.cleanup(), [p])
+
+
 class TestScopedPolicy(TempArtifactsBase):
     def test_cleanup_removes_tracked_files(self):
         ta = TempArtifacts("pfx", dir=self.dir, policy="scoped")
@@ -579,16 +592,49 @@ class TestHeldEntries(TempArtifactsBase):
         self.assertEqual(self._present(files), [files[2]])
         self.assertTrue(ta.release(d))
 
-    def test_sweep_removes_everything_but_the_held_entry(self):
+    def _old_tree(self):
+        """A tree of :meth:`_tree`'s that nothing has written to for a month."""
         d, files = self._tree(TempArtifacts("pfx", dir=self.dir, policy="detached"))
         for parent, dirs, names in os.walk(d):
             for name in dirs + names:
                 self.age(os.path.join(parent, name), 30)
         self.age(d, 30)
+        return d, files
+
+    def test_what_a_sweep_could_not_delete_goes_with_a_later_one(self):
+        d, files = self._old_tree()
+        store = TempArtifacts("pfx", dir=self.dir, max_age_days=7)
         with self._holding(files[0]):
-            swept = TempArtifacts("pfx", dir=self.dir, max_age_days=7).sweep_stale()
-        self.assertEqual(swept, [], "reported as gone while an entry remains")
-        self.assertEqual(self._present(files), [files[0]])
+            self.assertEqual(store.sweep_stale(), [], "reported as gone while an entry remains")
+        store.sweep_stale()
+        self.assertEqual(os.listdir(self.dir), [])
+
+    @unittest.skipUnless(os.name == "nt", "only Windows refuses to move what is open")
+    def test_a_sweep_takes_nothing_of_a_folder_in_use(self):
+        """Bug: a scratch folder a program still had a file of open lost every other
+        file in it once it was old enough."""
+        d, files = self._old_tree()
+        store = TempArtifacts("pfx", dir=self.dir, max_age_days=7)
+        with open(files[1], "rb"):
+            self.assertEqual(store.sweep_stale(), [])
+            self.assertEqual(TempArtifacts.sweep_scratch(self.dir, 7), [])
+            self.assertEqual(self._present(files), files)
+        self.assertEqual(store.sweep_stale(), [d])
+        self.assertEqual(os.listdir(self.dir), [])
+
+    @unittest.skipUnless(os.name == "nt", "only Windows refuses to move what is open")
+    def test_a_folder_a_program_works_in_is_in_use(self):
+        d, files = self._old_tree()
+        code = "import sys; print('in', flush=True); sys.stdin.read()"
+        with subprocess.Popen(
+            [sys.executable, "-c", code], cwd=os.path.join(d, "a"), stdin=subprocess.PIPE, stdout=subprocess.PIPE
+        ) as program:
+            program.stdout.readline()
+            self.assertTrue(TempArtifacts.remove_unused(d))
+            self.assertEqual(self._present(files), files)
+            program.stdin.close()
+        self.assertEqual(TempArtifacts.remove_unused(d), [])
+        self.assertFalse(os.path.exists(d))
 
     def test_a_read_only_file_does_not_stop_removal(self):
         """Windows refuses to delete a read-only entry (a git object, a file
@@ -775,6 +821,64 @@ class TestCachedArtifactGet(CachedArtifactBase):
     def test_empty_name_is_rejected(self):
         with self.assertRaises(ValueError):
             CachedArtifact("", extension=".out")
+
+
+class TestCachedArtifactSize(CachedArtifactBase):
+    """A cache of large files names the most it holds: what is longest unused goes."""
+
+    def setUp(self):
+        super().setUp()
+        self.cache = CachedArtifact("ca", extension=".out", dir=self.dir, max_age_days=None, max_bytes=250)
+
+    def keep(self, key, size, unused=0.0, sidecar=0):
+        """An entry of *size* bytes, not used for that many days."""
+        made = self.touch(os.path.join(self.dir, f"made_{key}"), b"x" * size)
+        if sidecar:
+            self.touch(made + ".json", b"x" * sidecar)
+        slot = self.cache.promote(key, made, sidecars=(".json",))
+        self.age(slot, unused)
+        return slot
+
+    def test_past_the_most_it_holds_the_longest_unused_go(self):
+        first, second = self.keep("a", 100, 2), self.keep("b", 100, 3)
+        third = self.keep("c", 100)
+        self.assertEqual([os.path.isfile(p) for p in (first, second, third)], [True, False, True])
+
+    def test_one_used_again_stays(self):
+        first, second = self.keep("a", 100, 2), self.keep("b", 100, 3)
+        self.cache.touch("b")
+        self.keep("c", 100)
+        self.assertEqual([os.path.isfile(p) for p in (first, second)], [False, True])
+
+    def test_what_lies_beside_an_entry_counts_and_goes_with_it(self):
+        first = self.keep("a", 20, 2, sidecar=90)
+        self.keep("b", 150)
+        self.assertEqual([os.path.exists(p) for p in (first, first + ".json")], [False, False])
+
+    def test_the_new_one_stays_though_it_is_larger(self):
+        first, second = self.keep("a", 100, 2), self.keep("b", 900)
+        self.assertEqual([os.path.isfile(p) for p in (first, second)], [False, True])
+
+    def test_a_directory_counts_by_all_its_files(self):
+        cache = CachedArtifact("cd", directory=True, dir=self.dir, max_age_days=None, max_bytes=250)
+
+        def keep(key):
+            made = os.path.join(self.dir, f"dir_{key}")
+            os.makedirs(os.path.join(made, "in"))
+            self.touch(os.path.join(made, "in", "one"), b"x" * 200)
+            return cache.promote(key, made)
+
+        first = keep("a")
+        self.age(first, 2)
+        second = keep("b")
+        self.assertEqual([os.path.isdir(p) for p in (first, second)], [False, True])
+
+    def test_other_files_of_the_folder_stay_uncounted(self):
+        other = self.touch(os.path.join(self.dir, "other.out"), b"x" * 900)
+        self.age(other, 9)
+        first = self.keep("a", 100, 2)
+        self.keep("b", 100)
+        self.assertEqual([os.path.isfile(p) for p in (other, first)], [True, True])
 
 
 class TestRootExport(unittest.TestCase):
@@ -1114,6 +1218,84 @@ class TestRoot(TempArtifactsBase):
             root = TempArtifacts.root()
         self.assertTrue(AppLauncher._ansi_encodable(root), ascii(root))
         self.assertTrue(os.path.samefile(root, target))
+
+
+class TestLargeRoot(TempArtifactsBase):
+    """Scratch too big for the system's drive has a root of its own, kept as the other is."""
+
+    def setUp(self):
+        super().setUp()
+        self.large = os.path.join(self.dir, "roomy")
+        patched = mock.patch.dict(os.environ, {TempArtifacts.LARGE_ROOT_ENV_VAR: self.large})
+        patched.start()
+        self.addCleanup(patched.stop)
+        os.environ.pop(TempArtifacts.ROOT_ENV_VAR, None)
+
+    def _same(self, a, b):
+        self.assertEqual(os.path.realpath(a), os.path.realpath(b))
+
+    def test_a_large_store_stands_there_and_another_does_not(self):
+        self._same(TempArtifacts("big", large=True).dir, os.path.join(self.large, "big"))
+        self._same(TempArtifacts("small").dir, os.path.join(TempArtifacts.root(), "small"))
+        self.assertEqual([os.path.realpath(r) for r in TempArtifacts.roots()],
+                         [os.path.realpath(r) for r in (TempArtifacts.root(), self.large)])
+
+    def test_what_stands_there_is_scratch(self):
+        self.assertTrue(TempArtifacts.contains(TempArtifacts("big", large=True).dir_path()))
+
+    def test_a_root_named_for_everything_is_the_large_one_too(self):
+        """A test's sandbox names one root and keeps all scratch in it."""
+        sandbox = os.path.join(self.dir, "sandbox")
+        with mock.patch.dict(os.environ, {TempArtifacts.ROOT_ENV_VAR: sandbox}):
+            self._same(TempArtifacts.root(large=True), sandbox)
+            self.assertEqual(len(TempArtifacts.roots()), 1)
+
+    def test_with_none_named_or_its_drive_gone_the_ordinary_root_serves(self):
+        blocked = self.touch(os.path.join(self.dir, "a_file"))
+        for named in ("", os.path.join(blocked, "ptk")):
+            with mock.patch.dict(os.environ, {TempArtifacts.LARGE_ROOT_ENV_VAR: named}):
+                self._same(TempArtifacts.root(large=True), TempArtifacts.root())
+
+
+class TestEntries(_RootedBase):
+    def test_each_entry_is_told_with_its_size_its_newest_file_and_its_age_limit(self):
+        store = TempArtifacts("kept", max_age_days=None)
+        kept = store.dir_path()
+        os.makedirs(os.path.join(kept, "a"))
+        old, new = (self.touch(os.path.join(kept, *n), b"12345") for n in (("0.txt",), ("a", "1.txt")))
+        self.age(old, 9)
+        self.age(new, 2)
+        self.age(kept, 9)
+        self.age(os.path.join(kept, "a"), 9)
+        os.makedirs(os.path.join(self.root, "by_hand", "run"))
+        told = {os.path.basename(e.path): e for e in TempArtifacts.entries()}
+        self.assertEqual(sorted(told), sorted([os.path.basename(kept), "run"]))
+        entry = told[os.path.basename(kept)]
+        self.assertEqual((entry.size, entry.max_age_days), (10, None))
+        self.assertAlmostEqual((time.time() - entry.written) / 86400, 2, places=1)
+        self.assertEqual(told["run"].max_age_days, TempArtifacts.UNKNOWN_MAX_AGE_DAYS)
+
+    def test_named_entries_are_told_alone_and_one_that_is_gone_is_not(self):
+        store = TempArtifacts("some", max_age_days=5)
+        first, second = store.path(), store.path()
+        for path in (first, second):
+            self.touch(path, b"123")
+        told = TempArtifacts.entries([second, os.path.join(self.root, "some", "gone")])
+        self.assertEqual([(e.path, e.size, e.max_age_days) for e in told], [(second, 3, 5)])
+
+    @unittest.skipUnless(os.name == "nt", "a junction is a Windows link")
+    def test_what_a_link_in_an_entry_leads_to_is_not_counted(self):
+        import _winapi
+
+        elsewhere = os.path.join(self.root, "elsewhere.d")
+        os.makedirs(elsewhere)
+        os.makedirs(os.path.join(self.root, "links", "run"))
+        self.touch(os.path.join(elsewhere, "big.bin"), b"x" * 1000)
+        run = os.path.join(self.root, "links", "run")
+        self.touch(os.path.join(run, "own.txt"), b"12345")
+        _winapi.CreateJunction(elsewhere, os.path.join(run, "junction"))
+        told = {e.path: e.size for e in TempArtifacts.entries([run])}
+        self.assertEqual(told, {run: 5})
 
 
 class TestStoreFolders(_RootedBase):

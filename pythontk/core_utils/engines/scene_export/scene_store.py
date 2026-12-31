@@ -20,9 +20,11 @@ import logging
 import os
 import re
 from typing import (
+    TYPE_CHECKING,
     Any,
     Callable,
     Dict,
+    FrozenSet,
     Iterable,
     List,
     Mapping,
@@ -37,22 +39,21 @@ from pythontk.core_utils.engines.scene_export.scene_records import (
     SceneRecords,
     Scope,
 )
+from pythontk.core_utils.engines.scene_export._stored_entries import Carrier, Node, StoredEntries
+from pythontk.core_utils.engines.scene_export.record_ids import RecordIds
 from pythontk.core_utils.engines.scene_export.record_transfer import (
     RecordTransfer,
     TransferContext,
 )
 
+if TYPE_CHECKING:
+    from pythontk.core_utils.engines.scene_export.export_snapshot import ExportContext
+    from pythontk.file_utils.workspace import Workspace
+
 logger = logging.getLogger(__name__)
 
 #: The owners' records a store left out, each already named in a warning.
 _refused: Set[Tuple[Tuple[str, str], str]] = set()
-
-
-class StoreWriteRefused(RuntimeError):
-    """A store refused a write it cannot make without writing over another's
-    carrier (:attr:`SceneStoreBase.WriteRefused`); the message says why and
-    what fixes it. An export's commit says it once and notes it, never
-    raising (``ExportSnapshot.commit``)."""
 
 
 class SceneStoreBase:
@@ -222,20 +223,12 @@ class SceneStoreBase:
         a non-string attribute is not a channel)."""
         raise NotImplementedError
 
-    #: Raised by :meth:`write` when the scene's carrier cannot be written or
-    #: made without writing over another's (a module's carrier holding its
-    #: name, where a host's names are unique): the message says the fix.
-    WriteRefused = StoreWriteRefused
-
     @classmethod
     def write(cls, scope: Scope, key: str, text: Optional[str]) -> Optional[str]:
         """Store *text* on *key*; ``None`` clears without creating a carrier.
         Returns the carrier's name, or ``None`` when a clear had nothing to do.
-
-        Raises:
-            WriteRefused: The scene's carrier cannot be written without
-                writing over another's.
-        """
+        The carrier it makes is the scene's own, never a module's
+        (:meth:`is_scene_carrier`): one that holds the name makes room."""
         raise NotImplementedError
 
     @classmethod
@@ -249,16 +242,264 @@ class SceneStoreBase:
         cls.write(scope, key, None)
         return True
 
+    #: One deliverable carrier of a scene, as :meth:`carriers` gives it.
+    Carrier = Carrier
+
+    @classmethod
+    def carriers(cls) -> List[Carrier]:
+        """Every deliverable carrier of this scene: its own, there or not, then each
+        module's (:meth:`_module_carriers`)."""
+        return [Carrier(None, cls._carrier_id(), cls.values(Scope.DELIVERABLE)), *cls._module_carriers()]
+
+    @classmethod
+    def _module_carriers(cls) -> List[Carrier]:
+        """A hook. The deliverable carriers beside the scene's own, in the scene's
+        order: one an import left, one under a group, a referenced or linked module's
+        (default: none)."""
+        return []
+
+    @classmethod
+    def write_module(cls, node: Any, key: str, text: Optional[str]) -> None:
+        """A hook. Store *text* on *key* of a module's carrier (:attr:`Carrier.node`),
+        ``None`` clearing it: what a tool takes back of a module's node (default: a
+        store without modules has none)."""
+        raise NotImplementedError
+
+    @classmethod
+    def nodes_named(cls, names: Iterable[str], carrier: Any = None) -> Optional[Dict[str, Dict[str, str]]]:
+        """A hook. The scene's nodes *carrier* (:attr:`Carrier.node`; ``None``: the
+        scene's own) means by each of *names* (a namespace kept, no path), by that name:
+        each node's names from the scene root, ``|`` joined, and an id no other node
+        gets, whatever name it takes, while the scene is open.  A module's names are
+        those its own nodes had in its file.
+
+        Returns:
+            Optional[Dict[str, Dict[str, str]]]: ``{name: {path: id}}``, a name no
+            node has left out; ``None`` (the default) where the store cannot say: a
+            name is then its node's.
+        """
+        return None
+
+    @classmethod
+    def nodes_carrying(cls, carrier: Any = None) -> Dict[str, Dict[str, str]]:
+        """A hook. The scene's nodes that carry an id of a delivery
+        (``SceneRecords.OBJECT_ID``), which each keeps through an import and a copy of it
+        has as well, by that id as :meth:`nodes_named` gives those of a name; none that
+        stands in another module than *carrier*'s, whose own carrier speaks of it, but a
+        copy taken out of one (default: none)."""
+        return {}
+
+    @classmethod
+    def id_texts(
+        cls, nodes: Iterable[Any], keys: Iterable[str]
+    ) -> List[Tuple[str, Callable[[str], Any]]]:
+        """A hook. Each text the scene's *nodes* have under *keys* (``RecordIds.holders``),
+        with what writes another in its place, no step of the person's undo: one would
+        take back a part of them. None of a node that a reference or a library holds: it is
+        that file's to change (default: none)."""
+        return []
+
+    @staticmethod
+    def joint_ids(armature: Any) -> Dict[str, str]:
+        """``{joint path: the id its bone carries}`` of what a USD's ``Skeleton`` became in
+        a scene, *armature* its properties (``RecordIds.JOINTS``)."""
+        return RecordIds.joints(armature.get(RecordIds.JOINTS))
+
+    @classmethod
+    def nodes_with(cls, ids: Iterable[str]) -> Dict[str, List[str]]:
+        """A hook. The paths of the scene's nodes of *ids* (:meth:`nodes_named`), by
+        id, one that is gone left out: where a renamed node is now (default: none)."""
+        return {}
+
+    @classmethod
+    def places(cls, node: Any) -> List[str]:
+        """A hook. Where the scene's *node* stands (:meth:`RecordSpec.place`), an
+        instanced one's every place, as a record's maker states it and a file of this
+        host is read; none for what is not in the scene (default)."""
+        return []
+
+    @classmethod
+    def places_with(cls, ids: Iterable[str]) -> Dict[str, List[str]]:
+        """A hook. :meth:`places` of the scene's nodes of *ids* (:meth:`nodes_named`), by
+        id, one that is gone left out (default: their paths, :meth:`nodes_with`)."""
+        found = cls.nodes_with(ids).items()
+        return {uid: [RecordSpec.place(path.split("|")) for path in paths] for uid, paths in found}
+
+    @classmethod
+    def record_paths(cls, **nodes: Any) -> Dict[str, List[Any]]:
+        """What an entry states beside the names of *nodes*, each given by the field
+        that names it, a list of them by one that lists names: the :meth:`places` of
+        each, one that is ``None`` left out."""
+        places = {
+            field: [*map(cls.places, node)] if isinstance(node, list) else cls.places(node)
+            for field, node in nodes.items()
+            if node
+        }
+        return {field + RecordSpec.PATH: each for field, each in places.items() if each}
+
+    @classmethod
+    def all_loaded(cls) -> bool:
+        """A hook. Whether nothing the scene refers to is unloaded or missing, so a
+        name no node has is of a node that is gone (default: it is)."""
+        return True
+
+    #: The nodes this scene's stored entries describe, by carrier (:attr:`Carrier.id`),
+    #: record key and how an entry names each: what the session saw them to be when they
+    #: were stored or the scene was opened (:meth:`learn_nodes`).
+    _known: Dict[Optional[str], Dict[str, Dict[Node, FrozenSet[str]]]] = {}
+
+    @classmethod
+    def known_nodes(cls, spec: RecordSpec, carrier: Carrier) -> Dict[Node, FrozenSet[str]]:
+        """What the session knows of the nodes *carrier*'s *spec* means by name alone, as a
+        tool of the scene states them; a delivery's entries mean those that carry an id."""
+        return cls._known.get(carrier.id, {}).get(spec.key, {})
+
+    @classmethod
+    def _carrier_id(cls) -> Optional[str]:
+        """A hook. What tells the scene's own carrier from another that takes its name;
+        ``None`` without one, or where the store cannot say (default: the id
+        :meth:`nodes_named` gives it)."""
+        name = cls.name(Scope.DELIVERABLE)
+        return ((cls.nodes_named([name]) or {}).get(name) or {}).get(name)
+
+    @classmethod
+    def learn_nodes(
+        cls, stated: Optional[Mapping[str, Iterable[Node]]] = None, opened: bool = False
+    ) -> None:
+        """Take the nodes the stored entries name for the ones their names name now, so
+        another node that takes a name later is told apart: each name the session has
+        not seen the node of, a module's an import just brought among them, and of the
+        scene's own the ones a tool just *stated*. Run after every import and every
+        store. Of several nodes a name could mean, one another carrier's entry means is
+        that one's: a module brought in twice, each in its own group.
+
+        Parameters:
+            stated: The nodes the entries just stored name, by record key: each means
+                its node now, whatever it meant before.
+            opened: The scene was just opened: the one before it is forgotten, and a
+                name no node has, with nothing left to load, means none.
+        """
+        known, whole = {} if opened else cls._known, opened and cls.all_loaded()
+        for carrier in cls.carriers():
+            learned = dict(known.get(carrier.id, {}))
+            for spec in filter(StoredEntries.applies, SceneRecords.deliverable()):
+                again = (stated or {}).get(spec.key, ()) if carrier.node is None else ()
+                kept = {n: ids for n, ids in learned.get(spec.key, {}).items() if n not in set(again)}
+                if kept.keys() >= set(StoredEntries.named(spec, spec.stored_in(carrier.values))):
+                    continue
+                others = frozenset().union(
+                    *(ids for at, of in known.items() if at != carrier.id for ids in of.get(spec.key, {}).values())
+                )
+                learned[spec.key] = {**StoredEntries.known(cls, spec, carrier, whole, others), **kept}
+            known = {**known, carrier.id: learned}
+        cls._known = known
+
+    @classmethod
+    def note_nodes(cls, opened: bool = False, brought: Iterable[Any] = ()) -> None:
+        """:meth:`learn_nodes` once a file is in the scene, imported or *opened*, with
+        its nodes named as they stay: what every import ends with, and a host's own
+        after an open or an import a person ran. Never raises: neither fails on this.
+
+        Parameters:
+            brought: The nodes an importer of ours made: what they hold of the file's
+                ids gets a stamp of this import's own first (``RecordIds.renewed``).
+        """
+        try:
+            if brought:
+                cls._renew(brought)
+            cls.learn_nodes(opened=opened)
+        except Exception:  # noqa: BLE001 -- see above
+            logger.warning(
+                "Which nodes the scene's records mean was not noted: one renamed from here on may lose its entry.",
+                exc_info=True,
+            )
+
+    @classmethod
+    def _renew(cls, brought: Iterable[Any]) -> None:
+        """Give all the nodes *brought* in hold ids in a stamp of its own, or none of it:
+        a list and its objects say one."""
+        held, done = cls.id_texts(brought, RecordIds.holders()), []
+        try:
+            for (text, write), new in zip(held, RecordIds.renewed(text for text, _ in held)):
+                write(new)
+                done.append((text, write))
+        except Exception as error:  # noqa: BLE001 -- a locked one: what came in stays whole
+            for text, write in done:
+                write(text)
+            logger.warning(
+                "What came in keeps the ids of its file: %s. Bring that file in only once: "
+                "two of it would share them.",
+                str(error).strip(" .\n"),
+            )
+
+    @classmethod
+    def settle_nodes(cls) -> List[str]:
+        """Say in this file's records what the session knows of their nodes, for a save:
+        what tells nodes apart may end with it. Each entry names its node as the scene
+        does now, and one whose node is gone, or whose name another node took, says so
+        (``StoredEntries.saved``); none is dropped, for an undo can bring a node back.
+
+        Returns:
+            The keys of the records that changed.
+        """
+        changed, stated = [], {}
+        for spec in filter(StoredEntries.applies, SceneRecords.deliverable()):
+            bodies = StoredEntries.saved(cls, spec)
+            for node, body in bodies.items():
+                text = spec.encode(body) if body else None
+                if node is None:
+                    cls.write(spec.scope, spec.key, text)
+                    stated[spec.key] = StoredEntries.named(spec, body, standing=True)
+                else:
+                    cls.write_module(node, spec.key, text)
+            changed += [spec.key] if bodies else []
+        if changed:
+            cls.learn_nodes(stated)
+            cls._restamp()
+        return changed
+
+    @classmethod
+    def _restamp(cls) -> None:
+        """State again what the scene's own carrier holds, its note."""
+        from pythontk.core_utils.engines.scene_export.export_snapshot import ExportContext, ExportSnapshot
+
+        note = SceneRecords.HANDOFF.load(cls) or {}
+        source = (note.get("extras") or {}).get("source") or {}
+        ExportSnapshot.publish(cls, {}, ExportContext(mode=ExportContext.AUTHORING, source=source))
+
+    @classmethod
+    def unshipped(cls, ctx: "ExportContext") -> Optional[str]:
+        """What to tell the person whose selection leaves the data node out of the file
+        *ctx* writes: whose records the file does not state. ``None`` where it holds the
+        node (``ExportContext.ships_carrier``) or the scene has no record."""
+        if ctx.ships_carrier:
+            return None
+        held = [carrier.values for carrier in cls.carriers()]
+        owners = dict.fromkeys(s.owner for s in SceneRecords.deliverable() if any(map(s.text_in, held)))
+        owners.pop(SceneRecords.HANDOFF.owner, None)  # the export itself, no tool of the scene's
+        if not owners:
+            return None
+        return (
+            f"The file states nothing of what the scene's tools recorded ({', '.join(owners)}): "
+            f"the selection leaves out the data node, {cls.name(Scope.DELIVERABLE)}. Export it as well, or use "
+            "the Scene Exporter."
+        )
+
+    @classmethod
+    def described(cls, spec: RecordSpec, nodes: Iterable[str]) -> List[str]:
+        """The ones of *nodes*, by name or by path, an entry this scene stores of
+        *spec* describes, a module's too -- marked by its tool or not: what a revert
+        takes back."""
+        return StoredEntries.describing(cls, spec, nodes)
+
     @classmethod
     def migrate(cls) -> List[str]:
         """Bring this scene's records to the current keys, once: a record a
         scene stored under a key it has since been renamed from
         (:attr:`RecordSpec.renamed_from`) is moved to its key -- a value
         already under the key wins -- and a record retired whole
-        (:attr:`SceneRecords.RETIRED`) is removed; so is a carrier an import
-        left beside the scene's own holding nothing a merge would keep
-        (:meth:`_drop_leftover_carriers`). Run when a scene is opened and
-        before every export commit; a migrated scene has nothing to move.
+        (:attr:`SceneRecords.RETIRED`) is removed. Run when a scene is opened and
+        before a tool stores its record; a migrated scene has nothing to move.
 
         Returns:
             The retired keys this scene held, in the order handled.
@@ -280,90 +521,7 @@ class SceneStoreBase:
             logger.info(
                 "Scene records moved to their current keys: %s.", ", ".join(found)
             )
-        try:
-            cls._drop_leftover_carriers()
-        except Exception:  # noqa: BLE001 - the keys above are moved either way
-            logger.warning("Leftover carriers were not settled.", exc_info=True)
         return found
-
-    @classmethod
-    def _drop_leftover_carriers(cls) -> List[str]:
-        """Remove each carrier an import left beside the scene's own
-        (:meth:`_leftover_carriers`) that holds nothing anyone takes from it,
-        and name the rest.
-
-        An import that does not settle the other scene's carriers (a plain
-        file import; the Reference Manager's import merges them) leaves a copy
-        no tool reads or refreshes: only the written file carries it, and its
-        readers take it for a referenced module's, as stale as the day it
-        landed (a pre-rename ``lightmap_metadata`` and a version-1 handoff
-        failed a production assembly's verification, 2026-10-28). It goes when
-        a merge would bring nothing in (:attr:`RecordTransfer.is_empty`) and
-        a reader takes none of its records (:meth:`_records_read_from`): each
-        one the scene's own carrier shadows, or one under an old key or in a
-        version no reader reads. Removed, it changes nothing either reads.
-        One holding more -- shots, a channel no record declares, a current
-        record the scene's own lacks, a keyed weight beside its records -- is
-        the user's to merge or discard (:meth:`merge_carriers`), so it stays,
-        named. A copy the host will not remove costs the migration nothing.
-
-        Returns:
-            The names of the carriers removed.
-        """
-        dropped: List[str] = []
-        for name, (scope, carrier) in cls._leftover_carriers().items():
-            values = cls._carrier_values(carrier)
-            held = RecordTransfer.between(cls, {scope: values}).summary()
-            if scope is Scope.DELIVERABLE:
-                held += cls._records_read_from(values)
-            if any(not isinstance(v, str) for v in values.values()):
-                held.append("values beside its records")
-            if held:
-                logger.warning(
-                    "%s: a carrier an import left holds what a merge or a reader "
-                    "would keep (%s); left as it is -- merge or discard it "
-                    "(merge_carriers / discard_carriers).",
-                    name,
-                    "; ".join(held),
-                )
-                continue
-            try:
-                cls._delete_carrier(carrier)
-            except Exception:  # noqa: BLE001 - a leftover never costs the migration
-                logger.warning("%s: the leftover carrier was not removed.", name)
-                continue
-            dropped.append(name)
-        if dropped:
-            logger.info(
-                "Removed %s: carrier(s) an import left beside the scene's own, "
-                "holding no record a reader takes from them.",
-                ", ".join(dropped),
-            )
-        return dropped
-
-    @classmethod
-    def _records_read_from(cls, values: Mapping[str, Any]) -> List[str]:
-        """The records a reader of the written file takes from another
-        deliverable carrier holding *values*, by owner: each under its
-        declared key, in the version and shape a reader reads
-        (:meth:`SceneRecords.problems`, the verifier's test), that the
-        scene's own carrier does not hold -- where it does, the scene's own
-        wins. The handoff describes the carrier it rides, so it goes with the
-        rest; a transient record (:attr:`RecordSpec.transient`) rides each
-        write alone, which states the scene's own, so no reader takes another's."""
-        own = cls.channels(Scope.DELIVERABLE)
-        read: List[str] = []
-        for key, text in values.items():
-            spec = SceneRecords.by_key(key, Scope.DELIVERABLE)
-            if spec is None or spec is SceneRecords.HANDOFF or spec.transient or key in own:
-                continue
-            try:
-                payload = json.loads(text)
-            except (TypeError, ValueError):
-                continue  # no record's text: nothing a reader takes
-            if not SceneRecords.problems(spec, payload):
-                read.append(spec.owner or key)
-        return read
 
     @classmethod
     def values(cls, scope: Scope) -> Dict[str, Any]:
@@ -380,17 +538,6 @@ class SceneStoreBase:
     def channels(cls, scope: Scope) -> Dict[str, str]:
         """The non-empty STRING channels of *scope* -- what a handoff describes."""
         return {k: v for k, v in cls.values(scope).items() if isinstance(v, str) and v}
-
-    @classmethod
-    def discard_if_empty(cls, scope: Scope) -> bool:
-        """Remove *scope*'s carrier when it holds nothing at all, and say
-        whether it did -- what an export leaves that made the carrier only for
-        a record it then cleared (a transient one: every export states its
-        materials), so the scene is left as the export found it. Only ever the
-        deliverable carrier: the private one is the scene's own bookkeeping.
-        A store whose carriers are not nodes of their own has nothing to
-        remove (the default)."""
-        return False
 
     @staticmethod
     def _decode(raw: str) -> Any:
@@ -461,20 +608,35 @@ class SceneStoreBase:
         answer for the open scene, and a save hook's for the file about to be
         written (:meth:`SceneRecords.stamp_unsaved`)."""
         from pythontk.file_utils._file_utils import FileUtils
+        from pythontk.file_utils.remote_paths import RemotePaths
 
         if not scene_path:
             return ""
-        return FileUtils.portable_path(scene_path, cls.project_root_of(scene_path))
+        return FileUtils.portable_path(RemotePaths.of_run().here(scene_path), cls.project_root_of(scene_path))
 
     @classmethod
-    def written_here(cls, stamp: Optional[str]) -> bool:
+    def written_here(cls, stamp: Optional[str], in_scene: bool = False) -> bool:
         """Whether a record stamped *stamp* (:meth:`writer_stamp`) is this
         scene's own (``FileDependencies.written_here``): this file, a file
         that is gone (the scene was renamed or moved), or ``""`` while the
-        scene is still unsaved -- never a Save As copy's source, which is
-        still on disk.  ``None`` (no stamp) is nobody's."""
+        scene is still unsaved.  ``None`` (no stamp) is nobody's.
+
+        The file a Save As came from (:attr:`SceneRecords.SAVED_FROM`), once
+        gone, is read by one of two rules:
+
+        - *A file on disk* (a map, a shadow image, a sent mesh) stays that
+          scene's, which may still read it wherever it was archived.  A scene
+          renamed by a Save As and a delete looks the same from here, and pays
+          for it: its next redraw or re-bake writes new files and the old ones
+          stay, and its next Update Mesh asks once.
+        - *A record kept in the scene* (*in_scene*, a record whose
+          :attr:`RecordSpec.stamps_files` is false) is this scene's: no other
+          holds it."""
         from pythontk.file_utils.file_dependencies import FileDependencies
 
+        if stamp and not in_scene and stamp != cls.writer_stamp():
+            if stamp in SceneRecords.SAVED_FROM.load(cls, {}).values():
+                return False
         return FileDependencies.written_here(
             stamp, cls.scene_path(), cls.project_root()
         )
@@ -483,13 +645,172 @@ class SceneStoreBase:
     def project_root_of(scene_path: Optional[str]) -> Optional[str]:
         """The project *scene_path* lives in: its nearest marked ancestor, else
         its own folder (``Workspace.for_path``).  ``None`` without a path, or
-        when its folder does not exist."""
+        when its folder does not exist.  In a script run for another machine, the
+        project there of a scene it sent (``RemotePaths.project_of``)."""
         if not scene_path:
             return None
         from pythontk.file_utils.workspace import Workspace
+        from pythontk.file_utils.remote_paths import RemotePaths
 
+        paths = RemotePaths.of_run()
+        asked = paths.here(scene_path) if paths.pairs else scene_path
+        if asked != scene_path:
+            return paths.project_of(scene_path) or os.path.dirname(asked)
         workspace = Workspace.for_path(scene_path)
         return workspace.root if workspace is not None else None
+
+    # -- the project the scene's files go to ----------------------------------
+    #: Scene files opened in place of another, a scratch copy in temp:
+    #: normcased path -> that source (:meth:`set_scene_source`).
+    _scene_sources: Dict[str, str] = {}
+
+    @classmethod
+    def set_scene_source(
+        cls, scene: str, source: Optional[str] = None
+    ) -> Optional[str]:
+        """Record that the scene file *scene* stands in for the scene *source*.
+
+        A foreign scene opened as new is a scratch copy in temp
+        (``ScratchTwins``), but the work in it belongs to its source's project:
+        :meth:`scene_workspace` resolves such a scene as its source, and its
+        first save leaves temp (:meth:`twin_save_target`). Held for the session.
+
+        Parameters:
+            scene: The file opened in place of *source*.
+            source: The scene it stands in for; ``None`` forgets *scene*.
+
+        Returns:
+            The recorded source (absolute), or ``None``.
+        """
+        if not scene:
+            return None
+        key = os.path.normcase(os.path.abspath(scene))
+        if not source:
+            cls._scene_sources.pop(key, None)
+            return None
+        cls._scene_sources[key] = os.path.abspath(source)
+        cls._arm_twin_save()
+        return cls._scene_sources[key]
+
+    @classmethod
+    def scene_source(cls, scene: Optional[str] = None) -> Optional[str]:
+        """The scene the scene file *scene* (default: the open one) stands in
+        for (:meth:`set_scene_source`), or ``None``."""
+        if scene is None:
+            scene = cls.scene_path()
+        if not scene:
+            return None
+        return cls._scene_sources.get(os.path.normcase(os.path.abspath(scene)))
+
+    @classmethod
+    def twin_save_target(cls, scene: Optional[str] = None) -> Optional[str]:
+        """Where a save of the stand-in *scene* lands instead of temp, or
+        ``None`` when it saves where it is.
+
+        A scene opened in place of a source (:meth:`set_scene_source`) that
+        lives in the temp root is a scratch twin: saved as it is, real work
+        would sit in a folder the age sweep reclaims. Its first save goes to
+        the source's project scenes folder under the twin's own name
+        (``<stem>_<ext>``: what it was converted from), never over a file
+        already there.
+
+        Parameters:
+            scene: The stand-in scene file; ``None`` is the open one.
+
+        Returns:
+            The path to save to, or ``None``.
+        """
+        from pythontk.file_utils._file_utils import FileUtils
+        from pythontk.file_utils.temp_artifacts import TempArtifacts
+        from pythontk.file_utils.workspace import Workspace
+
+        if scene is None:
+            scene = cls.scene_path()
+        source = cls.scene_source(scene) if scene else None
+        if not source or not TempArtifacts.contains(scene):
+            return None
+        workspace = Workspace.for_scene(source, session_root=cls._session_root())
+        if workspace is None:
+            return None
+        folder = workspace.scene_dir
+        stem, ext = os.path.splitext(os.path.basename(scene))
+        try:
+            taken = os.listdir(folder)
+        except OSError:
+            taken = []
+        return FileUtils.unique_path(folder, stem, ext, claims=taken)
+
+    @classmethod
+    def scene_workspace(cls) -> Optional["Workspace"]:
+        """The project the open scene's files belong to, or ``None`` without one.
+
+        ``Workspace.for_scene``, one rule for every host: the scene file's
+        nearest marked ancestor, else the session's project when it holds the
+        scene, else the scene's folder; while the scene is unsaved, the
+        session's project. A scene opened in place of another
+        (:meth:`scene_source`) is resolved as its source. Where every permanent
+        file a tool writes for this scene resolves its folder
+        (``.cache_dir(kind)``, ``.source_images_dir``, ``.images_dir()``), and
+        the boundary a tool keeps when it writes, renames or retires files: a
+        folder two projects share is the other one's too. Unlike
+        :meth:`project_root`, which the path records are spelled from, the
+        session's project counts.
+        """
+        from pythontk.file_utils.workspace import Workspace
+
+        scene = cls.scene_path()
+        return Workspace.for_scene(
+            cls.scene_source(scene) or scene, session_root=cls._session_root()
+        )
+
+    @classmethod
+    def scene_project_root(cls) -> Optional[str]:
+        """The root of :meth:`scene_workspace`, or ``None`` without a project."""
+        workspace = cls.scene_workspace()
+        return workspace.root if workspace is not None else None
+
+    @classmethod
+    def scene_source_images_dir(cls, subfolder: str = "", create: bool = False) -> str:
+        """Where a tool's generated maps for the open scene go by default.
+
+        The scene project's texture folder (its ``sourceImages`` rule,
+        ``Workspace.source_images_dir``) plus *subfolder*, one per output kind
+        (``"baked"``, ``"uv_transfer"``): the same folder in every host.
+
+        Parameters:
+            subfolder: A folder under the texture folder; ``""`` for the
+                folder itself.
+            create: Create the folder.
+
+        Returns:
+            The folder (absolute), or ``""`` when the scene has no project.
+        """
+        workspace = cls.scene_workspace()
+        if workspace is None:
+            return ""
+        folder = os.path.normpath(os.path.join(workspace.source_images_dir, subfolder))
+        if create:
+            os.makedirs(folder, exist_ok=True)
+        return folder
+
+    @classmethod
+    def _session_root(cls) -> Optional[str]:
+        """A hook. The project the host's session has set, when it is a folder
+        (default: none)."""
+        return None
+
+    @classmethod
+    def _arm_twin_save(cls) -> None:
+        """A hook. See that a stand-in's save goes to :meth:`twin_save_target`
+        (default: a store that saves nothing has nothing to catch)."""
+
+    @classmethod
+    def ensure_path_rebase(cls) -> bool:
+        """A hook. See that every save of the scene re-spells its path records
+        (:meth:`rebase_paths`) and runs the hooks of the files that wait for one
+        (``PendingFiles.saving``); whether it will (default: a store that saves
+        nothing has nothing to watch)."""
+        return False
 
     @classmethod
     def rebase_paths(cls, old_base: Optional[str], new_base: Optional[str]) -> int:
@@ -523,7 +844,8 @@ class SceneStoreBase:
         from where IT lives; on the scene's *first_save* every ``""`` writer
         stamp is given *target*'s (:meth:`SceneRecords.stamp_unsaved`); on a
         save of the open scene (*saved_from*) every stamp naming a scene file
-        that is gone is given that scene's (:meth:`SceneRecords.adopt_gone_stamps`).
+        that is gone is given that scene's (:meth:`SceneRecords.adopt_gone_stamps`),
+        and a Save As notes the file it leaves (:meth:`SceneRecords.note_saved_from`).
         What both DCCs' save hooks call; a write that leaves the open scene
         where it was -- a copy, an autosave, a failed save -- hands the
         returned snapshot to :meth:`restore_path_records` afterwards.
@@ -561,6 +883,8 @@ class SceneStoreBase:
             if heir_base != base:
                 stamp = FileUtils.rebase_portable_path(stamp, heir_base, base)
             SceneRecords.adopt_gone_stamps(cls, stamp, base)
+            left = stamp if heir == saved_from else ""
+            SceneRecords.note_saved_from(cls, left, cls.writer_stamp_of(target))
         return snapshot
 
     @classmethod
@@ -758,12 +1082,14 @@ class SceneStoreBase:
         manifest: Optional[Mapping[str, Any]],
         resolve: Optional[Callable[[str], Optional[str]]] = None,
         source: str = "",
+        place: bool = False,
         **adapters: Any,
     ) -> "TransferContext":
         """Land a hand-off manifest's records in this scene
         (:meth:`RecordTransfer.receive`): each to its owner's ``transfer_in``,
         else merged by its rule.  *resolve* maps the carrier's spelling to the
-        imported object; *adapters* are what an owner asks for by name
+        imported object; *place* says this scene takes the sent one's place
+        (:attr:`TransferContext.place`); *adapters* are what an owner asks for by name
         (``converted``, ``frame_offset``, ``stand_in``).  Best-effort per record: the
         returned context's notes are the report, each logged as well."""
         ctx = TransferContext(
@@ -771,6 +1097,7 @@ class SceneStoreBase:
             source=source,
             adapters=adapters,
             path_base=cls.project_root(),
+            place=place,
         )
         cls.flush_owners()
         RecordTransfer.receive(manifest or {}, cls, ctx, cls.owners())
@@ -825,15 +1152,16 @@ class SceneStoreBase:
         """Merge another scene's *carriers* -- an imported reference's, made
         local -- into this scene's, then remove them.
 
-        Each record merges by its declared rule (:meth:`RecordTransfer.apply`);
+        Each record merges by its declared rule (:meth:`RecordTransfer.apply`),
+        what it states of its nodes joining what this scene's own does
+        (``StoredEntries.joined``);
         what a carrier holds beside its records (a keyed attribute) moves to
         this scene's carrier (:meth:`_carry_attributes`); every owner
         (:attr:`OWNERS`) carries over what sits beside its record.  Then the
-        carriers go, so nothing is left holding records no tool reads, and
-        the deliverables they held are produced again from the merged scene
-        (:meth:`_rederive`).  A carrier holding a record that did not merge
-        (``TransferContext.failed``) stays, holding those alone
-        (:meth:`_keep_unmerged`).  A carrier that IS this scene's own (the
+        carriers go, so nothing is left holding records no tool reads; a
+        deliverable computed from the scene is each write's to state.  A carrier
+        holding a record that did not merge (``TransferContext.failed``) stays,
+        holding those alone (:meth:`_keep_unmerged`).  A carrier that IS this scene's own (the
         import adopted it: this scene had none) is left alone.  The importer
         calls :meth:`flush_owners` before the other scene's nodes land.
 
@@ -874,8 +1202,7 @@ class SceneStoreBase:
     ) -> "TransferContext":
         """Remove another scene's *carriers* without merging their records --
         the answer "don't merge" to :meth:`merge_plan`'s question.  Owners
-        remove what sat beside the dropped records, and the deliverables the
-        carriers held are produced again, as a merge does.  Unlike a merge,
+        remove what sat beside the dropped records.  Unlike a merge,
         a carrier the import adopted as this scene's own goes too: it was
         adopted only because this scene had none.  As for a merge, the
         importer calls :meth:`flush_owners` before the other scene's nodes
@@ -919,6 +1246,7 @@ class SceneStoreBase:
         with cls._crossing():
             if keep:
                 plan.apply(cls, ctx)
+                cls._join_entries(live.get(Scope.DELIVERABLE), ctx)
                 for scope, carrier in live.items():
                     cls._carry_attributes(carrier, scope, ctx)
             elif not plan.is_empty:
@@ -942,12 +1270,24 @@ class SceneStoreBase:
                     cls._keep_unmerged(carrier, scope, unmerged, ctx)
                 else:
                     cls._delete_carrier(carrier)
-            # From what the scene keeps: while the other carriers stood, one a
-            # discard adopted as the scene's own still held the dropped records.
-            if plan.rederive:
-                cls._rederive(plan.rederive, ctx)
+            if Scope.DELIVERABLE in live:
+                cls._restamp()
         cls._log_notes(ctx)
         return ctx
+
+    @classmethod
+    def _join_entries(cls, carrier: Any, ctx: "TransferContext") -> None:
+        """Bring what another scene's *carrier* states of its nodes
+        (``StoredEntries.joined``) into this scene's own records, by the names the
+        import gave them."""
+        values = cls._carrier_values(carrier) if carrier is not None else {}
+        for spec in filter(StoredEntries.applies, SceneRecords.deliverable()):
+            other = spec.stored_in(values)
+            if not spec.is_current(other):
+                continue
+            body = StoredEntries.joined(cls, spec, StoredEntries.renamed(spec, other, ctx.spell))
+            if body is not None:
+                cls.write(spec.scope, spec.key, spec.encode(body))
 
     @classmethod
     def _keep_unmerged(
@@ -984,23 +1324,15 @@ class SceneStoreBase:
     # -- the DCC's half of a crossing: override what its carriers need --------
     @classmethod
     def _live_carriers(cls, carriers: Mapping[Any, Any]) -> Dict[Scope, Any]:
-        """*carriers* that still exist, by scope (default: every one given)."""
+        """A hook. *carriers* that still exist, by scope (default: every one given)."""
         return {Scope(s): c for s, c in (carriers or {}).items() if c is not None}
 
     @classmethod
     def _foreign_carriers(cls, carriers: Mapping[Any, Any]) -> Dict[Scope, Any]:
-        """:meth:`_live_carriers` less any that is this scene's own carrier of
+        """A hook. :meth:`_live_carriers` less any that is this scene's own carrier of
         its scope -- one an import adopted because the scene had none
         (default: none is)."""
         return cls._live_carriers(carriers)
-
-    @classmethod
-    def _leftover_carriers(cls) -> Dict[str, Tuple[Scope, Any]]:
-        """The carriers this scene holds beside its own that no reference or
-        library owns -- what an import left unsettled -- as ``{name: (scope,
-        carrier)}`` (default: none; a store whose carriers are not nodes of
-        their own makes no copies)."""
-        return {}
 
     @classmethod
     def _carrier_values(cls, carrier: Any) -> Dict[str, Any]:
@@ -1013,11 +1345,6 @@ class SceneStoreBase:
         """Move what *carrier* holds beside its records -- a keyed attribute
         and its curve -- to this scene's carrier of *scope* (default:
         nothing to move)."""
-
-    @classmethod
-    def _rederive(cls, specs: List[RecordSpec], ctx) -> None:
-        """Produce the deliverables *specs* again from the merged scene
-        (default: a store without producers has none to run)."""
 
     @classmethod
     def _delete_carrier(cls, carrier: Any) -> None:
@@ -1033,6 +1360,22 @@ class SceneStoreBase:
 
     @classmethod
     def _crossing(cls):
-        """The context a settle runs in -- the DCC's one undo step (default:
+        """A hook. The context a settle runs in -- the DCC's one undo step (default:
         none)."""
         return contextlib.nullcontext()
+
+
+class _NoRecords(SceneStoreBase):
+    """The store of no scene: it holds nothing and keeps nothing."""
+
+    @classmethod
+    def read(cls, scope: Scope, key: str) -> Optional[str]:
+        return None
+
+    @classmethod
+    def write(cls, scope: Scope, key: str, text: Optional[str]) -> Optional[str]:
+        return None
+
+    @classmethod
+    def values(cls, scope: Scope) -> Dict[str, Any]:
+        return {}

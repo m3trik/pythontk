@@ -63,6 +63,7 @@ from typing import (
     Dict,
     List,
     Mapping,
+    NamedTuple,
     Optional,
     Protocol,
     Sequence,
@@ -91,6 +92,10 @@ class SceneFiles(Protocol):
     ``modified()`` and ``unsaved()`` see the edit. It is called before a live
     run that keeps no journal (code: a save the code makes clears the mark)
     and after one whose journal names a change.
+    One that can find a scene's files where another machine has them has
+    ``moved(pairs) -> None``: called before ``open`` on a scene brought from
+    one (:class:`~pythontk.RemoteOperationHost`), with each folder as the
+    scene names it and as it is here.
     """
 
     def open(self, paths: Sequence[str]) -> None:
@@ -104,6 +109,18 @@ class SceneFiles(Protocol):
 
     def close(self) -> None:
         """Release the application before the process exits."""
+
+
+class RemoteProject(NamedTuple):
+    """What a call's scenes need on another machine, as their application says it (:class:`BatchOperationHost`'s
+    *project*): for one that opens a whole project folder, an engine's editor."""
+
+    root: str  #: The project's folder, sent whole.
+    skip: Sequence[str] = ()  #: What the application makes again by itself (a cache): it never travels.
+    stays: Sequence[str] = ()  #: What is sent and, changed there, not brought back.
+    #: ``{folder here: its place in the project there}``: what the project reads from outside itself.
+    beside: Mapping[str, str] = {}
+    release: str = ""  #: The application's release the project names: ``{release}`` in the machine's program path.
 
 
 class PureSceneFiles:
@@ -156,6 +173,10 @@ class _RunFolderInternal:
     #: Dropped in the run folder to stop the run at its next checkpoint.
     CANCEL_FILE = "cancel"
 
+    #: Beside the request when its scenes came from another machine:
+    #: ``[[folder there, folder here], ...]``, for ``SceneFiles.moved``.
+    MOVED_FILE = "moved.json"
+
     #: Held in the run folder while the instance saves its scenes (it names
     #: them): the grace period never kills a save.
     SAVING_FILE = "saving"
@@ -163,9 +184,11 @@ class _RunFolderInternal:
     @staticmethod
     def _write(path: Path, text: str) -> None:
         """Write *text* whole or not at all: a reader never sees half a document."""
+        from pythontk.file_utils._file_utils import FileUtils
+
         part = path.with_name(path.name + ".part")
         part.write_text(text, encoding="utf-8")
-        os.replace(part, path)
+        FileUtils.replace_file(str(part), str(path))
 
     @staticmethod
     def _key(path: str) -> str:
@@ -274,13 +297,16 @@ class _RunFolderInternal:
 
     @staticmethod
     def _finish(files: Optional[SceneFiles]) -> None:
-        """In the instance: release the application before the process exits."""
-        if files is None:
-            return
+        """In the instance: release the application before the process exits, and leave
+        the run folder: Windows holds an ended application, and its working directory
+        with it, for as long as one of its threads is stuck."""
         try:
-            files.close()
+            if files is not None:
+                files.close()
         except Exception as exc:
             print(f"closing the scenes failed: {exc}", file=sys.stderr, flush=True)
+        with contextlib.suppress(OSError):
+            os.chdir(os.path.expanduser("~"))
 
     @classmethod
     def _answer(
@@ -421,6 +447,9 @@ class _RunFolderInternal:
             )
         try:
             stamps = cls._stamps(request.scenes)
+            moved = run / cls.MOVED_FILE
+            if moved.is_file() and hasattr(files, "moved"):
+                files.moved(json.loads(moved.read_text(encoding="utf-8")))
             files.open(list(request.scenes))
         except Exception as exc:
             return Outcome.refused(
@@ -613,8 +642,9 @@ class _BatchOperationHostInternal(_RunFolderInternal):
         scope: Optional[CancelScope],
         on_progress: Optional[Callable[[float, str], None]],
     ) -> Callable[[Optional[str]], bool]:
-        """The launch's ``on_output``: progress markers to *on_progress*, and a
-        cancel of *scope* to the cancel file. It stops the instance only when
+        """The launch's ``on_output``: progress markers to *on_progress*, any other
+        line to the host's own ``on_output``, and a cancel of *scope* to the
+        cancel file. It stops the instance only when
         the run has not ended :attr:`grace` seconds after the cancel and is not
         saving its scenes."""
         from pythontk.core_utils.handoff.script_run import ProgressRelay
@@ -629,7 +659,10 @@ class _BatchOperationHostInternal(_RunFolderInternal):
                 cancel.write_text(scope.reason or "cancelled", encoding="utf-8")
                 asked.append(time.monotonic())
             marker = ProgressRelay.parse(line)
-            if marker is not None and on_progress is not None:
+            if marker is None:
+                if line is not None and self.on_output is not None:
+                    self.on_output(line + "\n")
+            elif on_progress is not None:
                 step, steps, text = marker
                 on_progress(step / steps if steps else 0.0, text)
             late = (
@@ -684,6 +717,7 @@ class _BatchOperationHostInternal(_RunFolderInternal):
                 timeout=self.timeout,
                 env=env,
                 hide_window=True,
+                hidden=self.hidden,
                 on_output=self._reader(run_dir, caller, on_progress),
             )
         except OperationCancelled:
@@ -733,7 +767,8 @@ class _BatchOperationHostInternal(_RunFolderInternal):
             # It wrote its outcome, then hung on the way out: the outcome stands.
             note = f"(the instance did not exit: {stopped})"
             outcome.error = f"{outcome.error} {note}" if outcome.error else note
-        store.cleanup()
+        # A windowed application that was stopped can hold its working folder for minutes more.
+        store.cleanup(quiet=self.hidden)
         return outcome
 
 
@@ -777,6 +812,16 @@ class BatchOperationHost(_BatchOperationHostInternal):
         instance: Which instance a call needs, from its scenes: maps them to a
             key (an engine's: their project folder), ``None`` for the runner's
             default; a session keeps one instance per key.
+        project: For a *command* application that also runs on another machine
+            (:class:`~pythontk.RemoteOperationHost`): maps a call's scenes to
+            the :class:`RemoteProject` it opens. *command* is asked here as
+            well, so what it refuses is refused before anything travels.
+        hidden: Windows only: for an application with no headless mode, open
+            its windows where no one sees them, on a private desktop
+            (``AppLauncher.run``), so they take neither the person's focus nor
+            their input.
+        on_output: Called with the instance's output as it comes, progress marks
+            left out.
 
     Example:
         BatchOperationHost(
@@ -800,6 +845,9 @@ class BatchOperationHost(_BatchOperationHostInternal):
         grace: Optional[float] = 60.0,
         serve: Optional[Callable[[Path, Optional[int], Optional[str]], Sequence[str]]] = None,
         instance: Optional[Callable[[Sequence[str]], Optional[str]]] = None,
+        project: Optional[Callable[[Sequence[str]], RemoteProject]] = None,
+        hidden: bool = False,
+        on_output: Optional[Callable[[str], None]] = None,
     ):
         self.app = app
         self.scene_files = scene_files
@@ -812,6 +860,9 @@ class BatchOperationHost(_BatchOperationHostInternal):
         self.grace = grace
         self.serve_args = serve
         self.instance = instance
+        self.project = project
+        self.hidden = hidden
+        self.on_output = on_output
 
     def run(
         self,

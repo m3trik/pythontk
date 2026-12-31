@@ -386,7 +386,9 @@ class MaterialFamilies:
     - ``pbr`` -- a metallic-roughness surface in logical terms (Standard
       Surface, aiStandardSurface, openPBR, Blender's Principled):
       ``base_color``, ``base_weight``, ``metallic``, ``roughness``,
-      ``emission_color``, ``emission_weight``, ``opacity`` (its scalar part,
+      ``emission_color``, ``emission_weight``, ``emission_driven`` (whether a
+      state or a clip lights it later, so a map dark now is kept),
+      ``opacity`` (its scalar part,
       or the opacity color: :meth:`opacity_scalar`), ``opacity_driven``,
       ``transmission`` (its weight: the record states none, and says so), and
       optionally ``alpha_mode`` / ``alpha_cutoff``, ``normal_scale`` and
@@ -441,6 +443,7 @@ class MaterialFamilies:
             "roughness",
             "emission_color",
             "emission_weight",
+            "emission_driven",
             "opacity",
             "opacity_driven",
             "transmission",
@@ -457,6 +460,13 @@ class MaterialFamilies:
             "coat_color",
             "coat_roughness",
             "coat_ior",
+            "diffuse_roughness",
+            "anisotropy",
+            "sheen_weight",
+            "sheen_color",
+            "sheen_roughness",
+            "thin_film_thickness",
+            "thin_film_ior",
         ),
         "stingray_pbs": (
             "use_color_map",
@@ -525,8 +535,47 @@ class MaterialFamilies:
             # KHR_materials_clearcoat.clearcoatRoughnessFactor
             "coat_roughness": "coatRoughness",
             "coat_ior": None,  # glTF has none: its coat's index is 1.5
+            "diffuse_roughness": "diffuseRoughness",  # base_diffuse_roughness; glTF has none
+            # specular_roughness_anisotropy; KHR_materials_anisotropy.anisotropyStrength
+            "anisotropy": "anisotropy",
+            "sheen_weight": "sheen",  # fuzz_weight; glTF's is in its color
+            "sheen_color": "sheenColor",  # fuzz_color; KHR_materials_sheen.sheenColorFactor
+            "sheen_roughness": "sheenRoughness",  # fuzz_roughness; sheenRoughnessFactor
+            # In nanometers, 0 for no film, as Standard Surface, a Principled BSDF and
+            # KHR_materials_iridescence have it: OpenPBR's is in micrometers and switched by a
+            # weight, so its film is no value of the family's, nor a map's channel.
+            "thin_film_thickness": None,
+            "thin_film_ior": None,  # iridescenceIor
         },
     }
+
+    #: The values a surface is plain at 0 of: each adds to what its base color shows, or
+    #: changes how that spreads light. A shader with no input for one has none of it, but for
+    #: what it is by its type alone (:meth:`beyond`).
+    LOBES: Tuple[str, ...] = (
+        "metallic", "specular_weight", "coat_weight", "transmission", "diffuse_roughness", "anisotropy", "sheen_weight", "thin_film_thickness",
+    )  # fmt: skip
+    #: Two values of a material within this are one: what a scene's single precision leaves.
+    ALIKE = 1e-4
+
+    @classmethod
+    def beyond(cls, props: Mapping[str, Any], held: Iterable[str], alone: Optional[Mapping[str, float]] = None) -> List[str]:
+        """The values of *props* (the ``pbr`` family's) a shader could not say: it has no input
+        for one (*held*: the values it has inputs for), and what it draws by its type alone
+        (*alone*; a lobe it says nothing of, 0; opaque; no glow) is not it. None: *props* can
+        be written as that shader and read back.
+
+        Example:
+            >>> MaterialFamilies.beyond({"metallic": 1.0, "specular_weight": 0.0}, ["base_color"])
+            ['metallic']
+            >>> MaterialFamilies.beyond({"metallic": 1.0}, ["base_color"], {"metallic": 1.0})
+            []
+        """
+        held, by_type = set(held), {**dict.fromkeys(cls.LOBES, 0.0), "opacity": 1.0, **(alone or {})}
+        out = [value for value, plain in by_type.items() if value in props and value not in held and abs(cls.opacity_scalar(props[value], plain) - plain) > cls.ALIKE]
+        if "emission_color" not in held and cls.as_float(props.get("emission_weight"), 1.0) * max(cls.as_floats(props.get("emission_color"), 3, 0.0)) > cls.ALIKE:
+            out.append("emission_color")
+        return out
 
     #: The conversion of FBX's legacy models: FBX2glTF's (Phong and Blinn
     #: metallic 0.4, roughness sqrt(2 / (2 + shininess)); every other model
@@ -616,6 +665,11 @@ class MaterialFamilies:
     #: how the delivery finds a map no folder it searches holds
     #: (:meth:`source_file`). A memo of files on disk, never their content.
     _sources: Dict[str, Optional[str]] = {}
+    #: ``{record key: {file name, casefolded: path}}`` of the files the
+    #: producers of other records have the latest write ship (:meth:`keep_file`,
+    #: :meth:`ship_file`), each record's started afresh by its own producer
+    #: (:meth:`drop_kept`). A memo of files on disk, never their content.
+    _kept: Dict[str, Dict[str, str]] = {}
 
     # ------------------------------------------------------------- statement
     @classmethod
@@ -701,14 +755,45 @@ class MaterialFamilies:
             found["bias"] = bias
         return found
 
+    #: A map read as its image is, nothing done to it (:meth:`turn_of`): no gain, no inversion.
+    AS_IT_IS: Tuple[float, bool, float] = (1.0, False, 1.0)
+
+    @classmethod
+    def turn_of(cls, stated: Mapping[str, Any]) -> Tuple[float, bool, float]:
+        """How nodes make the ``scale`` and ``bias`` of a reading's map: ``(a gain on the
+        image, whether that is then inverted, a gain on that)``, each gain a multiply
+        (none at 1) and the inversion ``1 - it``. So ``(1.0, False, 1.0)`` is the image
+        as it is, ``(1.0, True, 1.0)`` its inverse, and the last number the map's gain,
+        the one a scene may drive. Every scale and bias is some such chain:
+        ``after * (1 - before * image)`` is a scale of ``-before * after`` with a bias
+        of ``after``."""
+        read = cls.read_of(stated)
+        scale, bias = float(read.get("scale", 1.0)), float(read.get("bias", 0.0))
+        if bias == 0.0:
+            return 1.0, False, scale
+        before = -scale / bias
+        return (1.0 if math.isclose(before, 1.0, rel_tol=1e-9) else before), True, bias
+
+    #: The factor glTF multiplies a channel's map by: ``{channel: (the statement's field,
+    #: which of its components, the most one holds or ``None`` for no bound)}``. A map
+    #: read with a gain alone is that map under its factor times the gain.
+    FACTORED: Dict[str, Tuple[str, Tuple[int, ...], Optional[float]]] = {
+        "baseColor": ("baseColorFactor", (0, 1, 2), 1.0),
+        "emission": ("emissiveFactor", (0, 1, 2), None),
+        "opacity": ("baseColorFactor", (3,), 1.0),
+    }
+
     @classmethod
     def gltf_holds(cls, stated: Mapping[str, Any]) -> bool:
         """Whether glTF can state a reading's map as the graph has it: read
         whole, or by the output glTF itself reads that role from (occlusion R,
-        roughness G, metal B, opacity A), with no scale or bias on it -- an
-        inverted map, or a role read from another component, is no glTF map."""
-        read = cls.read_of(stated)
-        return not read or read == {"output": cls.GLTF_OUTPUTS.get(stated.get("channel"))}
+        roughness G, metal B, opacity A), with no bias on it and no scale but a
+        gain its channel's factor takes (:attr:`FACTORED`) -- an inverted map,
+        or a role read from another component, is no glTF map."""
+        read, channel = cls.read_of(stated), stated.get("channel")
+        if channel in cls.FACTORED and "bias" not in read:
+            read.pop("scale", None)
+        return not read or read == {"output": cls.GLTF_OUTPUTS.get(channel)}
 
     @classmethod
     def statement(
@@ -723,7 +808,8 @@ class MaterialFamilies:
         whole image): the record packs those roles into a generated image, and
         the pack reads each as stated. Any other map is stated only where glTF
         holds it as the graph has it (:meth:`gltf_holds`), else left out and
-        said in *notes*; a tiled image is stated by one of its tiles, and that
+        said in *notes*; a gain on one is its factor's (:attr:`FACTORED`), held at
+        the factor's bound and said where it passes it; a tiled image is stated by one of its tiles, and that
         is said too; and a channel glTF's model has no role for
         (:attr:`MAP_CHANNELS` aside) is not stated, as it never was. What binds
         a reading to a scene (its objects, its carrier's name for it) is a
@@ -747,6 +833,7 @@ class MaterialFamilies:
             )
         given: Dict[str, str] = {}
         reads: Dict[str, Dict[str, Any]] = {}
+        gains: Dict[str, float] = {}
         for stated in reading.get("maps") or ():
             channel, image = stated.get("channel"), stated.get("file")
             if channel not in cls.MAP_CHANNELS or not image:
@@ -761,9 +848,26 @@ class MaterialFamilies:
                         "component of the image); it is left out."
                     )
                 continue
+            else:
+                gains[channel] = cls.read_of(stated).get("scale", 1.0)
             given[channel] = cls._one_tile(str(image), channel, name, notes)
         files = {channel: cls.file_name(image) for channel, image in given.items()}
         found = getattr(cls, method)(props or {}, files)
+        for channel, gain in gains.items():
+            field, parts, most = cls.FACTORED.get(channel, (None, (), None))
+            factor = list(found.get(field) or ())
+            if gain == 1.0 or not factor:
+                continue
+            for part in parts:
+                if part < len(factor):
+                    factor[part] *= gain
+            found[field] = factor
+            passed = [factor[part] for part in parts if part < len(factor)]
+            if notes is not None and (min(passed) < 0.0 or (most is not None and max(passed) > most + 1e-9)):
+                notes.append(
+                    f"Material {name}: its {channel} map {cls.file_name(given[channel])} is read with "
+                    f"a gain of {gain:g}, past what glTF's factor holds; it is stated at the nearest."
+                )
         found["name"] = name
         found["reads"] = reads
         sources = {
@@ -811,8 +915,10 @@ class MaterialFamilies:
         """*entry* (a statement) normalized: every factor present and in range
         (emission non-negative, unbounded: the record carries what is above 1
         as its strength), a map or an optional value only where it says
-        something. Unlit means metallic 0 and roughness 1 (glTF's fallback
-        for a reader that lights it anyway)."""
+        something: an emission map at factor 0 only where something lights it
+        later (``emissionDriven``: an indicator that starts dark). Unlit means
+        metallic 0 and roughness 1 (glTF's fallback for a reader that lights it
+        anyway)."""
         base = cls.as_floats(entry.get("baseColorFactor"), 4, 1.0)
         mode = (
             entry.get("alphaMode")
@@ -837,8 +943,11 @@ class MaterialFamilies:
         for field in cls.TEXTURE_FIELDS:
             if entry.get(field):
                 out[field] = str(entry[field])
-        if not any(out["emissiveFactor"]):
-            out.pop("emissiveTexture", None)
+        if out.get("emissiveTexture") and not any(out["emissiveFactor"]):
+            if entry.get("emissionDriven"):
+                out["emissionDriven"] = True
+            else:
+                out.pop("emissiveTexture")
         sources = entry.get("sources")
         if isinstance(sources, Mapping):
             named = {out[f] for f in cls.TEXTURE_FIELDS if out.get(f)}
@@ -1559,38 +1668,89 @@ class MaterialFamilies:
         how = cls._reads_key(reads)
         digest = cls._content_hash(sources, how)
         file_name = name or cls.packed_name(*sources)
-        if output_dir:
-            folder = output_dir
-        else:
-            from pythontk.file_utils.temp_artifacts import TempArtifacts
-
-            folder = TempArtifacts(
-                cls.PACK_STORE,
-                policy="detached",  # read after this call: by the export's embed
-                max_age_days=cls.PACK_STORE_DAYS,
-                sweep_interval=3600.0,
-            ).dir_path(name=digest[:16])
-        path = os.path.join(folder, file_name)
-        if os.path.isfile(path) and cls._stamp_of(path) == digest:
-            try:
-                os.utime(path)  # in use: its age starts again
-            except OSError:
-                pass
-        else:
+        path = os.path.join(output_dir or cls._store_folder(digest), file_name)
+        if not (cls._in_use(path) and cls._stamp_of(path) == digest):
             cls._write_pack(path, sources, digest, json.loads(how) if how else {})
         if not output_dir:
             cls._packed[file_name.casefold()] = path
         return path
 
     @classmethod
+    def _store_folder(cls, digest: str) -> str:
+        """The folder of the pack store (:attr:`PACK_STORE`) for the content
+        *digest* tells, made."""
+        from pythontk.file_utils.temp_artifacts import TempArtifacts
+
+        return TempArtifacts(
+            cls.PACK_STORE,
+            policy="detached",  # read after this call: by the export's embed
+            max_age_days=cls.PACK_STORE_DAYS,
+            sweep_interval=3600.0,
+        ).dir_path(name=digest[:16])
+
+    @staticmethod
+    def _in_use(path: str) -> bool:
+        """Whether there is a file at *path*, whose age then starts again."""
+        try:
+            os.utime(path)
+        except OSError:
+            pass
+        return os.path.isfile(path)
+
+    @classmethod
+    def keep_file(
+        cls, record: str, name: str, content: bytes, write: Callable[[str], Any]
+    ) -> str:
+        """Keep in the pack store a file that a producer made for the write
+        alone, and answer its path. It lies in no scene's folder, where another
+        scene's of the name may, and a delivery finds it as it does a pack
+        (:meth:`packed_file`), until *record* is produced again.
+
+        Parameters:
+            record: The key of the record that names the file.
+            name: The file name the record gives it.
+            content: What tells the file from any other: one of the same is
+                used as it is.
+            write: Writes the whole file, handed the path.
+
+        Raises:
+            OSError: The file cannot be written.
+        """
+        path = os.path.join(cls._store_folder(hashlib.sha256(content).hexdigest()), name)
+        if not cls._in_use(path):
+            write(path)
+        cls.ship_file(record, name, path)
+        return path
+
+    @classmethod
+    def ship_file(cls, record: str, name: str, path: str) -> None:
+        """Have the write ship the file at *path*, where it is, as *name*: a delivery
+        finds it by that name (:meth:`packed_file`) before any file a folder holds,
+        until *record* is produced again.
+
+        Parameters:
+            record: The key of the record that names the file.
+            name: The file name the record gives it.
+            path: The file; one that is gone by then is looked for as any other.
+        """
+        cls._kept.setdefault(record, {})[name.casefold()] = path
+
+    @classmethod
+    def drop_kept(cls, record: str) -> None:
+        """Forget the files *record* has a write ship: another states it anew."""
+        cls._kept.pop(record, None)
+
+    @classmethod
     def packed_file(cls, name: str) -> Optional[str]:
-        """The path of the pack the latest write (:meth:`export_record`) wrote
-        or reused in the pack store under file name *name*
-        (case-insensitively), while it is on disk; ``None`` otherwise. How the delivery's dependency pass
-        (``FbxMedia.embed_dependencies``) and the GLB build find the packed
-        image a ``materials`` record names, which lives in no scene folder."""
-        path = cls._packed.get(cls.file_name(name).casefold())
-        return path if path and os.path.isfile(path) else None
+        """The path of the file the latest write ships as file name *name*
+        (case-insensitively), while it is on disk; ``None`` otherwise: a pack of
+        its materials in the pack store (:meth:`export_record`), or a file another
+        record's producer names (:meth:`keep_file`, :meth:`ship_file`). How the
+        delivery's dependency pass (``FbxMedia.embed_dependencies``) and the
+        GLB build find a file the records name that lives in no scene folder."""
+        key = cls.file_name(name).casefold()
+        paths = (held.get(key) for held in (cls._packed, *cls._kept.values()))
+        return next((path for path in paths if path and os.path.isfile(path)), None)
 
     @classmethod
     def source_file(cls, name: str) -> Optional[str]:
@@ -1607,22 +1767,22 @@ class MaterialFamilies:
     def source_paths(cls, entries: Iterable[Mapping[str, Any]]) -> Dict[str, Optional[str]]:
         """The path each map of *entries* (statements, their ``sources``) is
         at, by its file name case-folded: ``None`` for a name two statements
-        give two different files (never a guess). What :meth:`source_file`
-        reads off the latest write, for a caller holding the statements."""
-        paths: Dict[str, Optional[str]] = {}
+        give two different files on disk (never a guess;
+        ``FileDependencies.choose``). What :meth:`source_file` reads off the
+        latest write, for a caller holding the statements."""
+        from pythontk.file_utils.file_dependencies import FileDependencies
+        from pythontk.file_utils.tiled_path import TiledPath
+
+        stated: Dict[str, List[str]] = {}
         for statement in entries:
             for name, path in ((statement or {}).get("sources") or {}).items():
-                if not path:
-                    continue
-                key, path = cls.file_name(name).casefold(), str(path)
-                held = paths.get(key, path)
-                paths[key] = (
-                    held
-                    if held is not None
-                    and os.path.normcase(os.path.abspath(held)) == os.path.normcase(os.path.abspath(path))
-                    else None
-                )
-        return paths
+                if path:
+                    stated.setdefault(cls.file_name(name).casefold(), []).append(str(path))
+        found: Dict[str, Optional[str]] = {}
+        for key, paths in stated.items():
+            there = list(filter(TiledPath.tiles, paths)) or paths[:1]
+            found[key] = there[0] if FileDependencies.choose(there)[0] else None
+        return found
 
     @classmethod
     def _content_hash(cls, sources: Tuple[Optional[str], ...], how: str = "") -> str:
@@ -1825,6 +1985,7 @@ class MaterialFamilies:
             if glow
             else [c * strength for c in cls.as_floats(props.get("emission_color"), 3, 0.0)],
             "emissiveTexture": glow,
+            "emissionDriven": bool(props.get("emission_driven")),
             "alphaMode": mode,
             "alphaCutoff": props.get("alpha_cutoff"),
             "doubleSided": bool(props.get("double_sided")),
@@ -1867,6 +2028,7 @@ class MaterialFamilies:
             if glow
             else [c * intensity for c in cls.as_floats(props.get("emissive"), 3, 0.0)],
             "emissiveTexture": glow,
+            "emissionDriven": bool(props.get("emission_driven")),
             "_notes": [],
         }
         alpha = 1.0
@@ -2137,7 +2299,7 @@ class _Document:
             emissive = [c / peak for c in emissive]
             extensions[mf.STRENGTH_EXTENSION] = {"emissiveStrength": peak}
         material["emissiveFactor"] = emissive
-        if peak > 0.0 and st.get("emissiveTexture"):
+        if st.get("emissiveTexture"):  # dark only where something lights it later (finish)
             material["emissiveTexture"] = info(st["emissiveTexture"])
         material["alphaMode"] = st["alphaMode"]
         if st["alphaMode"] == "MASK":

@@ -2441,13 +2441,8 @@ class TestTheHandOffOverAHost(_HostTest):
         ShotStore.transfer_in(out, ctx)
         self.assertEqual(ShotStore._active.shots[0].objects, ["hero"])
 
-    def test_channels_land_alone_and_the_crossing_leaves_them(self):
-        # Bug: a rig built from a hand-off reads custom attributes the shots
-        # section keys (an expression driven by a keyed "spin"), and Blender's
-        # importer landed them only with the shots, after the rig was built and
-        # checked: the check judged the rig against a still attribute.
-        # Fixed: 2026-12-14; each importer keys them in their own stage
-        # (``HandoffManifest.LANDING`` "channels"), so the crossing never does.
+    def test_the_crossing_leaves_an_attributes_keys_to_its_node(self):
+        """The file states them as the node's own curves, which land with it."""
         from pythontk.core_utils.engines.scene_export.record_transfer import (
             TransferContext,
         )
@@ -2458,19 +2453,9 @@ class TestTheHandOffOverAHost(_HostTest):
         spin = {"value": 0.0, "keys": [[1.0, 0.0, "linear"], [11.0, 90.0, "linear"]]}
         section[ShotTransfer.CHANNELS_KEY] = {"HERO": {"spin": spin}}
         ShotStore.clear_active()
-
-        def written():
-            return [a[1:] for a in host.asked if a[0] == "write_channels"]
-
-        self.assertEqual(ShotStore.land_channels(section), 1)
-        self.assertEqual(written(), [("hero", {"spin": spin})])
         ShotStore.transfer_in(section, TransferContext(rename=str.lower))
-        self.assertEqual(len(written()), 1, "landed once, by their own step")
+        self.assertEqual([asked for asked in host.asked if asked[0] == "write_channels"], [])
         self.assertEqual([s.name for s in ShotStore.active().shots], ["Intro"])
-
-    def test_land_channels_outside_a_host_lands_nothing(self):
-        ShotStore.set_host(_FakeHost(available=False))
-        self.assertEqual(ShotStore.land_channels({"channels": {"A": {}}}), 0)
 
     def test_a_carrier_merge_or_discard_reloads_the_store(self):
         _host, store = self._source()
@@ -3413,6 +3398,17 @@ class TestRenamedMembersByTheirSavedId(_ShotTest):
         store.to_dict()
         store.update_shot(shot.shot_id, objects=[])
         self.assertEqual(store.to_dict()["member_ids"], {})
+
+    def test_the_hosts_own_ids_stay_through_an_edit(self):
+        """An id under a name no object can have (it ends in NUL) names no
+        member to be dropped with: Blender's of a claim's action, and of the
+        scene that says whose the ids are."""
+        store = ShotStore(host=_IdHost({"u1": "door"}))
+        store.member_ids = {"lid": "u2", "doorAction\0": "u3", "\0": "u4"}
+        store.define_shot("A", 0, 10, objects=["door"])
+        kept = {"door": "u1", "doorAction\0": "u3", "\0": "u4"}
+        self.assertEqual(store.to_dict()["member_ids"], kept)
+        self.assertEqual(ShotStore.from_dict(store.to_dict()).member_ids, kept)
 
     def test_a_payload_without_ids_reads_and_a_malformed_one_is_dropped(self):
         data = ShotStore().to_dict()
@@ -4821,9 +4817,13 @@ class TestARefusedEdit(unittest.TestCase):
         )
 
     def test_a_refusal_after_a_write_keeps_the_point_that_undoes_it(self):
+        """The host is told the records changed, so its queue gets the step
+        that undoes them.  Bug (2026-12-25): only a body that did not raise
+        said so; in Maya, Ctrl+Z after the refusal took back the edit before
+        it and the shots stayed as the refusal had left them."""
         with self.store.scene_edit("Gap", on_refusal=self.refusals.append):
             self._refuse(write=True)
-        self.assertEqual(self.store.peek_boundary_tag(), (False, "Gap"))
+        self.assertEqual(self.store.peek_boundary_tag(), (True, "Gap"))
         self.store.restore_boundary_snapshot()
         self.assertEqual(self.shot.end, 10.0, "an undo puts the stage back")
 
@@ -4837,7 +4837,29 @@ class TestARefusedEdit(unittest.TestCase):
 
         with self.store.scene_edit("Gap", on_refusal=answer):
             self._refuse(write=True)
-        self.assertEqual(seen, [((False, "Gap"), 20.0)], "tagged: the step closed")
+        self.assertEqual(seen, [((True, "Gap"), 20.0)], "tagged: the step closed")
+
+    def test_one_that_changed_the_records_is_still_not_announced(self):
+        with self.store.scene_edit("Gap", on_refusal=self.refusals.append):
+            self._refuse(write=True)
+        self.assertFalse(
+            [e for e in self.events if isinstance(e, shot_model.ShotsEdited)]
+        )
+
+
+class TestARestoreKeepsTheOrder(unittest.TestCase):
+    """Two shots on one frame are listed in the order the store holds them."""
+
+    def test_an_undone_delete_puts_the_shot_back_where_it_stood(self):
+        """Bug (2026-12-25): it came back last, so of two shots that start on
+        one frame the undone one changed places with the other."""
+        store = ShotStore()
+        first = store.define_shot("A", 0, 10)
+        store.define_shot("B", 0, 20)
+        store.push_boundary_snapshot()
+        store.remove_shot(first.shot_id)
+        store.restore_boundary_snapshot()
+        self.assertEqual([s.name for s in store.sorted_shots()], ["A", "B"])
 
 
 class TestToolMarkers(unittest.TestCase):
@@ -5349,6 +5371,22 @@ class TestBoundarySplits(unittest.TestCase):
         self.assertNotIn(0, plan.moves, "the pivot is excluded by construction")
         self.assertEqual(ShotPlanner.boundary_splits(st, plan), [(0, 1, 40.0, 55.0)])
 
+    def test_a_reorder_parts_a_pair_too(self):
+        """Bug (2026-12-26): the following shot laid before the preceding one
+        opens no gap after it, so no split was reported, and the shot lost the
+        opening pose keyed on the seam."""
+        st = self._store((0, 40), (40, 80), (80, 120))
+        plan = ShotPlanner.plan_order(st, [1, 0, 2], 10)
+        self.assertEqual(
+            ShotPlanner.boundary_splits(st, plan),
+            [(0, 1, 40.0, 0.0), (1, 2, 80.0, 100.0)],
+        )
+
+    def test_a_shot_laid_flush_after_another_has_that_ones_closing_pose(self):
+        st = self._store((0, 40), (40, 80), (80, 120))
+        plan = ShotPlanner.plan_order(st, [2, 1, 0], 0)
+        self.assertEqual(ShotPlanner.boundary_splits(st, plan), [(1, 2, 80.0, 0.0)])
+
     def test_a_pending_bound_closes_a_transient_split(self):
         """BACKLOG 2026-10-07: Move to Shot ripples the neighbor BEFORE it
         writes its own grown bound, so the plan alone opens 40 -> 45 for a
@@ -5541,13 +5579,9 @@ class TestKeyCollisions(unittest.TestCase):
         self.assertEqual(ShotPlanner.key_collisions([], [10.0, 20.0]), [])
 
 
-class TestPivotMovePlan(unittest.TestCase):
-    """One shot moving outside a multi-shot plan still uses the engine's window.
-
-    Both DCC pivot movers derive their envelope from this, so a shared
-    sample cannot be assigned one way by the plan path and another by the
-    single-shot path — which is exactly how the two movers drifted apart.
-    """
+class TestOneShotMovedPlan(unittest.TestCase):
+    """One shot moving alone uses the engine's own window, so a shared sample is
+    no other shot's than in a plan that moves them all."""
 
     def _store(self, *pairs):
         st = ShotStore()
@@ -5559,7 +5593,7 @@ class TestPivotMovePlan(unittest.TestCase):
 
     def test_the_move_carries_the_shots_own_envelope_and_flags(self):
         st = self._store((0, 40), (40, 80))
-        plan = ShotPlanner.plan_pivot_move(st, 1, 60)
+        plan = ShotPlanner.plan_shift(st, {1: 20})
         mv = plan.moves[1]
         self.assertEqual((mv.old_start, mv.old_end), (40, 80))
         self.assertEqual((mv.new_start, mv.new_end), (60, 100))
@@ -5568,24 +5602,24 @@ class TestPivotMovePlan(unittest.TestCase):
 
     def test_only_the_named_shot_is_in_the_plan(self):
         st = self._store((0, 40), (40, 80), (80, 120))
-        plan = ShotPlanner.plan_pivot_move(st, 1, 60)
+        plan = ShotPlanner.plan_shift(st, {1: 20})
         self.assertEqual(list(plan.moves), [1], "nothing is rippled")
         self.assertEqual(plan.parked, [])
 
     def test_a_zero_delta_move_is_planned_but_not_sequenced(self):
         st = self._store((0, 40), (40, 80))
-        plan = ShotPlanner.plan_pivot_move(st, 1, 40)
+        plan = ShotPlanner.plan_shift(st, {1: 0})
         self.assertIn(1, plan.moves)
         self.assertFalse(plan.moves[1].moves)
         self.assertEqual(plan.sequence, [], "a shot that does not move is not applied")
 
     def test_an_unknown_shot_yields_an_empty_plan(self):
         st = self._store((0, 40))
-        self.assertEqual(ShotPlanner.plan_pivot_move(st, 99, 10).moves, {})
+        self.assertEqual(ShotPlanner.plan_shift(st, {99: 10}).moves, {})
 
     def test_the_duration_is_preserved(self):
         st = self._store((10, 55))
-        mv = ShotPlanner.plan_pivot_move(st, 0, 100).moves[0]
+        mv = ShotPlanner.plan_shift(st, {0: 90}).moves[0]
         self.assertEqual(mv.new_end - mv.new_start, 45)
 
 
@@ -5613,6 +5647,40 @@ class TestMoveWindows(unittest.TestCase):
         self.assertTrue(lo_open, "B declines the sample A closes on")
         self.assertIsInstance(hi_closed, bool)
         self.assertGreater(hi, lo)
+
+    def test_neighbors_that_go_on_together_are_one_write(self):
+        """A ripple wrote every curve once a shot (2026-12-28: a slide past 200
+        shots took 23 s, 1.4 as one)."""
+        by = {1: 5, 2: 5, 3: 5, 4: 8}  # the gap before the third parts no run
+        spans = ((0, 20), (20, 40), (40, 60), (70, 90), (90, 100))
+        for objects, wrote in (
+            (lambda _sid: ["a"], [(90, 8), (20, 5)]),
+            (lambda sid: ["ab"[sid == 2]], [(90, 8), (70, 5), (40, 5), (20, 5)]),
+        ):
+            with self.subTest(writes=len(wrote)):
+                st = self._store(*spans)
+                plan = ShotPlanner.plan_shift(st, by)
+                keys, audio, told = [], [], []
+                ShotApply.apply(
+                    plan,
+                    st,
+                    move_keys=lambda _objs, lo, _hi, d, **_k: keys.append((lo, d)),
+                    shift_audio=lambda lo, _hi, d, **_k: audio.append((lo, d)),
+                    progress_callback=lambda at, of, _say: told.append((at, of)),
+                    objects_for=objects,
+                )
+                self.assertEqual((keys, audio), (wrote, wrote))
+                self.assertEqual(told, [(n, 4) for n in range(5)])
+                self.assertEqual([s.start for s in st.shots], [0, 25, 45, 75, 98])
+                self.assertEqual([s.end for s in st.shots], [20, 45, 65, 95, 108])
+
+    def test_one_window_covers_a_run(self):
+        st = self._store((0, 20), (20, 40), (40, 60), (70, 90))
+        plan = ShotPlanner.plan_shift(st, {1: 5, 2: 5, 3: 5})
+        ((lo, hi, lo_open, _closed, delta),) = ShotPlanner.move_windows(plan)
+        self.assertEqual((lo, lo_open, delta), (20, True, 5))
+        self.assertGreater(hi, 90)
+        self.assertEqual(ShotPlanner.plan_shift(st, {}).moves, {})
 
     def test_a_plan_that_moves_nothing_has_no_windows(self):
         st = self._store((0, 40), (50, 90))

@@ -129,6 +129,20 @@ class TestFreePath(_FilesCase):
         self.assertEqual(os.path.basename(stranger), "Box_shadow_1.png")
         self.assertEqual(os.path.basename(own), "Box_shadow.png")
 
+    def test_a_number_goes_before_the_end_that_stays_last(self):
+        """A reader that knows a file by it reads a numbered one the same.
+        Added: 2026-12-26"""
+        folder, names = self._dir("maps"), []
+        for _each in range(3):
+            path = FileDependencies.free_path(folder, "Box_horizon.png", [], last="_horizon")
+            names.append(self._file("maps", os.path.basename(path)) and os.path.basename(path))
+        self.assertEqual(names, ["Box_horizon.png", "Box_1_horizon.png", "Box_2_horizon.png"])
+        refs = [("|planeA", "Crate_horizon.png")]
+        other = FileDependencies.free_path(folder, "Crate_horizon.png", refs, last="_horizon")
+        self.assertEqual(os.path.basename(other), "Crate_1_horizon.png")
+        plain = FileDependencies.free_path(folder, "Box_horizon.png", [], last="_shadow")
+        self.assertEqual(os.path.basename(plain), "Box_horizon_1.png")
+
 
 class TestClaimPath(_FilesCase):
     """One file name, one content: two sets' ``rock_Roughness.png``, from two
@@ -233,6 +247,28 @@ class TestStageApart(_FilesCase):
         self.assertEqual(FileDependencies.stage_apart(files, lambda: self.fail("asked")), {})
 
 
+class TestStandingIn(_FilesCase):
+    """A write reads staged copies of a scene's files; what looks beside a file meanwhile
+    is told which file of the scene's each copy stands for."""
+
+    def test_a_copy_answers_the_file_it_stands_for_while_it_does(self):
+        own, copy = os.path.join(self.tmp, "maps", "a.png"), os.path.join(self.tmp, "staged", "a.png")
+        with FileDependencies.standing_in({copy: own}):
+            self.assertEqual(FileDependencies.stood_for(copy), own)
+            self.assertEqual(FileDependencies.stood_for(copy.replace("\\", "/")), own)
+            self.assertEqual(FileDependencies.stood_for(own), own)
+            self.assertEqual(FileDependencies.stood_for(""), "")
+            again = os.path.join(self.tmp, "optimized", "a.tga")
+            with self.assertRaises(RuntimeError):
+                with FileDependencies.standing_in({again: copy, copy: own + "2"}):
+                    self.assertEqual(FileDependencies.stood_for(again), own, "a copy of a copy")
+                    self.assertEqual(FileDependencies.stood_for(copy), own + "2")
+                    raise RuntimeError("the write failed")
+            self.assertEqual(FileDependencies.stood_for(again), again)
+            self.assertEqual(FileDependencies.stood_for(copy), own)
+        self.assertEqual(FileDependencies.stood_for(copy), copy)
+
+
 class TestRemoveSuperseded(_FilesCase):
     """What a re-bake may set aside: the files its owners read before, once
     nothing reads them. Every keep rule is a reader the move would strand.
@@ -316,18 +352,11 @@ class TestRemoveSuperseded(_FilesCase):
         self.assertFalse(any("Gone_Lightmap.exr" in m for m in caught.output))
 
     def _link_dir(self, target, link):
-        """*link* naming the folder *target*: a junction on Windows (no
-        privilege needed), a symlink elsewhere; removed before the scratch."""
-        try:
-            if os.name == "nt":
-                import _winapi
-
-                _winapi.CreateJunction(target, link)
-            else:
-                os.symlink(target, link, target_is_directory=True)
-        except (ImportError, AttributeError, OSError) as error:
-            self.skipTest(f"no folder link here ({error})")
-        self.addCleanup(os.unlink if os.path.islink(link) else os.rmdir, link)
+        """*link* naming the folder *target*, removed before the scratch."""
+        remove = ptk.TestSandbox.link_folder(link, target)
+        if remove is None:
+            self.skipTest("no folder link can be made here")
+        self.addCleanup(remove)
 
     def test_a_file_read_under_another_spelling_is_kept(self):
         """A junction, a ``subst`` or mapped drive names one file two ways,
@@ -1055,17 +1084,8 @@ class TestCopyFiles(_FilesCase):
 
 
 def _alias_dir(target, alias):
-    """A junction (Windows) or symlink to *target*; False when neither can be made."""
-    try:
-        if os.name == "nt":
-            import _winapi
-
-            _winapi.CreateJunction(target, alias)
-        else:
-            os.symlink(target, alias, target_is_directory=True)
-    except (OSError, AttributeError, NotImplementedError):
-        return False
-    return True
+    """*alias* naming the folder *target*; False when no link can be made."""
+    return ptk.TestSandbox.link_folder(alias, target) is not None
 
 
 class TestAliasedFolders(_FilesCase):

@@ -27,12 +27,15 @@ import bisect
 import copy
 import math
 from dataclasses import dataclass, field, replace
-from typing import TYPE_CHECKING, Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
+from typing import TYPE_CHECKING, Any, Callable, Dict, Iterable, Iterator, List, Optional, Sequence, Tuple
 
 from pythontk.core_utils.schema_spec import SchemaSpec
 
 if TYPE_CHECKING:
     import numpy as np
+
+    from pythontk.math_utils.key_curve_changes import KeyChange
+    from pythontk.math_utils.key_curve_gap import CurveGap
 
 _field = SchemaSpec.spec_field
 
@@ -45,6 +48,8 @@ INFINITY_MODES = ("constant", "linear", "cycle", "cycle_offset", "oscillate")
 
 #: Two keys closer than this (frames) are one time.
 TIME_EPS = 1e-3
+#: Four steps of a 32-bit number, as a share of it: what may part two values an application keeps in one.
+ROUNDING = 4 * 2.0**-23
 
 
 @dataclass
@@ -61,6 +66,8 @@ class CurveKey:
             ``"AUTO_CLAMPED"``...), carried for display and type edits.
         broken: The two handles move independently.
         breakdown: A breakdown key (Maya) -- drawn distinctly.
+        generated: A key a tool had to add for the curve to play what it plays (Blender's
+            ``GENERATED``), not one a person set.
         hidden: Part of the curve, but not a key the user works with (the shot
             system's claimed samples): drawn without a dot.
         samples: ``[(t, v), ...]`` strictly inside the span after this key,
@@ -80,6 +87,7 @@ class CurveKey:
     out_type: str = ""
     broken: bool = False
     breakdown: bool = False
+    generated: bool = False
     hidden: bool = False
     samples: Optional[List[Vec]] = None
 
@@ -95,8 +103,8 @@ class CurveKey:
 class KeyCurveData(SchemaSpec):
     """A :class:`KeyCurve` as plain data, column by column, each key's value at
     its place in each: what :meth:`KeyCurve.to_dict` writes. The host's
-    tangent-type names, breakdowns and hidden keys are a display's, not the
-    curve's, and are left out."""
+    tangent-type names and hidden keys are a display's, not the curve's, and are
+    left out."""
 
     TYPED = True
 
@@ -110,12 +118,15 @@ class KeyCurveData(SchemaSpec):
         help="Each key's span after it: " + ", ".join(INTERPOLATIONS) + ". Absent: every span is bezier."
     )
     broken: List[int] = _field(help="The keys, by place, whose two handles move apart.")
+    breakdown: List[int] = _field(help="The breakdown keys, by place.")
+    generated: List[int] = _field(help="The keys, by place, a tool added for the curve to play as it does.")
     samples: Dict[str, List[Vec]] = _field(
         help="``[time, value]`` inside the span after a key, by the key's place, for one no cubic draws."
     )
     weighted: bool = _field(help="Whether a handle's length counts. Absent: its slope alone does.")
     pre: str = _field(help="What the curve does before its first key. Absent: constant.", choices=INFINITY_MODES)
     post: str = _field(help="What it does after its last one. Absent: constant.", choices=INFINITY_MODES)
+    ends_by_tangent: bool = _field(help="Whether a linear end follows its key's outer handle whatever the key's kind. Absent: its kind decides.")
 
 
 @dataclass
@@ -131,6 +142,9 @@ class KeyCurve:
         weighted: True when a handle's LENGTH is meaningful (Blender, Maya
             weighted tangents); False when only its slope is (Maya's default).
         pre_infinity / post_infinity: :data:`INFINITY_MODES`.
+        ends_by_tangent: True where a linear infinity follows an end key's outer
+            handle whatever that key's kind (Maya's rule); False where its kind
+            decides (Blender's, :meth:`_end_slope`).
 
     Raises:
         ValueError: An infinity mode outside :data:`INFINITY_MODES`.
@@ -143,6 +157,7 @@ class KeyCurve:
     weighted: bool = True
     pre_infinity: str = "constant"
     post_infinity: str = "constant"
+    ends_by_tangent: bool = False
 
     def __post_init__(self):
         for side in (self.pre_infinity, self.post_infinity):
@@ -182,7 +197,7 @@ class KeyCurve:
         handle; a handle whose own reach passes the span is pulled in along
         itself to the span (Blender's ``BKE_fcurve_correct_bezpart``; Maya
         agrees while no single handle overreaches -- past that it follows
-        its own rule, which its adapter supplies as span ``samples``).  An
+        its own rule, which its adapter says by one key more).  An
         unweighted curve pins them a third of the span out and keeps only
         each handle's slope.
 
@@ -365,6 +380,86 @@ class KeyCurve:
                     vals.append(sv)
         return min(vals), max(vals)
 
+    def reach(self) -> Tuple[float, float]:
+        """``(the least, the most)`` the curve gives at any time, past its keys too: without end
+        where it goes on along a slope, or climbs with each repeat.
+
+        Example:
+            >>> KeyCurve([CurveKey(0, 0.0), CurveKey(10, 4.0)], post_infinity="cycle_offset").reach()
+            (0.0, inf)
+        """
+        from pythontk.math_utils.key_curve_range import CurveRange
+
+        return CurveRange(self).reach()
+
+    def within(self, low: float, high: float) -> "KeyCurve":
+        """The curve that gives what this one does, held from *low* to *high* as an application
+        clamps a value: a key more wherever it leaves the range or is back in it, so it is
+        exact between its keys; itself where it reaches past neither.
+
+        Raises:
+            ValueError: It climbs with each repeat past an end (``cycle_offset``), or repeats past
+                one and goes on along a slope past the other.
+
+        Example:
+            >>> ramp = KeyCurve([CurveKey(0, 0.0, interpolation="linear"), CurveKey(10, 2.0)])
+            >>> [(key.time, key.value) for key in ramp.within(0.0, 1.0).keys]
+            [(0, 0.0), (5.0, 1.0), (10, 1.0)]
+        """
+        from pythontk.math_utils.key_curve_range import CurveRange
+
+        return CurveRange(self).within(low, high)
+
+    def gap_from(
+        self, was: "KeyCurve", start: Optional[float] = None, end: Optional[float] = None, limit: float = 0.0
+    ) -> "CurveGap":
+        """The farthest this curve plays from the one it was, at any time, and what of it is at fault.
+
+        Between the frames too: the curves themselves are compared (tangents, weights, steps and
+        infinity), not readings of them.
+
+        Parameters:
+            was: The original.
+            start: First frame that counts; by default all of them do: from the first key of either and,
+                where either does anything but hold before it, from as long again before that as the
+                keys of the longer last.
+            end: Last one, likewise.
+            limit: How near is near enough: the farthest is found exactly only where it passes this,
+                which is quicker on long weighted curves.
+
+        Returns:
+            The distance, its frame, both values there and the cause ("the out tangent of key 8").
+
+        Example:
+            >>> hill = KeyCurve([CurveKey(0, 0.0), CurveKey(10, 4.0), CurveKey(20, 0.0)], weighted=False)
+            >>> gap = hill.with_handle(1, "out", (1.0, 0.9), unify=False).gap_from(hill)
+            >>> f"{gap.distance:.3g} at frame {gap.time:.4g}: {gap.cause}"
+            '1.33 at frame 13.33: the out tangent of key 10'
+        """
+        from pythontk.math_utils.key_curve_gap import CurveGapSearch
+
+        return CurveGapSearch(was, self).farthest(start, end, limit)
+
+    def changes_from(self, was: "KeyCurve", tolerance: float = 1e-4, rounding: float = 0.0) -> "List[KeyChange]":
+        """What this curve's keys no longer say as those of the one it was: keys lost, added or moved,
+        values, tangents and their types, interpolation, infinity.
+
+        Two curves can differ here and play the same (a bake), which :meth:`gap_from` tells.
+
+        Parameters:
+            was: The original.
+            tolerance: How far a key or the end of its handle may be off: in frames along, in the
+                curve's own unit up.
+            rounding: What its numbers may be off by besides, as a share of each: :data:`ROUNDING` of a
+                curve kept in 32 bits.
+
+        Returns:
+            One per difference, in the original's order; ``str()`` of one says it in words.
+        """
+        from pythontk.math_utils.key_curve_changes import KeyChanges
+
+        return KeyChanges(was, self).past(tolerance, rounding)
+
     def normalization(
         self, t0: Optional[float] = None, t1: Optional[float] = None
     ) -> Tuple[float, float]:
@@ -454,9 +549,10 @@ class KeyCurve:
         }
         if any(k.interpolation != "bezier" for k in keys):
             out["interpolation"] = [k.interpolation for k in keys]
-        broken = [i for i, k in enumerate(keys) if k.broken]
-        if broken:
-            out["broken"] = broken
+        for word in ("broken", "breakdown", "generated"):
+            said = [i for i, k in enumerate(keys) if getattr(k, word)]
+            if said:
+                out[word] = said
         samples = {str(i): [list(s) for s in k.samples] for i, k in enumerate(keys) if k.samples}
         if samples:
             out["samples"] = samples
@@ -466,6 +562,8 @@ class KeyCurve:
             out["pre"] = self.pre_infinity
         if self.post_infinity != "constant":
             out["post"] = self.post_infinity
+        if self.ends_by_tangent:
+            out["ends_by_tangent"] = True
         return out
 
     @classmethod
@@ -481,7 +579,7 @@ class KeyCurve:
         interps = list(data.get("interpolation") or ["bezier"] * len(times))
         if not len(times) == len(values) == len(ins) == len(outs) == len(interps):
             raise ValueError("a key curve's columns must be of one length")
-        broken = {int(i) for i in data.get("broken") or ()}
+        broken, breakdown, generated = ({int(i) for i in data.get(word) or ()} for word in ("broken", "breakdown", "generated"))
         samples = {int(i): [tuple(s) for s in run] for i, run in (data.get("samples") or {}).items()}
         return cls(
             [
@@ -492,6 +590,8 @@ class KeyCurve:
                     out_handle=(float(o[0]), float(o[1])),
                     interpolation=str(interp),
                     broken=n in broken,
+                    breakdown=n in breakdown,
+                    generated=n in generated,
                     samples=samples.get(n),
                 )
                 for n, (t, v, i, o, interp) in enumerate(zip(times, values, ins, outs, interps))
@@ -499,6 +599,7 @@ class KeyCurve:
             weighted=bool(data.get("weighted", False)),
             pre_infinity=str(data.get("pre", "constant")),
             post_infinity=str(data.get("post", "constant")),
+            ends_by_tangent=bool(data.get("ends_by_tangent", False)),
         )
 
     def mapped_onto(
@@ -528,12 +629,130 @@ class KeyCurve:
             return None
         return self._mapping(self.values_at(times), values, tolerance)
 
+    def on_whole_numbers(self, times: Sequence[float], values: Sequence[float]) -> Iterator["KeyCurve"]:
+        """This curve moved up or down by one amount, for a property that holds whole numbers
+        alone, stands at *values* at *times*, and rounds what a curve gives it: each that does,
+        the one with the plainest keys first. None where no one amount does.
+
+        A caller holds each to what its app then shows: which way a half goes, and a value's
+        last digit, are not the same everywhere.
+
+        Example:
+            >>> from pythontk.math_utils.key_curve import CurveKey
+            >>> ramp = KeyCurve([CurveKey(1, 1.0, interpolation="linear"), CurveKey(9, 3.0, interpolation="linear")])
+            >>> [key.value for key in next(ramp.on_whole_numbers(range(1, 10), [2, 2, 3, 3, 3, 3, 4, 4, 4])).keys]
+            [2.0, 4.0]
+        """
+        import numpy as np
+
+        xs, ys = np.asarray(self.values_at(times), float), np.asarray(values, float)
+        if not self.keys or not len(ys) or len(xs) != len(ys):
+            return
+
+        def taken(moved: "np.ndarray") -> "np.ndarray":
+            return self.rounded(np.round(moved, 6))  # a half to six digits is a half once written
+
+        least, most = float((ys - 0.5 - xs).max()), float((ys + 0.5 - xs).min())
+        if least > most + 1e-9:
+            return
+        first, tried = self.keys[0].value, set()
+        plain = [math.ceil((first + least) / step - 1e-6) * step - first + at * step for step in (1.0, 0.5) for at in range(3)]
+        for by in (*plain, (least + most) / 2.0):
+            by = round(by, 9)
+            if by not in tried and least - 1e-6 <= by <= most + 1e-6 and np.array_equal(taken(xs + by), ys):
+                yield self.with_values_mapped(1.0, by) if by else self
+            tried.add(by)
+
+    @staticmethod
+    def rounded(values: Any) -> "np.ndarray":
+        """The whole number each of *values* is for a property that holds those alone: a half away from nothing."""
+        import numpy as np
+
+        size = np.abs(np.asarray(values, float))
+        whole = np.floor(size)
+        return np.copysign(whole + (size - whole >= 0.5), values)
+
+    def switches(self, plays: Optional[Callable[[Sequence[float]], Any]] = None) -> Dict[int, List[Tuple[float, float]]]:
+        """``{a key's index: [(when, the whole number from then on), ...]}``: where, between that key and the
+        next, a property that holds whole numbers alone and rounds what this curve gives it comes to
+        another. For an app that holds such a property from key to key (Blender's switches and choices).
+
+        One less than a hair past a whole frame, which it does not change, is a hair past it
+        (:meth:`_hair`): an app takes a key as near as that for that frame's.
+
+        Parameters:
+            plays: What gives the curve's value at each of a list of times, where another arithmetic than
+                this one's, to six digits, is to tell which way a half goes.
+
+        Example:
+            >>> from pythontk.math_utils.key_curve import CurveKey
+            >>> slope = [CurveKey(1, 0.0, interpolation="linear"), CurveKey(9, 2.0, interpolation="linear")]
+            >>> KeyCurve(slope).switches()
+            {0: [(3.0, 1.0), (7.0, 2.0)]}
+        """
+        import numpy as np
+
+        out: Dict[int, List[Tuple[float, float]]] = {}
+        plays = plays or (lambda times: np.round(self.values_at(times), 6))  # a half to six digits is one: an app holds no more
+        taken = lambda times: self.rounded(plays(times)).tolist() if times else []  # noqa: E731
+        differ = lambda points: [(one, other) for one, other in zip(points, points[1:]) if one[1] != other[1]]  # noqa: E731
+        for i, (key, after) in enumerate(zip(self.keys, self.keys[1:])):
+            if key.samples or key.interpolation not in ("linear", "bezier"):
+                continue
+            frames = list(map(float, range(math.floor(key.time) + 1, math.ceil(after.time))))
+            first, last = self.rounded([key.value, after.value]).tolist()
+            apart, found, hair = differ([(key.time, first), *zip(frames, taken(frames)), (after.time, last)]), [], self._hair(after.time)
+            while apart:  # the earliest first, halved until it is as near as an app can tell
+                (start, was), (end, now) = apart.pop(0)
+                if end - start > hair / 16.0:
+                    middle = (start + end) / 2.0
+                    apart[:0] = differ([(start, was), (middle, *taken([middle])), (end, now)])
+                    continue
+                frame = math.floor(end)
+                when = frame + hair if frame <= start and end - frame < hair else end
+                if found and when - found[-1][0] < hair:  # an app takes the two for one
+                    found.pop()
+                if when < after.time - hair / 2.0:
+                    found.append((when, now))
+            if found:
+                out[i] = found
+        return out
+
+    def without_switches(self, held: bool = False) -> "KeyCurve":
+        """This curve as it was set on a property that holds whole numbers alone: without the keys that a tool
+        put where it comes to another (:meth:`switches`: steps, ``generated``).
+
+        Parameters:
+            held: Whether its app holds the property from key to key. A slope is a step there, unless
+                such keys tell that it is one: those of its two keys as they are by now.
+        """
+        sloped = lambda key: key.interpolation in ("linear", "bezier") and not key.samples  # noqa: E731
+        added: Dict[int, List[CurveKey]] = {}  # by the key whose span they are in
+        own: List[CurveKey] = []
+        for key in self.keys:
+            if own and key.generated and key.interpolation == "step" and sloped(own[-1]):
+                added.setdefault(len(own) - 1, []).append(key)
+            else:
+                own.append(key)
+        if not added and not (held and any(map(sloped, own[:-1]))):
+            return self
+        bare = replace(self, keys=own)
+        due, keys = bare.switches(), []
+        for i, key in enumerate(own):
+            told, has = due.get(i, ()), added.get(i, ())
+            alike = len(told) == len(has) and all(abs(when - one.time) <= 1.5 * self._hair(when) and value == one.value for (when, value), one in zip(told, has))
+            keys.append(key if alike or not (held or has) else replace(key, interpolation="step"))
+            keys += () if alike else has
+        return replace(self, keys=keys)
+
     @staticmethod
     def _mapping(
         xs: "np.ndarray", values: Sequence[float], tolerance: Optional[float] = None
     ) -> Optional[Tuple[float, float]]:
         """:meth:`mapped_onto`, of a curve whose values there are *xs*."""
         import numpy as np
+
+        from pythontk.math_utils._math_utils import MathUtils
 
         ys = np.asarray(values, float)
         y_lo, y_hi = float(ys.min()), float(ys.max())
@@ -542,6 +761,8 @@ class KeyCurve:
             if tolerance is not None
             else 1e-4 * (y_hi - y_lo) + 2e-6 * max(1.0, abs(y_lo), abs(y_hi))
         )
+        if not math.isfinite(bound):
+            return None  # a value that is no number is none of a curve's
         mx, my = float(xs.mean()), float(ys.mean())
         x_lo, x_hi = float(xs.min()), float(xs.max())
         x_range = x_hi - x_lo
@@ -549,14 +770,15 @@ class KeyCurve:
             if y_hi - y_lo > bound:
                 return None
             return 0.0, (0.0 if abs(my) <= bound else my)
-        scale = float(((xs - mx) * (ys - my)).sum() / ((xs - mx) ** 2).sum())
+        # The values were held in single precision, which tells no scale from the unit it is a step off.
+        scale = MathUtils.unit_factor(float(((xs - mx) * (ys - my)).sum() / ((xs - mx) ** 2).sum()))
         offset = my - scale * mx
         if abs(scale) * x_range <= bound:
             return None  # this curve moves; the values do not
         if float(np.abs(scale * xs + offset - ys).max()) > bound:
             return None
         if abs(offset) <= bound:  # none it can tell: the scale alone, through zero
-            through = float((xs * ys).sum() / (xs * xs).sum())
+            through = MathUtils.unit_factor(float((xs * ys).sum() / (xs * xs).sum()))
             if float(np.abs(through * xs - ys).max()) <= bound:
                 return through, 0.0
         return scale, offset
@@ -610,7 +832,8 @@ class KeyCurve:
             i = bisect.bisect_left(ts, t)
             return min((j for j in (i - 1, i) if 0 <= j < n), key=lambda j: abs(ts[j] - t))
 
-        keyed = sorted({0, n - 1} | {i for i in map(nearest, key_times) if i is not None})
+        asked = {i for i in map(nearest, key_times) if i is not None}
+        keyed = sorted({0, n - 1} | asked)
         lo, hi = min(vs), max(vs)
         bound = (
             float(max_error)
@@ -658,6 +881,7 @@ class KeyCurve:
                         in_handle=(-1.0, -float(into[k])),  # it points back
                         out_handle=(1.0, float(out[k])),
                         interpolation=mode,
+                        generated=bool(asked) and i not in asked,
                         broken=abs(into[k] - out[k]) > 1e-12 * max(1.0, abs(into[k])),
                     )
                 )
@@ -709,6 +933,8 @@ class KeyCurve:
             (it stays: a mappable channel that holds with no curve left for
             it, or one with no two frames to fit).
         """
+        import numpy as np
+
         axes = {axis for axis, _curve in sources}
         unclaimed = [curve for _axis, curve in sources]
         reach = max((abs(v) for channel in channels for v in channel[3]), default=0.0)
@@ -728,7 +954,8 @@ class KeyCurve:
                 for _axis, curve in sorted(sources, key=lambda source: source[0] != axis):
                     if (id(curve), at) not in read:
                         read[id(curve), at] = curve.values_at(frames)
-                    measured = cls._mapping(read[id(curve), at], played, near)
+                    apart = curve._seams(np.array(at)) if curve.keys else np.zeros(len(at), bool)
+                    measured = cls._mapping(read[id(curve), at][~apart], np.array(played)[~apart], near) if not apart.all() else None
                     if measured is None:
                         continue
                     holds = measured[0] == 0.0
@@ -766,6 +993,30 @@ class KeyCurve:
         if i >= len(self.keys) - 1:
             return self.post_infinity == "constant"
         return self.keys[i].interpolation == "step"
+
+    def without_samples(self) -> "KeyCurve":
+        """This curve by keys alone, for a host that eases no span: each span *samples* draw is
+        refit from what it plays at each whole frame (:meth:`fit`), a key more where no one cubic
+        does; every other span, and what plays past the ends, is as it was. Itself where it has none."""
+        if not any(key.samples for key in self.keys[:-1]):
+            return self
+        out = self.copy()
+        keys = out.keys[:1]
+        for at, after in enumerate(out.keys[1:]):
+            key, more = keys[-1], []
+            if key.samples:
+                inside = [float(frame) for frame in range(math.floor(key.time) + 1, math.ceil(after.time))]
+                times = [key.time, *(t for t in inside if key.time + 1e-3 < t < after.time - 1e-3), after.time]
+                span = self.fit(times, self.values_at(times).tolist(), (key.time, after.time))
+                ends = [key, *span.keys[1:-1], after]
+                for i, (one, two) in enumerate(zip(ends, ends[1:])):
+                    p0, p1, p2, p3 = span.control_points(i)
+                    one.out_handle, two.in_handle = (p1[0] - p0[0], p1[1] - p0[1]), (p2[0] - p3[0], p2[1] - p3[1])
+                    one.interpolation = span.keys[i].interpolation
+                key.samples, key.broken, after.broken, more = None, True, True, ends[1:-1]
+            keys += [*more, after]
+        out.keys = keys
+        return out
 
     # -- editing (previews: every edit returns a new curve) --------------------
 
@@ -865,7 +1116,7 @@ class KeyCurve:
         """A copy whose every value is ``scale * value + offset``: the keys,
         the handles' rise and the span samples, so it plays this curve so
         mapped at every time (a unit change, a swapped axis; what
-        :meth:`mapped_onto` measures).
+        :meth:`mapped_onto` measures). One held at *offset* needs no samples.
 
         Parameters:
             scale: The factor (negative flips the curve; 0 holds it at *offset*).
@@ -880,8 +1131,49 @@ class KeyCurve:
             k.in_handle = (k.in_handle[0], scale * k.in_handle[1])
             k.out_handle = (k.out_handle[0], scale * k.out_handle[1])
             if k.samples:
-                k.samples = [(t, scale * v + offset) for t, v in k.samples]
+                k.samples = [(t, scale * v + offset) for t, v in k.samples] if scale else None
         return out
+
+    def with_times_mapped(self, scale: float, offset: float = 0.0) -> "KeyCurve":
+        """A copy whose every time is ``scale * time + offset``: another frame rate, another start.
+
+        Parameters:
+            scale: The factor, above 0.
+            offset: Frames added after it.
+
+        Returns:
+            The mapped copy, which plays the same values then; this curve is unchanged.
+
+        Raises:
+            ValueError: *scale* is not above 0.
+        """
+        if not scale > 0:
+            raise ValueError(f"scale must be above 0, got {scale!r}")
+        out = self.copy()
+        for k in out.keys:
+            k.time = scale * k.time + offset
+            k.in_handle = (scale * k.in_handle[0], k.in_handle[1])
+            k.out_handle = (scale * k.out_handle[0], k.out_handle[1])
+            if k.samples:
+                k.samples = [(scale * t + offset, v) for t, v in k.samples]
+        return out
+
+    def retimed(self, by: "KeyCurve", over: Sequence[float] = ()) -> "KeyCurve":
+        """The curve as it plays by the time the curve *by* gives: a key on each whole frame
+        from the first key of either to the last, straight from one to the next, or stepped
+        where every span of it steps.
+
+        Parameters:
+            by: What time each frame plays.
+            over: Frames it is to reach too, where either goes on past its keys (a cycle).
+        """
+        ends = [*over, *(time for curve in (self, by) for time in curve.times())]
+        if not self.keys or not by.keys:
+            return self.copy()
+        frames = [float(frame) for frame in range(math.floor(min(ends)), math.ceil(max(ends)) + 1)]
+        way = "step" if all(key.interpolation == "step" for key in self.keys[:-1]) else "linear"
+        keys = [CurveKey(at, value, interpolation=way) for at, value in zip(frames, map(float, self.values_at(by.values_at(frames))))]
+        return replace(self, keys=keys, weighted=False, pre_infinity="constant", post_infinity="constant")
 
     def with_infinity(
         self, pre: Optional[str] = None, post: Optional[str] = None
@@ -929,6 +1221,18 @@ class KeyCurve:
             else:
                 hi = s
         return (lo + hi) / 2.0
+
+    @staticmethod
+    def bezier_piece(points: Sequence[Vec], start: float, end: float) -> List[Vec]:
+        """The control points of the piece of the cubic *points* from parameter *start* to *end* (de Casteljau)."""
+
+        def at(*steps: float) -> Vec:
+            row = list(points)
+            for s in steps:
+                row = [(a[0] + (b[0] - a[0]) * s, a[1] + (b[1] - a[1]) * s) for a, b in zip(row, row[1:])]
+            return row[0]
+
+        return [at(start, start, start), at(start, start, end), at(start, end, end), at(end, end, end)]
 
     # -- internals -------------------------------------------------------------
 
@@ -1056,11 +1360,11 @@ class KeyCurve:
         """The slope linear infinity continues with at one end.
 
         Read off the END key's own interpolation (Blender's rule; Maya's
-        reads the end tangent, which the adapter maps the same way): a held
+        reads the outer handle alone, ``ends_by_tangent``): a held
         end extends flat, a linear one along the line to its neighbor, a
-        Bezier one along its outer handle.  A degenerate end -- its neighbor
-        on the same frame, a vertical handle -- extends flat, as Blender's
-        does.
+        Bezier or a sampled one along its outer handle.  A degenerate end --
+        its neighbor on the same frame, a vertical handle -- extends flat, as
+        Blender's does.
         """
         if len(self.keys) < 2:
             return 0.0
@@ -1070,13 +1374,193 @@ class KeyCurve:
         else:
             k, nxt = self.keys[-1], self.keys[-2]
             handle = k.out_handle
-        interp = k.interpolation
+        interp = "bezier" if self.ends_by_tangent else k.interpolation
         if interp in ("step", "stepnext"):
             return 0.0
         dx, dy = (
-            (nxt.time - k.time, nxt.value - k.value) if interp == "linear" else handle
+            (nxt.time - k.time, nxt.value - k.value)
+            if interp == "linear" and not k.samples
+            else handle
         )
         return dy / dx if abs(dx) > 1e-12 else 0.0
+
+    def _with_end_slope(self, pre: bool, slope: float) -> "KeyCurve":
+        """This curve, its linear infinity at one end along *slope*: itself where it is, else a
+        copy whose end key says so by its outer handle. A first key that steps cannot, so it is
+        level to one a hair after it (``generated``), which steps: no key stands before the
+        first, where a repeat after the last would play it too (:meth:`_without_hairs` is the
+        way back)."""
+        if len(self.keys) < 2 or math.isclose(self._end_slope(pre), slope, rel_tol=1e-6, abs_tol=1e-9):
+            return self
+        curve = self.copy()
+        key = curve.keys[0 if pre else -1]
+        if pre and key.interpolation in ("step", "stepnext"):
+            hair = min(self._hair(key.time), (curve.keys[1].time - key.time) / 4.0)
+            curve.keys.insert(1, CurveKey(key.time + hair, key.value, (-hair / 3.0, 0.0), key.out_handle, key.interpolation, generated=True))
+            key.in_handle, key.out_handle = (-1.0 / 3.0, -slope / 3.0), (hair / 3.0, 0.0)
+            key.interpolation, key.broken = "bezier", True
+            return curve
+        turned = [(key, "in_handle" if pre else "out_handle", slope)]
+        if pre and key.interpolation == "linear" and not key.samples:  # its span stays straight, by its handles
+            after = curve.keys[1]
+            along = (after.value - key.value) / (after.time - key.time)
+            turned += [(key, "out_handle", along), (after, "in_handle", along)]
+        if not key.samples:
+            key.interpolation = "bezier"
+        for end, side, wanted in turned:
+            x = getattr(end, side)[0]
+            if abs(x) <= 1e-12:
+                x = -1.0 if side == "in_handle" else 1.0
+            elif math.isclose(self._slope(getattr(end, side)), wanted, rel_tol=1e-9, abs_tol=1e-12):
+                continue
+            setattr(end, side, (x, x * wanted))
+            end.broken = True
+        return curve
+
+    def _with_ends_of(self, was: "KeyCurve") -> "KeyCurve":
+        """This curve, each end that goes on along a line doing so along *was*'s."""
+        curve = self
+        for pre, mode in ((True, self.pre_infinity), (False, self.post_infinity)):
+            if mode == "linear":
+                curve = curve._with_end_slope(pre, was._end_slope(pre))
+        return curve
+
+    #: How far after a key the one a tool adds for it stands, in frames: twice what Blender keeps
+    #: apart (it joins two keys a hundredth of a frame apart), and far less than a frame's quarter.
+    _HAIR = 0.02
+
+    def _hair(self, time: float) -> float:
+        """How far after a key at *time* the one a tool adds for it stands: :attr:`_HAIR`, or what single
+        precision still tells apart there."""
+        return max(self._HAIR, ROUNDING * abs(time))
+
+    def _with_jumps(self) -> "Optional[KeyCurve]":
+        """This curve for an app with no step to the next key's value: a step, and a key a hair
+        after it, at that value (``generated``), so it plays the same but for that hair.
+        Itself where no such span moves; ``None`` where two keys stand too near for it."""
+        jumps = [
+            i for i, (k, nxt) in enumerate(zip(self.keys, self.keys[1:]))
+            if k.interpolation == "stepnext" and abs(nxt.value - k.value) > 1e-9 * max(1.0, abs(k.value))
+        ]  # fmt: skip
+        if not jumps:
+            return self
+        if any(self.keys[i + 1].time - self.keys[i].time < 2.0 * self._hair(self.keys[i].time) for i in jumps):
+            return None
+        curve = self.copy()
+        for i in reversed(jumps):
+            key, nxt = curve.keys[i : i + 2]
+            hair = self._hair(key.time)
+            third = hair / 3.0
+            key.interpolation = "step"
+            curve.keys.insert(i + 1, CurveKey(key.time + hair, nxt.value, (-third, 0.0), (third, 0.0), "step", generated=True))
+        return curve
+
+    def _with_reach(self) -> "KeyCurve":
+        """This curve, each span one handle of which reaches past its far end parted by a key more
+        (``generated``) where its time goes slowest, so that every handle ends within its own span
+        (:meth:`control_points`) and plays what it did. For an app that lets one reach that far, as
+        long as time only goes on (Maya)."""
+        curve = self
+        for i in reversed(range(len(self.keys) - 1)):
+            key, after = curve.keys[i : i + 2]
+            run = after.time - key.time
+            near = 1e-6 * run + ROUNDING * abs(after.time)  # as far as single precision tells
+            if key.interpolation != "bezier" or key.samples or max(key.out_handle[0], -after.in_handle[0]) <= run + near:
+                continue
+            curve = self.copy() if curve is self else curve
+            key, after = curve.keys[i : i + 2]
+            first, second = key.out_handle[0] / run, 1.0 + after.in_handle[0] / run
+            slow, hair = (2.0 * first - second) / (3.0 * first - 3.0 * second + 1.0), self._hair(after.time) / run
+            hair = hair if hair < 0.25 else 0.01  # so short a one is of another unit, which its app draws out
+            at = self._bez(0.0, first, second, 1.0, slow)
+            if not hair <= at <= 1.0 - hair:  # nearer, an app takes the two for one
+                slow = self.bezier_parameter(min(max(at, hair), 1.0 - hair), 0.0, first, second, 1.0)
+            ends = (key.time, key.value), (after.time, after.value)
+            points = [ends[0], *((t + dx, v + dy) for (t, v), (dx, dy) in zip(ends, (key.out_handle, after.in_handle))), ends[1]]
+            (_p, one, two, at), (_q, three, four, _r) = self.bezier_piece(points, 0.0, slow), self.bezier_piece(points, slow, 1.0)
+            away = lambda point, end: (point[0] - end[0], point[1] - end[1])  # noqa: E731
+            key.out_handle, after.in_handle = away(one, ends[0]), away(four, ends[1])
+            curve.keys.insert(i + 1, CurveKey(*at, away(two, at), away(three, at), generated=True))
+        return curve
+
+    def _without_reach(self) -> "KeyCurve":
+        """The way back of :meth:`_with_reach`, for an app that plays a handle past its span by a law of its own (Maya):
+        without each key added for one, where it still lies on the one cubic it parts as near as single precision tells (one
+        a person moved, or whose neighbors they did, is theirs); and every other handle past its span as long as it plays."""
+        curve, i = self.copy() if self.weighted else self, len(self.keys) - 2 if self.weighted else -1
+        while i >= 0:
+            key, after = curve.keys[i : i + 2]
+            before = curve.keys[i - 1] if i and key.generated else None
+            if key.interpolation == "bezier" and not key.samples:
+                handles = self._joined(before, key, after) if before and before.interpolation == "bezier" and not before.samples else None
+                if handles is not None:
+                    before.out_handle, after.in_handle = handles
+                    del curve.keys[i]
+                    i -= 1
+                else:
+                    (t, v), out, into, (u, w) = curve.control_points(i)
+                    key.out_handle, after.in_handle = (out[0] - t, out[1] - v), (into[0] - u, into[1] - w)
+            i -= 1
+        return curve
+
+    @classmethod
+    def _joined(cls, key: CurveKey, part: CurveKey, after: CurveKey) -> Optional[Tuple[Vec, Vec]]:
+        """``(the handle out of *key*, the one into *after*)`` of the one cubic *part* parts, one of
+        them past its span; ``None`` where it lies on none."""
+        import numpy as np
+
+        run, ends = after.time - key.time, ((key.time, key.value), (after.time, after.value))
+        out, into = key.out_handle, after.in_handle
+        rise = max(abs(y) for y in (out[1], into[1], part.value - key.value, part.value - after.value)) or 1.0
+        held = [(part.time + dx, part.value + dy) for dx, dy in (part.in_handle, (0.0, 0.0), part.out_handle)]
+        a, b, at = out[0] / run, into[0] / run, (part.time - key.time) / run
+        for root in np.roots((-2.0, 3.0 * (a + b + 1.0), -6.0 * a, 3.0 * a - at)):  # where along it *part* stands, by its time
+            s = float(root.real)
+            if abs(root.imag) > 1e-6 or not 0.0 < s < 1.0:
+                continue
+            handles = (out[0] / s, out[1] / s), (into[0] / (1.0 - s), into[1] / (1.0 - s))
+            over = 6.0 * s * (1.0 - s) * ((handles[0][0] - handles[1][0]) / run - 1.0)  # how far time tells one place from the next there
+            if max(handles[0][0], -handles[1][0]) <= run or over <= 0.0:
+                continue
+            points = [ends[0], *((t + dx, v + dy) for (t, v), (dx, dy) in zip(ends, handles)), ends[1]]
+            (_p, _q, two, mid), (_r, three, _s, _t) = cls.bezier_piece(points, 0.0, s), cls.bezier_piece(points, s, 1.0)
+            far = [max(abs(point[side]) for point in points) for side in (0, 1)]
+            near = min(2.0 * ROUNDING * (far[0] / run + far[1] / rise) / min(1.0, over), 0.01)
+            if max(max(abs(x - u) / run, abs(y - w) / rise) for (x, y), (u, w) in zip(held, (two, mid, three))) <= near:
+                return handles
+        return None
+
+    def _without_hairs(self) -> "KeyCurve":
+        """This curve without the keys :meth:`_with_jumps` and :meth:`_with_end_slope` add a hair
+        after one: each step to one that is at the next key's value still is one to that value,
+        and a first key level to one that steps is that step."""
+        curve = self.copy() if any(key.generated for key in self.keys) else self
+        for i in range(len(curve.keys) - 3, -1, -1):
+            key, hair, nxt = curve.keys[i : i + 3]
+            if not hair.generated or hair.time - key.time > 2.5 * self._hair(key.time):
+                continue
+            near = 1e-6 * max(1.0, abs(key.value), abs(nxt.value))  # what single precision leaves of them
+            if key.interpolation == hair.interpolation == "step" and abs(hair.value - nxt.value) <= near:
+                key.interpolation = "stepnext"
+            elif not i and hair.interpolation in ("step", "stepnext") and abs(hair.value - key.value) <= near:
+                key.interpolation, key.out_handle = hair.interpolation, hair.out_handle
+            else:
+                continue
+            del curve.keys[i + 1]
+        return curve
+
+    def _seams(self, times: "np.ndarray") -> "np.ndarray":
+        """Which of *times* are where a repeat past an end jumps from the last key's value back
+        to the first's: an app gives either there (Maya one, Blender the other)."""
+        import numpy as np
+
+        first, last = self.keys[0], self.keys[-1]
+        period = last.time - first.time
+        if period <= 0.0 or first.value == last.value:
+            return np.zeros(times.shape, bool)
+        laps = (times - first.time) / period
+        past = (times < first.time) & (self.pre_infinity == "cycle") | (times > last.time) & (self.post_infinity == "cycle")
+        return past & (np.abs(laps - np.round(laps)) * period < 1e-3)
 
     def _infinity(self, t: float, pre: bool) -> float:
         first, last = self.keys[0], self.keys[-1]

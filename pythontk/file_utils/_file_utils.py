@@ -5,13 +5,17 @@ import os
 import re
 import json
 import functools
+import logging
+import ntpath
+import posixpath
 import traceback
 from collections.abc import Mapping
-from contextlib import contextmanager
-from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple, Union
+from contextlib import contextmanager, suppress
+from typing import Any, Callable, Dict, Iterable, Iterator, List, Optional, Tuple, Union
 
 # From this package:
 from pythontk.core_utils._core_utils import CoreUtils
+from pythontk.core_utils._held_file import _HeldFile
 from pythontk.core_utils.help_mixin import HelpMixin
 from pythontk.iter_utils._iter_utils import IterUtils
 
@@ -26,8 +30,9 @@ class FileUtils(HelpMixin):
       ``next_version_path``, ``copy_file`` / ``move_file``, ``import_files``,
       ``move_to_trash``, ``reveal_in_file_manager``.
     - **Writes**: ``atomic_write_text`` / ``atomic_write``, so a reader sees the old file
-      or the complete new one, never a partial; ``deliver_file``, which parks a finished
-      file beside a destination held open.
+      or the complete new one, never a partial; ``previous_kept``, the same for a writer
+      that must have the final path; ``deliver_file``, which parks a finished file beside
+      a destination held open.
     - **Paths**: ``format_path``, ``remap_file_paths``, ``portable_path`` /
       ``resolve_portable_path`` / ``rebase_portable_path`` (the spelling a scene record
       stores: relative to the scene's own project).
@@ -151,7 +156,8 @@ class FileUtils(HelpMixin):
 
         A file of that name already there with the same content is the copy
         (:meth:`has_same_content`); one with other content keeps its name, and the
-        copy takes a free one (:meth:`unique_path`). *folder* is made where missing.
+        copy takes a free one (:meth:`unique_path`), or is the one an earlier call
+        numbered so. *folder* is made where missing.
 
         Parameters:
             path (str): The file to copy.
@@ -171,7 +177,12 @@ class FileUtils(HelpMixin):
             stem, ext = os.path.splitext(os.path.basename(path))
             target = os.path.join(folder, stem + ext)
             if os.path.isfile(target) and not FileUtils.has_same_content(path, target):
-                target = FileUtils.unique_path(folder, stem, ext, claims=os.listdir(folder))
+                there = os.listdir(folder)
+                numbered = re.compile(rf"{re.escape(stem)}_\d+{re.escape(ext)}", re.I)
+                copies = (os.path.join(folder, name) for name in sorted(there) if numbered.fullmatch(name))
+                target = next(
+                    (copy for copy in copies if FileUtils.has_same_content(path, copy)), None
+                ) or FileUtils.unique_path(folder, stem, ext, claims=there)
             if not os.path.isfile(target):
                 shutil.copy2(path, target)
             if copied is not None:
@@ -200,6 +211,49 @@ class FileUtils(HelpMixin):
             return filecmp.cmp(path_a, path_b, shallow=False)
         except (OSError, ValueError, TypeError):
             return False
+
+    @staticmethod
+    def file_digest(
+        path: Union[str, "os.PathLike[str]"], algorithm: str = "sha256", ends: Optional[int] = None
+    ) -> str:
+        """The digest of a file's bytes, read in blocks, so a large one is never held whole.
+
+        Parameters:
+            path: The file.
+            algorithm: A name ``hashlib`` knows (``"sha256"``, ``"md5"``...).
+            ends: Of a file longer than two of these, read only this many bytes at its start
+                and at its end: a quick id for a large one. Two that differ are two contents;
+                two alike may still differ between (:meth:`has_same_content` settles it).
+                Default: every byte.
+
+        Returns:
+            The digest in lowercase hex, as ``sha256sum`` prints it.
+
+        Raises:
+            OSError: The file is missing or cannot be read.
+            ValueError: ``hashlib`` knows no such algorithm.
+        """
+        import hashlib
+
+        digest = hashlib.new(algorithm)
+        with open(path, "rb") as file:
+            if ends and os.fstat(file.fileno()).st_size > 2 * ends:
+                digest.update(file.read(ends))
+                file.seek(-ends, os.SEEK_END)
+            for block in iter(lambda: file.read(1 << 20), b""):
+                digest.update(block)
+        return digest.hexdigest()
+
+    @staticmethod
+    def is_absolute(text: str) -> bool:
+        """Whether *text* is an absolute path on any system, whichever system reads it: what a
+        file that travels says of another. (:meth:`is_rooted_path` asks of this one.)
+
+        Example:
+            >>> [FileUtils.is_absolute(p) for p in ("C:\\\\maps\\\\a.png", "O:/maps/a.png", "/home/maps/a.png", "maps/a.png", "")]
+            [True, True, True, False, False]
+        """
+        return ntpath.isabs(text) or posixpath.isabs(text)
 
     @staticmethod
     def is_rooted_path(text: str) -> bool:
@@ -700,7 +754,8 @@ class FileUtils(HelpMixin):
             folder = parent
         import uuid
 
-        probe = os.path.join(folder, f".write_probe_{uuid.uuid4().hex}.tmp")
+        # Short: the probe spends the folder's path budget (Windows' 260).
+        probe = os.path.join(folder, f".write_{uuid.uuid4().hex[:8]}.tmp")
         try:
             os.close(os.open(probe, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
         except OSError as error:
@@ -952,7 +1007,9 @@ class FileUtils(HelpMixin):
         Parameters:
             folder (str): The directory the file goes in.
             stem (str): The name without its extension (``Crate_Lightmap``).
-            ext (str): The extension, with or without its dot.
+            ext (str): The extension, with or without its dot; or, from an
+                underscore on, all of the name that stays behind the number
+                (``_horizon.png``).
             taken (set): This batch's outputs so far, updated in place. ``None``
                 starts an empty one.
             claims (Mapping | Iterable[str]): ``{file_name: readers}``, or file
@@ -963,7 +1020,7 @@ class FileUtils(HelpMixin):
         Returns:
             str: The chosen path, ``os.path.join(folder, <file name>)``.
         """
-        ext = ext if not ext or ext.startswith(".") else f".{ext}"
+        ext = ext if not ext or ext.startswith((".", "_")) else f".{ext}"
         taken = set() if taken is None else taken
         if isinstance(claims, Mapping):
             readers = {str(k).lower(): frozenset(v or ()) for k, v in claims.items()}
@@ -1349,17 +1406,6 @@ class FileUtils(HelpMixin):
             os.makedirs(parent, exist_ok=True)
         cls.atomic_write_text(filepath, content, encoding=encoding)
 
-    #: Windows codes for "another process has this file open right now":
-    #: ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION.
-    _MOMENTARY_LOCK_ERRORS = (5, 32)
-    #: Waits between attempts: about a second in all (pip's budget, same cause).
-    _REPLACE_RETRY_DELAYS = (0.01, 0.02, 0.05, 0.1, 0.2, 0.25, 0.25, 0.25)
-    #: The wait a LARGE file earns past that second: seconds per MiB of the
-    #: file, in steps of :attr:`_REPLACE_RETRY_STEP`, up to the cap.
-    _REPLACE_WAIT_PER_MB = 0.1
-    _REPLACE_WAIT_MAX = 60.0
-    _REPLACE_RETRY_STEP = 0.5
-
     @staticmethod
     def replace_file(src: str, dst: str) -> None:
         """``os.replace(src, dst)`` that waits out a momentary Windows lock.
@@ -1384,30 +1430,7 @@ class FileUtils(HelpMixin):
             OSError: whatever ``os.replace`` raises once the wait is over, or
                 at once for anything but a momentary lock.
         """
-        import time
-
-        try:
-            megabytes = os.path.getsize(src) / 1048576.0
-        except OSError:
-            megabytes = 0.0
-        wait = min(
-            FileUtils._REPLACE_WAIT_MAX,
-            1.0 + FileUtils._REPLACE_WAIT_PER_MB * megabytes,
-        )
-        # A schedule, not a deadline: the sleeps ARE the wait, so it holds
-        # under a patched clock as well as a real one.
-        delays = list(FileUtils._REPLACE_RETRY_DELAYS)
-        while sum(delays) < wait:
-            delays.append(FileUtils._REPLACE_RETRY_STEP)
-        for delay in delays:
-            try:
-                os.replace(src, dst)
-                return
-            except PermissionError as e:
-                if getattr(e, "winerror", None) not in FileUtils._MOMENTARY_LOCK_ERRORS:
-                    raise
-            time.sleep(delay)
-        os.replace(src, dst)
+        _HeldFile.replace(src, dst)
 
     @staticmethod
     def atomic_write_text(filepath: str, content: str, encoding: str = "utf-8") -> None:
@@ -1463,7 +1486,7 @@ class FileUtils(HelpMixin):
 
     @staticmethod
     def atomic_write(
-        target: str, write: Callable[[str], Any], promote: bool = True
+        target: str, write: Callable[[str], Any], promote: bool = True, typed: bool = False
     ) -> str:
         """Produce *target* through *write*, so no reader meets a partial file.
 
@@ -1496,6 +1519,8 @@ class FileUtils(HelpMixin):
                 caller that must release a handle on *target* first (Windows
                 refuses to replace a file that is open or memory-mapped); that
                 caller owns the ``os.replace``.
+            typed: Give the ``.part`` the target's own extension after it, for an
+                application that goes by a file's extension.
 
         Returns:
             *target*, or the ``.part`` path when *promote* is ``False``.
@@ -1519,7 +1544,8 @@ class FileUtils(HelpMixin):
         # TARGET folder's path budget, and a deep target must not fail on its
         # temp alone (Windows' 260). 48 random bits between writers of one
         # folder in one moment.
-        part = scratch.path(extension=".part", name=secrets.token_hex(6))
+        kind = os.path.splitext(target)[1] if typed else ""
+        part = scratch.path(extension=f".part{kind}", name=secrets.token_hex(6))
         try:
             write(part)
             if promote:
@@ -1528,6 +1554,104 @@ class FileUtils(HelpMixin):
             scratch.cleanup()
             raise
         return target if promote else part
+
+    @staticmethod
+    def find_mapped(mapped: Any, sub: bytes, start: int = 0) -> int:
+        """Where *sub* first stands in the memory map *mapped* from *start* on; -1 where
+        it does not: ``mmap.find``, which kills the process on some files.
+
+        Before Python 3.11.5 it reads one byte past the map, and a file that fills its
+        last page has none there (measured on 3.11.4, Maya 2025's, with files under
+        30 KB: a small FBX, one in 256)."""
+        size, tail = len(mapped), len(mapped) - len(sub)
+        at = mapped.find(sub, start, size - 1)
+        return tail if at < 0 and tail >= start and mapped[tail:size] == sub else at
+
+    @staticmethod
+    @contextmanager
+    def previous_kept(target: str) -> Iterator[None]:
+        """Keep the file at *target* until the body has written it anew, whole.
+
+        :meth:`atomic_write` for a writer that is handed the final path and
+        cannot be given another: an application's exporter that states the path
+        in the file, or whose hook runs after its path is settled. The file
+        that was there stays in place while the body runs, so what watches the
+        folder (a game engine, a sync client) does not see it gone; a copy
+        waits beside it under a ``.part`` name, deleted once the body is done.
+        When the body raises, or leaves no file, the previous one is back, its
+        time included; where there was none, what the body left is deleted. So
+        nobody takes half a file for a whole one. One that cannot be put back is
+        said, with the copy's name.
+
+        Where the disk has no room for the copy, the file itself is set aside.
+        One that can be neither copied nor renamed is written over as it would
+        have been.
+
+        Parameters:
+            target: The file the body writes; it need not exist yet.
+        """
+        import secrets
+        import shutil
+
+        from pythontk.file_utils.temp_artifacts import TempArtifacts
+
+        target = os.fspath(target)
+        aside: Optional[str] = None
+        was = os.stat(target) if os.path.isfile(target) else None
+        if was:
+            part = TempArtifacts(
+                FileUtils._ATOMIC_PREFIX,
+                policy="scoped",
+                dir=os.path.dirname(os.path.abspath(target)),
+                sweep_interval=FileUtils._ATOMIC_SWEEP_INTERVAL,
+            ).path(extension=".part", name=secrets.token_hex(6))
+            # copyfile, not copy2: a copy as old as its file would be stale to a sweep.
+            for keep in (shutil.copyfile, FileUtils.replace_file):
+                with suppress(OSError):
+                    keep(target, part)
+                    aside = part
+                    break
+            else:
+                with suppress(OSError):  # the half copy a full disk left
+                    os.remove(part)
+
+        def put_back() -> None:
+            now = os.stat(target) if os.path.isfile(target) else None
+            if now and (now.st_mtime_ns, now.st_size) == (was.st_mtime_ns, was.st_size):
+                with suppress(OSError):  # never written: read-only, or held by a reader
+                    os.remove(aside)
+                return
+            try:
+                try:
+                    FileUtils.replace_file(aside, target)
+                except OSError:  # held open against a rename, not against a write
+                    shutil.copyfile(aside, target)
+                    os.remove(aside)
+                os.utime(target, ns=(was.st_atime_ns, was.st_mtime_ns))
+            except OSError as error:
+                logging.getLogger(__name__).error(
+                    "%s is not as it was before the write (%s). That file is %s: take it from there, "
+                    "for a later write into the folder clears it away.",
+                    *(target, error, aside),
+                )
+                raise
+
+        try:
+            yield
+        except BaseException:
+            with suppress(OSError):
+                if aside is not None:
+                    put_back()
+                elif was is None:
+                    os.remove(target)
+            raise
+        if aside is None:
+            return
+        if os.path.isfile(target):
+            with suppress(OSError):
+                os.remove(aside)
+        else:  # The body's writer deleted it, wrote nothing and said nothing.
+            put_back()
 
     @classmethod
     def deliver_file(cls, staged: str, destination: str) -> Tuple[str, Optional[str]]:
@@ -2169,7 +2293,6 @@ class FileUtils(HelpMixin):
                 its place in the tuple will be None.
         """
         import time
-        import hashlib
         from stat import filemode
         from pathlib import Path
 
@@ -2185,14 +2308,6 @@ class FileUtils(HelpMixin):
             is_file = path_obj.is_file()
             stats = path_obj.stat() if is_file else None
 
-            def get_hash():
-                if is_file and hash_algo:
-                    hash_obj = hashlib.new(hash_algo)
-                    with open(path, "rb") as file:
-                        hash_obj.update(file.read())
-                    return hash_obj.hexdigest()
-                return None
-
             info_dict = {
                 "file": path_obj.name if is_file else None,
                 "filename": path_obj.stem if is_file else None,
@@ -2206,7 +2321,7 @@ class FileUtils(HelpMixin):
                 "permissions": filemode(stats.st_mode) if is_file else None,
                 "owner": stats.st_uid if is_file else None,
                 "group": stats.st_gid if is_file else None,
-                "hash": get_hash(),
+                "hash": cls.file_digest(path, hash_algo) if is_file and hash_algo else None,
             }
 
             info = [info_dict[option] for option in options]
@@ -2581,6 +2696,7 @@ class FileUtils(HelpMixin):
         exc=[],
         top_level_only=True,
         force_tuples=False,
+        on_error=None,
     ):
         """Scan the specified directory or Python file and retrieve class information from each file.
 
@@ -2611,6 +2727,8 @@ class FileUtils(HelpMixin):
             exc (list, optional): A list of class names to exclude from the results.
             top_level_only (bool, optional): If True, only retrieves top-level classes. If False, retrieves all classes within the specified path.
             force_tuples (bool, optional): If True, ensures that the result is always returned as tuples even if only one item is specified in `returned_type`.
+            on_error (callable, optional): Called with the path and the exception of each file that could not be
+                imported, which gives no row (default: a debug log line). A packaged module's is its own import's.
 
         Returns:
             list: A list of tuples, where each tuple contains information about a class found in the Python files in the directory or Python file.
@@ -2671,12 +2789,13 @@ class FileUtils(HelpMixin):
             # paths fail. Falls back to the synthetic loader for loose
             # .py files or when canonical import raises.
             module_obj = None
+            import_error = None
             canonical_name = cls.canonical_module_path(filepath)
             if canonical_name:
                 try:
                     module_obj = importlib.import_module(canonical_name)
-                except Exception:
-                    module_obj = None
+                except Exception as e:
+                    import_error = e
 
             if module_obj is None:
                 unique_module_name = f"{module_name}_ptk_loader_{id(filepath)}"
@@ -2691,7 +2810,12 @@ class FileUtils(HelpMixin):
                 except Exception as e:
                     import logging
 
-                    logging.getLogger(__name__).debug("Skipping %s: %s", filepath, e)
+                    # A module of a package fails here on its relative imports
+                    # whatever was wrong with it: its own import says what.
+                    error = import_error or e
+                    logging.getLogger(__name__).debug("Skipping %s: %s", filepath, error)
+                    if on_error is not None:
+                        on_error(filepath, error)
                     load_failed = True
                 finally:
                     # Always clean up the synthetic name — it exists to

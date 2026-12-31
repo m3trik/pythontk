@@ -1,6 +1,5 @@
 # !/usr/bin/python
 # coding=utf-8
-import hashlib
 import json
 import logging
 import os
@@ -65,6 +64,9 @@ class AppInstaller:
             },
         )
     """
+
+    #: The environment variable that names the folder tools are installed in.
+    TOOLS_DIR_ENV_VAR = "PYTHONTK_TOOLS_DIR"
 
     # ------------------------------------------------------------------
     # Public API
@@ -440,11 +442,9 @@ class AppInstaller:
     @staticmethod
     def _verify_hash(file_path: str, expected: str) -> None:
         """Verify SHA-256 digest.  Deletes the file and raises on mismatch."""
-        sha = hashlib.sha256()
-        with open(file_path, "rb") as fh:
-            for block in iter(lambda: fh.read(65536), b""):
-                sha.update(block)
-        digest = sha.hexdigest()
+        from pythontk.file_utils._file_utils import FileUtils
+
+        digest = FileUtils.file_digest(file_path)
         if digest != expected:
             os.remove(file_path)
             raise RuntimeError(
@@ -603,6 +603,10 @@ class AppInstaller:
             RuntimeError: The consent prompt was declined (``ERROR_CANCELLED``,
                 1223) or the launch failed for another reason.
         """
+        from pythontk.core_utils.app_launcher import AppLauncher
+
+        if AppLauncher.hides_all():
+            raise RuntimeError(f"Could not run '{os.path.basename(exe)}' elevated: its consent prompt would show on the user's desktop (hide_all).")
         import ctypes
         from ctypes import wintypes
 
@@ -745,7 +749,7 @@ class AppInstaller:
 
     @staticmethod
     def _resolve_location(location: str) -> str:
-        env_override = os.environ.get("PYTHONTK_TOOLS_DIR")
+        env_override = os.environ.get(AppInstaller.TOOLS_DIR_ENV_VAR)
         if env_override:
             return env_override
 
@@ -825,11 +829,13 @@ class AppInstaller:
         under *install_dir*. A cataloged path anywhere else is left alone,
         and so is a folder that will not go (a program still running from
         it)."""
+        from pythontk.file_utils._file_utils import FileUtils
+
         path = (replaced or {}).get("path")
         if not path:
             return
         root, held, new = (os.path.normcase(os.path.abspath(p)) for p in (install_dir, path, tool_dir))
-        parts = held[len(root) :].strip(os.sep).split(os.sep) if held.startswith(root + os.sep) else []
+        parts = held[len(root) :].strip(os.sep).split(os.sep) if FileUtils.is_under(held, root) else []
         made = [os.path.normcase(n) for n in (name, f"{name}_{replaced.get('version')}")]
         if len(parts) > 1 and parts[0] in made and os.path.join(root, parts[0]) != new:
             shutil.rmtree(os.path.join(root, parts[0]), ignore_errors=True)

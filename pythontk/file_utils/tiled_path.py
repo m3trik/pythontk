@@ -225,6 +225,32 @@ class TiledPath:
             hit.replace("\\", "/") for hit in glob.glob(cls.wildcard(path, None))
         )
 
+    #: A file name's own number where it ends in one: a tile's or a frame's.
+    _NUMBERED = re.compile(r"(.*?)(u\d+_v\d+|\d{3,})(\.[^.]*)?\Z", re.IGNORECASE | re.DOTALL)
+
+    @classmethod
+    def set_of(cls, path: Optional[str]) -> List[str]:
+        """Every file on disk a reader may open for *path*, sorted: :meth:`tiles`, and for one that is a tile or a frame
+        itself (``rock.1001.png``) the files beside it whose names differ from its in that number alone.
+
+        What to copy so that the path still opens elsewhere, where a host tiles an image or plays a sequence by its first
+        file and says so in a setting of its own. ``photo_2048.png`` brings ``photo_4096.png``: one too many rather than
+        one too few. A number of one or two digits is the name's own (``wood_01.png``).
+        """
+        found = cls.tiles(path)
+        folder, name = os.path.split(path or "")
+        numbered = cls._NUMBERED.match(name)
+        if not found or cls.has_token(path) or not numbered:
+            return found
+        head, number, ext = (os.path.normcase(part or "") for part in numbered.groups())
+        digits = re.compile(r"u\d+_v\d+" if number.startswith("u") else r"\d{%d}" % len(number))
+        beside = []
+        for other in os.listdir(folder or "."):
+            told = os.path.normcase(other)
+            if told.startswith(head) and told.endswith(ext) and digits.fullmatch(told[len(head) : len(told) - len(ext)]):
+                beside.append(os.path.join(folder, other).replace("\\", "/"))
+        return sorted(beside)
+
     @classmethod
     def rename(
         cls, path: str, new_name: str, dry_run: bool = False

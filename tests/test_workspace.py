@@ -553,6 +553,12 @@ class WorkspaceProjectStructureTest(unittest.TestCase):
         for path in made:
             self.assertTrue(os.path.isdir(path), path)
 
+    def test_a_scenes_own_media_has_one_folder_whichever_application_wrote_it(self):
+        ws = Workspace(self.tmp, {"sourceImages": "tex/maps"})
+        self.assertEqual(ws.media_dir("X:/any/my room.v2.blend"), os.path.join(ws.source_images_dir, "my_room_v2"))
+        self.assertEqual(ws.relative(ws.source_images_dir), "tex/maps")
+        self.assertEqual(os.listdir(self.tmp), [], "an accessor wrote into the project")
+
     def test_relative_spells_a_path_from_the_root_and_absolute_reads_it_back(self):
         ws = Workspace(self.tmp)
         inside = os.path.join(self.tmp, "cache", "bake", "a.ma")

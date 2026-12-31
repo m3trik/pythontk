@@ -9,7 +9,9 @@ regenerable results. Everything lives under ONE root (:meth:`TempArtifacts.root`
 owns one folder in it, ``<root>/<prefix>/``, holding ``<prefix>_<tag><ext>``
 entries. A store's sweep reads only its own folder, so one store can never reach
 another's entries -- a prefix that extends another (``glb_pipeline`` /
-``glb_pipeline_media``) is simply a different folder.
+``glb_pipeline_media``) is simply a different folder. A store of what is too big
+for the system's drive says so (``large=True``) and has its folder under the
+second root a machine may name (``$PYTHONTK_LARGE_TEMP_ROOT``), kept the same way.
 
 The *policy* names the only three lifetimes that are actually sound for
 inter-process payloads:
@@ -34,8 +36,10 @@ leftovers have no other reclamation path. A store folder records the age its
 owner declared, so :meth:`TempArtifacts.sweep_all` -- run on its own about once
 a day -- also reclaims a prefix that never allocates again.
 
-Removal is best-effort, never all-or-nothing: an entry something still holds
-stays (for a later cleanup or sweep) and everything else goes now.
+A store's own removal is best-effort, never all-or-nothing: an entry something
+still holds stays (for a later cleanup or sweep) and everything else goes now. A
+sweep knows nothing of who uses what it finds, so it takes an entry whole or not
+at all (:meth:`TempArtifacts.remove_unused`): never one a program has open.
 
 :class:`CachedArtifact` is the produce-once cache built on it (temp-resident, or
 project-resident with ``dir`` and ``max_age_days=None``); :class:`ScratchTwins`
@@ -45,6 +49,7 @@ the per-source scratch copies a Reference Manager opens.
 from __future__ import annotations
 
 import atexit
+import contextlib
 import hashlib
 import json
 import os
@@ -74,6 +79,18 @@ from pythontk.core_utils.process_exit import ProcessExit
 
 #: "Never written": distinct from a declared ``None`` (never age-swept).
 _UNSET = object()
+
+
+class TempEntry(NamedTuple):
+    """One entry of a store's folder, as :meth:`TempArtifacts.entries` finds it."""
+
+    path: str
+    #: Bytes of all the files in it.
+    size: int
+    #: When the newest thing in it was written (seconds since the epoch).
+    written: float
+    #: The age its store sweeps it at, in days; ``None``: never by age.
+    max_age_days: Optional[float]
 
 
 class TempArtifacts(LoggingMixin):
@@ -127,6 +144,8 @@ class TempArtifacts(LoggingMixin):
             a folder the caller does not own (``atomic_write``: one store per
             write, into the target's folder), where a scan per call costs more
             than the leftovers it reclaims.
+        large: For gigabytes (a test's projects, another machine's run folder):
+            the store's folder is under the large root (:meth:`root`).
     """
 
     POLICIES = ("scoped", "session", "detached")
@@ -134,6 +153,8 @@ class TempArtifacts(LoggingMixin):
     #: Names the temp root; else it is :attr:`ROOT_NAME` in the system temp dir.
     #: :meth:`TestSandbox.temp <pythontk.TestSandbox.temp>` sets it to its own root.
     ROOT_ENV_VAR = "PYTHONTK_TEMP_ROOT"
+    #: Names a second root on a drive with more room, for a ``large`` store.
+    LARGE_ROOT_ENV_VAR = "PYTHONTK_LARGE_TEMP_ROOT"
     #: The root's folder name in the system temp dir.
     ROOT_NAME = "ptk"
     #: A store folder under the root holds this file: the age its owner declared,
@@ -145,6 +166,9 @@ class TempArtifacts(LoggingMixin):
     #: Seconds between the automatic :meth:`sweep_all` runs (a stamp in the root).
     SWEEP_ALL_INTERVAL = 86400.0
     _SWEEP_STAMP = ".ptk_swept"
+    #: In the name of an entry :meth:`remove_unused` has moved aside: judged already,
+    #: so what could not be deleted of it goes with the next sweep, whatever its age.
+    _ASIDE = ".unused-"
     #: Fresh tags tried before :meth:`dir_path` gives up on an exclusive folder.
     _MINT_ATTEMPTS = 64
 
@@ -180,6 +204,7 @@ class TempArtifacts(LoggingMixin):
         max_age_days: Optional[float] = 7,
         on_cleanup: Optional[Callable[[List[str]], None]] = None,
         sweep_interval: Optional[float] = None,
+        large: bool = False,
         log_level: str = "WARNING",
     ):
         super().__init__()
@@ -194,7 +219,7 @@ class TempArtifacts(LoggingMixin):
         self.policy = policy
         #: True when the store owns ``<root>/<prefix>/`` (no ``dir`` was named).
         self.managed = not dir
-        self.dir = os.path.join(self.root(), prefix) if self.managed else os.fspath(dir)
+        self.dir = os.path.join(self.root(large), prefix) if self.managed else os.fspath(dir)
         self.max_age_days = max_age_days
         self.on_cleanup = on_cleanup
         self.sweep_interval = sweep_interval
@@ -222,8 +247,8 @@ class TempArtifacts(LoggingMixin):
 
     # ------------------------------------------------------------------ the root
     @classmethod
-    def root(cls) -> str:
-        """The ONE temp root every store with no ``dir`` lives under, created.
+    def root(cls, large: bool = False) -> str:
+        """The temp root every store with no ``dir`` lives under, created.
 
         ``$PYTHONTK_TEMP_ROOT`` (``~`` and ``%VAR%`` expanded) when set, else
         ``<tempfile.gettempdir()>/ptk``. Spelled so a program that reads paths in
@@ -232,10 +257,32 @@ class TempArtifacts(LoggingMixin):
         letter its code page lacks, opens the 8.3 form and nothing else -- every
         payload minted under the root inherits it.
 
+        Parameters:
+            large: The root of the ``large`` stores: ``$PYTHONTK_LARGE_TEMP_ROOT``.
+                The ordinary one where none is named or it cannot be made (its
+                drive is gone), and where ``$PYTHONTK_TEMP_ROOT`` is set: that
+                names the place for all scratch (a test's sandbox).
+
         Returns:
             The root directory (absolute).
         """
         override = os.environ.get(cls.ROOT_ENV_VAR) or ""
+        roomy = os.environ.get(cls.LARGE_ROOT_ENV_VAR) if large and not override else None
+        if roomy:
+            try:
+                return cls._root_at(roomy)
+            except OSError as exc:
+                cls.logger.warning(f"{cls.LARGE_ROOT_ENV_VAR}={roomy} cannot be used ({exc}); the ordinary temp root serves.")
+        return cls._root_at(override)
+
+    @classmethod
+    def roots(cls) -> List[str]:
+        """Every root scratch of ours may be under: the ordinary one and, where it is another, the large."""
+        return list(dict.fromkeys((cls.root(), cls.root(large=True))))
+
+    @classmethod
+    def _root_at(cls, override: str) -> str:
+        """The root *override* names, or the one in the system temp dir, created."""
         system = tempfile.gettempdir()
         key = (override, system)
         cached = TempArtifacts._roots.get(key)
@@ -254,11 +301,12 @@ class TempArtifacts(LoggingMixin):
 
     @classmethod
     def contains(cls, path: str) -> bool:
-        """Whether *path* is scratch this primitive holds: under :meth:`root`.
+        """Whether *path* is scratch this primitive holds: under one of :meth:`roots`.
 
         Both sides resolved (``os.path.realpath``: a junction or an 8.3
         spelling of the root reads the same), compared on separator
-        boundaries (:meth:`FileUtils.is_under`); the root itself counts.
+        boundaries (:meth:`FileUtils.is_under`); the root itself counts. In a script run for
+        another machine, a file from there is what it is there (:meth:`RemotePaths.is_scratch`).
 
         Parameters:
             path: The path to test (absolute).
@@ -267,6 +315,7 @@ class TempArtifacts(LoggingMixin):
             True when it lies there; False for an empty or unresolvable path.
         """
         from pythontk.file_utils._file_utils import FileUtils
+        from pythontk.file_utils.remote_paths import RemotePaths
 
         try:
             real = os.path.realpath(os.fspath(path)) if path else ""
@@ -274,7 +323,10 @@ class TempArtifacts(LoggingMixin):
             return False
         if not real or "\0" in real:
             return False
-        return FileUtils.is_under(real, os.path.realpath(cls.root()))
+        there = RemotePaths.of_run().is_scratch(os.fspath(path))
+        if there is not None:
+            return there
+        return any(FileUtils.is_under(real, os.path.realpath(root)) for root in cls.roots())
 
     # ------------------------------------------------------------------ allocation
     def path(self, extension: str = ".tmp", name: Optional[str] = None) -> str:
@@ -521,13 +573,15 @@ class TempArtifacts(LoggingMixin):
             self._tracked.remove(path)
 
     # ------------------------------------------------------------------ lifecycle
-    def cleanup(self, force: bool = False) -> List[str]:
+    def cleanup(self, force: bool = False, quiet: bool = False) -> List[str]:
         """Remove tracked files per the policy; return the paths removed.
 
         ``scoped`` / ``session`` remove on every call; ``detached`` only when
         *force* is True (its payloads must outlive this process — stale ones are
         reclaimed by :meth:`sweep_stale` instead). Fires *on_cleanup* with the
-        existing paths about to be removed.
+        existing paths about to be removed. *quiet*: one that cannot be removed is
+        not warned about, for a caller that knows what still holds it (a program on
+        its way out): the sweep takes it.
         """
         if self.policy == "detached" and not force:
             return []
@@ -543,9 +597,8 @@ class TempArtifacts(LoggingMixin):
             # left behind leaks just as hard as a file, and harder to notice.
             left = self._remove(p)
             if left:
-                self.logger.warning(
-                    f"Could not remove temp artifact {p}: {self._left_note(left)}"
-                )
+                say = self.logger.debug if quiet else self.logger.warning
+                say(f"Could not remove temp artifact {p}: {self._left_note(left)}")
             else:
                 removed.append(p)
         self._tracked = [p for p in self._tracked if p not in removed]
@@ -557,8 +610,8 @@ class TempArtifacts(LoggingMixin):
 
         Conservative by design: age-gated (never a fresh payload another app may
         still be reading), scoped to this store (its own folder under the root;
-        the prefix in a folder the caller named), and errors are swallowed (a
-        locked file just waits for the next sweep). A directory is as fresh as
+        the prefix in a folder the caller named), and errors are swallowed (an
+        entry in use waits, whole, for the next sweep). A directory is as fresh as
         its newest file at any depth, not its own mtime: a file rewritten in
         place (how Maya saves a ``.ma``) never touches the parent's mtime, so a
         scratch dir someone keeps saving into would otherwise read as abandoned
@@ -630,7 +683,7 @@ class TempArtifacts(LoggingMixin):
                 except OSError as exc:
                     cls.logger.warning(f"Scratch sweep: {entry.path} could not be read ({exc}); left for the next sweep.")
                     continue
-                left = cls._remove(entry.path)
+                left = cls.remove_unused(entry.path)
                 if left:
                     cls.logger.warning(f"Scratch sweep: {entry.path} is held ({'; '.join(left[:3])}); left for the next sweep.")
                 else:
@@ -669,6 +722,92 @@ class TempArtifacts(LoggingMixin):
             return os.lstat(path).st_reparse_tag == stat.IO_REPARSE_TAG_MOUNT_POINT
         except (OSError, AttributeError):  # gone, or no junctions on this platform
             return False
+
+    @classmethod
+    def entries(cls, paths: Optional[Iterable[str]] = None) -> List[TempEntry]:
+        """What stands in the store folders under :meth:`roots`, a folder made there
+        by hand included: each entry with its size, when it was last written and the
+        age it goes at. It reads every file's record, so it is a report's, not an
+        allocation's.
+
+        Parameters:
+            paths: The entries to tell alone, one that is gone left out; every
+                entry when not given.
+        """
+        if paths is None:
+            paths = []
+            for root in cls.roots():
+                try:
+                    with os.scandir(root) as scanned:
+                        folders = [e.path for e in scanned if e.is_dir(follow_symlinks=False) and not cls._is_link(e.path)]
+                except OSError:
+                    continue
+                for folder in sorted(folders):
+                    try:
+                        paths += [os.path.join(folder, name) for name in sorted(os.listdir(folder))]
+                    except OSError:
+                        continue
+        ages: Dict[str, Optional[float]] = {}
+        found: List[TempEntry] = []
+        for path in paths:
+            folder, name = os.path.split(path)
+            if name == cls.STORE_MARKER or not os.path.lexists(path):
+                continue
+            if folder not in ages:
+                marker = os.path.join(folder, cls.STORE_MARKER)
+                ages[folder] = cls._declared_age(marker, missing=cls.UNKNOWN_MAX_AGE_DAYS)
+            found.append(TempEntry(path, *cls._size_and_time(path), ages[folder]))
+        return found
+
+    @classmethod
+    def _size_and_time(cls, path: str) -> Tuple[int, float]:
+        """The bytes in *path* and its newest write, at any depth; a link is itself alone."""
+        try:
+            own = os.lstat(path)
+        except OSError:
+            return 0, 0.0
+        if cls._is_link(path) or not stat.S_ISDIR(own.st_mode):
+            return own.st_size, own.st_mtime
+        size, newest, files, folders = 0, 0.0, False, [path]
+        while folders:
+            try:
+                with os.scandir(folders.pop()) as scanned:
+                    inside = list(scanned)
+            except OSError:
+                continue
+            for entry in inside:
+                try:
+                    # The scan's own record: Windows gives it with the name, at a
+                    # tenth of what asking for each file again costs.
+                    found = entry.stat(follow_symlinks=False)
+                except OSError:
+                    continue
+                if not stat.S_ISDIR(found.st_mode):
+                    size, newest, files = size + found.st_size, max(newest, found.st_mtime), True
+                elif getattr(found, "st_reparse_tag", 0) != stat.IO_REPARSE_TAG_MOUNT_POINT:
+                    folders.append(entry.path)
+        return size, newest if files else own.st_mtime
+
+    @classmethod
+    def remove_unused(cls, path: str) -> List[str]:
+        """Delete *path*, a file or a folder, whole, unless a program is using it;
+        return what stayed and why (``[]`` = gone).
+
+        For one who did not make it, and so cannot know who reads it: a sweep, a
+        person clearing up. It is moved aside first, under a name its store's next
+        sweep still finds, and Windows refuses to move a folder while anything in it
+        is open, or a program works in it: then nothing in it is touched. Elsewhere a
+        move is never refused, and a program that has a file open keeps reading it.
+        A program that only knows the path is not seen here.
+        """
+        aside = f"{path.split(cls._ASIDE)[0]}{cls._ASIDE}{secrets.token_hex(3)}"
+        try:
+            os.rename(path, aside)
+        except FileNotFoundError:
+            return []
+        except OSError as exc:
+            return [f"{path}: {exc}"]
+        return cls._remove(aside)
 
     @classmethod
     def sweep_all(cls, root: Optional[str] = None) -> List[str]:
@@ -808,7 +947,7 @@ class TempArtifacts(LoggingMixin):
     def _sweep_folder(
         cls, folder: str, prefix: str, max_age_days: Optional[float]
     ) -> List[str]:
-        """Remove *folder*'s stale or ownerless ``<prefix>_*`` entries."""
+        """Remove *folder*'s stale or ownerless ``<prefix>_*`` entries, and what an earlier removal left of one."""
         cutoff = cls._cutoff(max_age_days)
         removed = []
         try:
@@ -820,14 +959,15 @@ class TempArtifacts(LoggingMixin):
                 if not entry.name.startswith(f"{prefix}_"):
                     continue
                 try:
-                    if not cls._owner_exited(entry.name, prefix) and (
+                    judged = cls._ASIDE in entry.name or cls._owner_exited(entry.name, prefix)
+                    if not judged and (
                         cutoff is None or cls._touched_since(entry.path, cutoff)
                     ):
                         continue
                 except OSError:
                     continue
-                # A held entry waits for the next sweep; the rest goes now.
-                if not cls._remove(entry.path):
+                # One in use waits, whole, for the next sweep.
+                if not cls.remove_unused(entry.path):
                     removed.append(entry.path)
         return removed
 
@@ -977,6 +1117,8 @@ class CachedArtifact(LoggingMixin):
             under the temp root, :meth:`TempArtifacts.root`). Scratch is never here.
         max_age_days: Stale-sweep threshold for the cache store; ``None`` never
             ages (a project-resident cache).
+        max_bytes: The most the cache holds: past it, each :meth:`promote` removes the
+            entries longest unused, with what was kept beside them. ``None``: no limit.
     """
 
     class Result(NamedTuple):
@@ -999,6 +1141,7 @@ class CachedArtifact(LoggingMixin):
         directory: bool = False,
         dir: Optional[str] = None,  # noqa: A002 - matches TempArtifacts' own param name
         max_age_days: Optional[float] = 7,
+        max_bytes: Optional[int] = None,
         log_level: str = "WARNING",
     ):
         super().__init__()
@@ -1014,6 +1157,7 @@ class CachedArtifact(LoggingMixin):
         self.directory = directory
         self.dir = dir
         self.max_age_days = max_age_days
+        self.max_bytes = max_bytes
         self._store: Optional[TempArtifacts] = None
 
     @staticmethod
@@ -1245,7 +1389,41 @@ class CachedArtifact(LoggingMixin):
                 self._move_file(produced + suffix, slot + suffix)
             elif os.path.isfile(slot + suffix):
                 os.remove(slot + suffix)  # stale sidecar from a partial promote
+        self._trim(slot)
         return slot
+
+    def _trim(self, latest: str) -> None:
+        """Remove the entries longest unused until the cache holds no more than
+        :attr:`max_bytes`, never *latest*. One that another program holds stays."""
+        if self.max_bytes is None:
+            return
+        folder, kept = os.path.split(latest)
+        entries: Dict[str, List[str]] = {}  # each with what lies beside it, which sorts after it
+        entry = ""
+        for name in sorted(os.listdir(folder)):
+            if name.startswith(f"{self._cache().prefix}_"):
+                if not (entry and name.startswith(f"{entry}.")):
+                    entry = name
+                entries.setdefault(entry, []).append(os.path.join(folder, name))
+        ages = {}
+        for entry, paths in entries.items():
+            with contextlib.suppress(OSError):  # gone meanwhile
+                ages[entry] = (os.path.getmtime(paths[0]), sum(map(self._size, paths)))
+        held = sum(size for _used, size in ages.values())
+        for entry in sorted(ages, key=ages.__getitem__):
+            if held <= self.max_bytes:
+                return
+            if entry != kept:
+                held -= ages[entry][1]
+                for path in entries[entry]:
+                    TempArtifacts._remove(path)
+
+    @staticmethod
+    def _size(path: str) -> int:
+        """The bytes of the file at *path*, or of all the files in the directory there."""
+        if not os.path.isdir(path):
+            return os.path.getsize(path)
+        return sum(os.path.getsize(os.path.join(root, name)) for root, _dirs, files in os.walk(path) for name in files)
 
     def _cache(self) -> TempArtifacts:
         """The cache store, built once: its first access sweeps it."""

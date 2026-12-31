@@ -13,6 +13,7 @@ Run with:
     python test_uv_unwrap.py
 """
 
+import math
 import os
 import shutil
 import subprocess
@@ -23,6 +24,8 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
+
+import numpy as np
 
 from pythontk import UvUnwrap, UsdMeshWriter
 from pythontk.file_utils import uv_unwrap as _uv_unwrap
@@ -389,6 +392,84 @@ class TestPostflight(_UvUnwrapTestCase):
         message = str(ctx.exception)
         self.assertIn("no UVs", message)
         self.assertIn("BFF", message)
+
+    def test_a_corner_the_engine_could_not_place_joins_its_face(self):
+        """Bug: Ministry of Flat writes ``-nan(ind)`` for a corner of a face with no
+        size, and the file went out with it: a host read 0 0 or refused it, and a
+        layout measured on it came out as nothing.
+        Fixed: 2026-12-24
+        """
+        lines = UNWRAPPED_OBJ.splitlines()
+        first = next(i for i, line in enumerate(lines) if line.startswith("vt "))
+        lines[first] = "vt -nan(ind) -nan(ind)"  # the first of a face's corners
+        lines[first + 4 : first + 8] = ["vt nan 0.5"] * 4  # a whole face
+        with self._patch_resolve(), self._patch_run(payload="\n".join(lines) + "\n"):
+            out = UvUnwrap.unwrap(self.src, self.dst, engine="mof")
+        with open(out, encoding="utf-8") as f:
+            rows = [line.split()[1:] for line in f if line.startswith("vt ")]
+        uvs = [tuple(map(float, row)) for row in rows]
+        self.assertTrue(all(math.isfinite(x) for uv in uvs for x in uv))
+        self.assertEqual(len(uvs), 24)
+        kept = [tuple(map(float, line.split()[1:])) for line in UNWRAPPED_OBJ.splitlines() if line.startswith("vt ")]
+        self.assertEqual(uvs[8:], kept[8:])  # what was placed stays to the digit
+        mean = [sum(axis) / 3 for axis in zip(*kept[1:4])]
+        for got, want in zip(uvs[0], mean):
+            self.assertAlmostEqual(got, want, places=5)
+
+    @staticmethod
+    def _layout(path):
+        """Each face's corners in space and on the map, read in one pass as an importer does: a face
+        that names a corner of a later line is lost."""
+        points, uvs, faces = [], [], []
+        with open(path, encoding="utf-8") as f:
+            for line in f:
+                kind, *rest = line.split() or [""]
+                if kind == "v":
+                    points.append([float(x) for x in rest[:3]])
+                elif kind == "vt":
+                    uvs.append([float(x) for x in rest[:2]])
+                elif kind == "f":
+                    face = [[int(n) - 1 for n in c.split("/")[:2]] for c in rest]
+                    if all(t < len(uvs) for _, t in face):
+                        faces.append((np.array([points[v] for v, _ in face]), np.array([uvs[t] for _, t in face])))
+        return faces
+
+    @staticmethod
+    def _area(corners):
+        a = np.zeros((len(corners), 3))
+        a[:, : corners.shape[1]] = corners
+        return np.linalg.norm(sum(np.cross(a[i], a[(i + 1) % len(a)]) for i in range(len(a)))) / 2
+
+    def test_a_thin_strip_the_engine_squashed_gets_its_width_back(self):
+        """Bug: Ministry of Flat gave a duct's thin rims a line for a map (a face there
+        read one row of texels), and a pack that evens the islands' density blew that
+        line up to the whole tile, the real islands shrunk to a few percent of it.
+        Fixed: 2026-12-24
+        """
+        band = [(3.0 * i, y, 5.0) for y in (0.0, 0.02) for i in range(4)]
+        plate = [(0, 0, 0), (10, 0, 0), (10, 10, 0), (0, 10, 0)]
+        placed = ["vt 0.1 0.1", "vt 0.6 0.1", "vt 0.6 0.6", "vt 0.1 0.6"]
+        line = [f"vt {0.7 + 0.05 * i} {0.1 + 1e-7 * row}" for row in (0, 1) for i in range(4)]
+        strip = [f"f {5 + i}/{1 + i} {6 + i}/{2 + i} {10 + i}/{6 + i} {9 + i}/{5 + i}" for i in range(3)]
+        # Each face after its own corners, not all the corners first: so the engine writes them.
+        payload = [f"v {x} {y} {z}" for x, y, z in plate + band] + line + strip + placed + ["f 1/9 2/10 3/11 4/12"]
+        with self._patch_resolve(), self._patch_run(payload="\n".join(payload) + "\n"):
+            out = UvUnwrap.unwrap(self.src, self.dst, engine="mof")
+        faces = self._layout(out)
+        self.assertEqual(len(faces), 4)
+        np.testing.assert_allclose(faces[3][1], [[0.1, 0.1], [0.6, 0.1], [0.6, 0.6], [0.1, 0.6]])
+        for space, uv in faces[:3]:  # at the plate's own density: 0.05 of the map to a unit
+            self.assertAlmostEqual(self._area(uv) / self._area(space), 0.05**2, delta=1e-5)
+            self.assertGreater(uv[:, 1].min(), 0.6)  # above the plate, on nothing
+        for (_, left), (_, right) in zip(faces[:3], faces[1:3]):  # still one strip
+            np.testing.assert_allclose(left[1], right[0], atol=1e-5)
+            np.testing.assert_allclose(left[2], right[3], atol=1e-5)
+
+    def test_a_sound_layout_goes_out_as_the_engine_wrote_it(self):
+        with self._patch_resolve(), self._patch_run():
+            out = UvUnwrap.unwrap(self.src, self.dst, engine="mof")
+        with open(out, encoding="utf-8") as f:
+            self.assertEqual(f.read(), UNWRAPPED_OBJ)
 
     def test_timeout_is_actionable(self):
         def boom(*a, **kw):

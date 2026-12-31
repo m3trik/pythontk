@@ -96,9 +96,14 @@ class MaFile(_MaFileInternal):
             "geometryConstraint",
             "normalConstraint",
             "tangentConstraint",
+            "pointOnPolyConstraint",  # what rides a surface: Constrain > Rivet makes one of these
+            "uvPin",
+            "proximityPin",
             "expression",
             "ikHandle",
             "motionPath",
+            "pointOnCurveInfo",
+            "nearestPointOnCurve",
             "animCurveUL",  # set-driven keys
             "animCurveUA",
             "animCurveUU",
@@ -139,6 +144,36 @@ class MaFile(_MaFileInternal):
         except (OSError, ValueError):
             return {}
         return found
+
+    #: The node types a file's time setup is read of, beside the nodes every scene has
+    #: (its time node): the script nodes, one of which holds what its time slider plays.
+    CLOCK_TYPES: FrozenSet[str] = frozenset({"script"})
+
+    @classmethod
+    def clock(cls, path: str) -> Dict[str, float]:
+        """The time setup the ``.ma`` at *path* states, read of its header and
+        :attr:`CLOCK_TYPES` alone (``MaText.load``'s *only*): what a host that adds the
+        file to a scene adopts, since Maya takes a clock only from a file it opens.
+
+        Parameters:
+            path: The file.
+
+        Returns:
+            ``fps``, ``frame_start``, ``frame_end``, ``anim_start``, ``anim_end`` and
+            ``frame_current``, as the whole reading of the file gives them
+            (``MaTextScene.time_setup``); ``{}`` for a file that is not a ``.ma`` or
+            cannot be read.
+        """
+        from pythontk.file_utils.ma_file.ma_eval import MaEval  # each reads a scene: not what a header needs
+        from pythontk.file_utils.ma_file.ma_scene import MaTextScene
+
+        if os.path.splitext(str(path))[1].lower() != ".ma":
+            return {}
+        try:
+            text = MaText.load(path, only=cls.CLOCK_TYPES)
+        except (OSError, ValueError):
+            return {}
+        return MaTextScene(text, MaEval(text)).time_setup()
 
     @classmethod
     def stamp_file_info(cls, path: str, info: Mapping[str, str]) -> None:

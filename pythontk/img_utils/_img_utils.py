@@ -1063,6 +1063,89 @@ class ImgUtils(
             return im.copy()
 
     @classmethod
+    def holds_light(
+        cls,
+        source: Union[str, os.PathLike, "Image.Image", "np.ndarray"],
+        values: Optional["np.ndarray"] = None,
+        linear: Optional[bool] = None,
+        who: str = "The picture",
+    ) -> bool:
+        """Whether a picture's values are light (linear, past 1 where it is
+        brighter than white), not a screen's encoded ones, from 0 to 1.
+
+        An EXR or HDR file's are light, all others a screen's, unless *linear*
+        says which.
+
+        Parameters:
+            source: What :meth:`read_values` reads.
+            values: What it read there, to be held to that.
+            linear: What the caller knows of it.
+            who: What an error calls the picture.
+
+        Raises:
+            ValueError: nobody said, and *values* are neither: floats past 1 or
+                below 0 in what is no format of light.
+        """
+        if linear is not None:
+            return bool(linear)
+        if isinstance(source, (str, os.PathLike)):
+            ext = os.path.splitext(os.fspath(source))[1].lstrip(".").lower()
+            fmt = cls.image_formats.get(ext)
+            if fmt is not None and fmt.backend == "cv2":
+                return True
+        if values is not None:
+            color = values[..., : 3 if values.shape[2] >= 3 else 1]
+            low, high = float(color.min()), float(color.max())
+            if not np.isfinite(high - low):  # a pixel of no number says neither
+                real = np.isfinite(color)
+                low, high = (float(f(color, where=real, initial=0.0)) for f in (np.min, np.max))
+            if high > 1.001 or low < -0.001:  # what rounding leaves
+                over = f"past 1 ({high:.4g})" if high > 1.001 else f"below 0 ({low:.4g})"
+                raise ValueError(
+                    f"{who} goes {over}: say if it is light (linear=True, or an EXR or HDR "
+                    "file) or a screen's values (linear=False)."
+                )
+        return False
+
+    @staticmethod
+    def same_shape(
+        size: Tuple[int, int], other: Tuple[int, int], tolerance: float = 0.021
+    ) -> bool:
+        """Whether two ``(width, height)`` sizes are of one shape: their ratios
+        are the same within *tolerance*. The default takes what rounding to
+        whole pixels does to a side of 50 or more."""
+        return abs(size[0] * other[1] / (size[1] * other[0]) - 1) < tolerance
+
+    @classmethod
+    def read_values(
+        cls, source: Union[str, os.PathLike, "Image.Image", "np.ndarray"]
+    ) -> "np.ndarray":
+        """A picture as numbers to compare or compute with, at the depth it has.
+
+        An integer reads as a part of its type's full scale (white is 1, for 8
+        bits and 16; a signed or a wider type is what maths on one of those
+        leaves, and is read as 8 bits up to 255, as 16 past it), a float as it
+        is, so light (:meth:`holds_light`) may go past 1. The channels are those stored,
+        alpha last; a palette's are the colors it shows. :meth:`load_image`
+        gives a picture to show or edit, 8 bits where Pillow has no deeper mode.
+
+        Parameters:
+            source: A file, a Pillow image or an array (rows, columns, or rows,
+                columns, channels).
+
+        Returns:
+            float32 ``(rows, columns, channels)``, 1 to 4 channels.
+
+        Raises:
+            FileNotFoundError: there is no such file.
+            OSError: it is no picture that can be read.
+            ImportError: it takes OpenCV, which is not installed: an EXR or HDR
+                file, 16-bit color, a float TIFF of several channels.
+            ValueError: an array of another shape.
+        """
+        return super().read_values(source)
+
+    @classmethod
     def cv2_read(
         cls, path: Union[str, os.PathLike], flags: Optional[int] = None
     ) -> Optional["np.ndarray"]:
@@ -1090,6 +1173,62 @@ class ImgUtils(
             ImportError: cv2 (opencv-python) is not installed.
         """
         return super().cv2_read(path, flags)
+
+    @staticmethod
+    def encode_png(
+        pixels: bytes,
+        width: int,
+        height: int,
+        channels: int = 4,
+        bit_depth: int = 8,
+        compress_level: int = 6,
+    ) -> bytes:
+        """The bytes of a PNG file of raw *pixels*, made with the standard library
+        alone: for an application's own Python, which need not carry Pillow, and
+        for a 16-bit color image, which Pillow cannot write.
+
+        :meth:`save_image` writes any other image. The same pixels give the same
+        bytes on every run.
+
+        Parameters:
+            pixels: The samples, row by row from the top, a texel's channels
+                together; 16-bit ones big-endian.
+            width: Texels across.
+            height: Texels down.
+            channels: 1 gray, 2 gray and alpha, 3 RGB, 4 RGBA.
+            bit_depth: 8 or 16, a channel.
+            compress_level: 0 (none) to 9 (smallest).
+
+        Returns:
+            What to write to the file.
+
+        Raises:
+            ValueError: *pixels* do not fill the image, or no PNG holds such a one.
+
+        Example:
+            >>> red = ImgUtils.encode_png(bytes((255, 0, 0)) * 16, 4, 4, channels=3)
+        """
+        return _ImgCodecInternal.encode_png(
+            pixels, width, height, channels, bit_depth, compress_level
+        )
+
+    @staticmethod
+    def png_with_text(data: bytes, key: str, text: str) -> bytes:
+        """The PNG file *data* with *text* under *key*, beside its pixels and every
+        other chunk as they are: what an image viewer lists and a decoder ignores.
+        The same text gives the same bytes on every run.
+
+        Parameters:
+            data: The bytes of the file. Those of any other format come back as
+                they are.
+            key: The text's name (a PNG keyword: 1 to 79 Latin-1 characters). One
+                the file holds under it is replaced.
+            text: The text, Latin-1.
+
+        Returns:
+            What to write to the file.
+        """
+        return _ImgCodecInternal.png_with_text(data, key, text)
 
     @classmethod
     def cv2_write(
@@ -1496,28 +1635,6 @@ class ImgUtils(
                 cls.logger.warning(f"Image not read, so not reported: {path}: {e}")
 
         return info_list
-
-    @classmethod
-    def are_identical(cls, imageA, imageB):
-        """Check if two images are the same: size, mode and every pixel.
-
-        Parameters:
-            imageA (str/obj): An image or path to an image.
-            imageB (str/obj): An image or path to an image.
-
-        Returns:
-            (bool) False for images of different sizes or modes. Palette
-            images compare by the colors they show, not their indices.
-        """
-        imA = cls.ensure_image(imageA)
-        imB = cls.ensure_image(imageB)
-        if imA.size != imB.size or imA.mode != imB.mode:
-            return False
-        if imA.mode in ("P", "PA"):
-            imA, imB = imA.convert("RGBA"), imB.convert("RGBA")
-        # Arrays, not ImageChops.difference: it refuses the high-bit modes
-        # (I, I;16, F) and compares only the region two sizes share.
-        return np.array_equal(np.asarray(imA), np.asarray(imB))
 
     @classmethod
     def resize_image(
@@ -3771,7 +3888,8 @@ class ImgUtils(
         Each output cell is the overlap-weighted mean of the input cells it
         covers, so the image mean is kept and nothing rings: the right
         reduction for linear light (average the light, then display it).
-        Meant for shrinking; enlarging repeats cells.
+        Meant for shrinking; enlarging repeats cells. A cell that a NaN or an
+        infinite value is part of is NaN, and no other.
 
         Built, not adopted: Pillow's ``BOX`` filter matches it at a whole-number
         reduction but not at another (100x70 to 33x23: cells off by up to
@@ -4015,6 +4133,31 @@ class ImgUtils(
     #: more, and writes a value past it as infinity (the bakers'
     #: ``LightmapBaker.HALF_FLOAT_MAX``, which clamp a lightmap to it).
     HALF_FLOAT_MAX = 65504.0
+
+    @classmethod
+    def sound_texels(
+        cls, image: "np.ndarray", mask: Optional["np.ndarray"] = None
+    ) -> "np.ndarray":
+        """Bool mask of the texels of a light map that hold light a map can keep.
+
+        A renderer answers a point it cannot shade (a sliver's edge, the inside
+        of another surface) with infinity, no number, or one of 1e38. That is no
+        light: a map's clean-up fills such a texel from its neighbors, as one
+        nothing was rendered on. Where more texels are past the ceiling
+        (:attr:`HALF_FLOAT_MAX`) than under it, the light itself is too strong:
+        those are kept, for the caller to tell.
+
+        Parameters:
+            image: HxWxC float array, linear.
+            mask: HxW truthy mask of the texels to answer for. Default: all.
+        """
+        import numpy as np
+
+        values = np.asarray(image)
+        finite = np.isfinite(values).all(axis=-1)
+        within = finite if mask is None else finite & np.asarray(mask).astype(bool)
+        sound = within & (values < cls.HALF_FLOAT_MAX).all(axis=-1)
+        return sound if 2 * int(sound.sum()) >= int(within.sum()) else within
 
     @classmethod
     def encode_hdr_exr(cls, path) -> bytes:

@@ -120,14 +120,6 @@ class _CadImportInternal:
         return src, fmt
 
     @staticmethod
-    def _sha256(path: str) -> str:
-        digest = hashlib.sha256()
-        with open(path, "rb") as fh:
-            for block in iter(lambda: fh.read(1 << 20), b""):
-                digest.update(block)
-        return digest.hexdigest()
-
-    @staticmethod
     def _file_safe(name: str) -> str:
         """*name* as an id: letters (of any alphabet), digits, ``.``, ``_`` and
         ``-`` kept, every other run one ``_``, no leading or trailing dot or
@@ -890,7 +882,7 @@ class CadImport(HelpMixin, LoggingMixin, _CadImportInternal):
             "version": CadRecord.VERSION,
             "source": {
                 "file": os.path.basename(src),
-                "sha256": cls._sha256(src),
+                "sha256": FileUtils.file_digest(src),
                 "format": fmt,
                 "unit": "mm",
                 "up_axis": up_axis,

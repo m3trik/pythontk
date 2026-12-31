@@ -20,13 +20,18 @@ Run with:
 """
 
 import inspect
+import mmap
 import os
 import sys
 import shutil
+import stat
+import subprocess
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
+import pythontk as ptk
 from pythontk import FileUtils
 
 from conftest import BaseTestCase, TestPaths
@@ -489,6 +494,72 @@ class FileTest(BaseTestCase):
         self.assertEqual(result, [])
 
     # -------------------------------------------------------------------------
+    # file_digest Tests
+    # -------------------------------------------------------------------------
+
+    def test_file_digest(self):
+        """A digest is the published one of the file's bytes, line endings included.
+
+        Added: 2026-12-23. Digests are saved (a narration's lock, a CAD record), so
+        the values are written out here."""
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder, "abc.bin")
+            path.write_bytes(b"abc")
+            sha256 = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+            self.assertEqual(FileUtils.file_digest(str(path)), sha256)
+            self.assertEqual(FileUtils.file_digest(path), sha256, "a Path too")
+            self.assertEqual(FileUtils.file_digest(path, "md5"), "900150983cd24fb0d6963f7d28e17f72")
+            self.assertEqual(FileUtils.get_file_info(str(path), "hash", hash_algo="sha256"), [sha256])
+            path.write_bytes(b"")
+            self.assertEqual(
+                FileUtils.file_digest(path),
+                "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            )
+
+    def test_file_digest_reads_a_file_larger_than_one_block(self):
+        import hashlib
+
+        content = bytes(range(256)) * 9000 + b"\r\nthe rest"  # over two blocks
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder, "large.bin")
+            path.write_bytes(content)
+            self.assertEqual(FileUtils.file_digest(path), hashlib.sha256(content).hexdigest())
+
+    def test_file_digest_of_a_files_ends_is_a_quick_id(self):
+        """Only the bytes at each end are read of a file longer than both. Added: 2026-12-23."""
+        import hashlib
+
+        head, tail = b"H" * 64, b"T" * 64
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder, "large.bin")
+
+            def ends_of(content):
+                path.write_bytes(content)
+                return FileUtils.file_digest(path, "md5", ends=64)
+
+            quick = ends_of(head + b"one" * 50 + tail)
+            self.assertEqual(quick, hashlib.md5(head + tail).hexdigest())
+            self.assertEqual(ends_of(head + b"two" * 50 + tail), quick, "the middle is not read")
+            self.assertNotEqual(ends_of(head + b"one" * 50 + b"t" * 64), quick)
+
+    def test_file_digest_of_a_file_no_longer_than_its_ends_reads_it_whole(self):
+        """The two copies this replaced read the first end alone of a file between one end
+        and two, so what differed past it was never seen. Added: 2026-12-23."""
+        import hashlib
+
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder, "small.bin")
+            for content in (b"", b"abc", b"H" * 64 + b"tail", bytes(range(128))):
+                path.write_bytes(content)
+                self.assertEqual(
+                    FileUtils.file_digest(path, "md5", ends=64), hashlib.md5(content).hexdigest()
+                )
+
+    def test_file_digest_of_a_file_that_is_not_there_raises(self):
+        with self.assertRaises(FileNotFoundError):
+            FileUtils.file_digest(os.path.join(str(self.test_files_path), "no_such_file.bin"))
+
+    # -------------------------------------------------------------------------
     # get_dir_contents Tests
     # -------------------------------------------------------------------------
 
@@ -665,10 +736,17 @@ class FileTest(BaseTestCase):
     # -------------------------------------------------------------------------
 
     def test_get_classes_from_dir(self):
-        """Test get_classes_from_path discovers classes in Python files."""
-        path = str(self.test_base_path)
-        result = FileUtils.get_classes_from_path(path, "classname")
-        self.assertIn("BaseTestCase", result)
+        """Every file of the folder is looked through; one with no class is never
+        run. Its own folder: the tests' own imported every test module there."""
+        with tempfile.TemporaryDirectory() as folder:
+            for name, text in (
+                ("one.py", "class First: pass\nclass Second: pass\n"),
+                ("two.py", "class Third: pass\n"),
+                ("none.py", "raise RuntimeError('run')\n"),
+            ):
+                Path(folder, name).write_text(text, encoding="utf-8")
+            result = FileUtils.get_classes_from_path(folder, "classname")
+        self.assertEqual(sorted(result), ["First", "Second", "Third"])
 
     def test_classes_in_packages_match_canonical_imports(self):
         """Classes loaded from a packaged .py must be the *same object*
@@ -754,6 +832,40 @@ class FileTest(BaseTestCase):
             self.assertEqual(by_file, [])
             self.assertEqual(by_dir, ["Widget"])
             self.assertFalse(marker.exists(), "the class-less script was executed")
+
+    def test_a_file_that_cannot_be_imported_says_why(self):
+        """It gives no row, so a caller that promised its class needs the cause. A
+        packaged module's is its own import's: the standalone load tried after it
+        fails on its relative imports instead, whatever was wrong."""
+        with tempfile.TemporaryDirectory() as tmp:
+            package = Path(tmp) / "ptk_broken_package"
+            package.mkdir()
+            (package / "__init__.py").write_text("", encoding="utf-8")
+            (package / "part.py").write_text("raise ValueError('its own cause')\n", encoding="utf-8")
+            (package / "panel.py").write_text(
+                "from . import part\n\nclass Panel:\n    pass\n", encoding="utf-8"
+            )
+            (Path(tmp) / "loose.py").write_text(
+                "import no_such_module_ptk\n\nclass Loose:\n    pass\n", encoding="utf-8"
+            )
+            (Path(tmp) / "fine.py").write_text("class Fine:\n    pass\n", encoding="utf-8")
+            told = {}
+
+            def tell(path, error):
+                told[Path(path).name] = error
+
+            sys.path.insert(0, tmp)
+            try:
+                rows = FileUtils.get_classes_from_path(tmp, "classname", on_error=tell)
+                rows += FileUtils.get_classes_from_path(str(package / "panel.py"), "classname", on_error=tell)
+            finally:
+                sys.path.remove(tmp)
+                for name in [n for n in sys.modules if n.startswith("ptk_broken_package")]:
+                    del sys.modules[name]
+        self.assertEqual(rows, ["Fine"])
+        self.assertEqual(sorted(told), ["loose.py", "panel.py"])
+        self.assertIsInstance(told["loose.py"], ModuleNotFoundError)
+        self.assertEqual(str(told["panel.py"]), "its own cause")
 
     def test_a_file_saved_with_a_bom_is_scanned(self):
         """Python imports a UTF-8 file with a BOM (Windows PowerShell 5.1
@@ -1308,6 +1420,28 @@ class FileTest(BaseTestCase):
             why = FileUtils.describe_unwritable(os.path.join(folder, "a.fbx"))
         self.assertEqual(why, "the folder is not writable: Permission denied")
 
+    def test_describe_unwritable_asks_for_no_longer_a_name_than_a_write_does(self):
+        """Bug: in a folder of 211 characters or more the probe's own name, 49 of
+        them, was past the 260 a path may have, so a file that fits was refused.
+        Fixed: 2026-12-25"""
+        from unittest.mock import patch
+
+        folder, asked, opened = self._scratch_folder(), [], os.open
+        path = os.path.join(folder, "Box.png")
+
+        def note(name, *args, **kwargs):
+            asked.append(len(os.path.basename(str(name))))
+            return opened(name, *args, **kwargs)
+
+        with patch("pythontk.file_utils._file_utils.os.open", side_effect=note):
+            self.assertEqual(FileUtils.describe_unwritable(path), "")
+        probed = max(asked)
+        parts = []
+        FileUtils.atomic_write(
+            path, lambda part: (parts.append(len(os.path.basename(part))), open(part, "w").close())
+        )
+        self.assertLessEqual(probed, parts[0])
+
     @unittest.skipUnless(os.name == "nt", "file locking is a Windows behavior")
     def test_describe_unwritable_still_names_what_holds_the_file(self):
         """The file's own answer comes first: closing the holder is the fix."""
@@ -1373,6 +1507,14 @@ class FileTest(BaseTestCase):
     # -------------------------------------------------------------------------
     # is_rooted_path / resolve_output_dir Tests
     # -------------------------------------------------------------------------
+
+    def test_is_absolute_asks_of_every_system(self):
+        """Bug, fixed 2026-12-30: a file made on Windows and read on Linux (or the other way
+        about, from Python 3.13) had its whole paths taken for ones inside its project."""
+        for whole in ("C:/maps/a.png", r"C:\maps\a.png", r"\\server\share\a.png", "/home/maps/a.png"):
+            self.assertTrue(FileUtils.is_absolute(whole), whole)
+        for part in ("maps/a.png", "a.png", "C:a.png", ""):
+            self.assertFalse(FileUtils.is_absolute(part), part)
 
     def test_is_rooted_path_needs_a_drive_or_posix_root(self):
         if os.name == "nt":
@@ -2253,6 +2395,197 @@ class AtomicWriteTest(unittest.TestCase):
         self.assertEqual(len(calls), 3)
 
 
+class FindMappedTest(unittest.TestCase):
+    """Bug: on Maya 2025's Python 3.11.4 ``mmap.find`` reads a byte past the map, which
+    killed Maya after an export of a small FBX that filled its last page.
+    Fixed: 2026-12-27"""
+
+    def setUp(self):
+        store = ptk.TempArtifacts.scoped("find_mapped_test")
+        self.addCleanup(store.cleanup)
+        self.path = store.path(extension=".fbx")
+
+    def test_it_finds_what_bytes_find_does(self):
+        sub = b"lightmapInfo"
+        for text in (b"", b"p" * 40, sub, b"p" * 40 + sub, sub * 3, sub[:-1], b"p" + sub + b"p"):
+            data = b"\n" + text
+            with open(self.path, "wb") as file:
+                file.write(data)
+            with open(self.path, "rb") as file, mmap.mmap(file.fileno(), 0, access=mmap.ACCESS_READ) as mapped:
+                for start in range(len(data) + 1):
+                    self.assertEqual(ptk.FileUtils.find_mapped(mapped, sub, start), data.find(sub, start), (text, start))
+
+    def test_every_scan_survives_a_file_that_fills_its_last_page(self):
+        """Each in a process of its own, which is what it took down."""
+        scans = {
+            "drop_private": "ptk.FbxMedia.drop_private(path)",
+            "state_presence": "ptk.FbxMedia.state_presence(path)",
+            "name_lights": "ptk.FbxMedia.name_lights(path)",
+            "a light's type": "ptk.file_utils.mesh_convert._lights._Lights._names_a_light(path)",
+            "a key stash": "ptk.MaKeyStash.is_in(path)",
+        }
+        head = b"Kaydara FBX Binary  \x00\x1a\x00" + (7700).to_bytes(4, "little")
+        for name, scan in scans.items():
+            # A text of the sought word's own letters, which the search steps through one by one.
+            letters = {"name_lights": b"g", "a light's type": b"p", "state_presence": b"e", "a key stash": b"s"}
+            with open(self.path, "wb") as file:
+                file.write(head + letters.get(name, b"p") * (4096 - len(head)))
+            code = f"import sys, pythontk as ptk, pythontk.file_utils.mesh_convert._lights; path = sys.argv[1]\ntry: {scan}\nexcept ValueError: pass"
+            run = subprocess.run([sys.executable, "-c", code, self.path], capture_output=True, text=True, cwd=os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+            with self.subTest(scan=name):
+                self.assertEqual(run.returncode, 0, run.stderr[-600:])
+
+
+class PreviousKeptTest(unittest.TestCase):
+    """A writer that must have the final path leaves no half file under it, and
+    the file that was there comes back. Added: 2026-12-26"""
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.dir, ignore_errors=True)
+        self.path = os.path.join(self.dir, "a.fbx")
+
+    def _write(self, text):
+        with open(self.path, "w", encoding="utf-8") as f:
+            f.write(text)
+
+    def _read(self):
+        with open(self.path, encoding="utf-8") as f:
+            return f.read()
+
+    def test_a_finished_write_replaces_the_file_and_leaves_nothing_beside(self):
+        for before in (None, "previous"):
+            with self.subTest(before=before):
+                if before:
+                    self._write(before)
+                with FileUtils.previous_kept(self.path):
+                    # What watches the folder never sees the file gone.
+                    self.assertEqual(os.path.exists(self.path), before is not None)
+                    self._write("new")
+                self.assertEqual(self._read(), "new")
+                self.assertEqual(os.listdir(self.dir), ["a.fbx"])
+                os.remove(self.path)
+
+    def test_a_write_that_raises_puts_the_previous_file_back(self):
+        self._write("previous")
+        os.utime(self.path, (1_600_000_000, 1_600_000_000))
+        with self.assertRaises(RuntimeError):
+            with FileUtils.previous_kept(self.path):
+                self._write("half")
+                raise RuntimeError("the second pass failed")
+        self.assertEqual(self._read(), "previous")
+        self.assertEqual(os.path.getmtime(self.path), 1_600_000_000)
+        self.assertEqual(os.listdir(self.dir), ["a.fbx"])
+
+    def test_a_write_that_raises_leaves_no_half_file_where_none_was(self):
+        with self.assertRaises(KeyboardInterrupt):
+            with FileUtils.previous_kept(self.path):
+                self._write("half")
+                raise KeyboardInterrupt
+        self.assertEqual(os.listdir(self.dir), [])
+
+    def test_a_body_that_wrote_nothing_leaves_the_file_as_it_was(self):
+        self._write("previous")
+        with FileUtils.previous_kept(self.path):
+            pass
+        self.assertEqual(self._read(), "previous")
+
+    def test_a_writer_that_deletes_first_and_writes_nothing_loses_nothing(self):
+        """Maya deletes the file it is about to write."""
+        self._write("previous")
+        with FileUtils.previous_kept(self.path):
+            os.remove(self.path)
+        self.assertEqual(self._read(), "previous")
+        self.assertEqual(os.listdir(self.dir), ["a.fbx"])
+
+    def test_the_copy_of_an_old_file_is_not_stale_to_a_sweep(self):
+        """A long write beside another writer of the folder, whose sweep takes parts by age."""
+        self._write("previous")
+        os.utime(self.path, (1_600_000_000, 1_600_000_000))
+        with FileUtils.previous_kept(self.path):
+            (part,) = [n for n in os.listdir(self.dir) if n.endswith(".part")]
+            self.assertGreater(os.path.getmtime(os.path.join(self.dir, part)), 1_700_000_000)
+
+    def test_a_write_that_was_refused_leaves_no_copy_beside(self):
+        """Bug: a read-only file, or one a reader holds, was left as it was and a whole
+        copy beside it, once per try. Fixed: 2026-12-27"""
+        self._write("previous")
+        os.utime(self.path, (1_600_000_000, 1_600_000_000))
+        os.chmod(self.path, stat.S_IREAD)
+        self.addCleanup(os.chmod, self.path, stat.S_IREAD | stat.S_IWRITE)
+        # On Windows a read-only file refuses the rename that would put the copy back.
+        with mock.patch.object(os, "replace", side_effect=PermissionError):
+            with self.assertRaises(PermissionError):
+                with FileUtils.previous_kept(self.path):
+                    raise PermissionError("the writer could not open it")
+        self.assertEqual(self._read(), "previous")
+        self.assertEqual(os.path.getmtime(self.path), 1_600_000_000)
+        self.assertEqual(os.listdir(self.dir), ["a.fbx"])
+
+    def test_a_file_that_cannot_be_put_back_is_named(self):
+        """Half a file stood under its name, and nothing said where the whole one was."""
+        copy = shutil.copyfile
+
+        def full_disk(source, target, **kwargs):
+            if target == self.path:
+                raise OSError("No space left on device")
+            return copy(source, target, **kwargs)
+
+        def halfway():
+            self._write("half")
+            raise KeyboardInterrupt
+
+        for body, raised in ((halfway, KeyboardInterrupt), (lambda: os.remove(self.path), OSError)):
+            with self.subTest(raised.__name__):
+                self._write("previous")
+                with mock.patch.object(os, "replace", side_effect=PermissionError), mock.patch.object(
+                    shutil, "copyfile", full_disk
+                ), self.assertLogs("pythontk", level="ERROR") as said:
+                    with self.assertRaises(raised):
+                        with FileUtils.previous_kept(self.path):
+                            body()
+                (part,) = [n for n in os.listdir(self.dir) if n.endswith(".part")]
+                self.assertIn(part, said.output[0])
+                with open(os.path.join(self.dir, part), encoding="utf-8") as f:
+                    self.assertEqual(f.read(), "previous")
+                os.remove(os.path.join(self.dir, part))
+
+    def test_with_no_room_for_a_copy_the_file_itself_is_kept(self):
+        self._write("previous")
+        with mock.patch.object(shutil, "copyfile", side_effect=OSError("No space left on device")):
+            with self.assertRaises(OSError):
+                with FileUtils.previous_kept(self.path):
+                    self._write("half")
+                    raise OSError("No space left on device")
+        self.assertEqual(self._read(), "previous")
+        self.assertEqual(os.listdir(self.dir), ["a.fbx"])
+
+    def test_a_file_held_open_is_written_over_and_never_deleted(self):
+        self._write("previous")
+        with mock.patch.object(os, "replace", side_effect=PermissionError):
+            with self.assertRaises(RuntimeError):
+                with FileUtils.previous_kept(self.path):
+                    raise RuntimeError("the writer could not open it either")
+        self.assertEqual(self._read(), "previous")
+        self.assertEqual(os.listdir(self.dir), ["a.fbx"])
+
+    def test_a_file_that_can_be_neither_copied_nor_renamed_is_never_deleted(self):
+        self._write("previous")
+
+        def cut_short(_source, target):
+            Path(target).write_text("prev", encoding="utf-8")
+            raise OSError("No space left on device")
+
+        with mock.patch.object(os, "replace", side_effect=PermissionError), mock.patch.object(
+            shutil, "copyfile", cut_short
+        ):
+            with self.assertRaises(RuntimeError):
+                with FileUtils.previous_kept(self.path):
+                    raise RuntimeError("the writer could not open it either")
+        self.assertEqual(self._read(), "previous")
+        self.assertEqual(os.listdir(self.dir), ["a.fbx"])
+
+
 class DeliverFileTest(unittest.TestCase):
     """``FileUtils.deliver_file``: a finished file lands once, or is parked
     beside its destination -- never lost with the stage it was finished in."""
@@ -2381,7 +2714,7 @@ class ReplaceFileTest(unittest.TestCase):
         """
         from unittest import mock
 
-        attempts = len(FileUtils._REPLACE_RETRY_DELAYS) + 6
+        attempts = 14  # past a small file's second
         replace, _calls = self.held(attempts)
         with self.assertRaises(PermissionError):
             self._replace(replace)  # a few bytes: the second it always had
@@ -2495,6 +2828,17 @@ class TestCopyInto(unittest.TestCase):
         self.assertNotEqual(target, there)
         self.assertEqual(open(there, encoding="utf-8").read(), "other")
         self.assertEqual(open(target, encoding="utf-8").read(), "grain")
+
+    def test_a_copy_that_another_file_of_the_name_had_numbered_is_the_copy(self):
+        """Bug: beside another ``wood.png`` each call made one more of the same bytes."""
+        self._file(self.home, "wood.png", "other")
+        for beside in ("wood_12_old.png", "Wood_7.jpg", "wood_x.png"):
+            self._file(self.home, beside, "grain")
+        source = self._file(self.away, "wood.png", "grain")
+        target = FileUtils.copy_into(source, self.home)
+        self.assertEqual(os.path.basename(target), "wood_1.png")
+        self.assertEqual(FileUtils.copy_into(source, self.home), target)
+        self.assertEqual(len(os.listdir(self.home)), 5)
 
     def test_a_batch_copies_a_file_once(self):
         source, copied = self._file(self.away, "wood.png", "grain"), {}

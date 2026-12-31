@@ -706,6 +706,16 @@ class _ImgFilterInternal:
         """Body of :meth:`ImgUtils.resample_area`."""
         arr = np.asarray(array, dtype=np.float64)
         width, height = int(size[0]), int(size[1])
+        if not np.isfinite(arr.sum()):
+            lost = ~np.isfinite(arr)
+            if lost.any():  # apart, or one would be part of every cell's sum
+                out = cls.resample_area(np.where(lost, 0.0, arr), size)
+                out[cls.resample_area(lost, size) > 1e-6] = np.nan
+                return out
+        down, across = arr.shape[0] // height, arr.shape[1] // width
+        if (down * height, across * width) == arr.shape[:2]:  # whole cells: their mean
+            cells = arr.reshape(height, down, width, across, *arr.shape[2:])
+            return cells.mean(axis=(1, 3)).astype(np.float32)
         wy = cls._area_weights(arr.shape[0], height)
         wx = cls._area_weights(arr.shape[1], width)
         out = np.tensordot(wy, arr, axes=(1, 0))  # (height, W, ...)

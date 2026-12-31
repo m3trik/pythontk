@@ -274,7 +274,8 @@ class LookLoop:
         Returns:
             The report: per stage seconds, what was baked (and ``notices``, per
             layer, naming each light its bake left out), the fit's cost, the
-            worst regions of the exact frame.
+            worst regions of the predicted and the exact frame (and ``unmeasured``,
+            per frame, each region that could not be measured, and why).
         """
         os.makedirs(out, exist_ok=True)
         rig = self.load_rig(rig_path)
@@ -347,7 +348,7 @@ class LookLoop:
                 self.match.reference(),
                 title=rig.get("notes", ""),
             ).save(os.path.join(out, "compare.png"))
-        report["predicted"] = self._worst(self.match.score(mix))
+        self._judge(report, "predicted", self.match.score(mix))
         report["seconds"]["sheet"] = round(time.time() - clock, 1)
         clock = time.time()
 
@@ -362,15 +363,24 @@ class LookLoop:
                 self.match.reference(),
                 title=rig.get("notes", ""),
             ).save(os.path.join(out, "compare.png"))
-            report["exact"] = self._worst(self.match.score(mix, frame=frame))
+            self._judge(report, "exact", self.match.score(mix, frame=frame))
             report["seconds"]["exact"] = round(time.time() - clock, 1)
         FileUtils.write_json(os.path.join(out, "report.json"), report, indent=1)
         return report
 
+    @classmethod
+    def _judge(cls, report: Dict[str, Any], frame: str, score) -> None:
+        """Writes the worst of *frame*'s score into *report*, and what of it was not measured."""
+        report[frame] = cls._worst(score)
+        unmeasured = score.unmeasured()
+        if unmeasured:
+            report.setdefault("unmeasured", {})[frame] = unmeasured
+
     @staticmethod
     def _worst(score, count: int = 8) -> List[List[Any]]:
-        """The rows furthest from the reference: ``[region, measure, score]``."""
-        rows = sorted(score.rows(), key=lambda r: -abs(float(r["score"])))
+        """The rows furthest from the reference: ``[region, measure, score]``, by
+        how far past a noticeable miss each is; none of a measure that had nothing to read."""
+        rows = sorted((r for r in score.rows() if r["miss"] == r["miss"]), key=lambda r: -r["miss"])
         return [
             [r["region"], r["measure"], round(float(r["score"]), 3)]
             for r in rows[:count]

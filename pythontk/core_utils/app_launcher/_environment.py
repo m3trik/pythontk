@@ -127,6 +127,36 @@ class _EnvironmentMixin:
         finally:
             kernel32.FreeEnvironmentStringsW(ctypes.c_void_p(ptr))
 
+    #: Qt platforms that draw nowhere: a program with a window never runs on one.
+    _UNSEEN_QT_PLATFORMS = ("offscreen", "minimal")
+
+    @staticmethod
+    def window_environ(env=None):
+        """The environment to start a program with a window in: *env* without a Qt
+        platform that draws nowhere.
+
+        A test run sets one for itself (``QT_QPA_PLATFORM=offscreen``), and a windowed
+        host hands it on to the helpers it starts (a licensing dialog's), whose own
+        ``platforms/`` hold only the display's: each opened "no Qt platform plugin
+        could be initialized". A platform that draws (``windows``, ``xcb``,
+        ``wayland``) is the person's choice and stays.
+
+        Parameters:
+            env: The environment to read (not modified); ``None`` = the one a child
+                would inherit (:meth:`process_environ`).
+
+        Returns:
+            dict: A new environment.
+        """
+        from pythontk.core_utils.app_launcher._app_launcher import AppLauncher
+
+        env = dict(AppLauncher.process_environ() if env is None else env)
+        # ";"-separated fallbacks, each "name[:arguments]": Qt tries the first first.
+        first = env.get("QT_QPA_PLATFORM", "").split(";")[0].split(":")[0]
+        if first.strip().lower() in AppLauncher._UNSEEN_QT_PLATFORMS:
+            del env["QT_QPA_PLATFORM"]
+        return env
+
     #: The variable :meth:`python_args_via_env` hands a Python child its command
     #: line in: a JSON list (ASCII whatever it holds), the argv that would follow
     #: the interpreter -- ``[script, *args]`` or ``["-m", module, *args]``. A host
@@ -339,6 +369,33 @@ class _EnvironmentMixin:
                     return text
             safe = os.path.join(safe, part)
         return safe
+
+    @staticmethod
+    def long_path(path):
+        """*path* with each 8.3 short name in it spelled whole: what :meth:`ansi_safe_path` made of it, undone, so two
+        spellings of one file are one text.
+
+        Parameters:
+            path: A file or folder path (``str`` or path-like).
+
+        Returns:
+            str: The path; a part not on disk is kept as written, and off Windows all of it.
+        """
+        import sys
+
+        text = os.fspath(path)
+        if sys.platform != "win32" or "~" not in text:
+            return text
+        import ctypes
+
+        whole = ctypes.create_unicode_buffer(32768)
+        head, tail = text, []
+        while not ctypes.windll.kernel32.GetLongPathNameW(head, whole, len(whole)):
+            head, name = os.path.split(head)
+            if not name:
+                return text
+            tail.insert(0, name)
+        return os.path.join(whole.value, *tail)
 
     @staticmethod
     def handoff_env(source_root):

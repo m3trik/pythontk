@@ -7,6 +7,7 @@ import codecs
 import contextlib
 import io
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -332,6 +333,22 @@ class TestSyncLeavesWhatItDoesNotOwn(_Tree):
         self.assertEqual((self.repo / "CLAUDE.md").read_bytes(), b"@AGENTS.md\r\n")
         self.assertEqual(self.codes(source=str(self.source)), [])
         self.assertEqual(A.sync(str(self.repo), str(self.source))["written"], [])
+
+    def test_a_file_another_program_holds_for_a_moment_is_written_all_the_same(self):
+        """Windows refuses a rename onto a file a sync client is reading."""
+        A.sync(str(self.repo))
+        real, refused = os.replace, []
+
+        def replace(src, dst):
+            if len(refused) < 2:
+                refused.append(dst)
+                raise PermissionError(13, "held by another process", str(dst), 32)
+            real(src, dst)
+
+        with patch("os.replace", side_effect=replace), patch("time.sleep"):
+            A.sync(str(self.repo), str(self.source), packs=["principles"])
+        self.assertEqual(len(refused), 2)
+        self.assertEqual(self.codes(source=str(self.source)), [])
 
     def test_a_write_that_cannot_finish_leaves_the_file_as_it_was(self):
         A.sync(str(self.repo))

@@ -41,7 +41,7 @@ class SceneListing:
 
         End-anchored on the stem, never a substring pass: the suffix field holds a
         naming token (``_LOC``), and removing it wherever it appears rewrites the
-        middle of a name -- ``ITA_LOCKHANDLE.ma`` listed as ``ITAKHANDLE``. The
+        middle of a name -- ``DOOR_LOCKHANDLE.ma`` listed as ``DOORKHANDLE``. The
         extension is split off first so the token is still at the end when the
         column is showing it, and ``endswith`` matches the suffix filter, so a row
         shown for its suffix hides that same one.

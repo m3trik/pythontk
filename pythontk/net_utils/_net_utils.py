@@ -17,6 +17,36 @@ class NetUtils:
     """
 
     @staticmethod
+    def _windows_listeners() -> List[Tuple[int, int]]:
+        """:meth:`listening_ports` of Windows, off ``GetExtendedTcpTable``."""
+        import ctypes
+
+        read = ctypes.WinDLL("iphlpapi").GetExtendedTcpTable
+        found = set()
+        # Bytes in a row of each family's table, and where its port and pid stand.
+        for family, size, port, pid in (
+            (socket.AF_INET, 24, 8, 20),  # MIB_TCPROW_OWNER_PID
+            (socket.AF_INET6, 56, 20, 52),  # MIB_TCP6ROW_OWNER_PID
+        ):
+            table, room, code = None, ctypes.c_ulong(0), 122
+            while code == 122:  # ERROR_INSUFFICIENT_BUFFER: *room* is what it takes now
+                table = ctypes.create_string_buffer(room.value) if room.value else None
+                # 3: TCP_TABLE_OWNER_PID_LISTENER
+                code = read(table, ctypes.byref(room), False, int(family), 3, 0)
+            if code:
+                raise ctypes.WinError(code)
+            raw = table.raw if table is not None else bytes(4)
+            for row in range(int.from_bytes(raw[:4], "little")):
+                at = 4 + row * size
+                found.add(
+                    (
+                        int.from_bytes(raw[at + port : at + port + 2], "big"),
+                        int.from_bytes(raw[at + pid : at + pid + 4], "little"),
+                    )
+                )
+        return sorted(found)
+
+    @staticmethod
     def listening_ports() -> List[Tuple[int, Optional[int]]]:
         """``[(port, pid), ...]`` for every LISTENING TCP socket, IPv4 and IPv6.
 
@@ -25,39 +55,20 @@ class NetUtils:
         asks before trusting a port: "is this port held by the process I
         started?" -- a port answering a connect may belong to anyone.
 
-        Windows parses ``netstat -ano``, keyed on the foreign address ``:0``
-        (the state word is localized: a German Windows does not print
-        "LISTENING"). Linux reads ``/proc/net/tcp{,6}`` and maps each socket's
-        inode to the process holding it in ``/proc/<pid>/fd``.
+        Windows reads the system's own table (``GetExtendedTcpTable``): a
+        millisecond, where ``netstat`` is a process to start and text in the
+        console's language to parse. Linux reads ``/proc/net/tcp{,6}`` and maps
+        each socket's inode to the process holding it in ``/proc/<pid>/fd``.
 
         Raises:
             OSError: This platform's source is unavailable (or the platform is
                 not supported) -- so a caller can tell "cannot enumerate" from
                 "nothing listens".
-            subprocess.CalledProcessError: ``netstat`` failed (Windows).
         """
-        import re
         import sys
 
         if sys.platform == "win32":
-            # netstat writes the console's OEM codepage, not the ANSI one a
-            # bare text mode decodes with: a localized header (a French Windows
-            # writes an "É", cp850 0x90, undefined in cp1252) raised
-            # UnicodeDecodeError before a row was read. The rows keyed on below
-            # are ASCII either way.
-            output = subprocess.check_output(
-                ["netstat", "-ano"], encoding="oem", errors="replace"
-            )
-            # "  TCP    0.0.0.0:7002    0.0.0.0:0    LISTENING    1234"; an
-            # ESTABLISHED row's foreign port is never 0.
-            row = re.compile(r"^\s*TCP\s+\S+:(\d+)\s+\S+:0\s+\S+\s+(\d+)\s*$")
-            return sorted(
-                {
-                    (int(m.group(1)), int(m.group(2)))
-                    for m in map(row.match, output.splitlines())
-                    if m
-                }
-            )
+            return NetUtils._windows_listeners()
         if not sys.platform.startswith("linux"):
             raise OSError(f"listening_ports is not supported on {sys.platform}")
 

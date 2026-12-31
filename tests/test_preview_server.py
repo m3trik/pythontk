@@ -20,7 +20,6 @@ import unittest
 import unittest.mock
 import urllib.error
 import urllib.request
-import zlib
 from pathlib import Path
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
@@ -35,6 +34,7 @@ from pythontk.core_utils.handoff.app_handoff import (
 )
 from pythontk.file_utils.mesh_convert._mesh_convert import MeshConvert
 from pythontk.file_utils.temp_artifacts import TempArtifacts
+from pythontk.img_utils._img_utils import ImgUtils
 from pythontk.net_utils.preview.bridge import PreviewBridge
 from pythontk.net_utils.preview.deliverer import PreviewDeliverer
 from pythontk.net_utils.preview.server import (
@@ -44,6 +44,7 @@ from pythontk.net_utils.preview.server import (
     VIEWER_CLOSED_PATH,
     PreviewServer,
 )
+from conftest import point_gltf  # noqa: E402
 
 
 def _served_page(root) -> str:
@@ -3150,6 +3151,19 @@ class PublishFileTestCase(unittest.TestCase):
         self.assertFalse(ok)
         self.assertIn("gone.glb", logs.output[0])
 
+    def test_a_preview_link_shows_the_file_it_names(self):
+        """``action://preview?path=...``: the link action a DCC's composition
+        root registers (``UiUtils.register_link_action("preview",
+        WebXrPreview.open_link)``), so the UI utilities name no preview.
+        A link without a path is not handled. Added: 2026-12-18"""
+        logger = logging.getLogger("preview_link_test")
+        with unittest.mock.patch.object(
+            _StubPreviewBridge, "preview_file", return_value=True
+        ) as shown:
+            self.assertTrue(_StubPreviewBridge.open_link({"path": ["a.glb"]}, logger))
+            self.assertFalse(_StubPreviewBridge.open_link({}, logger))
+        shown.assert_called_once_with("a.glb", logger=logger)
+
     def test_a_bridge_that_cannot_publish_says_so(self):
         """Both shapes: no deliverer at all, and one that is not a preview
         deliverer -- the skeleton allows any `Deliverer`, and the second would
@@ -3339,7 +3353,7 @@ class PreviewSettingsTestCase(unittest.TestCase):
                 }
             ],
         }
-        payload = json.dumps(gltf).encode("utf-8")
+        payload = json.dumps(point_gltf(gltf)).encode("utf-8")
         payload += b" " * ((4 - len(payload) % 4) % 4)
         path = self.assets / name
         with open(path, "wb") as fh:
@@ -3515,22 +3529,9 @@ class PreviewSettingsTestCase(unittest.TestCase):
         self.assertEqual(caught.exception.code, 404)
 
 
-def _png(width=4, height=4, value=180):
+def _png(value=180):
     """A real, decodable PNG -- what the page's canvas readback posts."""
-    raw = b"".join(
-        b"\x00" + bytes([value, value, value] * width) for _ in range(height)
-    )
-
-    def chunk(tag, data):
-        body = tag + data
-        return struct.pack(">I", len(data)) + body + struct.pack(">I", zlib.crc32(body))
-
-    return (
-        b"\x89PNG\r\n\x1a\n"
-        + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
-        + chunk(b"IDAT", zlib.compress(raw))
-        + chunk(b"IEND", b"")
-    )
+    return ImgUtils.encode_png(bytes([value]) * (4 * 4 * 3), 4, 4, channels=3)
 
 
 class PreviewSnapshotTestCase(unittest.TestCase):

@@ -6,9 +6,8 @@ One layout, two containers: the GLB carries the ``lightmaps`` record as the
 FBX's carrier holds it, on its own ``data_export`` node, and every file the
 record names -- each object's map, the probe, the probe's highlight copies -- as the
 bufferView named by that file (``SceneRecords.GLB_MEDIA``). Nothing is bound
-to a material and nothing is cloned: a reader resolves each entry to its node
-in the file's own scene by the one rule (``_Media.resolve_entries``)
-and binds what it needs there. The maps ride in their web encoding, the
+to a material and nothing is cloned: a reader finds each entry's node by the
+id it carries (``RecordIds``) and binds what it needs there. The maps ride in their web encoding, the
 probe and its copies as OpenEXR; the bake's lights are drawn into the probe
 here as the FBX deliverable's pass draws them (``_highlights.py``).
 
@@ -22,6 +21,7 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
 # Eager: the signatures name GlbEdit / GlbTarget; SceneRecords is a light
 # declaration module every pass reads.
+from pythontk.core_utils.engines.scene_export.lightmap_record import LightmapRecord
 from pythontk.core_utils.engines.scene_export.scene_records import SceneRecords
 from pythontk.file_utils.mesh_convert.glb.edit import GlbEdit, GlbTarget
 
@@ -35,9 +35,8 @@ class _Lightmaps:
     """
 
     #: Per-object bake marker, riding the same FBX user-property channel as the
-    #: record: its one declaration (``MeshConvert.LIGHTMAP_INFO_KEY``), which
-    #: each host's ``LightmapRecords`` keeps under its own name.
-    LIGHTMAP_INFO_KEY = "lightmapInfo"
+    #: record (``LightmapRecord.MARKER``; ``MeshConvert.LIGHTMAP_INFO_KEY``).
+    LIGHTMAP_INFO_KEY = LightmapRecord.MARKER
 
     def __init__(self, mc: type) -> None:
         self._mc = mc  # the facade class: every name it exposes is read through it
@@ -50,10 +49,10 @@ class _Lightmaps:
 
     def lit_nodes(self, gltf: dict) -> Dict[int, Dict[str, Any]]:
         """``{node index: entry}``: the mesh nodes *gltf*'s ``lightmaps`` record
-        lights -- each resolved to its entry (``_Media.resolve_entries``),
-        whose map the file carries (``SceneRecords.GLB_MEDIA``). What a reader
-        binds, so what the record lights IN THIS FILE: an entry whose node is
-        elsewhere, or whose map did not ship, lights nothing here."""
+        lights (``_Media.meshes_of``) with a map the file carries
+        (``SceneRecords.GLB_MEDIA``). What a reader binds, so what the record
+        lights IN THIS FILE: an entry whose object is not in it, or whose map
+        did not ship, lights nothing here."""
         record = self._lightmap_record(gltf)
         entries = (record or {}).get("objects") or []
         if not isinstance(entries, list) or not entries:
@@ -66,15 +65,10 @@ class _Lightmaps:
                 held[key] = held.get(key, 0) + 1
         # A name two views hold rides neither (``GlbMedia.view``).
         riding = {key for key, count in held.items() if count == 1}
-        index = {id(node): i for i, node in enumerate(gltf.get("nodes") or [])}
         lit: Dict[int, Dict[str, Any]] = {}
-        for entry, nodes, status, _found in self._mc._media.resolved(gltf, entries):
-            if not nodes or status in ("ambiguous", "absent"):
-                continue
-            if media.fold(entry.get("map")) not in riding:
-                continue
-            for node in nodes:
-                lit.setdefault(index[id(node)], entry)
+        for entry, nodes in self._mc._media.meshes_of(gltf, entries):
+            if nodes and media.fold(entry.get("map")) in riding:
+                lit = {**dict.fromkeys(nodes, entry), **lit}
         return lit
 
     def media_findings(self, gltf: dict) -> Tuple[List[str], List[str]]:
@@ -128,10 +122,8 @@ class _Lightmaps:
         checks = {**{name: a_map for name in maps}, **{name: a_probe for name in probes}}
         reading = {
             media.file_name(entry.get("map"))
-            for entry, nodes, status, _found in self._mc._media.resolved(
-                gltf, record.get("objects") or []
-            )
-            if nodes and status not in ("ambiguous", "absent")
+            for entry, nodes in self._mc._media.meshes_of(gltf, record.get("objects") or [])
+            if nodes
         }
         problems, notes = self._mc._media.findings(
             gltf,
@@ -154,26 +146,21 @@ class _Lightmaps:
     def lightmap_manifest_coverage(self, glb: GlbTarget) -> Dict[str, List[str]]:
         with self._mc.open_glb(glb) as edit:
             manifest = self._lightmap_record(edit.gltf) or {}
-            buckets: Dict[str, List[str]] = {
-                "present": [],
-                "ambiguous": [],
-                "absent": [],
-            }
+            buckets: Dict[str, List[str]] = {"present": [], "absent": []}
             entries = [
                 e
                 for e in manifest.get("objects") or []
                 if isinstance(e, dict) and e.get("name")
             ]
-            for entry, _nodes, status, _found in self._mc._media.resolved(edit.gltf, entries):
-                bucket = "present" if status in ("exact", "leaf") else status
-                buckets[bucket].append(str(entry["name"]))
+            for entry, nodes in self._mc._media.meshes_of(edit.gltf, entries):
+                buckets["present" if nodes else "absent"].append(str(entry["name"]))
             return buckets
 
     @staticmethod
     def lightmap_report(
         coverage: Dict[str, List[str]], bound: Sequence[Dict[str, Any]]
     ) -> Dict[str, Any]:
-        wanted = list(coverage.get("present", [])) + list(coverage.get("ambiguous", []))
+        wanted = list(coverage.get("present", []))
         # Counted in OBJECTS, not names: two objects can share a name -- each
         # its own record entry, told apart by the bound record's ``entry``.
         # Keyed by name alone, one bound ``BODY`` reported its unbound
@@ -285,11 +272,9 @@ class _Lightmaps:
             dirs = [d for d in search_dirs if d]
             dirs.append(os.path.dirname(os.path.abspath(edit.path)))
 
-            #: Entries with no node in this GLB. The record is a SCENE record
-            #: and every export carries all of it, so on a selection export
-            #: these are simply the objects that were not selected -- counted
-            #: for one summary line, never warned per object.
-            out_of_scope: List[str] = []
+            #: Entries no object of this GLB carries the id of: said once, together;
+            #: and how many have no mesh here (a converter drops one hidden throughout).
+            unmet, bare = [], 0
             #: Unfindable map -> how many entries wanted it: one line per map,
             #: with the number of objects at stake (an atlas is shared by
             #: every object baked into it).
@@ -297,8 +282,7 @@ class _Lightmaps:
             #: map file name -> its scale once it rides, None for a failed
             #: encode: one attempt (and one warning) per map.
             scales: Dict[str, Optional[float]] = {}
-            nodes_by_name = None
-            meshes = gltf.get("meshes") or []
+            nodes, meshes = gltf.get("nodes") or [], gltf.get("meshes") or []
 
             def ride(name: str, src: Optional[str]) -> Optional[float]:
                 """The record's map *name* as the file holds it: the view
@@ -338,42 +322,16 @@ class _Lightmaps:
                         scales[key] = None if index is None else scale
                 return scales[key]
 
-            for entry_index, (entry, nodes, status, leaves) in enumerate(
-                self._mc._media.resolved(gltf, entries)
-            ):
+            for entry_index, (entry, found) in enumerate(self._mc._media.meshes_of(gltf, entries)):
                 if not isinstance(entry, dict):
                     continue  # malformed record: skipped, as the coverage report does
                 name, basename = entry.get("name"), media.file_name(entry.get("map"))
-                if status == "ambiguous":
-                    # In the file, and genuinely unbindable: still loud.
-                    logger.warning(
-                        "Lightmap for %r: nothing tells its object apart among "
-                        "the GLB node(s) %s and the record entries sharing "
-                        "them%s -- ambiguous, not bound.",
-                        name,
-                        ", ".join(sorted(leaves)),
-                        ""
-                        if entry.get("hierarchy")
-                        else " (the record predates the hierarchy key; "
-                        "re-export to publish one)",
-                    )
-                    continue
-                if status == "absent":
-                    # Not in this export. Kept at debug because it is also what
-                    # a genuine name mismatch looks like, and the node list is
-                    # what tells the two apart.
-                    out_of_scope.append(str(name))
-                    if nodes_by_name is None:
-                        nodes_by_name = self._mc._media.node_index(gltf)[0]
-                    logger.debug(
-                        "Lightmap for %r: no mesh node by that name in the GLB "
-                        "(nodes: %s).",
-                        name,
-                        ", ".join(sorted(nodes_by_name)) or "<none>",
-                    )
+                if not found:
+                    unmet += [str(name)] if found is None else []
+                    bare += 1
                     continue
                 readable = []
-                for node in nodes:
+                for node in (nodes[index] for index in found):
                     prims = meshes[node["mesh"]].get("primitives") or []
                     for prim in prims:
                         if "TEXCOORD_1" not in (prim.get("attributes") or {}):
@@ -428,7 +386,7 @@ class _Lightmaps:
                 # objects the record lights ships none (a reader then lights
                 # it as a file without a bake).
                 self._ride_probe(edit, record, dirs, codec, lights)
-            elif len(entries) > len(out_of_scope):
+            elif len(entries) > bare:
                 # "The scene was never baked" (a clean no-op, returned above)
                 # and "the bake exists and none of it reached the file" are the
                 # same empty list and wildly different deliverables -- the total
@@ -436,15 +394,11 @@ class _Lightmaps:
                 logger.warning(
                     "Lightmaps NOT wired: %d object(s) in this GLB are baked "
                     "and none bound -- it ships unlit. Searched %s.",
-                    len(entries) - len(out_of_scope),
+                    len(entries) - bare,
                     dirs,
                 )
-            if out_of_scope:
-                logger.info(
-                    "Lightmap record covers %d object(s) not in this export "
-                    "(scene-wide record, exported subset); ignored.",
-                    len(out_of_scope),
-                )
+            if unmet:
+                logger.warning("%s.", SceneRecords.unmet(SceneRecords.LIGHTMAPS, unmet))
         return records
 
     def _ride_probe(

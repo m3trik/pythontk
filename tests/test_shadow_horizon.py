@@ -448,6 +448,65 @@ class TestBakeKey(HorizonCase):
             ShadowHorizon.bake_key([(pts, tris)], ground=0.0),
         )
 
+    def test_a_target_carried_with_its_contact_keeps_its_map(self):
+        """``bake_in_frame``: the map is of the target in its contact's frame,
+        the scale taken out, so a prop moved, turned or grown with its contact
+        is measured where it stands; the same key bakes nothing."""
+        still = np.eye(4)
+        hmap, key = ShadowHorizon.bake_in_frame(self.box(), still, (0, 0, 0), 0.0, size=32)
+        plain = {"ground": 0.0, "size": 32}
+        self.assertEqual(key, ShadowHorizon.bake_key(self.box(), **plain))
+        np.testing.assert_array_equal(
+            hmap.to_rgba(), ShadowHorizon.bake(self.box(), **plain).to_rgba()
+        )
+        moved = 3.0 * np.array([[0, 0, -1, 0], [0, 1, 0, 0], [1, 0, 0, 0], [0, 0, 0, 0]], float)
+        moved[3] = (5.0, 2.0, -4.0, 1.0)  # turned, scaled x3 (the contact's), carried
+        rigid = moved.copy()
+        rigid[:3, :3] /= 3.0
+        carried = [
+            ((np.hstack([pts, np.ones((len(pts), 1))]) @ rigid)[:, :3], tris)
+            for pts, tris in self.box()
+        ]
+        same, again = ShadowHorizon.bake_in_frame(
+            carried, moved, moved[3, :3], 2.0, size=32, unless=key
+        )
+        self.assertEqual((same, again), (None, key))
+        _, lifted = ShadowHorizon.bake_in_frame(carried, moved, moved[3, :3], 1.0, size=32)
+        self.assertNotEqual(lifted, key, "the ground")
+
+    def test_a_target_flattened_with_its_contact_is_baked(self):
+        """Bug: a host that keeps a scale of 0 has no inverse of that frame, and
+        Recalculate stopped on it. Fixed: 2026-12-24"""
+        wall = [(pts * (0.0, 1.0, 1.0), tris) for pts, tris in self.box()]
+        frame = np.diag((0.0, 1.0, 1.0, 1.0))
+        hmap, key = ShadowHorizon.bake_in_frame(wall, frame, (0, 0, 0), 0.0, size=32)
+        self.assertEqual(key, ShadowHorizon.bake_key(wall, size=32))
+        self.assertIsNotNone(hmap)
+        turned = frame @ np.array([[0, 0, -1, 0], [0, 1, 0, 0], [1, 0, 0, 0], [5, 2, -4, 1]], float)
+        carried = [
+            ((np.hstack([pts, np.ones((len(pts), 1))]) @ turned)[:, :3], tris)
+            for pts, tris in wall
+        ]
+        _, again = ShadowHorizon.bake_in_frame(carried, turned, turned[3, :3], 2.0, size=32)
+        self.assertEqual(again, key)
+
+    def test_a_mirrored_set_flattened_keeps_its_height(self):
+        """Bug: a set mirrored in a ground axis and flat baked an empty map.
+        Fixed: 2026-12-24"""
+        for scale in ((-1.0, 0.0, 1.0), (1.0, 0.0, -1.0), (-1.0, 1e-12, 1.0)):
+            with self.subTest(scale=scale):
+                stood = np.diag((scale[0], 1.0, scale[2], 1.0))
+                place = {"contact": (0, 0, 0), "ground": 0.0, "size": 32}
+                hmap, key = ShadowHorizon.bake_in_frame(self.box(), np.diag((*scale, 1.0)), **place)
+                same, again = ShadowHorizon.bake_in_frame(self.box(), stood, **place)
+                self.assertEqual(key, again)
+                np.testing.assert_array_equal(hmap.to_rgba(), same.to_rgba())
+
+    def test_the_ground_is_read_along_the_hosts_up_axis(self):
+        z_up = [(pts[:, [0, 2, 1]], tris) for pts, tris in self.box()]
+        _, key = ShadowHorizon.bake_in_frame(z_up, np.eye(4), (0, 0, 7), 0.5, up=2, size=32)
+        self.assertEqual(key, ShadowHorizon.bake_key(z_up, ground=0.5, up=2, size=32))
+
 
 class TestReference(HorizonCase):
     """HeightFieldMap.alpha against the geometry and the exact projection."""
@@ -673,9 +732,9 @@ class TestMeasure(HorizonCase):
         """Guard against a pathological regression, not drift: the bake is
         a rasterization plus a distance transform, measured 24-37 ms at the
         defaults on the fixtures (2026-09-05); the budget is 40x that."""
-        t0 = time.perf_counter()
+        t0 = time.process_time()  # the work's own: a busy machine is no fault of it
         ShadowHorizon.bake(self.chair(), up=1)
-        self.assertLess(time.perf_counter() - t0, 1.5)
+        self.assertLess(time.process_time() - t0, 1.5)
 
 
 class TestShadowHorizonConformance(unittest.TestCase):

@@ -659,6 +659,20 @@ class SequenceExporterTestCase(unittest.TestCase):
         )
         self.assertTrue(os.path.isfile(path))
 
+    @unittest.skipUnless(os.name == "nt", "a reader blocks no rename elsewhere")
+    def test_a_still_another_program_reads_is_replaced_once_it_lets_go(self):
+        self.host.native_still = False
+        path = os.path.join(self.out, "one.jpg")
+        with open(path, "wb") as handle:
+            handle.write(b"old")
+        with open(path, "rb") as reader, unittest.mock.patch(
+            "time.sleep", side_effect=lambda _: reader.close()
+        ):
+            self.exporter.capture_still(path, frame=6, image_format="jpg")
+            self.assertTrue(reader.closed, "the write met the reader")
+        with open(path, "rb") as handle:
+            self.assertEqual(handle.read(), b"frame")
+
     def test_a_still_the_host_did_not_write_raises(self):
         self.host.capture_still = lambda *args: None
         with self.assertRaisesRegex(RuntimeError, "no file"):

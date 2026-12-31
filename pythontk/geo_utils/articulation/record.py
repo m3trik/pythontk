@@ -156,12 +156,13 @@ class ArticulationJointPose(SchemaSpec):
 
 @dataclass
 class ArticulationJoint(ArticulationJointPose):
-    """One joint of the record: its pose, joined to its node by name."""
+    """One joint of the record: its pose, and the node it poses."""
 
     name: str = _field(
-        help="The joint node's name: the join key to the imported transform.",
+        help="The joint node's name: a label.",
         required=True,
     )
+    name_id: str = _field(help="The id the joint's node carries in the file; absent: the file does not hold it.")
 
 
 @dataclass
@@ -171,9 +172,10 @@ class ArticulationGrab(SchemaSpec):
     TYPED = True
 
     node: str = _field(
-        help="The part's node name; a runtime resolves it under its joint's node.",
+        help="The part's node name: a label.",
         required=True,
     )
+    node_id: str = _field(help="The id the part carries in the file; absent: the file does not hold it.")
     joint: int = _field(help="The index of the joint the part rides.", required=True)
 
 

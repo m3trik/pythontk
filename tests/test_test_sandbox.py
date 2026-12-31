@@ -7,12 +7,15 @@ assert what it does rather than construct a second one; a standalone run of
 this module activates it in ``setUp``.
 """
 
+import contextlib
 import json
 import os
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 import unittest.mock
 import webbrowser
@@ -35,6 +38,23 @@ class TestSandboxTestCase(unittest.TestCase):
         # A refusal this test provoked on purpose must not read as a leak in
         # the runner's end-of-run report.
         del TestSandbox.launches[self._launches_before :]
+
+    def test_a_folder_linked_under_a_second_path_is_removed_alone(self):
+        home = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, home, True)
+        target, link = os.path.join(home, "real"), os.path.join(home, "alias")
+        os.makedirs(target)
+        remove = TestSandbox.link_folder(link, target)
+        if remove is None:
+            self.skipTest("no folder link can be made here")
+        with open(os.path.join(link, "only.txt"), "w", encoding="utf-8") as fh:
+            fh.write("only copy")
+        self.assertTrue(os.path.samefile(link, target))
+        self.assertIsNone(TestSandbox.link_folder(link, target), "a path in use is not taken")
+        remove()
+        remove()  # a link already gone is no error
+        self.assertFalse(os.path.lexists(link))
+        self.assertEqual(os.listdir(target), ["only.txt"])
 
     def test_a_browser_launch_is_refused_loudly_and_recorded(self):
         for name in ("open", "open_new", "open_new_tab"):
@@ -107,7 +127,7 @@ class TestSandboxTestCase(unittest.TestCase):
         self.addCleanup(store.cleanup)
         home = store.dir_path()
         env = TestSandbox.host_environ() or dict(os.environ)
-        for name in ("TMPDIR", "TEMP", "TMP", TestSandbox._ROOT_ENV):
+        for name in ("TMPDIR", "TEMP", "TMP", TestSandbox.ROOT_ENV_VAR):
             env.pop(name, None)
         env.update(TEMP=home, TMP=home, PYTHONTK_TEMP_ROOT=home)
         repo = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
@@ -174,7 +194,7 @@ class TestSandboxTestCase(unittest.TestCase):
             os.path.normcase(os.path.dirname(nested)), os.path.normcase(root)
         )
         self.assertFalse(os.path.exists(nested), "the child's root goes with it")
-        self.assertEqual(os.environ.get(TestSandbox._ROOT_ENV), root)
+        self.assertEqual(os.environ.get(TestSandbox.ROOT_ENV_VAR), root)
 
     def test_the_trash_is_the_scratch_folders_not_the_machines(self):
         """A re-bake sets superseded maps aside through ``move_to_trash``: under
@@ -286,6 +306,28 @@ class TestSandboxTestCase(unittest.TestCase):
         self.assertEqual(NamingConvention.affix("mesh"), "_MSH")
         self.assertEqual(NamingConvention.affix("group"), "_GRP")
 
+    def test_a_tool_installed_in_the_block_is_not_the_developers(self):
+        """An installer asked "download it?" and answered Yes put the program in the
+        developer's own tools folder, and that folder on this process's PATH."""
+        from pythontk.core_utils.app_installer import AppInstaller
+
+        names = (AppInstaller.TOOLS_DIR_ENV_VAR, "PATH")
+        for own in (None, os.path.join(tempfile.gettempdir(), "own tools")):
+            with self.subTest(own=own), unittest.mock.patch.dict(os.environ):
+                os.environ.pop(names[0], None)
+                if own:
+                    os.environ[names[0]] = own
+                before = [os.environ.get(name) for name in names]
+                where = AppInstaller._resolve_location("user")
+                with contextlib.suppress(KeyError), TestSandbox.tools() as folder:
+                    self.assertEqual(AppInstaller._resolve_location("user"), folder)
+                    self.assertTrue(os.path.isdir(folder))
+                    os.environ["PATH"] += os.pathsep + folder  # as ensure() does
+                    if own:
+                        raise KeyError("a step that failed")
+                self.assertEqual([os.environ.get(name) for name in names], before)
+                self.assertEqual(AppInstaller._resolve_location("user"), where)
+
 
 class ActivatedTest(unittest.TestCase):
     """:meth:`TestSandbox.activated` -- every guard for a block, then off again.
@@ -314,7 +356,7 @@ class ActivatedTest(unittest.TestCase):
             "        [id(FileUtils.__dict__[n]) for n in ('move_to_trash', 'can_trash')],",
             "        tempfile.tempdir,",
             "        {{n: os.environ.get(n) for n in ('TMPDIR', 'TEMP', 'TMP',",
-            "                                       TestSandbox._ROOT_ENV,",
+            "                                       TestSandbox.ROOT_ENV_VAR,",
             "                                       'PYTHONTK_TEMP_ROOT',",
             "                                       'PYTHONTK_CACHE_ROOT')}},",
             "    ]",
@@ -531,7 +573,7 @@ class DetachedLaunchTest(unittest.TestCase):
                 f"sys.path.insert(0, {self.REPO!r})",
                 "from pythontk.core_utils.test_sandbox import TestSandbox",
                 "from pythontk.core_utils.app_launcher import AppLauncher",
-                "names = ('TMPDIR', 'TEMP', 'TMP', TestSandbox._ROOT_ENV)",
+                "names = ('TMPDIR', 'TEMP', 'TMP', TestSandbox.ROOT_ENV_VAR)",
                 "host = {n: os.environ.get(n) for n in names}",
                 "if os.name == 'nt':",
                 "    ctypes.windll.kernel32.SetEnvironmentVariableW(",
@@ -559,7 +601,7 @@ class DetachedLaunchTest(unittest.TestCase):
         native = got["d"].pop(self.NATIVE)
         self.assertEqual(got["d"], host, "a detached app keeps the host's env")
         self.assertEqual(native, "host-set", "...read from the live block")
-        for name in ("TMPDIR", "TEMP", "TMP", TestSandbox._ROOT_ENV):
+        for name in ("TMPDIR", "TEMP", "TMP", TestSandbox.ROOT_ENV_VAR):
             self.assertEqual(got["w"][name], root, f"a waited child shares {name}")
         self.assertEqual(got["c"]["TEMP"], chosen, "the caller's own value stands")
         self.assertEqual(got["c"]["TMP"], host["TMP"])
@@ -663,6 +705,73 @@ class PytestLeakGateTest(unittest.TestCase):
             """
         )
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+
+
+class BrowserHolderTest(unittest.TestCase):
+    """The run's one Edge (``conftest._browser_address``) opens, or the run says what did not.
+
+    The wait for it had no limit, so an Edge that never opened stopped a run without a word, and
+    one slower to open than Playwright's own 30 seconds read as a machine without Edge: every
+    live-page test skipped.
+    """
+
+    def setUp(self):
+        import conftest
+
+        self.conftest = conftest
+        for patch in (
+            unittest.mock.patch.dict(conftest._BROWSERS, clear=True),
+            unittest.mock.patch.object(conftest, "BROWSER_OPENS_WITHIN", 3.0, create=True),
+        ):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def _held_by(self, script):
+        return unittest.mock.patch.object(self.conftest, "_HOLD_BROWSER", script)
+
+    def test_a_browser_that_never_opens_is_said_with_the_step_that_hung(self):
+        hang = "import time\ntime.sleep(12)\n"
+        for script, hung in (
+            (hang, "Playwright's driver"),
+            ("print('driver', flush=True)\n" + hang, "Edge"),
+        ):
+            with self.subTest(hung=hung), self._held_by(script):
+                self.conftest._BROWSERS.clear()
+                with self.assertRaisesRegex(TimeoutError, f"^{hung} did not start within 3 s"):
+                    self.conftest._browser_address()
+                begun = time.monotonic()
+                with self.assertRaises(TimeoutError):  # the next module that asks waits for nothing
+                    self.conftest._browser_address()
+                self.assertLess(time.monotonic() - begun, 1.0)
+
+    def test_a_machine_without_edge_has_no_address(self):
+        with self._held_by("print('driver', flush=True)\nraise SystemExit('no such channel')"):
+            self.assertIsNone(self.conftest._browser_address())
+
+    def test_an_open_browser_has_one(self):
+        with self._held_by("import sys\nprint('driver')\nprint('open', flush=True)\nsys.stdin.read()"):
+            address = self.conftest._browser_address()
+            self.assertRegex(address, r"^http://127\.0\.0\.1:\d+$")
+            holder = self.conftest._BROWSERS[()][0]
+            holder.stdin.close()
+            self.assertEqual(holder.wait(30), 0)
+
+    def test_one_that_ends_during_the_run_is_replaced(self):
+        """Edge ended in the middle of a run, and each test after it failed to reach it."""
+        self.conftest.BROWSER_OPENS_WITHIN = 180.0
+        if not self.conftest.browser_runtime_available():
+            self.skipTest("needs playwright + an installed Edge channel")
+        port = int(self.conftest._browser_address().rpartition(":")[2])
+        with contextlib.suppress(Exception), self.conftest.live_browser() as browser:
+            browser.new_browser_cdp_session().send("Browser.close")
+        for _second in range(60):
+            with socket.socket() as probe:
+                if probe.connect_ex(("127.0.0.1", port)):
+                    break
+            time.sleep(1)
+        with self.conftest.live_browser() as browser:
+            self.assertEqual(browser.new_page().evaluate("() => 1 + 1"), 2)
+        self.addCleanup(self.conftest._BROWSERS[()][0].stdin.close)
 
 
 class CollectorDriftTest(unittest.TestCase):

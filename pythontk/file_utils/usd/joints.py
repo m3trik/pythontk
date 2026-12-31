@@ -91,23 +91,27 @@ class _UsdJointsInternal:
                     op.Set(value, time)
 
     @staticmethod
-    def _targets(layer: Any, path: Any) -> List[Any]:
-        """Each prim the specs at and under *path* point at from a relationship or a connection."""
+    def _pointers(layer: Any, path: Any) -> List[Any]:
+        """The list of targets of each relationship and connection of the specs at and under *path*."""
         from pxr import Sdf
 
         found: List[Any] = []
 
         def visit(at) -> None:
-            if not at.IsPropertyPath():
-                return
-            spec = layer.GetPropertyAtPath(at)
+            spec = layer.GetPropertyAtPath(at) if at.IsPropertyPath() else None
             if isinstance(spec, Sdf.RelationshipSpec):
-                found.extend(p.GetPrimPath() for p in spec.targetPathList.GetAddedOrExplicitItems())
+                found.append(spec.targetPathList)
             elif isinstance(spec, Sdf.AttributeSpec):
-                found.extend(p.GetPrimPath() for p in spec.connectionPathList.GetAddedOrExplicitItems())
+                found.append(spec.connectionPathList)
 
         layer.Traverse(path, visit)
-        return list(dict.fromkeys(found))
+        return found
+
+    @classmethod
+    def _targets(cls, layer: Any, path: Any) -> List[Any]:
+        """Each prim the specs at and under *path* point at from a relationship or a connection."""
+        held = (p.GetPrimPath() for row in cls._pointers(layer, path) for p in row.GetAddedOrExplicitItems())
+        return list(dict.fromkeys(held))
 
     @classmethod
     def _bring(cls, source: Any, layer: Any, path: Any) -> None:
@@ -202,19 +206,24 @@ class UsdJoints(_UsdJointsInternal, HelpMixin):
     """What hangs on a joint of a USD layer (see the module)."""
 
     @staticmethod
-    def skinned(usd_path: str) -> List[str]:
-        """The ``Skeleton`` prims of *usd_path* a skinned prim is bound to, their paths sorted."""
+    def skins(usd_path: str) -> Dict[str, str]:
+        """``{skinned prim: the Skeleton prim it is bound to}`` of *usd_path*, in the stage's order."""
         from pxr import Usd, UsdSkel
 
         stage = Usd.Stage.Open(_UsdLayersInternal._layer(usd_path))
-        found = set()
+        found = {}
         for prim in stage.TraverseAll():
             binding = UsdSkel.BindingAPI(prim)
             if binding.GetJointIndicesAttr().HasAuthoredValue():
                 skeleton = binding.GetInheritedSkeleton()
                 if skeleton:
-                    found.add(str(skeleton.GetPath()))
-        return sorted(found)
+                    found[str(prim.GetPath())] = str(skeleton.GetPath())
+        return found
+
+    @classmethod
+    def skinned(cls, usd_path: str) -> List[str]:
+        """The ``Skeleton`` prims of *usd_path* a skinned prim is bound to, their paths sorted."""
+        return sorted(set(cls.skins(usd_path).values()))
 
     @staticmethod
     def mark_containers(usd_path: str, key: str) -> int:
@@ -248,7 +257,8 @@ class UsdJoints(_UsdJointsInternal, HelpMixin):
         A prim keeps its own transform. What it stood under in the source and does not stand
         under now is one matrix op ahead of it (``xformOp:transform:joint``), sampled where that
         moves, and hides it where that hid it. What it points at outside itself (its materials)
-        comes to the same path, unless the layer holds a prim there already.
+        comes to the same path, unless the layer holds a prim there already; another of *moves*
+        it points at where that is now. A ``SkelRoot`` it stood under is one here.
 
         Parameters:
             source_path: The layer the prims are in.
@@ -263,6 +273,7 @@ class UsdJoints(_UsdJointsInternal, HelpMixin):
         layer = _UsdLayersInternal._editable(usd_path)
         was, now = Usd.Stage.Open(source), Usd.Stage.Open(layer)
         written: List[str] = []
+        went: Dict[Any, Any] = {}
         for old, new in moves.items():
             prim, home = was.GetPrimAtPath(old), now.GetPrimAtPath(Sdf.Path(new).GetParentPath())
             if not prim or not home or layer.GetPrimAtPath(new):
@@ -275,8 +286,10 @@ class UsdJoints(_UsdJointsInternal, HelpMixin):
                 code: cls._world(prim.GetParent(), code) * cls._world(home, code).GetInverse() for code in codes
             }
             Sdf.CopySpec(source, Sdf.Path(old), layer, Sdf.Path(new))
-            for target in cls._targets(layer, Sdf.Path(new)):
-                cls._bring(source, layer, target)
+            went[Sdf.Path(old)] = Sdf.Path(new)
+            for at in (p.GetPath() for p in above if p.GetTypeName() == "SkelRoot"):
+                if home.GetPath().HasPrefix(at) and layer.GetPrimAtPath(at).typeName == "Xform":
+                    layer.GetPrimAtPath(at).typeName = "SkelRoot"
             moved = now.GetPrimAtPath(new)
             xformable = UsdGeom.Xformable(moved)
             if xformable and not xformable.GetResetXformStack():
@@ -289,6 +302,16 @@ class UsdJoints(_UsdJointsInternal, HelpMixin):
                     xformable.SetXformOpOrder([op] + own)
             cls._hide_as(moved, left)
             written.append(str(new))
+        for new in went.values():
+            for row in cls._pointers(layer, new):
+                for target in list(row.GetAddedOrExplicitItems()):
+                    if any(target.HasPrefix(at) for at in went.values()):
+                        continue  # the copy's own, or moved already
+                    old = max((old for old in went if target.HasPrefix(old)), key=lambda p: p.pathElementCount, default=None)
+                    if old:
+                        row.ReplaceItemEdits(target, target.ReplacePrefix(old, went[old]))
+            for target in cls._targets(layer, new):
+                cls._bring(source, layer, target)
         if written:
             layer.Save()
         return written
@@ -320,7 +343,8 @@ class UsdJoints(_UsdJointsInternal, HelpMixin):
     @classmethod
     def unfold(cls, usd_path: str, skeletons: Mapping[str, Mapping[str, str]]) -> Dict[str, str]:
         """Make each of *skeletons*, which skin nothing, the hierarchy its joints are, with what
-        hangs on them under them; return where each part moved to.
+        hangs on them under them; return where each part, and each joint by the skeleton's path and
+        its own (``/Rig/Rig/hip/knee``), moved to.
 
         A joint is an ``Xform`` named as the skeleton names it, posed and moving as it did: a root
         joint beside the skeleton (in its place, where it bears its name), each other under its
@@ -341,6 +365,7 @@ class UsdJoints(_UsdJointsInternal, HelpMixin):
         skins = set(cls.skinned(usd_path))
         stage = Usd.Stage.Open(layer)
         moved: Dict[Any, Any] = {}
+        joints: Dict[str, str] = {}
         edited = False
         for path, parts in skeletons.items():
             prim = stage.GetPrimAtPath(path)
@@ -383,6 +408,7 @@ class UsdJoints(_UsdJointsInternal, HelpMixin):
                 node = UsdGeom.Xform.Define(stage, target).GetPrim()
                 cls._set_ops(node, place)
                 made[joint] = target
+                joints[f"{path}/{joint}"] = str(target)
             for part, to in waiting.items():
                 target = made[rides[part]]
                 joint = stage.GetPrimAtPath(target)
@@ -403,7 +429,7 @@ class UsdJoints(_UsdJointsInternal, HelpMixin):
             _UsdLayersInternal._repoint(layer, moved)
         if edited:
             layer.Save()
-        return {str(old): str(new) for old, new in moved.items()}
+        return {**joints, **{str(old): str(new) for old, new in moved.items()}}
 
     @classmethod
     def blend_shapes_alone(cls, usd_path: str, dst: Optional[str] = None, plain_roots: bool = False) -> Optional[str]:

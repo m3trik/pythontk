@@ -20,12 +20,18 @@ it adds what this module asks for:
 ``scope)``                         closes, for good when ``None``; whether it
                                    took
 ``_texture_user_names(users)``     *users* as a report line names them
+``_name_materials_apart()``        a shipping material that shares its name with
+                                   a different one gets a name of its own, for
+                                   the write (nothing where none can share one)
 ``_material_entries()``            the export's materials record entries
 ``_glb_options()``                 what the host hands the GLB build beside
                                    the run's own dials
-``_publish_scene_records()``       the records' publish, with this run's
-                                   context, ``reported`` (its notes are this
-                                   report's: :meth:`_log_snapshot_notes`)
+``_publish_records(**stated)``     the records' publish, over the export set:
+                                   its context states *stated* of this run
+``lod_omitted()``                  the levels the write leaves out
+``_bake_range_from_shots()``,      the frames each source spans, ``None``
+``_bake_range_from_keys()``,       where it has none (the scene always has)
+``_bake_range_from_scene()``
 ``task_definitions``,              its panel rows, by task and by check
 ``check_definitions``
 =================================  ==========================================
@@ -33,6 +39,7 @@ it adds what this module asks for:
 
 import contextlib
 import logging
+import math
 import os
 import shutil
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple, Union
@@ -60,6 +67,9 @@ class SceneTasksBase(TaskFactory):
     #: The scene records ``export_data_node`` published this run (a
     #: ``ptk.ExportSnapshot``; ``None`` until a task publishes).
     _scene_snapshot: Optional[Any] = None
+    #: Whether a task of this run put the data node in its file: its own, or the
+    #: takes, which the node's record names (:attr:`shipped_records`).
+    _data_node_ships: bool = False
     #: The lightmap manifest this run's GLB build corrected to what the GLB
     #: ships (``GlbPipeline.build``'s report), for the scene's record.
     _glb_lightmap_manifest: Optional[Dict[str, Any]] = None
@@ -84,9 +94,14 @@ class SceneTasksBase(TaskFactory):
     _export_texture_sources: Callable[..., Dict[str, Dict[str, Any]]]
     _point_texture: Callable[[Any, str, Any], bool]
     _texture_user_names: Callable[[Any], str]
+    _name_materials_apart: Callable[[], None]
     _material_entries: Callable[[], List[Dict[str, Any]]]
     _glb_options: Callable[[], Dict[str, Any]]
-    _publish_scene_records: Callable[..., Any]
+    _publish_records: Callable[..., Optional[ptk.ExportSnapshot]]
+    lod_omitted: Callable[[], Iterable[str]]
+    _bake_range_from_shots: Callable[[], Optional[Tuple[float, float]]]
+    _bake_range_from_keys: Callable[[], Optional[Tuple[float, float]]]
+    _bake_range_from_scene: Callable[[], Tuple[float, float]]
     task_definitions: Dict[str, Dict[str, Any]]
     check_definitions: Dict[str, Dict[str, Any]]
 
@@ -104,6 +119,7 @@ class SceneTasksBase(TaskFactory):
         """
         self.run = run
         self._scene_snapshot = None
+        self._data_node_ships = False
         self._glb_lightmap_manifest = None
         self._required_range_coverage = None
         self._said = frozenset()
@@ -433,10 +449,11 @@ class SceneTasksBase(TaskFactory):
         self,
         scope: contextlib.ExitStack,
         key: str,
-        files: Iterable[Tuple[Iterable[Any], str]],
+        files: Iterable[Tuple[Iterable[Any], str, str]],
     ) -> List[str]:
-        """Point the users of each ``(users, path)`` in *files* at that staged
-        file, for the write alone.
+        """Point the users of each ``(users, path, source)`` in *files* at the
+        staged file *path*, for the write alone. While they read it, it stands in
+        for *source* (``ptk.FileDependencies.standing_in``).
 
         *scope* holds the staged folder's removal. Each repoint joins it, and
         the whole of it passes to the run's deferred restores (*key*), so the
@@ -447,8 +464,9 @@ class SceneTasksBase(TaskFactory):
         Returns:
             The files at least one user now reads, in order.
         """
-        landed = []
-        for users, path in files:
+        landed, files = [], list(files)
+        scope.enter_context(ptk.FileDependencies.standing_in({path: source for _, path, source in files}))
+        for users, path, _source in files:
             spelled = path.replace("\\", "/")
             took = [self._point_texture(user, spelled, scope) for user in users]
             if any(took):
@@ -474,6 +492,7 @@ class SceneTasksBase(TaskFactory):
         """
         if not enabled:
             return
+        self._name_materials_apart()
         sources = {
             entry["path"]: entry["users"]
             for entry in self._export_texture_sources(include_tiled=True, say=False).values()
@@ -494,7 +513,7 @@ class SceneTasksBase(TaskFactory):
             landed = self._stage_for_write(
                 scope,
                 f"name_textures_apart:{os.path.dirname(next(iter(staged.values())))}",
-                ((sources[path], copy) for path, copy in staged.items()),
+                ((sources[path], copy, path) for path, copy in staged.items()),
             )
         if landed:
             named = ", ".join(sorted(os.path.basename(copy) for copy in landed))
@@ -590,14 +609,14 @@ class SceneTasksBase(TaskFactory):
             # What moved: always when staging, on a normalized file name when
             # writing back. Else the source ships (kept, failed, a name taken).
             moved = [
-                (record["entry"]["users"], record["written"])
+                (record["entry"]["users"], record["written"], record["path"])
                 for record in report["results"]
                 if record["status"] == "optimized"
                 and os.path.normcase(os.path.normpath(record["written"]))
                 != os.path.normcase(os.path.normpath(record["path"]))
             ]
             if write_back:
-                for users, path in moved:
+                for users, path, _source in moved:
                     for user in users:
                         self._point_texture(user, path.replace("\\", "/"), None)
             else:
@@ -784,6 +803,28 @@ class SceneTasksBase(TaskFactory):
             )
         return mode
 
+    def _bake_range_for_mode(self, mode: str) -> Tuple[Optional[Tuple[float, float]], str]:
+        """What Bake Range *mode* (a token) measures, and what it measured."""
+        if mode == "auto":
+            resolved = self._bake_range_from_shots()
+            if resolved is not None:
+                return resolved, "shot union"
+            return self._bake_range_from_keys(), "keyframe extent (no shots declared)"
+        if mode == "keys":
+            return self._bake_range_from_keys(), "keyframe extent"
+        return self._bake_range_from_scene(), "scene range"
+
+    def _bake_range_to_set(self, mode: str) -> Optional[Tuple[int, int, str]]:
+        """``(start, end, source)``: the whole frames Bake Range *mode* (a token)
+        bakes, never clipping a span a task claimed (:meth:`_covering_range`),
+        whatever its source measured; ``None`` where nothing is measured or
+        claimed."""
+        resolved, source = self._covering_range(*self._bake_range_for_mode(mode))
+        if resolved is None:
+            self.logger.debug(f"Nothing to measure for bake range mode {mode!r}. Skipping.")
+            return None
+        return int(math.floor(resolved[0])), int(math.ceil(resolved[1])), source
+
     def _require_range_coverage(self, start: float, end: float) -> None:
         """Claim a frame span the export's bake range MUST cover.
 
@@ -817,6 +858,80 @@ class SceneTasksBase(TaskFactory):
     # ------------------------------------------------------------------
     # The scene records
     # ------------------------------------------------------------------
+
+    def _publish_scene_records(self) -> Optional[ptk.ExportSnapshot]:
+        """State the scene's records with THIS run's context (:meth:`_publish_records`),
+        for the files this run writes. The scene's own are only read.
+
+        A publish that fails stops the run before its write, as it stops a
+        hand-off (``HandoffBridge.unpublished``): the file states what the
+        scene says now, or none is written. With the data node off
+        (``ExportRun.plain``) the file holds none of the records, so that run
+        goes on with a warning, ``None`` returned. One record that cannot be
+        produced or written ships none (:attr:`lost_records`); the rest are
+        published.
+
+        The host's context carries the export set as its ``scope``: an
+        export-scoped record (the lightmaps, the shadow planes) names only the
+        nodes the write ships, so the post-write embed never ships the maps of
+        a node left out -- a hidden group of stale copies shipped five outdated
+        lightmaps and failed the verifier on two it could not find
+        (2026-10-09).
+
+        Raises:
+            RuntimeError: The records could not be published.
+        """
+        try:
+            return self._publish_records(
+                # The FBX's ``rendering`` record states the lighting recipe with
+                # this run's choices, as the GLB's does.
+                rendering=self.run.rendering,
+                # Most Detailed Only: the levels the write leaves out ship no record.
+                omit=self.lod_omitted(),
+                # Exclude Audio: the deliverable carries no audio record.
+                excluded=self.run.excluded_records,
+                # Its notes are this run's report (:meth:`_log_snapshot_notes`):
+                # the assembly logs none of them too.
+                reported=True,
+            )
+        except Exception as error:
+            if not self.run.plain:
+                raise ptk.HandoffBridge.unpublished(error, "written") from error
+            self.logger.warning(
+                "Scene records not published. The file holds none of them, the "
+                "data node being off.",
+                exc_info=True,
+            )
+            return None
+
+    @property
+    def lost_records(self) -> List[str]:
+        """The records this run's file ships none of because they could not be
+        produced or written (``ExportSnapshot.lost``), which its result names.
+        None with the data node off: that file states no record by choice."""
+        snapshot = self._scene_snapshot
+        return [] if snapshot is None or self.run.plain else list(snapshot.lost)
+
+    @property
+    def shipped_records(self) -> Dict[str, str]:
+        """What the ``data_export`` node of this run's file states, each key with
+        its text (``ExportSnapshot.written``): nothing for a run whose tasks put
+        none in it, unless the export set holds the node, or a module's."""
+        snapshot = self._scene_snapshot
+        if snapshot is None:
+            return {}
+        held = snapshot.ctx.nodes and snapshot.ctx.ships_carrier  # no set named: no node of it
+        return dict(snapshot.written) if self._data_node_ships or held else {}
+
+    def _data_export_snapshot(self, shipped: bool = True) -> Dict[str, Any]:
+        """:attr:`shipped_records` decoded, for the run's sidecar: empty for a run
+        that leaves the node out of the file (``ExportRun.plain``), unless
+        *shipped* is off (what the run stated, in the file or not)."""
+        if shipped and self.run.plain:
+            return {}
+        records = ptk.SceneStoreBase._dumped(self.shipped_records, True)
+        specs = {spec.key: spec for spec in ptk.SceneRecords.deliverable()}
+        return {key: specs[key].without_ids(held) if key in specs else held for key, held in records.items()}
 
     def ensure_scene_records_published(self) -> None:
         """Publish once if no task did: the write's fallback for a run with the

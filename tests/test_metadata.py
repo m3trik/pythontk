@@ -292,6 +292,19 @@ class TestMetadataSidecarWindows(unittest.TestCase):
 
 
 
+class TestSidecarNotReadable(unittest.TestCase):
+    """A sidecar that is no document holds nothing, whatever makes it so."""
+
+    def test_bytes_that_are_no_text_read_as_no_metadata(self):
+        """Text that is not JSON read as nothing, but bytes that are not text
+        raised out of every read of the file's metadata."""
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "scene.ma")
+            with open(Metadata._get_sidecar_path(path), "wb") as f:
+                f.write(b'{"Comments": "\x81"}')
+            self.assertEqual(Metadata._load_sidecar(path), {})
+
+
 class TestSidecarWriteFailure(unittest.TestCase):
     """A sidecar that cannot be written is an error the caller hears, never a
     line on stdout: the metadata landed nowhere (CODE_STANDARD section 8)."""

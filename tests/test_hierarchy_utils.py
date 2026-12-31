@@ -377,6 +377,39 @@ class HierarchyPairingPassesTest(BaseTestCase):
         )
         self.assertEqual(pairs, [])
 
+    def test_pair_differences_runs_the_passes_in_order(self):
+        """A move is no rename, and each pass takes what the one before left."""
+        missing = ["Grp|Leaf", "Grp|Switchh", "Grp|BOOSTER", "Grp|Gone"]
+        extra = ["Other|Leaf", "Grp|Switch", "Grp|A_LONG_PARENT_NAME_BOOSTER"]
+        paired = HierarchyAnalyzer.pair_differences(missing, extra)
+        self.assertEqual([p["leaf"] for p in paired["reparented"]], ["Leaf"])
+        self.assertEqual(
+            [(p["target_name"], p["current_name"]) for p in paired["fuzzy_matches"]],
+            [
+                ("Grp|Switchh", "Grp|Switch"),
+                ("Grp|BOOSTER", "Grp|A_LONG_PARENT_NAME_BOOSTER"),
+            ],
+        )
+        self.assertEqual((paired["missing"], paired["extra"]), (["Grp|Gone"], []))
+        self.assertEqual(
+            [paired[f"total_{k}"] for k in ("missing", "extra", "reparented", "fuzzy")],
+            [1, 0, 1, 2],
+        )
+
+    def test_pair_differences_without_fuzzy_keeps_the_exact_passes(self):
+        paired = HierarchyAnalyzer.pair_differences(
+            ["Grp|Switchh", "Grp|BOOSTER", "Grp|Leaf"],
+            ["Grp|Switch", "Grp|A_LONG_PARENT_NAME_BOOSTER", "Leaf"],
+            fuzzy=False,
+            compatible=lambda reference, current: False,
+        )
+        self.assertEqual(paired["reparented"], [])
+        self.assertEqual(
+            [p["target_name"] for p in paired["fuzzy_matches"]], ["Grp|BOOSTER"]
+        )
+        self.assertEqual(paired["missing"], ["Grp|Switchh", "Grp|Leaf"])
+        self.assertEqual(paired["extra"], ["Grp|Switch", "Leaf"])
+
 
 if __name__ == "__main__":
     unittest.main(exit=False)

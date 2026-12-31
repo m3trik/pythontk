@@ -14,18 +14,17 @@ The browser half is covered live in ``test_preview_viewer_live.py``.
 import json
 import os
 import re
-import struct
 import sys
 import unittest
 import unittest.mock
 import urllib.error
 import urllib.request
-import zlib
 from pathlib import Path
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 from pythontk.file_utils.temp_artifacts import TempArtifacts
+from pythontk.img_utils._img_utils import ImgUtils
 from pythontk.net_utils.preview.playblast import PreviewPlayblast
 from pythontk.net_utils.preview.server import (
     PLAYBLAST_ACTIONS,
@@ -35,22 +34,9 @@ from pythontk.net_utils.preview.server import (
 from pythontk.vid_utils._vid_utils import VidUtils
 
 
-def _png(width=16, height=16, value=200):
+def _png():
     """A real, decodable PNG — ffmpeg is asked to read these for real."""
-    raw = b"".join(
-        b"\x00" + bytes([value, value, value] * width) for _ in range(height)
-    )
-
-    def chunk(tag, data):
-        body = tag + data
-        return struct.pack(">I", len(data)) + body + struct.pack(">I", zlib.crc32(body))
-
-    return (
-        b"\x89PNG\r\n\x1a\n"
-        + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
-        + chunk(b"IDAT", zlib.compress(raw))
-        + chunk(b"IEND", b"")
-    )
+    return ImgUtils.encode_png(bytes([200]) * (16 * 16 * 3), 16, 16, channels=3)
 
 
 def _fake_encode(self, capture, output, **kwargs):

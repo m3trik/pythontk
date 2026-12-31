@@ -12,10 +12,6 @@ from typing import Dict, Optional, Tuple
 from pythontk.core_utils.engines.scene_export.material_record import MaterialFamilies
 from pythontk.core_utils.engines.textures.map_registry import MapRegistry
 
-# Each slot is: (attribute_name, output_plug)
-# Example: ("TEX_roughness_map", "outColorR")
-ShaderAttrSlot = Optional[Tuple[str, str]]
-
 _CORE_CHANNELS = (
     "baseColor",  # Albedo/Diffuse/Base Color
     "emission",  # Emissive/Glow
@@ -53,9 +49,10 @@ class MaShaders:
         ('specularRoughness', 'outColorR')
     """
 
-    #: One shader's row of :attr:`SHADER_ATTRS`, and its channels past the core ones.
-    Attrs, LOBE_CHANNELS = ShaderAttrs, LOBE_CHANNELS
-
+    #: One shader type's attributes by channel: what a type added to a table is stated as.
+    Attrs = ShaderAttrs
+    #: A shader's channels past the core ones.
+    LOBE_CHANNELS = LOBE_CHANNELS
     SHADER_ATTRS: Dict[str, ShaderAttrs] = {
         # The classic shaders express the channel INVERTED, as ``transparency``
         # (0 = opaque), so they read ``outTransparency`` -- the file node's own
@@ -269,6 +266,9 @@ class MaShaders:
         ),
     }
 
+    #: Maya's unlit model: what it draws is its color, whatever lights it.
+    UNLIT = "surfaceShader"
+
     #: Channels whose input is a VECTOR (a tangent-space normal), never a
     #: value: an undriven one means the surface's own normal, and its literal
     #: (``normalCamera`` reads (1, 1, 1), ``geometryCoatNormal`` (0, 0, 0)) is
@@ -359,8 +359,9 @@ class MaShaders:
     #: The shader types a reading states the values of, in the ``pbr``
     #: family's vocabulary (``ptk.MaterialFamilies.VALUE_CHANNELS``): the
     #: surface shaders, and a StingrayPBS by its graph's uniforms. A Lambert,
-    #: a Phong or a Blinn is FBX's own model, whose values the carrier holds
-    #: as they are; the unlit model holds none of the family's.
+    #: a Phong or a Blinn is FBX's own model, whose values an FBX holds as
+    #: they are (a file read with no FBX between states them itself:
+    #: ``MaMaterials.NODE_TABLE``); the unlit model holds none of the family's.
     VALUE_TYPES = (
         "standardSurface",
         "aiStandardSurface",
@@ -370,12 +371,14 @@ class MaShaders:
     )
 
     #: ``{shader type: {attribute: value}}`` for the values no channel's slot
-    #: and no weight table holds: the indices of refraction. A
+    #: and no weight table holds: the indices of refraction, and a film's thickness (an
+    #: OpenPBR's is in another unit, behind a weight). A
     #: UsdPreviewSurface's one ``ior`` is its specular's (its coat's is 1.5).
     INDEX_ATTRS: Dict[str, Dict[str, str]] = {
+        "openPBRSurface": {"specularIOR": "specular_ior", "coatIOR": "coat_ior"},
         **{
-            shader_type: {"specularIOR": "specular_ior", "coatIOR": "coat_ior"}
-            for shader_type in ("standardSurface", "aiStandardSurface", "openPBRSurface")
+            shader_type: {"specularIOR": "specular_ior", "coatIOR": "coat_ior", "thinFilmThickness": "thin_film_thickness", "thinFilmIOR": "thin_film_ior"}
+            for shader_type in ("standardSurface", "aiStandardSurface")
         },
         "usdPreviewSurface": {"ior": "specular_ior"},
     }
@@ -390,6 +393,29 @@ class MaShaders:
     #: translation to Standard Surface copies the number as it is, which
     #: Arnold does not render alike; what the artist sees is what crosses.
     VALUE_SCALES: Dict[str, Dict[str, float]] = {"openPBRSurface": {"emission_weight": 0.001}}
+
+    @staticmethod
+    def is_level(path: str) -> bool:
+        """Whether the image at *path* is named as a specular level: 0.5 is the common
+        reflection there, where the shader's weight has 1, so its file node doubles it."""
+        from pythontk.core_utils.engines.textures.map_factory._map_factory import MapFactory
+
+        return MapFactory.resolve_map_type(path) == "Specular_Level"
+
+    @staticmethod
+    def group_name(shader: str) -> str:
+        """What Maya names the shading group it makes for the shader *shader*.
+
+        Example:
+            >>> MaShaders.group_name("brass")
+            'brassSG'
+        """
+        return f"{shader}SG"
+
+    #: The mark on a shader that stands for one a file states only with a plug-in's help (a
+    #: StingrayPBS, Arnold's), or for one another app alone has: that one's type. In a file, and in the other app's scene
+    #: (``NodeUtils.MAYA_NODE_TYPE_PROP``), it is what the material returns as.
+    SOURCE = "sourceShader"
 
     @classmethod
     def logical_channels(cls) -> Tuple[str, ...]:

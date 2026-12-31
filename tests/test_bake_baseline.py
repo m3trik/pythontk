@@ -5,6 +5,7 @@
 import json
 import os
 import unittest
+from unittest import mock
 
 import numpy as np
 
@@ -733,6 +734,40 @@ class TestCellFits(unittest.TestCase):
         self.assertFalse(BB.cell_fits([100, 50], [100, 44.99]))
         self.assertFalse(BB.cell_fits(None, [100, 50]))
         self.assertTrue(BB.cell_fits([100, 50], [120, 50], tolerance=0.2))
+
+
+class TestLayouts(unittest.TestCase):
+    """Which UV set each object's map bakes through, and what gets no map."""
+
+    def _layouts(self, meshes, uv_set="lightmap"):
+        logger = mock.Mock()
+        found, without = BB.layouts(meshes, uv_set, logger)
+        said = [c.args[0] % c.args[1:] for c in logger.warning.call_args_list]
+        return found, without, said
+
+    def test_an_objects_own_lightmap_set_comes_first(self):
+        found, without, said = self._layouts([("a", "UV2", ["map1", "lightmap", "UV2"])])
+        self.assertEqual((found, without, said), ({"a": "UV2"}, [], []))
+
+    def test_the_named_set_serves_where_the_mesh_has_it(self):
+        found, without, _said = self._layouts([("a", None, ["map1", "bakeUV"])], "bakeUV")
+        self.assertEqual((found, without), ({"a": "bakeUV"}, []))
+
+    def test_an_object_with_neither_gets_none_and_is_named_with_why(self):
+        found, without, said = self._layouts(
+            [("|grp|a", None, ["map1"]), ("|grp|b", "lightmap", ["map1", "lightmap"])]
+        )
+        self.assertEqual(found, {"|grp|b": "lightmap"})
+        self.assertEqual(without, ["|grp|a"])
+        self.assertEqual(len(said), 1)
+        self.assertIn("1 object(s) have no lightmap UVs", said[0])
+        self.assertIn("'lightmap'", said[0])
+        self.assertTrue(said[0].endswith(": a"), said[0])
+
+    def test_a_long_list_is_cut_and_counted(self):
+        note = BB.unbaked_note([f"|g|o{i}" for i in range(10)])
+        self.assertIn("10 object(s) were not baked", note)
+        self.assertTrue(note.endswith("o7 and 2 more"), note)
 
 
 class TestAtlasFiles(unittest.TestCase):

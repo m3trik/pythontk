@@ -131,11 +131,15 @@ class LookMatch:
         frame: Optional[Union[str, "np.ndarray"]] = None,
     ) -> "np.ndarray":
         """What is judged: *frame* (a display image -- an exact capture -- file or
-        array) at *size*, else the mix's predicted frame."""
+        array) at *size*, else the mix's predicted frame.
+
+        Raises:
+            ValueError: *frame* is of another shape than *size*.
+        """
         size = size or self.size
         if frame is None:
             return self.predict(mix, size)
-        return LookTarget.display_at(frame, size)
+        return LookTarget.display_at(frame, size, one_shape=True)
 
     def score(
         self,
@@ -248,21 +252,28 @@ class LookMatch:
         it should do to a region, never by a guessed number.
 
         Raises:
-            ValueError: the region is brighter than the reference without the
-                layer, or no weight up to *max_weight* reaches it.
+            ValueError: the region cannot be measured, is brighter than the
+                reference without the layer, or no weight up to *max_weight*
+                reaches it.
         """
         size = size or self.size
         mix = mix or self.mix
         reg = self.target.region(region)
-        goal = float(
-            ImgUtils.luminance(self.reference(size)[reg.mask("ref", size)]).mean()
-        )
-        mask = reg.mask("ours", size)
         entry = {"kelvin": kelvin if kelvin is not None else mix.kelvin(layer)}
+
+        def mean(frame: "np.ndarray", side: str) -> float:
+            held = frame[reg.mask(side, size)]
+            if not len(held) or not np.isfinite(held).all():
+                lost = "holds pixels that are no number" if len(held) else "has none of it"
+                who = "the reference" if side == "ref" else "our frame"
+                raise ValueError(f"{region!r} cannot be measured: {who} {lost}.")
+            return float(ImgUtils.luminance(held).mean())
+
+        goal = mean(self.reference(size), "ref")
 
         def luma(weight: float) -> float:
             trial = mix.with_entries({layer: dict(entry, weight=weight)})
-            return float(ImgUtils.luminance(self.predict(trial, size)[mask]).mean())
+            return mean(self.predict(trial, size), "ours")
 
         if luma(0.0) > goal:
             raise ValueError(

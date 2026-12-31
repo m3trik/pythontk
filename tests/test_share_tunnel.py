@@ -269,7 +269,9 @@ class ShareTunnelTestCase(unittest.TestCase):
         started = time.monotonic()
         with self.assertRaises(RuntimeError) as caught:
             tunnel.start()
-        self.assertLess(time.monotonic() - started, 10, "waited out the timeout")
+        self.assertLess(
+            time.monotonic() - started, tunnel.timeout, "waited out the timeout"
+        )
         self.assertIn("exited (code 3)", str(caught.exception))
         self.assertIn("Logged out.", str(caught.exception))
         # Shaped like Funnel, which has ports to move to: only a refusal that
@@ -363,7 +365,9 @@ class ShareTunnelTestCase(unittest.TestCase):
         started = time.monotonic()
         with self.assertRaises(ShareTunnel.StepRequired) as caught:
             tunnel.start()
-        self.assertLess(time.monotonic() - started, 10, "waited out the timeout")
+        self.assertLess(
+            time.monotonic() - started, tunnel.timeout, "waited out the timeout"
+        )
         step = caught.exception
         self.assertIsInstance(step, RuntimeError)
         self.assertEqual(
@@ -394,13 +398,15 @@ class ShareTunnelTestCase(unittest.TestCase):
 
         flag = self.temp.path(extension=".step")
         steps = []
-        # Long enough for the fake to print its prompt on a loaded machine
-        # (at 1.0 it could time out before reporting any step), short enough
-        # that the step below is taken after it has run out.
-        tunnel = self._step_tunnel(flag, timeout=3.0, on_step=steps.append)
+        # Long enough for the fake to start and print its prompt, however loaded
+        # the machine is; short enough that the step below is taken after it.
+        start = time.monotonic()
+        subprocess.run([sys.executable, "-c", "pass"], check=True)
+        timeout = 3 + 4 * (time.monotonic() - start)
+        tunnel = self._step_tunnel(flag, timeout=timeout, on_step=steps.append)
 
         def take_the_step():
-            deadline = time.monotonic() + 20
+            deadline = time.monotonic() + timeout + 17
             while not steps and time.monotonic() < deadline:
                 time.sleep(0.05)
             time.sleep(tunnel.timeout + 0.5)  # past the link's own timeout

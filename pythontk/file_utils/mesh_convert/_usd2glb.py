@@ -59,7 +59,8 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 import numpy as np
 
-from pythontk.core_utils.engines.scene_export.scene_records import SceneRecords
+from pythontk.core_utils.engines.scene_export.record_ids import RecordIds
+from pythontk.core_utils.engines.scene_export.scene_records import RecordSpec, SceneRecords
 from pythontk.core_utils.engines.scene_export.scene_store import SceneStoreBase
 from pythontk.file_utils.mesh_convert._usd_motion import Skin, _UsdMotion, _UsdSkeletons
 from pythontk.file_utils.mesh_convert.glb.edit import GlbEdit
@@ -587,7 +588,7 @@ class _UsdToGlb:
         self._unworn: Dict[str, int] = {}  # material prim -> its material as read, until a mesh wears it
         self._joints: Dict[str, List[int]] = {}  # Skeleton prim -> the node of each joint
         self._skinned: List[Tuple[int, str, Skin]] = []  # (node, Skeleton prim, its skin)
-        self._effects: List[Dict[str, Any]] = []  # visibility samples as render_effects curves
+        self._effects: List[Dict[str, Any]] = []  # visibility samples as render_effects curves, by node
         self._lit: List[Tuple[int, Any]] = []  # (node, the light prim it is)
         # A light's node shines along its own -Y, as an FBX's does (USD's along
         # -Z): the turn its light child undoes (_Lights.TURN), so it is that
@@ -860,7 +861,7 @@ class _UsdToGlb:
         if turn is not None and not self._still:
             self._lit.append((index, prim))
         self._motion.add_transform(index, prim, rest, conform, turn)
-        self._switch(node["name"], prim)
+        self._switch(index, prim)
         extras = self._extras(prim)
         if shape is not None:
             self._place_mesh(node, index, shape)
@@ -869,6 +870,8 @@ class _UsdToGlb:
                 children = [c for c in children if c != shape]
         if prim.IsA(UsdGeom.Camera):
             node["camera"] = self._camera(prim)
+        if self._still:  # for the pass that reads the geometry (``_highlight_receivers``)
+            extras = {**extras, self._mc._media.PRIM: str(prim.GetPath())}
         if extras:
             node["extras"] = extras
         if skeleton:
@@ -878,7 +881,10 @@ class _UsdToGlb:
 
     def _visit_joints(self, prim: Any, parent: Optional[int], under: Optional[np.ndarray] = None) -> None:
         """Write the joints of the Skeleton *prim* as nodes under *parent*
-        (*under*: :meth:`_visit`)."""
+        (*under*: :meth:`_visit`), each holding the id the skeleton's table has of
+        it (``RecordIds.JOINTS``)."""
+        from pythontk.file_utils.usd.layers import UsdLayers
+
         query = self._skeletons.query(prim)
         if query is None:
             return
@@ -886,12 +892,16 @@ class _UsdToGlb:
         rests = self._skeletons.rests(query)
         topology = query.GetTopology()
         moves = self._motion.moves_joints(query)
+        table = prim.GetAttribute(f"{UsdLayers.RECORD_NAMESPACE}:{RecordIds.JOINTS}")
+        ids = RecordIds.joints(table.Get()) if table else {}
         nodes: List[int] = []
         for number, joint in enumerate(query.GetJointOrder()):
             above = topology.GetParent(number)
             if above < 0 and conform is not None:
                 rests[number] = conform @ rests[number]
             node: Dict[str, Any] = {"name": str(joint).rsplit("/", 1)[-1]}
+            if str(joint) in ids:
+                node["extras"] = {RecordIds.KEY: ids[str(joint)]}
             self._pose(node, rests[number], moves)
             nodes.append(self._append(node, parent if above < 0 else nodes[above], f"{prim.GetPath()} {joint}"))
         self._joints[str(prim.GetPath())] = nodes
@@ -903,7 +913,8 @@ class _UsdToGlb:
         application's: plain JSON under their own names. A name in a
         namespace of its own is a tool's note to itself, and is left; a
         carrier's records are JSON text (the ``animation`` record without
-        the ranges only a USD's one timeline has)."""
+        the ranges only a USD's one timeline has). The stamp of the records'
+        ids is that file's own, and stays there; an object's id finds it here."""
         from pythontk.file_utils.usd.layers import UsdLayers
 
         def plain(value: Any) -> Any:
@@ -922,7 +933,9 @@ class _UsdToGlb:
         for attr in prim.GetAuthoredPropertiesInNamespace(UsdLayers.RECORD_NAMESPACE):
             name = attr.GetName().split(":", 1)[-1]
             value = attr.Get() if hasattr(attr, "Get") else None
-            if value is None or ":" in name:
+            if value is None or ":" in name or name == RecordIds.JOINTS:
+                continue
+            if name == RecordIds.KEY and SceneStoreBase.is_carrier(prim.GetName()):
                 continue
             value = plain(value)
             if name == SceneRecords.SHOTS.key and SceneStoreBase.is_carrier(prim.GetName()):
@@ -931,8 +944,8 @@ class _UsdToGlb:
                 out[name] = value
         return out
 
-    def _switch(self, name: str, prim: Any) -> None:
-        """Gather *prim*'s sampled ``visibility`` as the node *name*'s curves,
+    def _switch(self, node: int, prim: Any) -> None:
+        """Gather *prim*'s sampled ``visibility`` as the curves of the *node*,
         where the stage states no ``render_effects`` record of its own."""
         from pxr import UsdGeom
 
@@ -942,7 +955,7 @@ class _UsdToGlb:
         for clip, keys in self._motion.switched(attr, lambda word: word != UsdGeom.Tokens.invisible).items():
             # With no shot stated the file's one take is unnamed, as a record says it.
             take = clip if clip in self._shots else ""
-            self._effects.append({"clip": take, "target": name, "channel": "visibility", "keys": keys})
+            self._effects.append({"clip": take, "target": node, "channel": "visibility", "keys": keys})
 
     def _camera(self, prim: Any) -> int:
         """The glTF camera of the camera *prim*: both look down their own -Z
@@ -1030,13 +1043,15 @@ class _UsdToGlb:
     def _write_images(self) -> None:
         """Take in the materials the meshes wear, their maps embedded."""
         from pythontk.file_utils.mesh_convert._images import _Images
+        from pythontk.img_utils._img_utils import ImgUtils
 
         gltf = self._gltf
         for key in ("materials", "textures", "samplers", "images", "extensionsUsed"):
             if self._document.get(key):
                 gltf[key] = self._document[key]
         mime = _Images.IMAGE_MIME_TYPES
-        for image in gltf.get("images", []):
+        blank = self._blank_images()
+        for index, image in enumerate(gltf.get("images", [])):
             path = image.pop("uri")
             inner = path[:-1].rsplit("[", 1)[-1] if path.endswith("]") else path  # a package's own file
             extension = os.path.splitext(inner)[1].lower()
@@ -1050,15 +1065,25 @@ class _UsdToGlb:
                 image["mimeType"] = "image/png"
             if raw is None:
                 logger.warning(f"usd_to_glb: the map {path} was not found or could not be read; written blank.")
-                raw = bytes.fromhex(
-                    "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c489"
-                    "0000000d4944415478da63fccfc0f01f0005050202b8bcf3ed0000000049454e44ae426082"
-                )
+                raw = ImgUtils.encode_png(blank.get(index, b"\xff\xff\xff"), 1, 1, channels=3)
                 image["mimeType"] = "image/png"
             image["name"] = os.path.basename(inner)
             self._payloads.append(raw)
             gltf.setdefault("bufferViews", []).append({})
             image["bufferView"] = len(gltf["bufferViews"]) - 1
+
+    def _blank_images(self) -> Dict[int, bytes]:
+        """The color a missing map is written in, by image, where white would
+        show: a normal map's flat, an emissive map's black. White elsewhere
+        leaves the material its factors."""
+        colors = {"normalTexture": b"\x80\x80\xff", "emissiveTexture": b"\x00\x00\x00"}
+        textures = self._gltf.get("textures", [])
+        return {
+            textures[material[slot]["index"]].get("source"): color
+            for material in self._gltf.get("materials", [])
+            for slot, color in colors.items()
+            if slot in material
+        }
 
     def _punctual(self, prim: Any) -> Optional[Dict[str, Any]]:
         """The light *prim* states, as glTF's (``LightStatement.punctual``):
@@ -1162,6 +1187,10 @@ class _UsdToGlb:
         self._write_images()
         if self._effects:
             carrier = gltf["nodes"][SceneRecords.glb_carrier(gltf, create=True)]
+            places = self._mc._media.record_ids(gltf).places
+            for curve in self._effects:
+                node = curve["target"]
+                curve.update(zip(("target", "target" + RecordSpec.PATH), (gltf["nodes"][node]["name"], [places[node][0]])))
             record = {"version": SceneRecords.VISIBILITY.version, "tracks": [], "curves": self._effects}
             carrier.setdefault("extras", {})[SceneRecords.VISIBILITY.key] = json.dumps(record)
         stated = set()

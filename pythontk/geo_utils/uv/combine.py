@@ -16,7 +16,9 @@ Three decisions shape the atlas:
   kit-bash reuses. They are grouped (:meth:`UvCombine.clusters`) and each group
   moves as one rigid piece, so the atlas never pays twice for texture space the
   source shared. Islands of different sets never group: their overlap is two
-  maps, not one.
+  maps, not one. Nor do islands of one set whose faces wear different materials
+  where they overlap: an island is its dominant material's, and may hold faces
+  of others.
 - **Sizing** (:attr:`UvCombine.SIZING`): ``"density"`` gives every group the
   same world-space texel density; ``"proportional"`` keeps each set's islands
   at the sizes they have relative to each other in their own map -- the
@@ -62,6 +64,8 @@ class CombineShell:
         triangles: ``(M, 3)`` indices into *uvs*.
         area_3d: Its world-space surface area (any consistent unit).
         scale: The override multiplier on its linear size (1.0 = none).
+        materials: Per triangle, the material its face wears (``None``: none),
+            for an island whose faces do not all wear *group*; ``None``: they do.
     """
 
     key: Any
@@ -70,6 +74,7 @@ class CombineShell:
     triangles: Any
     area_3d: float
     scale: float = 1.0
+    materials: Optional[Sequence[Hashable]] = None
 
 
 @dataclass
@@ -170,9 +175,13 @@ class UvCombine(HelpMixin):
         weights = np.asarray(cls._PROBE_WEIGHTS)  # (4, 3)
         return np.einsum("wk,mkd->mwd", weights, corners).reshape(-1, 2)
 
-    @staticmethod
-    def _inside(points, uvs, tris, eps: float = 1e-7):
-        """Per point: strictly inside any of the triangles (chunked)."""
+    #: How many points that lie near each other :meth:`_inside` looks at in one go.
+    _NEAR = 256
+
+    @classmethod
+    def _inside(cls, points, uvs, tris, eps: float = 1e-7):
+        """Per point: strictly inside any of the triangles. Points near each other
+        are asked together, of the triangles about them alone."""
         import numpy as np
 
         points = np.asarray(points, dtype=np.float64).reshape(-1, 2)
@@ -188,13 +197,26 @@ class UvCombine(HelpMixin):
         if not keep.any():
             return out
         v0, e1, e2, det = v0[keep], e1[keep], e2[keep], det[keep]
-        step = max(1, int(2_000_000 // len(det)))
-        for start in range(0, len(points), step):
-            w = points[start : start + step, None, :] - v0[None]
-            a = (w[..., 0] * e2[:, 1] - w[..., 1] * e2[:, 0]) / det
-            b = (e1[:, 0] * w[..., 1] - e1[:, 1] * w[..., 0]) / det
-            hit = (a > eps) & (b > eps) & (a + b < 1.0 - eps)
-            out[start : start + step] = hit.any(axis=1)
+        lo, hi = tri[keep].min(axis=1), tri[keep].max(axis=1)
+        # From the left within rows of equal numbers, each a whole number of goes.
+        row = cls._NEAR * max(1, int(np.ceil((len(points) / cls._NEAR) ** 0.5)))
+        rows = np.empty(len(points), dtype=np.int64)
+        rows[np.argsort(points[:, 1], kind="stable")] = np.arange(len(points)) // row
+        order = np.lexsort((points[:, 0], rows))
+        for start in range(0, len(points), cls._NEAR):
+            ids = order[start : start + cls._NEAR]
+            some = points[ids]
+            near = np.flatnonzero(
+                (lo < some.max(axis=0)).all(axis=1) & (hi > some.min(axis=0)).all(axis=1)
+            )
+            hit = np.zeros(len(ids), dtype=bool)
+            for at in range(0, len(near), 8192):
+                t = near[at : at + 8192]
+                w = some[:, None, :] - v0[t]
+                a = (w[..., 0] * e2[t, 1] - w[..., 1] * e2[t, 0]) / det[t]
+                b = (e1[t, 0] * w[..., 1] - e1[t, 1] * w[..., 0]) / det[t]
+                hit |= ((a > eps) & (b > eps) & (a + b < 1.0 - eps)).any(axis=1)
+            out[ids] = hit
         return out
 
     @staticmethod
@@ -234,6 +256,46 @@ class UvCombine(HelpMixin):
         return hull, np.asarray(fan, dtype=np.int64)
 
     # ---------------------------------------------------------------- islands
+    @staticmethod
+    def islands(corners, counts, n_points: int):
+        """The UV island of each point: points joined by the faces that read them.
+
+        Parameters:
+            corners: The point each face corner reads, the faces one after the
+                other; ``-1`` for a corner with none.
+            counts: How many corners each face has.
+            n_points: How many points there are.
+
+        Returns:
+            ``(n_points,)`` island ids, from 0; a point no face reads is an
+            island of its own.
+        """
+        import numpy as np
+
+        corners = np.asarray(corners, dtype=np.int64).reshape(-1)
+        face = np.repeat(np.arange(len(counts)), counts)
+        mapped = np.flatnonzero(corners >= 0)
+        # Each corner's point, and that of the first one its face maps.
+        _faces, first, at = np.unique(face[mapped], return_index=True, return_inverse=True)
+        a = corners[mapped]
+        b = a[first][at.reshape(-1)] if len(a) else a
+        labels = np.arange(n_points)
+        while True:
+            low = np.minimum(labels[a], labels[b])
+            new = labels.copy()
+            np.minimum.at(new, a, low)
+            np.minimum.at(new, b, low)
+            while True:  # every point straight to its lowest-known peer
+                jumped = new[new]
+                if np.array_equal(jumped, new):
+                    break
+                new = jumped
+            if np.array_equal(new, labels):
+                break
+            labels = new
+        _ids, islands = np.unique(labels, return_inverse=True)
+        return islands.reshape(-1).astype(np.int64)
+
     @staticmethod
     def island_shells(
         key: Any,
@@ -291,10 +353,11 @@ class UvCombine(HelpMixin):
             remap[used] = np.arange(len(used))
             fm = face_material[tri_face[rows]]
             shaded = fm >= 0
-            group = None
+            group, most = None, -1
             if shaded.any():
                 weights = np.bincount(fm[shaded], weights=tri_area[rows][shaded])
-                group = materials[int(np.argmax(weights))]
+                most = int(np.argmax(weights))
+                group = materials[most]
             shells.append(
                 CombineShell(
                     key=(key, int(sid)),
@@ -302,6 +365,11 @@ class UvCombine(HelpMixin):
                     uvs=uvs[used],
                     triangles=remap[t_uv],
                     area_3d=float(tri_area[rows].sum()),
+                    materials=(
+                        [materials[m] if m >= 0 else None for m in fm.tolist()]
+                        if (fm != most).any()
+                        else None
+                    ),
                 )
             )
             faces.append(np.unique(tri_face[rows]))
@@ -310,6 +378,64 @@ class UvCombine(HelpMixin):
 
     # ---------------------------------------------------------------- clusters
     @classmethod
+    def _apart(cls, shells, arrays, members) -> Dict[int, set]:
+        """Per island of one set, those with a face that wears another material
+        where the two lie over each other, by the probes :meth:`clusters` reads.
+        A triangle that wears none is read for no texel, so it is left out."""
+        import numpy as np
+
+        # Copies are compared once, as one island.
+        codes: Dict[Hashable, int] = {}
+        copies: Dict[tuple, List[int]] = {}
+        for i in members:
+            uvs, tris = arrays[i]
+            names = shells[i].materials
+            names = [shells[i].group] * len(tris) if names is None else names
+            worn = [-1 if m is None else codes.setdefault(m, len(codes)) for m in names]
+            key = (np.round(uvs, 6).tobytes(), tris.tobytes(), tuple(worn))
+            copies.setdefault(key, []).append(i)
+        islands = list(copies.values())
+        first = [arrays[same[0]] for same in islands]
+        worn = np.concatenate([np.asarray(key[2], dtype=np.int64) for key in copies])
+        of = np.repeat(np.arange(len(first)), [len(tris) for _uvs, tris in first])
+        corners = np.concatenate([uvs[tris] for uvs, tris in first])[worn >= 0]
+        of, worn = of[worn >= 0], worn[worn >= 0]
+        soup = corners.reshape(-1, 2)
+        soup_tris = np.arange(len(soup)).reshape(-1, 3)
+        probes = cls._samples(soup, soup_tris).reshape(-1, len(cls._PROBE_WEIGHTS), 2)
+        lo, hi = corners.min(axis=1), corners.max(axis=1)
+
+        mixed = np.array([shells[same[0]].materials is not None for same in islands])
+        everything, in_mixed = np.arange(len(of)), np.flatnonzero(mixed[of])
+        apart: Dict[int, set] = {i: set() for i in members}
+        for n, same in enumerate(islands):
+            mine = np.flatnonzero(of == n)
+            if not len(mine):  # it wears nothing
+                continue
+            # Two islands that wear one material each wear the set's own.
+            near = everything if mixed[n] else in_mixed
+            near = near[
+                (of[near] != n)
+                & np.all(lo[near] < hi[mine].max(axis=0), axis=1)
+                & np.all(lo[mine].min(axis=0) < hi[near], axis=1)
+            ]
+            found: set = set()
+            for code in np.unique(worn[mine]).tolist():
+                other = near[worn[near] != code]
+                if not len(other):
+                    continue
+                own = soup_tris[mine[worn[mine] == code]]
+                inside = cls._inside(probes[other].reshape(-1, 2), soup, own)
+                hit = inside.reshape(len(other), -1).any(axis=1)
+                found.update(of[other[hit]].tolist())
+            for k in found:
+                for i in same:
+                    apart[i].update(islands[k])
+                for i in islands[k]:
+                    apart[i].update(same)
+        return apart
+
+    @classmethod
     def clusters(cls, shells: Sequence[CombineShell]) -> List[List[int]]:
         """The rigid groups: islands of one set whose UVs overlap, transitively.
 
@@ -317,9 +443,11 @@ class UvCombine(HelpMixin):
         centroid and a point near each corner) lies strictly inside the other
         -- so a stacked copy, a mirrored half on its twin, and an island laid
         partly over another all group, while islands that only touch along an
-        edge do not. Islands of different sets never group. A probe can miss a
-        sliver of overlap; that costs atlas space (the two pack apart, each
-        with its own texels), never correctness.
+        edge do not. Islands of different sets never group, nor do two whose
+        faces wear different materials where they overlap
+        (:attr:`CombineShell.materials`): one texel holds one material's pixel.
+        A probe can miss a sliver of overlap; that costs atlas space (the two
+        pack apart, each with its own texels), never correctness.
 
         Returns:
             One list of input indices per group, every input in exactly one,
@@ -343,6 +471,13 @@ class UvCombine(HelpMixin):
         for members in by_group.values():
             if len(members) < 2:
                 continue
+            # Per stack, its islands and those it may not take.
+            stack = {i: {i} for i in members}
+            apart = (
+                cls._apart(shells, arrays, members)
+                if any(shells[i].materials is not None for i in members)
+                else {i: set() for i in members}
+            )
             lo = np.array([arrays[i][0].min(axis=0) for i in members])
             hi = np.array([arrays[i][0].max(axis=0) for i in members])
             probes = {i: cls._samples(*arrays[i]) for i in members}
@@ -356,13 +491,16 @@ class UvCombine(HelpMixin):
                 ]
                 for b_pos in near.tolist():
                     b = members[b_pos]
-                    if find(a) == find(b):
+                    root, other = find(a), find(b)
+                    if root == other or not apart[root].isdisjoint(stack[other]):
                         continue
                     if (
                         cls._inside(probes[a], *arrays[b]).any()
                         or cls._inside(probes[b], *arrays[a]).any()
                     ):
-                        parent[find(b)] = find(a)
+                        parent[other] = root
+                        stack[root] |= stack.pop(other)
+                        apart[root] |= apart.pop(other)
         groups: Dict[int, List[int]] = {}
         for i in range(len(shells)):
             groups.setdefault(find(i), []).append(i)
@@ -447,7 +585,8 @@ class UvCombine(HelpMixin):
         c_3d = np.array([area_3d[m].sum() for m in clusters])
         # A stack's footprint is ONE copy: the largest member stands for it.
         foot = np.array([uv_area[m].max() for m in clusters])
-        mult = np.array([max(float(shells[i].scale) for i in m) for m in clusters])
+        typed = [[s for s in (float(shells[i].scale) for i in m) if s != 1.0] for m in clusters]
+        mult = np.array([max(scales, default=1.0) for scales in typed])
 
         def density(a3, auv):
             ok = (a3 > 0) & (auv > 0)

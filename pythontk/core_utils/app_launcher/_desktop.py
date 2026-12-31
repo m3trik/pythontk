@@ -161,6 +161,8 @@ class _DesktopMixin:
 
         if platform.system().lower() != "windows":
             raise RuntimeError("launch_in_session is Windows-only.")
+        if AppLauncher.hides_all():
+            raise RuntimeError(f"{app_identifier!r} would show on the user's desktop (hide_all).")
         target = (
             session if session is not None else AppLauncher.active_console_session_id()
         )

@@ -177,6 +177,9 @@ class LoggerExt:
         "result": "[%(levelname)s] %(message)s",
         "notice": "[%(levelname)s] %(message)s",
     }
+    #: A line ``BASE_FORMATS["default"]`` wrote, for who reads a process's output back: its
+    #: level's name and its message.
+    LINE = re.compile(r"^\[(\w+)\] [^\s:]+: (.+)$")
 
     @classmethod
     def patch(cls, logger: internal_logging.Logger) -> None:
@@ -625,7 +628,13 @@ class LoggerExt:
 
     @staticmethod
     def _log_raw(self, message: str) -> None:
-        """Write a raw message without level, prefix, or formatting."""
+        """Write a raw message without level, prefix, or formatting.
+
+        It has no level, so none holds it back but ``logging.disable(CRITICAL)``, which silences a
+        process whole.
+        """
+        if self.manager.disable >= internal_logging.CRITICAL:
+            return
         # Write directly to all handler streams (console, files)
         for handler in self.handlers:
             stream = getattr(handler, "stream", None)

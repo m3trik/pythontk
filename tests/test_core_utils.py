@@ -87,6 +87,29 @@ class TestGetDerivedType(unittest.TestCase):
         self.assertIsNone(result)
 
 
+class TestDeepCalls(unittest.TestCase):
+    """A walk of a scene's hierarchy nests as deep as the hierarchy, not as Python allows."""
+
+    def test_a_walk_goes_as_deep_as_its_data_and_the_limit_is_put_back(self):
+        import sys
+
+        def down(level):
+            return level and down(level - 1)
+
+        before = sys.getrecursionlimit()
+        with self.assertRaises(RecursionError):
+            down(before + 500)
+        with CoreUtils.deep_calls():
+            self.assertEqual(down(before + 500), 0)
+            with CoreUtils.deep_calls(10):  # never lower than it found it
+                self.assertEqual(down(before + 500), 0)
+        self.assertEqual(sys.getrecursionlimit(), before)
+        with self.assertRaises(ValueError):
+            with CoreUtils.deep_calls():
+                raise ValueError
+        self.assertEqual(sys.getrecursionlimit(), before)
+
+
 class TestTeardownGuard(unittest.TestCase):
     """The one teardown policy: log, never raise, never mask the body's error."""
 

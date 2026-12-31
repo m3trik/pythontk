@@ -77,10 +77,13 @@ class _ShortcutsMixin:
         Raises:
             NotImplementedError: Not on Windows or Linux.
             FileNotFoundError: *location* is a directory that does not exist.
-            OSError: The shell refused to write the shortcut.
+            OSError: The shell refused to write the shortcut; or *location* is a
+                named place, the user's, and an :meth:`hide_all` block stands.
         """
         from pythontk.core_utils.app_launcher._app_launcher import AppLauncher
 
+        if AppLauncher.hides_all() and location in AppLauncher.SHORTCUT_LOCATIONS:
+            raise OSError(f"{name!r} is not put on the user's {location} (hide_all)")
         if isinstance(args, str):
             args = [args]
         args = [str(arg) for arg in (args or ())]

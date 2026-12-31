@@ -5,8 +5,8 @@
 
 One entry (:class:`LightEntry`) per light the sending host's read adapter
 states. Both hosts' bridges write and read this section through this class alone, so
-the entry is declared once. Placement is the carrier node's; a light's world
-setting (a sky dome) is the ``world`` section's.
+the entry is declared once. Placement is the carrier node's; a sky dome is no light of it:
+a ``.ma`` states it, and it is read as the world it lights (``ptk.MaSky``).
 """
 
 from dataclasses import dataclass

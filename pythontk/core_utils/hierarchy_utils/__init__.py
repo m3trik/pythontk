@@ -8,7 +8,8 @@
 - ``HierarchyMatching``: exact, tail-path and fuzzy match strategies.
 - ``HierarchyAnalyzer``: two hierarchies diffed into typed difference records, moves
   included, and the pairing passes both hosts' Hierarchy Sync chain over the missing and
-  extra paths (``detect_reparented``, ``detect_fuzzy_renames``,
-  ``detect_suffix_flattening``).
+  extra paths (``pair_differences``).
 - ``HierarchyDiff``: those records as a JSON-serializable report (``from_differences``).
+- ``HierarchySyncSessionBase``: one Hierarchy Sync, from the reference it holds to the
+  repair, over a host adapter (``HierarchySyncHost``).
 """

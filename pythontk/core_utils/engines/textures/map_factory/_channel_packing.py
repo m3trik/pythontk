@@ -28,6 +28,146 @@ class _ChannelPackingInternal:
     subclass) and its registries and helpers resolve through the MRO.
     """
 
+    #: ``{packed type: {channel: map type}}`` for the types whose files come in two
+    #: layouts: the one with (or without) an alpha that the registry does not state.
+    _OTHER_LAYOUTS: Dict[str, Dict[str, str]] = {
+        "MSAO": {"R": "Metallic", "G": "Smoothness", "B": "Ambient_Occlusion"},
+        "MRAO": {
+            "R": "Metallic",
+            "G": "Ambient_Occlusion",
+            "B": "Detail_Mask",
+            "A": "Roughness",
+        },
+    }
+
+    @classmethod
+    def _layout(cls, packed_type: str, name: Optional[str] = None) -> Dict[str, str]:
+        """``{channel: map type}`` of a *packed_type* file.
+
+        Parameters:
+            packed_type: A packed map type of the registry.
+            name: ``"rgb"`` or ``"rgba"``, for a type that comes in both; the
+                registry's own layout when not given.
+
+        Raises:
+            ValueError: *packed_type* has no layout of that *name*.
+        """
+        channels = MapRegistry.instance().get(packed_type).channels
+        stated = {channel: held.rstrip("?") for channel, held in channels.items()}
+        if not name:
+            return stated
+        for layout in (stated, cls._OTHER_LAYOUTS.get(packed_type, {})):
+            if "".join(layout).lower() == name.lower():
+                return layout
+        raise ValueError(f"Unsupported {packed_type} layout: {name!r}")
+
+    @classmethod
+    def _packed_path(
+        cls,
+        sources: Iterable[Any],
+        output_dir: Optional[str],
+        suffix: Optional[str],
+        output_path: Optional[str],
+        save: bool,
+        extension: str = DEFAULT_EXTENSION,
+    ) -> Optional[str]:
+        """Where a pack of *sources* is saved: *output_path*, else a file named for
+        the first of them, read with the rest as one set, in *output_dir* or beside
+        it. ``None`` for one that is not saved."""
+        if not save:
+            return None
+        if output_path is not None:
+            return output_path
+        sources = tuple(sources)
+        source = next((src for src in sources if src), None)
+        if not source:
+            raise ValueError("No source maps provided to derive output name")
+        base_name = cls._set_base_name(source, sources)
+        if output_dir is None:
+            if not isinstance(source, str):
+                raise ValueError(
+                    "Cannot derive output directory from Image object; provide output_dir explicitly"
+                )
+            output_dir = os.path.dirname(source)
+        elif not os.path.isdir(output_dir):
+            raise ValueError(
+                f"The specified output directory '{output_dir}' is not valid."
+            )
+        return os.path.join(output_dir, f"{base_name}{suffix}.{extension}")
+
+    @classmethod
+    def _pack(
+        cls,
+        layout: Dict[str, str],
+        sources: Dict[str, Any],
+        inverted: Optional[str],
+        output_path: Optional[str],
+        save: bool,
+        fill_values: Optional[Dict[str, int]] = None,
+    ) -> Union[str, "Image.Image"]:
+        """Pack *sources* (``{map type: map}``) into the channels *layout* gives them,
+        the type *inverted* turned over; a type with no map stores its absent value,
+        or its channel's of *fill_values*."""
+        return ImgUtils.pack_channels(
+            channel_files={channel: sources[held] for channel, held in layout.items()},
+            output_path=output_path,
+            out_mode="RGBA" if "A" in layout else "RGB",
+            invert_channels=[c for c, held in layout.items() if held == inverted],
+            fill_values={**MapRegistry.absent_fills(layout), **(fill_values or {})},
+            save=save,
+        )
+
+    @classmethod
+    def _pack_into_alpha(
+        cls,
+        image_path: Any,
+        alpha_path: Any,
+        output_dir: Optional[str],
+        suffix: Optional[str],
+        invert_alpha: bool,
+        output_path: Optional[str],
+        save: bool,
+    ) -> Union[str, "Image.Image"]:
+        """Pack a map into the alpha of the one it is saved beside."""
+        if save and output_path is None and not isinstance(image_path, str):
+            raise ValueError(
+                "Cannot determine output path from Image object. Please provide output_path or output_dir."
+            )
+        output_path = cls._packed_path(
+            (image_path, alpha_path),
+            output_dir,
+            suffix,
+            output_path,
+            save,
+            ALPHA_EXTENSION,
+        )
+        return ImgUtils.pack_channel_into_alpha(
+            image_path, alpha_path, output_path, invert_alpha=invert_alpha
+        )
+
+    @staticmethod
+    def _unpack(
+        source: Union[str, "Image.Image"],
+        layout: Dict[str, str],
+        suffixes: Dict[str, str],
+        inverted: Optional[str] = None,
+        **kwargs,
+    ) -> Tuple[Any, ...]:
+        """The maps of *suffixes* (``{map type: file name suffix}``), in its order,
+        split out of *source* by *layout*, the type *inverted* turned over.
+
+        Parameters:
+            **kwargs: ``ImgUtils.extract_channels``' own.
+        """
+        wanted = {
+            channel: {"suffix": suffixes[held], "invert": held == inverted}
+            for channel, held in layout.items()
+            if held in suffixes
+        }
+        found = ImgUtils.extract_channels(source, wanted, **kwargs)
+        maps = {layout[channel]: image for channel, image in found.items()}
+        return tuple(maps.get(held) for held in suffixes)
+
     @classmethod
     def extract_channels(
         cls,
@@ -91,37 +231,14 @@ class _ChannelPackingInternal:
         save: bool = True,
     ) -> Union[str, "Image.Image"]:
         """Body of :meth:`MapFactory.pack_transparency_into_albedo`."""
-        if isinstance(albedo_map_path, str):
-            ImgUtils.assert_pathlike(albedo_map_path, "albedo_map_path")
-        if isinstance(alpha_map_path, str):
-            ImgUtils.assert_pathlike(alpha_map_path, "alpha_map_path")
-
-        if save and output_path is None:
-            if not isinstance(albedo_map_path, str):
-                raise ValueError(
-                    "Cannot determine output path from Image object. Please provide output_path or output_dir."
-                )
-
-            base_name = cls._set_base_name(albedo_map_path, [alpha_map_path])
-
-            if output_dir is None:
-                output_dir = os.path.dirname(albedo_map_path)
-            elif not os.path.isdir(output_dir):
-                raise ValueError(
-                    f"The specified output directory '{output_dir}' is not valid."
-                )
-
-            output_path = os.path.join(
-                output_dir, f"{base_name}{suffix}.{ALPHA_EXTENSION}"
-            )
-        elif not save:
-            output_path = None
-
-        return ImgUtils.pack_channel_into_alpha(
+        return cls._pack_into_alpha(
             albedo_map_path,
             alpha_map_path,
+            output_dir,
+            suffix,
+            invert_alpha,
             output_path,
-            invert_alpha=invert_alpha,
+            save,
         )
 
     @classmethod
@@ -136,33 +253,14 @@ class _ChannelPackingInternal:
         save: bool = True,
     ) -> Union[str, "Image.Image"]:
         """Body of :meth:`MapFactory.pack_smoothness_into_metallic`."""
-        if isinstance(metallic_map_path, str):
-            ImgUtils.assert_pathlike(metallic_map_path, "metallic_map_path")
-        if isinstance(alpha_map_path, str):
-            ImgUtils.assert_pathlike(alpha_map_path, "alpha_map_path")
-
-        if save and output_path is None:
-            if not isinstance(metallic_map_path, str):
-                raise ValueError(
-                    "Cannot determine output path from Image object. Please provide output_path or output_dir."
-                )
-
-            base_name = cls._set_base_name(metallic_map_path, [alpha_map_path])
-            if output_dir is None:
-                output_dir = os.path.dirname(metallic_map_path)
-            elif not os.path.isdir(output_dir):
-                raise ValueError(
-                    f"The specified output directory '{output_dir}' is not valid."
-                )
-
-            output_path = os.path.join(
-                output_dir, f"{base_name}{suffix}.{ALPHA_EXTENSION}"
-            )
-        elif not save:
-            output_path = None
-
-        return ImgUtils.pack_channel_into_alpha(
-            metallic_map_path, alpha_map_path, output_path, invert_alpha=invert_alpha
+        return cls._pack_into_alpha(
+            metallic_map_path,
+            alpha_map_path,
+            output_dir,
+            suffix,
+            invert_alpha,
+            output_path,
+            save,
         )
 
     @classmethod
@@ -180,61 +278,21 @@ class _ChannelPackingInternal:
         fill_values: Optional[Dict[str, int]] = None,
     ) -> Union[str, "Image.Image"]:
         """Body of :meth:`MapFactory.pack_orm_texture`."""
-        if ao_map_path and isinstance(ao_map_path, str):
-            ImgUtils.assert_pathlike(ao_map_path, "ao_map_path")
-        if roughness_map_path and isinstance(roughness_map_path, str):
-            ImgUtils.assert_pathlike(roughness_map_path, "roughness_map_path")
-        if metallic_map_path and isinstance(metallic_map_path, str):
-            ImgUtils.assert_pathlike(metallic_map_path, "metallic_map_path")
-
-        # Expanded after the assertions (which reject an Image) but the ORIGINAL
-        # arguments still name the output below: expansion replaces a packed
-        # path with in-memory channels, and deriving the name from those would
-        # turn every packed input into the "cannot derive from Image" error.
+        # The ORIGINAL arguments name the output: expansion replaces a packed path
+        # with in-memory channels, which have no name to give.
         originals = (ao_map_path, roughness_map_path, metallic_map_path)
-        ao_map_path, roughness_map_path, metallic_map_path = cls._resolve_orm_sources(
-            *originals
-        )
-
-        if save and output_path is None:
-            source_map = next((src for src in originals if src), None)
-            if not source_map:
-                raise ValueError("No source maps provided to derive output name")
-
-            base_name = cls._set_base_name(source_map, originals)
-
-            if output_dir is None:
-                if isinstance(source_map, str):
-                    output_dir = os.path.dirname(source_map)
-                else:
-                    raise ValueError(
-                        "Cannot derive output directory from Image object; provide output_dir explicitly"
-                    )
-            elif not os.path.isdir(output_dir):
-                raise ValueError(
-                    f"The specified output directory '{output_dir}' is not valid."
-                )
-
-            output_path = os.path.join(
-                output_dir, f"{base_name}{suffix}.{DEFAULT_EXTENSION}"
-            )
-        elif not save:
-            output_path = None
-
-        return ImgUtils.pack_channels(
-            channel_files={
-                "R": ao_map_path,
-                "G": roughness_map_path,
-                "B": metallic_map_path,
+        occlusion, roughness, metallic = cls._resolve_orm_sources(*originals)
+        return cls._pack(
+            cls._layout("ORM"),
+            {
+                "Ambient_Occlusion": occlusion,
+                "Roughness": roughness,
+                "Metallic": metallic,
             },
-            output_path=output_path,
-            out_mode="RGB",
-            invert_channels=["G"] if invert_roughness else None,
-            fill_values={
-                **MapRegistry.absent_fills(MapRegistry.instance().get("ORM").channels),
-                **(fill_values or {}),
-            },
-            save=save,
+            "Roughness" if invert_roughness else None,
+            cls._packed_path(originals, output_dir, suffix, output_path, save),
+            save,
+            fill_values,
         )
 
     @classmethod
@@ -252,79 +310,19 @@ class _ChannelPackingInternal:
         layout: str = "rgba",
     ) -> Union[str, "Image.Image"]:
         """Body of :meth:`MapFactory.pack_msao_texture`."""
-        layout = (layout or "rgba").lower()
-        if layout not in ("rgba", "rgb"):
-            raise ValueError(f"Unsupported MSAO layout: {layout!r}")
-
-        if isinstance(metallic_map_path, str):
-            ImgUtils.assert_pathlike(metallic_map_path, "metallic_map_path")
-        if ao_map_path and isinstance(ao_map_path, str):
-            ImgUtils.assert_pathlike(ao_map_path, "ao_map_path")
-        if alpha_map_path and isinstance(alpha_map_path, str):
-            ImgUtils.assert_pathlike(alpha_map_path, "alpha_map_path")
-        if detail_map_path and isinstance(detail_map_path, str):
-            ImgUtils.assert_pathlike(detail_map_path, "detail_map_path")
-
-        if save and output_path is None:
-            source_map = (
-                metallic_map_path or ao_map_path or alpha_map_path or detail_map_path
-            )
-            if not source_map:
-                raise ValueError("No source maps provided to derive output name")
-
-            base_name = cls._set_base_name(
-                source_map,
-                (metallic_map_path, ao_map_path, alpha_map_path, detail_map_path),
-            )
-
-            if output_dir is None:
-                if isinstance(source_map, str):
-                    output_dir = os.path.dirname(source_map)
-                else:
-                    raise ValueError(
-                        "Cannot derive output directory from Image object; provide output_dir explicitly"
-                    )
-            elif not os.path.isdir(output_dir):
-                raise ValueError(
-                    f"The specified output directory '{output_dir}' is not valid."
-                )
-
-            output_path = os.path.join(
-                output_dir, f"{base_name}{suffix}.{DEFAULT_EXTENSION}"
-            )
-        elif not save:
-            output_path = None
-
-        if layout == "rgb":
-            # 3-channel parallel layout: R=Metallic, G=Smoothness, B=AO
-            return ImgUtils.pack_channels(
-                channel_files={
-                    "R": metallic_map_path,
-                    "G": alpha_map_path,
-                    "B": ao_map_path,
-                },
-                output_path=output_path,
-                out_mode="RGB",
-                invert_channels=["G"] if invert_alpha else None,
-                fill_values=MapRegistry.absent_fills(
-                    {"R": "Metallic", "G": "Smoothness", "B": "Ambient_Occlusion"}
-                ),
-                save=save,
-            )
-
-        # Default HDRP Mask Map layout: R=Metallic, G=AO, B=Detail, A=Smoothness
-        return ImgUtils.pack_channels(
-            channel_files={
-                "R": metallic_map_path,
-                "G": ao_map_path,
-                "B": detail_map_path,
-                "A": alpha_map_path,
-            },
-            output_path=output_path,
-            out_mode="RGBA",
-            invert_channels=["A"] if invert_alpha else None,
-            fill_values=MapRegistry.absent_fills(MapRegistry.instance().get("MSAO").channels),
-            save=save,
+        packing = cls._layout("MSAO", layout)
+        sources = {
+            "Metallic": metallic_map_path,
+            "Ambient_Occlusion": ao_map_path,
+            "Smoothness": alpha_map_path,
+            "Detail_Mask": detail_map_path,
+        }
+        return cls._pack(
+            packing,
+            sources,
+            "Smoothness" if invert_alpha else None,
+            cls._packed_path(sources.values(), output_dir, suffix, output_path, save),
+            save,
         )
 
     @classmethod
@@ -342,87 +340,19 @@ class _ChannelPackingInternal:
         layout: str = "rgb",
     ) -> Union[str, "Image.Image"]:
         """Body of :meth:`MapFactory.pack_mrao_texture`."""
-        layout = (layout or "rgb").lower()
-        if layout not in ("rgb", "rgba"):
-            raise ValueError(f"Unsupported MRAO layout: {layout!r}")
-
-        if metallic_map_path and isinstance(metallic_map_path, str):
-            ImgUtils.assert_pathlike(metallic_map_path, "metallic_map_path")
-        if roughness_map_path and isinstance(roughness_map_path, str):
-            ImgUtils.assert_pathlike(roughness_map_path, "roughness_map_path")
-        if ao_map_path and isinstance(ao_map_path, str):
-            ImgUtils.assert_pathlike(ao_map_path, "ao_map_path")
-        if detail_map_path and isinstance(detail_map_path, str):
-            ImgUtils.assert_pathlike(detail_map_path, "detail_map_path")
-
-        if save and output_path is None:
-            source_map = (
-                metallic_map_path
-                or roughness_map_path
-                or ao_map_path
-                or detail_map_path
-            )
-            if not source_map:
-                raise ValueError("No source maps provided to derive output name")
-
-            base_name = cls._set_base_name(
-                source_map,
-                (metallic_map_path, roughness_map_path, ao_map_path, detail_map_path),
-            )
-
-            if output_dir is None:
-                if isinstance(source_map, str):
-                    output_dir = os.path.dirname(source_map)
-                else:
-                    raise ValueError(
-                        "Cannot derive output directory from Image object; provide output_dir explicitly"
-                    )
-            elif not os.path.isdir(output_dir):
-                raise ValueError(
-                    f"The specified output directory '{output_dir}' is not valid."
-                )
-
-            output_path = os.path.join(
-                output_dir, f"{base_name}{suffix}.{DEFAULT_EXTENSION}"
-            )
-        elif not save:
-            output_path = None
-
-        if layout == "rgba":
-            # Mirror of MSAO: R=Metallic, G=AO, B=Detail, A=Roughness
-            return ImgUtils.pack_channels(
-                channel_files={
-                    "R": metallic_map_path,
-                    "G": ao_map_path,
-                    "B": detail_map_path,
-                    "A": roughness_map_path,
-                },
-                output_path=output_path,
-                out_mode="RGBA",
-                invert_channels=["A"] if invert_roughness else None,
-                fill_values=MapRegistry.absent_fills(
-                    {
-                        "R": "Metallic",
-                        "G": "Ambient_Occlusion",
-                        "B": "Detail_Mask",
-                        "A": "Roughness",
-                    }
-                ),
-                save=save,
-            )
-
-        # Default 3-channel industry layout: R=Metallic, G=Roughness, B=AO
-        return ImgUtils.pack_channels(
-            channel_files={
-                "R": metallic_map_path,
-                "G": roughness_map_path,
-                "B": ao_map_path,
-            },
-            output_path=output_path,
-            out_mode="RGB",
-            invert_channels=["G"] if invert_roughness else None,
-            fill_values=MapRegistry.absent_fills(MapRegistry.instance().get("MRAO").channels),
-            save=save,
+        packing = cls._layout("MRAO", layout)
+        sources = {
+            "Metallic": metallic_map_path,
+            "Roughness": roughness_map_path,
+            "Ambient_Occlusion": ao_map_path,
+            "Detail_Mask": detail_map_path,
+        }
+        return cls._pack(
+            packing,
+            sources,
+            "Roughness" if invert_roughness else None,
+            cls._packed_path(sources.values(), output_dir, suffix, output_path, save),
+            save,
         )
 
     @classmethod
@@ -596,16 +526,19 @@ class _ChannelPackingInternal:
         Tuple[str, str, str], Tuple["Image.Image", "Image.Image", "Image.Image"]
     ]:
         """Body of :meth:`MapFactory.unpack_orm_texture`."""
-        channel_config = {
-            "R": {"suffix": ao_suffix},
-            "G": {"suffix": roughness_suffix, "invert": invert_roughness},
-            "B": {"suffix": metallic_suffix},
-        }
-
-        results = ImgUtils.extract_channels(
-            orm_map_path, channel_config, output_dir=output_dir, save=save, **kwargs
+        return cls._unpack(
+            orm_map_path,
+            cls._layout("ORM"),
+            {
+                "Ambient_Occlusion": ao_suffix,
+                "Roughness": roughness_suffix,
+                "Metallic": metallic_suffix,
+            },
+            "Roughness" if invert_roughness else None,
+            output_dir=output_dir,
+            save=save,
+            **kwargs,
         )
-        return results.get("R"), results.get("G"), results.get("B")
 
     @staticmethod
     def _detect_packed_layout(source: Union[str, "Image.Image"]) -> str:
@@ -632,37 +565,19 @@ class _ChannelPackingInternal:
         Tuple[str, str, str], Tuple["Image.Image", "Image.Image", "Image.Image"]
     ]:
         """Body of :meth:`MapFactory.unpack_msao_texture`."""
-        resolved_layout = (layout or "").lower() or cls._detect_packed_layout(
-            msao_map_path
+        return cls._unpack(
+            msao_map_path,
+            cls._layout("MSAO", layout or cls._detect_packed_layout(msao_map_path)),
+            {
+                "Metallic": metallic_suffix,
+                "Ambient_Occlusion": ao_suffix,
+                "Smoothness": smoothness_suffix,
+            },
+            "Smoothness" if invert_smoothness else None,
+            output_dir=output_dir,
+            save=save,
+            **kwargs,
         )
-        if resolved_layout not in ("rgba", "rgb"):
-            raise ValueError(f"Unsupported MSAO layout: {layout!r}")
-
-        if resolved_layout == "rgb":
-            channel_config = {
-                "R": {"suffix": metallic_suffix},
-                "G": {"suffix": smoothness_suffix, "invert": invert_smoothness},
-                "B": {"suffix": ao_suffix},
-            }
-            results = ImgUtils.extract_channels(
-                msao_map_path,
-                channel_config,
-                output_dir=output_dir,
-                save=save,
-                **kwargs,
-            )
-            # (metallic, ao, smoothness)
-            return results.get("R"), results.get("B"), results.get("G")
-
-        channel_config = {
-            "R": {"suffix": metallic_suffix},
-            "G": {"suffix": ao_suffix},
-            "A": {"suffix": smoothness_suffix, "invert": invert_smoothness},
-        }
-        results = ImgUtils.extract_channels(
-            msao_map_path, channel_config, output_dir=output_dir, save=save, **kwargs
-        )
-        return results.get("R"), results.get("G"), results.get("A")
 
     @classmethod
     def unpack_mrao_texture(
@@ -680,37 +595,19 @@ class _ChannelPackingInternal:
         Tuple[str, str, str], Tuple["Image.Image", "Image.Image", "Image.Image"]
     ]:
         """Body of :meth:`MapFactory.unpack_mrao_texture`."""
-        resolved_layout = (layout or "").lower() or cls._detect_packed_layout(
-            mrao_map_path
+        return cls._unpack(
+            mrao_map_path,
+            cls._layout("MRAO", layout or cls._detect_packed_layout(mrao_map_path)),
+            {
+                "Metallic": metallic_suffix,
+                "Roughness": roughness_suffix,
+                "Ambient_Occlusion": ao_suffix,
+            },
+            "Roughness" if invert_roughness else None,
+            output_dir=output_dir,
+            save=save,
+            **kwargs,
         )
-        if resolved_layout not in ("rgb", "rgba"):
-            raise ValueError(f"Unsupported MRAO layout: {layout!r}")
-
-        if resolved_layout == "rgba":
-            channel_config = {
-                "R": {"suffix": metallic_suffix},
-                "G": {"suffix": ao_suffix},
-                "A": {"suffix": roughness_suffix, "invert": invert_roughness},
-            }
-            results = ImgUtils.extract_channels(
-                mrao_map_path,
-                channel_config,
-                output_dir=output_dir,
-                save=save,
-                **kwargs,
-            )
-            # (metallic, roughness, ao)
-            return results.get("R"), results.get("A"), results.get("G")
-
-        channel_config = {
-            "R": {"suffix": metallic_suffix},
-            "G": {"suffix": roughness_suffix, "invert": invert_roughness},
-            "B": {"suffix": ao_suffix},
-        }
-        results = ImgUtils.extract_channels(
-            mrao_map_path, channel_config, output_dir=output_dir, save=save, **kwargs
-        )
-        return results.get("R"), results.get("G"), results.get("B")
 
     @classmethod
     def unpack_albedo_transparency(
@@ -723,15 +620,14 @@ class _ChannelPackingInternal:
         **kwargs,
     ) -> Union[Tuple[str, str], Tuple["Image.Image", "Image.Image"]]:
         """Body of :meth:`MapFactory.unpack_albedo_transparency`."""
-        channel_config = {
-            "RGB": {"suffix": base_color_suffix},
-            "A": {"suffix": opacity_suffix},
-        }
-
-        results = ImgUtils.extract_channels(
-            albedo_map_path, channel_config, output_dir=output_dir, save=save, **kwargs
+        return cls._unpack(
+            albedo_map_path,
+            cls._layout("Albedo_Transparency"),
+            {"Base_Color": base_color_suffix, "Opacity": opacity_suffix},
+            output_dir=output_dir,
+            save=save,
+            **kwargs,
         )
-        return results.get("RGB"), results.get("A")
 
     @classmethod
     def unpack_metallic_smoothness(
@@ -745,15 +641,15 @@ class _ChannelPackingInternal:
         **kwargs,
     ) -> Union[Tuple[str, str], Tuple["Image.Image", "Image.Image"]]:
         """Body of :meth:`MapFactory.unpack_metallic_smoothness`."""
-        channel_config = {
-            "RGB": {"suffix": metallic_suffix},
-            "A": {"suffix": smoothness_suffix, "invert": invert_smoothness},
-        }
-
-        results = ImgUtils.extract_channels(
-            map_path, channel_config, output_dir=output_dir, save=save, **kwargs
+        return cls._unpack(
+            map_path,
+            cls._layout("Metallic_Smoothness"),
+            {"Metallic": metallic_suffix, "Smoothness": smoothness_suffix},
+            "Smoothness" if invert_smoothness else None,
+            output_dir=output_dir,
+            save=save,
+            **kwargs,
         )
-        return results.get("RGB"), results.get("A")
 
     @classmethod
     def unpack_specular_gloss(
@@ -767,12 +663,12 @@ class _ChannelPackingInternal:
         **kwargs,
     ) -> Union[Tuple[str, str], Tuple["Image.Image", "Image.Image"]]:
         """Body of :meth:`MapFactory.unpack_specular_gloss`."""
-        channel_config = {
-            "RGB": {"suffix": specular_suffix},
-            "A": {"suffix": gloss_suffix, "invert": invert_gloss},
-        }
-
-        results = ImgUtils.extract_channels(
-            map_path, channel_config, output_dir=output_dir, save=save, **kwargs
+        return cls._unpack(
+            map_path,
+            {"RGB": "Specular", "A": "Glossiness"},
+            {"Specular": specular_suffix, "Glossiness": gloss_suffix},
+            "Glossiness" if invert_gloss else None,
+            output_dir=output_dir,
+            save=save,
+            **kwargs,
         )
-        return results.get("RGB"), results.get("A")

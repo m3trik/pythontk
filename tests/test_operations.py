@@ -11,10 +11,12 @@ import importlib
 import io
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import textwrap
 import threading
+import time
 import unittest
 from dataclasses import dataclass
 from pathlib import Path
@@ -24,6 +26,7 @@ from unittest.mock import patch
 
 from pythontk import (
     ApiSurface,
+    AppLauncher,
     BatchOperationHost,
     Change,
     CancelScope,
@@ -40,6 +43,7 @@ from pythontk import (
     Outcome,
     PureOperationHost,
     PureSceneFiles,
+    PythonConsole,
     SceneFiles,
     SchemaSpec,
 )
@@ -121,6 +125,12 @@ def stop(ctx=None) -> None:
     """Cancel the run it is in, then reach a checkpoint."""
     ctx.scope.cancel("user")
     ctx.check()
+
+
+def walk(ctx=None) -> None:
+    """Say where it is, some of it twice."""
+    for fraction, message in ((0, "queued"), (0, "queued"), (0.5, "running")):
+        ctx.progress(fraction, message)
 
 
 def lint(ctx=None) -> None:
@@ -298,6 +308,11 @@ class TestOperation(unittest.TestCase):
         )
         self.assertEqual(entry["result"], {"type": "integer"})
         self.assertEqual(OperationEntry.validate(entry).errors, [])
+
+    def test_a_note_follows_the_functions_summary(self):
+        entry = _op("demo.add", "add", note="Both are whole.").describe()
+        self.assertEqual(entry["summary"], "Add two numbers. Both are whole.")
+        self.assertEqual(entry["title"], "Add two numbers")
 
     def test_the_summary_is_the_first_sentence_spelled_as_markdown(self):
         entry = _op("demo.wrapped", "wrapped").describe()
@@ -829,6 +844,14 @@ class TestOperationsCli(_ProviderFixture):
             self._cli("run", "demo.add", "--args", "{a: 1}")
         self.assertIn("--args is not JSON", str(caught.exception))
 
+    def test_a_person_at_a_terminal_sees_where_a_run_is(self):
+        self._write_declarations('_op("demo.walk", "walk")')
+        for terminal, shown in ((True, "queued\nrunning\n"), (False, "")):
+            with patch("sys.stderr", io.StringIO()) as err:
+                err.isatty = lambda: terminal
+                code, out = self._cli("run", "demo.walk")
+            self.assertEqual((code, json.loads(out)["status"], err.getvalue()), (0, "done", shown))
+
     def test_an_option_may_sit_between_the_id_and_its_arguments(self):
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
@@ -1055,6 +1078,23 @@ class TestBatchOperationHost(unittest.TestCase):
         self.assertEqual((outcome.status, outcome.result), ("done", 2), outcome.error)
         self.assertEqual(outcome.changes, [])
 
+    def test_code_runs_in_an_instance_of_any_runner(self):
+        """What a program calls to run code in an application it starts: the value
+        and the output come back, over the scene it names, and an error is said."""
+        runner = BatchOperationHost(
+            sys.executable, scene_files=f"{_BATCH_PACKAGE}.scene:JsonSceneFiles", timeout=120
+        )
+        code = f"from {_BATCH_PACKAGE} import scene; print('here'); scene.count()"
+        outcome = PythonConsole.run_in(runner, code, scenes=[self.scene], host="py")
+        self.assertEqual(outcome.status, "done", outcome.error)
+        self.assertEqual(outcome.result, {"value": 2, "output": "here\n"})
+        self.assertEqual(outcome.op, "py.python.exec")
+        raised = PythonConsole.run_in(runner, "raise ValueError('no such rig')", host="py")
+        self.assertFalse(raised.ok)
+        self.assertIn("ValueError: no such rig", raised.error)
+        missing = PythonConsole.run_in(BatchOperationHost(lambda: None), "1")
+        self.assertIn("cannot launch 'python'", missing.error)
+
     def test_a_dry_run_plans_the_change_and_the_save_and_leaves_the_file(self):
         outcome = self._catalog().run("py.rename", {"old": "a", "new": "z"}, scenes=[self.scene])
         self.assertTrue(outcome.ok and outcome.dry_run, outcome.error)
@@ -1179,13 +1219,16 @@ class TestBatchOperationHost(unittest.TestCase):
         serve = (
             "import json, pathlib, sys, time; run = pathlib.Path(sys.argv[1]); "
             "(run / 'outcome.json').write_text(json.dumps({'op': 'py.add', 'status': 'done', 'result': 1})); "
-            "time.sleep(60)"
+            "time.sleep(600)"
         )
-        host = BatchOperationHost(sys.executable, command=lambda run: ["-c", serve, str(run)], timeout=3)
+        started = time.monotonic()  # a busy machine takes many seconds to start Python alone
+        subprocess.run([sys.executable, "-c", "pass"], check=True)
+        limit = 3 + round(3 * (time.monotonic() - started))
+        host = BatchOperationHost(sys.executable, command=lambda run: ["-c", serve, str(run)], timeout=limit)
         catalog = OperationCatalog([_op("py.add", "add", host="py").describe()], hosts={"py": host})
         outcome = catalog.run("py.add", {"a": 1})
         self.assertEqual((outcome.status, outcome.result), ("done", 1))
-        self.assertIn("the instance did not exit: it timed out after 3 s", outcome.error)
+        self.assertIn(f"the instance did not exit: it timed out after {limit} s", outcome.error)
 
     def test_a_process_that_dies_without_an_outcome_is_reported_not_raised(self):
         outcome = self._catalog().run("py.die")
@@ -1216,6 +1259,53 @@ class TestBatchOperationHost(unittest.TestCase):
         outcome = json.loads((run / OpRequest.OUTCOME_FILE).read_text(encoding="utf-8"))
         self.assertEqual(outcome["status"], "failed")
         self.assertIn("request format 2", outcome["error"])
+
+    @unittest.skipUnless(os.name == "nt", "a reader blocks no rename elsewhere")
+    def test_an_outcome_another_program_reads_is_written_once_it_lets_go(self):
+        run = Path(self._tmp.name, "run")
+        run.mkdir()
+        outcome = run / OpRequest.OUTCOME_FILE
+        outcome.write_text("{}", encoding="utf-8")
+        with open(outcome, "rb") as reader, patch("time.sleep", side_effect=lambda _: reader.close()):
+            self.assertEqual(BatchOperationHost.serve(run), 1)  # no request to read
+            self.assertTrue(reader.closed, "the write met the reader")
+        self.assertEqual(json.loads(outcome.read_text(encoding="utf-8"))["status"], "failed")
+
+    def test_its_output_is_heard_as_it_comes(self):
+        """What the instance prints reaches the caller line by line while it runs, as a
+        run on another machine gives it; its progress marks go to on_progress alone."""
+        heard, progress = [], []
+        runner = BatchOperationHost(sys.executable, timeout=120, on_output=heard.append)
+        code = "print('first'); print('::progress:: 250/1000 quarter'); print('second')"
+        outcome = PythonConsole.run_in(runner, code, on_progress=lambda f, m: progress.append(m))
+        self.assertEqual(outcome.status, "done", outcome.error)
+        self.assertEqual(heard, ["first\n", "second\n"])
+        self.assertIn("quarter", progress)
+
+    def test_an_instance_has_left_its_run_folder_when_it_ends(self):
+        """Windows holds an ended application, and its working directory with it, for as
+        long as one of its threads is stuck: the folder could not be removed."""
+        with tempfile.TemporaryDirectory() as folder:
+            said = Path(folder, "where.txt")
+            code = (
+                "import atexit, os, pathlib\n"
+                f"atexit.register(lambda: pathlib.Path({str(said)!r}).write_text(os.getcwd()))\n"
+                "os.getcwd()"
+            )
+            outcome = PythonConsole.run_in(BatchOperationHost(sys.executable, timeout=120), code)
+            self.assertIn("ops_run", outcome.result["value"], outcome.error)
+            self.assertNotIn("ops_run", said.read_text())
+
+    @unittest.skipUnless(os.name == "nt", "a program is hidden on Windows alone")
+    def test_a_hidden_instance_runs_where_no_one_sees_it(self):
+        """An application with no headless mode: its windows open on the private
+        desktop, and only when the runner is told to hide them."""
+        code = "import pythontk as ptk; ptk.AppLauncher.on_hidden_desktop()"
+        here = AppLauncher.on_hidden_desktop()
+        for hidden, expected in ((True, True), (False, here)):
+            runner = BatchOperationHost(sys.executable, timeout=120, hidden=hidden)
+            outcome = PythonConsole.run_in(runner, code)
+            self.assertEqual((outcome.result or {}).get("value"), expected, outcome.error)
 
     def test_an_application_that_serves_the_folder_itself_takes_a_command(self):
         serve = (

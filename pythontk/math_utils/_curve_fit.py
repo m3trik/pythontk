@@ -185,6 +185,21 @@ class _MathCurveFitInternal:
         )
 
     @staticmethod
+    def bezier_stray(first: Sequence[float], second: Sequence[float]) -> "np.ndarray":
+        """Body of :meth:`MathUtils.bezier_stray`."""
+        import numpy as np
+
+        a, b = np.asarray(first, dtype=float), np.asarray(second, dtype=float)
+        # The turning points of 3s(1-s)^2 a + 3s^2(1-s) b, the quadratic
+        # solved so that neither root loses its digits where a and b meet.
+        mid = 2.0 * a - b
+        q = mid + np.copysign(np.sqrt(a * a - a * b + b * b), mid)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            roots = np.stack((q / (3.0 * (a - b)), a / q))
+        s = np.clip(np.nan_to_num(roots, nan=0.0, posinf=1.0, neginf=0.0), 0.0, 1.0)
+        return np.abs(3.0 * s * (1.0 - s) * ((1.0 - s) * a + s * b)).max(axis=0)
+
+    @staticmethod
     def fit_spans(
         times: Sequence[float],
         values: Sequence[float],

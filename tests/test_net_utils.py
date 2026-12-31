@@ -200,17 +200,13 @@ class TestSSHClient(unittest.TestCase):
     @patch("pythontk.net_utils.ssh_client.paramiko.SSHClient")
     def test_execute_simple(self, mock_ssh_cls):
         """Test simple command execution without streaming."""
-        mock_client = mock_ssh_cls.return_value
-
-        # Mock exec_command return values (stdin, stdout, stderr)
-        mock_stdout = MagicMock()
-        mock_stdout.read.return_value = b"output"
-        mock_stdout.channel.recv_exit_status.return_value = 0
-
-        mock_stderr = MagicMock()
-        mock_stderr.read.return_value = b""
-
-        mock_client.exec_command.return_value = (None, mock_stdout, mock_stderr)
+        channel = mock_ssh_cls.return_value.get_transport.return_value.open_session.return_value
+        said, wrong = [b"output\n"], [b"a warning\n"]
+        channel.recv_ready.side_effect = lambda: bool(said)
+        channel.recv.side_effect = lambda n: said.pop(0)
+        channel.recv_stderr_ready.side_effect = lambda: bool(wrong)
+        channel.recv_stderr.side_effect = lambda n: wrong.pop(0)
+        channel.recv_exit_status.return_value = 0
 
         client = SSHClient("test.host")
         # Manually set connected state to avoid connect() call
@@ -218,11 +214,9 @@ class TestSSHClient(unittest.TestCase):
 
         out, err, code = client.execute("ls -la")
 
-        self.assertEqual(out, "output")
-        self.assertEqual(code, 0)
-        mock_client.exec_command.assert_called_with(
-            "ls -la", get_pty=False, timeout=None
-        )
+        self.assertEqual((out, err, code), ("output", "a warning", 0))
+        channel.exec_command.assert_called_with("ls -la")
+        channel.get_pty.assert_not_called()
 
     @patch("pythontk.net_utils.ssh_client.paramiko.SSHClient")
     def test_execute_transport_drains_output_buffered_at_exit(self, mock_ssh_cls):
@@ -332,7 +326,7 @@ class TestNetUtils(unittest.TestCase):
 
     @unittest.skipUnless(
         sys.platform == "win32" or sys.platform.startswith("linux"),
-        "netstat (Windows) or /proc (Linux)",
+        "Windows' TCP table or /proc (Linux)",
     )
     def test_listening_ports_names_the_owner_of_a_listener(self):
         """A launcher trusts a port only when the process it started holds it:
@@ -351,35 +345,19 @@ class TestNetUtils(unittest.TestCase):
             listener.close()
             bound_only.close()
 
-    @unittest.skipUnless(sys.platform == "win32", "netstat's console codepage")
-    def test_listening_ports_reads_a_localized_netstat(self):
-        """netstat writes the console's OEM codepage; read as ANSI text, a
-        localized header (a French Windows writes an "É": cp850 0x90, undefined
-        in cp1252) raised UnicodeDecodeError before a row was read. The header
-        here is English with that byte in it ("Élan"). A real child writes the
-        bytes, so subprocess's own decoding is what runs."""
-        import subprocess
-
-        raw = (
-            "\r\nActive Connections\r\n\r\n"
-            "  Proto  Local Address          Foreign Address        Élan\r\n"
-            "  TCP    0.0.0.0:7002           0.0.0.0:0              LISTENING"
-            "       4242\r\n"
-            "  TCP    127.0.0.1:7002         127.0.0.1:50000        ESTABLISHED"
-            "     4242\r\n"
-        ).encode("cp850")
-        real_check_output = subprocess.check_output
-
-        def netstat(cmd, **kwargs):
-            self.assertEqual(cmd[0], "netstat")
-            script = f"import sys; sys.stdout.buffer.write({raw!r})"
-            return real_check_output([sys.executable, "-c", script], **kwargs)
-
-        with patch(
-            "pythontk.net_utils._net_utils.subprocess.check_output",
-            side_effect=netstat,
-        ):
-            self.assertEqual(NetUtils.listening_ports(), [(7002, 4242)])
+    @unittest.skipUnless(sys.platform == "win32", "the system's own table")
+    def test_listening_ports_starts_no_program(self):
+        """Read off ``netstat``, a lookup took seconds on a busy machine (a process
+        started each time) and its text depended on the console's language."""
+        with socket.socket() as four, socket.socket(socket.AF_INET6) as six:
+            four.bind(("127.0.0.1", 0))
+            six.bind(("::1", 0))
+            four.listen(1)
+            six.listen(1)
+            with patch("subprocess.Popen", side_effect=AssertionError("started")):
+                rows = NetUtils.listening_ports()
+            for listener in (four, six):
+                self.assertIn((listener.getsockname()[1], os.getpid()), rows)
 
     @unittest.skipIf(os.name == "nt", "SO_REUSEADDR semantics are POSIX")
     def test_is_port_bindable_over_a_previous_runs_time_wait(self):

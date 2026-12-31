@@ -24,6 +24,10 @@ class HierarchyPathTest(BaseTestCase):
         self.assertEqual(HierarchyPath.clean_namespace("name"), "name")
         self.assertEqual(HierarchyPath.clean_namespace(""), "")
 
+    def test_clean_copy_number(self):
+        for name, plain in (("arm.001", "arm"), ("arm.1234", "arm"), ("arm.01", "arm.01"), ("arm001", "arm001"), ("v1.002.003", "v1.002"), (".001", ".001"), ("", "")):
+            self.assertEqual(HierarchyPath.clean_copy_number(name), plain)
+
     def test_split_and_join_roundtrip(self):
         self.assertEqual(HierarchyPath.split("a|b|c"), ["a", "b", "c"])
         self.assertEqual(HierarchyPath.split(""), [])
@@ -79,6 +83,20 @@ class HierarchyPathTest(BaseTestCase):
         self.assertEqual(HierarchyPath.shared_tail(["grp", "ns:leaf"], "grp|leaf", namespace_separator=":"), 2)
         self.assertEqual(HierarchyPath.shared_tail("a/b", "x/b", path_separator="/"), 1)
         self.assertEqual(HierarchyPath.shared_tail("", "a"), 0)
+
+    def test_shortest(self):
+        self.assertEqual(
+            HierarchyPath.shortest(["|a|arm|hand", "|b|arm|hand", "|b|arm"]),
+            {"|a|arm|hand": "a|arm|hand", "|b|arm|hand": "b|arm|hand", "|b|arm": "arm"},
+        )
+        self.assertEqual(
+            HierarchyPath.shortest(["hand", "arm|hand"]), {"hand": "hand", "arm|hand": "arm|hand"}
+        )
+        self.assertEqual(
+            HierarchyPath.shortest(["x/a", "y/a"], path_separator="/"), {"x/a": "x/a", "y/a": "y/a"}
+        )
+        self.assertEqual(HierarchyPath.shortest(["a", "a"]), {"a": "a"})
+        self.assertEqual(HierarchyPath.shortest([]), {})
 
     def test_custom_separators(self):
         self.assertEqual(HierarchyPath.leaf("a/b/c", path_separator="/"), "c")

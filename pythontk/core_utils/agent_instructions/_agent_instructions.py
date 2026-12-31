@@ -53,9 +53,7 @@ loading (``CLAUDE.md`` imports, path-scoped ``.claude/rules``, SessionStart
 hooks). A Claude Code plugin carries agents, skills, hooks and MCP servers,
 but no other agent reads one and a clone does not carry it, so a pack is a
 vendored file; what is built is only the check that keeps the copies in step
-and the layout whole. ``FileUtils.atomic_write`` is the house's whole-file
-write, but it sits above this module in pythontk's layer order, so a write
-here is the same rename, without its retry.
+and the layout whole.
 """
 
 from __future__ import annotations
@@ -70,6 +68,8 @@ import secrets
 import stat
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Mapping, Optional, Tuple
+
+from pythontk.core_utils._held_file import _HeldFile
 
 
 class _AgentInstructionsInternal:
@@ -185,7 +185,7 @@ class _AgentInstructionsInternal:
                     os.chmod(part, stat.S_IMODE(os.stat(path).st_mode))
                 except FileNotFoundError:
                     pass  # a new file keeps the mode it was created with
-            os.replace(part, path)
+            _HeldFile.replace(part, path)
         finally:
             try:
                 part.unlink()

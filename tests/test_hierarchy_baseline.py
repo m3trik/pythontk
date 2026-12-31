@@ -309,7 +309,7 @@ class _FakeStore:
         return cls.scene
 
     @classmethod
-    def written_here(cls, stamp):
+    def written_here(cls, stamp, in_scene=False):
         if stamp is None:
             return False
         return stamp in ("", cls.scene) or stamp not in cls.on_disk

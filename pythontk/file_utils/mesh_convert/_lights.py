@@ -50,6 +50,7 @@ import math
 import struct
 from typing import Any, Collection, Dict, List, Mapping, Optional, Sequence, Tuple
 
+from pythontk.file_utils._file_utils import FileUtils
 from pythontk.file_utils.mesh_convert.glb.edit import GlbTarget
 
 
@@ -160,9 +161,15 @@ class _Lights:
         "ambiguous": "FBX: %s left as written (several of the file's lights have its path, or else its name: a tie is never guessed).",
         "animated": "FBX: %s left as written (the file animates it, in the numbers it was written with).",
     }
+    #: How it names one its host states nothing of, with why.
+    FBX_REFUSED = "FBX: %s left as written, in its writer's numbers (%s)."
 
     def state_fbx_lights(
-        self, fbx: str, entries: Sequence[Mapping[str, Any]], logger: Any = None
+        self,
+        fbx: str,
+        entries: Sequence[Mapping[str, Any]],
+        logger: Any = None,
+        refused: Optional[Mapping[str, Sequence[str]]] = None,
     ) -> Dict[str, List[str]]:
         """Set each light of the FBX at *fbx* from its statement, by
         :attr:`FBX_CONVENTION`: what :meth:`MeshConvert.state_fbx_lights`
@@ -172,9 +179,15 @@ class _Lights:
         from pythontk.file_utils.mesh_convert.fbx_file import FbxFile
         from pythontk.file_utils.mesh_convert.fbx_media import FbxMedia
 
+        log = logger or logging.getLogger(__name__)
         stated = [entry for entry in entries if not entry.get(LightTransfer.HIDDEN)]
-        if not stated or not FbxFile.is_fbx(fbx):
+        if not (stated or refused) or not FbxFile.is_fbx(fbx):
             return FbxMedia.state_lights(fbx, {})
+        if refused:
+            held = {light["name"] for light in FbxFile.load(fbx, raw_payloads=False).lights()}
+            for name, why in refused.items():
+                if name in held:
+                    log.info(self.FBX_REFUSED, name, " ".join(why) or "no statement")
         unit = FbxFile.load(fbx, raw_payloads=False).meters_per_unit()
         rows: Dict[str, Optional[Dict[str, Any]]] = {}
         for entry in stated:
@@ -186,7 +199,6 @@ class _Lights:
                 values.pop("InnerAngle", None)
             rows["|" + "|".join(entry[LightTransfer.PATH])] = values
         report = FbxMedia.state_lights(fbx, rows)
-        log = logger or logging.getLogger(__name__)
         for key, saying in self.FBX_LEFT.items():
             if report[key]:
                 log.info(saying, ", ".join(path.rsplit("|", 1)[-1] for path in report[key]))
@@ -473,7 +485,7 @@ class _Lights:
         """What :meth:`MeshConvert.state_written_glb_lights` documents."""
         from pythontk.core_utils.engines.lighting.light_statement import LightStatement
         from pythontk.core_utils.engines.lighting.light_transfer import LightTransfer
-        from pythontk.core_utils.engines.scene_export.scene_records import SceneRecords
+        from pythontk.core_utils.engines.scene_export.record_ids import RecordIds
 
         key = self.GLTF_LIGHTS
         report: Dict[str, List[str]] = {"stated": [], "left_out": [], "animated": []}
@@ -485,22 +497,16 @@ class _Lights:
             lights = ((gltf.get("extensions") or {}).get(key) or {}).get("lights") or []
             parent = {child: index for index, node in enumerate(nodes) for child in node.get("children") or ()}
             lit = {index for index, node in enumerate(nodes) if isinstance((node.get("extensions") or {}).get(key), dict)}
-            paths, names = [], [str(node.get("name") or f"node{index}") for index, node in enumerate(nodes)]
-            for index in range(len(nodes)):
-                steps, at = [], index
-                while at is not None and len(steps) <= len(nodes):  # cycle-safe
-                    steps.append(names[at])
-                    at = parent.get(at)
-                paths.append("|" + "|".join(reversed(steps)))
+            names = [str(node.get("name") or f"node{index}") for index, node in enumerate(nodes)]
             stated: Dict[int, Dict[str, Any]] = {}
             joined = set()
-            for entry in entries:
-                if entry.get(LightTransfer.HIDDEN):
-                    continue
-                found, _status = SceneRecords.TRANSPORT.join("|".join(entry[LightTransfer.PATH]), paths)
+            shown = [entry for entry in entries if not entry.get(LightTransfer.HIDDEN)]
+            tree = RecordIds.of_tree((name, parent.get(index), None, False) for index, name in enumerate(names))
+            standing = tree.standing(entry[LightTransfer.PATH] for entry in shown)
+            for entry, found in zip(shown, standing):
                 statement = entry[LightTransfer.LIGHT]
                 light = LightStatement.punctual(statement)
-                for index in found:  # nodes sharing one name are one name: each plays it
+                for index in found:
                     joined.add(index)
                     if light is None:
                         surface = LightStatement.resolved(dict(statement))["type"] in LightStatement.AREAS
@@ -797,6 +803,6 @@ class _Lights:
 
         try:
             with open(fbx_path, "rb") as handle, mmap.mmap(handle.fileno(), 0, access=mmap.ACCESS_READ) as data:
-                return data.find(b"LightType") >= 0
+                return FileUtils.find_mapped(data, b"LightType") >= 0
         except (OSError, ValueError):
             return False

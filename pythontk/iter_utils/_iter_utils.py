@@ -1,10 +1,13 @@
 # !/usr/bin/python
 # coding=utf-8
+import itertools
+import random
 from collections.abc import Mapping
 from typing import (
     Any,
     Callable,
     Dict,
+    Hashable,
     Iterable,
     Iterator,
     List,
@@ -740,17 +743,97 @@ class IterUtils(HelpMixin):
             return contiguous
 
     @staticmethod
-    def find_flat_interior_indices(values, value_tolerance=1e-5):
+    def group_linked(
+        items: Iterable[Hashable], links: Iterable[Iterable[Hashable]]
+    ) -> List[List[Any]]:
+        """Group *items* by the links between them: what is joined, directly or through others.
+
+        The connected components of anything hashable (a union-find): pairs that passed a test,
+        faces across an edge, rows of a table. Where the joins are what the items hold in common,
+        :meth:`group_by_shared` finds them; :meth:`MathUtils.connected_components` labels the
+        vertices of a mesh, whole numbers in arrays.
+
+        Parameters:
+            items: What to group. One that comes twice counts once.
+            links: The joins, each the items it holds together: two, or any number.
+
+        Returns:
+            The groups, each item in exactly one, both in the order of *items*.
+
+        Raises:
+            KeyError: A link holds something that is not among *items*.
+
+        Example:
+            group_linked("abcde", [("d", "b"), ("b", "a")])
+            # [["a", "b", "d"], ["c"], ["e"]]
+        """
+        held = {item: [item] for item in items}  # the group each is in
+        for link in links:
+            whole = None
+            for item in link:
+                part = held[item]
+                if whole is None:
+                    whole = part
+                elif part is not whole:
+                    if len(part) > len(whole):
+                        whole, part = part, whole
+                    whole.extend(part)
+                    for member in part:  # the smaller part moves, so none moves often
+                        held[member] = whole
+        groups: Dict[int, List[Any]] = {}
+        for item, whole in held.items():
+            groups.setdefault(id(whole), []).append(item)
+        return list(groups.values())
+
+    @classmethod
+    def group_by_shared(
+        cls, items: Iterable[Any], keys: Callable[[Any], Iterable[Hashable]]
+    ) -> List[List[Any]]:
+        """Group *items* by the keys they share, directly or through others.
+
+        Edges by the vertices they meet at, records by the nodes they touch, sets that overlap.
+        Where the joins themselves are known, :meth:`group_linked` takes those.
+
+        Parameters:
+            items: What to group, hashable or not.
+            keys: The keys an item holds; one that holds none is a group of its own.
+
+        Returns:
+            The groups, each item in exactly one, both in the order of *items*.
+
+        Example:
+            group_by_shared(["ab", "cd", "bx"], keys=set)  # [["ab", "bx"], ["cd"]]
+        """
+        items = list(items)
+        first: Dict[Hashable, int] = {}  # who held each key first
+        links = (
+            (holder, i)
+            for i, item in enumerate(items)
+            for key in keys(item)
+            if (holder := first.setdefault(key, i)) != i
+        )
+        return [[items[i] for i in group] for group in cls.group_linked(range(len(items)), links)]
+
+    @staticmethod
+    def find_flat_interior_indices(values, value_tolerance=1e-5, strays=None):
         """Return indices of redundant interior keys in flat segments.
 
         A flat segment is a run of 3+ consecutive keys whose values all
-        fall within *value_tolerance*.  Interior keys of such segments
-        are redundant because the boundary pair alone reproduces the
-        constant value.
+        fall within *value_tolerance*, on a curve that holds between them.
+        Interior keys of such segments are redundant because the boundary
+        pair alone reproduces the constant value.  Equal values do not say
+        that the curve holds: two equal keys with sloped tangents swing
+        between them, which only *strays* can tell.
 
         Parameters:
             values: Array-like of numeric values (converted to numpy array).
-            value_tolerance: Max deviation from the run's FIRST value for a key to belong to that flat segment.
+            value_tolerance: How far apart the values of one flat segment may lie, the highest from the
+                lowest, the most any span of it strays added: nothing the segment played, at a key
+                or between two, is farther than this from what its boundary pair leaves there.
+            strays: How far the curve leaves the straight line between two
+                neighboring values on its way, one distance per span
+                (:meth:`MathUtils.bezier_stray`): a span that leaves it too
+                far ends the run.  None: by nothing, as between plain samples.
 
         Returns:
             Tuple of ``(remove_indices, seg_starts, seg_lasts)`` where
@@ -776,34 +859,48 @@ class IterUtils(HelpMixin):
         # curve, over thousands of curves per optimize pass.
         n = len(values)
         near = np.abs(np.diff(values)) < value_tolerance
+        if strays is not None:
+            near &= np.asarray(strays, dtype=float) < value_tolerance
         if not near.any():
             return empty
 
-        # Flatness is measured against the RUN'S FIRST VALUE, exactly as
-        # documented -- NOT against the previous sample. Adjacent-diff
+        # Flatness is the spread of ALL the run's values, NOT the step from
+        # the previous sample, nor the distance from the first value (a run
+        # that dips by one tolerance and ends one above is two off where it
+        # dipped, and the keys a scope leaves standing may be any). Adjacent-diff
         # flatness let values CREEP: a slow excursion that returns to its
         # start (sub-tolerance per step, endpoints equal) read as one flat
         # run while its interior wandered far past the tolerance, and
         # every interior key was deleted. Being a ratio-free value test,
         # the creep was unit-independent -- degrees and meters alike --
         # and compounded down joint chains into centimeter-scale drift in
-        # shipped exports. Banding from the first value subsumes the old
-        # endpoint-span guard (the last member is checked like any other).
+        # shipped exports. The spread subsumes the old endpoint-span guard
+        # (the last member is checked like any other).
         # ``near`` only says where a run CAN start; the band test decides
         # where it ends. Scalar work on plain floats: O(n) in total.
-        vals = values.tolist()
+        vals, joined = values.tolist(), near.tolist()
+        off = [0.0] * (n - 1) if strays is None else [float(s) for s in strays]
         seg_start_list = []
         seg_last_list = []
         i = 0
         while i < n - 2:
-            if not near[i]:  # values[i+1] already leaves the band: no run here
+            if not joined[i]:  # values[i+1] already leaves the band: no run here
                 i += 1
                 continue
-            base = vals[i]
-            j = i + 1
-            while j < n and abs(vals[j] - base) < value_tolerance:
+            low = high = vals[i]
+            stray, j = 0.0, i + 1
+            while j < n and joined[j - 1]:  # a NaN is joined to nothing, so it ends the run
+                value = vals[j]
+                if value < low:
+                    low = value
+                elif value > high:
+                    high = value
+                if off[j - 1] > stray:
+                    stray = off[j - 1]
+                if high - low + stray >= value_tolerance:
+                    break
                 j += 1
-            # Run covers keys i .. j-1 (all within the band of values[i]).
+            # Run covers keys i .. j-1 (all within one tolerance of each other).
             if j - 1 - i >= 2:
                 seg_start_list.append(i)
                 seg_last_list.append(j - 1)
@@ -862,6 +959,111 @@ class IterUtils(HelpMixin):
         changes = step[1:] != step[:-1]
         keep = np.concatenate(([True], changes, [True]))
         return np.nonzero(keep)[0]
+
+    @staticmethod
+    def all_pairs(
+        options: Dict[str, Sequence[Any]],
+        allowed: Optional[Callable[[Dict[str, Any]], bool]] = None,
+        rows: Optional[Sequence[Dict[str, Any]]] = None,
+        tries: int = 30,
+    ) -> List[Dict[str, Any]]:
+        """A few combinations of *options* in which every two values meet at least once.
+
+        Most faults that need more than one setting need two, so these find nearly what every
+        combination would (pairwise testing): 15 settings of 2 to 6 values are ten million
+        combinations and about 35 of these. The same options give the same rows. What tools for this do
+        (PICT, ``allpairspy``), in a few lines and with no dependency.
+
+        Parameters:
+            options: The values each name can take.
+            allowed: Whether a combination, whole or in part, can be; every one can when ``None``.
+            rows: Combinations already settled for some of the names. Each comes back completed with
+                the names it lacks, and again with others where a pair still needs it; pairs
+                among the settled names are left as they are.
+            tries: How many ways each row is tried before the fullest is taken. More give fewer rows;
+                none misses a pair.
+
+        Returns:
+            One dict per combination, its names in the order of *options*. A pair no allowed
+            combination holds is left out.
+
+        Example:
+            all_pairs({"axis": "xyz", "space": ["world", "object"], "merge": [True, False]})
+        """
+        rnd = random.Random(0)
+        names = list(options)
+        sizes = [len(options[name]) for name in names]
+        rows = [dict(row) for row in rows or ()]
+        settled = {i for i, name in enumerate(names) if any(name in row for row in rows)}
+
+        def fits(row: Dict[int, int]) -> bool:
+            return allowed is None or allowed({names[i]: options[names[i]][v] for i, v in row.items()})
+
+        todo = {
+            ((i, x), (j, y))
+            for i, j in itertools.combinations(range(len(names)), 2)
+            if not (i in settled and j in settled)
+            for x in range(sizes[i])
+            for y in range(sizes[j])
+            if fits({i: x, j: y})
+        }
+        # Each value too, for one that has nothing to meet.
+        todo |= {
+            ((i, x),) for i in range(len(names)) if i not in settled for x in range(sizes[i]) if fits({i: x})
+        }
+
+        def held(row: Dict[int, int]) -> set:
+            pairs = sorted(row.items())
+            return todo.intersection(itertools.chain(zip(pairs), itertools.combinations(pairs, 2)))
+
+        def completed(row: Dict[int, int], every: bool = False) -> Optional[Dict[int, int]]:
+            """*row* with the names it lacks, each given the value that meets most; ``None`` where that
+            leads nowhere, or with *every* where no other value leads on either."""
+            lacking = [i for i in range(len(names)) if i not in row]
+            if not lacking:
+                return row
+            if every and any(not any(fits({**row, i: v}) for v in range(sizes[i])) for i in lacking):
+                return None  # a name these leave nothing for: no value of the others helps
+            i = rnd.choice(lacking)
+            ways = []
+            for v in range(sizes[i]):
+                if fits({**row, i: v}):
+                    gain = sum(((i, v), other) in todo or (other, (i, v)) in todo for other in row.items())
+                    ways.append((gain, rnd.random(), v))
+            for _, _, v in sorted(ways, reverse=True)[: None if every else 1]:
+                whole = completed({**row, i: v}, every)
+                if whole is not None:
+                    return whole
+            return None
+
+        def fullest(starts: Sequence[Dict[int, int]]) -> Optional[Dict[int, int]]:
+            found = [completed(rnd.choice(starts)) for _ in range(tries)] if starts else []
+            return max((row for row in found if row), key=lambda row: len(held(row)), default=None)
+
+        starts = [{names.index(n): list(options[n]).index(v) for n, v in row.items()} for row in rows]
+        result = []
+        for start in starts:
+            row = fullest([start])
+            if row is not None:
+                result.append(row)
+                todo -= held(row)
+        while todo:
+            pair = dict(min(todo))
+            if starts:
+                seeds = [{**start, **pair} for start in starts if all(start.get(i, v) == v for i, v in pair.items())]
+            else:
+                seeds = [dict(pair) for pair in sorted(todo)]
+            seeds = [seed for seed in seeds if fits(seed)]
+            row = fullest(seeds)
+            if row is None:  # by luck; what one pair can be completed to is then looked for in full
+                full = (completed(seed, every=True) for seed in (seeds if starts else [pair]))
+                row = next((row for row in full if row), None)
+            if row is None:
+                todo.discard(min(todo))  # nothing allowed holds it
+                continue
+            result.append(row)
+            todo -= held(row)
+        return [{name: options[name][row[i]] for i, name in enumerate(names)} for row in result]
 
 
 # --------------------------------------------------------------------------------------------

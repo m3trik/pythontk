@@ -88,12 +88,14 @@ class _OperationServerInternal:
         "`ops-apply` runs code in its instance (`python_exec` for a symbol no "
         "application owns), in a console whose names last as long as that instance "
         "does, and a cancel interrupts the code without losing them; "
-        "`*_scene_view` shows its scene. Code that opens windows (a Qt panel) is "
-        "not for these instances.",
+        "`*_scene_view` shows its scene. Code opens no window there: a Qt panel "
+        "opens only through the panel stage (`api_search` finds it), where no one "
+        "sees it.",
         "Every result is an Outcome: `status` (done, partial, cancelled, failed), "
         "`result`, `changes`, `issues` (each may carry a `fix`: an operation call "
         "to make) and `error`. A result that is an image the run made (a "
-        "`*_scene_view`) comes back as the image too.",
+        "`*_scene_view`, or its path as the last value of code) comes back as the "
+        "image too.",
     )
     #: Environment variables naming the client's session, the first set one
     #: winning: pythontk's own, then Claude Code's (it gives every server of
@@ -127,13 +129,15 @@ class _OperationServerInternal:
 
     @classmethod
     def _image(cls, outcome: Outcome) -> Optional[Dict[str, Any]]:
-        """The image a run made, as MCP image content: a result naming an
-        image file in pythontk's temp root (where a capture writes, and no
-        asset of a person's lives), or ``None``."""
+        """The image a run made, as MCP image content: a result, or the value
+        code ended in, naming an image file in pythontk's temp root (where a
+        capture writes, and no asset of a person's lives), or ``None``."""
         from pythontk.file_utils._file_utils import FileUtils
         from pythontk.file_utils.temp_artifacts import TempArtifacts
 
         path = outcome.result
+        if isinstance(path, dict):  # PythonConsole.run's
+            path = path.get("value")
         if not outcome.ok or not isinstance(path, str):
             return None
         mime = cls.IMAGE_TYPES.get(os.path.splitext(path)[1].lower())

@@ -1,7 +1,7 @@
 # !/usr/bin/python
 # coding=utf-8
 from difflib import SequenceMatcher
-from typing import List, Dict, Any, Optional, Callable, Union
+from typing import List, Dict, Any, Optional, Callable, Hashable, Sequence, Tuple, Union
 
 from .hierarchy_path import HierarchyPath
 from .hierarchy_indexer import HierarchyIndexer
@@ -119,6 +119,62 @@ class HierarchyMatching:
                     matches[source_item] = target_matches
 
         return matches
+
+    @staticmethod
+    def pair_by_tail(
+        before: Sequence[str], after: Sequence[str], path_separator: str = "|"
+    ) -> List[Tuple[int, int]]:
+        """Which of *after* each of *before* is, one to one: the one of its whole path, else the
+        one the most of whose end is its own and no other's.
+
+        For the same things under another parent, or read by another application, into a
+        namespace or beside their originals: of ends as long, one written alike goes first, then
+        one alike but for its namespaces, then but for its copy numbers (``.001``) too.
+
+        Args:
+            before: Paths. A leading separator makes no difference.
+            after: The paths to find them among.
+            path_separator: Character separating path components
+
+        Returns:
+            ``(place in before, place in after)`` of each pair, in order. A path that nothing, or
+            more than one thing, answers to is in none; of paths written alike as many times on
+            both sides, each is the next one's.
+        """
+        written = [
+            {i: tuple(p for p in path.split(path_separator) if p) for i, path in enumerate(paths)}
+            for paths in (before, after)
+        ]
+        spellings = [written]
+        for clean in (HierarchyPath.clean_namespace, HierarchyPath.clean_copy_number):
+            cleaned = [{i: tuple(map(clean, parts)) for i, parts in side.items()} for side in spellings[-1]]
+            if cleaned != spellings[-1]:
+                spellings.append(cleaned)
+        pairs = []
+
+        def settle(count: Optional[int]) -> None:
+            for sides in spellings:
+                tails: List[Dict[Hashable, List[int]]] = [{}, {}]
+                for side, held in zip(sides, tails):
+                    for i, parts in side.items():
+                        if parts and (count is None or len(parts) >= count):
+                            held.setdefault(parts if count is None else parts[-count:], []).append(i)
+                in_order = count is None and sides is written
+                for tail, mine in tails[0].items():
+                    theirs = tails[1].get(tail, ())
+                    if len(mine) == len(theirs) and (in_order or len(mine) == 1):
+                        for one, other in zip(mine, theirs):
+                            pairs.append((one, other))
+                            for spelled in spellings:
+                                del spelled[0][one], spelled[1][other]
+
+        settle(None)
+        deepest = max((len(parts) for side in written for parts in side.values()), default=0)
+        for count in range(deepest, 0, -1):
+            if not all(written):
+                break
+            settle(count)
+        return sorted(pairs)
 
     @staticmethod
     def fuzzy_name_match(

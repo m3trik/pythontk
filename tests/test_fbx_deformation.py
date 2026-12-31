@@ -207,7 +207,7 @@ class StateDeformation(unittest.TestCase):
         self.assertEqual(sorted(report["still"]), ["gone", "other", "skinned"])
         self.assertIn("skin", report["still"]["skinned"])
         self.assertIn("81 points of it and the scene 40", report["still"]["other"])
-        self.assertIn("no mesh of that name", report["still"]["gone"])
+        self.assertIn("does not hold it", report["still"]["gone"])
         report = FbxMedia.state_deformation(self.path, {"other": turned, "twin": self.sampled(self.lifted)})
         self.assertIn("a pose the scene does not", report["still"]["other"])
         self.assertIn("twin", report["still"])

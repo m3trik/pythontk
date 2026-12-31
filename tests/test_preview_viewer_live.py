@@ -40,7 +40,7 @@ import unittest.mock
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import pythontk as ptk  # noqa: E402
-from conftest import browser_runtime_available, serve_cdn_from_cache  # noqa: E402
+from conftest import browser_runtime_available, live_browser, point_gltf, serve_cdn_from_cache  # noqa: E402
 
 #: A 1x1 white PNG, a texture the page's loader decodes.
 _PNG_PIXEL = (
@@ -2350,6 +2350,7 @@ class TestPreviewViewerLive(unittest.TestCase):
                     copies.append({"map": name, "objects": objects})
                 record = edit.gltf["extras"][ptk.SceneRecords.LIGHTMAPS.key]
                 record["probe"]["highlights"] = copies
+                point_gltf(edit.gltf)
                 edit.dirty = True
         return path
 
@@ -2489,8 +2490,9 @@ class TestPreviewViewerLive(unittest.TestCase):
             )
         # The records a fixture states in the root extras ride the
         # data_export node, as a delivered GLB holds them (glb_dump): the
-        # root is a past version's place, which the page refuses.
-        json_bytes = json.dumps(ptk.SceneRecords.glb_dump(gltf)).encode("utf-8")
+        # root is a past version's place, which the page refuses. Each points at
+        # the fixture's nodes by the ids they carry, as an export's do.
+        json_bytes = json.dumps(ptk.SceneRecords.glb_dump(point_gltf(gltf))).encode("utf-8")
         json_bytes += b" " * ((4 - len(json_bytes) % 4) % 4)
         blob += b"\0" * ((4 - len(blob) % 4) % 4)
         total = 12 + 8 + len(json_bytes) + 8 + len(blob)
@@ -2751,7 +2753,6 @@ class TestPreviewViewerLive(unittest.TestCase):
         the same ``window.__probe`` handle, so the wait below is unchanged.
         """
         from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
-        from playwright.sync_api import sync_playwright
 
         # port=0: the default is the production port, and a real preview tab
         # the user has open would poll this test server.
@@ -2766,15 +2767,7 @@ class TestPreviewViewerLive(unittest.TestCase):
             server.publish(glb)
         console = []
         try:
-            with sync_playwright() as p:
-                browser = p.chromium.launch(
-                    channel="msedge",
-                    headless=True,
-                    # Software WebGL: with no GPU in a test runner the renderer
-                    # never initializes and every assertion below would read as
-                    # a viewer bug rather than a missing device.
-                    args=["--enable-unsafe-swiftshader"],
-                )
+            with live_browser() as browser:
                 page = browser.new_page(has_touch=touch)
                 serve_cdn_from_cache(page)
                 if init:
@@ -2817,7 +2810,6 @@ class TestPreviewViewerLive(unittest.TestCase):
                 found = page.evaluate("() => window.__probe")
                 if extra:
                     found.update(extra)
-                browser.close()
         finally:
             server.stop()
         found["console_errors"] = console
@@ -3036,19 +3028,13 @@ class TestPreviewViewerLive(unittest.TestCase):
         fetched the asset while the script was still held."""
         import time
 
-        from playwright.sync_api import sync_playwright
 
         server = ptk.PreviewServer(viewer=True, title="live-test", port=0).start()
         server.add_script("probe", self.probe)
         server.publish(self._animated_glb())
         held, asked = [], []
         try:
-            with sync_playwright() as p:
-                browser = p.chromium.launch(
-                    channel="msedge",
-                    headless=True,
-                    args=["--enable-unsafe-swiftshader"],
-                )
+            with live_browser() as browser:
                 page = browser.new_page()
                 serve_cdn_from_cache(page)
                 page.route("**/scripts/probe.js", lambda route: held.append(route))
@@ -3070,7 +3056,6 @@ class TestPreviewViewerLive(unittest.TestCase):
                     timeout=180_000,
                 )
                 found = page.evaluate("() => window.__probe") or {}
-                browser.close()
         finally:
             server.stop()
 
@@ -3090,7 +3075,6 @@ class TestPreviewViewerLive(unittest.TestCase):
         records what stopped it and says that; the CDN is named when its own
         modules are what failed, or when nothing was recorded at all -- a
         blocked fetch that never answers raises nothing."""
-        from playwright.sync_api import sync_playwright
 
         no_webgl = (
             "const made = HTMLCanvasElement.prototype.getContext;"
@@ -3122,12 +3106,7 @@ class TestPreviewViewerLive(unittest.TestCase):
         server = ptk.PreviewServer(viewer=True, title="live-test", port=0).start()
         said = {}
         try:
-            with sync_playwright() as p:
-                browser = p.chromium.launch(
-                    channel="msedge",
-                    headless=True,
-                    args=["--enable-unsafe-swiftshader"],
-                )
+            with live_browser() as browser:
                 pages = {}
                 for name, case in cases.items():
                     page = browser.new_context().new_page()
@@ -3149,7 +3128,6 @@ class TestPreviewViewerLive(unittest.TestCase):
                     said[name] = page.eval_on_selector(
                         "#status", "el => el.textContent"
                     )
-                browser.close()
         finally:
             server.stop()
 
@@ -3176,7 +3154,6 @@ class TestPreviewViewerLive(unittest.TestCase):
         good, no `devicechange` could cure it, and the hint named two things to
         start, neither of them missing. The page now sees the runtime change
         under it and names the one cure: restart the browser."""
-        from playwright.sync_api import sync_playwright
 
         # The stale XR service: no device, whatever the registry says.
         no_device = (
@@ -3197,12 +3174,7 @@ class TestPreviewViewerLive(unittest.TestCase):
         ):
             server.start()
             try:
-                with sync_playwright() as p:
-                    browser = p.chromium.launch(
-                        channel="msedge",
-                        headless=True,
-                        args=["--enable-unsafe-swiftshader"],
-                    )
+                with live_browser() as browser:
                     page = browser.new_page()
                     serve_cdn_from_cache(page)
                     page.add_init_script(no_device)
@@ -3226,7 +3198,6 @@ class TestPreviewViewerLive(unittest.TestCase):
                         f"() => !{hint}.includes('VirtualDesktopXR')", timeout=30_000
                     )
                     back = page.evaluate(f"() => {hint}")
-                    browser.close()
             finally:
                 server.stop()
 
@@ -3325,17 +3296,11 @@ class TestPreviewViewerLive(unittest.TestCase):
         the hint says so, and on the way out the device check takes the line
         back (it once kept "Starting session…", and the EXIT VR press re-armed
         the entry time-out)."""
-        from playwright.sync_api import sync_playwright
 
         hint = "document.getElementById('hint').textContent"
         server = ptk.PreviewServer(viewer=True, title="live-test", port=0).start()
         try:
-            with sync_playwright() as p:
-                browser = p.chromium.launch(
-                    channel="msedge",
-                    headless=True,
-                    args=["--enable-unsafe-swiftshader"],
-                )
+            with live_browser() as browser:
                 page = browser.new_page()
                 serve_cdn_from_cache(page)
                 page.add_init_script(self.FAKE_XR)
@@ -3347,7 +3312,6 @@ class TestPreviewViewerLive(unittest.TestCase):
                 page.click("#VRButton")  # EXIT VR
                 page.wait_for_function(f"() => {hint}.startsWith('Headset detected')", timeout=30_000)
                 left = page.evaluate(self.XR_STATE)
-                browser.close()
         finally:
             server.stop()
 
@@ -3366,7 +3330,6 @@ class TestPreviewViewerLive(unittest.TestCase):
         headset's GPU -- presses Enter VR again itself, once, while the click
         still counts as a gesture; without one it asks for the press, and a
         failure no GPU move explains is named, not retried."""
-        from playwright.sync_api import sync_playwright
 
         hint = "document.getElementById('hint').textContent"
         settled = (
@@ -3383,12 +3346,7 @@ class TestPreviewViewerLive(unittest.TestCase):
         server = ptk.PreviewServer(viewer=True, title="live-test", port=0).start()
         found = {}
         try:
-            with sync_playwright() as p:
-                browser = p.chromium.launch(
-                    channel="msedge",
-                    headless=True,
-                    args=["--enable-unsafe-swiftshader"],
-                )
+            with live_browser() as browser:
                 for press, (flags, click) in cases.items():
                     page = browser.new_context().new_page()
                     serve_cdn_from_cache(page)
@@ -3403,7 +3361,6 @@ class TestPreviewViewerLive(unittest.TestCase):
                     page.wait_for_function(settled, timeout=30_000)
                     page.wait_for_timeout(1000)  # no further retry follows
                     found[press] = page.evaluate(self.XR_STATE)
-                browser.close()
         finally:
             server.stop()
 
@@ -3732,6 +3689,7 @@ class TestPreviewViewerLive(unittest.TestCase):
             record = edit.gltf["extras"][ptk.SceneRecords.LIGHTMAPS.key]
             copy = {"map": "a_Lightmap.exr", "objects": [{"name": "prop", "hierarchy": ["prop"]}]}
             record["probe"] = {"map": "a_Lightmap.exr", "position": [0.0, 0.0, 0.0], "highlights": [copy]}
+            point_gltf(edit.gltf)
             edit.dirty = True
         found, meshes = self._meshes(path)
         self.assertTrue(meshes["A"]["map"])
@@ -3758,20 +3716,20 @@ class TestPreviewViewerLive(unittest.TestCase):
         clamp = 1001  # THREE.ClampToEdgeWrapping
         self.assertEqual((a["wrap"], b["wrap"]), ([clamp, clamp], [clamp, clamp]))
 
-    def test_an_object_nothing_tells_apart_is_left_unlit_and_said(self):
-        """Two nodes share the entry's name and nothing tells them apart: the
-        page binds neither -- a guess puts one object's lighting on another --
-        and says so by name. Added: 2026-11-07"""
-        found, _meshes = self._meshes(
-            self._baked_room_glb([("BODY", [0], "room_Lightmap.exr"), ("BODY", [1], None)])
-        )
+    def test_an_object_is_lit_by_the_id_it_carries_and_no_name(self):
+        """Two nodes of the entry's name: the one that carries its id is lit. Where
+        none does, neither is -- a guess puts one object's lighting on another --
+        and the page says so with the cure. Added: 2026-12-29"""
+        path = self._baked_room_glb([("BODY", [0], "room_Lightmap.exr"), ("BODY", [1], None)])
+        self.assertEqual(self._meshes(path)[0]["lightmapped"], 1)
+        with ptk.MeshConvert.open_glb(path) as edit:
+            for node in edit.gltf["nodes"]:
+                (node.get("extras") or {}).pop(ptk.SceneRecords.OBJECT_ID, None)
+            edit.dirty = True
+        found, _meshes = self._meshes(path)
         self.assertEqual(found["lightmapped"], 0)
-        issues = {i["text"]: i.get("names") for i in found["specs"]["issues"]}
-        self.assertEqual(
-            issues.get("1 baked object left unlit: nothing tells it apart from a namesake"),
-            ["BODY"],
-            issues,
-        )
+        issues = [i["text"] for i in found["specs"]["issues"]]
+        self.assertIn(ptk.SceneRecords.unmet(ptk.SceneRecords.LIGHTMAPS, ["BODY"]), issues)
 
     def test_a_file_two_views_hold_is_left_unread_and_said(self):
         """A map two bufferViews hold -- names that fold alike -- is held by
@@ -3798,57 +3756,29 @@ class TestPreviewViewerLive(unittest.TestCase):
                 any("2 bufferViews hold room_Lightmap.exr" in p for p in ptk.MeshConvert._lightmaps.media_findings(edit.gltf)[0])
             )
 
-    def test_the_page_resolves_the_record_as_the_build_does(self):
-        """``kernel/resolve.js`` and ``_Media.resolve_entries``
-        are the one rule in two languages, held to the same answers: exact
-        before leaf, namespaces tolerated, same-named objects told apart by
-        hierarchy, a stale same-named entry absent, a tie ambiguous.
-        Added: 2026-11-07"""
-        json_doc = {
-            "nodes": [
-                {"name": "GRP", "children": [1, 2]},
-                {"name": "MACHINE_A", "children": [3]},
-                {"name": "MACHINE_B", "children": [4]},
-                {"name": "BODY", "mesh": 0},
-                {"name": "BODY", "mesh": 0},
-                {"name": "NS:prop", "mesh": 0},
-                {"name": "room", "mesh": 0},
-                {"name": "NS_A:room", "mesh": 0},
-                {"name": "twin", "mesh": 0},
-                {"name": "twin", "mesh": 0},
-            ]
-        }
-        entries = [
-            {"name": "BODY", "hierarchy": ["GRP", "MACHINE_A", "BODY"]},
-            {"name": "BODY", "hierarchy": ["GRP", "MACHINE_B", "BODY"]},
-            {"name": "BODY", "hierarchy": ["OLD", "BODY"]},
-            {"name": "prop", "hierarchy": []},
-            {"name": "room", "hierarchy": []},
-            {"name": "twin", "hierarchy": []},
-            {"name": "gone"},
-            {"name": ""},
-        ]
-        lm = ptk.MeshConvert._media
-        by_name, leaves, _users, lineage = lm.node_index(json_doc)
-        index = {id(n): i for i, n in enumerate(json_doc["nodes"])}
-        expected = [
-            {
-                "nodes": [index[id(n)] for n in nodes] if nodes else None,
-                "status": status,
-            }
-            for nodes, status, _found in lm.resolve_entries(
-                entries, by_name, leaves, lineage
-            )
-        ]
+    def test_the_page_finds_what_a_record_points_at_as_the_build_does(self):
+        """``kernel/extras.js``'s ``nodesOf`` and ``RecordIds.find`` are the one
+        rule in two languages, held to the same cases (``Conformance``), and so
+        are the media join and the records a file holds. Added: 2026-11-07"""
+        cases = ptk.Conformance.cases("record_ids")["cases"]
+        asked = []  # each case as the glTF of its objects, and what it asks of them
+        for case in cases:
+            objects = case["input"]["objects"]
+            nodes = [{"extras": {ptk.SceneRecords.OBJECT_ID: held["id"]}} for held in objects]
+            for index, held in enumerate(objects):
+                if held["parent"] is not None:
+                    nodes[held["parent"]].setdefault("children", []).append(index)
+            asked.append([{"nodes": nodes}, case["input"]["asks"]])
+        expected = [case["expected"] for case in cases]
 
         def resolve(_server, page):
             return {
                 "resolved": page.evaluate(
-                    """async ([doc, entries]) => {
-                      const m = await import(new URL('kernel/resolve.js', document.baseURI).href);
-                      return m.resolveEntries(doc, entries).map((r) => ({ nodes: r.nodes, status: r.status }));
+                    """async (asked) => {
+                      const m = await import(new URL('kernel/extras.js', document.baseURI).href);
+                      return asked.map(([doc, asks]) => asks.map((ask) => m.nodesOf(doc, ask.id, ask.beside)));
                     }""",
-                    [json_doc, entries],
+                    asked,
                 )
             }
 
@@ -3998,10 +3928,6 @@ class TestPreviewViewerLive(unittest.TestCase):
         # holding neither (GlbMedia.view).
         self.assertEqual(found["media"], expected_media)
         self.assertEqual(expected_media, [None, 2, None, None, 4])
-        self.assertEqual(
-            [r["status"] for r in expected],
-            ["exact", "exact", "absent", "leaf", "exact", "ambiguous", "absent", "absent"],
-        )
 
     def test_a_copy_is_read_by_the_nodes_it_names_alone(self):
         """A highlight copy names NODES: of two baked objects wearing one
@@ -4024,10 +3950,11 @@ class TestPreviewViewerLive(unittest.TestCase):
         )
 
         def twin(gltf):
-            gltf["nodes"].append({"name": "twin", "mesh": 0})
+            held = ptk.SceneRecords.OBJECT_ID
+            gltf["nodes"].append({"name": "twin", "mesh": 0, "extras": {held: "aa.9"}})
             gltf["scenes"][0]["nodes"].append(len(gltf["nodes"]) - 1)
             record = gltf["extras"][ptk.SceneRecords.LIGHTMAPS.key]
-            record["objects"].append(dict(record["objects"][0], name="twin", hierarchy=[]))
+            record["objects"].append(dict(record["objects"][0], name="twin", name_id="aa.9", hierarchy=[]))
 
         def look(_server, page):
             return {
@@ -5835,10 +5762,9 @@ class TestPreviewViewerLive(unittest.TestCase):
                 {"name": "UNTOUCHED", "mesh": 0},
                 {"name": "data_export"},
                 {"name": "FADER_GEO", "mesh": 0},
-                # A SECOND node of the same name. glTF does not require unique
-                # names and production scenes do not have them (the assembly
-                # this was written against ships two `prop533`), so a reader
-                # that takes the first match fades one and leaves the other.
+                # A SECOND node of the same id, given below: another place of
+                # one instance, so a reader that takes the first match fades one
+                # and leaves the other.
                 {"name": "FADER", "children": [5]},
                 {"name": "FADER_GEO_TWIN", "mesh": 0},
             ],
@@ -5883,7 +5809,9 @@ class TestPreviewViewerLive(unittest.TestCase):
                 }
             }
         }
-        path = self._write(gltf)
+        path = self._rewire(
+            self._write(gltf), lambda held: held["nodes"][4].update(extras=dict(held["nodes"][0]["extras"]))
+        )
         # The real post-conversion chain, in its real order, over the record's
         # curves: the gate, then the fade, then the manifest. What the page
         # loads is what the exporter ships.
@@ -6283,7 +6211,7 @@ export default function probe(viewer) {
                     "            const c = card.material.color;\n"
                     "            return { visible: card.visible, colour: [c.r, c.g, c.b], pixels: card.scale.x / span * size };\n"
                     "          })(),\n"
-                    "          cards: (() => { let n = 0; viewer.scene.traverse((o) => { if (o.isSprite && o.name.endsWith(' glow')) n += 1; }); return n; })(),\n",
+                    "          cards: (() => { let n = 0; viewer.scene.traverse((o) => { if (o.name.endsWith(' glow')) n += 1; }); return n; })(),\n",
                 )
             )
         s = "step"
@@ -6323,6 +6251,173 @@ export default function probe(viewer) {
             self.assertAlmostEqual(got, value, places=3)
         self.assertGreaterEqual(lit["pixels"], 8 - 0.01, "never under MIN_PIXELS across")
 
+    def test_a_lens_colored_by_its_map_glows_in_the_hue_of_its_own_part_of_it(self):
+        """A lens whose color is its image's wore a white card over its red; and one
+        image shared by a red and a green light gave both the two colors' mean.
+        The image is one no canvas can draw, as a KTX2 delivery's are.
+        Fixed: 2026-12-25 (kernel/indicators.js ``hueOf``)"""
+        probe = """async ([key, record]) => {
+          const { scene, renderer, camera, THREE } = window.__api;
+          const ind = await import(new URL('kernel/indicators.js', document.baseURI).href);
+          // Four columns: red, black, green, black.
+          const columns = [[255, 0, 0, 255], [0, 0, 0, 255], [0, 255, 0, 255], [0, 0, 0, 255]];
+          const pixels = new Uint8Array(Array.from({ length: 64 * 64 }, (_, i) => columns[Math.floor((i % 64) / 16)]).flat());
+          const map = new THREE.DataTexture(pixels, 64, 64);
+          map.colorSpace = THREE.SRGBColorSpace;
+          map.needsUpdate = true;
+          // Two lenses of one mesh, a meter apart, each over its own half of the image.
+          const lens = (x, from) => {
+            const quad = new THREE.PlaneGeometry(0.1, 0.1).translate(x, 0, 0).toNonIndexed();
+            const uv = quad.attributes.uv;
+            for (let i = 0; i < uv.count; i += 1) uv.setX(i, from + 0.5 * uv.getX(i));
+            return quad;
+          };
+          const [one, other] = [lens(-0.5, 0), lens(0.5, 0.5)];
+          const both = new THREE.BufferGeometry();
+          for (const [name, size] of [['position', 3], ['uv', 2]]) {
+            both.setAttribute(name, new THREE.Float32BufferAttribute([...one.attributes[name].array, ...other.attributes[name].array], size));
+          }
+          const light = new THREE.Mesh(both, new THREE.MeshStandardMaterial({ name: 'Lamp', color: 0x000000, emissive: 0xffffff, emissiveMap: map }));
+          light.name = 'Light';
+          const group = new THREE.Group();
+          group.add(light);
+          scene.add(group);
+          const json = { scenes: [{ nodes: [0] }], nodes: [{ name: 'data_export', extras: { [key]: JSON.stringify(record) } }] };
+          ind.setupIndicators([{ gltf: { scene: group, parser: { json } } }], scene);
+          renderer.render(scene, camera);
+          const cards = scene.children.filter((node) => node.name === 'Light glow').sort((a, b) => a.position.x - b.position.x);
+          const hues = [...cards.map((card) => card.material.color), ind.hueOf(null)].map((c) => [c.r, c.g, c.b]);
+          ind.clearIndicators();
+          group.removeFromParent();
+          return hues;
+        }"""
+        states = [{"name": "on", "tint": [1.0, 1.0, 1.0], "weight": 1.0}]
+        record = ptk.MeshConvert.build_visibility_tracks(
+            [], [{"material": "Lamp", "emission_color": [1.0, 1.0, 1.0], "emission_strength": 1.0, "tint": [1.0, 1.0, 1.0], "states": states}]
+        )
+        hues = self._load(
+            self._camera_only_glb(),
+            then=lambda _server, page: {"hues": page.evaluate(probe, [ptk.SceneRecords.VISIBILITY.key, record])},
+        )["hues"]
+        for got, want in zip(sum(hues, []), [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 1.0]):
+            self.assertAlmostEqual(got, want, places=2)
+
+    #: Draws one lit light at the origin of the page's own scene, set in a dark
+    #: panel facing -z, for each view ``[shape, turn, distance, wall]``: a
+    #: ``lens`` 8 mm across and 3 mm thick, its face the panel's, or a ``ball``
+    #: half sunk in it; seen *turn* degrees round it, *distance* away; *wall* a
+    #: case standing 10 mm out over one half (-x, the eye's right). Per view, the
+    #: share of the pixels within 0.7 of its card's radius (its rim is faint) that
+    #: its glow changes, each half of it, and how many it changes over the wall.
+    FLUSH_LIGHT_JS = """async ([key, record, views]) => {
+      const { scene, renderer, model, THREE } = window.__api;
+      const ind = await import(new URL('kernel/indicators.js', document.baseURI).href);
+      if (model) model.visible = false;
+      const SIZE = 320;
+      const target = new THREE.WebGLRenderTarget(SIZE, SIZE);
+      const flat = (grey) => new THREE.MeshBasicMaterial({ color: new THREE.Color().setScalar(grey) });
+      const draw = (camera) => {
+        const kept = renderer.getRenderTarget();
+        renderer.setRenderTarget(target);
+        renderer.render(scene, camera);
+        const pixels = new Uint8Array(SIZE * SIZE * 4);
+        renderer.readRenderTargetPixels(target, 0, 0, SIZE, SIZE, pixels);
+        renderer.setRenderTarget(kept);
+        return pixels;
+      };
+      const differ = (one, other) => Array.from({ length: SIZE * SIZE }, (_, i) =>
+        Math.abs(one[i * 4] - other[i * 4]) + Math.abs(one[i * 4 + 1] - other[i * 4 + 1]) + Math.abs(one[i * 4 + 2] - other[i * 4 + 2]) > 4);
+      const shown = (shape, turn, distance, walled) => {
+        const group = new THREE.Group();
+        const sunk = shape === 'ball' ? 0 : 0.0015;
+        const geometry = shape === 'ball' ? new THREE.SphereGeometry(0.004, 24, 16)
+          : new THREE.CylinderGeometry(0.004, 0.004, 0.003, 24).rotateX(Math.PI / 2);
+        const light = new THREE.Mesh(geometry, new THREE.MeshStandardMaterial({
+          name: 'Lamp', color: 0x000000, emissive: new THREE.Color().setRGB(0, 0.5, 0),
+        }));
+        light.name = 'Light';
+        light.material.visible = shape !== 'ball';  // the ball would hide its card's middle: the card alone
+        const panel = new THREE.Mesh(new THREE.PlaneGeometry(2, 2).rotateY(Math.PI), flat(0.05));
+        panel.position.z = -sunk;
+        const wall = new THREE.Mesh(new THREE.BoxGeometry(0.02, 0.05, 0.01), flat(0.2));
+        wall.position.set(-0.01, 0, -sunk - 0.005);
+        wall.visible = false;
+        group.add(light, panel, wall);
+        scene.add(group);
+        const camera = new THREE.PerspectiveCamera(10, 1, 0.05, 100);
+        const a = (turn * Math.PI) / 180;
+        camera.position.set(-Math.sin(a) * distance, 0, -Math.cos(a) * distance);
+        camera.lookAt(0, 0, 0);
+        camera.updateMatrixWorld();
+        const open = draw(camera);
+        wall.visible = walled;
+        const plain = draw(camera);
+        const hidden = differ(plain, open);
+        const json = { scenes: [{ nodes: [0] }], nodes: [{ name: 'data_export', extras: { [key]: JSON.stringify(record) } }] };
+        ind.setupIndicators([{ gltf: { scene: group, parser: { json } } }], scene);
+        const glow = differ(draw(camera), plain);
+        const card = scene.getObjectByName('Light glow');
+        const reach = (0.7 * card.scale.x / 2) / (2 * Math.tan(a10) * distance) * SIZE;
+        ind.clearIndicators();
+        group.removeFromParent();
+        const seen = { left: 0, right: 0, wall: 0, disc: 0 };
+        const all = { left: 0, right: 0 };
+        for (let i = 0; i < SIZE * SIZE; i += 1) {
+          if (glow[i] && hidden[i]) seen.wall += 1;
+          const x = (i % SIZE) + 0.5 - SIZE / 2;
+          const y = Math.floor(i / SIZE) + 0.5 - SIZE / 2;
+          if (x * x + y * y > reach * reach) continue;
+          const half = x < 0 ? 'left' : 'right';
+          all[half] += 1;
+          if (glow[i]) seen[half] += 1;
+        }
+        return { left: seen.left / all.left, right: seen.right / all.right, wall: seen.wall, pixels: all.left + all.right };
+      };
+      const a10 = (5 * Math.PI) / 180;
+      const found = views.map((view) => shown(...view));
+      target.dispose();
+      if (model) model.visible = true;
+      return found;
+    }"""
+
+    def test_a_flat_lights_glow_is_whole_over_the_panel_it_sits_flush_in(self):
+        """The course's door-open indicator, a lens flush in the door's panel,
+        showed its glow on one side alone, 23 degrees off the panel: its card
+        faced the eye at the lens's centre, so its far half sank behind the
+        panel, and seen square on, all of it. A flat light's is whole from
+        anywhere, near or far, and what stands before the light still hides
+        it; a round light, which has no face to lay it on, keeps the card it
+        had. Fixed: 2026-12-23 (kernel/indicators.js)"""
+        states = [{"name": "on", "tint": [0.0, 1.0, 0.0], "weight": 0.5}]
+        record = ptk.MeshConvert.build_visibility_tracks(
+            [], [{"material": "Lamp", "emission_color": [1.0, 1.0, 1.0], "emission_strength": 1.0, "tint": [1.0, 1.0, 1.0], "states": states}]
+        )
+        views = [
+            ["lens", 0, 0.32, False],
+            ["lens", 23, 0.32, False],
+            ["lens", -60, 0.32, False],
+            ["lens", 23, 4, False],  # drawn at its least size, a few dozen pixels
+            ["lens", 23, 0.32, True],  # from over the wall, then from beside it
+            ["lens", -23, 0.32, True],
+            ["ball", 23, 0.32, False],
+        ]
+        found = self._load(
+            self._camera_only_glb(),
+            then=lambda _server, page: {
+                "views": page.evaluate(self.FLUSH_LIGHT_JS, [ptk.SceneRecords.VISIBILITY.key, record, views])
+            },
+        )
+        *whole, over, beside, ball = found["views"]
+        for view, seen in zip(views, whole):
+            with self.subTest(turn=view[1], distance=view[2]):
+                self.assertGreater(seen["pixels"], 16, "premise: its disc in view")
+                self.assertGreaterEqual(min(seen["left"], seen["right"]), 0.9 if view[2] > 1 else 0.95, seen)
+        self.assertEqual(over["wall"], 0, "none of it over the wall standing before it")
+        self.assertGreater(beside["left"], 0.95, "from beside the wall, the half it leaves in view")
+        self.assertLess(beside["wall"], 128, "on the wall, at most the line where it meets the face, two pixels wide")
+        self.assertGreater(max(ball["left"], ball["right"]), 0.95, "a round light: the half before the panel")
+        self.assertLess(min(ball["left"], ball["right"]), 0.6, "and the half behind it hidden, as it was")
+
     def test_the_page_never_guesses_a_tie_of_names(self):
         """``kernel/start.js`` took the first node of the start name's leaf,
         and ``kernel/indicators.js`` every material of an indicator's leaf:
@@ -6337,12 +6432,7 @@ export default function probe(viewer) {
 
         names = ["user_pos", "a:cam", "b:cam", "c:solo", "twin", "twin"]
         queries = ["user_pos", "cam", "x:solo", "solo", "a:cam", "twin", "gone", ""]
-        by_name, leaf_index = {}, {}
-        for i, name in enumerate(names):
-            by_name.setdefault(name, []).append(i)
-        for name in by_name:
-            leaf_index.setdefault(name.rsplit(":", 1)[-1], []).append(name)
-        expected = [list(NodeNames.resolve(q, by_name, leaf_index)[:2]) for q in queries]
+        expected = [[found or None, status] for found, status, _tied in (NodeNames.resolve(q, names) for q in queries)]
         states = [
             {"name": "off", "tint": [1.0, 1.0, 1.0], "weight": 0.0},
             {"name": "on", "tint": [0.0, 1.0, 0.0], "weight": 1.0},
@@ -6489,8 +6579,8 @@ export default function probe(viewer) {
         self.assertAlmostEqual(samples[1.0]["faded"], 0.5, places=3)
         self.assertAlmostEqual(samples[2.0]["faded"], 1.0, places=3)
 
-    def test_every_node_of_that_name_fades_not_just_the_first(self):
-        """glTF names are not unique, and the gate already drives all matches.
+    def test_every_node_of_that_id_fades_not_just_the_first(self):
+        """Each place of an instance carries its id, and the gate already drives all of them.
 
         A fade that drove only the first would leave the twin at full alpha
         while its visibility gate switched -- which reads as the fade being
@@ -6691,7 +6781,6 @@ export default function probe(viewer) {
         own close beacon -- and none of it touches the owner's viewer state."""
         import time
 
-        from playwright.sync_api import sync_playwright
 
         server = ptk.PreviewServer(viewer=True, title="live-test", port=0).start()
         server.set_scripts(["snapshot"])
@@ -6702,16 +6791,10 @@ export default function probe(viewer) {
         origin = f"http://share.example.test:{port}"
         console = []
         try:
-            with sync_playwright() as p:
-                browser = p.chromium.launch(
-                    channel="msedge",
-                    headless=True,
-                    args=[
-                        "--enable-unsafe-swiftshader",
-                        "--host-resolver-rules=MAP share.example.test 127.0.0.1",
-                        f"--unsafely-treat-insecure-origin-as-secure={origin}",
-                    ],
-                )
+            with live_browser(
+                "--host-resolver-rules=MAP share.example.test 127.0.0.1",
+                f"--unsafely-treat-insecure-origin-as-secure={origin}",
+            ) as browser:
                 page = browser.new_page()
                 serve_cdn_from_cache(page)
                 page.on("pageerror", lambda e: console.append(f"[pageerror] {e}"))
@@ -6742,7 +6825,6 @@ export default function probe(viewer) {
                     time.sleep(0.1)
                 found["guests_closed"] = server.guest_count()
                 found["owner_viewer"] = server.has_viewer()
-                browser.close()
         finally:
             server.stop()
 
@@ -6768,7 +6850,6 @@ export default function probe(viewer) {
         import urllib.request
         import unittest.mock
 
-        from playwright.sync_api import sync_playwright
 
         loopback = {
             "label": "Loopback tunnel",
@@ -6797,12 +6878,7 @@ export default function probe(viewer) {
                 root = link[: link.index("/", len("http://"))] + "/"
                 with self.assertRaises(urllib.error.HTTPError) as outside:
                     urllib.request.urlopen(root, timeout=5)
-                with sync_playwright() as p:
-                    browser = p.chromium.launch(
-                        channel="msedge",
-                        headless=True,
-                        args=["--enable-unsafe-swiftshader"],
-                    )
+                with live_browser() as browser:
                     page = browser.new_page()
                     serve_cdn_from_cache(page)
                     page.on("pageerror", lambda e: console.append(f"[pageerror] {e}"))
@@ -6822,7 +6898,6 @@ export default function probe(viewer) {
                     while server.guest_count() and time.monotonic() < deadline:
                         time.sleep(0.1)
                     found["guests_closed"] = server.guest_count()
-                    browser.close()
         finally:
             server.stop()
 

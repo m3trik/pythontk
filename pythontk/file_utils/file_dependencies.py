@@ -19,6 +19,8 @@ such a record ends up needing the same four answers:
 * which names a new batch of outputs must not take, because something else
   still reads them (:meth:`FileDependencies.claims`, the input to
   :meth:`FileUtils.unique_path`);
+* which file a staged copy stands for while a write reads the copy
+  (:meth:`FileDependencies.standing_in`, :meth:`FileDependencies.stood_for`);
 * which files a batch's owners stopped reading, now that nothing reads them
   -- set aside, never deleted (:meth:`FileDependencies.remove_superseded`,
   :meth:`FileDependencies.set_aside`);
@@ -35,6 +37,7 @@ how a tree is searched, how a file is copied), so a DCC reads and writes its own
 records and hands the rules the data.
 """
 
+import contextlib
 import errno
 import fnmatch
 import os
@@ -96,6 +99,9 @@ class FileDependencies(LoggingMixin):
     SUPERSEDED_DAYS: float = 30
     #: Seconds within which a repeat set-aside skips re-sweeping the store.
     _SUPERSEDED_SWEEP_INTERVAL: float = 600.0
+    #: ``{copy: the file it stands for}`` now, each as the filesystem tells it
+    #: from another (:meth:`standing_in`).
+    _stand_ins: Dict[str, str] = {}
 
     #: Folder names a search for files by name never enters (:meth:`walk`),
     #: compared without case: sync-client caches, the OS's trash and volume
@@ -186,7 +192,8 @@ class FileDependencies(LoggingMixin):
         Parameters:
             folder: The folder the write lands in.
             stem: The name the write takes, without its ``_<k>`` or extension.
-            ext: The extension, with its dot.
+            ext: The extension, with its dot, and what stays before it behind
+                the number.
             claims: ``{lower-case file name: readers}``.
             wrote: Whether the host wrote a file, by its lower-case name.
 
@@ -213,6 +220,7 @@ class FileDependencies(LoggingMixin):
         refs: Iterable[Sequence[Any]],
         owners: Iterable[Any] = (),
         wrote: Optional[Callable[[str], bool]] = None,
+        last: str = "",
     ) -> str:
         """The path a write naming *file_name* in *folder* takes.
 
@@ -230,12 +238,16 @@ class FileDependencies(LoggingMixin):
             owners: The owners whose files this write replaces.
             wrote: Whether the host wrote a file, handed its lower-case name;
                 ``None``: nothing on disk is the host's own to replace.
+            last: The end of the name, less its extension, by which a reader
+                knows what the file is (``_horizon``): a number goes before it.
 
         Returns:
             The path, with forward slashes.
         """
         claims = FileDependencies.claims(refs)
         stem, ext = os.path.splitext(file_name)
+        if last and stem.endswith(last):
+            stem, ext = stem[: -len(last)], last + ext
         strangers = FileDependencies.strangers(
             folder, stem, ext, claims, wrote or (lambda _name: False)
         )
@@ -348,6 +360,39 @@ class FileDependencies(LoggingMixin):
             os.makedirs(folder, exist_ok=True)
             staged[path] = shutil.copy2(path, os.path.join(folder, f"{name}{ext}"))
         return staged
+
+    @classmethod
+    @contextlib.contextmanager
+    def standing_in(cls, copies: Mapping[str, str]) -> Iterator[None]:
+        """While it is open, :meth:`stood_for` answers each of *copies* with the
+        file it stands for.
+
+        For whoever points a scene at staged copies of its files for a write (an
+        optimized map, one renamed apart). What reads the scene meanwhile meets
+        the copies, and what it looks for beside a file, or remembers of one, is
+        beside the scene's own.
+
+        Parameters:
+            copies: ``{the copy: the file it stands for}``; that file may be a
+                copy itself.
+        """
+        before = cls._stand_ins
+        stood_for = {cls._stand_in_key(copy): cls.stood_for(path) for copy, path in copies.items()}
+        cls._stand_ins = {**before, **stood_for}
+        try:
+            yield
+        finally:
+            cls._stand_ins = before
+
+    @classmethod
+    def stood_for(cls, path: str) -> str:
+        """The scene's own file where *path* is a copy that stands in for it now
+        (:meth:`standing_in`); *path* itself otherwise."""
+        return cls._stand_ins.get(cls._stand_in_key(path), path) if path else path
+
+    @staticmethod
+    def _stand_in_key(path: str) -> str:
+        return os.path.normcase(os.path.abspath(path))
 
     @staticmethod
     def folder_apart(sources: Sequence[str], others: Sequence[str]) -> str:
@@ -1015,6 +1060,8 @@ class FileDependencies(LoggingMixin):
         shadowing each other) the first unplaced one goes anyway, and the names
         that order cannot serve are warned once.
         """
+        if not deps:
+            return order  # nothing of its own to shadow
         must_follow: Dict[str, set] = {key: set() for key in order}
         shadows: List[Tuple[str, str, str]] = []  # (name, own folder, shadow)
         # Each folder listed once, its names case-folded: a hit is then stated
@@ -1338,6 +1385,9 @@ class FileDependencies(LoggingMixin):
                     hit = match.group(1) if regex.groups else match.group(0)
                     found.add(hit.decode("utf-8", "replace"))
         return found
+
+    #: The package that reads a zstd file where Python has no decoder of its own (before 3.14).
+    ZSTD_PACKAGE = "zstandard"
 
     @staticmethod
     def open_decompressed(path: str) -> Optional[BinaryIO]:

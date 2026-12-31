@@ -569,8 +569,69 @@ class PartDeviationTest(unittest.TestCase):
             LodChain.check_goals([50, 25, 12.5], "percent", 2, part_deviation=[4, 8])
 
 
+class PartThinningTest(unittest.TestCase):
+    """``part_thinning``: how much of its silhouette any part may lose before it is made again on its own. A goal
+    carries it fourth where one is stated, so a caller that states none reads the three it always did."""
+
+    def test_one_part_thinning_or_one_per_level(self):
+        self.assertEqual(
+            LodChain.goals(40000, [50, 25], deviation=1, part_deviation=8, part_thinning=[25, 100]),
+            [(20000, 1.0, 8.0, 25.0), (10000, 1.0, 8.0, 100.0)],
+        )
+        self.assertEqual(
+            LodChain.goals(4000, LodChain.LIGHTEST, deviation=[0.5, 2], part_thinning=25),
+            [(None, 0.5, None, 25.0), (None, 2.0, None, 25.0)],
+        )
+        self.assertEqual(LodChain.goals(40000, [50], deviation=1), [(20000, 1.0, None)])
+
+    def test_a_level_keeps_the_part_thinning_stated_for_its_target(self):
+        self.assertEqual(
+            LodChain.goals(3000, [5000, 1000], unit="triangles", deviation=2, part_thinning=[10, 25]),
+            [(1000, 2.0, None, 25.0)],
+        )
+
+    def test_what_it_takes(self):
+        self.assertIsNone(LodChain.check_part_thinning(None))
+        for values in ([0], [101], ["wide"], [25] * LodChain.MAX_LEVELS):
+            with self.assertRaises(ValueError, msg=values):
+                LodChain.check_part_thinning(values)
+        with self.assertRaisesRegex(ValueError, "2 part thinnings for 3 levels"):
+            LodChain.check_goals([50, 25, 12.5], part_thinning=[25, 50])
+
+    def test_the_lowest_levels_holds_the_added_ones(self):
+        self.assertEqual(LodChain.goals_to_add([8000, 4000], 1, part_thinning=[25, 100])["part_thinning"], 100.0)
+        self.assertNotIn("part_thinning", LodChain.goals_to_add([8000, 4000], 1))
+        self.assertEqual(
+            LodChain.goals_to_add([8000, 4000], 1, part_thinning=LodChain.BY_SIGHT)["part_thinning"], LodChain.BY_SIGHT
+        )
+
+    def test_by_sight_each_level_may_lose_twice_what_the_one_above_may(self):
+        """A level is shown at about half the size of the one above: the same loss covers half the pixels."""
+        self.assertEqual(LodChain.thinnings(4), [25.0, 50.0, 75.0, 75.0])
+        goals = LodChain.goals(40000, [50, 25], deviation=1, part_thinning=LodChain.BY_SIGHT)
+        self.assertEqual([goal[3] for goal in goals], [LodChain.BY_SIGHT] * 2, "its number tells, once it stands")
+
+    def test_a_field_of_its_own(self):
+        rules = LodChain.typed_rules()
+        fields = {"targets": "50%, 25%", "deviation": "1", "part_deviation": "8"}
+        self.assertEqual(rules.problems({**fields, "part_thinning": "25, 100"}), {})
+        self.assertEqual(list(rules.problems({**fields, "part_thinning": "25, 50, 100"})), ["part_thinning"])
+        self.assertEqual(LodChain.typed_goals("50%", "1", "", "25")["part_thinning"], [25.0])
+        self.assertEqual(LodChain.typed_goals("50%", "1", "", "")["part_thinning"], LodChain.BY_SIGHT)
+        self.assertNotIn("part_thinning", LodChain.typed_goals("50%", "1", ""))
+
+    def test_the_finish_is_told_it(self):
+        told = []
+        LodChain.descend(
+            "chair", 20000, LodChain.goals(20000, [5000], unit="triangles", part_thinning=25),
+            make=lambda index, count: count, measure=lambda level: (level, 0.1), discard=lambda level: None,
+            finish=lambda *args: told.append(args),
+        )  # fmt: skip
+        self.assertEqual(told, [(5000, 1, 2.0, None, 25.0)])
+
+
 class TypedFormTest(unittest.TestCase):
-    """``typed_rules`` and ``typed_goals``: a LOD request as three fields
+    """``typed_rules`` and ``typed_goals``: a LOD request as its fields
     hold it (Targets, Mesh Deviation, Part Deviation), each checked alone
     and against the others, blaming the field that is out of step."""
 
@@ -943,7 +1004,7 @@ class DescendFinishTest(unittest.TestCase):
         self.assertEqual(self.discarded, [1000])
         self.assertEqual(
             self.said,
-            ["chair: ends at LOD1. LOD2 came to 4,800 triangles with its large parts made again, no lighter than LOD1."],
+            ["chair: ends at LOD1. LOD2 came to 4,800 triangles with its parts made again, no lighter than LOD1."],
         )
 
     def test_a_first_level_finished_as_heavy_as_lod0_is_no_level(self):
@@ -952,7 +1013,7 @@ class DescendFinishTest(unittest.TestCase):
         self.assertEqual((kept, self.discarded), ([], [5000]))
         self.assertEqual(
             self.said,
-            ["chair: no level made. LOD1 came to 19,000 triangles with its large parts made again, no lighter than LOD0."],
+            ["chair: no level made. LOD1 came to 19,000 triangles with its parts made again, no lighter than LOD0."],
         )
 
     def test_a_level_finished_heavier_and_still_lighter_than_the_one_above_stands(self):
@@ -981,9 +1042,97 @@ class DescendFinishTest(unittest.TestCase):
         self.assertIn("ends at LOD1", self.said[0])
 
 
+class DescendByPartsTest(unittest.TestCase):
+    """``descend`` with a host's *by_parts*: the levels whose parts are judged by sight are made part by part."""
+
+    def descend(self, goals, made, triangles=10000, **options):
+        """A chain whose level *n* comes to ``made[n]``; the levels kept, and what each call was told."""
+        self.said, self.asked, self.gone, self.whole = [], [], [], []
+
+        def by_parts(index, count, limit, part, thinning):
+            self.asked.append((index, count, limit, part, thinning))
+            found = made[len(self.asked) - 1]
+            return None if found is None else (("apart", found), found)
+
+        def make(index, count):
+            self.whole.append(count)
+            return "whole", count
+
+        return LodChain.descend(
+            "pipes", triangles, goals, make=make, measure=lambda level: (level[1], 0.1),
+            discard=self.gone.append, note=self.said.append, by_parts=by_parts, **options,
+        )  # fmt: skip
+
+    def goals(self, *targets, thinning=LodChain.BY_SIGHT, deviation=2):
+        return LodChain.goals(10000, list(targets), deviation=deviation, part_thinning=thinning)
+
+    def test_each_level_is_asked_with_its_own_limits_and_said_only_where_it_is_over(self):
+        kept = self.descend(self.goals(50, 25), [5000, 2500])
+        self.assertEqual(kept, [("apart", 5000), ("apart", 2500)])
+        self.assertEqual([told[:2] for told in self.asked], [(1, 5000), (2, 2500)])
+        self.assertEqual([told[4] for told in self.asked], LodChain.thinnings(2))
+        self.assertEqual((self.said, self.whole), ([], []))
+
+    def test_a_level_heavier_than_asked_stands_and_says_why(self):
+        kept = self.descend(self.goals(50, 25), [6000, 4000])
+        self.assertEqual(len(kept), 2)
+        self.assertEqual(
+            self.said,
+            [
+                "pipes: LOD1 has 6,000 triangles, not the 5,000 asked: its parts hold their forms with no fewer.",
+                "pipes: ends at LOD2 with 4,000 triangles, not the 2,500 asked: its parts hold their forms with no fewer.",
+            ],
+        )
+
+    def test_a_near_twin_of_the_level_above_is_no_level(self):
+        kept = self.descend(self.goals(50, 25), [5000, 4900])
+        self.assertEqual((kept, self.gone), ([("apart", 5000)], [("apart", 4900)]))
+        self.assertIn("ends at LOD1. LOD2 came to 4,900 triangles, hardly lighter than LOD1", self.said[0])
+
+    def test_a_looser_level_below_is_still_tried(self):
+        """And where no level below may lose more, the chain ends at once."""
+        kept = self.descend(self.goals(50, 25, 10, thinning=[10, 10, 60]), [5000, 4900, 2000])
+        self.assertEqual(kept, [("apart", 5000), ("apart", 2000)])
+        self.assertEqual(self.asked[2][0], 2, "no gap in the numbers")
+        self.descend(self.goals(50, 25, 10, thinning=[10, 10, 10]), [5000, 4900, 2000])
+        self.assertEqual(len(self.asked), 2)
+
+    def test_a_level_that_is_none_is_said_whatever_comes_below(self):
+        self.descend(self.goals(50, 25, 10, thinning=[10, 10, 60]), [5000, 4900, 2000])
+        self.assertEqual(self.said, [
+            "pipes: no level at 2,500 triangles: it came to 4,900 triangles, hardly lighter than LOD1: "
+            "its parts hold their forms with no fewer.",
+            "pipes: ends at LOD2 with 2,000 triangles, not the 1,000 asked: its parts hold their forms with no fewer.",
+        ])
+        self.descend(LodChain.goals(10000, LodChain.LIGHTEST, deviation=[1, 4], part_thinning=[25, 50]), [9800, 3000])
+        self.assertIn("pipes: no level within 1%: it came to 9,800 triangles", self.said[0])
+
+    def test_what_a_part_may_lose_is_told_by_the_number_a_level_is_kept_under(self):
+        """LOD1 came to nothing lighter. What is made next is LOD1, seen from where that is: it is held as one."""
+        kept = self.descend(self.goals(50, 25, deviation=[1, 2]), [9500, 2500])
+        self.assertEqual(kept, [("apart", 2500)])
+        self.assertEqual([told[4] for told in self.asked], [25.0, 25.0])
+        self.assertEqual(self.descend(self.goals(50, 25, 10), [9500]), [], "asked the same again, it is not made again")
+        self.assertEqual(len(self.said), 1)
+        self.descend(self.goals(50, 25), [5000, 2500], first=2)
+        self.assertEqual([told[4] for told in self.asked], [50.0, 75.0])
+
+    def test_a_mesh_with_no_parts_is_reduced_whole(self):
+        kept = self.descend(self.goals(50), [None])
+        self.assertEqual((kept, self.whole), ([("whole", 5000)], [5000]))
+
+    def test_a_level_whose_parts_may_go_is_reduced_whole(self):
+        kept = self.descend(self.goals(50, 25, thinning=[25, 100]), [5000])
+        self.assertEqual(kept, [("apart", 5000), ("whole", 2500)])
+
+    def test_the_level_below_is_judged_by_what_the_finish_left(self):
+        kept = self.descend(self.goals(50, 25), [5000, 2500], finish=lambda level, *_told: 2600)
+        self.assertEqual(kept, [("apart", 5000)])
+
+
 class PartSentencesTest(unittest.TestCase):
     """``left_out`` and ``made_again``: what a host did to a level's parts
-    (``MeshReduction.broken_parts``, ``MeshReduction.strained_parts``), said
+    (``MeshReduction.broken_parts``, ``MeshReduction.failing_parts``), said
     in one sentence."""
 
     def test_the_levels_left_without_parts_are_said_in_one_sentence(self):
@@ -999,9 +1148,9 @@ class PartSentencesTest(unittest.TestCase):
         self.assertIsNone(LodChain.made_again("truck", {}))
         self.assertIsNone(LodChain.made_again("truck", {2: (0, 0)}))
         self.assertEqual(
-            LodChain.made_again("truck", {3: (1, 56), 2: (3, 1212), 1: (0, 0)}),
-            "truck: large parts that strayed are made again on their own: 3 of LOD2 (1,212 more triangles), "
-            "1 of LOD3 (56 more triangles).",
+            LodChain.made_again("truck", {3: (1, -1), 2: (3, 1212), 1: (0, 0)}),
+            "truck: parts that lost their shape are made again on their own: 3 of LOD2 (1,212 more triangles), "
+            "1 of LOD3 (1 fewer triangle).",
         )
 
 
@@ -1089,9 +1238,9 @@ class BoundsTest(unittest.TestCase):
         import time
 
         nodes = [_node(p) for p in ("|x", "|x|x_LOD0", "|x|x_LOD20000000")]
-        start = time.perf_counter()
+        start = time.process_time()  # the work's own: a busy machine is no fault of it
         (group,) = LodChain.groups(nodes)
-        self.assertLess(time.perf_counter() - start, 1.0)
+        self.assertLess(time.process_time() - start, 1.0)
         self.assertEqual(len(group["issues"]), 1, group["issues"])
         self.assertIn("20000000", group["issues"][0])
 
@@ -1115,11 +1264,14 @@ class RecordGroupsTest(unittest.TestCase):
         nodes = [_node(p, t) for p, t in (("|seat", None), ("|seat|seat_LOD0", 90), ("|seat|seat_LOD1", 40), ("|seat|seat_LOD2", 9),
                                           ("|lamp", None), ("|lamp|lamp_LOD0", 9), ("|lamp|lamp_LOD1", 3))]
         entries = LodChain.record_groups(
-            LodChain.groups(nodes),
+            [{**group, "node": group["parent"], "nodes": group["levels"]} for group in LodChain.groups(nodes)],
             ships=lambda name: name != "seat_LOD1" and not name.startswith("lamp_LOD1"),
             heights_of=lambda path, count: [0.6, 0.3, 0.01][:count - 1] + [0.01] if count == 3 else [0.5, 0.0],
+            paths_of=lambda **nodes: {f"{field}_path": at for field, at in nodes.items()},
         )
-        self.assertEqual(entries, [{"name": "seat", "levels": ["seat_LOD0", "seat_LOD2"], "heights": [0.6, 0.01]}])
+        placed = {"name_path": "|seat", "levels_path": ["|seat|seat_LOD0", "|seat|seat_LOD2"]}
+        seat = {"name": "seat", "levels": ["seat_LOD0", "seat_LOD2"], "heights": [0.6, 0.01], **placed}
+        self.assertEqual(entries, [seat])
 
     def test_groups_sharing_a_name_are_said(self):
         """A reader binds an entry by its group's name, so two groups of one
@@ -1167,11 +1319,11 @@ class CostTest(unittest.TestCase):
                     drop.append(f"{group}|g{i}_LOD{k}")
         children = {g: [f"{g}|{g.rsplit('|', 1)[-1]}_LOD{k}" for k in range(3)] for g in selected}
         flat = [_node("|p")] + [_node(f"|p|g{i}_LOD{k}", 9 - k) for i in range(6000) for k in range(2)]
-        start = time.perf_counter()
+        start = time.process_time()  # the work's own: a busy machine is no fault of it
         kept = LodChain.refine_selection(selected, drop, children)
         LodChain.plan(nodes, "lod0")
         LodChain.plan(flat)
-        self.assertLess(time.perf_counter() - start, 2.0)
+        self.assertLess(time.process_time() - start, 2.0)
         self.assertEqual(len(kept), 3000)
 
 

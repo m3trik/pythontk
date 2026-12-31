@@ -26,6 +26,7 @@ from typing import (
     Tuple,
 )
 
+from pythontk.core_utils.engines.scene_export.record_ids import RecordIds
 from pythontk.core_utils.engines.scene_export.scene_store import SceneStoreBase
 from pythontk.file_utils._file_utils import FileUtils
 from pythontk.file_utils.file_dependencies import FileDependencies
@@ -165,6 +166,12 @@ class _TakeCurves:
             self._curves.get((layers[0], model, prop, component), 0)
         )
 
+    def of(self, prop: str) -> Iterator[Tuple[int, "_Record"]]:
+        """``(model, curve)`` of every curve of a *prop*, in any layer of any take."""
+        for (_layer, model, held, _component), curve in self._curves.items():
+            if held == prop:
+                yield model, self.records[curve]
+
     def curve(
         self,
         take: str,
@@ -215,6 +222,11 @@ class _FbxMediaInternal:
     """Parse and re-serialize helpers for :class:`FbxMedia`."""
 
     _FOOTER_TAIL = 4 + 4 + 120 + 16  # zeros, version, zeros, magic
+
+    #: The oldest version read: FBX 2011's. One before it (an exporter's "FBX
+    #: 2010" writes 6.1) names its objects where a newer one numbers them, keeps
+    #: their channels in its takes, and ends in another footer.
+    _OLDEST = 7000
 
     #: The sounds an animation take owns, owner first: a stack holds audio
     #: layers, a layer the clips playing on it.
@@ -298,16 +310,26 @@ class _FbxMediaInternal:
         return end
 
     @classmethod
+    def _is_read(cls, buf) -> bool:
+        """Whether *buf* starts as a binary FBX of a version read here."""
+        head = bytes(buf[: len(FBX_MAGIC) + 4])
+        if len(head) < len(FBX_MAGIC) + 4 or not head.startswith(FBX_MAGIC):
+            return False
+        return struct.unpack_from("<I", head, len(FBX_MAGIC))[0] >= cls._OLDEST
+
+    @classmethod
     def _load(cls, buf) -> Tuple[int, List[_Record], bytes, bytes]:
         """``(version, roots, footer_id, footer_magic)`` of a binary FBX buffer.
 
         Raises:
-            ValueError: Not a binary FBX, a truncated or corrupt one, or a
-                footer this writer cannot re-emit faithfully (the caller then
-                leaves the file alone).
+            ValueError: Not a binary FBX, one of FBX 2010 or older, a
+                truncated or corrupt one, or a footer this writer cannot
+                re-emit faithfully (the caller then leaves the file alone).
         """
         if bytes(buf[: len(FBX_MAGIC)]) != FBX_MAGIC:
             raise ValueError("not a binary FBX")
+        if not cls._is_read(buf):
+            raise ValueError("a file of FBX 2010 or older; write it as FBX 2011 or newer")
         try:
             version = struct.unpack_from("<I", buf, len(FBX_MAGIC))[0]
             wide = version >= 7500
@@ -452,6 +474,10 @@ class _FbxMediaInternal:
     @staticmethod
     def _pack_int(value: int) -> bytes:
         return b"I" + struct.pack("<i", value)
+
+    @staticmethod
+    def _pack_double(value: float) -> bytes:
+        return b"D" + struct.pack("<d", value)
 
     @staticmethod
     def _new_record(
@@ -1043,6 +1069,25 @@ class _FbxMediaInternal:
             "links": links,
             "rows": rows,
         }
+
+    @classmethod
+    def _record_ids(cls, graph: Mapping[str, Any]) -> Tuple[List[int], RecordIds]:
+        """The ids of the Models of *graph* (:meth:`_model_graph`), in file order, and
+        those Models as a record points at them, by the same order."""
+        uids = list(graph["records"])
+        at = {uid: index for index, uid in enumerate(uids)}
+
+        def held(model: _Record) -> Optional[str]:
+            block = cls._find_properties(model)
+            for head in map(cls._scalars, block.children if block is not None else ()):
+                if len(head) >= 5 and head[0] == RecordIds.KEY.encode() and isinstance(head[4], bytes):
+                    return head[4].decode("utf-8", "replace")
+            return None
+
+        return uids, RecordIds.of_tree(
+            (graph["names"][uid], at.get(graph["parent"].get(uid)), held(model), graph["classes"].get(uid) == b"LimbNode")
+            for uid, model in graph["records"].items()
+        )
 
     @classmethod
     def _owned_closure(cls, graph: Dict[str, Any], models: set) -> set:

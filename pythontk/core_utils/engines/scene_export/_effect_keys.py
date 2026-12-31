@@ -9,7 +9,9 @@ line), two keys at one time a jump. It holds its first key's value before it
 and its last's after.
 """
 
-from typing import Any, List, Optional, Sequence, Tuple
+from typing import Any, List, Mapping, Optional, Sequence, Tuple
+
+from pythontk.core_utils.engines.scene_export.scene_records import RecordSpec
 
 #: A curve as the record (or a host) states it.
 Curve = Sequence[Sequence[Any]]
@@ -20,7 +22,15 @@ Runs = List[Tuple[float, int]]
 
 
 class EffectKeys:
-    """One curve's value, its extent and when it is on."""
+    """One curve's target, its value, its extent and when it is on."""
+
+    @staticmethod
+    def target(entry: Mapping[str, Any], field: str = "target") -> str:
+        """What *entry*'s *field* names, in one word a reader keys its curves by: the id
+        its node carries, where the node stands for an entry of a scene (a panel's
+        preview), else its name (a material)."""
+        stands = entry.get(field + RecordSpec.PATH) or ()
+        return str(entry.get(field + RecordSpec.ID) or next(iter(stands), None) or entry.get(field) or "")
 
     @staticmethod
     def read(curve: Optional[Curve]) -> List[Key]:

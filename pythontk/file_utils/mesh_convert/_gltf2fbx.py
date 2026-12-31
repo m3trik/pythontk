@@ -57,6 +57,7 @@ import logging
 import os
 from typing import Any, Dict, List, Optional
 
+from pythontk.core_utils.engines.scene_export.record_ids import RecordIds
 from pythontk.core_utils.engines.scene_export.scene_store import SceneStoreBase
 from pythontk.file_utils.mesh_convert._fbx_writer import (
     FbxDocument,
@@ -325,6 +326,8 @@ class _GltfToFbx(FbxDocument):
         if not place.visible:
             props.p("Visibility", "Visibility", "", "A", 0.0)
         for key, value in (place.user or {}).items():
+            if key == RecordIds.KEY and not self.scene.held:
+                continue  # no record is in the file to point by it
             row = {bool: ("bool", ""), int: ("int", "Integer"), float: ("double", "Number"), list: ("Vector3D", "Vector")}.get(
                 type(value), ("KString", "")
             )
@@ -417,9 +420,13 @@ class _GltfToFbx(FbxDocument):
         states it at the head) and its materials' record."""
         from pythontk.core_utils.engines.scene_export.scene_records import Scope
 
-        texts = {key: r if isinstance(r, str) else json.dumps(r) for key, r in self.scene.held.items()}
+        texts = self._texts()
         still = ((0.0, 0.0, 0.0), (0.0, 0.0, 0.0), (1.0, 1.0, 1.0))
         self._model(GltfPlace(SceneStoreBase.name(Scope.DELIVERABLE), "Null", None, still, user=texts), 0)
+
+    def _texts(self) -> Dict[str, str]:
+        """Each record the delivery holds, as a carrier holds it."""
+        return {key: r if isinstance(r, str) else json.dumps(r) for key, r in self.scene.held.items()}
 
     def _models(self) -> None:
         """Each place as a model, its mesh and the materials it wears linked to it."""
@@ -536,13 +543,15 @@ class _GltfToFbx(FbxDocument):
 
     # ------------------------------------------------------------ document
     def finish(self, dst: str) -> None:
-        """The written FBX at *dst* as a delivery: a clip for each take, its
-        records' files and its materials' maps embedded, and the passes every
-        FBX deliverable takes."""
+        """The written FBX at *dst* as a delivery: its records pointing at its
+        models by ids of this file, a clip for each take, its records' files and
+        its materials' maps embedded, and the passes every FBX deliverable
+        takes."""
         from pythontk.file_utils.mesh_convert._mesh_convert import MeshConvert
         from pythontk.file_utils.mesh_convert.fbx_media import FbxMedia
         from pythontk.file_utils.temp_artifacts import TempArtifacts
 
+        FbxMedia.state_records(dst, self._texts())
         FbxMedia.hold_takes(dst, logger=logger)
         with TempArtifacts.scoped("gltf_to_fbx") as scratch:
             MeshConvert.finish_fbx_deliverable(

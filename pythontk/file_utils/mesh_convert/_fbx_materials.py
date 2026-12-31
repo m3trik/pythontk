@@ -176,14 +176,18 @@ class _FbxMaterials:
         }
 
     def _carried_record(self, parsed) -> Optional[Dict[str, Any]]:
-        """The ``materials`` record a parsed FBX carries, decoded -- the
+        """The ``materials`` record a parsed FBX carries (:meth:`_carried`)."""
+        return self._carried(parsed, self._mc.MATERIALS_KEY)
+
+    @staticmethod
+    def _carried(parsed, key: str) -> Optional[Dict[str, Any]]:
+        """The record of *key* a parsed FBX carries, decoded -- the
         scene's own carrier's (the root-level ``data_export``,
         ``SceneStoreBase.is_scene_carrier``), else the first module's carrier's
         (``NS:data_export``, or one under a group), the precedence every
         carrier channel is read by (``SceneStoreBase.reader_values``; an
         artist's property of the name on another node is no record) -- or
         ``None``."""
-        key = self._mc.MATERIALS_KEY
         chosen = SceneStoreBase.reader_values(
             (owner, True, key, bytes(value))
             for owner, value in parsed.user_properties(key, named=True, paths=True)
@@ -193,7 +197,7 @@ class _FbxMaterials:
         try:
             return json.loads(found.decode("utf-8")) if found else None
         except (ValueError, UnicodeDecodeError):
-            logger.warning("The file's materials record is unreadable; it is ignored.")
+            logger.warning("The file's %s record is unreadable; it is ignored.", key)
             return None
 
     @staticmethod

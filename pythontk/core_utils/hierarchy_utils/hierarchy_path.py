@@ -20,7 +20,9 @@ This module is the single home for these operations —
 packages (mayatk's hierarchy-sync previously duplicated these).
 """
 
-from typing import List, Optional, Sequence, Union
+import re
+from collections import Counter
+from typing import Dict, Iterable, List, Optional, Sequence, Union
 
 
 class HierarchyPath:
@@ -47,6 +49,20 @@ class HierarchyPath:
         if namespace_separator in name:
             return name.split(namespace_separator)[-1]
         return name
+
+    @staticmethod
+    def clean_copy_number(name: str) -> str:
+        """Remove the number some applications add, after a dot, to a name already
+        taken (``"arm.001"`` -> ``"arm"``). A number written into the name itself
+        (``"arm1"``) stays, for nothing says who wrote it.
+
+        Parameters:
+            name: Component name.
+
+        Returns:
+            The name without it.
+        """
+        return re.sub(r"(?<=.)\.\d{3,}$", "", name)
 
     @staticmethod
     def split(path: str, path_separator: str = "|") -> List[str]:
@@ -121,6 +137,32 @@ class HierarchyPath:
                 path, path_separator, namespace_separator
             )
         return path
+
+    @staticmethod
+    def shortest(paths: Iterable[str], path_separator: str = "|") -> Dict[str, str]:
+        """Each path as its fewest last components that no other of *paths* has: what to
+        call it in a sentence.
+
+        Parameters:
+            paths: The hierarchy paths.
+            path_separator: Character separating path components.
+
+        Returns:
+            ``{path: its short name}``; a path that another ends with keeps all of itself.
+        """
+        left, short = dict.fromkeys(paths), {}
+        deepest = max((path.count(path_separator) for path in left), default=0) + 1
+        for count in range(1, deepest + 1):
+            tails = {
+                path: path_separator.join(path.split(path_separator)[-count:])
+                for path in left
+            }
+            held = Counter(tails.values())
+            for path, tail in tails.items():
+                if held[tail] == 1 or count > path.count(path_separator):
+                    short[path] = tail
+                    del left[path]
+        return short
 
     @staticmethod
     def leaf(path: str, path_separator: str = "|") -> str:

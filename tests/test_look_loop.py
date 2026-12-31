@@ -7,6 +7,7 @@ the round -- what it bakes, in what order it asks, what it writes.
 """
 
 import json
+import math
 import os
 import shutil
 import tempfile
@@ -344,6 +345,31 @@ class TestLookLoop(unittest.TestCase):
         self.assertEqual(report["notices"], {"rim": [said]})
         with open(os.path.join(self.dir, "round", "report.json"), encoding="utf-8") as f:
             self.assertEqual(json.load(f)["notices"], {"rim": [said]})
+
+    def test_the_worst_rows_are_those_furthest_past_a_noticeable_miss(self):
+        """Each measure's score is in its own unit: a small miss in warmth
+        (hundredths) led a room half too bright (a log)."""
+
+        class Score:
+            @staticmethod
+            def rows():
+                rows = (("warmth", 1.4, 0.28), ("mean", -0.4, 0.4), ("columns", math.nan, math.nan))
+                return [{"region": "a", "measure": m, "score": s, "miss": miss} for m, s, miss in rows]
+
+        # A wall whose top is cut out has no columns left, and passes: none of the worst.
+        self.assertEqual([m for _, m, _ in LookLoop._worst(Score)], ["mean", "warmth"])
+        self.assertEqual(LookLoop._worst(Score, count=1), [["a", "mean", -0.4]])
+
+    def test_a_region_that_was_not_measured_is_named_in_the_report(self):
+        loop = LookLoop(self.session, client=self)
+        nowhere = {"name": "nowhere", "kind": "area", "ours": {"rect": [0.5, 0.5, 0.5, 0.5]}}
+        loop.match.target.add(LookRegion.from_dict(nowhere))
+        rig = self.rig(key=dict(KEY, weight=1.0), fill=dict(FILL, weight=0.5))
+        report = loop.iterate(rig, os.path.join(self.dir, "round"), fit=False, exact=False)
+        self.assertEqual(list(report["unmeasured"]["predicted"]), ["nowhere"])
+        self.assertNotIn("nowhere", [region for region, _, _ in report["predicted"]])
+        with open(os.path.join(self.dir, "round", "report.json"), encoding="utf-8") as f:
+            json.load(f, parse_constant=self.fail)  # no NaN, which is no JSON
 
     def test_a_bake_with_no_worker_says_where_to_name_one(self):
         with open(self.session, encoding="utf-8") as f:

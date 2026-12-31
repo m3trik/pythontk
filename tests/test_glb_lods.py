@@ -16,9 +16,11 @@ import json
 import os
 import sys
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(__file__))
 
+from pythontk.core_utils.engines.scene_export.scene_records import SceneRecords  # noqa: E402
 from pythontk.file_utils.lod_chain import LodChain  # noqa: E402
 from pythontk.file_utils.mesh_convert._fbx2gltf import _Fbx2Gltf  # noqa: E402
 from pythontk.file_utils.mesh_convert.fbx_media import FbxMedia  # noqa: E402
@@ -408,6 +410,13 @@ class MergeTest(unittest.TestCase):
         report = GlbLods.merge(levels, dst)
         return dst, report
 
+    @unittest.skipUnless(os.name == "nt", "a reader blocks no rename elsewhere")
+    def test_a_glb_another_program_reads_is_replaced_once_it_lets_go(self):
+        dst, first = self._merged()
+        with open(dst, "rb") as reader, mock.patch("time.sleep", side_effect=lambda _: reader.close()):
+            self.assertEqual(self._merged(), (dst, first))
+            self.assertTrue(reader.closed, "the write met the reader")
+
     def _levels_of(self, gltf, group):
         lod0 = gltf["nodes"][group]["children"][0]
         ids = gltf["nodes"][lod0]["extensions"]["MSFT_lod"]["ids"]
@@ -677,13 +686,13 @@ class FbxHeightsTest(unittest.TestCase):
             self.assertIn(block.tail, (b"\0" * 13, b"\0" * 25), "the NULL sentinel of either header width")
 
 
-@unittest.skipUnless(__import__("importlib").util.find_spec("pymeshlab"), "needs pythontk[mesh]")
 class LodDeviationTest(unittest.TestCase):
     """``ExportVerifier.check_glb_lod_deviation``: each level of a written GLB
-    measured against its LOD0, both in world space (``MeshOps.compare``), so a
+    measured against its LOD0, both in world space (``ShapeCheck``), so a
     level that lost its shape is said before a viewer sees it pop."""
 
-    def _glb(self, lift=0.0):
+    def _glb(self, lift=0.0, last=list):
+        """Three levels; *lift* raises the last, and *last* rewrites its points."""
         from test_gltf2fbx import GltfBuilder
 
         temp = TempArtifacts("test_glb_lods_deviation", policy="scoped")
@@ -692,6 +701,7 @@ class LodDeviationTest(unittest.TestCase):
         meshes = []
         for cells, z in ((8, 0.0), (4, 0.0), (2, lift)):
             points = [(x / cells, y / cells, z) for y in range(cells + 1) for x in range(cells + 1)]
+            points = last(points) if cells == 2 else points
             quads = [(y * (cells + 1) + x) for y in range(cells) for x in range(cells)]
             faces = [k for q in quads for k in (q, q + 1, q + cells + 2, q, q + cells + 2, q + cells + 1)]
             meshes.append({"primitives": [{"attributes": {"POSITION": b.accessor(points, "VEC3")},
@@ -723,6 +733,7 @@ class LodDeviationTest(unittest.TestCase):
         (finding,) = self._check(self._glb())
         self.assertEqual(finding.status, "PASS", finding.detail)
         self.assertIn("chair_LOD2", finding.detail)
+        self.assertIn("no level strays past 10%", finding.detail)
 
     def test_the_measurement_is_bounded_and_says_what_it_left(self):
         """Past the group or triangle cap a group is named "not measured": a
@@ -741,6 +752,20 @@ class LodDeviationTest(unittest.TestCase):
         self.assertEqual(finding.status, "WARN", finding.detail)
         self.assertIn("chair_LOD2", finding.detail)
         self.assertNotIn("chair_LOD1", finding.detail.split(";")[0])
+
+    def test_a_level_with_no_surface_left_warns_and_is_not_called_unreadable(self):
+        crushed = self._glb(last=lambda points: [(0.5, 0.5, 0.0)] * len(points))
+        nowhere = self._glb(last=lambda points: [(float("nan"), y, z) for _x, y, z in points])
+        for path in (crushed, nowhere):
+            (finding,) = self._check(path)
+            self.assertEqual(finding.status, "WARN", finding.detail)
+            self.assertIn("chair_LOD2 (no surface)", finding.detail)
+            self.assertNotIn("unreadable", finding.detail)
+
+    def test_a_level_with_one_vertex_nowhere_warns(self):
+        (finding,) = self._check(self._glb(last=lambda points: [(float("nan"), 0.0, 0.0), *points[1:]]))
+        self.assertEqual(finding.status, "WARN", finding.detail)
+        self.assertIn("chair_LOD2", finding.detail)
 
 
 class CheckFbxLodsTest(unittest.TestCase):
@@ -762,6 +787,7 @@ class CheckFbxLodsTest(unittest.TestCase):
             return ("P", list(values), [])
 
         def model(uid, name, kind=b"Mesh", props=()):
+            props = [*props, p(SceneRecords.OBJECT_ID.encode(), b"KString", b"", b"U", name.encode())]
             children = [("Version", [I32(232)], [])]
             if props:
                 children.append(("Properties70", [], list(props)))
@@ -795,7 +821,10 @@ class CheckFbxLodsTest(unittest.TestCase):
 
     @staticmethod
     def _record(heights=(0.5, 0.25, 0.0), name="chair", levels=3):
-        return {"version": 1, "groups": [{"name": name, "levels": [f"chair_LOD{i}" for i in range(levels)], "heights": list(heights)}]}
+        """The record of a group, each object by its id, which here reads as its name."""
+        lods = [f"chair_LOD{i}" for i in range(levels)]
+        group = {"name": name, "name_id": name, "levels": lods, "levels_id": lods, "heights": list(heights)}
+        return {"version": SceneRecords.LODS.version, "groups": [group]}
 
     def test_a_whole_group_passes(self):
         (finding,) = self._check(self._fbx(record=self._record()))
@@ -820,19 +849,16 @@ class CheckFbxLodsTest(unittest.TestCase):
         (finding,) = self._check(self._fbx(record=self._record(name="sofa")))
         self.assertEqual(finding.status, "FAIL", finding.detail)
 
-    def test_two_record_groups_bind_one_node_as_one_assignment(self):
-        """The guide gives each group's node one LOD group, so a record's
-        groups bind as one assignment (``NodeNames.TEXT``): ``chair`` takes
-        the file's ``chair`` exactly and ``props:chair``, whose one node a
-        better match took, binds none -- never the second replacing the first,
-        whichever comes first."""
-        exact = self._record()["groups"][0]
-        other = dict(self._record(heights=(0.6, 0.3, 0.0))["groups"][0], name="props:chair")
-        for groups in ([exact, other], [other, exact]):
+    def test_a_group_no_node_carries_the_id_of_fails_and_takes_no_other(self):
+        """A group is the node that carries its id: one of its leaf's name is none of
+        its own, whichever comes first."""
+        own = self._record()["groups"][0]
+        other = dict(self._record(name="props:chair", heights=(0.6, 0.3, 0.0))["groups"][0])
+        for groups in ([own, other], [other, own]):
             with self.subTest(first=groups[0]["name"]):
-                (finding,) = self._check(self._fbx(record={"version": 1, "groups": groups}))
+                (finding,) = self._check(self._fbx(record=dict(self._record(), groups=groups)))
                 self.assertEqual(finding.status, "FAIL", finding.detail)
-                self.assertIn("props:chair: in the lods record, no LOD group in the file", finding.detail)
+                self.assertIn(SceneRecords.unmet(SceneRecords.LODS, ["props:chair"]), finding.detail)
                 self.assertNotIn("0.6", finding.detail)
 
     def test_record_heights_unlike_the_attributes_warn(self):

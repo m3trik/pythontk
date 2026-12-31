@@ -191,7 +191,7 @@ class RigMachinery:
         out loud.
 
         Parameters:
-            section: The manifest's machinery section, ``{producer path: kind}``.
+            section: The rig apparatus, ``{producer path: kind}`` (:meth:`unambiguous`).
                 Matched by leaf name, which is all a carrier keeps.
             subtrees: ``{object name: [that object and its descendants]}`` for
                 everything the import delivered.
@@ -211,25 +211,44 @@ class RigMachinery:
             str(path).rsplit(separator, 1)[-1]: str(kind)
             for path, kind in section.items()
         }
-        if not wanted:
-            return {}, ()
+        kinds: Dict[str, str] = {}
+        for name in {member for root, family in subtrees.items() for member in (root, *family)}:
+            stem = name if name in wanted else name.rsplit(suffix, 1)[0]
+            if stem in wanted:
+                kinds[name] = wanted[stem]
+        return cls.drop(kinds, subtrees, protected=protected)
+
+    @staticmethod
+    def drop(
+        kinds: Mapping[str, str],
+        subtrees: Mapping[str, Sequence[str]],
+        *,
+        protected: Iterable[str] = (),
+    ) -> Tuple[Dict[str, str], Tuple[str, ...]]:
+        """:meth:`select` where what landed of the apparatus is known by its own name, no
+        name of the producer's matched: a scene's maker says what it made of each path.
+
+        Parameters:
+            kinds: ``{delivered name: kind}`` of the apparatus.
+            subtrees: ``{delivered name: [that and its descendants]}``, of those at least.
+            protected: Names that must never be removed.
+
+        Returns:
+            tuple: ``({name: kind} to remove, (name, ...) refused)``.
+        """
         guarded = set(protected)
         doomed: Dict[str, str] = {}
         refused: List[str] = []
         for name, family in subtrees.items():
-            if name in doomed:
-                continue
-            stem = name if name in wanted else name.rsplit(suffix, 1)[0]
-            if stem not in wanted:
+            if name in doomed or name not in kinds:
                 continue
             if any(member in guarded for member in family):
                 refused.append(name)
                 continue
             for member in family:
-                # Its OWN kind when the section names it -- a shape object under
-                # a control is not another "group" -- else the root's.
-                own = member if member in wanted else member.rsplit(suffix, 1)[0]
-                doomed[member] = wanted.get(own, wanted[stem])
+                # Its OWN kind where it has one -- a shape object under a control
+                # is not another "group" -- else the root's.
+                doomed[member] = kinds.get(member, kinds[name])
         return doomed, tuple(sorted(refused))
 
     @staticmethod

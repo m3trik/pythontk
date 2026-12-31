@@ -668,7 +668,9 @@ class ModuleAttributeResolver:
         """Locate *module_name* on disk and parse it. ``None`` when it cannot
         be found or read."""
         try:
-            loader = pkgutil.get_loader(module_name)
+            # Not ``pkgutil.get_loader``: Python 3.14 removed it.
+            spec = importlib.util.find_spec(module_name)
+            loader = spec.loader if spec else None
             if not loader or not hasattr(loader, "get_filename"):
                 return None
 
@@ -678,8 +680,8 @@ class ModuleAttributeResolver:
 
             with open(filename, "r", encoding="utf-8-sig") as f:
                 return ast.parse(f.read(), filename=filename)
-        except (ImportError, SyntaxError, OSError):
-            return None
+        except (ImportError, SyntaxError, OSError, ValueError):
+            return None  # ValueError: a loaded module that carries no spec
 
     # ------------------------------------------------------------------
     # internal helpers

@@ -28,6 +28,23 @@ class TestPythonConsole(unittest.TestCase):
         )
         self.assertEqual(result["output"], "out\nerr\n")
 
+    def test_what_it_prints_is_heard_as_it_comes_too(self):
+        """An hour of baking printed nothing until it was over: what the code prints
+        also goes where the process prints, as it is printed."""
+        import contextlib
+        import io
+
+        heard = io.StringIO()
+        with contextlib.redirect_stdout(heard), contextlib.redirect_stderr(heard):
+            answer = PythonConsole.run(
+                "import sys\nprint('one')\nmeanwhile = sys.stdout._beyond.getvalue()\n"
+                "print('two', file=sys.stderr)\nmeanwhile"
+            )
+        self.assertEqual(answer, {"value": "one\n", "output": "one\ntwo\n"})
+        self.assertEqual(heard.getvalue(), "one\ntwo\n")
+        with contextlib.redirect_stdout(None):  # a windowed program may print nowhere
+            self.assertEqual(PythonConsole.run("print('one')")["output"], "one\n")
+
     def test_a_long_output_keeps_its_end(self):
         output = PythonConsole.run(f"print('a' * {PythonConsole.OUTPUT_MAX} + 'end')")[
             "output"

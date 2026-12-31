@@ -836,120 +836,76 @@ class _MapConverterInternal:
             MapFactory,
         )
 
-        # Smoothness <-> Roughness
-        if map_type == "Smoothness" and "Roughness" in available:
-            rough = available["Roughness"]
-            return ImgUtils.invert_grayscale_image(rough)
-        if map_type == "Roughness" and "Smoothness" in available:
-            smooth = available["Smoothness"]
-            return ImgUtils.invert_grayscale_image(smooth)
-        # Glossiness <-> Roughness
-        if map_type == "Glossiness" and "Roughness" in available:
-            rough = available["Roughness"]
-            return ImgUtils.invert_grayscale_image(rough)
-        if map_type == "Roughness" and "Glossiness" in available:
-            gloss = available["Glossiness"]
-            return ImgUtils.invert_grayscale_image(gloss)
-        # Glossiness <-> Smoothness
-        if map_type == "Smoothness" and "Glossiness" in available:
-            gloss = available["Glossiness"]
-            return ImgUtils.invert_grayscale_image(gloss)
-        if map_type == "Glossiness" and "Smoothness" in available:
-            smooth = available["Smoothness"]
-            return ImgUtils.invert_grayscale_image(smooth)
-        # AO from Base_Color
-        if map_type == "Ambient_Occlusion" and "Base_Color" in available:
-            color = available["Base_Color"]
-            return ImgUtils.ensure_image(color, "L")
-        # Normal DirectX <-> OpenGL
-        if map_type == "Normal_DirectX" and "Normal_OpenGL" in available:
-            return MapFactory.convert_normal_map_format(
-                available["Normal_OpenGL"], target_format="directx", save=False
-            )
-        if map_type == "Normal_OpenGL" and "Normal_DirectX" in available:
-            return MapFactory.convert_normal_map_format(
-                available["Normal_DirectX"], target_format="opengl", save=False
-            )
+        # Smoothness and glossiness are one value; roughness is its inverse.
+        for source, inverse in {
+            "Smoothness": (("Roughness", True), ("Glossiness", False)),
+            "Roughness": (("Smoothness", True), ("Glossiness", True)),
+            "Glossiness": (("Roughness", True), ("Smoothness", False)),
+            "Ambient_Occlusion": (("Base_Color", False),),
+        }.get(map_type, ()):
+            if source in available:
+                if inverse:
+                    return ImgUtils.invert_grayscale_image(available[source])
+                return ImgUtils.ensure_image(available[source], "L")
+        for source, target, target_format in (
+            ("Normal_OpenGL", "Normal_DirectX", "directx"),
+            ("Normal_DirectX", "Normal_OpenGL", "opengl"),
+        ):
+            if map_type == target and source in available:
+                return MapFactory.convert_normal_map_format(
+                    available[source], target_format=target_format, save=False
+                )
         return None
+
+    @classmethod
+    def _invert_gray_map(
+        cls,
+        source: Union[str, "Image.Image"],
+        map_type: str,
+        output_dir: Optional[str],
+        save: bool,
+        **kwargs,
+    ) -> Union[str, "Image.Image"]:
+        """*source* turned over: the *map_type* map of its set, in its own container.
+
+        Parameters:
+            **kwargs: ``ImgUtils.save_image``'s own.
+        """
+        if isinstance(source, str) and not os.path.exists(source):
+            raise FileNotFoundError(f"Input file not found: {source}")
+        image = ImgUtils.invert_grayscale_image(ImgUtils.ensure_image(source, "L"))
+        if not save:
+            return image
+        if not isinstance(source, str):
+            raise ValueError(
+                "Input must be a file path when save=True, or provide output_dir/name handling (not implemented for Image input)."
+            )
+        base_name = cls.get_base_texture_name(source)
+        if output_dir is None:
+            output_dir = os.path.dirname(source)
+        elif not os.path.isdir(output_dir):
+            raise ValueError(
+                f"The specified output directory '{output_dir}' is not valid."
+            )
+        extension = os.path.splitext(source)[1]
+        output_path = os.path.join(output_dir, f"{base_name}_{map_type}{extension}")
+        ImgUtils.save_image(image, output_path, **kwargs)
+        return output_path
 
     @classmethod
     def convert_smoothness_to_roughness(
         cls, smoothness_path: str, output_dir: str = None, save: bool = True, **kwargs
     ) -> Union[str, "Image.Image"]:
         """Body of :meth:`MapFactory.convert_smoothness_to_roughness`."""
-        if isinstance(smoothness_path, str):
-            ImgUtils.assert_pathlike(smoothness_path, "smoothness_path")
-            if not os.path.exists(smoothness_path):
-                raise FileNotFoundError(f"Input file not found: {smoothness_path}")
-
-        # Load and invert the smoothness map
-        smoothness_image = ImgUtils.ensure_image(smoothness_path, "L")
-        roughness_image = ImgUtils.invert_grayscale_image(smoothness_image)
-
-        if not save:
-            return roughness_image
-
-        if not isinstance(smoothness_path, str):
-            raise ValueError(
-                "Input must be a file path when save=True, or provide output_dir/name handling (not implemented for Image input)."
-            )
-
-        # Generate output path
-        base_name = cls.get_base_texture_name(smoothness_path)
-
-        if output_dir is None:
-            output_dir = os.path.dirname(smoothness_path)
-        elif not os.path.isdir(output_dir):
-            raise ValueError(
-                f"The specified output directory '{output_dir}' is not valid."
-            )
-
-        # Get original extension
-        original_ext = os.path.splitext(smoothness_path)[1]
-        output_path = os.path.join(output_dir, f"{base_name}_Roughness{original_ext}")
-
-        # Save the roughness map
-        ImgUtils.save_image(roughness_image, output_path, **kwargs)
-
-        return output_path
+        return cls._invert_gray_map(
+            smoothness_path, "Roughness", output_dir, save, **kwargs
+        )
 
     @classmethod
     def convert_roughness_to_smoothness(
         cls, roughness_path: str, output_dir: str = None, save: bool = True, **kwargs
     ) -> Union[str, "Image.Image"]:
         """Body of :meth:`MapFactory.convert_roughness_to_smoothness`."""
-        if isinstance(roughness_path, str):
-            ImgUtils.assert_pathlike(roughness_path, "roughness_path")
-            if not os.path.exists(roughness_path):
-                raise FileNotFoundError(f"Input file not found: {roughness_path}")
-
-        # Load and invert the roughness map
-        roughness_image = ImgUtils.ensure_image(roughness_path, "L")
-        smoothness_image = ImgUtils.invert_grayscale_image(roughness_image)
-
-        if not save:
-            return smoothness_image
-
-        if not isinstance(roughness_path, str):
-            raise ValueError(
-                "Input must be a file path when save=True, or provide output_dir/name handling (not implemented for Image input)."
-            )
-
-        # Generate output path
-        base_name = cls.get_base_texture_name(roughness_path)
-
-        if output_dir is None:
-            output_dir = os.path.dirname(roughness_path)
-        elif not os.path.isdir(output_dir):
-            raise ValueError(
-                f"The specified output directory '{output_dir}' is not valid."
-            )
-
-        # Get original extension
-        original_ext = os.path.splitext(roughness_path)[1]
-        output_path = os.path.join(output_dir, f"{base_name}_Smoothness{original_ext}")
-
-        # Save the smoothness map
-        ImgUtils.save_image(smoothness_image, output_path, **kwargs)
-
-        return output_path
+        return cls._invert_gray_map(
+            roughness_path, "Smoothness", output_dir, save, **kwargs
+        )

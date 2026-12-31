@@ -19,9 +19,11 @@ Run with:
     python test_iter.py
 """
 
+import itertools
+import random
 import unittest
 
-from pythontk import IterUtils
+from pythontk import IterUtils, MathUtils
 
 from conftest import BaseTestCase
 
@@ -62,6 +64,26 @@ class FlatInteriorContractTest(BaseTestCase):
         )
         self._assert_contract(values, (removed, seg_starts, seg_lasts))
 
+    def test_a_run_ends_no_farther_from_a_removed_key_than_the_tolerance(self):
+        """Within one tolerance either side of its first value, a run could dip by
+        nearly one and end nearly one above: two off once the dip was removed.
+        Fixed: 2026-12-24
+        """
+        dips = [0.0, -0.0009, 0.0, 0.0009]
+        cases = (dips, dips[::-1], [0.0, 0.0009, -0.0009, 0.0], [0.0] * 3 + dips + [0.0009] * 3)
+        for values in cases:
+            removed, starts, lasts = IterUtils.find_flat_interior_indices(values, self.TOL)
+            for start, last in zip(starts, lasts):
+                run = values[start : last + 1]
+                self.assertLess(max(run) - min(run), self.TOL, values)
+        # What stays within one tolerance altogether still goes.
+        removed, _s, _e = IterUtils.find_flat_interior_indices([0.0, 0.0004, -0.0004, 0.0], self.TOL)
+        self.assertEqual(list(removed), [1, 2])
+
+    def test_a_value_that_is_no_number_ends_the_run(self):
+        removed, _s, _e = IterUtils.find_flat_interior_indices([0.0] * 3 + [float("nan")] + [0.0] * 3, self.TOL)
+        self.assertEqual(list(removed), [1, 5])
+
     def test_true_flat_run_still_collapses(self):
         """Genuinely constant runs keep collapsing to their boundary pair."""
         values = [0.0, 1e-06, -1e-06, 2e-06, 0.0, 1e-06, 0.0]
@@ -86,6 +108,93 @@ class FlatInteriorContractTest(BaseTestCase):
         # NEVER happen is the creep collapsing wholesale.
         self.assertLess(len(list(result[0])), 21, "creep collapsed wholesale")
         self._assert_contract(values, result)
+
+
+    def test_a_span_that_does_not_hold_ends_the_run(self):
+        """Equal keys either side of a span the curve swings through are its
+        shape: the run stops there, and the keys that face it stay."""
+        values = [0.0] * 7
+        strays = [0, 0, 0.5, 0, 0, 0]
+        removed, seg_starts, seg_lasts = IterUtils.find_flat_interior_indices(
+            values, self.TOL, strays=strays
+        )
+        self.assertEqual(list(removed), [1, 4, 5])
+        self.assertEqual((list(seg_starts), list(seg_lasts)), ([0, 3], [2, 6]))
+
+    def test_every_span_swinging_leaves_every_key(self):
+        result = IterUtils.find_flat_interior_indices(
+            [0.0] * 4, self.TOL, strays=[float("inf")] * 3
+        )
+        self.assertEqual([len(part) for part in result], [0, 0, 0])
+
+    def test_spans_that_all_hold_change_nothing(self):
+        values = [0.0] * 5 + [0.0025, 0.005, 0.0075] + [0.01] * 5
+        told = IterUtils.find_flat_interior_indices(
+            values, self.TOL, strays=[0.0] * (len(values) - 1)
+        )
+        plain = IterUtils.find_flat_interior_indices(values, self.TOL)
+        self.assertEqual([list(p) for p in told], [list(p) for p in plain])
+
+    def test_what_the_values_and_the_spans_leave_adds_up(self):
+        """Each within the tolerance, the two together are not: keys 0.7 of it apart, and a
+        span that strays 0.7 of it from the line between them."""
+        values = [0.0, 0.7 * self.TOL, 0.0, 0.0]
+        for stray, left in ((0.7, []), (0.2, [1, 2])):
+            with self.subTest(stray=stray):
+                removed, _s, _e = IterUtils.find_flat_interior_indices(
+                    values, self.TOL, strays=[0, stray * self.TOL, 0]
+                )
+                self.assertEqual(list(removed), left)
+
+
+class TestGroups(unittest.TestCase):
+    """``group_linked`` and ``group_by_shared``: what is joined, directly or through others."""
+
+    def test_links_join_through_others(self):
+        links = [("d", "b"), ("b", "a"), ("e", "f")]
+        self.assertEqual(
+            IterUtils.group_linked("abcdefg", links), [["a", "b", "d"], ["c"], ["e", "f"], ["g"]]
+        )
+
+    def test_a_link_is_any_number_of_items_and_may_be_made_as_it_is_read(self):
+        links = (row for row in ([], [3], [5, 1, 3], {4, 2}))
+        self.assertEqual(IterUtils.group_linked(iter(range(7)), links), [[0], [1, 3, 5], [2, 4], [6]])
+
+    def test_the_order_is_that_of_the_items_not_of_the_links(self):
+        self.assertEqual(IterUtils.group_linked([9, 4, 7, 1], [(1, 4), (7, 9)]), [[9, 7], [4, 1]])
+        self.assertEqual(IterUtils.group_linked([2, 1, 2], []), [[2], [1]])  # a repeat counts once
+        self.assertEqual(IterUtils.group_linked([], []), [])
+
+    def test_a_link_to_what_is_not_grouped_is_refused(self):
+        with self.assertRaises(KeyError):
+            IterUtils.group_linked("ab", [("a", "z")])
+
+    def test_groups_match_the_connected_components_of_whole_numbers(self):
+        rnd = random.Random(7)
+        for count, joins in ((40, 15), (300, 260), (2000, 5000)):
+            links = [(rnd.randrange(count), rnd.randrange(count)) for _ in range(joins)]
+            labels = {}
+            for i, label in enumerate(MathUtils.connected_components(count, links)):
+                labels.setdefault(label, []).append(i)
+            self.assertEqual(IterUtils.group_linked(range(count), links), list(labels.values()))
+
+    def test_a_long_chain_does_not_exhaust_the_stack(self):
+        count = 50000
+        links = [(i, i + 1) for i in range(count - 1)]
+        for chain in (links, links[::-1]):
+            self.assertEqual(IterUtils.group_linked(range(count), chain), [list(range(count))])
+
+    def test_what_shares_a_key_is_one_group(self):
+        edges = {"e1": (1, 2), "e2": (7, 8), "e3": (3, 4), "e4": (2, 3), "e5": ()}
+        self.assertEqual(
+            IterUtils.group_by_shared(edges, edges.get), [["e1", "e3", "e4"], ["e2"], ["e5"]]
+        )
+
+    def test_what_shares_a_key_need_not_be_hashable(self):
+        rows = [{"tags": "ab"}, {"tags": "c"}, {"tags": "b"}, {"tags": "c"}]
+        groups = IterUtils.group_by_shared(iter(rows), lambda row: row["tags"])
+        self.assertEqual(groups, [[rows[0], rows[2]], [rows[1], rows[3]]])
+        self.assertIs(groups[0][1], rows[2])
 
 
 class IterTest(BaseTestCase):
@@ -888,6 +997,111 @@ class IterTest(BaseTestCase):
         self.assertEqual(list(IterUtils.find_extrema_indices([5.0, 6.0])), [0, 1])
         # A pure monotone ramp keeps only its ends.
         self.assertEqual(list(IterUtils.find_extrema_indices(range(20))), [0, 19])
+
+
+class TestAllPairs(unittest.TestCase):
+    OPTIONS = {
+        "a": "123456", "b": "12345", "c": "1234", "d": "1234", "e": "123", "f": "123",
+        "g": [True, False], "h": [True, False], "i": [None, [1]], "j": "12",
+    }
+
+    @staticmethod
+    def pairs(row, names=None):
+        """The pairs of values *row* holds, those with one of *names* when given."""
+        return {
+            (a, repr(row[a]), b, repr(row[b]))
+            for a, b in itertools.combinations(row, 2)
+            if names is None or a in names or b in names
+        }
+
+    def wanted(self, options, allowed=lambda row: True, names=None):
+        return set().union(*(
+            self.pairs({a: x, b: y}, names)
+            for a, b in itertools.combinations(options, 2)
+            for x in options[a]
+            for y in options[b]
+            if allowed({a: x, b: y})
+        ))
+
+    def held(self, rows, names=None):
+        return set().union(*(self.pairs(row, names) for row in rows))
+
+    def test_every_two_values_meet_in_few_rows(self):
+        rows = IterUtils.all_pairs(self.OPTIONS)
+        self.assertEqual(self.held(rows), self.wanted(self.OPTIONS))
+        self.assertTrue(all(list(row) == list(self.OPTIONS) for row in rows))
+        # No fewer than the two largest need, and near it.
+        self.assertGreaterEqual(len(rows), 30)
+        self.assertLessEqual(len(rows), 40)
+        self.assertEqual(rows, IterUtils.all_pairs(self.OPTIONS))
+
+    def test_what_cannot_be_is_in_no_row_and_costs_no_other_pair(self):
+        def allowed(row):
+            return not (row.get("a") == "1" and row.get("b") == "2") and not (
+                row.get("c") == "3" and row.get("d") in ("1", "2")
+            )
+
+        rows = IterUtils.all_pairs(self.OPTIONS, allowed)
+        self.assertTrue(all(allowed(row) for row in rows))
+        self.assertEqual(self.held(rows), self.wanted(self.OPTIONS, allowed))
+
+    def test_no_pair_is_missed_that_an_allowed_row_holds(self):
+        """Values that rule out others left a pair to luck, and it was given up after thirty tries."""
+        cases = [
+            ((3, 3, 2, 2), [{"d": 0, "c": 1}, {"c": 0, "d": 0}, {"c": 0, "d": 1}, {"a": 1, "d": 1}]),
+            (
+                (3, 3, 3, 2, 2),
+                [{"c": 1, "b": 0}, {"a": 1, "e": 0}, {"c": 0, "d": 0}, {"b": 2, "d": 1}, {"e": 1, "d": 1}, {"e": 1, "c": 1}, {"d": 1, "b": 0}],
+            ),
+        ]
+        for sizes, never in cases:
+            options = {name: list(range(size)) for name, size in zip("abcde", sizes)}
+
+            def allowed(row):
+                return not any(pair.items() <= row.items() for pair in never)
+
+            every = [dict(zip(options, values)) for values in itertools.product(*options.values())]
+            with self.subTest(sizes=sizes):
+                rows = IterUtils.all_pairs(options, allowed)
+                self.assertEqual(self.held(rows), self.held([row for row in every if allowed(row)]))
+                self.assertTrue(all(map(allowed, rows)))
+
+    def test_a_name_with_no_value_left_is_seen_at_once(self):
+        """Two values each rule out one of a third name's: every completion of the others was tried first."""
+        options = {**{f"n{i}": range(4) for i in range(12)}, "z": (0, 1)}
+        asked = []
+
+        def allowed(row):
+            asked.append(1)
+            return not (row.get("n0") == 1 and row.get("z") == 0 or row.get("n1") == 1 and row.get("z") == 1)
+
+        rows = IterUtils.all_pairs(options, allowed)
+        self.assertLess(len(asked), 300_000)
+        self.assertNotIn(("n0", "1", "n1", "1"), self.held(rows))
+
+    def test_a_pair_only_a_third_value_rules_out_is_left_out(self):
+        options = {"a": "12", "b": "12", "c": "1"}
+        rows = IterUtils.all_pairs(
+            options, lambda row: not (row.get("a") == "1" and row.get("b") == "1" and "c" in row)
+        )
+        self.assertNotIn(("a", "'1'", "b", "'1'"), self.held(rows))
+        self.assertEqual(len(rows), 3)
+
+    def test_settled_rows_are_completed_and_repeated_only_where_needed(self):
+        scenes = IterUtils.all_pairs(self.OPTIONS)
+        options = {**self.OPTIONS, "axis": "xyz", "pivot": ["object", "world"], "merge": [-1, 0, 1]}
+        rows = IterUtils.all_pairs(options, rows=scenes)
+        own = ("axis", "pivot", "merge")
+        self.assertEqual(self.held(rows, own), self.wanted(options, names=own))
+        settled = [{n: row[n] for n in self.OPTIONS} for row in rows]
+        self.assertEqual(settled[: len(scenes)], scenes)
+        self.assertTrue(all(row in scenes for row in settled))
+        self.assertLessEqual(len(rows), len(scenes) + 5)
+
+    def test_little_to_pair(self):
+        self.assertEqual(IterUtils.all_pairs({}), [])
+        self.assertCountEqual(IterUtils.all_pairs({"a": "12"}), [{"a": "1"}, {"a": "2"}])
+        self.assertEqual(IterUtils.all_pairs({"a": "1", "b": "1"}), [{"a": "1", "b": "1"}])
 
 
 if __name__ == "__main__":

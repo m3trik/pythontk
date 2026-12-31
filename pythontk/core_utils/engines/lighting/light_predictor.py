@@ -173,20 +173,16 @@ class LightPredictor:
     @staticmethod
     def read_bake(path: str) -> "np.ndarray":
         """A bake file (a lightmap atlas or a probe, EXR) as ``(height, width, 3)``
-        float32 linear RGB.
+        float32 linear RGB, a gray one repeated; of a file of integers, as parts of
+        their full scale.
 
         Raises:
             OSError: the file cannot be read as an image.
             ImportError: OpenCV, which reads EXR, is not installed.
         """
-        import cv2  # an optional dependency: only exact frames read bakes
-
-        raw = ImgUtils.cv2_read(path, cv2.IMREAD_UNCHANGED)
-        if raw is None:
-            raise OSError(f"Unreadable bake {path}")
-        if raw.ndim == 2:
-            raw = raw[..., None].repeat(3, axis=2)
-        return np.ascontiguousarray(raw[..., :3][..., ::-1], dtype=np.float32)
+        rgb = ImgUtils.read_values(path)
+        rgb = rgb[..., :3] if rgb.shape[2] >= 3 else rgb[..., :1].repeat(3, axis=2)
+        return np.ascontiguousarray(rgb)
 
     def contributions(
         self,

@@ -490,6 +490,14 @@ class LogBoxTest(BaseTestCase):
         # top, title, sep, item1, item2, bottom
         self.assertEqual(len(lines), 6)
 
+    def test_raw_lines_stop_where_logging_is_switched_off(self):
+        """``logging.disable`` silences the process; a box or a group used to be written all the same."""
+        logging.disable(logging.CRITICAL)
+        self.addCleanup(logging.disable, logging.NOTSET)
+        self.logger.log_box("TITLE", ["item"])
+        self.logger.log_raw("line")
+        self.assertEqual(self.stream.getvalue(), "")
+
     def test_log_box_takes_a_bare_string_as_one_item(self):
         """``items`` is iterated, so a bare string used to render one box row
         per CHARACTER.
@@ -2332,6 +2340,21 @@ class RunLogTest(BaseTestCase):
         self.assertIn("the narrative", stream.getvalue())
         self.assertEqual(self.logger.level, logging.INFO)
         self.assertEqual(panel.level, logging.NOTSET)
+
+    def test_what_a_run_warned_of_is_heard_and_no_more(self):
+        class Engine(LoggingMixin):
+            pass
+
+        engine = Engine()
+        engine.logger.setLevel("WARNING")
+        engine.logger.warning("before")
+        with engine.warned() as lost:
+            engine.logger.info("read 3")
+            engine.logger.warning("a bevel <hl>was</hl> applied")
+            engine.logger.warning("a bevel <hl>was</hl> applied")
+            engine.logger.error("a texture is missing")
+        engine.logger.warning("after")
+        self.assertEqual(lost, ["a bevel was applied", "a texture is missing"])
 
     def test_capture_leaves_a_pinned_handler_at_its_own_level(self):
         """A handler pinned below the logger (a DEBUG ring buffer) already

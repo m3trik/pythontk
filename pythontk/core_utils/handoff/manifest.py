@@ -2,11 +2,14 @@
 # coding=utf-8
 """The hand-off manifest -- what a payload has no form for.
 
-An app-to-app transfer is one file, the payload (a ``.ma``, Maya's own text,
-or the ``.fbx`` a glTF is converted to).  Whatever its format holds is read
-there; the manifest holds what the format has no place for: from Blender, its
-shots, its records and what only Blender states of a rig; from a glTF, also
-which material wore which texture and which objects shared one mesh.
+An app-to-app transfer is one file, the payload (a ``.ma``, Maya's own text).
+What a scene holds is read there, all of it: its nodes, its materials, its
+lights, its clock, its shots and its other records.  The document a payload
+carries says only what no scene says of itself: the scene it was taken from,
+and what came along unsent (:attr:`HandoffManifest.SOURCE`).
+
+The sections are the shape a scene's other facts are handed over in: what a
+reader found in the file (``ptk.MaReading.manifest``) and a landing takes.
 
 The transfer rides it on the generic :class:`~pythontk.Sidecar`, as a
 document of its own: this class gives the sidecar the transfer's template
@@ -67,57 +70,37 @@ class HandoffManifest:
     #: cached before it did is no answer for one asked now.
     #: 5: a :attr:`LIGHTS` entry is a light statement by its node's path
     #: (:class:`~pythontk.LightTransfer`), where it held Blender's watts.
-    #: 6: hand-set keys ride whole in :attr:`KEYS` (each curve's keys,
+    #: 6: hand-set keys ride whole in ``keys`` (each curve's keys,
     #: tangents, steps and infinity), where ``stepped_keys`` listed only the
     #: frames that step.
     #: 7: a sidecar: each section states its own version (:attr:`VERSIONS_KEY`),
     #: and a section that changes moves its own alone.
     #: 8: a ``.ma`` holds it too, in comment lines at its top.
-    VERSION = 8
+    #: 9: what the file states is read from the file alone: no section restates
+    #: its empties, transforms, curves, visibility, keys, world, rig or apparatus.
+    VERSION = 9
     #: The oldest version this reader still reads.  A hand-off is written and
     #: read in one transfer, so both sides run one release: an older document
     #: states no section's version, and is refused rather than read as this
     #: one.  A document of any other number is refused (``Sidecar.refused``).
-    OLDEST = 7
+    OLDEST = 9
     #: The release whose writer writes :attr:`OLDEST`, and each section's
     #: oldest: an older hand-off's cure, on the sending side (``Sidecar.refused``).
-    OLDEST_RELEASE = "pythontk 0.32.0"
+    OLDEST_RELEASE = "pythontk 0.33.0"
 
     # ---------------------------------------------------------------- sections
     # What each holds is declared in ``ptk.TransferSections``, a field each.
-    #: The materials the carrier could not express, rebuilt natively.
+    #: Each material as its record, which the receiver builds in its own shader.
     MATERIALS = "materials"
     #: Every material name in the source scene, beyond the rebuilt ones.
     SCENE_MATERIALS = "scene_materials"
-    #: What each Empty was.
-    EMPTIES = "empties"
-    #: An :attr:`EMPTIES` entry's field naming the Maya node type the Empty
-    #: stands for (``locator`` / ``group``), and the custom property the Blender
-    #: side keeps it in on the Empty: stamped from :attr:`TRANSFORMS` on
-    #: arrival, sent back from there.  Not a section.
+    #: The type mark: the custom property a Blender Empty keeps the Maya node type it was
+    #: made of in (``locator`` / ``group``), and the field of a sender's ``empties``
+    #: statement that carries it (``ptk.MaLanding``).  Not a section.
     NODE_TYPE_KEY = "maya_node_type"
-    #: Maya group / locator identity for the Empties going the other way.
-    TRANSFORMS = "transforms"
-    #: How far each rig control's curves reach, and whether they draw a cube or
-    #: a ring, for an importer that reads none.
-    CURVES = "curves"
-    #: Show / hide the payload does not state.  What the file states is read
-    #: there, by every import.
-    VISIBILITY = "visibility"
-    #: Each hand-set transform curve whole, where the payload states no keys.
-    #: A writer that samples motion leaves an importer a key on every frame;
-    #: the receiver puts the curves back by :meth:`~pythontk.KeyCurve.land`.
-    KEYS = "keys"
-    #: A :attr:`KEYS` channel is a family and one of its axes: a transform's
-    #: ``translate``, ``rotate`` or ``scale`` on ``X``, ``Y`` or ``Z``, or a
-    #: turn the source states as a ``quaternion``, whose parts no receiver's
-    #: turn has: a receiver refits its rotation at their keys.
-    KEY_FAMILIES = {"translate": "XYZ", "rotate": "XYZ", "scale": "XYZ", "quaternion": "WXYZ"}
-    #: The source's lights, built by the receiving host's adapter
-    #: (:class:`~pythontk.LightTransfer`).
+    #: The source's lights (:class:`~pythontk.LightTransfer`): written into the file, which
+    #: is the one place they are stated, and read of it for the host that builds them.
     LIGHTS = "lights"
-    #: The source's world / environment (HDRI, sky dome).
-    WORLD = "world"
     #: The source's time setup -- fps, ranges, current frame.
     SCENE = "scene"
     #: What a sender's own file does not say of itself: the scene it was taken from, and
@@ -128,53 +111,33 @@ class HandoffManifest:
     #: Replayed last, because its memberships and ledger claims name objects
     #: and curves every other section may have replaced or re-keyed.
     SHOTS = "shots"
-    #: The source rig's logic, owned by the rig-graph engine
-    #: (:class:`~pythontk.RigTransfer`).
-    RIG = "rig"
-    #: The rig apparatus a bake leaves INERT.  A carrier ships every node as an
-    #: object, so without this a baked rig arrives twice over -- its motion in
-    #: keys, and the whole apparatus that used to produce that motion,
-    #: selectable, drawn and driving nothing.  Named by the producer and dropped
-    #: by the consumer, never deleted at the source, which is a person's open
-    #: scene on a send.  Both halves of
-    #: that judgment are :class:`~pythontk.RigMachinery`; a producer contributes
-    #: what each node IS, a consumer what arrived.
-    MACHINERY = "machinery"
     #: The scene records that cross a hand-off -- every ``SceneRecords`` record
     #: declared ``portable`` that names no section of its own (the shot store
     #: keeps :attr:`SHOTS`).  Written and read by
     #: :class:`~pythontk.RecordTransfer`, so a new portable record crosses with
     #: no change here or in either bridge.
     RECORDS = "records"
-    #: What a bake on the receiving side must know of the scene's lightmap
-    #: setup.  The bake's own section, riding the payload it sends; no landing
-    #: reads it.
-    LIGHTMAP = "lightmap"
 
-    #: Each section, its owner and the version its shape is at: the
-    #: transfer's, and the bake's it carries.  A section's vocabulary is
+    #: Each section, its owner and the version its shape is at.  A section's vocabulary is
     #: declared with it (``words``); the data-shape guard pins each, and what
     #: it holds (``ptk.TransferSections``), to its version.
     _SECTIONS: Tuple[SidecarSection, ...] = (
         # 2: how a map is tiled (``uv``); 3: on which UV set; 4: no second name in a
-        # carrier: the file holds the material's own.
-        SidecarSection(MATERIALS, "transfer", version=4),
+        # carrier: the file holds the material's own; 5: the names a person gave a map's
+        # nodes (``names``) and what binds the material to its surfaces (``group``); 6: the
+        # point a map is turned about (``about``), the map whose placement it shares
+        # (``shares``), and what its image is scaled and offset by (``tint``); 7: the
+        # numbered images one is of, and which shows when (``sequence``).
+        SidecarSection(MATERIALS, "transfer", version=7),
         SidecarSection(SCENE_MATERIALS, "transfer"),
-        SidecarSection(EMPTIES, "transfer", words={"node_type": NODE_TYPE_KEY}),
-        SidecarSection(TRANSFORMS, "transfer"),
-        SidecarSection(CURVES, "transfer", version=3),  # 2: a control's ``look``; 3: declared
-        SidecarSection(VISIBILITY, "transfer"),
-        SidecarSection(KEYS, "transfer", words={"families": KEY_FAMILIES}),
         # 2: where a light points is its node's own turn, which the file states.
         SidecarSection(LIGHTS, "transfer", version=2),
-        SidecarSection(WORLD, "transfer"),
-        SidecarSection(SCENE, "transfer"),
+        # 2: the units the scene is worked in (``linear_unit``, ``angular_unit``); 3: the
+        # size of its image (``image_size``); 4: how its colors are managed (``color_management``).
+        SidecarSection(SCENE, "transfer", version=4),
         SidecarSection(SOURCE, "transfer"),
         SidecarSection(SHOTS, "transfer"),
-        SidecarSection(RIG, "transfer"),
-        SidecarSection(MACHINERY, "transfer"),
         SidecarSection(RECORDS, "transfer"),
-        SidecarSection(LIGHTMAP, "bake"),
     )
     #: Every section name above, for validation and for tests that pin the
     #: vocabulary.  Not an application order -- that is :attr:`LANDING`.
@@ -197,18 +160,13 @@ class HandoffManifest:
     #: before what it read: a rig before the attribute keys it reads, a rig on
     #: a light's node before the light's build replaced that node).
     LANDING = (
-        # the payload, and the carrier's own repairs, in the receiver's order
+        # the payload, and its file format's own repairs, in the receiver's order
         "import",
         # the source's rate and range: every timed step below lands on it
         "clock",
-        # what the sender's screen does not show, hidden: a record's claim may name it
-        "visibility",
         # a light's build replaces the node it arrived as: before anything
         # attaches to that node
         "lights",
-        # custom-attribute keys (the shots section's channels): a rig record
-        # may read one
-        "channels",
         # built on the final nodes, checked on the source's clock
         "rig",
         # the bake's apparatus, once the rig reads none of it
@@ -218,18 +176,6 @@ class HandoffManifest:
         # memberships and claims name what the steps above left
         "records",
     )
-
-    @classmethod
-    def key_channel(cls, channel: str) -> Optional[Tuple[str, int]]:
-        """``(family, axis)`` of a :attr:`KEYS` channel, a quaternion's under
-        ``rotate`` after a turn's three axes (``quaternionW`` is
-        ``("rotate", 3)``); None outside :attr:`KEY_FAMILIES`."""
-        for family, axes in cls.KEY_FAMILIES.items():
-            if channel.startswith(family) and len(channel) == len(family) + 1 and channel[-1] in axes:
-                if family == "quaternion":
-                    return "rotate", 3 + axes.index(channel[-1])
-                return family, axes.index(channel[-1])
-        return None
 
     # ------------------------------------------------- the template, bound
     @classmethod
@@ -248,12 +194,6 @@ class HandoffManifest:
     def build(cls, **sections: Any) -> Sidecar:
         """A manifest of *sections* (``Sidecar.build`` by :attr:`SPEC`)."""
         return Sidecar.build(cls.SPEC, **sections)
-
-    @classmethod
-    def fold(cls, payload_path: str) -> Sidecar:
-        """Put a manifest lying beside *payload_path* inside it (``Sidecar.fold``
-        by :attr:`SPEC`)."""
-        return Sidecar.fold(payload_path, cls.SPEC)
 
     @classmethod
     def path_for(cls, payload_path: str) -> str:

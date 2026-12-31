@@ -9,6 +9,8 @@ and hands back the value of its last expression and what it printed. The host
 operations ``maya.python.exec`` and ``blender.python.exec`` declare it, so in
 an instance a session keeps (:class:`~pythontk.SessionOperationHost`) the
 namespace carries from call to call, and in a fresh instance it lasts one call.
+A program calls the same operation through :meth:`PythonConsole.run_in`: code run
+in an application it starts, here or on another machine, whatever the runner is.
 
 It has no dry run: nothing can be known of code before it runs, so its
 operations are run where running them was allowed (an MCP client's change
@@ -23,10 +25,34 @@ import ast
 import contextlib
 import io
 import json
+import os
+import sys
 import traceback
-from typing import Any, Dict, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Callable, Dict, Optional, Sequence, Tuple
 
-from pythontk.core_utils.cancel_scope import OperationCancelled
+from pythontk.core_utils.cancel_scope import CancelScope, OperationCancelled
+
+if TYPE_CHECKING:
+    from pythontk.core_utils.operation_catalog.operation_host import OperationHost
+    from pythontk.core_utils.operation_catalog.outcome import Outcome
+
+
+class _Heard(io.StringIO):
+    """What a snippet prints: kept for its answer, and passed on as it comes to
+    where the process prints (a run of an hour is followed while it goes on)."""
+
+    def __init__(self, beyond):
+        super().__init__()
+        self._beyond = beyond
+
+    def write(self, text: str) -> int:
+        if self._beyond is not None:
+            try:
+                self._beyond.write(text)
+                self._beyond.flush()
+            except (OSError, ValueError):  # nobody reads there any more
+                self._beyond = None
+        return super().write(text)
 
 
 class _PythonConsoleInternal:
@@ -105,7 +131,8 @@ class PythonConsole(_PythonConsoleInternal):
             ``{"value": ..., "output": ...}``: the last expression's value
             (``None`` when the code ends in a statement; the start of its
             ``repr`` when huge) and what the code printed (stdout and stderr,
-            its end kept when long).
+            its end kept when long), which also goes to this process's stdout
+            as it is printed.
 
         Raises:
             SyntaxError: The code did not parse, so none of it ran.
@@ -118,7 +145,7 @@ class PythonConsole(_PythonConsoleInternal):
             raise SyntaxError(cls._traceback(exc).rstrip()) from None
         except (ValueError, MemoryError, RecursionError) as exc:  # NUL bytes, a too-deep nest
             raise SyntaxError(f"{type(exc).__name__}: {exc}") from None
-        buffer = io.StringIO()
+        buffer = _Heard(sys.stdout)
         try:
             with contextlib.redirect_stdout(buffer), contextlib.redirect_stderr(buffer):
                 exec(body, cls._namespace)
@@ -133,3 +160,39 @@ class PythonConsole(_PythonConsoleInternal):
                 message += f"\n--- it printed first ---\n{printed}"
             raise RuntimeError(message) from None
         return {"value": cls._bounded(value), "output": cls._clip(buffer.getvalue())}
+
+    @classmethod
+    def run_in(
+        cls,
+        runner: "OperationHost",
+        code: str,
+        scenes: Sequence[str] = (),
+        host: str = "python",
+        scope: Optional[CancelScope] = None,
+        on_progress: Optional[Callable[[float, str], None]] = None,
+    ) -> "Outcome":
+        """Run *code* in an instance *runner* starts: how a program does what
+        ``<host>.python.exec`` does for an agent.
+
+        Parameters:
+            runner: The application's (:class:`~pythontk.BatchOperationHost`: a fresh
+                instance), or what wraps one (:class:`~pythontk.RemoteOperationHost`:
+                on another machine).
+            code: As :meth:`run` takes it. It saves what it changes itself.
+            scenes: Files the instance opens first.
+            host: The application's name among the operation hosts (``"maya"``), which
+                messages say.
+            scope: Cancels the run (default: the ambient one).
+            on_progress: Called with ``(fraction, message)``.
+
+        Returns:
+            The outcome, never raised: its ``result`` is what :meth:`run` returns, its
+            ``error`` the code's traceback, or why no instance started.
+        """
+        from pythontk.core_utils.operation_catalog.operation import Operation
+        from pythontk.core_utils.operation_catalog.outcome import OpRequest
+
+        op_id = "python.exec" if host == "python" else f"{host}.python.exec"
+        entry = Operation(op_id, "pythontk:PythonConsole.run", effect=Operation.CODE, host=host)
+        request = OpRequest(op=op_id, args={"code": code}, scenes=[os.path.abspath(p) for p in scenes])
+        return runner.run(entry.describe(), request, scope=scope, on_progress=on_progress)

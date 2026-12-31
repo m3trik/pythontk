@@ -229,8 +229,8 @@ class _Materials:
         EVERY material carrying the name is paired, not one of them. glTF does
         not require unique material names and this pipeline relies on that:
         the fade pass clones a material per faded subtree and keeps its name
-        (the lightmap manifest binds by name), and FBX2glTF itself emits two
-        ``ITA_Extras_MAT`` from one production scene. A ``{name: material}``
+        (a record finds a material by it), and FBX2glTF itself emits two
+        ``extras_MAT`` from one production scene. A ``{name: material}``
         dict here silently kept the LAST copy only, so the sidecar's
         metallic-roughness repair landed on a one-primitive fade clone while
         the eleven-primitive original kept the converter's own packing --

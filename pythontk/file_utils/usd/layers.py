@@ -19,7 +19,9 @@ with ``usd-core``); authoring inside a host (a headless CAD intake would then
 need one installed).
 """
 
+import functools
 import hashlib
+import itertools
 import json
 import logging
 import math
@@ -31,6 +33,7 @@ from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Seque
 from pythontk.core_utils.help_mixin import HelpMixin
 from pythontk.file_utils.lod_chain import LodChain
 from pythontk.file_utils.temp_artifacts import TempArtifacts
+from pythontk.str_utils._str_utils import StrUtils
 
 logger = logging.getLogger(__name__)
 
@@ -309,12 +312,32 @@ class UsdLayers(HelpMixin, _UsdLayersInternal):
 
     # ------------------------------------------------------------ prim names
     @staticmethod
+    @functools.lru_cache(maxsize=65536)  # asked again for each node above each node
     def spelled(name: str) -> str:
         """*name* as a host's exporter spells its prim: every character but an ASCII letter, a digit and ``_`` is
         written ``_``, and a leading digit gets one before it
         (``Tf.MakeValidIdentifier`` would replace it)."""
         name = re.sub(r"[^A-Za-z0-9_]", "_", name) or "_"
         return f"_{name}" if name[0].isdigit() else name
+
+    @classmethod
+    def told_apart(cls, names: Iterable[str]) -> Dict[str, str]:
+        """``{name: its step of a path}`` of each of the siblings called *names* that is spelled as another
+        of them is (:meth:`spelled`): numbered, but for the one of those called so, else the first by name.
+
+        Example:
+            >>> UsdLayers.told_apart(["one:hand", "one_hand", "one_foot"])
+            {'one:hand': 'one_hand_1'}
+        """
+        alike: Dict[str, set] = {}
+        for name in names:
+            alike.setdefault(cls.spelled(name), set()).add(name)
+        out: Dict[str, str] = {}
+        for step, called in alike.items():
+            if len(called) > 1:
+                free = (f"{step}_{count}" for count in itertools.count(1) if f"{step}_{count}" not in alike)
+                out.update(zip(sorted(called, key=lambda name: (name != step, name))[1:], free))
+        return out
 
     @classmethod
     def _speller(cls, layer: Any) -> Callable[[str], str]:
@@ -397,6 +420,50 @@ class UsdLayers(HelpMixin, _UsdLayersInternal):
         layer.Save()
         return True
 
+    @classmethod
+    def restate_property(cls, usd_path: str, name: str, restate: Callable[[Any], Any]) -> int:
+        """Give the user property *name* of each prim of the layer at *usd_path* the value *restate* answers for the
+        one it holds, in place; ``None`` leaves it. Returns how many changed. What a host's writer put there and a
+        file should not hold (a folder of the machine it was written on) is so taken out of the file alone."""
+        layer = cls._editable(usd_path)
+        from pxr import Sdf
+
+        name = f"{cls.RECORD_NAMESPACE}:{name}"
+        held: List[Any] = []
+        layer.Traverse(Sdf.Path.absoluteRootPath, lambda path: held.append(path) if path.name == name else None)
+        changed = 0
+        for path in held:
+            attr = layer.GetAttributeAtPath(path)
+            value = restate(attr.default) if attr is not None else None
+            if value is not None:
+                attr.default = value
+                changed += 1
+        if changed:
+            layer.Save()
+        return changed
+
+    @classmethod
+    def drop_user_properties(cls, usd_path: str, prim_paths: Iterable[str], keep: Sequence[str] = ()) -> int:
+        """Take the user properties off each prim of *prim_paths* in the layer at *usd_path*, in place; a path that
+        names no prim is passed over. Returns how many went. For a node whose children ship and whose own data should
+        not leave its scene.
+
+        Parameters:
+            keep: What the names of those that stay start with: what a writer says of the prim itself.
+        """
+        layer = cls._editable(usd_path)
+        dropped = 0
+        for path in prim_paths:
+            prim = layer.GetPrimAtPath(path)
+            for prop in list(prim.properties) if prim is not None else ():
+                space, _, name = prop.name.partition(":")
+                if space == cls.RECORD_NAMESPACE and not name.startswith(tuple(keep)):
+                    prim.RemoveProperty(prop)
+                    dropped += 1
+        if dropped:
+            layer.Save()
+        return dropped
+
     # ------------------------------------------------------------ UV sets
     #: The names a mesh's first UV set goes by: USD's own, then those applications give theirs.
     FIRST_UV_SETS = ("st", "st0", "map1", "UVMap")
@@ -409,7 +476,7 @@ class UsdLayers(HelpMixin, _UsdLayersInternal):
 
         def place(name: str):
             first = cls.FIRST_UV_SETS.index(name) if name in cls.FIRST_UV_SETS else len(cls.FIRST_UV_SETS)
-            return first, [int(part) if part.isdigit() else part for part in re.split(r"(\d+)", name)]
+            return first, StrUtils.natural_sort_key(name)
 
         return sorted(names, key=place)
 
@@ -539,6 +606,7 @@ class UsdLayers(HelpMixin, _UsdLayersInternal):
                 None,
             )
             if path is not None:
+                prims.remove(path)  # another group may have its name
                 found.append((path, entry, levels))
         found.sort(key=lambda item: -item[0].pathElementCount)
         stated = []

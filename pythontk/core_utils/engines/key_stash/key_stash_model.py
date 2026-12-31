@@ -775,12 +775,17 @@ class KeyStash(_KeyStashInternal):
         store saved at a different frame rate is rescaled to the current one
         on load.  A backend that can tell its record moved under the loaded
         store (an optional ``record_changed()``: an undo or redo of a scene
-        operation) has it re-read in place (:meth:`_reread_record`).
+        operation) has it re-read in place (:meth:`_reread_record`).  One whose
+        file holds several scenes drops the stash of another
+        (``ptk.ScenePersistence``).
         """
         if cls._active is None and cls._persistence is None:
             backend = cls.HOST.persistence(cls)
             if backend is not None:
                 cls.set_persistence(backend)
+        follow_scene = getattr(cls._persistence, "follow_scene", None)
+        if follow_scene is not None:
+            follow_scene()
         if cls._active is None:
             store = cls._load_record()
             # A record with no clips only takes the rate (rescale_to_fps).
@@ -895,12 +900,15 @@ class KeyStash(_KeyStashInternal):
             cls.invalidate()
 
     @classmethod
-    def invalidate(cls) -> None:
-        """Drop the active store (scene changed); tell the invalidation listeners.
+    def invalidate(cls, successor: Optional["KeyStash"] = None) -> None:
+        """Drop the active store (scene changed) for *successor*, the one the scene
+        had before, or none; tell the invalidation listeners.
         The dropped store writes nothing from then on (:meth:`save`)."""
         if cls._active is not None:
             cls._active._replaced = True
-        cls._active = None
+        if successor is not None:
+            successor._replaced = False
+        cls._active = successor
         for cb in list(cls._invalidation_listeners):
             try:
                 cb(StashChanged("reloaded"))

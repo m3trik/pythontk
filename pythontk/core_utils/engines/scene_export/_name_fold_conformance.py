@@ -3,7 +3,7 @@
 """The golden cases every port of the format's name fold is held to.
 
 Wherever the format matches a name ignoring case (a take's, a file's), both
-names are lower-cased as Python's ``str.lower`` does (``NodeNames.TEXT``;
+names are lower-cased as Python's ``str.lower`` does (``RecordIds.TEXT``;
 :meth:`GlbMedia.fold` is that fold on a file's name): by Unicode's full
 lower-case mapping, one code point at a time, but for the capital sigma, whose
 lower case reads the code points around it (Unicode's ``Final_Sigma``: a cased

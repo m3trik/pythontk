@@ -396,6 +396,21 @@ class TestBadgeWiring(RunnerTestCase):
         self.assertEqual(writer.call_args[0][1:3], (5, 0))  # passed, failed
 
 
+class TestSavedLog(RunnerTestCase):
+    """2026-12-24: two runs started in one second wrote one log."""
+
+    def test_two_runs_of_one_second_write_a_log_each(self):
+        with TempArtifacts("run_tests_log", policy="scoped") as artifacts:
+            folder = Path(artifacts.dir_path())
+            for pid in (11, 12):
+                runner = self.runner.TestRunner(folder)
+                runner.log_buffer.write(f"run {pid}")
+                with mock.patch("os.getpid", return_value=pid), mock.patch("sys.stdout", StringIO()):
+                    runner._save_log("2026-12-24 13:00:00")
+            texts = sorted(p.read_text(encoding="utf-8") for p in (folder / "logs").iterdir())
+        self.assertEqual(texts, ["run 11", "run 12"])
+
+
 class TestFixtureNaming(unittest.TestCase):
     """Support files under ``tests/`` must not look like test modules.
 

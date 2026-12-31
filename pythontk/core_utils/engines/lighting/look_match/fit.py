@@ -95,6 +95,20 @@ class LookFit:
         self.bounds = (float(bounds[0]), float(bounds[1]))
         self.region_weights = dict(region_weights or {})
 
+    def _refuse_unmeasured(self, score: LookScore) -> None:
+        """A region that counts and holds no number would make every step's cost none."""
+        weights = {r.name: r.weight for r in self.target.regions}
+        weights.update({"(frame)": score.frame_weight}, **self.region_weights)
+        lost = [
+            f"{name!r}: {why}"
+            for name, why in score.unmeasured().items()
+            if weights.get(name, 1.0)
+        ]
+        if lost:
+            raise ValueError(
+                f"A fit cannot follow {'; '.join(lost)}. Weigh it 0 to fit without it."
+            )
+
     #: Color temperatures a fit may reach (kelvin), and its step in mireds.
     KELVIN_BOUNDS = (1800.0, 12000.0)
     MIRED_STEP = 4.0
@@ -127,6 +141,7 @@ class LookFit:
 
         Raises:
             KeyError: a layer the store lacks.
+            ValueError: a region that weighs something cannot be measured.
         """
         t0 = time.time()
         free, kelvin = list(free), list(kelvin)
@@ -190,7 +205,7 @@ class LookFit:
                 out[i] = weight * np.asarray(tint, np.float32)
             return out
 
-        def residuals(x: "np.ndarray") -> "np.ndarray":
+        def scored(x: "np.ndarray") -> LookScore:
             if varied:
                 c = coefficients(x)
                 # per channel, float32: a float64 coefficient promotes the stack
@@ -204,7 +219,12 @@ class LookFit:
             else:
                 linear = fixed
             frame = self.predictor.transform.display(linear, start.exposure)
-            score = LookScore(frame, ref, self.target, self.measures)
+            return LookScore(frame, ref, self.target, self.measures)
+
+        def residuals(
+            x: "np.ndarray", score: Optional[LookScore] = None
+        ) -> "np.ndarray":
+            score = score or scored(x)
             return np.concatenate(
                 [score.residuals(self.tolerance, self.region_weights), pull * (x - x0)]
             )
@@ -216,7 +236,9 @@ class LookFit:
             return residuals(xi)
 
         x = x0.copy()
-        r = residuals(x)
+        first = scored(x)
+        self._refuse_unmeasured(first)
+        r = residuals(x, first)
         evaluations = 1
         cost = cost_before = 0.5 * float(r @ r)
         lam, iterations = 1e-2, 0

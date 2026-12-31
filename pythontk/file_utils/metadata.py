@@ -1,7 +1,6 @@
 # !/usr/bin/python
 # coding=utf-8
 import os
-import json
 from typing import Dict, Optional, Any, List
 from pythontk.core_utils.logging_mixin import LoggingMixin
 from pythontk.core_utils.namedtuple_container import NamedTupleContainer
@@ -21,14 +20,9 @@ class MetadataInternal(LoggingMixin):
     @staticmethod
     def _load_sidecar(file_path: str) -> Dict[str, Any]:
         """Load metadata from the sidecar file."""
-        sidecar_path = MetadataInternal._get_sidecar_path(file_path)
-        if os.path.exists(sidecar_path):
-            try:
-                with open(sidecar_path, "r") as f:
-                    return json.load(f)
-            except (OSError, json.JSONDecodeError):
-                pass
-        return {}
+        from pythontk.file_utils._file_utils import FileUtils
+
+        return FileUtils.read_json(MetadataInternal._get_sidecar_path(file_path), {})
 
     @staticmethod
     def _save_sidecar(file_path: str, metadata: Dict[str, Any]) -> None:

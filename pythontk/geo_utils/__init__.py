@@ -1,7 +1,7 @@
 # !/usr/bin/python
 # coding=utf-8
-"""Polylines, point clouds, rail surfaces, cloth drape, UV packing and transfer, ground shadows, probe and
-camera placement, a rig proposed from a prop's parts.
+"""Polylines, point clouds, rail surfaces, cloth drape, UVs, ground shadows, probe and camera placement,
+quad straightening, mesh checks, rig proposals.
 
 Geometry *composed* from the :mod:`pythontk.math_utils` primitives — curves and
 polylines, position grids, and parametric generators/deformers — that emit plain
@@ -29,6 +29,25 @@ directly: ``from pythontk import Polyline, PointCloud``.
   shadow projection: points onto the ground plane through a light (or along a
   sun's direction), plus the bounding-cylinder model a live expression can
   evaluate. The geometry under the mayatk / blendertk ``ShadowRig`` twins.
+- :mod:`~pythontk.geo_utils.quad_flow` -- ``QuadFlow``: a mesh's tubes, panels and
+  four-edge crossings, their edge lines run straight: it reads faces and moves
+  vertices, never makes either. Under the mayatk / blendertk ``EditUtils.straighten_topology`` twins.
+- :class:`~pythontk.geo_utils.shape_check.ShapeCheck` -- whether a changed mesh still has the
+  shape of its original: how far it strays, faces turned over, parts lost, holes opened. What a
+  reduction and a chain of LODs are held to, here and in the mayatk / blendertk
+  ``Components.compare_shape`` twins.
+- :class:`~pythontk.geo_utils.mesh_check.MeshCheck` -- whether a game can take a mesh as it is: faces
+  buried in its other pieces, open edges, needles. It needs no original.
+- :class:`~pythontk.geo_utils.surface_pins.SurfacePins` -- the place of a surface each point stands on,
+  on the side that looks its way, so that what the surface carries is read there from another mesh.
+- :class:`~pythontk.geo_utils.surface_parts.SurfaceParts` -- what of each part of a mesh is seen (its
+  silhouette), and how a part stands among the others.
+- :class:`~pythontk.geo_utils.surface_check.SurfaceCheck` -- whether a changed mesh still carries what its
+  original does besides its shape: normals, hard edges, colors and any other value by corner. Under the
+  mayatk / blendertk ``Components.compare_surface`` twins.
+- :class:`~pythontk.geo_utils.deform_check.DeformCheck` -- whether a changed mesh still deforms as its original
+  does: which vertices go elsewhere, how far, and which influence is to blame. Under mayatk's
+  ``SkinUtils.compare_deform`` and its blendertk twin on ``RigUtils``.
 - :mod:`~pythontk.geo_utils.uv` -- the UV-layout family: ``UvPack`` (island
   packing), ``UvBudget`` (map-count / texel-density planning) and
   ``UvTransfer`` (texel remap between two layouts of the same triangles).

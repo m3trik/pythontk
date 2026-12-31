@@ -36,14 +36,11 @@ class LodGroupEntry(SchemaSpec):
     TYPED = True
 
     name: str = _field(
-        help=(
-            "The group's node: the object whose children are its levels, by "
-            "name, as every record binds a node (exactly, else its "
-            "namespace-stripped leaf)."
-        ),
+        help="The name of the group's node, the object whose children are its levels: a label.",
         required=True,
         example="chair",
     )
+    name_id: str = _field(help="The id the group's node carries in the file; absent: the file does not hold it.")
     levels: List[str] = _field(
         help=(
             "The level nodes under it, LOD0 (the most detailed) first: "
@@ -53,6 +50,9 @@ class LodGroupEntry(SchemaSpec):
         required=True,
         example=["chair_LOD0", "chair_LOD1", "chair_LOD2"],
         default_factory=list,
+    )
+    levels_id: List[str] = _field(
+        help="Per level, the id its node carries in the file; an empty one: the file does not hold it."
     )
     heights: List[float] = _field(
         help=(

@@ -1,22 +1,24 @@
 # !/usr/bin/python
 # coding=utf-8
-"""Running processes: find by name, close, walk a tree, bind a lifetime.
+"""Running processes: find by name, close, walk a tree, raise, bind a lifetime.
 
 The OS-process half of :class:`AppLauncher` (``get_running_processes``,
-``close_process``, ``process_tree``) and the lifetime binding
+``close_process``, ``process_tree``, ``raised_priority``) and the lifetime binding
 :meth:`AppLauncher.spawn` puts every helper child under: a kill-on-close Job
 Object on Windows (``_new_job``, the recipe a hidden run's own job uses too),
-a ``sh`` watcher in its own session on POSIX. Linux reads ``/proc`` directly
-(no ``psutil``).
+a ``sh`` watcher in its own session on POSIX. Linux reads ``/proc`` and Windows
+its own snapshot directly: no ``psutil``, and no ``tasklist``, which can hang.
 
 One job of :class:`AppLauncher`, composed in ``_app_launcher.py``. A cross-call
 goes through the facade (imported on use: that module imports this one for its
 base), so a caller's ``patch.object(AppLauncher, ...)`` reaches it.
 """
 
+import contextlib
 import os
 import platform
 import subprocess
+import sys
 import logging
 import threading
 
@@ -49,6 +51,20 @@ if os.name == "nt":
             ("PeakJobMemoryUsed", ctypes.c_size_t),
         ]
 
+    class _ProcessEntry(ctypes.Structure):  # PROCESSENTRY32W
+        _fields_ = [
+            ("dwSize", wintypes.DWORD),
+            ("cntUsage", wintypes.DWORD),
+            ("th32ProcessID", wintypes.DWORD),
+            ("th32DefaultHeapID", ctypes.c_size_t),
+            ("th32ModuleID", wintypes.DWORD),
+            ("cntThreads", wintypes.DWORD),
+            ("th32ParentProcessID", wintypes.DWORD),
+            ("pcPriClassBase", wintypes.LONG),
+            ("dwFlags", wintypes.DWORD),
+            ("szExeFile", wintypes.WCHAR * 260),
+        ]
+
     # A private handle on kernel32, so the argtypes declared here cannot
     # leak into another caller's use of the shared `ctypes.windll.kernel32`.
     _kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -67,6 +83,16 @@ if os.name == "nt":
     _kernel32.AssignProcessToJobObject.argtypes = (wintypes.HANDLE, wintypes.HANDLE)
     _kernel32.TerminateJobObject.argtypes = (wintypes.HANDLE, wintypes.UINT)
     _kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
+    _kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+    _kernel32.GetPriorityClass.restype = wintypes.DWORD
+    _kernel32.GetPriorityClass.argtypes = (wintypes.HANDLE,)
+    _kernel32.SetPriorityClass.restype = wintypes.BOOL
+    _kernel32.SetPriorityClass.argtypes = (wintypes.HANDLE, wintypes.DWORD)
+    _kernel32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+    _kernel32.CreateToolhelp32Snapshot.argtypes = (wintypes.DWORD, wintypes.DWORD)
+    for _step in (_kernel32.Process32FirstW, _kernel32.Process32NextW):
+        _step.restype = wintypes.BOOL
+        _step.argtypes = (wintypes.HANDLE, ctypes.POINTER(_ProcessEntry))
 
 
 class _ProcessesMixin:
@@ -79,6 +105,27 @@ class _ProcessesMixin:
     #: is the whole mechanism; there is no watchdog or reaper to keep running.
     _lifetime_job = None
     _lifetime_lock = threading.Lock()
+
+    @staticmethod
+    def _windows_entries():
+        """``(pid, image name)`` of every running process (Windows).
+
+        Raises:
+            OSError: Windows refused the snapshot.
+        """
+        snapshot = _kernel32.CreateToolhelp32Snapshot(0x2, 0)  # TH32CS_SNAPPROCESS
+        if snapshot in (None, wintypes.HANDLE(-1).value):
+            raise ctypes.WinError(ctypes.get_last_error())
+        try:
+            entry = _ProcessEntry(dwSize=ctypes.sizeof(_ProcessEntry))
+            entries = []
+            more = _kernel32.Process32FirstW(snapshot, ctypes.byref(entry))
+            while more:
+                entries.append((entry.th32ProcessID, entry.szExeFile))
+                more = _kernel32.Process32NextW(snapshot, ctypes.byref(entry))
+            return entries
+        finally:
+            _kernel32.CloseHandle(snapshot)
 
     @staticmethod
     def _proc_entries(with_names=True):
@@ -215,9 +262,12 @@ class _ProcessesMixin:
             _kernel32.CloseHandle(process)
 
     @staticmethod
-    def _new_job():
-        """A new Windows Job Object that ends every process in it once its last
-        handle closes -- however the process holding that handle ends.
+    def _new_job(flags=0x2000):
+        """A new Windows Job Object.
+
+        :param flags: Its limits. ``KILL_ON_JOB_CLOSE``, unless given: it ends every
+            process in it once its last handle closes -- however the process holding
+            that handle ends.
 
         Raises:
             OSError: Windows refused it.
@@ -226,7 +276,7 @@ class _ProcessesMixin:
         if not job:
             raise ctypes.WinError(ctypes.get_last_error())
         limits = _ExtendedLimits()
-        limits.BasicLimitInformation.LimitFlags = 0x2000  # KILL_ON_JOB_CLOSE
+        limits.BasicLimitInformation.LimitFlags = flags
         extended_limit_information = 9  # JobObjectExtendedLimitInformation
         if not _kernel32.SetInformationJobObject(
             job, extended_limit_information, ctypes.byref(limits), ctypes.sizeof(limits)
@@ -246,8 +296,8 @@ class _ProcessesMixin:
     def get_running_processes(process_name):
         """
         Returns a list of PIDs of running processes matching the given name.
-        Uses tasklist (Windows), ``/proc`` (Linux) or ``pgrep -x`` (other Unix)
-        to avoid external dependencies like psutil.
+        Uses the system's process snapshot (Windows), ``/proc`` (Linux) or
+        ``pgrep -x`` (other Unix) to avoid external dependencies like psutil.
 
         The match is on the executable's NAME, never a substring of a command
         line: ``maya`` must not match ``tail maya.log``. A bare name means that
@@ -260,42 +310,20 @@ class _ProcessesMixin:
         from pythontk.core_utils.app_launcher._app_launcher import AppLauncher
 
         pids = []
-        system = platform.system().lower()
 
         try:
-            if system == "windows":
-                # tasklist matches the whole image name: "maya" is "maya.exe".
-                if not process_name.lower().endswith(".exe"):
-                    process_name += ".exe"
-                # 'tasklist /FO CSV /NH' returns "Image Name","PID","Session Name","Session#","Mem Usage"
-                # Filter by name using /FI to rely on system filter.
-                # List args (no shell=True): immune to quoting/injection issues
-                # if process_name ever contains shell metacharacters.
-                cmd = [
-                    "tasklist",
-                    "/FO",
-                    "CSV",
-                    "/NH",
-                    "/FI",
-                    f"IMAGENAME eq {process_name}",
+            if os.name == "nt":
+                # The list has whole image names: "maya" is "maya.exe".
+                wanted = process_name.lower()
+                if not wanted.endswith(".exe"):
+                    wanted += ".exe"
+                pids = [
+                    pid
+                    for pid, name in AppLauncher._windows_entries()
+                    if name.lower() == wanted
                 ]
-                output = subprocess.check_output(cmd).decode(errors="ignore")
 
-                import csv
-                import io
-
-                reader = csv.reader(io.StringIO(output))
-                for row in reader:
-                    if len(row) >= 2:
-                        try:
-                            # Verify the name matches because tasklist might return empty or "INFO: No tasks..."
-                            # row[0] is image name, row[1] is PID
-                            if row[0].lower() == process_name.lower():
-                                pids.append(int(row[1]))
-                        except ValueError:
-                            pass
-
-            elif system == "linux":
+            elif sys.platform.startswith("linux"):
                 wanted = process_name
                 if wanted.lower().endswith(".exe"):
                     wanted = wanted[:-4]
@@ -333,10 +361,16 @@ class _ProcessesMixin:
 
         :param pid: Process ID to terminate.
         :param force: If True, force kill (SIGKILL/TerminateProcess).
-        :return: True if successful, False otherwise.
+        :return: True if successful, False otherwise (a program started outside
+            the :meth:`hide_all` block that stands is the user's: never closed).
         """
         import signal
 
+        from pythontk.core_utils.app_launcher._app_launcher import AppLauncher
+
+        if AppLauncher.hides_all() and not AppLauncher.started_unseen(pid):
+            logger.warning(f"Process {pid} was not started here: not closed (hide_all)")
+            return False
         try:
             if platform.system().lower() == "windows":
                 # Use taskkill
@@ -371,3 +405,25 @@ class _ProcessesMixin:
         from pythontk.core_utils.app_launcher._app_launcher import AppLauncher
 
         return {pid} | AppLauncher._descendants(pid)
+
+    @staticmethod
+    @contextlib.contextmanager
+    def raised_priority():
+        """Run a block with this process one step above normal priority (Windows).
+
+        For a short job that hands work between its own threads: beside other
+        busy programs Windows can leave a normal thread it just woke waiting for
+        tens of milliseconds, processors idle or not. A process at any priority
+        but normal was put there by someone and keeps it; elsewhere this does
+        nothing.
+        """
+        normal, above = 0x20, 0x8000
+        me = _kernel32.GetCurrentProcess() if os.name == "nt" else None
+        raised = me is not None and _kernel32.GetPriorityClass(me) == normal
+        if raised:
+            _kernel32.SetPriorityClass(me, above)
+        try:
+            yield
+        finally:
+            if raised and _kernel32.GetPriorityClass(me) == above:
+                _kernel32.SetPriorityClass(me, normal)

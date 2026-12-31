@@ -1,22 +1,23 @@
 # !/usr/bin/python
 # coding=utf-8
-"""Export assembly: compute every record once, then commit once.
+"""Export assembly: compute every record once, then compose or commit once.
 
-**Compute, then commit, once.**  A producer RETURNS a
+**A write composes and never edits.**  A producer RETURNS a
 :class:`~.scene_records.Record` and never writes.
 :meth:`ExportSnapshot.assemble` orders the producers by their declared
-dependencies, hands each the :class:`ExportContext` (the exporter's decisions
-as INPUT, plus every record produced before it) and
-:meth:`ExportSnapshot.commit` writes the whole snapshot in one pass and stamps
-the handoff block.  The same snapshot object is what the sidecar, the export
-log and the verifier consume, so nothing is read back off the node and patched.
+dependencies and hands each the :class:`ExportContext` (the exporter's decisions
+as INPUT, plus every record produced before it); :meth:`ExportSnapshot.compose`
+makes of them, and of what stands of the scene's stored ones, everything the
+written file states, which its writer puts in the file: the scene is only read.
+A tool's own publish at authoring time is the one that stores
+(:meth:`ExportSnapshot.publish`).  The same snapshot object is what the sidecar,
+the export log and the verifier consume, so nothing is read back off a node.
 
 Zero-dep and DCC-agnostic, like everything in ``pythontk``.
 """
 
-import contextlib
 import logging
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from typing import (
     Any,
     Callable,
@@ -24,6 +25,7 @@ from typing import (
     Dict,
     FrozenSet,
     Iterable,
+    Iterator,
     List,
     Mapping,
     Optional,
@@ -32,15 +34,17 @@ from typing import (
     Union,
 )
 
+from pythontk.core_utils.engines.scene_export._stored_entries import StoredEntries
 from pythontk.core_utils.engines.scene_export.handoff_record import HandoffRecord
 from pythontk.core_utils.engines.scene_export.scene_records import (
-    Kind,
     NodeNames,
     Record,
     RecordSpec,
     SceneRecords,
     Scope,
 )
+from pythontk.core_utils.engines.scene_export.scene_store import SceneStoreBase
+from pythontk.file_utils.pending_files import PendingFiles
 
 logger = logging.getLogger(__name__)
 
@@ -55,11 +59,8 @@ class ExportContext:
     produces the same record.
 
     Attributes:
-        mode: :attr:`PIPELINE` (an export pipeline, the authority on every
-            record), :attr:`HANDOFF` (a bridge that ships the carrier: only
-            :attr:`Kind.DERIVED` records refresh, and an export-scoped one it
-            ships as stored is narrowed, :meth:`ExportSnapshot.commit`) or
-            :attr:`AUTHORING` (a
+        mode: :attr:`PIPELINE` (a file is written, whoever writes it: every
+            producer runs) or :attr:`AUTHORING` (a
             tool republishing its own record -- no write, so a
             :attr:`RecordSpec.transient` record named is cleared, never
             produced).
@@ -85,14 +86,14 @@ class ExportContext:
             authoring publish, a raw export).  The producer of an
             :attr:`RecordSpec.export_scoped` record keeps only the entries
             whose node is one of these or sits under one.
-        nodes: The names of every node the write ships -- *scope*'s roots,
+        nodes: Every node the write ships -- *scope*'s roots,
             all under them and, for a writer that keeps a node's parent chain
-            (FBX), their ancestors, each as the file names it (a DAG node's leaf,
-            namespace kept) -- filled once by the host that knows its scene
-            (``FbxUtils.export_context``); ``None`` names none (no scope, or
+            (FBX), their ancestors, each by its names from the scene root, ``|``
+            joined and as the file spells them (namespace kept) -- filled once by
+            the host that knows its scene (``FbxUtils.export_context``); ``None``
+            names none (no scope, or
             a context built without a host).  What the snapshot narrows an
-            export-scoped record by (:attr:`RecordSpec.nodes`), the produced
-            copy and, on a hand-off, the one shipped as stored; and what a
+            export-scoped record by (:attr:`RecordSpec.nodes`), and what a
             producer asks of a node (:meth:`ships`).  Shots and audio are the
             timeline's and ship whole.
         unit_scale: The meters one scene unit is in the file this write
@@ -117,25 +118,24 @@ class ExportContext:
             which runs the producers that count from it again with this
             (the ``audio`` record's cues). ``None`` before the write: such a
             producer counts from what the host's writer declares by itself.
-        withheld: The stored records this write must ship none of, by key,
-            each with the sentence why -- a hand-off ships an authored record
-            as stored, and its host found that copy no longer true of the
-            scene (a ``lightmaps`` record some of whose objects hold their
-            lightmap set off the second UV set since it was published).
-            Stated by the host that knows its scene (``FbxUtils.
-            export_context``), like :attr:`nodes`. The snapshot ships none of
-            each (:meth:`ExportSnapshot.commit`), says why once, keeps the
-            scene's copy for the exporter's restore, and a producer reading
-            it reads none (:meth:`record`); a record the assembly produces is
-            its producer's call (its own refusal: ``LightmapRecord.
-            unless_refused``).
+        withheld: The records whose producer refused to state them
+            (:meth:`withhold`), by key, each with the sentence why: a
+            ``lightmaps`` record some of whose objects hold their lightmap set
+            off the second UV set. The write ships none of each, the stored
+            copy neither, which the scene keeps, and a producer reading it
+            reads none. One assembly's.
+        withheld_nodes: The nodes whose entries of a record its producer
+            refused to state, by key, and the rest shipped (:meth:`withhold`): a
+            shadow plane whose horizon map is gone. As :attr:`withheld`, of
+            those entries alone.
+        stored: Whether a derived record its producer states nothing of ships as the
+            scene stored it: a write no exporter stands behind (File > Export, Export
+            Scene), for a delivery opened again has nothing left to compute its shots
+            or its sounds from. False: it ships none.
         excluded: The records this write ships none of by its exporter's
             choice, by key -- the Scene Exporter's Exclude Audio
-            (``ExportRun.excluded_records``). Unlike :attr:`withheld`, none
-            ships in any mode, produced or stored: no producer runs for one,
-            the stored copy is cleared for the write and kept for the
-            exporter's restore (:meth:`ExportSnapshot.commit`), a producer
-            reading it reads none, and nothing is noted -- the choice is the
+            (``ExportRun.excluded_records``). Like :attr:`withheld`, but no
+            producer runs for one, and nothing is noted -- the choice is the
             user's, no problem to report.
         reported: Whether the exporter says this write's :attr:`notes` in a
             report of its own (the Scene Exporter's log, each with the link
@@ -207,7 +207,6 @@ class ExportContext:
         return self.unit_scale if self.unit_scale is not None else scene_unit()
 
     PIPELINE = "pipeline"
-    HANDOFF = "handoff"
     AUTHORING = "authoring"
 
     mode: str = "pipeline"
@@ -222,24 +221,31 @@ class ExportContext:
     animated: Optional[bool] = None
     take_window: Optional[Tuple[float, float]] = None
     withheld: Dict[str, str] = field(default_factory=dict)
+    withheld_nodes: Dict[str, List[str]] = field(default_factory=dict)
+    stored: bool = False
     excluded: FrozenSet[str] = frozenset()
     reported: bool = False
     #: :attr:`nodes` as a reader matches them, built on first use.
     _names: Optional[NodeNames] = field(
         default=None, init=False, repr=False, compare=False
     )
+    #: The records whose producer failed in this assembly, which a write ships
+    #: none of (:attr:`ExportSnapshot.lost`).
+    _lost: Set[str] = field(default_factory=set, init=False, repr=False, compare=False)
 
     def ships(self, name: Any) -> bool:
         """Whether the node *name* ships (:attr:`nodes`), so a producer asks in
-        its host's own spelling: a DAG path is where the host keeps the node,
-        which the file names by its last name, matched through what that
-        states (:class:`NodeNames`: a bare name by its leaf, a namespaced one
-        only a node of that name). Every node ships when :attr:`nodes` is
-        ``None``."""
+        its host's own spelling, matched through what that states
+        (:class:`NodeNames`): a path only the node that stands there, a bare name
+        every one of it. Every node ships when :attr:`nodes` is ``None``."""
         names = self._node_names()
-        if names is None:
-            return True
-        return isinstance(name, str) and name.rsplit("|", 1)[-1] in names
+        return names is None or name in names
+
+    @property
+    def ships_carrier(self) -> bool:
+        """Whether the written file holds the scene's data node: a write of the whole
+        scene does, and one of a scope that names the node, or a module's."""
+        return self.nodes is None or any(map(SceneStoreBase.is_carrier, self.nodes))
 
     def narrowed(self, spec: RecordSpec, payload: Any) -> Any:
         """*payload* of *spec* narrowed to the nodes the write ships
@@ -268,109 +274,83 @@ class ExportContext:
     def record(
         self, spec: Union[RecordSpec, str], store=None, default: Any = None
     ) -> Any:
-        """The payload of *spec* as produced in THIS assembly, else -- when a
-        *store* is given -- as currently stored, else *default*.
-
-        The one read a consumer of another producer's record needs: fresh
-        when both run in one assembly, stored when a tool republishes its own
-        record alone at authoring time or a hand-off ships it as stored, and
-        *default* for a stored copy the write withholds (:attr:`withheld`) or
-        a record it excludes (:attr:`excluded`).
+        """What the file will hold of *spec*: the payload produced in THIS
+        assembly, with what stands of what *store*, when given, holds of it
+        (``StoredEntries.composed``); else *default*, as for one the write
+        ships none of (:attr:`withheld`, :attr:`excluded`, one whose producer
+        failed). A record no producer has stated yet, a tool republishing its
+        own alone, is read as stored.
         """
         spec = SceneRecords.resolve(spec)
-        if spec.key in self.records:
-            produced = self.records[spec.key]
-            return produced.payload if produced is not None else default
-        if spec.key in self.withheld or spec.key in self.excluded:
+        if spec.key in self.withheld or spec.key in self.excluded or spec.key in self._lost:
             return default
+        produced = self.records.get(spec.key)
+        payload = produced.payload if produced is not None else None
         if store is not None:
-            return spec.load(store, default)
-        return default
-
-    def refreshes(self, spec: RecordSpec) -> bool:
-        """Whether this context's mode refreshes *spec*."""
-        if self.mode == self.HANDOFF:
-            return spec.kind is Kind.DERIVED
-        return True
-
-    def ships_stored(self) -> bool:
-        """Whether this write ships some record as the scene stores it --
-        one its mode does not refresh (:meth:`refreshes`): a hand-off's
-        authored records, which only a host can find false (:meth:`withhold`)."""
-        return not all(self.refreshes(spec) for spec in SceneRecords.deliverable())
+            if spec.key not in self.records and not StoredEntries.applies(spec):
+                payload = spec.load(store)
+            payload = StoredEntries.composed(store, spec, payload, self)
+        return payload if payload is not None else default
 
     def withhold(
-        self, vet: Optional[Callable[["ExportContext"], Optional[Mapping[str, str]]]]
+        self, spec: Union[RecordSpec, str], why: str, nodes: Optional[Iterable[str]] = None
     ) -> None:
-        """Add to :attr:`withheld` the stored records *vet* -- the host's,
-        taking this context -- names, ``{key: why}``. ``None`` vets nothing,
-        and a vet that raises withholds nothing, logged: a vet never costs
-        the write."""
-        if vet is None:
-            return
-        try:
-            self.withheld.update(vet(self) or {})
-        except Exception:  # noqa: BLE001 - the write goes on without the vet
-            logger.warning(
-                "The stored records were not vetted for the write.", exc_info=True
-            )
+        """Refuse the record *spec* (:attr:`withheld`): a producer's word that
+        what its scene states of it now would be read wrong, *why* noted for
+        the report.
+
+        Parameters:
+            nodes: The nodes whose entries alone are refused
+                (:attr:`withheld_nodes`), by name or by path from the scene root:
+                an entry merely left unsaid ships as the scene stored it.
+        """
+        key = SceneRecords.resolve(spec).key
+        if nodes is None:
+            self.withheld[key] = why
+        else:
+            self.withheld_nodes.setdefault(key, []).extend(nodes)
+        self.note(why)
 
 
 Producer = Callable[[ExportContext], Union[Record, Iterable[Record], None]]
 
 
-@dataclass(frozen=True)
-class _StoredRecord(Record):
-    """A record as the scene stores it: :attr:`text` is the stored text,
-    written back exactly -- one this reader cannot decode (a newer version,
-    damaged text) included -- and :attr:`payload` what this reader makes of
-    it (``None`` for such a one). What :attr:`ExportSnapshot.scene_wide`
-    keeps of a stored copy the write ships none of."""
-
-    stored: str = ""
-
-    @property
-    def text(self) -> str:
-        return self.stored
-
-
 class ExportSnapshot:
-    """The records one export ships, assembled once and committed once.
+    """What one export states, assembled once and composed once.
 
-    :meth:`assemble` runs the producers; :meth:`commit` writes the result.
-    Between the two the snapshot is a plain object the exporter can read
-    (:meth:`channels`, :meth:`summary`), and after the commit it is still
-    the truth about what shipped -- no consumer re-reads the carrier.
+    :meth:`assemble` runs the producers and :meth:`compose` makes of them, and of
+    what the scene has stored, the records its file holds: the snapshot is then the
+    truth about what shipped, and no consumer reads a carrier. A tool's publish
+    (:meth:`publish`) stores its record instead (:meth:`commit`).
     """
 
     def __init__(self, ctx: ExportContext) -> None:
         self.ctx = ctx
         #: key -> the record produced (``None`` = the producer ran and had
-        #: nothing to say, so the stored record is cleared on commit).
+        #: nothing to say); once composed, what the file holds.
         self.produced: Dict[str, Optional[Record]] = {}
-        #: Keys whose producer raised: logged, and left untouched on commit
-        #: rather than cleared -- a failing subsystem must not erase what the
-        #: scene last published.
+        #: Keys whose producer raised, or whose record could not be encoded or
+        #: stored. The scene keeps what it stored of it; the file holds none
+        #: (:attr:`lost`).
         self.failed: Set[str] = set()
+        #: The :attr:`failed` records the write ships none of, by key, each
+        #: with the sentence noted of it: what an exporter's result names, so
+        #: a run that lost one never reads as a plain success. Empty for an
+        #: authoring publish.
+        self.lost: Dict[str, str] = {}
         #: ``ctx.notes`` by the record whose producer noted them, so a host can
         #: offer each note's remedy where it can be acted on.
         self.noted: Dict[str, List[str]] = {}
-        #: What :meth:`commit` wrote, key -> text (``None`` = cleared).
+        #: key -> text: for a write what the file states on its carrier
+        #: (:meth:`compose`), for a tool's publish what was stored (``None`` =
+        #: cleared).
         self.written: Dict[str, Optional[str]] = {}
-        #: The scene's own copy of each record this write's differs from, which
-        #: :meth:`restore_scene_wide` puts back once the write is done: for a
-        #: scoped assembly (``ctx.scope``), each export-scoped record the scope
-        #: narrowed, as the whole scene produces it (``None`` = cleared), or as
-        #: the scene stored it when the write ships it narrowed as stored
-        #: (:meth:`commit`); and ``None`` for every
-        #: :attr:`RecordSpec.transient` record produced, which the scene never
-        #: holds.
-        self.scene_wide: Dict[str, Optional[Record]] = {}
-        #: Keys of a scoped assembly whose record for the whole scene JSON
-        #: cannot carry (:meth:`_assemble_scene_wide`): the scene keeps what
-        #: it stored, which :meth:`commit` reads into :attr:`scene_wide`
-        #: before it writes.
-        self._as_stored: Set[str] = set()
+
+    @property
+    def _writes(self) -> bool:
+        """Whether a file is written from this snapshot (every mode but an
+        authoring publish)."""
+        return self.ctx.mode != ExportContext.AUTHORING
 
     # ---------------------------------------------------------------- assemble
     @classmethod
@@ -386,15 +366,14 @@ class ExportSnapshot:
             producers: Record spec (or key) -> callable taking the context
                 and returning a :class:`Record`, several, or ``None``.
             ctx: The :class:`ExportContext`; a pipeline context by default.
-            only: Narrow the run to these records (specs or keys).  The mode's
-                own filter still applies (a hand-off never refreshes an
-                authored record, even when named), and a record the write
-                excludes (:attr:`ExportContext.excluded`) is never produced.
+            only: Narrow the run to these records (specs or keys); one the
+                write excludes (:attr:`ExportContext.excluded`) is never
+                produced, even when named.
 
         Each producer is isolated: one that raises, or returns something other
         than records, is noted (:attr:`ExportContext.notes`, why it failed)
-        and recorded in :attr:`failed`, and every other
-        still runs.  A producer may return records for keys other than its
+        and recorded in :attr:`failed` (for a write in :attr:`lost` too), and
+        every other still runs.  A producer may return records for keys other than its
         own; those ride the snapshot like any other.  *ctx* holds ONE assembly's records and
         notes: a reused context starts empty, so no producer reads what an
         earlier assembly produced.  Each note stays on ``snapshot.ctx`` (and
@@ -402,39 +381,27 @@ class ExportSnapshot:
         as a warning unless that report says it (:attr:`ExportContext.reported`).
 
         Returns:
-            The snapshot, not yet committed.
+            The snapshot, neither composed nor committed.
 
         Raises:
             KeyError, ValueError: *producers* names an undeclared, private or
                 handoff record (:meth:`SceneRecords.check_producers`).
         """
         ctx = ctx or ExportContext()
-        ctx.records.clear()
-        ctx.notes.clear()
-        ctx.left_out.clear()
+        for held in (ctx.records, ctx.notes, ctx.left_out, ctx.withheld, ctx.withheld_nodes, ctx._lost):
+            held.clear()
         snapshot = cls(ctx)
         table = dict(zip(SceneRecords.check_producers(producers), producers.values()))
         wanted = None if only is None else {SceneRecords.resolve(k).key for k in only}
         selected = [
             spec
             for spec in table
-            if (wanted is None or spec.key in wanted)
-            and ctx.refreshes(spec)
-            and spec.key not in ctx.excluded
+            if (wanted is None or spec.key in wanted) and spec.key not in ctx.excluded
         ]
-        running = {spec.key for spec in selected}
-        for key, why in ctx.withheld.items():
-            # A stored copy the write ships none of: said once, before any
-            # producer reads it as none (ctx.record). One this assembly
-            # produces is its producer's call.
-            if key not in running:
-                ctx.note(why)
-                snapshot.noted.setdefault(key, []).append(why)
         for spec in SceneRecords.ordered(selected):
             if spec.transient and ctx.mode == ctx.AUTHORING:
                 # An authoring publish is no write: a transient record is
-                # cleared, never produced -- the scene never holds one (a
-                # merge re-deriving what an import brought clears it here).
+                # cleared, never produced -- the scene never holds one.
                 snapshot.produced[spec.key] = ctx.records[spec.key] = None
                 continue
             before = len(ctx.notes)
@@ -444,8 +411,13 @@ class ExportSnapshot:
                 # Noted, so the export's own report says why (a panel shows
                 # that, never this module's log); the traceback stays here.
                 logger.debug("Scene record %r was not produced.", spec.key, exc_info=True)
-                ctx.note(f"Scene record {spec.key!r} was not produced: {type(error).__name__}: {error}")
-                snapshot.failed.add(spec.key)
+                why = snapshot._fail(spec, f"was not produced: {type(error).__name__}: {error}")
+                ctx.note(why)
+                if snapshot._writes:
+                    snapshot.lost[spec.key] = why
+                    # A reader later in this assembly sees what the file holds
+                    # of it, never the stored copy.
+                    ctx._lost.add(spec.key)
                 continue
             finally:
                 if len(ctx.notes) > before:
@@ -455,8 +427,7 @@ class ExportSnapshot:
             # keys, so the snapshot reads in producer order.
             snapshot.produced[spec.key] = own
             # Kept even as None: a reader later in this assembly must see
-            # "cleared", not fall back to the stored copy the commit is about
-            # to clear.
+            # that nothing was stated, not fall back to a stored copy.
             ctx.records[spec.key] = own
             for record in records:
                 if record is not own:
@@ -467,13 +438,6 @@ class ExportSnapshot:
         for key, lines in ctx.left_out.items():
             for line in lines:
                 logger.info("%s: %s.", key, line)
-        if ctx.scope is not None or ctx.nodes is not None:
-            snapshot._assemble_scene_wide(table, selected)
-        for key, record in snapshot.produced.items():
-            # A transient record describes this write alone: the scene's own
-            # copy of it is none, which the exporter's restore puts back.
-            if record is not None and record.spec.transient:
-                snapshot.scene_wide[key] = None
         return snapshot
 
     @staticmethod
@@ -515,114 +479,122 @@ class ExportSnapshot:
                 out.append(Record(record.spec, payload))
         return out
 
-    def _assemble_scene_wide(
-        self, table: Mapping[RecordSpec, Producer], selected: Iterable[RecordSpec]
-    ) -> None:
-        """Fill :attr:`scene_wide`: run each export-scoped producer of this
-        scoped assembly again over the whole scene, and keep its record where
-        the scope narrowed it. Same scene state as the scoped run, so the
-        restore puts back exactly what an unscoped export would have left.
+    # ----------------------------------------------------------------- compose
+    def compose(self, store) -> Dict[str, Optional[str]]:
+        """Make what the written file states of the scene *store* reads, which is left
+        as it is: every record the producers state, with what stands of each authored
+        one the scene has stored, on its own carrier or a module's
+        (``StoredEntries.composed``), narrowed to the nodes the write ships
+        (``ctx.nodes``); then what a tool keeps beside them on the scene's own
+        carrier, the lighting and the note (:meth:`_light_and_note`).
 
-        Silent (:meth:`_silenced`): what a producer says here is either said
-        already, about a node the write ships, or about one it does not --
-        and the export log is the deliverable's. A producer that fails keeps
-        the narrow copy (logged). A whole-scene record JSON cannot carry (a
-        number that is not finite) cannot be put back: the scene keeps the
-        copy it stored (:attr:`_as_stored`, logged)."""
-        whole = replace(
-            self.ctx, scope=None, nodes=None, records=dict(self.ctx.records), notes=[]
-        )
-        for spec in selected:
-            if not spec.export_scoped or spec.transient or spec.key in self.failed:
-                continue
-            try:
-                with self._silenced():
-                    result = table[spec](whole)
-                records = self._records_of(spec, result)
-                own = next((r for r in records if r.spec.key == spec.key), None)
-            except Exception:  # noqa: BLE001 - the write's own copy still ships
-                logger.warning(
-                    "Scene record %r was not produced for the whole scene; the "
-                    "scene keeps the export's narrowed copy.",
-                    spec.key,
-                    exc_info=True,
-                )
-                continue
-            shipped = self.produced.get(spec.key)
-            # Compared by text, and a payload JSON cannot carry has none.
-            try:
-                shipped_text = shipped.text if shipped else None
-            except Exception:  # noqa: BLE001 - its write fails alone, the stored copy untouched
-                continue
-            try:
-                own_text = own.text if own else None
-            except Exception as error:  # noqa: BLE001
-                logger.warning(
-                    "Scene record %r, as the whole scene produces it, cannot be "
-                    "written (%s); the scene keeps the copy it stored.",
-                    spec.key,
-                    error,
-                )
-                self._as_stored.add(spec.key)
-                continue
-            if own_text != shipped_text:
-                self.scene_wide[spec.key] = own
-
-    @staticmethod
-    @contextlib.contextmanager
-    def _silenced():
-        """Drop every log record for the duration (``logging.disable``), then
-        put back the level that was disabled before."""
-        previous = logging.root.manager.disable
-        logging.disable(logging.CRITICAL)
-        try:
-            yield
-        finally:
-            logging.disable(previous)
-
-    def restore_scene_wide(self, store) -> Optional["ExportSnapshot"]:
-        """Put the scene's own copy of every record this write's differed from
-        back on *store* (:attr:`scene_wide`) -- the exporter's restore once
-        the write is done, so the carrier the scene keeps (and a later
-        hand-off ships as stored) describes all of the scene and nothing of
-        the write: a narrowed record whole again, a transient one cleared,
-        and a carrier left holding nothing removed
-        (:meth:`SceneStoreBase.discard_if_empty`).
+        A record its producer refused (``ctx.withheld``) or failed to state, one the
+        write excludes (``ctx.excluded``), and one whose payload cannot be encoded (a
+        key JSON cannot carry, a number that is not finite:
+        :meth:`RecordSpec.encode`) ship none at all, each alone; a failure is said,
+        noted (:attr:`noted`) and named in :attr:`lost` and in the file's note.
 
         Returns:
-            The authoring snapshot committed, or ``None`` when the write's
-            records were the scene's own.
+            :attr:`written` -- key -> the text the file's one carrier states, in full:
+            what it lacks, the file states nothing of. Each says which node a name is
+            of (:attr:`RecordSpec.PATH`), which the file's writer turns to an id.
         """
-        if not self.scene_wide:
-            return None
-        # The export's provenance and lighting choices, so the restamped
-        # handoff block reads as the export's commit left it.
-        ctx = ExportContext(
-            mode=ExportContext.AUTHORING,
-            source=dict(self.ctx.source),
-            rendering=dict(self.ctx.rendering),
-        )
-        restored = type(self).publish(store, self.scene_wide, ctx)
-        if not store.channels(Scope.DELIVERABLE):
-            # The write's records were all it held: a carrier the export made
-            # for them goes with them.
-            store.discard_if_empty(Scope.DELIVERABLE)
-        return restored
+        PendingFiles.session().settle()  # the file may name what was written since the last save
+        held = store.carriers()
+        own, unsaid = held[0].values, []
+        texts: Dict[str, str] = {}
+        for spec in SceneRecords.deliverable():
+            if spec in (SceneRecords.RENDERING, SceneRecords.HANDOFF):
+                continue
+            made = self.produced.get(spec.key)
+            refused = self.ctx.withheld.get(spec.key)
+            if refused or spec.key in self.ctx.excluded or spec.key in self.failed:
+                if spec.key not in self.failed and any(spec.text_in(c.values) for c in held):
+                    unsaid.append(f"{spec.key}: {refused or HandoffRecord.EXCLUDED}")
+                self.produced[spec.key] = None
+                continue
+            try:
+                payload = StoredEntries.composed(store, spec, made.payload if made else None, self.ctx)
+                asked = spec.key in self.produced and not self.ctx.stored
+                if payload is None and not (asked or spec.transient or StoredEntries.applies(spec)):
+                    payload = self.ctx.narrowed(spec, spec.stored_in(own))
+                if payload is not (made and made.payload):
+                    self.produced[spec.key] = made = Record(spec, payload) if payload is not None else None
+                text = made.text if made else None  # encoded here, so it fails alone
+            except Exception as error:  # noqa: BLE001 - one record never costs the others
+                self._lose(spec, f"was not written: {type(error).__name__}: {error}")
+                self.produced[spec.key] = None
+                continue
+            if text:
+                texts[spec.key] = text
+                # Which node each name is of is the file's writer's to know.
+                self.produced[spec.key] = Record(spec, spec.without_ids(made.payload))
+        # What a tool of a person's own keeps on the carrier, as it stands.
+        ours = SceneRecords.carried_keys()
+        texts.update({k: v for k, v in own.items() if isinstance(v, str) and v and k not in ours})
+        for spec, record in self._light_and_note(texts, unsaid):
+            self.produced[spec.key] = record
+            if record is not None:
+                texts[spec.key] = record.text
+        self.written = texts
+        return self.written
 
+    def _light_and_note(self, held: Mapping[str, str], unsaid: Iterable[str] = ()) -> Iterator[Tuple[RecordSpec, Optional[Record]]]:
+        """The ``rendering`` record -- the export's choices
+        (:attr:`ExportContext.rendering`) over the recipe, as the records *held* use it
+        -- then the note, made once that is in *held* (``HandoffRecord.block``): each
+        record by size, each the scene holds that the write ships none of (*unsaid*, with
+        why), and what a producer left out by rule (:attr:`ExportContext.left_out`). A carrier
+        holding no other record has nothing to light or describe: neither is made. The
+        payloads, not just the keys: each row states what its record calls for and
+        nothing more. Each fails alone, as any record does."""
+        rendering, handoff = SceneRecords.RENDERING, SceneRecords.HANDOFF
+        records = {k: v for k, v in HandoffRecord.payloads(held).items() if k != rendering.key}
+
+        def note() -> Any:
+            rows = [*unsaid, *(f"{key}: {HandoffRecord.LOST}" for key in self.lost)]
+            rows += [f"{key}: {why}" for key, lines in self.ctx.left_out.items() for why in lines]
+            return HandoffRecord.block("fbx", held, source=self.ctx.source, left_out=rows)
+
+        for spec, body in (
+            (rendering, lambda: HandoffRecord.rendering_record(self.ctx.rendering, records)),
+            (handoff, note),
+        ):
+            record = None
+            if records:
+                try:
+                    record = spec.make(body())
+                    _ = record.text
+                except Exception as error:  # noqa: BLE001
+                    logger.debug("Scene record %r not made.", spec.key, exc_info=True)
+                    self._lose(spec, f"was not produced: {type(error).__name__}: {error}")
+                    continue
+            yield spec, record
+
+    # ----------------------------------------------------------------- publish
     @classmethod
     def publish(
         cls,
         store,
         records: Mapping[Union[RecordSpec, str], Any],
         ctx: Optional[ExportContext] = None,
+        taken_back: Optional[Mapping[Union[RecordSpec, str], Optional[Iterable[str]]]] = None,
     ) -> "ExportSnapshot":
-        """Commit *records* that are already in hand -- the AUTHORING-time
+        """Store *records* that are already in hand -- the AUTHORING-time
         publish a tool makes of its own record, in one call.
 
         *records* maps a spec (or key) to a :class:`Record`, a payload (made
-        into one), or a falsy value (the record is cleared).  The handoff is
-        restamped like any commit, so a tool republishing at authoring time
+        into one), or a falsy value (the tool states nothing).  What the scene
+        has stored of an authored one stands beside it
+        (``StoredEntries.authored``), except what the tool takes back.  The note is
+        restamped, so a tool republishing at authoring time
         never leaves the carrier describing what it no longer holds.
+
+        Parameters:
+            taken_back: What the tool removed, by spec (or key): the nodes whose
+                entries go, by name or by path from the scene root, though they
+                are still in the scene (a revert, a rig taken off its parts);
+                ``None`` for the whole record.
 
         Returns:
             The committed snapshot.
@@ -643,18 +615,14 @@ class ExportSnapshot:
                     f"{spec.key!r} is a private record; commit it with "
                     "spec.save(store, payload), not a deliverable snapshot."
                 )
-            if isinstance(value, Record):
-                record: Optional[Record] = value
-            elif value:
-                record = spec.make(value)
-            else:
-                record = None
-            snapshot.produced[spec.key] = record
-        snapshot.commit(store)
+            snapshot.produced[spec.key] = (
+                value if isinstance(value, Record) else spec.make(value) if value else None
+            )
+        snapshot.commit(store, taken_back)
         return snapshot
 
     def published(self, record: Union[RecordSpec, str]) -> Optional[str]:
-        """The text the commit stored for *record* (a spec or key): ``None``
+        """The text :meth:`commit` stored for *record* (a spec or key): ``None``
         where it cleared the record, or refused it -- a payload JSON cannot
         carry, a store that refused the write -- the refusal said once by
         :meth:`commit`, the record left as stored.
@@ -666,253 +634,95 @@ class ExportSnapshot:
         """
         return self.written.get(SceneRecords.resolve(record).key)
 
-    # ------------------------------------------------------------------ commit
-    def commit(self, store) -> Dict[str, Optional[str]]:
-        """Write every produced record to *store* in one pass, then stamp the
-        handoff block from what the deliverable carrier now holds.
+    def commit(
+        self, store, taken_back: Optional[Mapping[Union[RecordSpec, str], Optional[Iterable[str]]]] = None
+    ) -> Dict[str, Optional[str]]:
+        """Store what an AUTHORING snapshot states, then restamp the lighting and the
+        note from what the scene's own carrier then holds.
 
-        A record produced as ``None`` is cleared (its producer ran and had
-        nothing to say); a failed producer's record is left as stored.  The
-        handoff is stamped only when the carrier holds another channel --
-        never manufactured onto an empty carrier -- and cleared when nothing
-        else remains, so a lone self-referential channel cannot survive.
-        Never creates a carrier for a clear, and never raises for the handoff
-        (self-description must not be able to fail an export).  Each write is
-        isolated like each producer: one the store refuses (a locked
-        attribute), or whose payload cannot be encoded (a key JSON cannot
-        carry, a number that is not finite in a deliverable record:
-        :meth:`RecordSpec.encode`), is logged and added to :attr:`failed`,
-        and the rest are still written. A store that refuses the write whole
-        (``SceneStoreBase.WriteRefused``: the scene's carrier would be
-        another's) is said ONCE, its fix and no traceback, and noted under
-        the first record it refused (:attr:`noted`), for the exporter -- by
-        the exporter's report alone where it says the notes
-        (:attr:`ExportContext.reported`).
-
-        A write that names the nodes it ships (``ctx.nodes``) ships every
-        export-scoped record narrowed to them, the ones this assembly did not
-        produce too: a hand-off refreshes only the derived records, so the
-        authored ones (the lightmaps, the shadow planes) would otherwise ship
-        the whole scene's entries, and the post-write embed their maps. Each
-        stored copy narrowed is committed narrowed and kept whole in
-        :attr:`scene_wide`, for the exporter's restore. A failed producer's
-        record stays as stored. A stored record the write withholds
-        (``ctx.withheld``) or excludes (``ctx.excluded``) ships none at all
-        -- cleared for the write, kept whole in :attr:`scene_wide` --
-        whatever the write names.
-
-        A hand-off leaves the scene as it found it: into a store that holds
-        nothing, every record it writes rides the write alone (the scene's
-        own copy, in :attr:`scene_wide`, is none), so the exporter's restore
-        clears them and removes the carrier made for them. One that holds a
-        record has its derived records refreshed, as a hand-off does.
+        A record with nothing to state and nothing standing beside it is cleared; no
+        carrier is made for a clear, nor for a note of nothing. Each record is stored
+        alone: one the store will not take (a locked attribute), or whose payload
+        cannot be encoded, is said, noted (:attr:`noted`), added to :attr:`failed` and
+        left as stored.
 
         Returns:
             :attr:`written` -- key -> the text stored (``None`` = cleared).
+
+        Raises:
+            RuntimeError: A snapshot of a write, whose records its file states
+                (:meth:`compose`): the scene is not changed by one.
         """
-
-        from pythontk.core_utils.engines.scene_export.scene_store import (
-            StoreWriteRefused,
-        )
-
-        held_nothing = self.ctx.mode == ExportContext.HANDOFF and not store.values(Scope.DELIVERABLE)
-        refused: Dict[str, List[str]] = {}
-
-        def write(spec: RecordSpec, record: Optional[Record]) -> None:
-            try:
-                # Encoded here, so a payload JSON cannot carry fails alone.
-                text = record.text if record is not None else None
-            except ValueError as why:
-                # A refusal (a number that is not finite), its reason named:
-                # said once, with no traceback.
-                logger.warning(
-                    "Scene record %r was not written; left as stored: %s", spec.key, why
-                )
-                self.failed.add(spec.key)
-                return
-            except Exception:  # noqa: BLE001 -- a key JSON cannot carry: a fault
-                logger.warning(
-                    "Scene record %r was not written; left as stored.",
-                    spec.key,
-                    exc_info=True,
-                )
-                self.failed.add(spec.key)
-                return
-            try:
-                spec.write_text(store, text)
-            except StoreWriteRefused as why:  # said once, below
-                refused.setdefault(str(why), []).append(spec.key)
-                self.failed.add(spec.key)
-                return
-            except Exception:  # one record's write must not cost the others
-                logger.warning(
-                    "Scene record %r was not written; left as stored.",
-                    spec.key,
-                    exc_info=True,
-                )
-                self.failed.add(spec.key)
-                return
-            self.written[spec.key] = text
-
-        # A scene written before a record's rename holds it under the old
-        # key: moved first, so the writes and the handoff see current keys
-        # alone. Never the export's cost.
-        try:
+        if self._writes:
+            raise RuntimeError("A write states its records in its file: ExportSnapshot.compose.")
+        try:  # a record under its old key, or a retired one, first
             store.migrate()
         except Exception:  # noqa: BLE001
             logger.warning("Scene records were not migrated.", exc_info=True)
-        self._keep_stored(store)
-        if self.ctx.mode != ExportContext.AUTHORING:
-            self._withhold_stored(store)
-            if self.ctx.nodes is not None:
-                self._narrow_stored(store)
-        for key, record in self.produced.items():
+        back = {SceneRecords.resolve(item).key: nodes for item, nodes in (taken_back or {}).items()}
+        stated = {
+            key: StoredEntries.named(record.spec, record.payload) for key, record in self.records.items()
+        }
+        for key, record in list(self.produced.items()):
+            spec = SceneRecords.resolve(key)
             if key in self.failed:
                 continue
-            spec = record.spec if record is not None else SceneRecords.resolve(key)
-            write(spec, record)
-        for why, keys in refused.items():
-            if not self.ctx.reported:  # else the exporter's report says it
-                logger.warning(
-                    "Scene records not written (%s): %s", ", ".join(sorted(keys)), why
-                )
-            self.noted.setdefault(keys[0], []).append(why)
-        self._state_the_lighting(store)
-        if held_nothing:
-            for key, text in self.written.items():
-                if text is not None:
-                    self.scene_wide.setdefault(key, None)
+            try:
+                payload = spec.without_ids(record.payload, paths_only=True) if record else None
+                bodies = StoredEntries.authored(store, spec, payload, back.get(key, ()))
+                for node, body in bodies.items():
+                    if node is not None:
+                        store.write_module(node, key, spec.encode(body) if body else None)
+                body = bodies[None]
+                if body is not (record and record.payload):
+                    self.produced[key] = record = Record(spec, body) if body is not None else None
+            except Exception as error:  # noqa: BLE001 - one record never costs the others
+                self._lose(spec, f"was not written: {type(error).__name__}: {error}")
+                continue
+            self._store(store, spec, record)
+        held = dict(store.channels(Scope.DELIVERABLE))
+        for spec, record in self._light_and_note(held):
+            if record is not None or spec.key in held:
+                self._store(store, spec, record)
+            if record is not None:
+                held[spec.key] = record.text
+        try:
+            store.learn_nodes(stated)
+        except Exception:  # noqa: BLE001 - never the publish's cost
+            logger.warning("The nodes of the stored records were not noted.", exc_info=True)
         return self.written
 
-    def _state_the_lighting(self, store) -> None:
-        """Write the ``rendering`` record -- the export's choices
-        (:attr:`ExportContext.rendering`) over the recipe, as the records the
-        write ships use it -- then the note from what the carrier then holds
-        (``HandoffRecord.block``): each record by size, each the scene
-        held that the write ships none of, with why, and what a producer left
-        out by rule (:attr:`ExportContext.left_out`). A carrier holding no
-        other record has nothing to light or describe: neither is written,
-        a stale copy of each cleared, and no carrier made to hold one. The
-        payloads, not just the keys: each row states what its record calls
-        for and nothing more. A failure never costs the export."""
-        rendering, handoff = SceneRecords.RENDERING, SceneRecords.HANDOFF
+    def _store(self, store, spec: RecordSpec, record: Optional[Record]) -> None:
+        """Store *record* as *spec*'s (``None`` clears it), its failure its own."""
         try:
-            present = store.channels(Scope.DELIVERABLE)
-            held = {
-                key: value
-                for key, value in HandoffRecord.payloads(present).items()
-                if key != rendering.key
-            }
-            if held:
-                text = rendering.make(
-                    HandoffRecord.rendering_record(self.ctx.rendering, held)
-                ).text
-                rendering.write_text(store, text)
-                self.written[rendering.key] = text
-                left_out = [
-                    f"{key}: {self.ctx.withheld.get(key) or HandoffRecord.EXCLUDED}"
-                    for key in self.scene_wide
-                    if key in self.ctx.withheld or key in self.ctx.excluded
-                ]
-                left_out += [
-                    f"{key}: {why}" for key, lines in self.ctx.left_out.items() for why in lines
-                ]
-                note = HandoffRecord.block(
-                    "fbx",
-                    store.channels(Scope.DELIVERABLE),
-                    source=self.ctx.source,
-                    left_out=left_out,
-                )
-                text = handoff.make(note).text
-                handoff.write_text(store, text)
-                self.written[handoff.key] = text
-                return
-            for spec in (rendering, handoff):
-                if spec.key in present:
-                    spec.clear(store)
-                    self.written[spec.key] = None
-        except Exception:  # noqa: BLE001 - a missing description never costs the export
-            logger.debug("Rendering record or note not written.", exc_info=True)
+            text = record.text if record is not None else None
+            if text is None or text != spec.read_text(store):
+                spec.write_text(store, text)
+        except Exception as error:  # noqa: BLE001 - one record's write never costs the others
+            logger.debug("Scene record %r was not written.", spec.key, exc_info=True)
+            self._lose(spec, f"was not written: {type(error).__name__}: {error}")
+        else:
+            self.written[spec.key] = text
 
-    def _keep_stored(self, store) -> None:
-        """Keep in :attr:`scene_wide` the stored text of each record whose
-        whole-scene copy JSON cannot carry (:attr:`_as_stored`), read before
-        the write replaces it: the restore puts back exactly what the scene
-        held (cleared where it held none), as an unscoped export, whose write
-        of that record fails, leaves it."""
-        while self._as_stored:
-            key = self._as_stored.pop()
-            spec = SceneRecords.resolve(key)
-            try:
-                text = spec.read_text(store)
-            except Exception:  # noqa: BLE001 - an unreadable copy stays as the write leaves it
-                logger.debug("Scene record %r not read.", key, exc_info=True)
-                continue
-            self.scene_wide[key] = _StoredRecord(spec, spec.decode(text), text) if text else None
+    def _fail(self, spec: RecordSpec, why: str) -> str:
+        """Add *spec* to :attr:`failed`; returns the sentence to note of it:
+        *why*, and what becomes of its stored copy."""
+        self.failed.add(spec.key)
+        kept = (
+            "The file holds none of it; the scene keeps any copy it stored"
+            if self._writes
+            else "It is left as stored"
+        )
+        return f"Scene record {spec.key!r} {why}. {kept}."
 
-    def _withhold_stored(self, store) -> None:
-        """Clear for the write each stored record ``ctx.withheld`` or
-        ``ctx.excluded`` names that this assembly did not produce (it never
-        produces an excluded one), keeping the stored text in
-        :attr:`scene_wide` for the exporter's restore. Decided by presence:
-        a copy this reader cannot decode (a newer version, damaged text)
-        ships none either, and comes back exactly as it was. A record its
-        producer failed for stays as stored."""
-        for key in (*self.ctx.withheld, *sorted(self.ctx.excluded)):
-            if key in self.produced or key in self.failed:
-                continue
-            spec = SceneRecords.resolve(key)
-            try:
-                text = spec.read_text(store)
-            except Exception:  # noqa: BLE001 - an unreadable copy ships as it is
-                logger.debug("Scene record %r not read.", key, exc_info=True)
-                continue
-            if not text:
-                continue
-            self.scene_wide[spec.key] = _StoredRecord(spec, spec.decode(text), text)
-            self.produced[spec.key] = None
-
-    def _narrow_stored(self, store) -> None:
-        """Narrow each export-scoped record *store* holds that this assembly
-        did not produce (:attr:`RecordSpec.nodes`) to the nodes the write
-        ships, as :meth:`commit` writes it, keeping the stored text in
-        :attr:`scene_wide` (put back exactly, never encoded again: a scene
-        saved before a delivered record refused NaN can store one that states
-        it). A narrowed copy JSON cannot carry ships none (logged), never the
-        whole stored copy in its place. A record its producer failed for
-        stays as stored."""
-        for spec in SceneRecords.deliverable():
-            if not spec.export_scoped or spec.nodes is None:
-                continue
-            if spec.key in self.produced or spec.key in self.failed:
-                continue
-            try:
-                text = spec.read_text(store)
-                stored = spec.decode(text)
-            except Exception:  # noqa: BLE001 - an unreadable copy ships as it is
-                logger.debug("Scene record %r not read.", spec.key, exc_info=True)
-                continue
-            if not isinstance(stored, Mapping) or not isinstance(
-                stored.get(spec.nodes[0]), list
-            ):
-                # Lists no entry to narrow by: ships as stored, as it always
-                # has (a reader refuses a payload not of its shape on its own).
-                continue
-            narrowed = self.ctx.narrowed(spec, stored)
-            if narrowed is stored:
-                continue
-            shipped = Record(spec, narrowed) if narrowed is not None else None
-            try:
-                _ = shipped.text if shipped is not None else None  # encoded now: it raises here
-            except Exception as error:  # noqa: BLE001 - JSON cannot carry it
-                logger.warning(
-                    "Scene record %r is not shipped: %s The scene keeps its copy.",
-                    spec.key,
-                    error,
-                )
-                shipped = None
-            self.scene_wide[spec.key] = _StoredRecord(spec, stored, text)
-            self.produced[spec.key] = shipped
+    def _lose(self, spec: RecordSpec, why: str) -> None:
+        """Fail the record *spec* after its producer ran: say *why* and note it."""
+        said = self._fail(spec, why)
+        if not self.ctx.reported:  # else the exporter's report says it
+            logger.warning(said)
+        self.noted.setdefault(spec.key, []).append(said)
+        if self._writes:
+            self.lost[spec.key] = said
 
     # ------------------------------------------------------------------- reads
     @property
@@ -953,5 +763,6 @@ class ExportSnapshot:
                 else key
             )
         for key in sorted(self.failed):
-            parts.append(f"{key} (FAILED, left as stored)")
+            kept = "left out" if key in self.lost else "left as stored"
+            parts.append(f"{key} (FAILED, {kept})")
         return ", ".join(parts)

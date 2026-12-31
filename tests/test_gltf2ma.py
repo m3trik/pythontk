@@ -7,7 +7,6 @@ through (``MaText``, ``MaEval``, ``MaMesh``, ``MaSkin``). That Maya opens it as 
 scene is held where Maya runs. Added: 2026-12-17
 """
 
-import json
 import math
 import os
 import sys
@@ -285,7 +284,7 @@ class TestMeshes(_Case):
     def test_the_normals_are_the_files(self):
         self.convert(rich_builder())
         cube = self.mesh("|Crate|Crate_LOD0|Crate_LOD0Shape")
-        at = iter(cube.normals)
+        at = iter(cube.corner_normals())  # as Maya shows them: its hard edges give these
         for face in cube.faces:
             corners = np.array([cube.points[point] for point in face])
             flat = np.cross(corners[1] - corners[0], corners[2] - corners[0])
@@ -301,15 +300,16 @@ class TestMeshes(_Case):
         self.near(cube.color_sets[0][1], [(1, 0, 0, 1)])
 
     def test_a_corner_of_no_color_has_none(self):
-        """All zeros is how an export from Maya says a corner was never colored."""
+        """All zeros is how an export from Maya says a corner was never colored. Bug, fixed 2026-12-30: a face whose
+        first corner has none lost the color of its others."""
         builder = rich_builder()
         (cube,) = (mesh for mesh in builder.gltf["meshes"] if mesh["name"] == "Cube")
-        cube["primitives"][0]["attributes"]["COLOR_0"] = builder.accessor([(0, 0, 0, 0)] * 12 + [(0, 0, 0, 1)] * 12, "VEC4")
+        cube["primitives"][0]["attributes"]["COLOR_0"] = builder.accessor([(0, 0, 0, 0)] * 13 + [(0, 0, 0, 1)] * 11, "VEC4")
         self.convert(builder)
         _name, values, corners = self.mesh("|Crate|Crate_LOD0|Crate_LOD0Shape").color_sets[0]
-        told = [corner for face in corners for corner in face]
-        self.assertEqual((len(told), told.count(-1)), (36, 18))
-        self.near(values[max(told)], (0, 0, 0, 1))
+        told = [sum(corner >= 0 for corner in face or ()) for face in corners]
+        self.assertEqual(sorted(told), [0] * 6 + [2] * 2 + [3] * 4)
+        self.near(values[max(corner for face in corners for corner in face or ())], (0, 0, 0, 1))
 
     def test_each_face_wears_its_material(self):
         self.convert(scene_builder())
@@ -321,10 +321,11 @@ class TestMeshes(_Case):
             self.assertEqual([faces.get(face, 0) for face in range(2)], [0, 1])
 
     def test_a_mesh_with_no_material_wears_mayas_own(self):
+        """The default shader of the Maya the file requires: ``standardSurface1`` from 2024."""
         self.convert(scene_builder())
         shape = self.one("SkinnedShape")
         shaders, _faces = self.nodes().worn(shape, self.ma.chains(shape.id)[0])
-        self.assertEqual([shader.name for shader in shaders], ["lambert1"])
+        self.assertEqual([shader.name for shader in shaders], ["standardSurface1"])
 
     def test_a_map_on_the_second_uv_set_reads_that_set(self):
         builder = rich_builder()
@@ -358,6 +359,16 @@ class TestDeformation(_Case):
         self.near(list(moves.values()), [(0, 0, 50)] * 5)
 
 
+    def test_a_blend_shape_is_read_by_the_name_a_person_gave_it(self):
+        """The other app keeps a mesh's shapes under one name (its block of shape keys):
+        the name a person gave the blend shape, none where the app made it."""
+        self.convert(rich_builder(), include_animation=False)
+        (blend,) = [node for node in self.ma.nodes.values() if node.type == "blendShape"]
+        for given, read in (("face_BS", "face_BS"), ("blendShape3", "")):
+            self.ma.rename(blend, given)
+            nodes = self.nodes()
+            self.assertEqual(nodes.shapes_name(nodes.of_node[self.one("Strip").id]), read)
+
 class TestMotion(_Case):
     def test_the_first_clip_plays(self):
         self.convert(rich_builder())
@@ -372,19 +383,15 @@ class TestMotion(_Case):
         self.assertEqual(len(turn), 31)  # a turn between two keys is the one the glTF states
 
     def test_a_clip_that_disagrees_is_held_beside_whole(self):
-        """Nothing in the scene is keyed by it: its curves wait, with what each would key."""
+        """Nothing in the scene is keyed by it: Maya's Key Stash holds it, as it holds one a
+        person parked."""
         self.convert(rich_builder())
         self.assertEqual(self.report["parked"], ["Other"])
         self.assertIsNone(self.keys("J0", "translateZ"))
-        build = ptk.GltfToMa
-        held = self.one(build.CLIP)
-        self.assertEqual(self.values.get(held, build.CLIP), "Other")
-        keyed = json.loads(self.values.get(held, build.KEYED))
-        rows = {}
-        for index, (node, plug) in enumerate(keyed):
-            named = self.values.source(held, f"{build.NODES}[{node}]")[0]
-            curve = self.values.source(held, f"{build.CURVES}[{index}]")[0]
-            rows[named.name, plug] = sorted(self.values.run(curve, "keyTimeValue", 2).values())
+        scene = ptk.MaTextScene(self.ma)
+        (clip,) = ptk.MaKeyStash.read(scene, self.path)
+        self.assertEqual((clip.label, clip.metadata["take"]), ("Other", "Other"))
+        rows = {(said["node"].name, said["plug"]): [(key.time, key.value) for key in scene.key_curve(said["curve"]).keys] for said in clip.curves}
         self.near(rows["J0", "translateZ"], [(0, 0), (30, 700)])
         self.near(rows["Box_001", "translateZ"], [(0, 0), (30, 700)])
 
@@ -411,7 +418,7 @@ class TestMaterials(_Case):
         for path in files:
             self.assertTrue(os.path.isfile(path), path)
         entries = {entry["name"]: entry for entry in ptk.MaReading(self.path).materials()["materials"]}
-        self.assertEqual(set(entries), {"Mat_A", "Mat_B"})
+        self.assertEqual(set(entries), {"Mat_A", "Mat_B"})  # the bare mesh wears Maya's default: no material
 
     def test_the_document_beside_it_holds_what_the_file_does_not_say(self):
         """Its instances, lights and clips are the file's own to state."""
@@ -420,15 +427,16 @@ class TestMaterials(_Case):
 
 
     def test_a_material_is_told_by_the_name_the_file_gives_it(self):
-        """One named as a material of Maya's own is numbered, and a receiver that rebuilds it
-        looks it up by that name."""
+        """One named as a material of Maya's own is numbered, and read of the file by the
+        shader's name: no note beside it says another."""
         builder = scene_builder()
         builder.gltf["materials"][0]["name"] = "lambert1"
         ma = self.convert(builder)
-        told = [entry["name"] for entry in ptk.HandoffManifest.read(self.path)["materials"]]
-        self.assertNotIn("lambert1", told)
+        self.assertFalse(ptk.HandoffManifest.read(self.path).carries("materials"))
+        manifest = ptk.MaReading(self.path).manifest()
+        told = [entry["name"] for entry in manifest["materials"]]
         self.assertEqual([ma.find(name)[0].type for name in told], ["standardSurface"] * len(told))
-        self.assertLessEqual(set(told), set(ptk.HandoffManifest.read(self.path)["scene_materials"]))
+        self.assertLessEqual(set(told), set(manifest["scene_materials"]))
 
 
 class TestTheCall(_Case):

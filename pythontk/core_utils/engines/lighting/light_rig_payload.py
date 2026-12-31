@@ -154,10 +154,6 @@ class LightRigStatement(LightStatement):
         c = cls._Z_TO_Y
         return [[c[j][i] for j in range(3)] for i in range(3)] if inverse else [list(r) for r in c]
 
-    @staticmethod
-    def _times(a, b) -> List[List[float]]:
-        return [[sum(a[i][k] * b[k][j] for k in range(3)) for j in range(3)] for i in range(3)]
-
     @classmethod
     def from_world(
         cls, translate, rotation, up: str = "y"
@@ -172,6 +168,7 @@ class LightRigStatement(LightStatement):
                 is not a turn).
             up: The host world's up axis, ``"y"`` or ``"z"``.
         """
+        from pythontk.math_utils._math_utils import MathUtils
         from pythontk.math_utils.quaternion import Quaternion
 
         cols = [[rotation[r][c] for r in range(3)] for c in range(3)]
@@ -180,7 +177,7 @@ class LightRigStatement(LightStatement):
             n = math.sqrt(sum(v * v for v in col)) or 1.0
             units.append([v / n for v in col])
         basis = cls._basis(up)
-        m = cls._times(basis, [[units[c][r] for c in range(3)] for r in range(3)])
+        m = MathUtils.matrix_product(basis, [[units[c][r] for c in range(3)] for r in range(3)])
         t = [sum(basis[i][k] * float(translate[k]) for k in range(3)) for i in range(3)]
         return {
             "translate": [v + 0.0 for v in t],
@@ -195,6 +192,7 @@ class LightRigStatement(LightStatement):
         whose up axis is *up* -- its position in meters and its orientation, a
         3x3 matrix (rows; its columns are the light's local axes). What
         :meth:`from_world` reads back."""
+        from pythontk.math_utils._math_utils import MathUtils
         from pythontk.math_utils.quaternion import Quaternion
 
         m = Quaternion.to_matrix(
@@ -204,7 +202,7 @@ class LightRigStatement(LightStatement):
         t = light.get("translate") or (0.0, 0.0, 0.0)
         return (
             [sum(back[i][k] * float(t[k]) for k in range(3)) for i in range(3)],
-            cls._times(back, m),
+            MathUtils.matrix_product(back, m),
         )
 
     @staticmethod

@@ -27,11 +27,14 @@ Nothing here is a vocabulary of its own:
   ``unread``.
 """
 
+import math
 import os
 from dataclasses import dataclass
-from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple
 
 from pythontk.core_utils.engines.scene_export.material_record import MaterialFamilies
+from pythontk.core_utils.engines.textures.image_sequence import ImageSequence
+from pythontk.core_utils.engines.textures.uv_placement import UvPlacement
 from pythontk.core_utils.schema_spec import SchemaSpec
 from pythontk.file_utils.tiled_path import TiledPath
 
@@ -40,9 +43,15 @@ _field = SchemaSpec.spec_field
 #: ``UsdUVTexture``'s outputs: what of an image a channel reads.
 MAP_OUTPUTS = ("rgb", "r", "g", "b", "a")
 
+#: What a map can name of the nodes its image passes on its way to the channel: the
+#: image's own, the one that places it on the UVs, and each kind of node between
+#: (``MaterialWalk.KINDS``). A host's node type is never a word here.
+MAP_NODES = ("image", "placement", "separate", "invert", "normal_map", "bump", "multiply")
+
 #: Shader types that are not a family's own name, by the family they read as:
-#: the glTF converter's manifest entries (``GltfScene``).
-SHADER_TYPE_FAMILIES = {"gltf_pbr": "pbr"}
+#: the glTF converter's manifest entries (``GltfScene``), and the one surface shader an app
+#: may have for the whole family. None is a shader a material returns as.
+SHADER_TYPE_FAMILIES = {"gltf_pbr": "pbr", "principled_bsdf": "pbr"}
 
 
 def _channel_errors(value: Any) -> List[str]:
@@ -52,6 +61,13 @@ def _channel_errors(value: Any) -> List[str]:
     if isinstance(value, str) and MapRegistry.resolve_type_from_channel(value) is None:
         return [f"{value!r} is no logical channel of the map registry"]
     return []
+
+
+def _name_errors(value: Any) -> List[str]:
+    """A name is of a node a map can pass (:data:`MAP_NODES`)."""
+    if not isinstance(value, Mapping):
+        return []
+    return [f"{key!r} is no node a map names ({', '.join(MAP_NODES)})" for key in value if key not in MAP_NODES]
 
 
 def _map_errors(value: Any) -> List[str]:
@@ -64,7 +80,8 @@ def _map_errors(value: Any) -> List[str]:
 @dataclass
 class MaterialMapPlacement(SchemaSpec):
     """How a map lies on its surface's UVs (0, 0 at the bottom left): scaled, then turned
-    about 0, 0, then moved, and which of its UV sets they are (``ptk.UvPlacement``)."""
+    about 0, 0, then moved (or as ``about`` says), and which of its UV sets they are
+    (``ptk.UvPlacement``)."""
 
     TYPED = True
 
@@ -72,6 +89,57 @@ class MaterialMapPlacement(SchemaSpec):
     rotation: float = _field(help="Degrees, counterclockwise; absent: none.")
     offset: Tuple[float, float] = _field(help="How far it is moved; absent: not at all.")
     set: str = _field(help="The UV set it reads, by name; absent: the surface's first.", example="lightmap")
+    about: Tuple[float, float] = _field(
+        help=(
+            "The point it is turned about once it is scaled and moved, stated where the scene "
+            "moves its turn, or moves it under one; absent: turned about 0, 0, then moved."
+        ),
+        example=[0.5, 0.5],
+    )
+    shares: str = _field(
+        help="The channel of the map whose placement lays this one too, one node for both; absent: a placement of its own.",
+        validate=_channel_errors,
+        example="baseColor",
+    )
+
+
+@dataclass
+class MaterialMapTint(SchemaSpec):
+    """What an image gives is multiplied by, then what is added to it, before the map reads
+    it (``UsdUVTexture``'s ``scale`` and ``bias``): a red, a green and a blue, or one number
+    where the map reads the image as one (its alpha, its gray value)."""
+
+    TYPED = True
+
+    scale: List[float] = _field(help="Three numbers, or one; absent: 1.", example=[1.0, 0.5, 0.25])
+    bias: List[float] = _field(help="Three numbers, or one; absent: 0.", example=[0.0, 0.0, 0.1])
+    shares: str = _field(
+        help="The channel of the map whose tint this one is too, one node for both, where the scene moves it; absent: its own.",
+        validate=_channel_errors,
+        example="baseColor",
+    )
+
+
+@dataclass
+class MaterialMapSequence(SchemaSpec):
+    """Which image of a numbered sequence a map shows, by the number in the files' names: the
+    ``file`` it states is one of them (``ptk.ImageSequence``)."""
+
+    TYPED = True
+
+    image: int = _field(help="The number it shows always, or at 'start'.", required=True, example=12)
+    start: int = _field(help="The frame it plays from, the next image at each frame after; absent: it stands still.", example=1)
+    count: int = _field(
+        help="How many images it plays, then stands at the last; absent: without end.",
+        validate=lambda value: [] if value is None or value > 0 else ["a sequence plays one image or more"],
+        example=48,
+    )
+    cyclic: bool = _field(help="It starts over at its end.")
+    shares: str = _field(
+        help="The channel of the map whose image this is too, one node for both, where the scene moves its number; absent: its own.",
+        validate=_channel_errors,
+        example="baseColor",
+    )
 
 
 @dataclass
@@ -117,6 +185,21 @@ class MaterialMap(SchemaSpec):
     uv: MaterialMapPlacement = _field(
         help="How it lies on the surface's UVs, and on which set of them; absent: as the first set is."
     )
+    tint: MaterialMapTint = _field(
+        help="What the image itself is scaled and offset by, before the map reads it; absent: as it is."
+    )
+    sequence: MaterialMapSequence = _field(
+        help="Which image of a sequence it shows, where its image is one of many; absent: the one file."
+    )
+    names: Dict[str, str] = _field(
+        help=(
+            "The names a person gave the nodes it passes, by what each is (MAP_NODES): "
+            "its image's, the one that places it, and each between the image and the "
+            "channel. Absent, or a node not named: the receiver's own name for it."
+        ),
+        validate=_name_errors,
+        example={"image": "crate_ORM_tex", "placement": "crate_tiled"},
+    )
 
 
 @dataclass
@@ -145,13 +228,23 @@ class MaterialReading(SchemaSpec):
         validate=_map_errors,
     )
     unlit: bool = _field(
-        help="The scene shades it unlit whatever it wears (a projected shadow's plane)."
+        help=(
+            "The scene shades it unlit: its shader draws its base color as it is (an app's "
+            "unlit model), or what wears it does (a projected shadow's plane)."
+        )
     )
     # ---- what binds a reading to a scene: a hand-off manifest's entry
     objects: List[str] = _field(help="The objects that wear it, as the carrier names them.")
     shader_type: str = _field(
         help="The source shader's own type, for a receiver that builds its like.",
         example="standardSurface",
+    )
+    group: str = _field(
+        help=(
+            "The name a person gave what binds it to its surfaces (a shading group, "
+            "a material's output node); absent: the receiver's own name for it."
+        ),
+        example="crate_set",
     )
     unread: List[str] = _field(
         help=(
@@ -176,8 +269,13 @@ class MaterialReading(SchemaSpec):
         "files",
         "objects",
         "shader_type",
+        "group",
         "unread",
     )
+
+    #: What a map can name of its nodes (:data:`MAP_NODES`), for a host that states or
+    #: reads one.
+    MAP_NODES = MAP_NODES
 
     @classmethod
     def check(cls, reading: Any) -> List[str]:
@@ -360,12 +458,13 @@ class MaterialReading(SchemaSpec):
                 for m in own
             )
             # Built as stated only where the name tells no more of a read than its map states.
-            # A name never tells how an image is tiled: one that is, is built as stated or not at all.
+            # A name never tells how an image is tiled, or which of a sequence shows: such a one
+            # is built as stated or not at all.
             as_built = (
                 built is not None
                 and says_the_same
                 and (
-                    any(m.get("uv") for m in own)
+                    any(m.get("uv") or m.get("sequence") for m in own)
                     or all(MaterialFamilies.read_of(m) == MaterialFamilies.read_of(says[m["channel"]]) for m in own)
                 )
                 and all(built(m) for m in own)
@@ -398,7 +497,7 @@ class MaterialReading(SchemaSpec):
         - ``files``: the named files on disk, for the engine that prepares them.
         - ``maps``: the stated maps, and each named one no file of ``files`` covers
           and no stated map drives: a lost image a name alone places is built as
-          that name tells it.
+          that name tells it, under the ``names`` the entry states of its nodes.
         - ``props``: the entry's values.
         - ``builds``: False where nothing is left to build (no file, no map, no value).
         - ``said``: ``(level, text)`` for the log, ``"info"`` or ``"warning"``: a
@@ -424,7 +523,16 @@ class MaterialReading(SchemaSpec):
         files = [f for f in named if prepared and f not in missing]
         maps = list(placed["stated"])
         driven = {m["channel"] for m in maps}
-        maps += [m for m in cls.named_maps(named) if m["channel"] not in driven and m["file"] not in files]
+        # What a person named of a map's nodes is its own, however the map is built.
+        given = {
+            (str(m.get("channel")), str(m.get("file"))): m["names"]
+            for m in cls.from_entry(entry).get("maps") or ()
+            if m.get("names")
+        }
+        for told in cls.named_maps(named):
+            if told["channel"] not in driven and told["file"] not in files:
+                names = given.get((told["channel"], told["file"]))
+                maps.append(dict(told, names=dict(names)) if names else told)
         if not ambient_occlusion:
             maps = [m for m in maps if m["channel"] != "ambientOcclusion" and m["file"] not in missing]
         props = dict(entry.get("props") or {})
@@ -482,49 +590,120 @@ class MaterialReading(SchemaSpec):
         return list(maps.values())
 
     @classmethod
-    def whole_images(cls, entry: Mapping[str, Any]) -> bool:
-        """Whether each image of *entry* (of either shape, :meth:`from_entry`)
-        feeds one channel as it is: what a shader whose inputs each bind one
-        whole image (a game shader's samplers) takes with nothing written for
-        it. A color image whose alpha is the opacity counts as one.
+    def playing(cls, reading: Mapping[str, Any]) -> Dict[str, Any]:
+        """What of *reading* a scene may move as it plays, whole at every frame, so two frames'
+        are held number to number: its ``props``, where each map lies (``uv``: ``{channel:
+        {"scale", "rotation", "offset"}}``, and ``about`` where it names a point: a
+        :class:`UvPlacement`'s), the ``tint`` of each that has one (``{channel: {"scale",
+        "bias"}}``), and the number each that shows a sequence stands at, or starts from
+        (``sequence``: ``{channel: {"image"}}``)."""
+        lies = {str(stated["channel"]): UvPlacement.of(stated.get("uv")) for stated in reading.get("maps") or ()}
+        uv = {
+            channel: {"scale": list(at.scale), "rotation": at.rotation, "offset": list(at.offset), **({"about": list(at.about)} if at.about else {})}
+            for channel, at in lies.items()
+        }
+        maps = {str(stated["channel"]): stated for stated in reading.get("maps") or ()}
+        tint = {channel: cls.tint_of(stated) for channel, stated in maps.items() if stated.get("tint")}
+        shown = {channel: {"image": ImageSequence.of(stated["sequence"]).image} for channel, stated in maps.items() if stated.get("sequence")}
+        return {"props": dict(reading.get("props") or {}), "uv": uv, **({"tint": tint} if tint else {}), **({"sequence": shown} if shown else {})}
 
-        False for a packed image (by what its maps state or its name says), a
-        gloss or smoothness image for a roughness, an opacity in an image of
-        its own, and a DirectX normal map no map states (its source turned the
-        green over, which such a shader cannot). A receiver that must name the
-        sender's own files builds such a material on a shader that reads a
-        component through nodes (``placement(built=...)``).
+    @staticmethod
+    def tint_of(stated: Mapping[str, Any]) -> Dict[str, List[float]]:
+        """The whole tint of the map *stated*: its ``scale`` and its ``bias``, as many numbers
+        each; ``{}`` where it has none.
+
+        Example:
+            >>> MaterialReading.tint_of({"channel": "opacity", "tint": {"scale": [0.5]}})
+            {'scale': [0.5], 'bias': [0.0]}
         """
-        from pythontk.core_utils.engines.textures.map_factory._map_factory import MapFactory
-        from pythontk.core_utils.engines.textures.map_registry import MapRegistry
+        said = stated.get("tint") or {}
+        count = max(len(said.get("scale") or ()), len(said.get("bias") or ()))
+        return {word: [float(v) for v in said.get(word) or [plain] * count] for word, plain in (("scale", 1.0), ("bias", 0.0))} if count else {}
 
-        entry = cls.from_entry(entry)
-        reads: Dict[str, List[Tuple[str, Dict[str, Any]]]] = {}
-        for stated in entry.get("maps") or ():
-            if stated.get("file") and stated.get("channel"):
-                reads.setdefault(str(stated["file"]), []).append(
-                    (str(stated["channel"]), MaterialFamilies.read_of(stated))
-                )
-        stated_files = set(reads)
-        for file in entry.get("files") or ():
-            reads.setdefault(str(file), [])
-        types = MapFactory.resolve_map_types(list(reads))
-        for file, held in reads.items():
-            held = held + list(MapRegistry.channel_reads(types.get(file)).items())
-            channels = {channel for channel, _read in held}
-            alone = len(channels) < 2 or channels == {"baseColor", "opacity"}
-            if not alone or (file not in stated_files and types.get(file) == "Normal_DirectX"):
-                return False
-            for channel, read in held:
-                if read.get("scale", 1.0) != 1.0 or read.get("bias", 0.0):
-                    return False
-                output = read.get("output")
-                if channel == "opacity":
-                    if output != "a" or "baseColor" not in channels:
-                        return False
-                elif output not in (None, "rgb", "r"):
-                    return False
-        return True
+    @classmethod
+    def moved(cls, plays: Sequence[Mapping[str, Any]], what: str = "uv") -> Dict[str, Set[str]]:
+        """``{channel: the words of where its map lies that differ among *plays*}``, a reading
+        at each frame (:meth:`playing`): ``scale.x``, ``offset.y``, ``rotation``; of its
+        ``tint``, or its ``sequence``, by *what*. A map that is still is left out.
+
+        Example:
+            >>> MaterialReading.moved([{"uv": {"baseColor": {"offset": [0.0, 0.0]}}}, {"uv": {"baseColor": {"offset": [0.5, 0.0]}}}])
+            {'baseColor': {'offset.x'}}
+        """
+        found: Dict[str, Set[str]] = {}
+        first = (plays[0].get(what) or {}) if plays else {}
+        for held in plays:
+            for channel, lies in (held.get(what) or {}).items():
+                for word, value in lies.items():
+                    was = (first.get(channel) or {}).get(word)
+                    if isinstance(value, (list, tuple)) and isinstance(was, (list, tuple)):
+                        differ = {f"{word}.{part}" for part, one, two in zip("xyz", value, was) if abs(one - two) > 1e-6}
+                    else:
+                        differ = {word} if value != was else set()
+                    if differ:
+                        found.setdefault(channel, set()).update(differ)
+        return found
+
+    @staticmethod
+    def moved_values(plays: Sequence[Mapping[str, Any]]) -> Set[str]:
+        """The names of the values (``props``) that differ among *plays* (:meth:`playing`).
+
+        Example:
+            >>> MaterialReading.moved_values([{"props": {"metallic": 0.0, "roughness": 1.0}}, {"props": {"metallic": 0.5, "roughness": 1.0}}])
+            {'metallic'}
+        """
+        first = (plays[0].get("props") or {}) if plays else {}
+        return {name for held in plays for name, value in (held.get("props") or {}).items() if value != first.get(name)}
+
+    @classmethod
+    def without_base_weight(cls, entry: Mapping[str, Any]) -> Dict[str, Any]:
+        """*entry* with its base weight in the base color it scales, the value and the map that
+        drives it: what a shader with no base weight of its own is given.
+
+        Example:
+            >>> MaterialReading.without_base_weight({"props": {"base_color": [0.5, 0.2, 0.0], "base_weight": 0.5}})["props"]
+            {'base_color': [0.25, 0.1, 0.0]}
+        """
+        props = dict(entry.get("props") or {})
+        return cls._base_by({**entry, "props": props} if props else entry, float(props.pop("base_weight", 1.0)))
+
+    @classmethod
+    def with_base_weight(cls, entry: Mapping[str, Any], weight: float) -> Dict[str, Any]:
+        """*entry* with *weight* told apart from its base color again
+        (:meth:`without_base_weight`). A weight of 0 is told apart from no color.
+
+        Example:
+            >>> MaterialReading.with_base_weight({"props": {"base_color": [0.25, 0.1, 0.0]}}, 0.5)["props"]
+            {'base_color': [0.5, 0.2, 0.0], 'base_weight': 0.5}
+        """
+        if not weight:
+            return dict(entry)
+        found = cls._base_by(entry, 1.0 / weight)
+        return {**found, "props": {**(found.get("props") or {}), "base_weight": weight}}
+
+    @classmethod
+    def _base_by(cls, entry: Mapping[str, Any], by: float) -> Dict[str, Any]:
+        """*entry* with *by* times its base color, the value and the map."""
+        found = dict(entry)
+        color = (entry.get("props") or {}).get("base_color")
+        if by != 1.0 and color is not None:
+            found["props"] = {**entry["props"], "base_color": [float(part) * by for part in color]}
+        if by != 1.0 and entry.get("maps"):
+            found["maps"] = [cls._map_by(stated, by) if stated.get("channel") == "baseColor" else stated for stated in entry["maps"]]
+        return found
+
+    @staticmethod
+    def _map_by(stated: Mapping[str, Any], by: float) -> Dict[str, Any]:
+        """The map *stated*, *by* times what it gave; one that is then its image as it is
+        states no scale."""
+        read = MaterialFamilies.read_of(stated)
+        found = {key: value for key, value in stated.items() if key not in ("scale", "bias")}
+        scale, bias = float(read.get("scale", 1.0)) * by, float(read.get("bias", 0.0)) * by
+        if not math.isclose(scale, 1.0, rel_tol=1e-6):
+            found["scale"] = scale
+        if bias:
+            found["bias"] = bias
+        return found
 
     @staticmethod
     def family_of(shader_type: Optional[str]) -> Optional[str]:

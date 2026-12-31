@@ -18,7 +18,9 @@ The pure half of both DCC Scene Exporters, layered model -> planner -> hooks:
   :class:`TransferContext`).
 - :mod:`~pythontk.core_utils.engines.scene_export.export_profile` is the
   panels' shared contract: widget values -> a run configuration
-  (:class:`ExportProfile`, :class:`ExportRun`).
+  (:class:`ExportProfile`, :class:`ExportRun`), and
+  :mod:`~pythontk.core_utils.engines.scene_export.export_rows` the rows they
+  show, each declared once (:class:`ExportRows`).
 - :mod:`~pythontk.core_utils.engines.scene_export.hierarchy_baseline` is the
   change-detection baseline an export diffs the scene's hierarchy against
   (:class:`HierarchyBaseline`) and its scene-stored half

@@ -333,15 +333,34 @@ class _OperationCatalogInternal:
         print(json.dumps(entry, indent=2))
         return 0
 
+    @staticmethod
+    def _terminal_progress() -> Optional[Callable[[float, str], None]]:
+        """What tells a person at a terminal where a run is: each new message, on
+        stderr. ``None`` where no one watches it, so a caller reading both
+        streams as one still reads JSON."""
+        if not sys.stderr.isatty():
+            return None
+        last = [""]
+
+        def show(fraction: float, message: str) -> None:
+            if message and message != last[0]:
+                last[0] = message
+                print(message, file=sys.stderr, flush=True)
+
+        return show
+
     @classmethod
     def _cli_run(cls, args, apply: bool) -> int:
         catalog = cls._cli_catalog_of(args)
+        catalog.on = args.on
         try:
             properties = catalog.get(args.id).get("args", {}).get("properties", {})
         except KeyError:
             properties = {}
         call_args = cls._parse_pairs(args.pairs, args.args, properties)
-        outcome = catalog.run(args.id, call_args, apply=apply, scenes=args.scene)
+        outcome = catalog.run(
+            args.id, call_args, apply=apply, scenes=args.scene, on_progress=cls._terminal_progress()
+        )
         print(outcome.to_json())
         # A run that reports an error (a check, a lint) fails the command, as a linter does.
         failed = not outcome.ok or any(i.severity == "error" for i in outcome.issues)
@@ -394,6 +413,9 @@ class OperationCatalog(_OperationCatalogInternal):
         session: Optional[str] = None,
     ):
         self.session = session
+        #: The machine a registered runner's instances run on, by the name this user gave it
+        #: (``pythontk.RemoteWorkspace.hosts``); ``None``: this one.
+        self.on: Optional[str] = None
         self._entries: Dict[str, Dict[str, Any]] = {}
         for entry in entries:
             errors = OperationEntry.validate(dict(entry)).errors
@@ -607,10 +629,27 @@ class OperationCatalog(_OperationCatalogInternal):
                     kept = isinstance(runner, BatchOperationHost) and (
                         runner.command is None or runner.serve_args is not None
                     )
-                    if kept and self.session is not None:
+                    if self.on is not None and runner is not None:
+                        runner = self._runner_on(self.on, runner, name)
+                    elif kept and self.session is not None:
                         runner = SessionOperationHost(runner, self.session, name)
                 self._hosts[name] = runner
             return self._hosts[name]
+
+    @staticmethod
+    def _runner_on(machine: str, runner: OperationHost, name: str) -> OperationHost:
+        """*runner* with its instances on *machine*, the instance's output shown as it comes. Raises TypeError for one
+        that starts no instance of its own."""
+        from pythontk.core_utils.operation_catalog.remote_operation_host import (
+            RemoteOperationHost,
+        )
+        from pythontk.net_utils.remote_workspace import RemoteWorkspace
+
+        if not isinstance(runner, BatchOperationHost):
+            raise TypeError(f"the {name} runner starts no instance of its own, so it runs on this machine only")
+        return RemoteOperationHost(
+            runner, RemoteWorkspace.named(machine), name, on_output=sys.stderr.write
+        )
 
     def close(self) -> None:
         """End the session instances this process started (:attr:`session`);
@@ -671,6 +710,12 @@ class OperationCatalog(_OperationCatalogInternal):
         if dry_run and not entry.get("dry_run"):
             return Outcome.refused(
                 op_id, Operation.NO_DRY_RUN.format(op=op_id), dry_run
+            )
+        if self.on is not None and not entry.get("host"):
+            return Outcome.refused(
+                op_id,
+                f"{op_id} runs in this process, never on {self.on}: only an operation that names its host runs there",
+                dry_run,
             )
         try:
             runner = self.host(entry.get("host"))
@@ -739,6 +784,17 @@ class OperationCatalog(_OperationCatalogInternal):
                     default=[],
                     metavar="PATH",
                     help="a scene file the host opens first (repeat for more); a live run saves it if changed",
+                ),
+            ),
+            (
+                "--on",
+                dict(
+                    default=None,
+                    metavar="MACHINE",
+                    help=(
+                        "run the host's instance on another machine, one this user named (pythontk's "
+                        "remote_hosts settings): the scene's project goes there, and what the run made comes back"
+                    ),
                 ),
             ),
         ]

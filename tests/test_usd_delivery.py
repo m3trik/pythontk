@@ -18,12 +18,13 @@ import unittest
 import zipfile
 
 import pythontk as ptk
+from conftest import by_name
 from pythontk.file_utils.usd.layers import UsdLayers
 
 _HAVE = UsdLayers.available()
 _HERE = os.path.dirname(os.path.abspath(__file__))
 
-LODS = {"version": 1, "groups": [{"name": "crate", "levels": ["crate_LOD0"]}]}
+LODS = {"version": 2, "groups": [{"name": "crate", "levels": ["crate_LOD0"]}]}
 
 
 def _out_dir(name):
@@ -123,6 +124,38 @@ class TestDropApparatus(unittest.TestCase):
                 self.assertEqual(report["models"], 5)
                 self.assertEqual(report["kinds"], {"control": 2, "group": 2, "locator": 1})
                 self.assertEqual(report["refused"], ["aimed_ctrl", "data_ctrl", "held_ctrl"])
+
+    def test_a_node_a_scene_record_names_stays(self):
+        """As in an FBX: a shadow's contact and the light it falls from are what its record names, by their prims'
+        names."""
+        from pxr import Sdf, Usd, UsdGeom
+
+        path = self._layer()
+        stage = Usd.Stage.Open(path)
+        planes = {"planes": [{"name": "body", "source": "up_loc", "contact": "ns_ctrl"}]}
+        UsdGeom.Xform.Define(stage, "/course/data_export").GetPrim().CreateAttribute(
+            UsdLayers.record_property("shadows"), Sdf.ValueTypeNames.String
+        ).Set(json.dumps(planes))
+        stage.GetRootLayer().Save()
+        del stage
+        report = ptk.UsdDelivery.drop_apparatus(path, section=self.SECTION)
+        kept = self._prims(path)
+        for prim in ("/course/ns_rig/helpers/up_loc", "/course/ns_rig/ns_ctrl"):
+            self.assertIn(prim, kept)
+        self.assertEqual(report["refused"], ["aimed_ctrl", "data_ctrl", "held_ctrl", "helpers", "ns_ctrl", "up_loc"])
+        self.assertNotIn("/course/ns_rig/ns_ctrl/offset", kept, "what no record names still goes")
+
+    def test_a_node_the_deliverys_records_name_stays_before_the_layer_holds_them(self):
+        """A host's layer holds no record: the package states them after the cleanup, so the host hands them over, each
+        name as its scene spells it."""
+        path = self._layer()
+        records = [{"shadows": {"planes": [{"name": "body", "source": "|ns:rig|helpers|up_loc", "contact": "ns:ctrl"}]}}]
+        report = ptk.UsdDelivery.drop_apparatus(path, section=self.SECTION, records=records)
+        kept = self._prims(path)
+        for prim in ("/course/ns_rig/helpers/up_loc", "/course/ns_rig/ns_ctrl"):
+            self.assertIn(prim, kept)
+        self.assertEqual(report["refused"], ["aimed_ctrl", "data_ctrl", "held_ctrl", "helpers", "ns_ctrl", "up_loc"])
+        self.assertNotIn("/course/ns_rig/ns_ctrl/offset", kept, "what no record names still goes")
 
     def test_a_skeleton_goes_where_every_joint_of_it_is_named_and_nothing_wears_it(self):
         """A host writes a joint chain as one prim, so a rig's driver chain is
@@ -271,10 +304,11 @@ class TestPackage(unittest.TestCase):
         layer = self._layer()
         before = _sha(layer)
         texts = _texts(lods=LODS)
-        report = ptk.UsdDelivery.package(layer, self.package, texts)
+        placed = _texts(lods={**LODS, "groups": [{**LODS["groups"][0], "name_path": ["|crate"]}]})
+        report = ptk.UsdDelivery.package(layer, self.package, placed, places={"/crate": "|crate"})
         self.assertEqual(report["path"], self.package)
         self.assertEqual(report["records"], ["lods"])
-        # The root layer leads, a text layer; the host's layer rides with what it states.
+        # The root layer leads, a text layer; the host's layer rides as it was written.
         self.assertEqual(self._entries(), ["crate.usda", "crate.usdc", "textures/wood.png"])
         self.assertEqual(_sha(layer), before, "the host's layer was edited")
         with zipfile.ZipFile(self.package) as zf:
@@ -282,9 +316,8 @@ class TestPackage(unittest.TestCase):
             with open(packed, "wb") as fh:
                 fh.write(zf.read("crate.usdc"))
             root = zf.read("crate.usda").decode("utf-8")
-        self.assertEqual(
-            Sdf.Layer.FindOrOpen(packed).ExportToString(), Sdf.Layer.FindOrOpen(layer).ExportToString()
-        )
+        held = Sdf.Layer.FindOrOpen(packed)
+        self.assertEqual(held.ExportToString(), Sdf.Layer.FindOrOpen(layer).ExportToString())
         self.assertTrue(root.startswith("#usda 1.0"), root[:40])
         self.assertTrue(ptk.UsdzPackager.verify(self.package)["valid"])
         # The stage's own facts are read from the root layer alone: restated.
@@ -302,13 +335,80 @@ class TestPackage(unittest.TestCase):
         node = stage.GetPrimAtPath("/crate/data_export")
         self.assertEqual(str(node.GetTypeName()), "Xform")
         attr = node.GetAttribute("userProperties:lods")
-        self.assertEqual((attr.Get(), str(attr.GetTypeName())), (texts["lods"], "string"))
-        self.assertEqual(ptk.UsdDelivery.records(self.package), {"lods": LODS})
+        self.assertEqual(str(attr.GetTypeName()), "string")
+        self.assertEqual(json.dumps(by_name({"lods": json.loads(attr.Get())})["lods"]), texts["lods"])
+        self.assertEqual(by_name(ptk.UsdDelivery.records(self.package)), {"lods": LODS})
         # The map resolves inside the package.
         file_input = stage.GetPrimAtPath("/crate/mtl/wood/image").GetAttribute("inputs:file")
         self.assertIn("crate.usdz[textures/wood.png]", file_input.Get().resolvedPath.replace("\\", "/"))
         # USD's own validator, the reference one for the format.
         self.assertEqual(self._validation_errors(stage), [])
+
+    def test_the_folder_an_old_bakes_marker_names_leaves_a_layer(self):
+        """The marker itself stays in a host's own layer. Added: 2026-12-25"""
+        from pxr import Sdf, Usd
+
+        layer = self._layer()
+        stage = Usd.Stage.Open(layer)
+        marker = {"map": "Room.exr", "uv_set": "map1"}
+        attr = stage.GetPrimAtPath("/crate/box").CreateAttribute(
+            "userProperties:lightmapInfo", Sdf.ValueTypeNames.String
+        )
+        attr.Set(json.dumps({**marker, "dir": "C:/a/private/folder"}))
+        stage.GetRootLayer().Save()
+        restated = (layer, ptk.LightmapRecord.MARKER, ptk.LightmapRecord.folderless_marker)
+        self.assertEqual(ptk.UsdLayers.restate_property(*restated), 1)
+        self.assertEqual(ptk.UsdLayers.restate_property(*restated), 0)
+        held = Sdf.Layer.FindOrOpen(layer).GetAttributeAtPath("/crate/box.userProperties:lightmapInfo")
+        self.assertEqual(json.loads(held.default), marker)
+
+    def test_a_nodes_own_data_leaves_a_layer_and_its_children_stay(self):
+        """Added: 2026-12-25"""
+        from pxr import Sdf, Usd
+
+        layer = self._layer()
+        stage = Usd.Stage.Open(layer)
+        for path in ("/crate", "/crate/box"):
+            for name in ("shot_store", "theirs", "writer:object_name"):
+                stage.GetPrimAtPath(path).CreateAttribute(f"userProperties:{name}", Sdf.ValueTypeNames.String).Set("x")
+        stage.GetRootLayer().Save()
+        paths = ("/crate", "/crate/none")
+        self.assertEqual(ptk.UsdLayers.drop_user_properties(layer, paths, keep=("writer:",)), 2)
+        self.assertEqual(ptk.UsdLayers.drop_user_properties(layer, paths, keep=("writer:",)), 0)
+        held = Sdf.Layer.FindOrOpen(layer)
+
+        def names(path):
+            return [p.name for p in held.GetPrimAtPath(path).properties if p.name.startswith("userProperties:")]
+
+        self.assertEqual(names("/crate"), ["userProperties:writer:object_name"])
+        self.assertEqual(len(names("/crate/box")), 3)
+        self.assertEqual(ptk.UsdLayers.drop_user_properties(layer, ["/crate/box"]), 3)
+
+    def test_the_stamps_the_records_restate_stay_out_of_the_package(self):
+        """As of an FBX and a GLB: a bake's marker and a rig's plan are left
+        out, the host's own layer keeps them, and an artist's property beside
+        them rides. Bug: the marker and the plan rode
+        a USD, the marker with a folder of the machine where the bake is an
+        old one's."""
+        from pxr import Sdf, Usd
+
+        layer = self._layer()
+        stage = Usd.Stage.Open(layer)
+        box = stage.GetPrimAtPath("/crate/box")
+        stamps = ["articulatedRigData", "lightmapInfo"]
+        for name in (*stamps, "vendor"):
+            box.CreateAttribute(f"userProperties:{name}", Sdf.ValueTypeNames.String).Set("0f3a")
+        stage.GetRootLayer().Save()
+        del box, stage
+
+        def held(path):
+            stage = Usd.Stage.Open(path)
+            box = stage.GetPrimAtPath("/crate/box")
+            return [str(each.GetName()) for each in box.GetAuthoredPropertiesInNamespace("userProperties")]
+
+        ptk.UsdDelivery.package(layer, self.package, {})
+        self.assertEqual(held(self.package), ["userProperties:vendor"])
+        self.assertEqual(held(layer), [f"userProperties:{name}" for name in (*stamps, "vendor")])
 
     def test_the_stages_range_covers_every_shots_range_the_record_states(self):
         """A host samples only the frames that move (48 here); a take may run
@@ -470,7 +570,7 @@ class TestPackage(unittest.TestCase):
         self.assertEqual(read["media"], {"beep.wav": hashlib.sha256(b"RIFF....WAVE").hexdigest()})
         self.assertEqual(read["cues"], audio["cues"])
 
-    def test_a_packages_files_are_written_out_by_name(self):
+    def test_a_packages_files_are_written_outby_name(self):
         """``extract``: what ``FbxMedia.extract`` gives for the same scene's FBX."""
         layer = self._layer()
         self._file("maps", "Probe.exr", data=b"probe")
@@ -519,7 +619,7 @@ class TestPackage(unittest.TestCase):
             [{"node": "box"}],
             materials=[{"material": "wood", "emission_color": [1.0, 0.5, 0.0], "emission_strength": 2.0}],
             curves=[
-                {"clip": "", "target": "box", "channel": "visibility",
+                {"clip": "", "target": "box", "target_path": ["|/crate/box"], "channel": "visibility",
                  "keys": [[0.0, 1.0, "step"], [1.0, 0.0, "step"], [2.0, 0.0, "step"]]},
                 {"clip": "", "target": "wood", "channel": "emission",
                  "keys": [[0.0, 0.0, "step"], [0.5, 1.0, "step"], [2.0, 1.0, "step"]]},
@@ -564,9 +664,9 @@ class TestPackage(unittest.TestCase):
         effects = ptk.MeshConvert.build_visibility_tracks(
             [{"node": "box"}],
             curves=[
-                {"clip": "Straße", "target": "box", "channel": "visibility",
+                {"clip": "Straße", "target": "box", "target_path": ["|/crate/box"], "channel": "visibility",
                  "keys": [[0.0, 1.0, "step"], [1.0, 0.0, "step"], [2.0, 0.0, "step"]]},
-                {"clip": "STRAßE", "target": "box", "channel": "opacity",
+                {"clip": "STRAßE", "target": "box", "target_path": ["|/crate/box"], "channel": "opacity",
                  "keys": [[0.0, 1.0, "step"], [2.0, 1.0, "step"]]},
             ],
         )
@@ -585,7 +685,7 @@ class TestPackage(unittest.TestCase):
 
         effects = ptk.MeshConvert.build_visibility_tracks(
             [{"node": "box"}],
-            curves=[{"clip": "", "target": "box", "channel": "visibility", "keys": [[0.0, 1.0, "step"], [1.0, 0.0, "step"]]}],
+            curves=[{"clip": "", "target": "box", "target_path": ["|/crate/box"], "channel": "visibility", "keys": [[0.0, 1.0, "step"], [1.0, 0.0, "step"]]}],
         )
         ptk.UsdDelivery.package(self._layer(), self.package, _texts(render_effects=effects), take_window=(-11, 60))
         stage = Usd.Stage.Open(self.package)
@@ -660,16 +760,16 @@ class TestPackage(unittest.TestCase):
         curve = {"clip": "", "channel": "visibility", "keys": [[0.0, 1.0, "step"], [1.0, 0.0, "step"]]}
         said = {
             "render_effects": ptk.MeshConvert.build_visibility_tracks(
-                [{"node": "ns:lid.001"}], curves=[dict(curve, target="|ns:grp|ns:lid.001")]
+                [{"node": "ns:lid.001"}], curves=[dict(curve, target="|ns:grp|ns:lid.001", target_path=["|/crate/ns_grp/ns_lid_001"])]
             ),
-            "lightmaps": {"version": 4, "objects": [{"name": "ns:lid.001", "map": "a.b.png", "hierarchy": ["ns:grp", "ns:lid.001"]}]},
-            "shadows": {"version": 4, "planes": [{"name": "plane", "source": "rig:bolt", "contact": ""}]},
-            "lods": {"version": 1, "groups": [{"name": "2nd", "levels": ["gone.001"]}]},
-            "articulation": {"version": 2, "rigs": [{"name": "rig.1", "joints": [{"name": "joint.1"}], "grab": [{"node": "ns:lid.001"}]}]},
+            "lightmaps": {"version": 5, "objects": [{"name": "ns:lid.001", "map": "a.b.png", "hierarchy": ["ns:grp", "ns:lid.001"]}]},
+            "shadows": {"version": 5, "planes": [{"name": "plane", "source": "rig:bolt", "contact": ""}]},
+            "lods": {"version": 2, "groups": [{"name": "2nd", "levels": ["gone.001"]}]},
+            "articulation": {"version": 3, "rigs": [{"name": "rig.1", "joints": [{"name": "joint.1"}], "grab": [{"node": "ns:lid.001"}]}]},
             "materials": {"version": 2, "materials": [{"name": "ns:glow.A"}, {"name": "wood"}]},
         }
         report = ptk.UsdDelivery.package(layer, self.package, _texts(**said))
-        held = ptk.UsdDelivery.records(self.package)
+        held = by_name(ptk.UsdDelivery.records(self.package))
         self.assertEqual(held["render_effects"]["tracks"][0]["node"], "ns_lid_001")
         self.assertEqual(held["render_effects"]["curves"][0]["target"], "|ns_grp|ns_lid_001")
         self.assertEqual(report["timed"]["nodes"], 1, "and its presence plays on that prim")
@@ -686,8 +786,8 @@ class TestPackage(unittest.TestCase):
         )
         self.assertEqual([m["name"] for m in held["materials"]["materials"]], ["ns_glow_A", "wood"])
 
-    def test_every_prim_of_a_shared_name_shows_as_its_record_says(self):
-        """A name several objects share is all of them, as a GLB's gate and an
+    def test_every_prim_an_effect_is_of_shows_as_its_record_says(self):
+        """The object of several places is all of them, as a GLB's gate and an
         FBX's visibility take it: a USD stated none of them. Added: 2026-12-06"""
         from pxr import Usd, UsdGeom
 
@@ -698,7 +798,7 @@ class TestPackage(unittest.TestCase):
         stage.GetRootLayer().Save()
         effects = ptk.MeshConvert.build_visibility_tracks(
             [{"node": "knob"}],
-            curves=[{"clip": "", "target": "knob", "channel": "visibility", "keys": [[0.0, 1.0, "step"], [1.0, 0.0, "step"]]}],
+            curves=[{"clip": "", "target": "knob", "target_path": [f"|/crate/{side}/knob" for side in ("left", "right")], "channel": "visibility", "keys": [[0.0, 1.0, "step"], [1.0, 0.0, "step"]]}],
         )
         report = ptk.UsdDelivery.package(layer, self.package, _texts(render_effects=effects))
         self.assertEqual(report["timed"]["nodes"], 2)
@@ -706,6 +806,75 @@ class TestPackage(unittest.TestCase):
         for side in ("left", "right"):
             shown = stage.GetPrimAtPath(f"/crate/{side}/knob").GetAttribute("visibility")
             self.assertEqual([shown.Get(1), shown.Get(25)], ["inherited", "invisible"], side)
+
+    def _shown(self, targets, places, plain=False):
+        """``{prim: what its visibility says after the first and in the second half
+        second}`` of a package of the prims of *places*, by where each one's object
+        stands, each of *targets* (``{name: place}``) hidden at its own time."""
+        from pxr import Usd, UsdGeom
+
+        layer = self._layer()
+        stage = Usd.Stage.Open(layer)
+        for path in places:
+            UsdGeom.Xform.Define(stage, path)
+        stage.GetRootLayer().Save()
+        curves = [
+            {"clip": "", "target": name, "channel": "visibility", "keys": [[0.0, 1.0, "step"], [index + 1.0, 0.0, "step"]]}
+            for index, name in enumerate(targets)
+        ]
+        effects = ptk.MeshConvert.build_visibility_tracks([{"node": name} for name in targets], curves=curves)
+        for entry in effects["curves"]:
+            if targets[entry["target"]]:
+                entry["target_path"] = [targets[entry["target"]]]
+        report = ptk.UsdDelivery.package(
+            layer, self.package, _texts(render_effects=effects), places=places, plain=plain
+        )
+        stage = Usd.Stage.Open(self.package)
+        found = {}
+        for path in places:
+            shown = UsdGeom.Imageable(stage.GetPrimAtPath(path)).GetVisibilityAttr()
+            found[path.rsplit("/", 1)[-1]] = [code for code in (25, 49) if shown.Get(code) == "invisible"]
+        self.assertEqual([p for p in stage.Traverse() if plain and p.GetAttribute("userProperties:data_export_id")], [])
+        return found, report["timed"]["nodes"]
+
+    def test_the_presence_of_two_names_the_file_spells_alike_is_each_ones_own(self):
+        """Bug (2026-12-29): the presence was joined to a prim by the name alone. Two
+        names a USD spells alike (``lamp.001``, ``lamp_001``) played on one prim, the
+        other's lost, and a name read as a path (``c|d``) met the prim of another
+        (``d``): the export stopped."""
+        for names in (("lamp.001", "lamp_001"), ("c|d", "d")):
+            for plain in (False, True):
+                with self.subTest(names=names, plain=plain):
+                    places = {"/crate/first": f"||{names[0]}", "/crate/c/d": f"||{names[1]}"}
+                    if names[1] != "d":
+                        places = {"/crate/lamp_001": f"||{names[0]}", "/crate/lamp_001_1": f"||{names[1]}"}
+                    first, second = (path.rsplit("/", 1)[-1] for path in places)
+                    shown, nodes = self._shown(dict(zip(names, places.values())), places, plain)
+                    self.assertEqual(nodes, 2)
+                    self.assertEqual(shown, {first: [25, 49], second: [49]})
+
+    def test_two_names_met_on_one_prim_never_stop_the_package(self):
+        """Where the record does not say which object it means, it is of none."""
+        shown, nodes = self._shown({"c|d": "", "d": ""}, {"/crate/c/d": "||d"})
+        self.assertEqual((shown["d"], nodes), ([], 0))
+
+    def test_the_presence_of_a_joint_hides_no_skeleton(self):
+        """A joint is no prim: the effect of one was played on its whole ``Skeleton``."""
+        from pxr import Usd, UsdSkel
+
+        layer = self._layer()
+        stage = Usd.Stage.Open(layer)
+        UsdSkel.Skeleton.Define(stage, "/crate/arm").CreateJointsAttr(["root", "root/hand"])
+        stage.GetRootLayer().Save()
+        curve = {"clip": "", "target": "hand", "target_path": ["|/crate/arm/root/hand"], "channel": "visibility"}
+        curve["keys"] = [[0.0, 1.0, "step"], [1.0, 0.0, "step"]]
+        effects = ptk.MeshConvert.build_visibility_tracks([{"node": "hand"}], curves=[curve])
+        with self.assertLogs("pythontk", "WARNING") as logs:
+            report = ptk.UsdDelivery.package(layer, self.package, _texts(render_effects=effects))
+        self.assertEqual(report["timed"]["nodes"], 0)
+        self.assertTrue(any("hand is a joint" in line for line in logs.output), logs.output)
+        stage = Usd.Stage.Open(self.package)
+        self.assertFalse(stage.GetPrimAtPath("/crate/arm").GetAttribute("visibility").HasAuthoredValue())
 
     def test_the_note_at_the_head_describes_the_package_its_source_kept(self):
         """The scene's carrier holds the FBX's note; the package states its
@@ -727,9 +896,9 @@ class TestPackage(unittest.TestCase):
         fbx = ptk.HandoffRecord.block("fbx", held, source, left_out)
         ptk.UsdDelivery.package(layer, self.package, _texts(**held, handoff=fbx))
         read = ptk.UsdDelivery.records(self.package)
-        self.assertEqual(read, held, "the prim holds the records, no note")
+        self.assertEqual(by_name(read), held, "the prim holds the records, no note")
         note = ptk.UsdDelivery.note(self.package)
-        self.assertEqual(note, ptk.HandoffRecord.block("usd", held, source, left_out))
+        self.assertEqual(note, ptk.HandoffRecord.block("usd", read, source, left_out))
         self.assertIn("userProperties:", note["instructions"])
         root = Sdf.Layer.FindOrOpen(self.package)
         self.assertEqual(
@@ -831,7 +1000,7 @@ class TestPackage(unittest.TestCase):
         said = "\n".join(logged.output)
         for name in ("my note", "a.b", "1x"):
             self.assertIn(repr(name), said)
-        self.assertEqual(ptk.UsdDelivery.records(self.package), {"lods": LODS})
+        self.assertEqual(by_name(ptk.UsdDelivery.records(self.package)), {"lods": LODS})
 
     def test_a_file_of_a_type_a_package_does_not_take_stops_the_write_and_is_named(self):
         from unittest import mock
@@ -852,7 +1021,7 @@ class TestPackage(unittest.TestCase):
         self.assertNotIn("beside its files", message)
         self.assertFalse(os.path.exists(self.package))
 
-    def test_a_layer_that_composes_another_is_refused_by_name(self):
+    def test_a_layer_that_composes_another_is_refusedby_name(self):
         from pxr import Sdf
 
         Sdf.Layer.CreateNew(os.path.join(self.work, "more.usda")).Save()
@@ -1073,7 +1242,7 @@ class TestPackage(unittest.TestCase):
         layer = self._layer(name="crate.usda")
         ptk.UsdDelivery.package(layer, self.package, _texts(lods=LODS))
         self.assertEqual(self._entries(), ["crate.usda", "crate_layer.usda", "textures/wood.png"])
-        self.assertEqual(ptk.UsdDelivery.records(self.package), {"lods": LODS})
+        self.assertEqual(by_name(ptk.UsdDelivery.records(self.package)), {"lods": LODS})
 
     def test_a_package_written_again_replaces_the_first_whole(self):
         layer = self._layer()
@@ -1161,7 +1330,7 @@ class TestRecords(unittest.TestCase):
         layer.Save()
         self.assertEqual(ptk.UsdDelivery.report(path), [])
 
-    def test_a_file_that_is_no_stage_is_refused_by_name(self):
+    def test_a_file_that_is_no_stage_is_refusedby_name(self):
         path = os.path.join(self.out, "empty.usda")
         with open(path, "w", encoding="utf-8") as fh:
             fh.write("not a layer")

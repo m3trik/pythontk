@@ -99,6 +99,20 @@ class TestTheShape(unittest.TestCase):
         self.assertEqual(len(errors), 1)
         self.assertIn("nonsense", errors[0])
 
+    def test_a_name_is_of_a_node_a_map_can_pass(self):
+        """A map names its nodes by what each is (``MAP_NODES``), never by a host's type.
+        Added: 2026-12-20"""
+        named = {"channel": "roughness", "file": "r.png", "names": {"image": "wood_tex", "placement": "wood_place", "invert": "flip"}}
+        self.assertEqual(MaterialReading.check({"name": "a", "family": "pbr", "maps": [named], "group": "wood_set"}), [])
+        wrong = dict(named, names={"place2dTexture": "wood_place"})
+        errors = MaterialReading.check({"name": "a", "family": "pbr", "maps": [wrong]})
+        self.assertEqual(len(errors), 1)
+        self.assertIn("place2dTexture", errors[0])
+
+    def test_a_group_rides_the_entry(self):
+        entry = MaterialReading.entry({"name": "a", "family": "pbr", "maps": [], "props": {"roughness": 0.5}, "group": "wood_set"})
+        self.assertEqual(entry["group"], "wood_set")
+
     def test_a_channel_is_driven_by_one_map(self):
         twice = {"name": "a", "family": "pbr", "maps": [{"channel": "roughness", "file": "a.png"}, {"channel": "roughness", "file": "b.png"}]}
         self.assertTrue(MaterialReading.check(twice))
@@ -488,6 +502,13 @@ class TestPlan(unittest.TestCase):
         self.assertEqual(plan["files"], [])
         self.assertEqual([m["channel"] for m in plan["maps"]], ["baseColor", "roughness"])
 
+    def test_a_map_built_as_its_name_tells_it_keeps_the_names_it_stated(self):
+        named = dict(self.ROUGH, names={"image": "wall_rough_tex", "placement": "wall_tiled"})
+        plan = self._plan(maps=[self.COLOR, named], prepared=False)
+        self.assertEqual(
+            [m.get("names") for m in plan["maps"]], [None, {"image": "wall_rough_tex", "placement": "wall_tiled"}]
+        )
+
     def test_a_lost_image_is_built_as_its_name_tells_it_and_said(self):
         plan = self._plan(maps=[self.COLOR, self.ROUGH], on_disk=[self.COLOR["file"]])
         self.assertEqual(plan["files"], [self.COLOR["file"]])
@@ -525,48 +546,6 @@ class TestPlan(unittest.TestCase):
         self.assertTrue(plan["builds"])
         self.assertEqual(plan["props"], {"baseColor": [1, 0, 0]})
         self.assertEqual(plan["said"], [])
-
-
-class TestWholeImages(unittest.TestCase):
-    """Whether a shader whose inputs each bind one whole image takes an entry
-    with nothing written for it. Added: 2026-12-06"""
-
-    INVERTED = {"scale": -1.0, "bias": 1.0}
-
-    def _whole(self, *maps, files=()):
-        stated = [dict(zip(("channel", "file"), each), **(each[2] if len(each) > 2 else {})) for each in maps]
-        return MaterialReading.whole_images({"name": "M", "family": "pbr", "maps": stated, "files": list(files)})
-
-    def test_one_image_a_channel_is_whole(self):
-        self.assertTrue(self._whole())
-        self.assertTrue(
-            self._whole(("baseColor", "a/x_Base_Color.png"), ("roughness", "a/x_Roughness.png", {"output": "r"}),
-                        ("normal", "a/x_Normal.png"), files=["a/x_Ambient_Occlusion.png"])
-        )
-        # Named after a product: what the maps state is all there is.
-        self.assertTrue(self._whole(("baseColor", "a/product.png")))
-
-    def test_an_opacity_is_the_color_images_alpha_or_not_whole(self):
-        alpha = {"output": "a"}
-        self.assertTrue(self._whole(("baseColor", "a/x.png"), ("opacity", "a/x.png", alpha)))
-        self.assertTrue(self._whole(("baseColor", "a/x_AlbedoTransparency.png")))
-        self.assertFalse(self._whole(("baseColor", "a/x.png"), ("opacity", "a/y.png", alpha)))
-        self.assertFalse(self._whole(("baseColor", "a/x.png"), ("opacity", "a/x_Opacity.png")))
-
-    def test_a_packed_image_is_not_by_its_maps_or_its_name(self):
-        self.assertFalse(self._whole(("roughness", "a/product.png", {"output": "g"})))
-        self.assertFalse(self._whole(("roughness", "a/p.png", {"output": "r"}), ("metallic", "a/p.png", {"output": "r"})))
-        # A host that feeds a scalar from an image's red states it whole: the name tells the packing.
-        self.assertFalse(self._whole(("metallic", "a/x_MSAO.png")))
-        self.assertFalse(self._whole(files=["a/x_MetallicSmoothness.png"]))
-
-    def test_an_image_that_must_be_turned_over_is_not(self):
-        self.assertFalse(self._whole(("roughness", "a/product.png", self.INVERTED)))
-        self.assertFalse(self._whole(("roughness", "a/x_Glossiness.png", self.INVERTED)))
-        # A map that states one read it as it is; known by its name alone, its
-        # source turned the green over.
-        self.assertTrue(self._whole(("normal", "a/x_Normal_DirectX.png")))
-        self.assertFalse(MaterialReading.whole_images({"maps": [], "files": ["a/x_Normal_DirectX.png"]}))
 
 
 class TestATileSet(unittest.TestCase):
@@ -700,6 +679,32 @@ class TestWhatDeliveryStates(unittest.TestCase):
         statement = self._statement([{"channel": "coat", "file": "coat.png"}], notes)
         self.assertEqual(notes, [])
         self.assertEqual(statement, self._statement([]))
+
+
+class TestWhatPlays(unittest.TestCase):
+    """What of a reading a scene moves, told at each frame. Added: 2026-12-22"""
+
+    BELT = {"channel": "baseColor", "file": "C:/t/belt.png", "uv": {"offset": [0.25, 0.0]}, "tint": {"scale": [1.0, 0.5, 0.25]}}
+
+    def test_a_tint_is_whole_and_a_point_turned_about_is_named(self):
+        gray = {"channel": "roughness", "file": "C:/t/belt.png", "uv": {"rotation": 30.0, "about": [0.5, 0.5]}, "tint": {"bias": [0.1]}}
+        playing = MaterialReading.playing({"maps": [self.BELT, gray]})
+        self.assertEqual(playing["tint"], {"baseColor": {"scale": [1.0, 0.5, 0.25], "bias": [0.0] * 3}, "roughness": {"scale": [1.0], "bias": [0.1]}})
+        self.assertNotIn("about", playing["uv"]["baseColor"])
+        self.assertEqual(playing["uv"]["roughness"]["about"], [0.5, 0.5])
+        self.assertNotIn("tint", MaterialReading.playing({"maps": [{"channel": "baseColor", "file": "C:/t/belt.png"}]}))
+
+    def test_what_moves_is_named_by_its_word(self):
+        there = {**self.BELT, "uv": {"offset": [0.75, 0.0], "rotation": 10.0}, "tint": {"scale": [1.0, 0.5, 0.5]}}
+        plays = [MaterialReading.playing({"maps": [stated]}) for stated in (self.BELT, self.BELT, there)]
+        self.assertEqual(MaterialReading.moved(plays), {"baseColor": {"offset.x", "rotation"}})
+        self.assertEqual(MaterialReading.moved(plays, "tint"), {"baseColor": {"scale.z"}})
+        self.assertEqual((MaterialReading.moved(plays[:2]), MaterialReading.moved([])), ({}, {}))
+
+    def test_a_map_that_shares_a_placement_names_a_channel(self):
+        reading = lambda channel: {"name": "m", "family": "pbr", "maps": [{**self.BELT, "uv": {"shares": channel}}]}  # noqa: E731
+        self.assertEqual(MaterialReading.check(reading("roughness")), [])
+        self.assertTrue(MaterialReading.check(reading("belt")))
 
 
 if __name__ == "__main__":

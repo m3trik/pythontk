@@ -1,9 +1,8 @@
 # !/usr/bin/python
 # coding=utf-8
 """Tests for pythontk.math_utils.weights (Weights) — the pure blendShape /
-shape-key morph weight math shared by mayatk's and blendertk's
-``blendshape_animator`` (they call ``Weights`` directly). Pinned DCC-free here in
-its home; the DCC suites cover the animator that composes it.
+shape-key morph weight math the Blendshape Animator's shared model works by
+(``test_blendshape_animator``). Pinned here by itself.
 """
 
 import unittest

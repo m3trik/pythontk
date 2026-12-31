@@ -9,6 +9,7 @@ from typing import Callable, Optional, Union
 
 # from this package:
 from pythontk.core_utils.help_mixin import HelpMixin
+from pythontk.file_utils._file_utils import FileUtils
 
 logger = logging.getLogger(__name__)
 
@@ -305,12 +306,8 @@ class VidUtils(HelpMixin):
         if output_filepath is None:
             output_filepath = os.path.splitext(input_filepath)[0] + ".mp4"
 
-        # ffmpeg -y would truncate the source before reading it. normcase:
-        # Windows paths are case-insensitive, abspath alone won't catch
-        # 'take1.MP4' vs 'take1.mp4'.
-        if os.path.normcase(os.path.abspath(output_filepath)) == os.path.normcase(
-            os.path.abspath(input_filepath)
-        ):
+        # ffmpeg -y would truncate the source before reading it.
+        if FileUtils.is_same_file(output_filepath, input_filepath):
             raise ValueError(
                 f"Output path equals input path ('{input_filepath}'); "
                 "pass a different output_filepath."

@@ -90,7 +90,13 @@ __all__ = [
 
 @runtime_checkable
 class ScenePersistence(Protocol):
-    """Interface for saving / loading ShotStore data."""
+    """Interface for saving / loading ShotStore data.
+
+    Optional, of a host whose file holds several scenes: ``follow_scene()``,
+    asked by :meth:`ShotStore.active`.  Where the current scene is not the one
+    the active store was read from, it has that store written to its own scene
+    and invalidated, as when a scene is opened (:meth:`ShotStore.invalidate`).
+    """
 
     def save(self, data: Dict[str, Any]) -> None: ...
 
@@ -939,10 +945,13 @@ class ShotStore(_ShotStoreInternal):
         # that Placement placed it (Place Again's to move); the scene's own.
         self.placed_helpers: Dict[str, Dict[str, Any]] = {}
         # A stable id per name the store holds an object by (Maya: the node
-        # UUID), captured as it is saved (:meth:`_capture_member_ids`) -- what
+        # UUID, captured as it is saved (:meth:`_capture_member_ids`); Blender:
+        # the key it is held under, written as the file is saved) -- what
         # finds a member a rename the store was not told of left behind
-        # (:meth:`_existing_objects`).  Additive: a reader that does not know
-        # the key reads the names as before.
+        # (:meth:`_existing_objects`).  A name that ends in ``\0``, which no
+        # object has, is the host's own (Blender: a claim's action, and the
+        # scene).  Additive: a reader that does not know the key reads the
+        # names as before.
         self.member_ids: Dict[str, str] = {}
         # Export-view projection (opt-in).  When True, every save publishes the
         # FBX-takes + engine-metadata channels via the ``publish_export_view``
@@ -1234,6 +1243,10 @@ class ShotStore(_ShotStoreInternal):
                     shot.metadata = copy.deepcopy(rec["metadata"])
                     self._notify(ShotUpdated(shot=shot))
                     self.mark_dirty()
+            # A re-created shot went to the end: two that start on one frame
+            # are listed in this order.
+            order = {rec["shot_id"]: i for i, rec in enumerate(state)}
+            self.shots.sort(key=lambda s: order[s.shot_id])
             if locks is not None:
                 restored = {tuple(pair) for pair in locks}
                 if restored != self.locked_gaps:
@@ -1695,7 +1708,7 @@ class ShotStore(_ShotStoreInternal):
         host knows it by now (:meth:`ShotsHost.follow_renames`).
 
         Blender keys what the store holds by object NAME and follows a rename
-        by ``ID.session_uid`` (and an action slot's first name); it runs before
+        by ``ID.session_uid`` (and from file to file by :attr:`member_ids`); it runs before
         every shot edit (:meth:`scene_edit`), before a hand-off
         (:meth:`export_transfer`) and before a save.  A host whose names need
         no following -- Maya re-resolves a stale path where it reads one --
@@ -1746,8 +1759,9 @@ class ShotStore(_ShotStoreInternal):
         no-op, so the edit leaves no restore point (and, on a DCC host, no
         undo step of its own).
 
-        It also carries the step's books: the store sets ``changed`` once the
-        body ran (the edit changed what only the store holds) and ``refused``
+        It also carries the step's books: the store sets ``changed`` when the
+        body ends, raised or not (the edit changed what only the store holds:
+        the host's queue gets a step for it) and ``refused``
         when the planner declined it (the :class:`ShotBoundaryConflict` an
         ``on_refusal`` edit answered), and the host sets ``tag`` when its undo
         step closes (:meth:`ShotsHost.undo_step`).
@@ -1827,12 +1841,16 @@ class ShotStore(_ShotStoreInternal):
         edit = None
         try:
             with self.host.undo_step(self, label, snapshot) as edit:
-                yield edit
-                # Only after a body that did not raise, and never without a
-                # point to compare to.
-                edit.changed = bool(
-                    snapshot and not edit.cancelled and self.changed_since_snapshot()
-                )
+                try:
+                    yield edit
+                finally:
+                    # Of a body that raised too: what it changed is on this
+                    # step, and never without a point to compare to.
+                    edit.changed = bool(
+                        snapshot
+                        and not edit.cancelled
+                        and self.changed_since_snapshot()
+                    )
         except ShotBoundaryConflict as exc:
             if on_refusal is None or edit is None:
                 raise
@@ -2176,6 +2194,9 @@ class ShotStore(_ShotStoreInternal):
             backend = cls.running_host().persistence()
             if backend is not None:
                 cls.set_persistence(backend)
+        follow_scene = getattr(cls._persistence, "follow_scene", None)
+        if follow_scene is not None:
+            follow_scene()
         if cls._active is None:
             persistence = cls._persistence
             data = persistence.load() if persistence is not None else None
@@ -2299,15 +2320,16 @@ class ShotStore(_ShotStoreInternal):
         return unsubscribe
 
     @classmethod
-    def invalidate(cls) -> None:
-        """Drop the active store (the scene changed) and fire the invalidation listeners.
+    def invalidate(cls, successor: Optional["ShotStore"] = None) -> None:
+        """Drop the active store (the scene changed) for *successor*, the one the
+        scene had before, or none, and fire the invalidation listeners.
 
         The backend keeps its subscriptions; the next :meth:`active` reloads
         from it.  This is what a scene-persistence adapter calls from its
         scene-opened job — the same entry point ``KeyStash`` exposes, so one
         adapter can serve either store.
         """
-        cls._retire_active()
+        cls._retire_active(successor)
         cls._notify_invalidated()
 
     @classmethod
@@ -3640,10 +3662,10 @@ class ShotStore(_ShotStoreInternal):
         name the store holds an object by keeps an id -- the one its node has
         now (:meth:`_member_ids`), else the one saved for it (a name a rename
         left behind: the id is what finds the node again).  Names the store
-        no longer holds are dropped.  Never raises: a failing lookup keeps
-        the ids saved."""
+        no longer holds are dropped, but the host's own.  Never raises: a
+        failing lookup keeps the ids saved."""
         held = self.held_names()
-        ids = {name: uid for name, uid in self.member_ids.items() if name in held}
+        ids = {name: uid for name, uid in self.member_ids.items() if name in held or name.endswith("\0")}
         try:
             ids.update(self._member_ids(sorted(held)))
         except Exception:  # a DCC lookup; the save must go on
@@ -4726,8 +4748,7 @@ class ShotStore(_ShotStoreInternal):
             ctx: The crossing's ``ptk.TransferContext``: gains a note per shot
                 that arrives renamed and the ``shot_id`` renumbering.
             channels: Land the section's attribute keys too; ``False`` where
-                they land on their own (:meth:`land_channels`, a hand-off's
-                ``channels`` stage).
+                the nodes arrived with curves of their own.
 
         Returns:
             The active store after the apply, or ``None`` outside a host.
@@ -4768,44 +4789,6 @@ class ShotStore(_ShotStoreInternal):
             cls.invalidate()
         return cls.active()
 
-    @classmethod
-    def land_channels(
-        cls,
-        section: Dict[str, Any],
-        *,
-        resolve: Optional[Callable[[str], Optional[str]]] = None,
-        frame_offset: float = 0.0,
-    ) -> int:
-        """Land a hand-off ``shots`` section's attribute keys alone
-        (``ShotTransfer.land_channels``), through the running host, on this
-        scene's clock; returns the objects landed (0 outside a host).
-
-        A hand-off's ``channels`` stage (``HandoffManifest.LANDING``): before
-        the rig, which may read a keyed attribute (an expression driven by a
-        control's "spin"), and the shots, which :meth:`transfer_in` lands
-        without them.
-
-        Parameters:
-            section: The manifest's ``shots`` section.
-            resolve: Carrier spelling -> imported node; default: the one scene
-                node of that name (:meth:`ShotTransferHost.resolve`).
-            frame_offset: The importer's frame shift (:meth:`apply_transfer`'s).
-        """
-        # Deferred: shot_transfer imports this module.
-        from pythontk.core_utils.engines.shots.shot_transfer import ShotTransfer
-
-        host = cls.running_host()
-        if not host.available() or not section:
-            return 0
-        hooks = host.transfer()
-        return ShotTransfer.land_channels(
-            section,
-            write_channels=hooks.write_channels,
-            resolve=resolve or hooks.resolve,
-            scene_fps=cls.active()._scene_fps(),
-            frame_offset=frame_offset,
-        )
-
     # ---- scene-record crossings (the hosts' ``DataNodes.OWNERS``) ----------
 
     @classmethod
@@ -4818,9 +4801,8 @@ class ShotStore(_ShotStoreInternal):
     def transfer_in(cls, payload: Dict[str, Any], ctx: Any) -> None:
         """Land a received ``shots`` section: :meth:`apply_transfer`, names
         resolved through ``ctx.rename``, with the importer's ``converted`` /
-        ``frame_offset`` / ``stand_in`` adapters. Its attribute keys are not landed here: the
-        importer keys them in their own stage, before its rig reads them
-        (:meth:`land_channels`; ``HandoffManifest.LANDING`` "channels")."""
+        ``frame_offset`` / ``stand_in`` adapters. Its attribute keys are not landed here: a
+        file states them as the curves of the nodes it holds."""
         cls.apply_transfer(
             payload,
             resolve=ctx.rename,

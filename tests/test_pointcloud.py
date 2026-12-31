@@ -5,7 +5,12 @@ geometry: PCA alignment, proximity clustering, positional hashing. Relocated
 from test_math.py when the geometry cluster moved out of MathUtils.
 """
 
+import contextlib
+import sys
 import unittest
+from unittest import mock
+
+import numpy as np
 
 from pythontk.geo_utils.pointcloud import PointCloud
 
@@ -387,9 +392,6 @@ class TestMatchClouds(unittest.TestCase):
 
     def test_rotated_copy_matches_without_scipy(self):
         """The brute-force fallback must still solve a rotated copy."""
-        import sys
-        from unittest import mock
-
         np = self.np
         pts_a = _asym_cloud(np)
         R = _rot(np, (0, 0, 1), np.pi / 2)
@@ -401,6 +403,236 @@ class TestMatchClouds(unittest.TestCase):
         mapped = _apply_row_matrix(np, pts_a, m)
         dists, _ = PointCloud.nn_query(pts_b, mapped, k=1)
         self.assertLess(float(dists.max()), 0.01)
+
+
+class TestMatchCloudsHoldsEveryPoint(unittest.TestCase):
+    """One vertex an edit moved makes another shape, however many there are.
+
+    A turned copy was accepted on the average distance of at most 500 of its points, asked
+    one way: the auto-instancer replaced an edited copy by the unedited one. Fixed:
+    2026-12-24
+    """
+
+    def setUp(self):
+        self.np = _np()
+        if self.np is None:
+            self.skipTest("numpy not available")
+        self.cloud = _asym_cloud(self.np, 3000)
+        self.turn = _rot(self.np, (0.3, 1.0, 0.2), 0.9)
+
+    def _match(self, a, b, scipy=True, **options):
+        without = {"scipy": None, "scipy.spatial": None}
+        with contextlib.nullcontext() if scipy else mock.patch.dict(sys.modules, without):
+            return PointCloud.match_clouds(a, b, tolerance=0.001, **options)
+
+    def test_an_edited_copy_is_another_shape(self):
+        np, a = self.np, self.cloud
+        shuffled = np.random.default_rng(3).permutation(len(a))
+        for name, b in {
+            "as it lies": a,
+            "turned": a @ self.turn.T + (5, -2, 3),
+            "turned, half the size": a @ self.turn.T * 0.5,
+        }.items():
+            edited = b.copy()
+            edited[1234] += (0.0, 0.05, 0.0)
+            options = {"scale_tolerance": 1.0} if "size" in name else {}
+            for order in (slice(None), shuffled):
+                for scipy in (True, False):
+                    with self.subTest(name, shuffled=order is shuffled, scipy=scipy):
+                        self.assertTrue(self._match(a, b[order], scipy, **options)[0])
+                        self.assertFalse(
+                            self._match(a, edited[order], scipy, **options)[0]
+                        )
+
+    def test_a_point_only_one_of_them_has_is_looked_for_both_ways(self):
+        """Two points on one place in one cloud, one of them elsewhere in the other: each
+        of the first's lies on the second."""
+        a = self.cloud[:80].copy()
+        b = a.copy()
+        a[7] = a[8]
+        for name, b in {"as it lies": b[::-1], "turned": b[::-1] @ self.turn.T}.items():
+            with self.subTest(name):
+                self.assertFalse(self._match(a, b)[0])
+                self.assertFalse(self._match(b, a)[0])
+
+    def test_a_copy_that_kept_its_numbers_is_solved_outright(self):
+        """Its turn is one equation: no turn is tried."""
+        np, a = self.np, self.cloud
+        with mock.patch.object(PointCloud, "pca_transform", side_effect=AssertionError):
+            matched, m = self._match(a, a @ self.turn.T + (5, -2, 3))
+        self.assertTrue(matched)
+        laid = _apply_row_matrix(np, a, m) - (a @ self.turn.T + (5, -2, 3))
+        self.assertLess(float(np.abs(laid).max()), 1e-9)
+
+    def test_a_symmetric_body_is_turned_by_its_numbers(self):
+        """A barrel turned by one of its sides in its points lies on the first as it is, on
+        another side: its label stood there too. Fixed: 2026-12-25"""
+        np = self.np
+        around = np.arange(12) * np.pi / 6
+        ring = np.c_[np.cos(around), np.sin(around), 0 * around]
+        barrel = np.r_[ring, ring + (0, 0, 3)]
+        turn = _rot(np, (0, 0, 1), np.pi / 3)
+        for b in (barrel @ turn.T, barrel @ turn.T + (5, 0, 0)):
+            matched, m = self._match(barrel, b)
+            self.assertTrue(matched)
+            self.assertIsNotNone(m)
+            np.testing.assert_allclose(_apply_row_matrix(np, barrel, m), b, atol=1e-9)
+
+    def test_a_mirrored_copy_is_another_shape(self):
+        self.assertFalse(self._match(self.cloud, self.cloud * (-1, 1, 1))[0])
+
+
+class TestMatchCloudsWithoutScipy(unittest.TestCase):
+    """The numpy path: the same answers, in a time a dense mesh can wait for.
+
+    A shape as wide one way as the other is tried in 577 turns. For each, every point was
+    measured to every other and the lot sorted: 7 s of processor time for one pair of 642
+    points, 18 s for one of 2,562. And none was refined, so a copy spun
+    between two steps of the search was no copy. Fixed: 2026-12-24
+    """
+
+    NO_SCIPY = {"scipy": None, "scipy.spatial": None, "scipy.optimize": None}
+
+    def setUp(self):
+        self.np = _np()
+        if self.np is None:
+            self.skipTest("numpy not available")
+
+    def _knob(self, rings=6, around=24):
+        """A knob of three lobes, narrower at the top, and which way each point looks. Its
+        principal axes say nothing of how it is spun, and it lies on itself in three spins."""
+        np = self.np
+        angle, height = np.meshgrid(
+            np.arange(around) * 2 * np.pi / around, np.linspace(0.0, 4.0, rings)
+        )
+        ways = np.stack([np.cos(angle), np.sin(angle), 0 * angle], axis=-1).reshape(-1, 3)
+        wide = (1 + 0.1 * np.cos(3 * angle)) * (1.5 - 0.1 * height)
+        return ways * wide.reshape(-1, 1) + (0, 0, 1) * height.reshape(-1, 1), ways
+
+    def _lumpy(self, count):
+        """Points spread over an uneven closed surface, and which way each looks."""
+        np = self.np
+        i = np.arange(count) + 0.5
+        polar, around = np.arccos(1 - 2 * i / count), np.pi * (1 + 5**0.5) * i
+        ways = np.stack(
+            [np.cos(around) * np.sin(polar), np.sin(around) * np.sin(polar), np.cos(polar)],
+            axis=1,
+        )
+        lumps = 1 + 0.15 * np.sin(5 * ways[:, :1]) + 0.1 * np.cos(3 * ways[:, 1:2])
+        return ways * lumps * (3.0, 1.9, 1.2), ways
+
+    def _match(self, a, b, scipy, **options):
+        # Not patched at all with scipy: a module first imported inside is dropped after.
+        without = mock.patch.dict(sys.modules, self.NO_SCIPY)
+        with contextlib.nullcontext() if scipy else without:
+            return PointCloud.match_clouds(
+                a[0], b[0], normals_a=a[1], normals_b=b[1], **options
+            )
+
+    def _turned(self, cloud, axis, angle, offset=(0.0, 0.0, 0.0), size=1.0):
+        turn = _rot(self.np, axis, angle)
+        return cloud[0] @ turn.T * size + offset, cloud[1] @ turn.T
+
+    def test_a_copy_spun_between_two_steps_of_the_search_is_found(self):
+        np = self.np
+        a = self._knob()
+        b = self._turned(a, (0, 0, 1), np.radians(7.0), (5.0, 1.0, 0.0))
+        matched, matrix = self._match(a, b, scipy=False)
+        self.assertTrue(matched)
+        dists, _ = PointCloud.nn_query(b[0], _apply_row_matrix(np, a[0], matrix))
+        self.assertLess(float(dists.max()), 1e-6)
+
+    def test_the_answers_are_scipys(self):
+        try:
+            import scipy.spatial  # noqa: F401
+        except ImportError:
+            self.skipTest("scipy not available")
+        np = self.np
+        knob, lumpy = self._knob(), self._lumpy(300)
+        moved = lumpy[0].copy()
+        moved[:20] *= 1.2
+        plate = np.array([(x, y, 0.0) for x in range(5) for y in range(3)])
+        up = np.tile((0.0, 0.0, 1.0), (len(plate), 1))
+        cases = {
+            "turned": (lumpy, self._turned(lumpy, (1, 2, 3), 1.1, (9, 0, 4)), {}),
+            "a quarter turn": (lumpy, self._turned(lumpy, (0, 0, 1), np.pi / 2), {}),
+            "spun": (knob, self._turned(knob, (0, 0, 1), 0.4), {}),
+            "spun and tipped": (knob, self._turned(knob, (1, 1, 0), 0.4), {}),
+            "of another size": (
+                lumpy,
+                self._turned(lumpy, (3, 1, 0), 0.8, size=0.5),
+                {"scale_tolerance": 1.0},
+            ),
+            "size held": (lumpy, self._turned(lumpy, (3, 1, 0), 0.8, size=0.5), {}),
+            "another shape": (lumpy, self._turned((moved, lumpy[1]), (0, 1, 0), 0.5), {}),
+            "a plate, flipped": ((plate, up), (plate + (9, 0, 0), -up), {}),
+            "a plate, one normal off": (
+                (plate, up),
+                (plate + (9, 0, 0), np.vstack([-up[:1], up[1:]])),
+                {},
+            ),
+        }
+        found = {}
+        for name, (a, b, options) in cases.items():
+            with self.subTest(name):
+                (one, with_it), (other, without) = (
+                    self._match(a, b, scipy, **options) for scipy in (True, False)
+                )
+                found[name] = other
+                self.assertEqual(other, one)
+                self.assertEqual(without is None, with_it is None)
+                for matrix in (with_it, without):
+                    if matrix is not None:  # which of a shape's equal turns is not said
+                        laid = _apply_row_matrix(np, a[0], matrix)
+                        dists, _ = PointCloud.nn_query(b[0], laid)
+                        self.assertLess(float(dists.max()), 1e-6)
+        self.assertEqual(
+            [name for name, same in found.items() if not same],
+            ["size held", "another shape", "a plate, one normal off"],
+        )
+
+    def test_a_turned_copy_sorts_few_distances(self):
+        """Counted, not timed: 187 million were for this pair."""
+        np = self.np
+        sort, sorted_ = np.argpartition, []
+
+        def counted(distances, *args, **options):
+            sorted_.append(distances.size)
+            return sort(distances, *args, **options)
+
+        a = self._knob(rings=27)
+        with mock.patch.object(np, "argpartition", counted):
+            matched, _ = self._match(a, self._turned(a, (0, 0, 1), 0.4), scipy=False)
+        self.assertTrue(matched)
+        self.assertLess(sum(sorted_), 5_000_000)
+
+    def test_a_turn_is_measured_no_further_than_it_takes(self):
+        """How many points are looked up, of the 500 each of 577 turns has: the turns that
+        are the same turn count once, and one that is sure to be too far is left."""
+        lumpy, knob = self._lumpy(642), self._knob(rings=27)
+        moved = knob[0].copy()
+        moved[::3] *= (1.0, 1.0, 1.1)
+        cases = {
+            "a turned copy": (lumpy, self._turned(lumpy, (1, 2, 3), 1.1), True, 5_000),
+            "spun": (knob, self._turned(knob, (0, 0, 1), 0.4), True, 90_000),
+            "no copy": (knob, self._turned((moved, knob[1]), (0, 0, 1), 0.4), False, 90_000),
+        }
+        plant = PointCloud._tree
+        for name, (a, b, same, most) in cases.items():
+            asked = []
+
+            def counting(points):
+                tree = plant(points)
+                look = tree.query
+                stand_in = mock.Mock()
+                stand_in.query = lambda q, k=1: asked.append(len(q)) or look(q, k=k)
+                return stand_in
+
+            with self.subTest(name), mock.patch.object(
+                PointCloud, "_tree", staticmethod(counting)
+            ):
+                self.assertEqual(self._match(a, b, scipy=False)[0], same)
+                self.assertLess(sum(asked), most, asked)
 
 
 class TestMatchOneToOne(unittest.TestCase):
@@ -416,8 +648,6 @@ class TestMatchOneToOne(unittest.TestCase):
         """Every point of a grid has its mirror image in the grid, so each
         pairs outright: one nearest-neighbor query, where the full assignment
         built an n x n cost matrix (10,201 points here)."""
-        from unittest import mock
-
         from pythontk.math_utils._math_utils import MathUtils
 
         np = self.np
@@ -459,9 +689,6 @@ class TestMatchOneToOne(unittest.TestCase):
         self.assertEqual(slots[2], 2)
 
     def test_without_scipy_the_answer_is_the_same(self):
-        import sys
-        from unittest import mock
-
         np = self.np
         rng = np.random.default_rng(3)
         targets = rng.uniform(0, 1, (40, 2))
@@ -482,9 +709,6 @@ class TestMatchOneToOne(unittest.TestCase):
         (``|q|^2+|t|^2-2q.t``): exact partners came out up to 1.5e-8 apart on
         a unit grid and past the default 1e-6 near 100 units, so a symmetric
         set took the n x n solve. Fixed: 2026-12-03"""
-        import sys
-        from unittest import mock
-
         from pythontk.math_utils._math_utils import MathUtils
 
         np = self.np
@@ -508,9 +732,6 @@ class TestMatchOneToOne(unittest.TestCase):
         past 2,000): a rest past ``EXACT_LIMIT`` pairs each with its nearest free
         target instead, nearest pairs first. A mirror whose points all moved a
         little still finds its partners. Fixed: 2026-12-03"""
-        import sys
-        from unittest import mock
-
         from pythontk.math_utils._math_utils import MathUtils
 
         np = self.np
@@ -536,9 +757,6 @@ class TestNnQuery(unittest.TestCase):
             self.skipTest("numpy not available")
 
     def test_fallback_matches_scipy(self):
-        import sys
-        from unittest import mock
-
         np = self.np
         target = _asym_cloud(np, n=40, seed=3)
         query = _asym_cloud(np, n=25, seed=4)
@@ -555,6 +773,137 @@ class TestNnQuery(unittest.TestCase):
         self.assertEqual(d.shape, (10, 1))
         self.assertEqual(i.shape, (10, 1))
         self.assertLess(float(d.max()), 1e-12)
+
+
+class TestTraded(unittest.TestCase):
+    """Which points of a mesh stand where others of it did."""
+
+    #: Three squares apart from each other, and a triangle that none is like.
+    SQUARE = np.array([[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]], float)
+    PLACES = [(0, 0, 0), (5, 0, 0), (5, 5, 0)]
+    FACES = [[4 * i, 4 * i + a, 4 * i + a + 1] for i in range(3) for a in (1, 2)] + [[12, 13, 14]]
+
+    def mesh(self, places, own=(9, 9, 9)):
+        parts = [self.SQUARE + at for at in places]
+        return np.concatenate([*parts, self.SQUARE[:3] + own])
+
+    def traded(self, after, within=1e-6, own=False):
+        got = PointCloud.traded(self.mesh(self.PLACES), after, self.FACES, within, own)
+        self.assertEqual((got.dtype, got.shape), (bool, (15,)))
+        parts = np.split(got, [4, 8, 12])
+        for part in parts:
+            self.assertEqual(len(set(part.tolist())), 1)  # a part trades whole
+        return [bool(part[0]) for part in parts]
+
+    def test_parts_in_another_order(self):
+        a, b, c = self.PLACES
+        for places, traded in (
+            ((a, b, c), [False] * 4),
+            ((b, a, c), [True, True, False, False]),
+            ((b, c, a), [True, True, True, False]),
+        ):
+            with self.subTest(places):
+                self.assertEqual(self.traded(self.mesh(places)), traded)
+
+    def test_a_part_that_an_edit_moved_keeps_its_numbers(self):
+        a, b, c = self.PLACES
+        for label, places in (
+            ("off by itself", (a, (5, 1, 0), c)),
+            ("on the place of one that is still there", (b, b, c)),
+            ("on the place of one that made way", (b, (20, 0, 0), c)),
+            ("a row of them, each to the next one's place", ((5, 0, 0), (5, 5, 0), (5, 10, 0))),
+        ):
+            with self.subTest(label):
+                self.assertEqual(self.traded(self.mesh(places)), [False] * 4)
+
+    def test_an_edited_part_beside_two_that_traded(self):
+        a, b, _c = self.PLACES
+        self.assertEqual(self.traded(self.mesh((b, a, (7, 7, 7)), own=(0, 0, 9))), [True, True, False, False])
+
+    def test_an_edited_part_that_touches_two_that_traded(self):
+        """A corner of it lies on a corner of each: which of the two is found there must not matter."""
+        a, b, c = self.PLACES
+        for x in (-1, 0, 1, 4, 5, 6):
+            for at in ((x, -1, 0), (x, 1, 0)):
+                with self.subTest(at):
+                    self.assertEqual(self.traded(self.mesh((b, a, at))), [True, True, False, False])
+                    before, after = self.mesh((c, a, b)), self.mesh((at, b, a))  # numbered before them
+                    got = PointCloud.traded(before, after, self.FACES, 1e-6)
+                    self.assertEqual(got.tolist(), [False] * 4 + [True] * 8 + [False] * 3)
+
+    def test_two_that_traded_and_touch_one_that_stayed(self):
+        a, b, c = self.PLACES
+        for at in ((1, 1, 0), (-1, 1, 0), (6, 0, 0), (5, 1, 0), (4, -1, 0)):
+            with self.subTest(at):
+                before, after = (self.mesh(places, own=at) for places in ((a, b, c), (b, a, c)))
+                got = PointCloud.traded(before, after, self.FACES, 1e-6)
+                self.assertEqual(got.tolist(), [True] * 8 + [False] * 7)
+                before, after = (self.mesh((at, *places)) for places in ((a, b), (b, a)))  # numbered before them
+                got = PointCloud.traded(before, after, self.FACES, 1e-6)
+                self.assertEqual(got.tolist(), [False] * 4 + [True] * 8 + [False] * 3)
+
+    def test_a_long_row_each_to_the_next_ones_place(self):
+        row = np.concatenate([self.SQUARE + (2 * i, 0, 0) for i in range(9)])
+        faces = [[4 * i, 4 * i + a, 4 * i + a + 1] for i in range(9) for a in (1, 2)]
+        self.assertFalse(PointCloud.traded(row, row + (2, 0, 0), faces, 1e-6).any())
+        around = np.roll(row, 4, axis=0)  # the last to the place of the first
+        self.assertTrue(PointCloud.traded(row, around, faces, 1e-6).all())
+
+    def test_a_part_turned_onto_itself_keeps_its_numbers(self):
+        """Each of its points stands where another of the same part did."""
+        a, b, c = self.PLACES
+        for label, order in (("a quarter", (1, 2, 3, 0)), ("half", (2, 3, 0, 1)), ("mirrored", (1, 0, 3, 2))):
+            for places, traded in (((a, b, c), [False] * 4), ((a, c, b), [False, True, True, False])):
+                with self.subTest(label, places=places):
+                    turned = self.mesh(places)
+                    turned[:4] = turned[list(order)]
+                    self.assertEqual(self.traded(turned), traded)
+                    self.assertEqual(self.traded(turned, own=True), [True, *traded[1:]])
+        both = self.mesh((b, a, c))  # traded, and each turned besides
+        both[:4], both[4:8] = np.roll(both[:4], 1, axis=0), np.roll(both[4:8], 1, axis=0)
+        self.assertEqual(self.traded(both), [True, True, False, False])
+
+    def test_a_mesh_that_moved_as_one_keeps_its_numbers(self):
+        """Turned half round or mirrored onto itself: each part stands where its like did."""
+        faces = [[4 * i, 4 * i + a, 4 * i + a + 1] for i in range(3) for a in (1, 2)]
+        low, high = self.SQUARE + (2, 1, 0), self.SQUARE + (2, 1, 5)
+        middle = (self.SQUARE - (0.5, 0.5, 0)) * 3 + (0, 0, 9)
+        for label, by in (("half round", (-1, -1, 1)), ("mirrored", (-1, 1, 1))):
+            whole = np.concatenate([low, low * by, middle])
+            with self.subTest(label):
+                self.assertFalse(PointCloud.traded(whole, whole * by, faces, 1e-6).any())
+                self.assertTrue(PointCloud.traded(whole, whole * by, faces, 1e-6, own=True).all())
+                self.assertFalse(PointCloud.traded(whole + 1e5, whole * by + 1e5, faces, 0.05).any())
+                stayed = np.concatenate([low * by, low, middle])  # the middle did not go with them
+                self.assertEqual(PointCloud.traded(whole, stayed, faces, 1e-6).tolist(), [True] * 8 + [False] * 4)
+        # Two panes, each slid to the place of the other, read as the mirror image too: they were joined so.
+        panes = np.concatenate([low, high])
+        self.assertTrue(PointCloud.traded(panes, np.roll(panes, 4, axis=0), faces[:4], 1e-6).all())
+        # What belongs to no part says nothing of the others.
+        loose = np.concatenate([low, low * (-1, 1, 1), [[50, 0, 0], [np.nan] * 3]])
+        after = np.concatenate([loose[:8] * (-1, 1, 1), [[0, 0, 0], [0, 0, 0]]])
+        self.assertFalse(PointCloud.traded(loose, after, faces[:4], 1e-6).any())
+
+    def test_a_part_with_a_place_left_empty(self):
+        turned = self.mesh(self.PLACES)
+        turned[:4] = np.roll(turned[:4], 1, axis=0)
+        turned[0] = turned[1]  # one on its neighbor
+        self.assertEqual(self.traded(turned), [False] * 4)
+
+    def test_how_near_is_the_callers_to_say(self):
+        a, b, c = self.PLACES
+        after = self.mesh((b, a, c)) + (0.01, 0, 0)
+        self.assertEqual(self.traded(after), [False] * 4)
+        self.assertEqual(self.traded(after, 0.02), [True, True, False, False])
+        one_each = np.full(15, 0.02)
+        one_each[2] = 1e-6
+        self.assertEqual(self.traded(after, one_each), [False] * 4)
+
+    def test_nothing_to_ask_and_points_of_no_part(self):
+        self.assertEqual(PointCloud.traded([], [], np.empty((0, 3), int), 1e-6).tolist(), [])
+        two = [[0, 0, 0], [1, 0, 0]]
+        self.assertEqual(PointCloud.traded(two, two[::-1], np.empty((0, 3), int), 1e-6).tolist(), [False, False])
+        self.assertEqual(PointCloud.traded(two, [[np.nan] * 3, two[1]], [[0, 1]], 1e-6).tolist(), [False, False])
 
 
 class TestPcaBasis(unittest.TestCase):

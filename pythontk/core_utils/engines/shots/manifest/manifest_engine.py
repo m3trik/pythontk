@@ -19,6 +19,7 @@ Mirrors the :class:`ShotStore` hook pattern: the pure core never imports
 
 from __future__ import annotations
 
+import functools
 import logging
 import os
 from typing import (
@@ -109,14 +110,15 @@ class ShotManifest(_ShotManifestInternal):
     after the last existing shot; frame 1 when empty).
 
     The pure, DCC-agnostic core.  Scene-reaching behavior lives in the
-    overridable hooks (:meth:`_resolve_fps`, :meth:`_measure_audio`,
+    overridable hooks (:meth:`_scene_fps`, :meth:`_measure_audio`,
     :meth:`_resolve_names_keep_missing`, :meth:`_filter_to_animated`,
     :meth:`_discover_scene_objects`, :meth:`rewire_audio`,
-    :meth:`apply_behaviors`, :meth:`_object_exists`, :meth:`_verify_behavior`,
-    :meth:`_keyframe_range`, :meth:`_audio_exists`,
-    :meth:`_audio_grow_duration`, :meth:`_placed_clip_keys`,
-    :meth:`_sequencer`), each with a pure
-    default; the DCC toolkits subclass this and override them.
+    :meth:`_object_exists`, :meth:`_keyframe_range`, :meth:`_audio_exists`,
+    :meth:`_placed_clip_keys`, :meth:`_sequencer`, :meth:`_behaviors`), each with
+    a pure default; the DCC toolkits subclass this and override them.  What
+    :meth:`_behaviors` names keys, verifies and sizes every behavior
+    (:meth:`apply_behaviors`, :meth:`_apply_one`, :meth:`_verify_behavior`,
+    :meth:`_audio_grow_duration`).
 
     The scene's :class:`~pythontk.EffectRecipe` (``store.effect_recipe``) is
     what every recipe-driven behavior is keyed, verified and sized from: a
@@ -365,17 +367,20 @@ class ShotManifest(_ShotManifestInternal):
     # ---- scene hooks (overridable; pure defaults) ------------------------
 
     def _resolve_fps(self) -> float:
-        """Return the scene FPS (overridable hook).
-
-        Pure default: the store's ``scene_fps`` (or 24.0).  Cached per
-        instance and cleared at the top of :meth:`update` so a single build
-        call resolves fps once.  DCC subclasses override to query the live
-        scene's time unit.
-        """
-        if self._fps_cache is not None:
-            return self._fps_cache
-        self._fps_cache = float(getattr(self.store, "scene_fps", None) or 24.0)
+        """The scene FPS (:meth:`_scene_fps`), cached per instance and cleared
+        at the top of :meth:`update`, so a single build call reads it once
+        instead of twice per shot."""
+        if self._fps_cache is None:
+            self._fps_cache = self._scene_fps()
         return self._fps_cache
+
+    def _scene_fps(self) -> float:
+        """Read the scene's FPS (hook).
+
+        Pure default: the store's ``scene_fps`` (or 24.0).  DCC subclasses
+        override to query the live scene's time unit.
+        """
+        return float(getattr(self.store, "scene_fps", None) or 24.0)
 
     @property
     def recipe(self):
@@ -417,6 +422,16 @@ class ShotManifest(_ShotManifestInternal):
         from pythontk.core_utils.engines.shots.shot_sequencer import ShotSequencer
 
         return ShotSequencer(store=self.store)
+
+    def _behaviors(self):
+        """The ``Behaviors`` bound to a scene, which key, verify and size what
+        the manifest asks for (hook).
+
+        Pure default: ``None`` — no scene to key.  DCC subclasses return their
+        own, imported on use from its package: what a test patches there is
+        what runs.
+        """
+        return None
 
     def _resolve_names_keep_missing(self, names: List[str]) -> List[str]:
         """Resolve object names, keeping the caller's form for missing ones.
@@ -528,15 +543,33 @@ class ShotManifest(_ShotManifestInternal):
         return {"created": [], "updated": [], "deleted": []}
 
     def apply_behaviors(self) -> Dict[str, list]:
-        """Apply detected behaviors to the store's shots (hook).
+        """Apply detected behaviors to the store's shots (fades, highlights,
+        audio clips), each keyed from the scene's effect recipe.
 
-        Pure default: ``{"applied": [], "skipped": []}`` — behavior keying
-        reaches a scene, so the pure core no-ops.  DCC subclasses override to
-        key fades / audio onto each shot's objects (the mayatk/blendertk
-        applier that maps a behavior template's ``resolve_keys`` output onto
-        scene keyframes) and return the applied/skipped tallies.
+        The host's :meth:`_behaviors` key them; the guards (zero-duration
+        shots, existing keys, clips already placed) are ``apply_to_shots``'.
+        Returns its applied / skipped tallies: with no scene,
+        ``{"applied": [], "skipped": []}``.
         """
-        return {"applied": [], "skipped": []}
+        behaviors = self._behaviors()
+        if behaviors is None:
+            return {"applied": [], "skipped": []}
+        # Shots a build keeps (locked, or edited by hand) get no behavior
+        # pass, and behavior types turned off or marked are neither keyed nor
+        # released (``sync`` marks the marked ones).
+        return behaviors.apply_to_shots(
+            self._behavior_shots(),
+            apply_fn=functools.partial(
+                behaviors.apply_behavior, recipe=self.recipe, fps=self._resolve_fps()
+            ),
+            store=self.store,
+            resolve_fn=lambda name: self._resolve_object(name)[0],
+            conflict_fn=lambda node, b, s, e: bool(self.unowned_keys(node, b, s, e)),
+            release_fn=lambda shot, name, b: self.release_authored(
+                shot.shot_id, name, b
+            ),
+            skip_behaviors=self.unkeyed_behaviors,
+        )
 
     def _object_exists(self, name: str) -> bool:
         """Return whether *name* exists in the scene (hook).
@@ -554,13 +587,25 @@ class ShotManifest(_ShotManifestInternal):
         end: float,
         anchor_override: Optional[float] = None,
     ) -> bool:
-        """Return whether *behavior*'s expected keys exist on *obj* (hook).
+        """Return whether *behavior*'s expected keys exist on *obj*.
 
-        Pure default: ``True`` — no scene to verify against.  DCC subclasses
-        override to check the behavior template's keyframes within
-        ``[start, end]`` (honoring *anchor_override* for distributed anchors).
+        The host's :meth:`_behaviors` check the behavior template's keyframes
+        within ``[start, end]`` (honoring *anchor_override* for distributed
+        anchors), by the template's ``verify.mode``.  With no scene to verify
+        against: ``True``.
         """
-        return True
+        behaviors = self._behaviors()
+        if behaviors is None:
+            return True
+        return behaviors.verify_behavior(
+            obj,
+            behavior,
+            start,
+            end,
+            anchor_override=anchor_override,
+            recipe=self.recipe,
+            fps=self._resolve_fps(),
+        )
 
     def _keyframe_range(self, obj_name: str) -> Optional[Tuple[float, float]]:
         """Return the full ``(min, max)`` keyframe extent of *obj_name* (hook).
@@ -581,15 +626,18 @@ class ShotManifest(_ShotManifestInternal):
     def _audio_grow_duration(self, audio_objs: List[BuilderObject]) -> float:
         """Content-driven duration for an existing audio step (hook).
 
-        Drives the audio-grow pass in :meth:`_compute_plan`.  Pure default:
+        Drives the audio-grow pass in :meth:`_compute_plan`.  The host's
+        :meth:`_behaviors` answer it (their ``compute_duration`` resolves
+        registered track paths and probes the files itself).  With no scene:
         the larger of the behavior-template duration and the measured clip
         length — measurement routes through the same :meth:`_measure_audio`
         hook the new-shot path uses (via :func:`resolve_duration`), so an
         existing audio shot re-grows when its clip loads/changes (the pure
-        ``_measure_audio`` returns ``None`` → no growth).  A DCC layer may
-        override to route through its own ``compute_duration`` binding
-        (e.g. one that resolves registered track paths and probes files).
+        ``_measure_audio`` returns ``None`` → no growth).
         """
+        bound = self._behaviors()
+        if bound is not None:
+            return bound.compute_duration(audio_objs, fallback=0.0)
         from pythontk.core_utils.engines.shots.manifest.behaviors import Behaviors
 
         tmpl_dur = Behaviors.compute_duration(audio_objs, fallback=0.0)
@@ -1299,9 +1347,13 @@ class ShotManifest(_ShotManifestInternal):
     def _apply_one(
         self, node: str, behavior: str, start: float, end: float, **kwargs
     ) -> List[Tuple[str, float]]:
-        """Key one *behavior* on *node* over ``[start, end]`` and return the
-        ``(curve, time)`` keys written (hook).  Pure default: nothing keyed."""
-        return []
+        """Key one *behavior* on *node* over ``[start, end]`` through the host's
+        :meth:`_behaviors` and return the ``(curve, time)`` keys written (none
+        with no scene)."""
+        behaviors = self._behaviors()
+        if behaviors is None:
+            return []
+        return behaviors.apply_behavior(node, behavior, start, end, **kwargs)
 
     def _record_authored(self, behavior_result: Dict[str, list]) -> int:
         """Claim the keys the applier reports writing (``applied[*]["keys"]``),

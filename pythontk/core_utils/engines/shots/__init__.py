@@ -14,8 +14,12 @@ The core shots layer is complete on its own:
   boundary / clustering math that a DCC's scene-acquisition feeds, including
   :meth:`ShotDetection.cluster_spans`, the one key-timing overlap grouping.
 - :mod:`~pythontk.core_utils.engines.shots.shot_sequencer` is the sequencer's
-  ripple-editing orchestration (:class:`ShotSequencer`); the DCC sequencers
-  subclass it and supply scene hooks (bounds-only on its own).
+  ripple-editing orchestration (:class:`ShotSequencer`), with every rule about
+  what a shot's keys mean; the DCC sequencers subclass it and supply scene
+  hooks (bounds-only on its own).
+- :mod:`~pythontk.core_utils.engines.shots.segment_collector` gathers what its
+  panel draws from the shots' segments (:class:`SegmentCollector`, subclassed
+  the same way).
 - :mod:`~pythontk.core_utils.engines.shots.shot_apply` commits a plan via
   injected writer callables (bounds-only by default).
 - :mod:`~pythontk.core_utils.engines.shots.shot_transfer` encodes a store as

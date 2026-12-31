@@ -18,11 +18,12 @@ No host and no Qt is imported here, as there.
 
 from __future__ import annotations
 
+import ast
 import os
 from dataclasses import dataclass
 from pathlib import Path
 from types import MappingProxyType
-from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple, Union
 
 from pythontk.core_utils.app_launcher import AppLauncher
 from pythontk.core_utils.class_property import ClassProperty
@@ -40,6 +41,9 @@ from pythontk.core_utils.handoff.app_handoff import (
     SAVE_AS,
     SEND_TO,
 )
+from pythontk.core_utils.handoff.remote_app import RemoteApp
+from pythontk.file_utils.temp_artifacts import TempArtifacts
+from pythontk.file_utils.workspace import Workspace
 
 
 # ------------------------------------------------- script-launch deliverer + spec
@@ -93,7 +97,7 @@ class ScriptLaunchDeliverer(Deliverer):
         )
 
     def _exe(self, bridge: HandoffBridge) -> Optional[str]:
-        """The executable this deliverer runs (the interactive one)."""
+        """A hook. The executable this deliverer runs (the interactive one)."""
         return bridge.app_path
 
     def _env(self, bridge: HandoffBridge) -> Optional[Dict[str, str]]:
@@ -271,9 +275,60 @@ class ScriptRunDeliverer(ScriptLaunchDeliverer):
     strict_modes = True
     consumes = True
 
-    def _exe(self, bridge: HandoffBridge) -> Optional[str]:
-        """The HEADLESS executable, which for some targets is another binary than the GUI's."""
-        return bridge.headless_app_path
+    def _exe(self, bridge: HandoffBridge) -> Union[str, RemoteApp, None]:
+        """The HEADLESS executable, which for some targets is another binary than the GUI's;
+        the app on the machine the bridge runs on (``run_on``), where it names one."""
+        machine = getattr(bridge, "run_on", "")
+        return RemoteApp(machine, bridge.app_spec.key) if machine else bridge.headless_app_path
+
+    def preflight(self, bridge: HandoffBridge, request: HandoffRequest) -> bool:
+        if not super().preflight(bridge, request):
+            return False
+        exe = self._exe(bridge)
+        refusal = exe.refusal if isinstance(exe, RemoteApp) else ""
+        if refusal:
+            bridge.logger.error(refusal)
+        return not refusal
+
+    def _placed(self, bridge: HandoffBridge, payload: Payload, request: HandoffRequest) -> Union[str, RemoteApp, None]:
+        """:meth:`_exe`, one on another machine told what of this one the run needs: the payload with
+        all that lies beside it under its name, the files the settings its script reads name, the
+        folders they name (it writes to those, one it has yet to make included), the folder the
+        artifact's own media goes to, and the target's toolkit. The file the artifact replaces is
+        none of it, nor is what a slot the script has not would name (the scene that is open)."""
+        exe = self._exe(bridge)
+        if not isinstance(exe, RemoteApp):
+            return exe
+        toolkit = bridge.toolkit
+        exe = exe.importing(toolkit.roots()) if toolkit is not None else exe
+        given = self._context(bridge, payload, request)
+        output = self._named_path(given.pop("ARTIFACT_FILE"))
+        script = self._template_path(request.template).read_text(encoding="utf-8")
+        context = {slot: given[slot] for slot in script_template.ScriptTemplate.unresolved(script) if slot in given}
+        media = self._named_path(context.pop("MEDIA_DIR", ""))
+        named = [path for path in map(self._named_path, context.values()) if path]
+        beside = [*TempArtifacts.family(payload.primary)] if payload.primary else []
+        extras = [path for path in map(self._named_path, payload.extras.values()) if path]
+        others = [path for path in (*extras, *named) if path not in beside]
+        folders = [
+            path if os.path.isdir(path) or not os.path.splitext(path)[1] else os.path.dirname(path)
+            for path in others
+            if not os.path.isfile(path)
+        ]
+        kept = [media] if media else []
+        exe = exe.reading(*beside, *(p for p in others if p != output and os.path.isfile(p)), *filter(os.path.isdir, kept))
+        return exe.writing(*folders, *kept)
+
+    @staticmethod
+    def _named_path(value: Any) -> Optional[str]:
+        """The absolute path *value* is: a text, or one as it is written into a script (a literal)."""
+        try:
+            told = ast.literal_eval(value)
+        except (ValueError, SyntaxError, TypeError):
+            told = value
+        if not isinstance(told, str) or "\n" in told or not os.path.isabs(told):
+            return None
+        return os.path.abspath(told)
 
     def _context(
         self, bridge: HandoffBridge, payload: Payload, request: HandoffRequest
@@ -293,7 +348,20 @@ class ScriptRunDeliverer(ScriptLaunchDeliverer):
         # The file the user gets: what a script names something after (the
         # folder its media goes to), where the staging sibling's name would do.
         context["ARTIFACT_FILE"] = script_template.ScriptTemplate.child_path(output)
+        # Where what the file keeps outside itself goes: its project's, which the
+        # child may not see (it runs on another machine).
+        context["MEDIA_DIR"] = script_template.ScriptTemplate.child_path(self._media_dir(output) if output else "")
         return context
+
+    @staticmethod
+    def _media_dir(output: str) -> str:
+        """:meth:`pythontk.Workspace.media_dir` of the file *output*, beside it where it is saved in no
+        project or its project cannot be read: a home for its media never costs the save."""
+        try:
+            project = Workspace.for_path(output)
+        except OSError:
+            project = None
+        return (project or Workspace(os.path.dirname(output))).media_dir(output)
 
     @staticmethod
     def _staging_path(artifact: str) -> str:
@@ -360,8 +428,10 @@ class ScriptRunDeliverer(ScriptLaunchDeliverer):
 
         os.makedirs(os.path.dirname(os.path.abspath(artifact)) or ".", exist_ok=True)
         timeout = self._timeout(request)
+        exe = self._placed(bridge, payload, request)
+        where = f" on {exe.machine}" if isinstance(exe, RemoteApp) else ""
         bridge.logger.info(
-            f"Running {self.spec.app.name} headlessly ({request.template}) -> {artifact}"
+            f"Running {self.spec.app.name} headlessly{where} ({request.template}) -> {artifact}"
         )
         # The target app writes to a staging sibling, promoted only on success. The
         # runner CLEARS the artifact path before running (a leftover would fake
@@ -377,7 +447,7 @@ class ScriptRunDeliverer(ScriptLaunchDeliverer):
             pass
         try:
             result = self.run(
-                self._exe(bridge),
+                exe,
                 script,
                 artifact=staging,
                 launch_args=self.spec.launch_args,
@@ -416,8 +486,11 @@ class ScriptRunDeliverer(ScriptLaunchDeliverer):
             f"Saved {artifact} in {result.duration:.1f}s "
             f"({os.path.getsize(artifact) // 1024} KB)."
         )
+        for warning in result.warnings:  # what only the child saw
+            bridge.logger.warning(warning)
         return {
             "output": artifact,
+            "warnings": result.warnings,
             "template": request.template,
             "mode": request.mode,
             "payload": payload.primary,
@@ -454,6 +527,11 @@ class ScriptLaunchBridge(HandoffBridge):
     # hand-off's own defaults, which suit a few chosen objects: the motion.
     scene_params: Dict[str, Any] = {}
     save_extensions: Tuple[str, ...] = ()
+    #: The machine a BLOCKING run (:attr:`run_spec`) is made on, by its name in
+    #: :meth:`pythontk.RemoteWorkspace.hosts`; empty is this computer. What a run reads
+    #: is sent there and what it makes comes home (:class:`~pythontk.RemoteApp`). An app
+    #: opened for a person (``send``) opens on this computer whatever it says.
+    run_on: str = ""
     #: The tools a script of this bridge may name in its header (``# Tool:``), each
     #: by its name: the class, or its ``"module:Class"``, imported when a script asks
     #: for it or the tools' settings are gathered (:class:`~pythontk.ScriptTools`). A
@@ -530,7 +608,19 @@ class ScriptLaunchBridge(HandoffBridge):
         context.update(script_tool.ScriptTools.tokens(self.TOOLS, params))
         return context
 
+    @classmethod
+    def machines(cls) -> List[str]:
+        """The machines :attr:`run_on` may name: those this user named that have the bridge's
+        app, by the app's name whichever of its executables a blocking run starts. Empty
+        where the bridge has no such run."""
+        return RemoteApp.machines(cls.spec.app.key) if cls.run_spec is not None else []
+
     # ------------------ save_as (write the TARGET app's native format) ------
+    def save_app(self, out_path: str) -> Optional[str]:
+        """The headless app a :meth:`save_as` to *out_path* runs, or ``None``: it is not
+        here, or a bridge that writes the format itself says none is needed (hook)."""
+        return self.run_on or self.headless_app_path
+
     def save_as(
         self,
         out_path: str,

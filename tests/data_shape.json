@@ -191,6 +191,90 @@
       ],
       "date": "2026-12-17",
       "why": "transfer goal 1: each conversion stands alone, so a file carries no copy of the scene it was taken from and no word of what to bring back (the native section is gone)"
+    },
+    {
+      "changed": [
+        "transfer:lightmap: removed",
+        "transfer:world: shape '49fee66472ee7ae0' -> '368252ea948c1c39', version 1 -> 2"
+      ],
+      "date": "2026-12-18",
+      "why": "transfer goal 3 and 4: the bake's request rides the bake's own document, not the transfer's; the sky dome is read from the file as the world, a hidden one said hidden, never restated by a tool"
+    },
+    {
+      "changed": [
+        "transfer:rig: shape '456978eac5ce295c' -> 'c98dc4bae5bb3584', version 1 -> 2"
+      ],
+      "date": "2026-12-18",
+      "why": "transfer goal 2: a constraint or IK handle a person set returns under the name they gave it (RigRecord.name); and a rig's record may set a plug of what stands nowhere, which a graph before it had no node for (node kinds material and program, a map's <channel>.gain)"
+    },
+    {
+      "changed": [
+        "transfer:materials: shape 'fdf6dc6ceb2be5c8' -> 'e8abdf9af55003c0', version 4 -> 5"
+      ],
+      "date": "2026-12-20",
+      "why": "transfer goal 2: a name a person gave a material's nodes, and its shading group, arrives as they gave it"
+    },
+    {
+      "changed": [
+        "transfer: version 8 -> 9",
+        "transfer:curves: removed",
+        "transfer:empties: removed",
+        "transfer:keys: removed",
+        "transfer:machinery: removed",
+        "transfer:rig: removed",
+        "transfer:transforms: removed",
+        "transfer:visibility: removed",
+        "transfer:world: removed"
+      ],
+      "date": "2026-12-20",
+      "why": "transfer goal 4: what the .ma states is read from the file alone; the eight sections that restated it (empties, transforms, curves, visibility, keys, world, rig, machinery) never reached a file, and a writer states them as part of the file it writes"
+    },
+    {
+      "changed": [
+        "transfer:materials: shape 'e8abdf9af55003c0' -> '8a1c0ba0c37dedab', version 5 -> 6"
+      ],
+      "date": "2026-12-22",
+      "why": "transfer goal 2: a map a rig or a key turns, slides or tints arrives by the numbers a person set, not by keys at each frame: the point it is turned about (about), the map whose placement or tint it shares (shares), and what its image is scaled and offset by (tint)"
+    },
+    {
+      "changed": [
+        "record:held_records: added {'version': 1, 'digest': '33acc785ce9afe73'}",
+        "transfer:materials: shape '8a1c0ba0c37dedab' -> 'cc212830029f250f', version 6 -> 7"
+      ],
+      "date": "2026-12-23",
+      "why": "transfer goal 2 and goal 3: an image a person made of numbered files arrives as that sequence, playing the frames they keyed (a map's sequence); goal 6: what an application's tools keep for one scene alone has one record that holds it for that application while the scene is the other's (held_records), read by no tool there"
+    },
+    {
+      "changed": [
+        "transfer:scene: shape '96e19107ecb235f4' -> 'c8167e646c52ba15', version 1 -> 2"
+      ],
+      "date": "2026-12-24",
+      "why": "transfer goal 2: a scene worked in inches arrives worked in inches, as its own app says it (the scene section's linear_unit and angular_unit), with no number of it restated"
+    },
+    {
+      "changed": [
+        "transfer:scene: shape 'c8167e646c52ba15' -> 'c3043e50c8bcc7c8', version 2 -> 3"
+      ],
+      "date": "2026-12-24",
+      "why": "transfer goal 2: an upright shot arrives framed as it was: the size of the image a person chose (the scene section's image_size), which frames every camera"
+    },
+    {
+      "changed": [
+        "record:articulation: version 2 -> 3",
+        "record:lightmaps: version 4 -> 5",
+        "record:lods: version 1 -> 2",
+        "record:render_effects: version 3 -> 4",
+        "record:shadows: version 4 -> 5"
+      ],
+      "date": "2026-12-29",
+      "why": "goal 10: a record points at an object by the id it carries, so the rule that guessed by name is gone from three languages"
+    },
+    {
+      "changed": [
+        "transfer:scene: shape 'c3043e50c8bcc7c8' -> '3fca042d895697bc', version 3 -> 4"
+      ],
+      "date": "2026-12-30",
+      "why": "transfer goal 2: the numbers of a color say nothing without the view and the space a scene manages its colors in, which an import into a scene does not take from the file (the scene section's color_management)"
     }
   ],
   "shapes": {
@@ -208,8 +292,8 @@
       "version": 3
     },
     "record:articulation": {
-      "digest": "f2f3f22145fb2dda",
-      "version": 2
+      "digest": "a06f5f0d3474b2eb",
+      "version": 3
     },
     "record:audio": {
       "digest": "70a7a3aed55e91bd",
@@ -223,6 +307,10 @@
       "digest": "785510fa91a47115",
       "version": 4
     },
+    "record:held_records": {
+      "digest": "33acc785ce9afe73",
+      "version": 1
+    },
     "record:lightmap_dirs": {
       "digest": "1665deecb56b233e",
       "version": 1
@@ -232,86 +320,56 @@
       "version": 1
     },
     "record:lightmaps": {
-      "digest": "abe4f2d0b4efe132",
-      "version": 4
+      "digest": "92aeddeaa9431dd9",
+      "version": 5
     },
     "record:lods": {
-      "digest": "53bb94eee62bde6a",
-      "version": 1
+      "digest": "a2f10f1ce8a29e3b",
+      "version": 2
     },
     "record:materials": {
       "digest": "34c2e76da09f9286",
       "version": 2
     },
     "record:render_effects": {
-      "digest": "49418ccd29c30f4f",
-      "version": 3
+      "digest": "1220a7fcd1a61e50",
+      "version": 4
     },
     "record:rendering": {
       "digest": "b4dc09f0cd2624ac",
       "version": 1
     },
     "record:shadows": {
-      "digest": "58fb8f402b95054f",
-      "version": 4
+      "digest": "88e5b30972cb2032",
+      "version": 5
     },
     "record:shot_store": {
       "digest": "33acc785ce9afe73",
       "version": 1
     },
     "transfer": {
-      "digest": "8b5c10cb4e399413",
-      "version": 8
-    },
-    "transfer:curves": {
-      "digest": "6864db45f7c1bebc",
-      "shape": "e1fdfc66071be4d9",
-      "version": 3
-    },
-    "transfer:empties": {
-      "digest": "ba7715dbf4bd1773",
-      "shape": "155aaf152f70edd5",
-      "version": 1
-    },
-    "transfer:keys": {
-      "digest": "354c0db03da2d4dc",
-      "shape": "c0c35d31da7ed958",
-      "version": 1
-    },
-    "transfer:lightmap": {
-      "digest": "3e15c6a9405bd5ef",
-      "shape": "035965dae0dd3c7d",
-      "version": 1
+      "digest": "a3011e0462d1600a",
+      "version": 9
     },
     "transfer:lights": {
       "digest": "31bfb335da990375",
       "shape": "169a09a39f6d5d4e",
       "version": 2
     },
-    "transfer:machinery": {
-      "digest": "b868194ceb7fc7a9",
-      "shape": "23423c5e7c85a4fc",
-      "version": 1
-    },
     "transfer:materials": {
-      "digest": "20e7cd9a0419bd82",
-      "shape": "fdf6dc6ceb2be5c8",
-      "version": 4
+      "digest": "287997f0fd056d73",
+      "shape": "cc212830029f250f",
+      "version": 7
     },
     "transfer:records": {
       "digest": "b868194ceb7fc7a9",
       "shape": "3eb05b5c05644823",
       "version": 1
     },
-    "transfer:rig": {
-      "digest": "b868194ceb7fc7a9",
-      "shape": "456978eac5ce295c",
-      "version": 1
-    },
     "transfer:scene": {
-      "digest": "b868194ceb7fc7a9",
-      "shape": "96e19107ecb235f4",
-      "version": 1
+      "digest": "20e7cd9a0419bd82",
+      "shape": "3fca042d895697bc",
+      "version": 4
     },
     "transfer:scene_materials": {
       "digest": "b868194ceb7fc7a9",
@@ -328,21 +386,6 @@
       "shape": "a6be63a5c3512d3f",
       "version": 1
     },
-    "transfer:transforms": {
-      "digest": "b868194ceb7fc7a9",
-      "shape": "012466c127583234",
-      "version": 1
-    },
-    "transfer:visibility": {
-      "digest": "b868194ceb7fc7a9",
-      "shape": "4db9d0c94ad614c7",
-      "version": 1
-    },
-    "transfer:world": {
-      "digest": "b868194ceb7fc7a9",
-      "shape": "49fee66472ee7ae0",
-      "version": 1
-    },
     "transport": {
       "digest": "d86bff61a65dcfc5"
     }
@@ -356,6 +399,9 @@
     "record:articulation": {
       "2": {
         "digest": "f2f3f22145fb2dda"
+      },
+      "3": {
+        "digest": "a06f5f0d3474b2eb"
       }
     },
     "record:audio": {
@@ -373,6 +419,11 @@
         "digest": "785510fa91a47115"
       }
     },
+    "record:held_records": {
+      "1": {
+        "digest": "33acc785ce9afe73"
+      }
+    },
     "record:lightmap_dirs": {
       "1": {
         "digest": "1665deecb56b233e"
@@ -386,11 +437,17 @@
     "record:lightmaps": {
       "4": {
         "digest": "abe4f2d0b4efe132"
+      },
+      "5": {
+        "digest": "92aeddeaa9431dd9"
       }
     },
     "record:lods": {
       "1": {
         "digest": "53bb94eee62bde6a"
+      },
+      "2": {
+        "digest": "a2f10f1ce8a29e3b"
       }
     },
     "record:materials": {
@@ -401,6 +458,9 @@
     "record:render_effects": {
       "3": {
         "digest": "49418ccd29c30f4f"
+      },
+      "4": {
+        "digest": "1220a7fcd1a61e50"
       }
     },
     "record:rendering": {
@@ -411,6 +471,9 @@
     "record:shadows": {
       "4": {
         "digest": "58fb8f402b95054f"
+      },
+      "5": {
+        "digest": "88e5b30972cb2032"
       }
     },
     "record:shot_store": {
@@ -448,6 +511,9 @@
       },
       "8": {
         "digest": "8b5c10cb4e399413"
+      },
+      "9": {
+        "digest": "a3011e0462d1600a"
       }
     },
     "transfer:bones": {
@@ -530,6 +596,18 @@
       "4": {
         "digest": "20e7cd9a0419bd82",
         "shape": "fdf6dc6ceb2be5c8"
+      },
+      "5": {
+        "digest": "794867cbc35abf56",
+        "shape": "e8abdf9af55003c0"
+      },
+      "6": {
+        "digest": "0964b6295e0e2245",
+        "shape": "8a1c0ba0c37dedab"
+      },
+      "7": {
+        "digest": "287997f0fd056d73",
+        "shape": "cc212830029f250f"
       }
     },
     "transfer:native": {
@@ -568,12 +646,28 @@
       "1": {
         "digest": "b868194ceb7fc7a9",
         "shape": "456978eac5ce295c"
+      },
+      "2": {
+        "digest": "31bfb335da990375",
+        "shape": "c98dc4bae5bb3584"
       }
     },
     "transfer:scene": {
       "1": {
         "digest": "b868194ceb7fc7a9",
         "shape": "96e19107ecb235f4"
+      },
+      "2": {
+        "digest": "31bfb335da990375",
+        "shape": "c8167e646c52ba15"
+      },
+      "3": {
+        "digest": "6864db45f7c1bebc",
+        "shape": "c3043e50c8bcc7c8"
+      },
+      "4": {
+        "digest": "20e7cd9a0419bd82",
+        "shape": "3fca042d895697bc"
       }
     },
     "transfer:scene_materials": {
@@ -621,6 +715,10 @@
       "1": {
         "digest": "b868194ceb7fc7a9",
         "shape": "49fee66472ee7ae0"
+      },
+      "2": {
+        "digest": "31bfb335da990375",
+        "shape": "368252ea948c1c39"
       }
     }
   }

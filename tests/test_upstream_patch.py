@@ -203,6 +203,77 @@ class UpstreamPatchTest(BaseTestCase):
             patch.still_needed()
         self.assertIn("does not resolve", str(caught.exception))
 
+    def _versioned(self, name, here, present, fixed_in="0.31.0", oldest="0.30.0"):
+        """A patch of a host at version *here* whose probe answers *present*."""
+        patch = _patch(name, version=lambda: here, oldest=oldest, fixed_in=fixed_in)
+        patch.replaces(lambda original, value: f"ours:{value}")
+        patch.detects(lambda: present)
+        return patch
+
+    def test_a_version_with_the_fix_runs_stock_and_an_older_one_the_correction(self):
+        """Two versions of one host in use at once (a release and its update): the
+        patch stays for the older and steps aside in the newer."""
+        for here, needed in (("0.30.0", True), ("0.31.0", False), ("0.32.0", False)):
+            with self.subTest(here):
+                patch = self._versioned(f"test:two-{here}", here, present=needed)
+                self.assertIs(patch.needed, needed)
+                with patch.applied() as active:
+                    self.assertIs(active, needed)
+                    self.assertEqual(_Target.method("x"), "ours:x" if needed else "stock:x")
+
+    def test_a_patch_with_no_fix_stated_is_needed_everywhere(self):
+        self.assertTrue(_patch("test:unfixed").needed)
+        self.assertTrue(
+            _patch("test:unfixed-dated", version=lambda: "9.0", oldest="0.30.0").needed
+        )
+
+    def test_the_verdict_lets_both_versions_stand(self):
+        """What a sweep asks: nothing to say on the version that has the defect, nor
+        on the one that has the fix, while the older is supported."""
+        for here, present in (("0.30.0", True), ("0.32.0", False)):
+            with self.subTest(here):
+                patch = self._versioned(f"test:stands-{here}", here, present)
+                self.assertIsNone(patch.verdict())
+
+    def test_the_verdict_says_what_to_do_when_the_defect_goes(self):
+        gone = _patch("test:gone", version=lambda: "0.32.0", oldest="0.30.0")
+        gone.detects(lambda: False)
+        said = gone.verdict()
+        for part in ("DELETE", "fixed_in", "0.32.0", "0.30.0", gone.reason):
+            self.assertIn(part, said)
+
+        undated = _patch("test:gone-undated")
+        undated.detects(lambda: False)
+        self.assertIn("DELETE", undated.verdict())
+        self.assertIn(undated.reason, undated.verdict())
+
+        standing = _patch("test:standing")
+        standing.detects(lambda: True)
+        self.assertIsNone(standing.verdict())
+
+    def test_the_verdict_names_a_fix_stated_at_the_wrong_version(self):
+        early = self._versioned("test:early", "0.30.0", present=False)
+        self.assertIn("0.30.0", early.verdict())
+        self.assertIn("fixed_in", early.verdict())
+        late = self._versioned("test:late", "0.32.0", present=True)
+        self.assertIn("still", late.verdict())
+        self.assertIn("0.32.0", late.verdict())
+
+    def test_the_patch_is_due_once_every_supported_version_has_the_fix(self):
+        """The end of the overlap: the oldest supported version rises to the fix,
+        and the sweep says so on any host, the probe unasked."""
+        patch = self._versioned("test:due", "0.32.0", present=False, oldest="0.31.0")
+        patch._probe = lambda: self.fail("the probe was asked")
+        self.assertIn("DELETE", patch.verdict())
+        self.assertIn(patch.reason, patch.verdict())
+
+    def test_a_fix_is_stated_with_what_tells_the_versions_apart(self):
+        for given in ({}, {"version": lambda: "1.0"}, {"oldest": "0.30.0"}):
+            with self.subTest(sorted(given)), self.assertRaises(ValueError):
+                _patch("test:half-stated", fixed_in="0.31.0", **given)
+        with self.assertRaises(ValueError):
+            _patch("test:unreadable", fixed_in="soon", version=lambda: "1.0", oldest="0.30.0")
+
     def test_a_patch_must_say_what_it_corrects(self):
         with self.assertRaises(ValueError):
             UpstreamPatch(name="test:reasonless", target="json:dumps", reason="")
@@ -268,16 +339,13 @@ class PythontksOwnPatchesTest(BaseTestCase):
                 absent.append(f"{patch.name}: its target is not here")
                 continue
             try:
-                needed = patch.still_needed()
+                verdict = patch.verdict()
             except FileNotFoundError as error:  # the tool its probe asks is not installed
                 absent.append(f"{patch.name}: {error}")
                 continue
             swept += 1
             with self.subTest(patch.name):
-                self.assertTrue(
-                    needed,
-                    f"{patch.name}: upstream ships it now -- DELETE the stand-in: {patch.reason}",
-                )
+                self.assertIsNone(verdict, verdict)
         if not swept:
             self.skipTest("; ".join(absent))
 

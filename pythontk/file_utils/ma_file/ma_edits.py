@@ -5,7 +5,7 @@
 from __future__ import annotations
 
 import logging
-from typing import TYPE_CHECKING, List, Sequence, Tuple
+from typing import TYPE_CHECKING, Dict, List, Optional, Sequence, Tuple
 
 if TYPE_CHECKING:
     from pythontk.file_utils.ma_file.ma_text import MaNode, _Reader
@@ -39,6 +39,8 @@ class MaEdits:
         self.reader, self.scene = reader, reader.scene
         self.stated: List[Tuple[int, List[str]]] = []
         self.nodes: List[int] = []  # what stands for the references here
+        #: ``{a reference node's name: what its file has at the root}``.
+        self.brought: Dict[str, List[int]] = {}
 
     def read(self, words: Sequence[Tuple[str, bool]]) -> None:
         """Take in the list one ``reference`` node holds: its own name, then, for each file
@@ -70,12 +72,32 @@ class MaEdits:
 
     def make(self) -> None:
         """Make them all, and leave nothing that only stood for a reference."""
+        self._group()
         for code, said in sorted(self.stated, key=lambda edit: self.ORDER.get(edit[0], edit[0])):
             getattr(self, self.VERBS[code][0])(*said)
         for uid in reversed(self.nodes):
             node = self.scene.nodes.get(uid)
             if node is not None and not node.children:
                 self.scene.drop(uid)
+
+    def _group(self) -> None:
+        """Hang what a reference brought under the group it was made with (*Group*), which is
+        wired to its node (``associatedNode``)."""
+        for uid in self.nodes:
+            node = self.scene.nodes[uid]
+            above = node.sources.get("associatedNode[0]")
+            for top in self.brought.get(node.name, ()) if above else ():
+                held = self.scene.nodes.get(top)
+                if held is not None and not held.parents and not held.shared:
+                    self.scene.hang(held, self.scene.nodes[above[0]], [top])
+
+    def _ways(self, path: str) -> List[List[int]]:
+        """Each way down to what an edit names, which may leave out a reference's group."""
+        return self.reader.ways(path) or self.reader.ways(path.lstrip("|"))
+
+    def _one(self, path: str) -> Optional["MaNode"]:
+        way = next(iter(self._ways(path)), None)
+        return self.scene.nodes[way[-1]] if way else None
 
     def _unread(self, what: str) -> None:
         self.scene.unread[what] = self.scene.unread.get(what, 0) + 1
@@ -85,7 +107,7 @@ class MaEdits:
         logger.debug("%s: an edit of %s finds nothing to change", self.reader.path, what)
 
     def _say(self, path: str, statement: str) -> None:
-        node = self.reader.one(path)
+        node = self._one(path)
         try:
             self.scene.say(node, statement) if node else self._lost(path)
         except ValueError:
@@ -93,7 +115,7 @@ class MaEdits:
 
     # -------------------------------------------------------------- the verbs
     def hang(self, path: str, above: str, flags: str) -> None:
-        way, target = next(iter(self.reader.ways(path)), None), self.reader.one(above)
+        way, target = next(iter(self._ways(path)), None), self._one(above)
         if way is None or (target is None and above.strip("|")):
             return self._lost(path)
         node = self.scene.nodes[way[-1]]
@@ -104,7 +126,7 @@ class MaEdits:
         self._say(path, f'addAttr -sn "{short}" -ln "{name}"{flags}')
 
     def set(self, path: str, attr: str, value: str) -> None:
-        node = self.reader.one(path)
+        node = self._one(path)
         if node is None:
             return self._lost(path)
         if node.units != self.scene.units:
@@ -118,8 +140,7 @@ class MaEdits:
         plug = self.scene.canon(node, attr)
         leaf = self.scene.leaf(plug) if plug else ""
         row = self.scene.row(node, next(iter(self.scene.children_of(node, leaf)), leaf)) or ("", "")
-        values = MaEval(self.scene)
-        here, there = (values.scales(units).get(row[1], 1.0) for units in (self.scene.units, node.units))
+        here, there = (MaEval.scales(units).get(row[1], 1.0) for units in (self.scene.units, node.units))
         if here == there:
             return value
         flags, numbers = self.reader.flags(self.scene.tokens(value), self.reader.SET)
@@ -127,10 +148,10 @@ class MaEdits:
         return " " + " ".join(said + [self.scene.word(float(word) * here / there) for word, _quoted in numbers])
 
     def part(self, source: str, target: str, _flags: str) -> None:
-        self.reader.part(source, target) or self._lost(target)
+        self.reader.part(source, target) or self.reader.part(source.lstrip("|"), target.lstrip("|")) or self._lost(target)
 
     def delete(self, path: str, attr: str, _flags: str) -> None:
-        node = self.reader.one(path)
+        node = self._one(path)
         self.scene.forget(node, attr) if node else self._lost(path)
 
     def wire(self, _holder: str, *said: str) -> None:
@@ -138,7 +159,7 @@ class MaEdits:
         wires the file makes at those places start, or end, at what they stand for."""
         places = [plug for plug in said if self.HELD in plug]
         for plug, place in zip(said, places):
-            at, end = self.reader.end(place), self.reader.end(plug)
+            at, end = self.reader.end(place), self.reader.end(plug) or self.reader.end(plug.lstrip("|"))
             if at and end:
                 self.scene.rewire(at, end)
             else:

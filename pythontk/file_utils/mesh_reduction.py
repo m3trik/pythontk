@@ -8,15 +8,16 @@ Every tool that reduces a mesh asks the same two things of it: how light (a
 mesh's, as a percent of the mesh's size). This is where both are stated,
 measured and met, whatever does the reducing:
 
-- :meth:`MeshReduction.deviation` reads how far a reduction strays, from the
-  distances a host measured between the two surfaces;
+- how far a reduction strays is ``ShapeCheck.stray``'s to read (a host's
+  ``Components.get_surface_deviation``);
 - :meth:`MeshReduction.fit` makes one reduction to one goal with a host's
   reducer: the count asked where it holds the shape, else the lightest count
   that does (:meth:`MeshReduction.lightest`); :meth:`MeshReduction.reduce`
   is that for one mesh, with the sentence that says where it came out;
-- :meth:`MeshReduction.broken_parts` and
-  :meth:`MeshReduction.strained_parts` read each part of a combined mesh
-  against its own form.
+- :meth:`MeshReduction.failing_parts` and
+  :meth:`MeshReduction.broken_parts` read each part of a combined mesh
+  against its own form: those to make again on their own, and those to
+  leave out.
 
 The reducer is the caller's (a DCC's, PyMeshLab's): three callables, *make*,
 *measure* and *discard*. A chain of levels is ``LodChain``'s, built on this.
@@ -25,10 +26,14 @@ Plain values in and out; nothing here touches a scene or a file.
 
 import logging
 import math
-from typing import Any, Callable, List, NamedTuple, Optional, Sequence, Tuple
+from typing import TYPE_CHECKING, Any, Callable, Dict, Hashable, List, NamedTuple, Optional, Sequence, Tuple
 
+from pythontk.core_utils.deprecation import Deprecation
 from pythontk.core_utils.help_mixin import HelpMixin
 from pythontk.str_utils._str_utils import StrUtils
+
+if TYPE_CHECKING:  # it loads numpy, and what an export states imports this module
+    from pythontk.geo_utils.shape_check import ShapeLimits
 
 logger = logging.getLogger(__name__)
 
@@ -52,16 +57,20 @@ class MeshReduction(HelpMixin):
     #: the mesh can reach. Also how much lighter than the mesh a reduction
     #: found by a search is, at the least: a near twin is no reduction.
     TARGET_TOLERANCE = 0.1
-    #: How far a reduction may stray (:meth:`deviation`, a percent of the
-    #: mesh's size) and still hold its shape, where a chain of levels states
-    #: no max deviation. Set against pictures of production assemblies: under
-    #: it their frames and rails stand, past it they fan into slivers or are
-    #: gone.
+    #: How far a reduction may stray (the farthest point of either surface
+    #: from the other, a percent of the mesh's size: ``ShapeCheck.stray``)
+    #: and still hold its shape, where a chain of levels states no max
+    #: deviation: ``ShapeLimits.stray``'s own. Set against pictures of
+    #: production assemblies: under it their frames and rails stand, past it
+    #: they fan into slivers or are gone. The farthest point, not where most
+    #: lie: a pillar or a rail is little of a surface's area and all of its
+    #: outline (on an assembly whose window pillars a reduction had collapsed,
+    #: 0.35 percent by where 99 points in 100 lay, 3 by the farthest, and the
+    #: pictures agreed with the 3).
     SHAPE_LIMIT = 2.0
-    #: The points a host measures from, each way, spread over the surface by
-    #: area (``MathUtils.sample_triangles``): a face a reduction laid across
-    #: a hollow strays in its middle, where it has no vertex. Enough of them
-    #: that a part a thousandth of the area still holds a score of points.
+    #: The points the parts of a mesh are read by, each way, spread over the
+    #: surface by area (``MathUtils.sample_triangles``). Enough of them that a
+    #: part a thousandth of the area still holds a score of points.
     DEVIATION_SAMPLES = 20000
     #: The axes a reduction may be held symmetric about (:meth:`check_symmetry`),
     #: each the mesh's own, in object space: ``"x"`` mirrors across the plane
@@ -149,8 +158,8 @@ class MeshReduction(HelpMixin):
 
     @staticmethod
     def check_limit(deviation: Any) -> Optional[float]:
-        """*deviation* as the max deviation one reduction is held to
-        (:meth:`deviation`: mesh reducers' "max deviation"), checked: a
+        """*deviation* as the max deviation one reduction is held to (mesh
+        reducers' "max deviation"; :attr:`SHAPE_LIMIT` is the default), checked: a
         percent of the mesh's size, above 0 and 100 at most. ``None`` stays
         ``None``: the reduction is not held to the shape, and not measured.
 
@@ -168,52 +177,6 @@ class MeshReduction(HelpMixin):
                 f"A max deviation is a percent of the mesh's size, above 0 and 100 at most, not {deviation!r}."
             )
         return stated
-
-    # ------------------------------------------------------------ measure
-    @classmethod
-    def deviation(
-        cls, outward: Sequence[float], inward: Sequence[float], bounds: Any
-    ) -> Optional[float]:
-        """How far a reduction strays from its source, as a percent of the
-        source's size.
-
-        Parameters:
-            outward: The distance from each point spread over the
-                reduction's surface to the source's (what the reduction
-                adds: a spike, a face across a hollow).
-            inward: The distance from each point spread over the source's
-                surface to the reduction's (what the reduction lost).
-            bounds: The source's box, ``(low, high)``; its diagonal is the
-                size.
-
-        Returns:
-            The farthest any point lies from the other surface, either way,
-            as a percent of the diagonal (the two-sided Hausdorff distance,
-            the "max deviation" of other tools). ``math.inf`` when either way
-            has no distance or one that is no finite number: a reduction
-            with no area, or blown up, holds no shape. None when the box is
-            unknown or flat.
-
-        The farthest point, not where most lie: a pillar or a rail is little
-        of a surface's area and all of its outline. Measured on a production
-        assembly whose window pillars a reduction had collapsed: 0.35 percent
-        by where 99 points in 100 lay, 3 by the farthest, and the pictures
-        agreed with the 3.
-        """
-        try:
-            low, high = bounds
-            diagonal = sum((float(b) - float(a)) ** 2 for a, b in zip(low, high)) ** 0.5
-        except (TypeError, ValueError):
-            return None
-        if not (diagonal > 0.0 and math.isfinite(diagonal)):
-            return None
-        reach = 0.0
-        for distances in (outward, inward):
-            measured = [float(distance) for distance in distances]
-            if not measured or not all(map(math.isfinite, measured)):  # checked first: max() skips past a NaN
-                return math.inf
-            reach = max(reach, max(measured))
-        return 100.0 * reach / diagonal
 
     # ------------------------------------------------------------- search
     #: How one reduction to one goal came out (:attr:`Fit.outcome`).
@@ -298,7 +261,7 @@ class MeshReduction(HelpMixin):
                 triangles, the same reduction each time it is asked the same
                 count. One stands at a time.
             measure: ``measure(made)``: its ``(triangles, deviation)``
-                (:meth:`deviation`), either ``None`` when not known. A
+                (``ShapeCheck.stray``), either ``None`` when not known. A
                 reduction that cannot be measured is kept as made.
             discard: ``discard(made)``: remove a reduction that is not kept.
             seen: A chain's trials so far, each ``(count asked, count made,
@@ -423,11 +386,10 @@ class MeshReduction(HelpMixin):
         chain's trials so far, and adds its own: a count that strayed past
         *limit* fails and so does every lighter one, whatever a lighter
         trial read, and the lightest count above them that stayed within it
-        holds. A reading is the farthest of the points sampled: it can fall
-        short of how far a reduction strays and never passes it, so the
-        trial that strayed is the one believed (measured on a production
-        assembly: three counts read 1.26 percent, and a lighter one, tried
-        alone, had read under 1).
+        holds. A lighter reduction may happen to stray less than a heavier
+        one of the same mesh, so the trial that strayed is the one believed
+        (seen on a production assembly: three counts read 1.26 percent, and
+        a lighter one, tried alone, under 1).
 
         A trial that fails is discarded; one that holds stands until the
         next is made, so the last trial is the reduction when it is the one
@@ -497,19 +459,31 @@ class MeshReduction(HelpMixin):
     #: not change.
     PART_LIMIT = 8.0
 
+    #: How much of its silhouette (the area it covers, seen from all around)
+    #: a part of a reduction may lose, in percent of it, where none is
+    #: stated. How far a part strays says little of a thin one: a rod drawn
+    #: to a line has moved by its own radius. 25 lets a cylinder go square
+    #: (which loses 12) and no further. Measured on a ceiling's 590 pipes,
+    #: collars and hangers: at half and a quarter of its triangles 57 and 191
+    #: of them had lost more than half, 12 and 81 all, and it read within 0.4
+    #: percent of its size. It is to be measured again whenever the tool
+    #: improves: a value that served an older one is no standard.
+    PART_THINNING = 25.0
+
+    #: How much of what a part shows, standing on a larger one, may sink into
+    #: that one, in percent: what the reading is sure of. A band round a pipe that
+    #: sinks by a quarter is a row of flecks, at any level, where its
+    #: silhouette is nearly whole.
+    PART_SUNK = 5.0
+
     #: The largest part that is left out, in percent of the mesh's size. A
     #: part over it is no clutter to clear, whatever is left of it: it is
     #: held to the reduction's own max deviation, of its own size, and made
-    #: again when it strays (:meth:`strained_parts`). Measured on a
+    #: again when it strays (:meth:`failing_parts`). Measured on a
     #: production assembly: lines a fifth to a quarter of the mesh long had
     #: gone, and its cab, 242 triangles of 16,894, had lost the frames of
     #: its windows while the reduction read within 2 percent of the mesh.
     PART_SIZE = 10.0
-
-    #: The points a part is measured with, each way, while it is made again
-    #: on its own (:meth:`lightest`): a part is a fraction of a mesh, and
-    #: every trial of every part is measured.
-    MEND_SAMPLES = 2000
 
     #: Triangles of each part measured at their middles, besides the points
     #: spread by area: a sliver is too little of a surface to draw one.
@@ -521,12 +495,6 @@ class MeshReduction(HelpMixin):
     #: where the post stands. A wiper left as a spike strays about as far as
     #: no wiper does (measured on a production assembly: 1.3 times).
     PART_LOSS = 2.0
-
-    #: The most point-and-triangle pairs one part is read against its own
-    #: surface with (every pair is tried). A part past it is read as the
-    #: whole mesh is: it is most of the mesh, and what stands nearest its
-    #: points is its own surface.
-    PART_PAIRS = 20_000_000
 
     @staticmethod
     def check_part_deviation(part_deviation: Any) -> Optional[float]:
@@ -547,14 +515,56 @@ class MeshReduction(HelpMixin):
             raise ValueError(f"A part's max deviation is a percent of its own size, above 0, not {part_deviation!r}.")
         return stated
 
+    @staticmethod
+    def check_part_thinning(part_thinning: Any) -> Optional[float]:
+        """*part_thinning* as how much of its silhouette a part may lose
+        (:meth:`failing_parts`), checked: a percent of it, above 0 and 100 at
+        most, which lets it go. ``None`` stays ``None``: no silhouette is read.
+
+        Raises:
+            ValueError: Saying what it takes.
+        """
+        if part_thinning is None:
+            return None
+        try:
+            stated = float(part_thinning)
+        except (TypeError, ValueError):
+            stated = float("nan")
+        if not 0.0 < stated <= 100.0:
+            raise ValueError(f"A part's thinning is a percent of its silhouette, above 0 and 100 at most, not {part_thinning!r}.")
+        return stated
+
     @classmethod
-    def _read_parts(cls, source, reduced, nearest, samples):
+    def part_limits(
+        cls,
+        size: float,
+        deviation: Optional[float] = None,
+        part_deviation: Optional[float] = None,
+        thinning: Optional[float] = None,
+    ) -> Tuple[float, Optional[float]]:
+        """What one part of a mesh is made lighter within: how far it may stray, in percent of its OWN
+        size, and how much of its silhouette it may lose, in percent of it (``None``: any).
+
+        *size* is the part's, in percent of the mesh's. A large one (over :attr:`PART_SIZE`) is held to the
+        reduction's own max *deviation*, a small one to *part_deviation*. Where that
+        is not stated the part may stray :attr:`PART_LIMIT`, or as much more or less as *thinning* is than
+        :attr:`PART_THINNING`: it is its silhouette that counts. None strays further than *deviation* lets the
+        whole mesh."""
+        strays = deviation if size > cls.PART_SIZE else part_deviation
+        if strays is None:
+            strays = cls.PART_LIMIT * (1.0 if thinning is None else float(thinning) / cls.PART_THINNING)
+        if deviation is not None and size > 0:
+            strays = min(float(strays), float(deviation) * 100.0 / min(size, 100.0))
+        return float(strays), thinning
+
+    @classmethod
+    def _read_parts(cls, source, reduced, nearest, samples, least=2):
         """What *reduced* kept of each part of *source* (a shell of its own), for
-        :meth:`broken_parts` and :meth:`strained_parts`: each triangle's
+        :meth:`broken_parts` and :meth:`failing_parts`: each triangle's
         part in both meshes, each part's box and size, and how far it strays
         from its OWN form (``share``, a percent of its size). ``None`` for a
-        mesh of one part, or one cut into loose faces (under four triangles
-        a part: no part to judge).
+        mesh of fewer parts than *least*, or one cut into loose faces (under
+        four triangles a part: no part to judge).
 
         Each part is read against its own surface both ways: how far its
         the source points stand from the reduction's own remains of it, and how far
@@ -566,7 +576,9 @@ class MeshReduction(HelpMixin):
 
         import numpy as np
 
+        from pythontk.geo_utils.surface_parts import SurfaceParts
         from pythontk.math_utils._math_utils import MathUtils
+        from pythontk.math_utils.triangle_tree import TriangleTree
 
         meshes = {}
         for name, (points, triangles) in (("source", source), ("reduced", reduced)):
@@ -581,11 +593,9 @@ class MeshReduction(HelpMixin):
                 distances, hits = nearest(points, surface, without)
                 return np.asarray(distances, dtype=float), np.asarray(hits, dtype=np.int64)
             vertices, rows = meshes[surface]
-            if without is None:
-                return MathUtils.nearest_triangles(points, vertices, rows)
-            kept = np.setdiff1d(np.arange(len(rows)), without)
-            distances, hits = MathUtils.nearest_triangles(points, vertices, rows[kept])
-            return distances, np.where(hits >= 0, kept[hits], -1)
+            kept = np.setdiff1d(np.arange(len(rows)), [] if without is None else without)
+            found = TriangleTree(vertices, rows[kept]).nearest(points)
+            return found.distances, np.where(found.triangles >= 0, kept[found.triangles], -1)
 
         def shells(points, rows):
             """Each triangle's shell, numbered 0 up."""
@@ -606,7 +616,7 @@ class MeshReduction(HelpMixin):
 
         part0 = shells(points0, rows0)
         parts = int(part0.max()) + 1
-        if parts < 2 or parts * 4 > len(rows0):
+        if parts < least or parts * 4 > len(rows0):
             return None
         shell1 = shells(points1, rows1)
         low, high = np.full((parts, 3), np.inf), np.full((parts, 3), -np.inf)
@@ -620,17 +630,15 @@ class MeshReduction(HelpMixin):
         spread1, face1 = spread(points1, rows1, shell1)
         # Each way: the reduction's points from the source, the source's from the reduction, and
         # the triangle each stands nearest. A shell of the reduction is the part
-        # most of its own points lie nearest. (the source's points are no witness:
-        # those of a part that is gone stand nearest the panel it sat on,
-        # and would name that panel the part's remains.)
+        # most of its own corners lie nearest (SurfaceParts.ends). (the source's
+        # points are no witness: those of a part that is gone stand nearest the
+        # panel it sat on, and would name that panel the part's remains.)
         back, hit = search(spread1, "source")
         forward, near = search(spread0, "reduced")
-        pairs, tally = np.unique(shell1[face1] * parts + part0[hit], return_counts=True)
-        order = np.lexsort((tally, pairs // parts))
-        of_shell = (pairs // parts)[order]
-        last = np.flatnonzero(np.r_[of_shell[1:] != of_shell[:-1], True])
-        owner = np.zeros(int(shell1.max()) + 1, dtype=np.int64)
-        owner[of_shell[last]] = (pairs % parts)[order][last]
+        ends, faces = SurfaceParts.ends(points1, rows1)
+        apart, beside = search(ends, "source")
+        away = SurfaceParts.beside(points0[rows0], part0, ends)
+        owner = SurfaceParts.owners(shell1[faces], part0[beside], apart, away, 1e-6 * diagonal)
         part1 = owner[shell1]
         left = np.bincount(part1, minlength=parts) > 0
 
@@ -642,8 +650,8 @@ class MeshReduction(HelpMixin):
             for part in np.unique(of_point[strangers]):
                 mine = np.flatnonzero(strangers & (of_point == part))
                 theirs = rows[of_row == part]
-                if len(theirs) and len(mine) * len(theirs) <= cls.PART_PAIRS:
-                    distances[mine] = MathUtils.nearest_triangles(points[mine], vertices, theirs)[0]
+                if len(theirs):
+                    distances[mine] = TriangleTree(vertices, theirs).nearest(points[mine]).distances
             return distances
 
         stray = np.zeros(parts)
@@ -681,7 +689,7 @@ class MeshReduction(HelpMixin):
         as its remains stray (a sliver or a spike goes; a block set a little
         aside stays, whatever the reduction's own limit allows). No part over
         :attr:`PART_SIZE` percent of the mesh's size is left out
-        (:meth:`strained_parts` holds those). A broken part also stays where
+        (:meth:`failing_parts` holds those). A broken part also stays where
         another part's surface would stand past the reduction's limit
         (*deviation*) without it, or where its remains still close an
         opening of another part (a lamp in its socket, a cap on a tube: most
@@ -695,12 +703,10 @@ class MeshReduction(HelpMixin):
                 point is from ``"source"`` or ``"reduced"``, and the triangle of
                 it each is nearest, as ``(distances, triangles)``;
                 *without* names reduction triangles to leave out (a trial, of
-                which only the distances are read). A host's accelerated
-                search; every triangle is tried when
-                ``None`` (``MathUtils.nearest_triangles``: exact, and slow
-                on a dense mesh).
+                which only the distances are read). A host's own
+                search; ``TriangleTree``'s when ``None``.
             deviation: The reduction's max deviation, in percent of the source's size
-                (:meth:`deviation`): how far another part's surface may
+                (``ShapeCheck.stray``): how far another part's surface may
                 stand once a part is left out. ``None`` when the reduction is
                 held to none (the default limit is used).
             part_deviation: How far a part may stray, in percent of its own
@@ -716,6 +722,7 @@ class MeshReduction(HelpMixin):
         import numpy as np
 
         from pythontk.math_utils._math_utils import MathUtils
+        from pythontk.math_utils.triangle_tree import TriangleTree
 
         none: Tuple[List[int], int] = ([], 0)
         read = cls._read_parts(source, reduced, nearest, samples)
@@ -750,10 +757,10 @@ class MeshReduction(HelpMixin):
                     (middle >= low[part] - within) & (middle <= high[part] + within)
                 ).all(axis=1)
                 form, remains = rows0[part0 == part], rows1[part1 == part]
-                if not close.any() or int(close.sum()) * len(form) > cls.PART_PAIRS:
+                if not close.any():
                     continue
-                closed = (MathUtils.nearest_triangles(middle[close], points0, form)[0] <= within) & (
-                    MathUtils.nearest_triangles(middle[close], points1, remains)[0] <= within
+                closed = (TriangleTree(points0, form).nearest(middle[close]).distances <= within) & (
+                    TriangleTree(points1, remains).nearest(middle[close]).distances <= within
                 )
                 if (np.bincount(loop[close], weights=closed, minlength=len(length)) * 2 > length).any():
                     found.append(int(part))
@@ -797,27 +804,263 @@ class MeshReduction(HelpMixin):
             return none
         return np.flatnonzero(broken[part1]).tolist(), int(broken.sum())
 
+    class Mends(NamedTuple):
+        """What takes a reduction's bad triangles away (:meth:`mends`)."""
+
+        #: The edges to flip, in this order, each as its two vertices.
+        flips: List[Tuple[int, int]]
+        #: The vertices to merge once they are flipped, each the one that stays, where it
+        #: stands, and the one that goes: two in one place, or a flap's own and its foot.
+        merges: List[Tuple[int, int]]
+
+    #: Lower than this share of its longest side a triangle is a sliver, asked whether it
+    #: stands on edge (:meth:`mends`). A wider one may well lean: it bridges a corner.
+    _SLIVER = 0.1
+    #: A bit of surface that hangs by one edge and has more triangles than this is no leftover.
+    _FLAP = 12
+
     @classmethod
-    def strained_parts(
+    def mends(
+        cls,
+        original,
+        points: Sequence[Sequence[float]],
+        triangles: Sequence[Sequence[int]],
+        limit: Optional[float] = None,
+        free: Optional[Callable[[int, int, int], bool]] = None,
+    ) -> "MeshReduction.Mends":
+        """What leaves a reduction no triangle with no width (its corners on
+        one line, or two in one place), none folded back over its neighbors
+        and no sliver standing on edge (along no wall of the original: three
+        points in a row of a border it holds, joined).
+
+        Reducers leave a few of each: unseen, or a dark fleck, and with no
+        normal, tangent or lightmap texel to give. Such a triangle's edge is
+        flipped with a neighbor's, and two joined vertices in one place are
+        merged. A flap goes whole, its vertices merged into its foot: a few
+        triangles back to back, closed and flat, that hang by one edge over
+        what stays of the same part, to *limit* percent of that part's size
+        (1 when ``None``). No vertex that stays moves, and nothing more goes. What no single flip
+        sets right stays, as may happen where a flat wall is cut far down.
+
+        Parameters:
+            original: The mesh that was reduced, as its ``ShapeCheck``.
+            points: The reduction's vertices, in the original's space.
+            triangles: Its triangles, as vertex numbers.
+            limit: The max deviation it is held to; the mends keep within it.
+            free: Whether the edge of two vertices may go, given the third
+                corner of the triangle that goes (a host says no along a UV
+                seam). Any may when ``None``.
+
+        Returns:
+            The :class:`Mends`, both empty where there is nothing to mend, or
+            it would mend nothing.
+        """
+        import numpy as np
+
+        from pythontk.geo_utils.shape_check import ShapeLimits
+        from pythontk.math_utils._math_utils import MathUtils
+        from pythontk.math_utils.triangle_tree import TriangleTree
+
+        asked = ShapeLimits(stray=None, turned=None, collapsed=0, lost=None, opened=None)
+        points = np.asarray(points, dtype=float).reshape(-1, 3)
+        rows = np.array(triangles, dtype=np.int64).reshape(-1, 3)
+        none = cls.Mends([], [])
+
+        def faults(rows) -> set:
+            """Those to mend. Only a sliver and one that faces against a neighbor are held
+            to the original: any other lies along its neighbors, and few are either. One that
+            lies flat on its neighbor is held to the wall it lies on, not to one close behind."""
+            sides = points[rows] - points[np.roll(rows, 1, axis=1)]
+            longest = np.linalg.norm(sides, axis=2).max(axis=1, initial=0.0)
+            ways = np.cross(sides[:, 0], sides[:, 1])
+            slivers = np.linalg.norm(ways, axis=1) < cls._SLIVER * longest**2
+            ends = np.sort(np.stack([rows, np.roll(rows, 1, axis=1)], axis=2), axis=2).reshape(-1, 2)
+            order = np.lexsort(ends.T)
+            shared = (ends[order[1:]] == ends[order[:-1]]).all(axis=1)
+            one, two = order[1:][shared] // 3, order[:-1][shared] // 3
+            turn, sizes = np.einsum("ij,ij->i", ways[one], ways[two]), np.linalg.norm(ways, axis=1)
+            found = set(original.compare(points, rows, limits=asked).collapsed)
+            held = [(np.flatnonzero(slivers), 45.0, 1.0)]
+            for folds, play in ((turn < 0, 1.0), (turn < -0.98 * sizes[one] * sizes[two], 0.0)):
+                held.append((np.union1d(one[folds], two[folds]), 90.0, play))
+            for which, past, play in held:
+                found.update(which[original.leaning(points, rows[which], past, play)].tolist())
+            return found
+
+        def facing(*corners):
+            """A triangle's normal, and its width as a share of its longest side."""
+            a, b, c = points[list(corners)]
+            normal, longest = np.cross(b - a, c - a), max(np.linalg.norm(p) for p in (b - a, c - b, a - c))
+            size = np.linalg.norm(normal)
+            return (normal / size, size / longest**2) if size > 0 else (normal, 0.0)
+
+        first = faults(rows)
+        if not first:
+            return none
+        beside = {}  # the triangle on each edge, by the way it runs along it
+        for number, row in enumerate(rows.tolist()):
+            for k in range(3):
+                way = (row[k - 1], row[k])
+                beside[way] = None if way in beside else number  # more than one: no edge to flip
+        left, flips = set(first), []
+
+        def along(u, v, w, other, far):
+            """How the surface faces about two triangles: as the sound one of them does, or
+            the sound ones around the two."""
+            if other not in left:
+                return facing(*rows[other])[0]
+            around = (beside.get(way) for way in ((w, v), (u, w), (v, far), (far, u)))
+            return sum((facing(*rows[t])[0] for t in around if t is not None and t not in left), np.zeros(3))
+
+        while True:
+            before = len(flips)
+            for number in sorted(left):
+                if number not in left:  # set right by the flip of one before it
+                    continue
+                row, best = rows[number].tolist(), None
+                for k in range(3):
+                    u, v, w = row[k - 1], row[k], row[k - 2]
+                    other = beside.get((v, u))
+                    if other is None or beside.get((u, v)) is None:
+                        continue
+                    (far,) = set(rows[other].tolist()) - {u, v}
+                    if far == w or (w, far) in beside or (far, w) in beside:
+                        continue
+                    ways, way = [facing(u, far, w), facing(far, v, w)], along(u, v, w, other, far)
+                    width = min(each[1] for each in ways)
+                    if min(each[0] @ way for each in ways) < 0.5 or width <= (best[0] if best else 1e-4):
+                        continue
+                    if free is None or free(u, v, w):
+                        best = width, other, u, v, w, far
+                if best is None:
+                    continue
+                _width, other, u, v, w, far = best
+                rows[number], rows[other] = (u, far, w), (far, v, w)
+                del beside[u, v], beside[v, u]
+                beside.update({(far, w): number, (w, far): other})
+                for way, now in (((u, far), number), ((v, w), other)):  # the two that change hands
+                    if beside[way] is not None:
+                        beside[way] = now
+                left -= {number, other}
+                flips.append((u, v))
+            if len(flips) == before:
+                break
+
+        shell = np.asarray(MathUtils.connected_components(len(points), rows)) if left else None
+
+        def flap(number):
+            """The flap a triangle is of, as its triangles, its foot and its own vertices; ``None`` for none."""
+            bit, ask, hung = {number}, [number], set()
+            while ask:
+                row = rows[ask.pop()].tolist()
+                for ends in ((row[k - 1], row[k]) for k in range(3)):
+                    if ends[::-1] not in beside:
+                        return None  # open: no flap
+                    if None in (beside[ends], beside[ends[::-1]]):
+                        hung.add(frozenset(ends))
+                    elif beside[ends[::-1]] not in bit:
+                        bit.add(beside[ends[::-1]])
+                        ask.append(beside[ends[::-1]])
+                if len(bit) > cls._FLAP:
+                    return None
+            # What went before it covers nothing any more.
+            inside, rest = rows[sorted(bit)], np.delete(rows, sorted(bit | gone), axis=0)
+            feet = np.intersect1d(inside, rest).tolist()
+            own = np.setdiff1d(inside, feet).tolist()
+            corners = points[inside] - points[inside[0, 0]]
+            sides = np.cross(corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0])
+            volume = abs(np.einsum("ij,ij->", corners[:, 0], sides)) / 6
+            if volume > 0.01 * (np.linalg.norm(sides, axis=1).sum() / 2) ** 1.5:
+                return None  # a solid, however small
+            if len(feet) > 2 or hung - {frozenset(feet)}:
+                return None  # held by more than one edge
+            foot = next((f for f in feet if set(own) <= set(inside[(inside == f).any(axis=1)].ravel().tolist())), None)
+            if foot is None:
+                return None
+            # What the original has there is the rest of this part's to cover: another that lies close by hides
+            # that it is bare. A thin leaf, or most of a mat, is no leftover; one that lies on the rest is,
+            # wherever that has left the original.
+            rest = rest[shell[rest[:, 0]] == shell[foot]]
+            size = np.linalg.norm(np.ptp(points[np.union1d(inside, rest)], axis=0))
+            stays = TriangleTree(points, rest)
+            bare = np.minimum(*(stays.nearest(at).distances for at in (original.places(points[own]), points[own]))).max()
+            return None if bare > (1.0 if limit is None else limit) / 100 * size else (bit, foot, own)
+
+        merges, near, gone = [], 1e-6 * original.size, set()
+        for number in sorted(left):
+            hangs = flap(number) if number not in gone else None
+            if hangs and hangs[1] not in {goes for _stays, goes in merges}:
+                bit, foot, own = hangs
+                merges += [(foot, end) for end in own]
+                gone |= bit
+                continue
+            for k in range(3):
+                u, v = int(rows[number][k - 1]), int(rows[number][k])
+                other = beside.get((v, u))
+                if other is None or gone & {number, other}:
+                    continue
+                if np.linalg.norm(points[u] - points[v]) > near:
+                    continue
+                # Joined once, by these two triangles alone, or merging them pinches the surface.
+                rings = [set(rows[(rows == end).any(axis=1)].reshape(-1).tolist()) - {u, v} for end in (u, v)]
+                if len(rings[0] & rings[1]) == 2 and not any({u, v} & set(pair) for pair in merges):
+                    merges.append((u, v))
+                    gone |= {number, other}
+        after = rows.copy()
+        for u, v in merges:
+            after[after == v] = u
+        after = np.delete(after, sorted(gone), axis=0)
+        if not (flips or merges) or len(faults(after)) >= len(first):
+            return none
+        if limit is not None and original.stray(points, after, limit=limit) > limit:
+            return none
+        return cls.Mends(flips, merges)
+
+    class Part(NamedTuple):
+        """A part of a reduction to be made again on its own (:meth:`failing_parts`)."""
+
+        #: Its triangles in the source.
+        source: List[int]
+        #: The reduction's triangles left of it; none where it kept nothing.
+        reduced: List[int]
+        #: What it is made again within (``ShapeCheck.strain``): percents of
+        #: the part's own size and silhouette.
+        limits: "ShapeLimits"
+        #: The same for every part of one form and one set of limits, whatever its size: what a search
+        #: found for one serves the next.
+        like: Hashable
+
+    @classmethod
+    def failing_parts(
         cls,
         source: Tuple[Any, Any],
         reduced: Tuple[Any, Any],
         nearest: Optional[Callable[[Any, str, Optional[Sequence[int]]], Tuple[Any, Any]]] = None,
         *,
-        deviation: Optional[float],
+        deviation: Optional[float] = None,
+        part_deviation: Optional[float] = None,
+        thinning: Optional[float] = None,
         samples: int = DEVIATION_SAMPLES,
-    ) -> List[Tuple[List[int], List[int]]]:
-        """The large parts of *reduced* that stray past its max deviation of
-        their OWN size: each for a host to make again on its own
-        (:meth:`lightest`), in place of what the reduction kept of it.
+    ) -> List["MeshReduction.Part"]:
+        """The parts of *reduced* that no longer hold their OWN form: each
+        for a host to make again alone (:meth:`lightest`), as light as it can
+        be, in place of what the reduction kept of it.
 
-        A reduction weighs a whole mesh at once, and a reduction's max deviation
-        is read of the whole mesh (:meth:`deviation`): a part of few
-        triangles can lose its outline for the count a hundred bolts kept,
-        and the surface of another part close behind it vouches for the
-        points it lost. So each part over :attr:`PART_SIZE` percent of the
-        mesh's size is held to the same limit against its own form
-        (:meth:`_read_parts`); a smaller one is :meth:`broken_parts`'.
+        A reduction weighs a whole mesh at once, and its max deviation is read
+        of the whole mesh (``ShapeCheck.stray``): a pipe's collar a hundredth
+        of the mesh long is worth nothing to either, and is squashed flat
+        for the count a hundred others kept. Alone it stands at a dozen
+        triangles. So each part (a shell of the source of its own) is read by itself
+        (:meth:`_read_parts`), and fails where
+
+        - it lost more than *thinning* of its silhouette, whatever its size
+          (``SurfaceParts.silhouettes``);
+        - it is a large one (over :attr:`PART_SIZE` percent of the mesh's
+          size) and strays past *deviation* of its own size;
+        - it is a small one, *thinning* is stated, and it strays past
+          *part_deviation* of its own size. With no *thinning* such a part is
+          :meth:`broken_parts`' to leave out.
+
         Measured on a production assembly's reduction of 1,000 triangles: its
         cab had lost its window frames, 9 percent of the mesh from where
         they stood, and the reduction read 3.
@@ -828,27 +1071,101 @@ class MeshReduction(HelpMixin):
             nearest: A host's search, as :meth:`broken_parts` takes it (no
                 trial is asked: *without* is always ``None``).
             deviation: The reduction's max deviation, here a percent of each
-                PART's size. ``None``: the reduction is held to none, and no
-                part is named.
+                large PART's size; ``None`` where it is held to none.
+            part_deviation: How far a small part may stray, in percent of its
+                own size; ``None``: it is judged by its silhouette alone, and
+                made again within :attr:`PART_LIMIT`, or as much more or less as
+                *thinning* is than :attr:`PART_THINNING`.
+            thinning: How much of its silhouette a part may lose, in percent
+                of it (:meth:`check_part_thinning`); ``None``: none is read.
             samples: Points spread over each surface, besides
                 :attr:`PART_SAMPLES` triangles of every part.
 
         Returns:
-            Each part as ``(its triangles in lod0, the reduction's triangles
-            left of it)``, in the source's order; the second is empty for a part
-            the reduction kept nothing of. None for a mesh of one part (the
-            reduction's own limit is that part's).
+            The parts, in the source's order. A mesh of one part is held to
+            *thinning* alone: its own max deviation is the reduction's.
         """
         import numpy as np
 
-        if deviation is None:
+        from pythontk.geo_utils.shape_check import ShapeLimits
+        from pythontk.geo_utils.surface_parts import SurfaceParts
+
+        if deviation is None and thinning is None:
             return []
-        read = cls._read_parts(source, reduced, nearest, samples)
+        read = cls._read_parts(source, reduced, nearest, samples, least=2 if thinning is None else 1)
         if read is None:
             return []
-        strained = (read.size > cls.PART_SIZE * read.diagonal / 100.0) & (read.share > float(deviation))
-        found = [
-            (np.flatnonzero(read.part0 == part).tolist(), np.flatnonzero(read.part1 == part).tolist())
-            for part in np.flatnonzero(strained)
-        ]
-        return sorted(found, key=lambda pair: pair[0][0])
+        large = read.size > cls.PART_SIZE * read.diagonal / 100.0
+        failing = np.zeros(read.parts, dtype=bool)
+        if deviation is not None and read.parts > 1:
+            failing |= large & (read.share > float(deviation))
+        corners = read.points0[read.rows0]
+        if thinning is not None:
+            before = SurfaceParts.silhouettes(corners, read.part0, read.parts)
+            after = SurfaceParts.silhouettes(read.points1[read.rows1], read.part1, read.parts)
+            failing |= after < before * (1.0 - float(thinning) / 100.0)
+            if part_deviation is not None:
+                failing |= ~large & read.left & (read.share > float(part_deviation))
+        found = []
+        for part in np.flatnonzero(failing):
+            own = np.flatnonzero(read.part0 == part)
+            share = 100.0 * read.size[part] / read.diagonal
+            strays, _thinned = cls.part_limits(share, deviation, part_deviation, thinning)
+            limits = ShapeLimits(*[None] * len(ShapeLimits._fields))._replace(stray=strays, thinned=thinning)
+            like = (limits, len(own), SurfaceParts.form(corners[own]))
+            rest = np.flatnonzero(read.part1 == part).tolist()
+            found.append(cls.Part(own.tolist(), rest, limits, like))
+        return sorted(found, key=lambda each: each.source[0])
+
+    @classmethod
+    def remade(
+        cls,
+        part: "MeshReduction.Part",
+        shape: Any,
+        whole: int,
+        make: Callable[[int, Callable[[Any], float]], Any],
+        read: Callable[[Any], Tuple[Any, Any]],
+        discard: Callable[[Any], Any],
+        *,
+        tried: Optional[Dict[Any, list]] = None,
+    ) -> Any:
+        """One failing part made again alone, by the fewest triangles that hold its own limits.
+
+        Parameters:
+            part: The part, of :meth:`failing_parts`.
+            shape: Its form in the source, as a ``ShapeCheck``.
+            whole: That form's triangles.
+            make: ``make(count, strain)``: it reduced to about *count*.
+                ``strain(made)`` is how much of its limits one takes up, 1 at
+                them, for a host that chooses among reducers.
+            read: ``read(made)``: its ``(points, triangles)``.
+            discard: ``discard(made)``: remove a trial that is not kept.
+            tried: What was found for each form of part so far, by
+                ``Part.like``, and added to.
+
+        Returns:
+            The part made again; ``None``: nothing lighter holds, it stands whole.
+        """
+        tried = {} if tried is None else tried
+        taken: Dict[Any, Tuple[int, float]] = {}
+
+        def strain(made):
+            points, rows = read(made)
+            taken[made] = len(rows), shape.strain(points, rows, limits=part.limits)
+            return taken[made][1]
+
+        def measure(made):
+            if made not in taken:
+                strain(made)
+            return taken[made]
+
+        trials = tried.setdefault(part.like, [])
+        return cls.lightest(0, whole, 1.0, lambda ask: make(ask, strain), measure, discard, trials)[0]
+
+    @classmethod
+    @Deprecation.symbol("MeshReduction.failing_parts", remove_in="0.34.0", since="2026-12-24")
+    def strained_parts(cls, source, reduced, nearest=None, *, deviation, samples: int = DEVIATION_SAMPLES):
+        """:meth:`failing_parts` for the large parts alone, each as ``(its
+        triangles in the source, the reduction's left of it)``."""
+        found = cls.failing_parts(source, reduced, nearest, deviation=deviation, samples=samples)
+        return [(part.source, part.reduced) for part in found]

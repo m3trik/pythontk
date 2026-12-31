@@ -1,7 +1,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://opensource.org/licenses/MIT)
 [![PyPI](https://img.shields.io/pypi/v/pythontk.svg)](https://pypi.org/project/pythontk/)
 [![Python](https://img.shields.io/badge/Python-3.9+-blue.svg)](https://www.python.org/)
-[![Tests](https://img.shields.io/badge/Tests-11468%20passed%2C%201%20failed-orange.svg)](../tests/)
+[![Tests](https://img.shields.io/badge/Tests-12670%20passed-brightgreen.svg)](../tests/)
 ![Platform](https://img.shields.io/badge/Platform-Windows%2C%20Linux-lightgrey.svg)
 
 # pythontk
@@ -29,14 +29,15 @@ A package root imports each module only on first use and tells old code where a 
 | `audio_utils` | FFmpeg conversion, WAV compositing, silence trimming, waveforms, and [narration](https://github.com/m3trik/pythontk/blob/main/docs/reference/narration.md): lines `Narrator` voices on this machine |
 | `core_utils` | What the rest runs on: operations and their MCP server, `AppLauncher` and `HandoffBridge`, presets, `DocAudit`, the public-API reader, logging, lazy imports, and the engines |
 | `file_utils` | `MeshConvert` (FBX, glTF, USD), `CadImport` and `UsdAsset` (STEP, IGES), `MeshOps` (repair, decimation, LODs), USDZ, UV unwrapping, project workspaces |
-| `geo_utils` | Polylines, point clouds, rail surfaces, cloth drape, UV packing and transfer, ground shadows, probe and camera placement, a rig proposed from a prop's parts |
-| `img_utils` | Channel packing, atlases, KTX2, exposure equalizing, near-duplicate curation, background masks |
+| `geo_utils` | Polylines, point clouds, rail surfaces, cloth drape, UVs, ground shadows, probe and camera placement, quad straightening, mesh checks, rig proposals |
+| `img_utils` | Channel packing, atlases, KTX2, picture comparison, exposure equalizing, near-duplicate curation, background masks |
 | `iter_utils` | Flatten, dedupe, wildcard include and exclude filters, integer runs collapsed |
-| `math_utils` | Vectors, quaternions, key curves, easing, noise, morph weights, safe expressions |
+| `math_utils` | Vectors, quaternions, key curves, easing, noise, morphs and their weights, safe expressions |
 | `net_utils` | SSH, credentials, a JSON-RPC pair for driving a running app, URL reads (a shared Google Sheet as CSV), the [live WebXR preview](https://github.com/m3trik/pythontk/blob/main/docs/reference/webxr_preview.md) |
 | `str_utils` | Batch rename, fuzzy matching, hotkey parsing, reports, tooltips |
+| `testing` | Tries tools over awkward scenes |
 | `vid_utils` | Frame rates, compression, sharpest-frame extraction, image-sequence encoding |
-| `core_utils/engines/instancing` | Repeated assemblies found among separated parts, and how to instance each |
+| `core_utils/engines/instancing` | Meshes of one geometry made instances, repeated assemblies among them |
 | `core_utils/engines/key_stash` | Keyframe clips parked outside the working animation until retrieved |
 | `core_utils/engines/lighting` | Light layers mixed and predicted, [look match](https://github.com/m3trik/pythontk/blob/main/docs/reference/look_match.md) to a reference image, lights in UsdLux terms |
 | `core_utils/engines/rig_graph` | Rig intent: a rig planned onto a target, each loss reported, the result measured against the source |

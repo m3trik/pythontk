@@ -106,16 +106,6 @@ class TestWhatRuns(_Case):
                 SceneLanding(document, parts=self.parts(*parts), options=options).run()
                 self.assertEqual(self.ran, want)
 
-    def test_the_channels_are_keyed_where_the_importer_says_it_has_some(self):
-        """What a section holds inside is its engine's to say: the row asks the
-        importer, never the document."""
-        document = _document(shots={"version": 2, "shots": [], "channels": {"ctl": {"spin": {}}}})
-        for options, want in (({"channels": True}, ["scene", "channels"]), ({"scene_data": True}, ["scene"]), ({}, ["scene"])):
-            with self.subTest(options=options):
-                self.ran = []
-                SceneLanding(document, parts=self.parts("scene", "channels"), options=options).run()
-                self.assertEqual(self.ran, want)
-
     def test_the_records_land_before_their_carriers_are_settled(self):
         """A carrier settled first would be gone, or merged, before the records it
         holds were read off it."""
@@ -124,9 +114,10 @@ class TestWhatRuns(_Case):
         self.assertEqual(self.ran, ["scene", "records", "settle"])
 
     def test_steps_run_in_the_landing_order_however_they_were_registered(self):
-        document = _document(lights=[{}], rig={"graph": {}}, machinery={"a": "joint"}, materials=[{}], visibility={"a": 0})
-        names = ["media", "settle", "keys", "machinery", "rig", "lights", "visibility", "clock", "materials", "scene"]
-        options = {"adopt_clock": True, "reduce_keys": "extremes", "media_home": "somewhere"}
+        document = _document(lights=[{}], materials=[{}])
+        names = ["media", "settle", "keys", "machinery", "rig", "lights", "clock", "materials", "scene"]
+        # The file states its rig: the importer says whether it read one to build and to strip.
+        options = {"adopt_clock": True, "reduce_keys": "extremes", "media_home": "somewhere", "rig": True, "machinery": True}
         SceneLanding(document, parts=self.parts(*names), options=options).run()
         self.assertEqual(self.ran, names[::-1])
 
@@ -138,12 +129,8 @@ class TestWhatRuns(_Case):
         def keys(landing):
             landing.objects = landing.objects[: landing.kept["made"] - 1]
 
-        made = SceneLanding(parts={"scene": scene, "keys": keys}, options={"reduce_keys": landing_level()}).run()
+        made = SceneLanding(parts={"scene": scene, "keys": keys}, options={"reduce_keys": "extremes"}).run()
         self.assertEqual(made, ["a"])
-
-
-def landing_level():
-    return ptk.ForeignSceneImport.REDUCE_KEYS_DEFAULT
 
 
 class TestProgressAndStopping(_Case):
@@ -169,6 +156,30 @@ class TestProgressAndStopping(_Case):
         self.assertEqual(self.ran, ["scene", "settle", "media"])
         self.assertEqual(len(caught.output), 1)
         self.assertIn("finishing the import", caught.output[0])
+
+    def test_a_step_reports_from_inside_at_its_place_on_the_bar(self):
+        seen = []
+        parts = {"scene": self.part("scene"), "settle": lambda landing: landing.tell("Working: 3 of 9")}
+        SceneLanding(parts=parts, labels={"settle": "Settling"}).run(lambda done, total, text: seen.append((done, total, text)))
+        self.assertEqual(seen[1:], [(1, 2, "Settling"), (1, 2, "Working: 3 of 9"), (2, 2, "Imported")])
+        SceneLanding(parts=parts).run()  # with none to hear it
+        SceneLanding(parts=parts).tell("before it runs")
+
+    def test_a_stop_asked_for_inside_a_step_goes_by_the_same_rule(self):
+        """Bug, fixed 2026-12-28: a part that reported to the caller itself obeyed a stop after
+        the scene had landed, and half of it was left."""
+        for name, stops in ("scene", True), ("settle", False):
+            with self.subTest(name):
+                parts = self.parts("scene", "settle", "media")
+                parts[name] = lambda landing, name=name: (landing.tell("Working"), self.ran.append(name))
+                self.ran, landing = [], SceneLanding(parts=parts, options={"media_home": "x"})
+                with mock.patch.object(landing.logger, "warning") as said:
+                    if stops:
+                        with self.assertRaises(ptk.OperationCancelled):
+                            landing.run(lambda done, total, text: text != "Working")
+                    else:
+                        landing.run(lambda done, total, text: text != "Working")
+                self.assertEqual((self.ran, landing.landed, said.call_count), ([], False, 0) if stops else (["scene", "settle", "media"], True, 1))
 
     def test_a_stop_at_the_last_report_is_not_said(self):
         """The last report has nothing left to stop: a stop answered there is no

@@ -2,46 +2,23 @@
 # coding=utf-8
 """Tests for ``MeshReduction``: a mesh made lighter and held to its shape.
 
-What is asked of a reduction (a target, a max deviation), how far one strays
-(the farthest any point of either surface lies from the other, as a percent
-of the source's size), the search for the lightest that holds, and the parts
-of a combined mesh read against their own form.
+What is asked of a reduction (a target, a max deviation), the search for the
+lightest that holds, and the parts of a combined mesh read against their own
+form. How far one strays is ``ShapeCheck``'s (``test_shape_check.py``).
 """
 
-import math
 import unittest
 
+import numpy as np
+
 from pythontk.file_utils.mesh_reduction import MeshReduction
+from pythontk.geo_utils.shape_check import ShapeCheck, ShapeLimits
 
 
-class DeviationTest(unittest.TestCase):
-    """``deviation``: how far a level strays from LOD0, from the distances a
-    host measured between the two surfaces, as a percent of LOD0's size."""
-
-    BOX = ((0.0, 0.0, 0.0), (30.0, 40.0, 0.0))  # a diagonal of 50
-
-    def test_it_is_the_far_end_of_the_distances_as_a_percent_of_lod0s_diagonal(self):
-        self.assertAlmostEqual(MeshReduction.deviation([0.0, 0.5, 1.0], [0.0, 0.25], self.BOX), 2.0)
-        self.assertAlmostEqual(MeshReduction.deviation([0.0], [0.0, 2.5], self.BOX), 5.0, msg="either way counts")
-
-    def test_the_farthest_point_sets_it_however_few_lie_that_far(self):
-        """A pillar or a rail is little of a surface and all of its outline:
-        the few points on one that a level lost are the shape it broke."""
-        self.assertAlmostEqual(MeshReduction.deviation([0.1] * 199 + [20.0], [0.0], self.BOX), 40.0)
-        self.assertAlmostEqual(MeshReduction.deviation([0.0], [0.1] * 4999 + [20.0], self.BOX), 40.0)
-
-    def test_an_unknown_or_flat_box_is_not_measured(self):
-        self.assertIsNone(MeshReduction.deviation([1.0], [1.0], None))
-        self.assertIsNone(MeshReduction.deviation([1.0], [1.0], ((0, 0, 0), (0, 0, 0))))
-
-    def test_a_surface_with_nothing_to_measure_holds_no_shape(self):
-        """A level reduced to no area gives no point to measure from, and one
-        blown up gives distances that are no numbers: neither is LOD0's
-        shape, however the other way reads."""
-        self.assertEqual(MeshReduction.deviation([], [0.1], self.BOX), math.inf)
-        self.assertEqual(MeshReduction.deviation([0.1], [], self.BOX), math.inf)
-        self.assertEqual(MeshReduction.deviation([0.1, float("nan")], [0.1], self.BOX), math.inf)
-        self.assertEqual(MeshReduction.deviation([0.1], [0.1] * 500 + [math.inf], self.BOX), math.inf)
+class ShapeLimitTest(unittest.TestCase):
+    def test_a_reduction_and_a_shape_check_hold_to_the_same_limit(self):
+        """Stated in both, since the check loads numpy and a panel that offers the limit need not."""
+        self.assertEqual(MeshReduction.SHAPE_LIMIT, ShapeLimits().stray)
 
 
 def _box(center, half):
@@ -200,7 +177,7 @@ class BrokenPartsTest(unittest.TestCase):
     def test_a_part_over_a_tenth_of_the_mesh_stays(self):
         """A rail half the body's length lies on it, left a sliver at one
         end: a part that size is no clutter to clear, whatever is left of
-        it (it is made again instead, ``strained_parts``). A rail a third as
+        it (it is made again instead, ``failing_parts``). A rail a third as
         long goes."""
         rail = _box((0, 10.5, 0), (5, 0.5, 0.5))
         sliver = ([(-5, 10, 0), (-4, 10, 0), (-4.5, 11, 0.05)], [(0, 1, 2)])
@@ -253,7 +230,8 @@ class BrokenPartsTest(unittest.TestCase):
 
     def test_a_host_search_is_asked_in_place_of_every_triangle(self):
         """The search is the host's: asked for the level's points against
-        LOD0, for LOD0's against the level, and for the trial without the
+        LOD0, for LOD0's against the level, for the level's corners against
+        LOD0 (whose remains each shell is), and for the trial without the
         broken part."""
         from pythontk.math_utils._math_utils import MathUtils
 
@@ -271,12 +249,12 @@ class BrokenPartsTest(unittest.TestCase):
             return distances, hits
 
         self.assertEqual(MeshReduction.broken_parts(self.LOD0, level, nearest, deviation=10.0), ([12], 1))
-        self.assertEqual(asked, [("source", None), ("reduced", None), ("reduced", [12])])
+        self.assertEqual(asked, [("source", None), ("reduced", None), ("source", None), ("reduced", [12])])
 
 
-class StrainedPartsTest(unittest.TestCase):
-    """``strained_parts``: the large parts of a combined mesh that stray past
-    the level's max deviation of their OWN size. A body twenty units across
+class FailingPartsTest(unittest.TestCase):
+    """``failing_parts``: the parts of a combined mesh that no longer hold their OWN form. The
+    large ones first, held to the level's max deviation of their own size. A body twenty units across
     carries a rail ten long: over a tenth of the mesh, so never left out
     (``broken_parts``), and made again on its own instead."""
 
@@ -291,38 +269,42 @@ class StrainedPartsTest(unittest.TestCase):
         points, triangles = _box((0, 10.5, 0), (5, 0.5, 0.5))
         return [(x, y + (lift if x > 0 else 0.0), z) for x, y, z in points], triangles
 
+    @staticmethod
+    def failing(source, reduced, **limits):
+        """Each part as its triangles in the source and what the level kept of it."""
+        return [(part.source, part.reduced) for part in MeshReduction.failing_parts(source, reduced, **limits)]
+
     def test_a_large_part_past_the_limit_of_its_own_size_is_named(self):
         """One end lifted 1: a tenth of the rail's size, and under 3 percent
         of the mesh's. Named with its triangles in LOD0 and in the level."""
         level = _join(self.BODY, self._bent(1.0))
-        self.assertEqual(MeshReduction.strained_parts(self.LOD0, level, deviation=2.0), [(self.RAILS, self.RAILS)])
-        self.assertEqual(MeshReduction.strained_parts(self.LOD0, level, deviation=20.0), [])
+        self.assertEqual(self.failing(self.LOD0, level, deviation=2.0), [(self.RAILS, self.RAILS)])
+        self.assertEqual(self.failing(self.LOD0, level, deviation=20.0), [])
 
     def test_a_part_is_read_against_its_own_remains_not_a_neighbors(self):
         """Half the rail is gone, and the body lies right under where it
         was: the missing half's points stand half a unit from the BODY, and
         five from what is left of the rail."""
         level = _join(self.BODY, _box((-2.5, 10.5, 0), (2.5, 0.5, 0.5)))
-        self.assertEqual(MeshReduction.strained_parts(self.LOD0, level, deviation=20.0), [(self.RAILS, self.RAILS)])
+        self.assertEqual(self.failing(self.LOD0, level, deviation=20.0), [(self.RAILS, self.RAILS)])
 
     def test_a_large_part_with_nothing_left_is_named_with_no_triangles_of_the_level(self):
         """A mast twenty tall stands on the body, and the level kept the body
         alone: the mast's points stand up to twenty from it."""
         lod0 = _join(self.BODY, _box((0, 20, 0), (0.5, 10, 0.5)))
-        self.assertEqual(MeshReduction.strained_parts(lod0, self.BODY, deviation=2.0), [(self.RAILS, [])])
+        self.assertEqual(self.failing(lod0, self.BODY, deviation=2.0), [(self.RAILS, [])])
 
     def test_a_small_part_is_not_held_this_way(self):
-        """A knob two across is under a tenth of the mesh: left out when it
-        breaks, never made again."""
+        """A knob two across is under a tenth of the mesh: its deviation is ``part_deviation``'s."""
         lod0, level = _join(self.BODY, _box((0, 11, 0), 1)), _join(self.BODY, _box((0.5, 11, 0), 1))
-        self.assertEqual(MeshReduction.strained_parts(lod0, level, deviation=2.0), [])
+        self.assertEqual(self.failing(lod0, level, deviation=2.0), [])
 
     def test_a_part_that_holds_its_shape_is_not_named(self):
-        self.assertEqual(MeshReduction.strained_parts(self.LOD0, self.LOD0, deviation=2.0), [])
+        self.assertEqual(self.failing(self.LOD0, self.LOD0, deviation=2.0), [])
 
     def test_a_mesh_of_one_part_or_a_level_held_to_no_limit_has_none(self):
-        self.assertEqual(MeshReduction.strained_parts(self.RAIL, self._bent(1.0), deviation=2.0), [])
-        self.assertEqual(MeshReduction.strained_parts(self.LOD0, _join(self.BODY, self._bent(1.0)), deviation=None), [])
+        self.assertEqual(self.failing(self.RAIL, self._bent(1.0), deviation=2.0), [])
+        self.assertEqual(self.failing(self.LOD0, _join(self.BODY, self._bent(1.0)), deviation=None), [])
 
     def test_the_parts_come_in_lod0s_order(self):
         """Two rails, both bent: each with its own triangles."""
@@ -332,8 +314,113 @@ class StrainedPartsTest(unittest.TestCase):
         level = _join(self.BODY, bent, ([(x, y, z + 5) for x, y, z in bent[0]], bent[1]))
         later = list(range(24, 36))
         self.assertEqual(
-            MeshReduction.strained_parts(lod0, level, deviation=2.0), [(self.RAILS, self.RAILS), (later, later)]
+            self.failing(lod0, level, deviation=2.0), [(self.RAILS, self.RAILS), (later, later)]
         )
+
+    def test_the_name_it_had_still_answers_for_the_large_parts(self):
+        level = _join(self.BODY, self._bent(1.0))
+        with self.assertWarns(DeprecationWarning):
+            named = MeshReduction.strained_parts(self.LOD0, level, deviation=2.0)
+        self.assertEqual(named, [(self.RAILS, self.RAILS)])
+
+
+class RemadePartsTest(unittest.TestCase):
+    """``remade``: a failing part made again alone, by the fewest triangles that hold its own limits."""
+
+    def ask(self, share, tried=None):
+        """A box three long, a trial of *n* triangles short of it by ``share(n)``: the count found."""
+        whole, limits = _box((0, 0, 0), (1.5, 0.5, 0.5)), ShapeLimits(*[None] * len(ShapeLimits._fields))
+        self.made, self.gone, self.asked = {}, [], []
+
+        def make(count, strain):
+            points, rows = _box((0, 0, 0), (1.5 * (1 - share(count)), 0.5, 0.5))
+            self.asked.append(count)
+            self.made[len(self.made)] = np.asarray(points), np.asarray(rows * max(1, count // 12))
+            return len(self.made) - 1
+
+        part = MeshReduction.Part([], [], limits._replace(stray=5.0), "box")
+        found = MeshReduction.remade(
+            part, ShapeCheck(*whole), 480, make, self.made.get, self.gone.append, tried=tried
+        )
+        self.assertEqual(len(self.gone), len(self.made) - (found is not None), "every trial not kept is discarded")
+        return None if found is None else len(self.made[found][1])
+
+    def test_it_is_made_as_light_as_its_limits_allow(self):
+        count = self.ask(lambda n: 0.0 if n >= 120 else 0.3)
+        self.assertTrue(108 <= count <= 132, count)
+
+    def test_nothing_lighter_holds_and_it_stands_whole(self):
+        self.assertIsNone(self.ask(lambda n: 0.3))
+
+    def test_what_one_search_found_serves_the_next_of_its_form(self):
+        tried = {}
+        first = self.ask(lambda n: 0.0 if n >= 120 else 0.3, tried)
+        self.assertGreater(len(self.asked), 2)
+        self.assertEqual(self.ask(lambda n: 0.0 if n >= 120 else 0.3, tried), first)
+        self.assertEqual(len(self.asked), 1)
+
+
+class ThinnedPartsTest(unittest.TestCase):
+    """``failing_parts(thinning=)``: a part of any size that lost too much of its silhouette, for a host to make again
+    alone. A plate forty across carries pins two long: a twentieth of the mesh, worth nothing to its deviation."""
+
+    PLATE = _box((0, 0, 0), (20, 0.5, 20))
+    PINS = [_box((x, 1.5, 0), (0.2, 1, 0.2)) for x in (-10, 0, 10)]
+    LOD0 = _join(PLATE, *PINS)
+    ROWS = [list(range(12 * k, 12 * k + 12)) for k in range(1, 4)]
+
+    def level(self, *pins):
+        return _join(self.PLATE, *pins)
+
+    def test_a_pin_squashed_to_a_line_strays_nothing_of_the_mesh_and_is_named(self):
+        line = _box((0, 1.5, 0), (0.004, 1, 0.004))
+        level = self.level(self.PINS[0], line, self.PINS[2])
+        self.assertLess(ShapeCheck(*self.LOD0).stray(*level), 1.0)
+        self.assertEqual(MeshReduction.failing_parts(self.LOD0, level, deviation=2.0), [])
+        (part,) = MeshReduction.failing_parts(self.LOD0, level, deviation=2.0, thinning=25)
+        self.assertEqual((part.source, part.reduced), (self.ROWS[1], self.ROWS[1]))
+        self.assertEqual((part.limits.stray, part.limits.thinned), (MeshReduction.PART_LIMIT, 25))
+
+    def test_a_pin_that_is_gone_is_named_with_nothing_left(self):
+        found = MeshReduction.failing_parts(self.LOD0, self.level(self.PINS[0], self.PINS[2]), thinning=25)
+        self.assertEqual([(part.source, part.reduced) for part in found], [(self.ROWS[1], [])])
+
+    def test_a_pin_a_little_thinner_holds(self):
+        level = self.level(self.PINS[0], _box((0, 1.5, 0), (0.17, 1, 0.17)), self.PINS[2])
+        self.assertEqual(MeshReduction.failing_parts(self.LOD0, level, thinning=25), [])
+        self.assertEqual(len(MeshReduction.failing_parts(self.LOD0, level, thinning=5)), 1)
+
+    def test_a_small_part_moved_aside_is_named_where_a_part_deviation_is_stated(self):
+        """It is as large to see as it was, and stands elsewhere: its silhouette alone does not tell."""
+        aside = _box((0.5, 1.5, 0), (0.2, 1, 0.2))
+        level = self.level(self.PINS[0], aside, self.PINS[2])
+        self.assertEqual(MeshReduction.failing_parts(self.LOD0, level, thinning=25), [])
+        (part,) = MeshReduction.failing_parts(self.LOD0, level, thinning=25, part_deviation=6)
+        self.assertEqual((part.source, part.limits.stray), (self.ROWS[1], 6.0))
+        self.assertEqual(MeshReduction.failing_parts(self.LOD0, level, part_deviation=6), [], "left out, not made again")
+
+    def test_a_mesh_of_one_part_is_held_to_its_silhouette_too(self):
+        """A pipe that is a mesh of its own, drawn to a line, strays by its radius: under 2 percent of its length."""
+        pipe, line = _box((0, 0, 0), (20, 0.2, 0.2)), _box((0, 0, 0), (20, 0.002, 0.002))
+        self.assertLess(ShapeCheck(*pipe).stray(*line), 2.0)
+        (part,) = MeshReduction.failing_parts(pipe, line, deviation=2.0, thinning=25)
+        self.assertEqual((part.source, part.reduced), (list(range(12)), list(range(12))))
+
+    def test_parts_of_one_form_are_alike_whatever_their_place_and_size(self):
+        """What a search found for one pin serves the next, a larger one too; a cube is another form."""
+        larger, cube = _box((5, 2.5, 5), (0.4, 2, 0.4)), _box((-5, 1.0, 5), 0.5)
+        lod0 = _join(self.PLATE, *self.PINS, larger, cube)
+        *pins, last = [part.like for part in MeshReduction.failing_parts(lod0, self.PLATE, thinning=25)]
+        self.assertEqual(len(pins), 4)
+        self.assertEqual(len(set(pins)), 1)
+        self.assertNotIn(last, pins)
+
+    def test_a_thinning_is_a_percent_above_0_and_100_at_most(self):
+        self.assertEqual(MeshReduction.check_part_thinning("25"), 25.0)
+        self.assertIsNone(MeshReduction.check_part_thinning(None))
+        for wrong in (0, -1, 101, float("nan"), "wide"):
+            with self.assertRaises(ValueError, msg=wrong):
+                MeshReduction.check_part_thinning(wrong)
 
 
 class LightestTest(unittest.TestCase):
@@ -590,6 +677,185 @@ class ReduceTest(unittest.TestCase):
         self.assertEqual((fit.made, fit.outcome), (None, MeshReduction.NO_LIGHTER))
         self.assertEqual(reducer.made, [])
         self.assertEqual(said, ["pump: not reduced: its 400 triangles are no more than the 500 asked."])
+
+
+class DensePartTest(unittest.TestCase):
+    def test_a_dense_part_is_read_against_its_own_form_too(self):
+        """However many triangles it has: part of a panel sprang half a unit, 22 percent of its
+        size, past the panel behind it, which stands nearer to it than its own old place does."""
+
+        def panel(height, sprung=0.0, cells=(100, 80)):
+            x, y = np.meshgrid(np.linspace(0, 2, cells[0] + 1), np.linspace(0, 1, cells[1] + 1), indexing="ij")
+            points = np.c_[x.ravel(), y.ravel(), np.where(x > 1.2, height + sprung, height).ravel()]
+            corner = (np.arange(cells[0])[:, None] * (cells[1] + 1) + np.arange(cells[1])).ravel()
+            across = cells[1] + 1
+            return points, np.r_[np.c_[corner, corner + across, corner + across + 1], np.c_[corner, corner + across + 1, corner + 1]]
+
+        def both(front, back):
+            return np.r_[front[0], back[0]], np.r_[front[1], back[1] + len(front[0])]
+
+        source, reduced = both(panel(0), panel(0.1)), both(panel(0, sprung=0.5), panel(0.1))
+        failing = MeshReduction.failing_parts(source, reduced, deviation=20)
+        self.assertEqual([len(part.source) for part in failing], [16000])
+
+
+class MendsTest(unittest.TestCase):
+    """``MeshReduction.mends``: what a reducer leaves flat or folded."""
+
+    SQUARE = [(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0)]
+    #: The diagonal's own triangle (row 0), between the two that fill the square.
+    ROWS = [(0, 4, 2), (0, 2, 3), (0, 1, 4), (1, 2, 4)]
+
+    def setUp(self):
+        from pythontk import ShapeCheck
+
+        self.original = ShapeCheck(self.SQUARE, [(0, 1, 2), (0, 2, 3)])
+
+    def test_a_triangle_with_no_width_and_one_folded_over_are_flipped_away(self):
+        for middle in ((0.5, 0.5, 0), (0.45, 0.55, 0)):  # on the diagonal, and past it
+            points = [*self.SQUARE, middle]
+            self.assertEqual(len(self.original.compare(points, self.ROWS).issues), 1)
+            flips, merges = MeshReduction.mends(self.original, points, self.ROWS, limit=1)
+            self.assertEqual(([set(flip) for flip in flips], merges), ([{0, 2}], []), middle)
+
+    def test_a_sound_mesh_and_an_edge_that_is_not_free_are_left(self):
+        points = [*self.SQUARE, (0.5, 0.5, 0)]
+        asked = []
+        flips, merges = MeshReduction.mends(
+            self.original, points, self.ROWS, free=lambda *corners: asked.append(corners)
+        )
+        self.assertEqual((flips, merges), ([], []))
+        self.assertEqual([sorted(corners) for corners in asked], [[0, 2, 4]])
+        self.assertEqual(MeshReduction.mends(self.original, self.SQUARE, [(0, 1, 2), (0, 2, 3)]), ([], []))
+
+    def test_a_host_is_asked_only_of_triangles_it_has(self):
+        """One flip sets two slivers right: the second was asked of as the flip left it, and a host raised."""
+        from pythontk import ShapeCheck
+
+        original = ShapeCheck([(-2, -1, 5), (3, -1, 4), (0, 2, 5)], [(0, 1, 2)])
+        points = [(3.1, -2.3, 3.2), (2.6, -1.5, 4.1), (1.3, -0.9, 4.8), (2.1, -1.1, 4.5), (-0.9, 0.7, 5.1), (-0.2, 0.6, 5)]
+        rows = [(2, 0, 1), (2, 1, 4), (4, 1, 3), (4, 3, 5)]
+        asked = []
+        flips, _merges = MeshReduction.mends(
+            original, points, rows, free=lambda *corners: asked.append(set(corners)) or True
+        )
+        self.assertEqual([set(flip) for flip in flips], [{1, 4}])
+        self.assertEqual([corners for corners in asked if corners not in [set(row) for row in rows]], [])
+
+    def test_two_joined_vertices_in_one_place_are_merged(self):
+        points = [*self.SQUARE, (0.5, 0.5, 0), (0.5 + 1e-7, 0.5, 0)]  # as single precision leaves them
+        rows = [(0, 1, 4), (1, 5, 4), (1, 2, 5), (2, 3, 5), (3, 4, 5), (3, 0, 4)]
+        flips, merges = MeshReduction.mends(self.original, points, rows, limit=1)
+        self.assertEqual((flips, [set(pair) for pair in merges]), ([], [{4, 5}]))
+
+    def test_two_triangles_back_to_back_go(self):
+        """A flap: the vertex that is of these two alone is merged with one it is joined to."""
+        for tip in ((0.7, 0.3, 0), (0.6, 0.4, 0.2)):
+            rows = [(0, 1, 2), (0, 2, 3), (0, 2, 4), (2, 0, 4)]
+            flips, merges = MeshReduction.mends(self.original, [*self.SQUARE, tip], rows, limit=1)
+            self.assertEqual((flips, [pair[1] for pair in merges]), ([], [4]), tip)
+            self.assertIn(merges[0][0], (0, 2), "it is not the flap's own vertex that stays")
+
+    #: A closed bit about the vertices 4, 5 and 6 that hangs by the square's diagonal, 0 to 2.
+    POCKET = [(0, 1, 2), (0, 2, 3), (2, 0, 4), (6, 0, 2), (4, 5, 2), (4, 0, 5), (5, 0, 6), (5, 6, 2)]
+
+    def test_a_flat_pocket_that_hangs_by_one_edge_goes(self):
+        """Reducers leave one at the pole of a ball: folded over the faces beside it, its edge shared by four."""
+        points = [*self.SQUARE, (0.6, 0.4, 0), (0.6, 0.3, 0), (0.6, 0.35, 0)]
+        flips, merges = MeshReduction.mends(self.original, points, self.POCKET, limit=1)
+        self.assertEqual(flips, [])
+        self.assertEqual(sorted(goes for _stays, goes in merges), [4, 5, 6])
+        self.assertEqual({stays for stays, _goes in merges} - {0, 2}, set(), "its own vertices are what goes")
+        self.assertEqual(len({stays for stays, _goes in merges}), 1, "all to one end, or some of it stays")
+
+    def test_a_small_solid_that_hangs_by_one_edge_stays(self):
+        """It is a detail to be seen, not a leftover."""
+        points = [*self.SQUARE, (0.6, 0.4, 0.4), (0.9, 0.1, 0.2), (0.6, 0.4, -0.2)]
+        self.assertTrue(self.original.leaning(points, self.POCKET, 90.0), "the case asks nothing")
+        self.assertEqual(MeshReduction.mends(self.original, points, self.POCKET).merges, [])
+
+    def test_a_thin_leaf_that_hangs_by_one_edge_stays(self):
+        """It lies flat as a leftover does, its back nearer to its front, but nothing else covers its place."""
+        from pythontk import ShapeCheck
+
+        thin = [(0.51, 0.49, 1), (0.49, 0.51, 1)]
+        leaf = [(0, 2, 4), (2, 0, 5), (2, 5, 4), (0, 4, 5)]
+        original = ShapeCheck([*self.SQUARE, *thin], [(0, 1, 2), (0, 2, 3), *leaf])
+        points, rows = [*self.SQUARE, (0.55, 0.45, 1)], [(0, 1, 2), (0, 2, 3), (0, 2, 4), (2, 0, 4)]
+        self.assertTrue(original.leaning(points, rows, 90.0, play=0.0), "the case asks nothing")
+        self.assertEqual(MeshReduction.mends(original, points, rows).merges, [])
+
+    def test_of_two_leftovers_that_cover_one_place_one_stays(self):
+        """Bug: each was weighed with the other in place, both went, and the leaf they stood for with them."""
+        from pythontk import ShapeCheck
+
+        thin = [(0.51, 0.49, 1), (0.49, 0.51, 1)]
+        leaf = [(0, 2, 4), (2, 0, 5), (2, 5, 4), (0, 4, 5)]
+        original = ShapeCheck([*self.SQUARE, *thin], [(0, 1, 2), (0, 2, 3), *leaf])
+        points = [*self.SQUARE, (0.505, 0.495, 1), (0.495, 0.505, 1)]
+        rows = [(0, 1, 2), (0, 2, 3), (0, 2, 4), (2, 0, 4), (0, 2, 5), (2, 0, 5)]
+        self.assertEqual(len(MeshReduction.mends(original, points, rows).merges), 1)
+
+    def test_most_of_a_thin_part_over_another_is_no_leftover(self):
+        """Bug: a mat cut down to two closed bits that shared one edge lost the larger of them. A sheet lay a hair
+        under it, so nothing seemed to be uncovered, and the limit was the whole mesh's."""
+        from pythontk import ShapeCheck
+
+        sheet, under = [(-0.5, -0.5, 0), (4.5, -0.5, 0), (4.5, 2.5, 0), (-0.5, 2.5, 0)], [(0, 1, 2), (0, 2, 3)]
+        mat = [(x, y, z) for z in (0.02, 0.12) for y in (0, 2) for x in (0, 4)]
+        sides = [(0, 2, 3, 1), (4, 5, 7, 6), (0, 1, 5, 4), (2, 6, 7, 3), (0, 4, 6, 2), (1, 3, 7, 5)]
+        box = [(4 + a, 4 + b, 4 + c) for q in sides for a, b, c in (q[:3], (q[0], *q[2:]))]
+        original = ShapeCheck([*sheet, *mat], [*under, *box])
+        points = [*sheet, (1, 0, 0.12), (1, 2, 0.12), (0, 1, 0.02), (0, 1, 0.12), *((4, y, 0.1) for y in (0, 2, 0, 2))]
+        end = [(4, 5, 7), (5, 4, 6), (4, 7, 6), (5, 6, 7)]
+        rest = [(4, 10, 5), (10, 11, 5), (5, 9, 4), (9, 8, 4), (4, 8, 10), (8, 9, 11), (8, 11, 10), (9, 5, 11)]
+        self.assertLess(original.stray(points, [*under, *end], limit=3), 3, "the case asks nothing")
+        merges = MeshReduction.mends(original, points, [*under, *end, *rest], limit=3).merges
+        self.assertLess(len({goes for _stays, goes in merges} & {8, 9, 10, 11}), 3, merges)
+
+    def test_a_flap_on_a_corner_already_cut_goes(self):
+        """Bug: it lies flat on the cut, and was kept for the corner, which it covers no more than the cut does."""
+        from pythontk import ShapeCheck
+
+        corner = [(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0), (0, 0, 1), (1, 0, 1)]
+        original = ShapeCheck(corner, [(0, 2, 1), (0, 3, 2), (0, 1, 5), (0, 5, 4)])
+        points = [(0, 0.1, 0), (1, 0.1, 0), (1, 1, 0), (0, 1, 0), (0, 0, 1), (1, 0, 1), (0, 0, 0.1), (1, 0, 0.1), (0.5, 0.045, 0.055)]
+        rows = [(0, 2, 1), (0, 3, 2), (6, 7, 5), (6, 5, 4), (0, 1, 7), (0, 7, 6), (0, 7, 8), (7, 0, 8)]
+        self.assertEqual([goes for _stays, goes in MeshReduction.mends(original, points, rows).merges], [8])
+
+    def test_a_triangle_folded_over_on_a_thin_wall_is_flipped_away(self):
+        """The wall's other side is close by and faces its way, so it read as lying along that."""
+        from pythontk import ShapeCheck
+
+        wall = [*self.SQUARE, *((x, y, -0.02) for x, y, _z in self.SQUARE)]
+        back = [(4, 6, 5), (4, 7, 6)]
+        original = ShapeCheck(wall, [(0, 1, 2), (0, 2, 3), *back])
+        points = [*wall, (0.45, 0.55, 0)]
+        rows = [*(tuple(8 if corner == 4 else corner for corner in row) for row in self.ROWS), *back]
+        flips, merges = MeshReduction.mends(original, points, rows, limit=1)
+        self.assertEqual(([set(flip) for flip in flips], merges), ([{0, 2}], []))
+
+    def test_a_card_with_two_sides_keeps_both(self):
+        from pythontk import ShapeCheck
+
+        card = [(0, 1, 2), (0, 2, 3), (2, 1, 0), (3, 2, 0)]
+        self.assertEqual(MeshReduction.mends(ShapeCheck(self.SQUARE, card), self.SQUARE, card), ([], []))
+
+    def test_a_sliver_on_edge_along_a_border_is_flipped_flat(self):
+        """Three points in a row of a sheet's curved border, joined: it stands square to the sheet."""
+        from pythontk import ShapeCheck
+
+        points = [(0, 0, 0), (1, 0.1, 0), (2, 0, 0), (0, 0, 1), (1, 0.1, 1), (2, 0, 1)]
+        sheet = [(0, 3, 1), (1, 3, 4), (1, 4, 2), (2, 4, 5)]
+        reduced = [(0, 2, 1), (0, 4, 2), (0, 3, 4), (2, 4, 5)]
+        original = ShapeCheck(points, sheet)
+        self.assertEqual(original.leaning(points, reduced), [0])
+        flips, merges = MeshReduction.mends(original, points, reduced)
+        self.assertEqual(([set(flip) for flip in flips], merges), ([{0, 2}], []))
+        # The same triangle in a mesh made with it is a wall of its own, however thin.
+        walled = ShapeCheck(points, reduced)
+        self.assertEqual(walled.leaning(points, reduced), [])
+        self.assertEqual(MeshReduction.mends(walled, points, reduced), ([], []))
 
 
 if __name__ == "__main__":

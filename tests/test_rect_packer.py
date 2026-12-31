@@ -209,10 +209,10 @@ class TestFit(unittest.TestCase):
     def test_packs_hundreds_quickly(self):
         random.seed(2)
         extents = [(random.uniform(0.1, 5), random.uniform(0.1, 5)) for _ in range(400)]
-        start = time.perf_counter()
+        start = time.process_time()  # the work's own: a busy machine is no fault of it
         result = RectPacker.fit(extents, (2048, 2048), padding=8, align=4, min_size=4)
         self.assertIsNotNone(result)
-        self.assertLess(time.perf_counter() - start, 10.0)
+        self.assertLess(time.process_time() - start, 10.0)
 
 
 if __name__ == "__main__":

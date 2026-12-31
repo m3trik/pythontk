@@ -27,7 +27,7 @@ import dataclasses
 import json
 import logging
 from dataclasses import dataclass
-from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Tuple, Union
+from typing import Any, Callable, Dict, FrozenSet, Iterable, List, Mapping, Optional, Tuple, Union
 
 from pythontk.core_utils.engines.scene_export.scene_records import (
     _LIGHTMAP_TEXEL,
@@ -652,6 +652,8 @@ class HandoffRecord:
                         "A STEP 'scale' channel driving a node to zero is its "
                         "presence -- its keyed visibility, or its opacity at 0 "
                         "-- not authored scale: glTF has no visibility channel. "
+                        "A node the clip scales as well has it in that scale, "
+                        "at zero while the node is hidden. "
                         "KHR_animation_pointer channels on a material are its "
                         "opacity (baseColorFactor alpha: the material keeps its "
                         "authored alpha mode, blended only while its alpha is "
@@ -967,6 +969,22 @@ class HandoffRecord:
 
     #: Why the exporter's settings leave a part out, as ``left_out`` says it.
     EXCLUDED = "excluded by the exporter's settings"
+
+    #: Why a record the export could not state is left out, as ``left_out``
+    #: says it: the cause is the export log's, which may name a folder.
+    LOST = "could not be produced or written; the export's log says why"
+
+    @staticmethod
+    def restated_properties() -> FrozenSet[str]:
+        """The stamps on a node that a record states whole, in a host's own form: a
+        baked object's marker (its ``lightmaps`` entry) and an articulated rig's plan
+        (its ``articulation`` record). No reader of a delivery reads them, and neither
+        host's own import builds a working rig from the plan (measured 2026-12-09), so
+        every container leaves each out."""
+        from pythontk.core_utils.engines.scene_export.lightmap_record import LightmapRecord
+        from pythontk.geo_utils.articulation.plan import ArticulationPlan
+
+        return frozenset({LightmapRecord.MARKER, ArticulationPlan.DATA_ATTR})
 
     @classmethod
     def plain(cls, carrier: str, note: Mapping[str, Any], records: Iterable[str]) -> Dict[str, Any]:

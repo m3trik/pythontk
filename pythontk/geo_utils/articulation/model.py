@@ -82,6 +82,7 @@ from __future__ import annotations
 import math
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
+from pythontk.math_utils._math_utils import MathUtils
 from pythontk.math_utils.quaternion import Quaternion
 
 Vec = Tuple[float, float, float]
@@ -100,8 +101,9 @@ _ORIGIN: Vec = (0.0, 0.0, 0.0)
 
 
 class _ArticulationModelInternal:
-    """Vector helpers -- the part every port copies, beside the rotation
-    math it shares with every other reader (:class:`Quaternion`: ``(x, y, z,
+    """Vector helpers -- the part every port copies, beside the cross product
+    (:meth:`MathUtils.cross_product`) and the rotation math it shares with
+    every other reader (:class:`Quaternion`: ``(x, y, z,
     w)``, ``a (x) b`` applies ``b`` first, 3 x 3 row lists for COLUMN
     vectors, Maya's rotate orders)."""
 
@@ -120,14 +122,6 @@ class _ArticulationModelInternal:
     @staticmethod
     def _dot(a: Sequence[float], b: Sequence[float]) -> float:
         return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-
-    @staticmethod
-    def _cross(a: Sequence[float], b: Sequence[float]) -> Vec:
-        return (
-            a[1] * b[2] - a[2] * b[1],
-            a[2] * b[0] - a[0] * b[2],
-            a[0] * b[1] - a[1] * b[0],
-        )
 
     @staticmethod
     def _norm(a: Sequence[float]) -> float:
@@ -734,7 +728,7 @@ class ArticulationModel(_ArticulationModelInternal):
                 axis = [0.0, 0.0, 0.0]
                 axis[wanted] = 1.0
                 world_axis = Quaternion.rotate(frame, axis)
-                return self._cross(world_axis, self._sub(point, pivot))
+                return MathUtils.cross_product(world_axis, self._sub(point, pivot))
             frame = Quaternion.multiply(
                 frame, Quaternion.from_axis_angle(_AXIS[c], values.get("r" + c, 0.0))
             )
