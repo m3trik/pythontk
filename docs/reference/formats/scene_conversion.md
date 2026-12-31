@@ -847,6 +847,8 @@ What does not cross as it was, and what arrives. The log names each as it happen
   markers, empty collections, groups of properties, vertex groups nothing reads and unused material slots of Blender's**:
   left behind.
 - **A muted key on what an object draws or wears** (its data, its material) stays behind.
+- **A muted key of an animation layer** stays behind where another layer plays its channel, or its layer adds, is weighed
+  or is muted; the log names it.
 - **A curve with a modifier on it, or an easing of Blender's own, and what physics moves**: a key a frame.
 - **A Blender scene whose *Unit Scale* is not 1** returns at 1, that size on its objects; the log says so. A Maintain Volume, a Copy Scale with a power, a Limit Scale in World Space and
   a Stretch To of such a scene are baked on the way home; in Maya they play.
