@@ -8,8 +8,8 @@ import tempfile
 import unittest
 from unittest import mock
 
-from pythontk import AudioUtils, HandoffManifest, MaLanding, MaReading, MaText, RemotePaths, SceneRecords, Scope, ShotStore, ShotTransfer
-from pythontk.file_utils.ma_file.ma_records import MaRecords
+from pythontk import AudioUtils, HandoffManifest, MaLanding, MaReading, MaText, MaTextScene, RemotePaths, SceneRecords, Scope, ShotStore, ShotTransfer
+from pythontk.file_utils.ma_file.ma_records import MaRecords, _Shots
 
 
 class TestStatedRecords(unittest.TestCase):
@@ -126,6 +126,16 @@ class TestStatedRecords(unittest.TestCase):
             self.heard(("vo", "vo.wav", 1.0, 5.0), ("vo.001", "vo.wav", 10.0, 15.0), ("vo.002", "vo.wav", 12.0, 20.0)),
             [("vo", "vo.wav", 1.0, 5.0), ("vo", "vo.wav", 10.0, 15.0), ("vo_2", "vo.wav", 12.0, 20.0)],
         )
+
+    def test_a_sound_that_ends_at_the_first_frame_of_all_ends(self):
+        """Bug, fixed 2026-12-31: one that ended at frame 0 was taken for one of no end, so the next,
+        begun before that, was put on its track and cut there."""
+        for ends in (0.0, 1.0):
+            with self.subTest(ends=ends):
+                store = MaRecords.of(MaTextScene(MaText.new()), "a.ma")
+                shots = _Shots(store)
+                shots._tracks([{"file": "vo.wav", "name": "vo", "start": -20.0, "end": ends}, {"file": "vo.wav", "name": "vo", "start": -10.0, "end": 10.0}])
+                self.assertEqual([(clip["name"], clip["start"], clip["end"]) for clip in shots.sounds()], [("vo", -20.0, ends), ("vo_2", -10.0, 10.0)])
 
     def test_a_track_of_a_length_nobody_can_say_plays_to_its_end(self):
         """Bug: an mp3 that never stops was told to end where it starts, unless a copy of it

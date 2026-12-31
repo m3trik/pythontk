@@ -194,7 +194,14 @@ class MaWire(NamedTuple):
 class MaText:
     """The nodes a ``.ma`` holds, and how they are wired and hung."""
 
-    TOKEN = re.compile(r'"((?:[^"\\]|\\.)*)"|([^\s;]+)')
+    #: What a string holds, its escapes as they stand: a step for each of those, none for each letter.
+    WITHIN = r'[^"\\]*(?:\\.[^"\\]*)*'
+    TOKEN = re.compile(rf'"({WITHIN})"|([^\s;]+)')
+    _STRING = re.compile(WITHIN)
+    #: What starts a string, ends a statement, or is a comment, where no string is.
+    _MARK = re.compile(r'"|;|//[^\n]*')
+    #: A number that is none, as C++ on Windows spells it.
+    _NO_NUMBER = re.compile(r"([+-]?)(?:(1\.#INF)|1\.#(?:IND|QNAN|SNAN)|nan\((?:ind|snan)\))0*")
     ESCAPED = re.compile(r"\\.")
     STEP = re.compile(r"([A-Za-z_]\w*)(?:\[(-?\d+)(?::(\d+))?\])?")
     ESCAPES = {"n": "\n", "t": "\t", "r": "\r"}
@@ -253,6 +260,7 @@ class MaText:
         self._numbered: Dict[Tuple[str, bool, Optional[int]], int] = {}  # the last number `free_name` gave
         self.roots: List[int] = []
         self._named: Dict[str, List[int]] = {}
+        self._tails: Dict[str, Dict[int, Dict[str, Set[int]]]] = {}  # what `ends_at` worked out, by name
         self.units = {"linear": "cm", "angle": "deg", "time": "film"}
         #: Whether what it is told comes of an app that holds a number in single precision. A limit typed 0.24 is
         #: 0.23999999463558197 there, which leaves a switch that reads the slider at its end all but off.
@@ -260,6 +268,8 @@ class MaText:
         self.shown: Dict[str, str] = {}  # the units it opens in, where its numbers are in others (:attr:`worked`)
         self.file_info: Dict[str, str] = {}
         self.unread: Dict[str, int] = {}  # statements this reader has no use for
+        #: ``{a plug a statement names, which no node read has: the statement's verb}``; the statement is left out.
+        self.astray: Dict[str, str] = {}
         self.missing: List[str] = []  # files named and not there, not a ``.ma``, or being read
         #: ``{a reference's node: whether it is unloaded}``, as the first file to name it says.
         self.unloaded: Dict[str, bool] = {}
@@ -289,21 +299,70 @@ class MaText:
     # ---------------------------------------------------------------- the text
     @classmethod
     def statements(cls, lines: Iterable[str]) -> Iterator[str]:
-        """Each statement whole: one ends at a ``;`` that ends a line and stands in
-        no string."""
+        """Each statement whole, without its comments: one ends at a ``;`` that stands in no string."""
         held: List[str] = []
-        quotes = 0
+        inside = False  # a string
         for line in lines:
-            if not held and (line.startswith("//") or not line.strip()):
+            if '"' not in line and ";" not in line and (inside or "/" not in line):  # as millions of a mesh's
+                if held or line.strip():
+                    held.append(line)
                 continue
-            held.append(line)
-            if '"' in line:  # millions of a mesh's lines have neither
-                quotes += line.count('"') - (cls.ESCAPED.findall(line).count('\\"') if "\\" in line else 0)
-            if ";" in line and quotes % 2 == 0 and line.rstrip().endswith(";"):
-                yield "".join(held)
-                held, quotes = [], 0
+            quotes = line.count('"')
+            if inside and not quotes:
+                held.append(line)
+                continue
+            ends = line.find(";")
+            whole = ends < 0 or not line[ends + 1 :].strip()
+            if not inside and whole and quotes % 2 == 0 and "//" not in line and not (quotes and "\\" in line):  # as all but a few are
+                if held or line.strip(" \t\n;"):
+                    held.append(line)
+                if ends >= 0 and held:
+                    yield "".join(held)
+                    held = []
+                continue
+            start = at = 0
+            while True:
+                if inside:
+                    at = cls._STRING.match(line, at).end()
+                    if at >= len(line):
+                        break
+                    inside = line[at] != '"'  # else a backslash that ends the line
+                    at += 1
+                    continue
+                mark = cls._MARK.search(line, at)
+                if mark is None:
+                    break
+                at = mark.end()
+                if mark.group() == '"':
+                    inside = True
+                    continue
+                part = line[start : at if mark.group() == ";" else mark.start()]
+                if held or part.strip(" \t\n;"):
+                    held.append(part if held or not start else part.lstrip())
+                start = at
+                if mark.group() == ";" and held:
+                    rest = line[at:]
+                    yield "".join(held) + ("\n" if rest.strip() else rest)
+                    held = []
+            if held or line[start:].strip():
+                held.append(line[start:] if held or not start else line[start:].lstrip())
         if held:
             yield "".join(held)
+
+    @classmethod
+    def real(cls, text: Any) -> float:
+        """The number *text* is, one that is none (``-nan(ind)``, ``1.#INF``) too.
+
+        Raises:
+            ValueError: It is no word for a number.
+        """
+        try:
+            return float(text)
+        except ValueError:
+            said = cls._NO_NUMBER.fullmatch(text)
+            if said is None:
+                raise
+            return float(f"{said[1]}inf") if said[2] else math.nan
 
     @classmethod
     def tokens(cls, statement: str) -> List[Tuple[str, bool]]:
@@ -505,6 +564,7 @@ class MaText:
         self.touch(node)
         self.nodes[node.id] = node
         self._named.setdefault(name, []).append(node.id)
+        self._tails.pop(name, None)
         if parent is not None:
             node.parents.append(parent)
             self.nodes[parent].children.append(node.id)
@@ -551,6 +611,7 @@ class MaText:
         self.touch(node)
         self._named[node.name].remove(node.id)
         self._numbered.clear()
+        self._tails.clear()
         node.name = name
         self._named.setdefault(name, []).append(node.id)
 
@@ -580,6 +641,18 @@ class MaText:
                 if names[-len(parts) :] == parts and (not whole or len(names) == len(parts)):
                     out.append(way)
         return out
+
+    def ends_at(self, name: str, many: int) -> Dict[str, Set[int]]:
+        """``{the end of a path, *many* names long: the ids of the nodes it names}`` of each path down to a node called
+        *name*: :meth:`find`, for all of that name at once."""
+        held = self._tails.setdefault(name, {})
+        if many not in held:
+            held[many] = {}
+            for uid in self._named.get(name, ()):
+                for way in self.chains(uid):
+                    if len(way) >= many:
+                        held[many].setdefault("|".join(self.nodes[at].name for at in way[-many:]), set()).add(uid)
+        return held[many]
 
     def chains(self, uid: int) -> List[List[int]]:
         """Each way down to the node *uid*: one per instance."""
@@ -816,6 +889,7 @@ class MaText:
             self.roots.remove(uid)
         self._named[node.name].remove(uid)
         self._numbered.clear()
+        self._tails.clear()
         del self.nodes[uid]
 
     @property
@@ -841,6 +915,7 @@ class MaText:
         for beside in [self.nodes[above].children for above in parents] or ([self.roots] if self.is_a(node, "dagNode") else []):
             beside.insert(sum(uid < node.id for uid in beside), node.id)
         self._numbered.clear()
+        self._tails.clear()
         self._ways.clear()
 
     # ------------------------------------------------------------- the writing
@@ -1621,6 +1696,7 @@ class MaText:
 
     def _moved(self, uid: int) -> None:
         """Forget the ways down to the node *uid* and to what hangs under it."""
+        self._tails.clear()
         under = [uid]
         while under:
             uid = under.pop()
@@ -1892,13 +1968,13 @@ class _Reader:
         if not rest:
             return
         text = rest[0][0]
-        node = self.at if text.startswith(".") else self.one(text.partition(".")[0])
-        if node is None:
-            return
-        steps = MaText.STEP.findall(text.partition(".")[2])
-        plug = self.scene.canon(node, text.partition(".")[2])
+        path, _dot, named = text.partition(".")
+        node = self.one(path) if path else self.at
+        plug = self.scene.canon(node, named) if node is not None else None
         if plug is None:
+            self._astray("setAttr", text, node)
             return
+        steps = MaText.STEP.findall(named)
         states = {
             word: held[flag] in MaText.TRUE
             for word, flags in (("lock", ("-l", "-lock")), ("keyable", ("-k", "-keyable")), ("channelBox", ("-cb", "-channelBox")))
@@ -1948,7 +2024,7 @@ class _Reader:
         if text in MaText.FALSE:
             return False
         try:
-            return float(text)
+            return MaText.real(text)
         except ValueError:
             return text
 
@@ -1963,7 +2039,7 @@ class _Reader:
             words = [v for v, _q in values]
             if words and words[0] == "xform":
                 return ("xform", tuple(words[1:]))
-            return [float(v) for v in words[:16]]
+            return [MaText.real(v) for v in words[:16]]
         if kind in (None, "double2", "float2", "long2", "short2", "double3", "float3", "long3", "short3", "double4"):
             read = tuple(self._number(v) for v, _q in values)
             return read[0] if len(read) == 1 else read
@@ -1978,7 +2054,19 @@ class _Reader:
             # Maya refuses the whole wire where the word of a lock is quoted.
             said = {flag: MaText.quoted(value) if flag in ("-rd", "-referenceDest") else value for flag, value in held.items() if value is not True}
             words = "".join(f" {flag} {said[flag]}" if flag in said else f" {flag}" for flag in held)
-            self.scene.join(MaWire(*source, *target, words))
+            if self.scene.join(MaWire(*source, *target, words)):
+                return
+        for (text, _quoted), end in zip(rest, (source, target)):
+            node = self.scene.nodes[end[0][-1]] if end else None
+            if node is None or self.scene.canon(node, end[1]) is None:
+                self._astray("connectAttr", text, node)
+
+    def _astray(self, verb: str, plug: str, node: Optional[MaNode]) -> None:
+        """Note that *verb* names a *plug* its *node*, or none that is read, has (:attr:`MaText.astray`): not of a node
+        every scene has, nor of a type only a plug-in declares."""
+        path, _dot, attr = plug.partition(".")
+        if node is None and path and not path.startswith(":") or node is not None and not node.default and node.type in self.scene.types:
+            self.scene.astray.setdefault(f"{self.named(path) if path else node.name}.{attr}", verb)
 
     def do_disconnectAttr(self, tokens) -> None:
         _held, rest = self.flags(tokens, {})

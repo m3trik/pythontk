@@ -216,6 +216,24 @@ class TestAGain(unittest.TestCase):
         tint = self._maps({"id": "gain", "kind": "multiply", "values": {"a": [0.8, 0.2, 0.2]}}, links=[("tex", "a", "gain", "b")])
         self.assertEqual(tint, [{"channel": "opacity", "file": "s.png", "output": "a"}])
 
+    def test_a_color_no_tint_can_state_is_said_and_the_map_kept(self):
+        """A color past another node, or past another color: the map stays, and what is lost is named."""
+        red, green = {"b": [1.0, 0.0, 0.0]}, {"b": [0.0, 1.0, 0.0]}
+        for name, first in (("a pass", {"id": "first", "kind": "pass"}), ("a color", {"id": "first", "kind": "multiply", "values": green})):
+            with self.subTest(name):
+                graph = {
+                    "nodes": [self.TEX, first, {"id": "then", "kind": "multiply", "values": red}, {"id": "surface", "kind": "shader"}],
+                    "links": [
+                        ("tex", "rgb", "first", "in" if first["kind"] == "pass" else "a"),
+                        ("first", "out", "then", "a"),
+                        ("then", "out", "surface", "baseColor"),
+                    ],
+                }
+                reading = MaterialWalk.read(graph, name="m")
+                self.assertEqual([m["file"] for m in reading["maps"]], ["s.png"])
+                self.assertEqual(len(reading.get("unread") or ()), 1, reading)
+                self.assertTrue(reading["unread"][0].startswith("baseColor: a color multiplies"), reading)
+
     def test_how_much_of_the_product_is_taken_is_in_the_gain(self):
         maps = self._maps({"id": "gain", "kind": "multiply", "values": {"b": 0.5, "factor": 0.5}}, links=[("tex", "a", "gain", "a")])
         self.assertEqual(maps[0]["scale"], 0.75)

@@ -280,6 +280,8 @@ class SurfaceCheck(HelpMixin):
         old, strays = self._original, []
         areas = np.bincount(new.of_face, new.areas) if len(new.of_face) else np.zeros(1)
         for key, far in off.items():
+            if not len(far):  # nothing is left to be off
+                continue
             worst = int(far.argmax())
             faces = np.unique(new.of_face[np.flatnonzero(far > SurfaceCarried.limit(limits, key, same)) // 3])
             if key == BROKEN:

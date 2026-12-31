@@ -222,6 +222,19 @@ class SplitPackedTest(MapBakeCase):
         )
         self.assertIn("3 material slot(s) now point at single-channel components.", self.said[-1])
 
+    def test_two_packed_maps_of_one_name_keep_a_part_each(self):
+        """Two folders' ``wood_ORM.png``: neither material may read the other's roughness."""
+        rough = {"A": 10, "B": 200}
+        given = {}
+        for material, value in rough.items():
+            folder = os.path.join(self.root, material)
+            os.makedirs(folder)
+            given[material] = {"roughness": os.path.join(folder, "wood_ORM.png")}
+            ImgUtils.save_image(ImgUtils.create_image("RGB", (8, 8), (255, value, 0)), given[material]["roughness"])
+        _packing, materials = self._split(given)
+        read = {name: ImgUtils.load_image(slots["roughness"]).convert("L").getpixel((0, 0)) for name, slots in materials.items()}
+        self.assertEqual(read, rough)
+
     def test_a_packed_map_that_will_not_split_stays_in_its_slot(self):
         path = os.path.join(self.root, "Lost_ORM.png")
         packing, materials = self._split({"A": {"roughness": path}})

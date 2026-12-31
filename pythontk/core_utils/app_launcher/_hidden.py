@@ -536,7 +536,7 @@ class _HiddenMixin:
             raise OSError("a program started without subprocess would show (hide_all)")
 
         standing, popen = _HiddenMixin._unseen, subprocess.Popen
-        roads = {n: getattr(os, n) for n in dir(os) if n == "system" or n[:5] == "spawn"}
+        roads = {n: getattr(os, n) for n in dir(os) if n in ("system", "startfile") or n[:5] == "spawn"}
         _HiddenMixin._unseen = [] if standing is None else standing
         subprocess.Popen = _Unseen
         for name in roads:

@@ -1905,7 +1905,9 @@ class ShapeCheck(_ShapeCheckInternal):
 
     def places(self, points: ArrayLike) -> np.ndarray:
         """The place on the original nearest each of *points*, ``(n, 3)``."""
-        return self._original.tree.nearest(np.asarray(points, dtype=float).reshape(-1, 3)).spots
+        original = self._original  # its tree is of its points as they are held: about the middle, by the size
+        at = (np.asarray(points, dtype=float).reshape(-1, 3) - original.middle) / original.size
+        return original.tree.nearest(at).spots * original.size + original.middle
 
     def leaning(
         self, points: ArrayLike, triangles: Sequence[Sequence[int]], past: float = 45.0, play: float = 1.0

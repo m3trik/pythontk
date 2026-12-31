@@ -21,6 +21,25 @@ class TestShown(unittest.TestCase):
         self.assertEqual([spine.values.get("visibility") for spine in spines], [False, None])
         self.assertEqual(landing.notices, [])
 
+    def test_a_skeleton_as_deep_as_any_is_hidden_with_what_it_draws(self):
+        """Bug, fixed 2026-12-31: whether anything under a node shows was asked down it bone by bone, and a
+        chain of 350 ended the step: nothing of the scene was hidden."""
+        scene = MaText.new()
+        rig, cube, drawn = (scene.make("transform", name) for name in ("rig", "cube", "drawn"))
+        ends = []
+        for above in (rig, drawn):
+            for at in range(1200):
+                above = scene.make("joint", f"{above.name[0]}{at}", above)
+            ends.append(above)
+        prop = scene.make("transform", "prop", ends[1])
+        scene.make("mesh", "propShape", prop)
+        branch = scene.make("joint", "branch", drawn)
+        landing = MaLanding(scene, {node.name: [node] for node in (rig, cube, drawn)})
+        landing.land(shown={"rig": 0, "cube": 0, "drawn": 0})
+        hidden = [node.name for node in scene.nodes.values() if node.values.get("visibility") is False]
+        self.assertEqual(hidden, ["rig", "cube", branch.name])  # what shows under one that is hidden stays
+        self.assertEqual(landing.notices, [])
+
 
 class TestKeys(unittest.TestCase):
     def test_an_eased_key_leaves_the_axes_that_hold_where_they_stood(self):

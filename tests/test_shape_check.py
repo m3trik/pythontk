@@ -174,6 +174,15 @@ class ShapeCheckCase(unittest.TestCase):
         return report
 
 
+class PlacesTest(unittest.TestCase):
+    def test_a_place_is_given_where_the_original_stands(self):
+        points, faces = sheet(3)
+        check = ShapeCheck(np.asarray(points) * 40 + 100, faces)
+        for index in (0, len(points) // 2):
+            spot = np.asarray(points)[index] * 40 + 100
+            np.testing.assert_allclose(check.places([spot]), [spot], atol=1e-6)
+
+
 class StrayTest(ShapeCheckCase):
     """The farthest point of either surface from the other."""
 

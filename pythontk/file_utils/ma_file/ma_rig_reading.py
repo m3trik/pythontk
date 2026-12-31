@@ -2317,16 +2317,6 @@ class _MaRigReadingInternal:
         comp.touched(self._from(node))
         return comp.says(plug, expr)
 
-    def _giver(self, end: End) -> Node:
-        """The node that gives *end*, past the conversions on the wire."""
-        node: Node = end[0]
-        while self.scene.type(node) in self.CONVERSIONS:
-            fed = self.scene.source(node, "input")
-            if fed is None:
-                break
-            node = fed[0]
-        return node
-
     def _of_time(self, node: Node, attr: str, comp: _Composition) -> Optional[str]:
         """The clock, in the frames told; ``None`` where something else drives that node."""
         return self._now(comp) if attr == "outTime" and (not self.scene.ins(node) or self.scene.warp() is not None) else None
@@ -3488,7 +3478,8 @@ class _MaRigReadingInternal:
             if keyed is not None:
                 sources.append({"weight": keyed, "role": f"I{k}"})
                 continue
-            if self.scene.type(self._giver(fed)) == "time":
+            giver = self.scene.values.given_by(fed, self.CONVERSIONS)
+            if giver is not None and self.scene.type(giver[0]) == "time":
                 alone = _Composition()
                 said = self._gives(*fed, alone)
                 if said is None or any("keys" in source for source in alone.sources):

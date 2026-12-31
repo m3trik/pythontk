@@ -619,10 +619,6 @@ class _Recording(ShotSequencer):
         self.calls.append(("apply_plan", retime_gaps))
         super()._apply_plan(plan, retime_gaps)
 
-    def _reconcile_boundaries(self, plan):
-        self.calls.append(("reconcile_boundaries",))
-        return lambda: self.calls.append(("finish",))
-
     def _move_content_keys(
         self, objects, lo, hi, delta, lo_open=False, hi_closed=False
     ):
@@ -1038,7 +1034,7 @@ class _LockedScene(_KeyedScene):
     """Its keys neither move nor go."""
 
     @staticmethod
-    def _open_curves(curves):
+    def open_curves(curves):
         return []
 
     @classmethod
@@ -1205,6 +1201,11 @@ class TestAnEditIsWholeOrNotAtAll(_SequencerTest):
             "attr": lambda: draw.choice((None, "tx")),
             "delta": lambda: float(draw.randint(-6, 6)),
             "frames": lambda: float(draw.randint(-6, 6)),
+            "t": frame,
+            "edits": lambda: [("b", "b", [(frame(), 1.0, 0.5)])],
+            "key": lambda: "b",
+            "curve": lambda: "b",
+            "curves": lambda: ["a", "b"],
             "duration": lambda: 10.0,
             "gap": lambda: float(draw.randint(0, 8)),
             "reach": lambda: draw.choice((None, 4.0)),
@@ -1365,7 +1366,7 @@ class _ReferencedScene(_SplitScene):
     """A curve of :class:`_KeptKeys` neither moves nor goes; the others do."""
 
     @staticmethod
-    def _open_curves(curves):
+    def open_curves(curves):
         return [c for c in curves if not isinstance(c.keys, _KeptKeys)]
 
 
@@ -2530,7 +2531,7 @@ class TestWhatAShotsKeysMean(_SequencerTest):
     def test_an_edit_by_hand_is_sorted_into_values_and_moves(self):
         a, b = self.seq.shot_by_name("A").shot_id, self.b.shot_id
         self.seq.ledger.record_authored("rig", 80.0, b, "fade", "rig")
-        curves, extents, left, count = self.seq._plan_key_edits(
+        curves, extents, left, count = self.seq.plan_key_edits(
             [
                 ("crv", "rig", [(40.0, 5.0, 0.0), (70.0, -5.0, 2.0), (90.0, 0.0, 1.0)]),
                 ("crv", "rig", [(80.0, 3.0, 0.0), (105.0, 1.0, 0.0)]),
@@ -2544,7 +2545,7 @@ class TestWhatAShotsKeysMean(_SequencerTest):
 
     def test_a_curve_two_objects_share_is_edited_once(self):
         rows = [(70.0, 5.0, 1.0)]
-        curves, *_rest = self.seq._plan_key_edits(
+        curves, *_rest = self.seq.plan_key_edits(
             [("crv", "rig", rows), ("crv", "rig", rows + [(80.0, 5.0, 1.0)])]
         )
         values, moves = curves["crv"]
@@ -2554,10 +2555,10 @@ class TestWhatAShotsKeysMean(_SequencerTest):
     def test_a_seam_key_is_the_shots_it_moves_into(self):
         a, b = self.seq.shot_by_name("A").shot_id, self.b.shot_id
         self.b.start = 50.0
-        self.assertEqual(self.seq._shot_at(50.0, 1.0), b)
-        self.assertEqual(self.seq._shot_at(50.0, -1.0), a)
-        self.assertEqual(self.seq._shot_at(50.0), a)
-        self.assertIsNone(self.seq._shot_at(105.0))
+        self.assertEqual(self.seq.shot_at(50.0, 1.0), b)
+        self.assertEqual(self.seq.shot_at(50.0, -1.0), a)
+        self.assertEqual(self.seq.shot_at(50.0), a)
+        self.assertIsNone(self.seq.shot_at(105.0))
 
     # ---- the system's samples
 
@@ -3440,15 +3441,11 @@ class TestRespaceHoldsTailsFirst(_SequencerTest):
 
 class _SeamScene(_Recording):
     """Records which contiguous seams each whole-shot move leaves open --
-    through the plan writer as a DCC's does, and the pivot mover."""
+    through the plan writer, as a DCC's does."""
 
     def _apply_plan(self, plan, retime_gaps=False):
         self.calls.append(("opened", self._opened_seams(plan)))
         super()._apply_plan(plan, retime_gaps)
-
-    def _reconcile_boundaries(self, plan):
-        self.calls.append(("opened", self._opened_seams(plan)))
-        return super()._reconcile_boundaries(plan)
 
 
 class TestPendingBounds(_SequencerTest):

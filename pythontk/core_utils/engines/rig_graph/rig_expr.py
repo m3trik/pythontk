@@ -335,7 +335,7 @@ class _RigExprInternal:
             if call.args and all(isinstance(arg, ast.Constant) for arg in call.args):
                 try:
                     return ast.Constant(float(cls._value(call, {})))
-                except (ArithmeticError, ValueError, KeyError):  # no real value, or no word of the grammar's: as written
+                except (ArithmeticError, ValueError, KeyError, TypeError):  # no real value, or a word of the target's: as written
                     pass
             return call
         if isinstance(node, ast.Compare):

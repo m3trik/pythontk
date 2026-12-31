@@ -19,7 +19,7 @@ Hook contract (override in a DCC subclass; defaults describe an empty scene):
 ``_object_curves(obj, attr)``         one object's (one attribute's)
 ``_content_curves(obj)``              those that drive a content channel
 ``_curve_for_key(key)``               the curve a ledger key names, or ``None``
-``_curve_label(key, curve)``          its name in a refusal
+``curve_label(key, curve)``           its name in a refusal
 ``_shot_nodes(shot)``                 a shot's members the scene still has
 ``_member_names(shot, names)``        *names* split into listed / unlisted
 ``_keyed_transform_times()``          the scene's keyed content objects
@@ -31,7 +31,7 @@ Hook contract (override in a DCC subclass; defaults describe an empty scene):
 ``_repeats_keys(curve)``              its keys play again past either end
 ``_curve_moves_in(curve, lo, hi)``    the values vary in a window
 ``_plays(curve, frames)``             the values it plays at, keyed or not
-``_open_curves(curves)``              those whose keys can be moved and cut
+``open_curves(curves)``               those whose keys can be moved and cut
 ``_half_held(lo, hi, obj, attr)``     why an edit there would leave keys behind
 ``_is_gap_hold(curve, t, claim)``     a key is still the one a hold stepped
 *Writing them*
@@ -48,10 +48,8 @@ Hook contract (override in a DCC subclass; defaults describe an empty scene):
 ``_retime_closing_gaps(retimes)``     retime a closing gap's keys, before moves
 ``_pin_bound_poses(objs, w, pins)``   key the pose played on bounds, holds too
 ``_freeze_left_behind(objs, w)``      hold the slopes a leaving run's keys gave
-``_hold_moved_slopes(plan, objs)``    hold those a planned move derives again
 *One read or write of the whole scene*
 ``_apply_plan(plan, retime_gaps)``    commit a :class:`MovePlan` (keys + bounds)
-``_reconcile_boundaries(plan)``       fencepost reconcile around a plan write
 ``_curves_keyed_in(objects, w)``      each curve the animator keyed in *w*
 ``_object_key_times(obj, window)``    the frames an object is keyed on
 ``_motion_segments(nodes, shot, ...)``  their motion, as segment dicts
@@ -218,7 +216,7 @@ class _ShotSequencerHooks(object):
         return key
 
     @staticmethod
-    def _curve_label(key: str, curve) -> str:
+    def curve_label(key: str, curve) -> str:
         """The name a refusal shows a person for *curve*."""
         return key
 
@@ -278,7 +276,7 @@ class _ShotSequencerHooks(object):
         return [0.0] * len(frames)
 
     @staticmethod
-    def _open_curves(curves) -> list:
+    def open_curves(curves) -> list:
         """Those of *curves* whose keys an edit can write: the DCC's own edit
         of the others (locked, a locked layer's, referenced) does nothing.
         Asked for a whole pass at once: what is locked can cost a look over
@@ -431,12 +429,6 @@ class _ShotSequencerHooks(object):
         """
         return 0
 
-    def _hold_moved_slopes(self, plan, content) -> Callable[[], Any]:
-        """Before *plan* moves its runs of *content*'s keys: read the slopes the
-        DCC derives again, on their ends and on the keys they leave beside them.
-        Returns the restore, which holds each that came out changed."""
-        return lambda: None
-
     @classmethod
     def _key_held_pose(
         cls, curve, frame: float, edge: Optional[str], times: List[float]
@@ -476,18 +468,6 @@ class _ShotSequencerHooks(object):
         pass forgets what it cannot resolve: for keys that embed the owner's
         name.  Pure default: nothing to follow."""
         return False
-
-    def _reconcile_boundaries(self, plan) -> Callable[[], None]:
-        """Reconcile shared samples around a plan write; returns the finisher.
-
-        The chokepoint every whole-shot move passes (:meth:`_apply_plan`), so it
-        is where a split seam is made whole whatever op opened it: a keyed
-        shared sample is copied onto the following shot's new start (on a curve
-        keyed on one side of it alone, only where the plan parts the two:
-        ``_parted``), and a KEYLESS one is first pinned with the preceding
-        shot's own pose (:meth:`_opened_seams`,
-        :meth:`ShotPlanner.keyless_seam`)."""
-        return lambda: None
 
     def _move_audio_sequence(self, seq: Dict[str, Any], delta: float) -> None:
         """Move one audio sequence (``seq["kind"] == "audio"``) by *delta*."""
@@ -583,9 +563,9 @@ class _ShotKeyRules(_ShotSequencerHooks):
 
     @classmethod
     def _keeps_keys(cls, curve) -> bool:
-        """Whether *curve*'s keys stay as they are (:meth:`_open_curves`, which
+        """Whether *curve*'s keys stay as they are (:meth:`open_curves`, which
         takes a whole pass)."""
-        return not cls._open_curves([curve])
+        return not cls.open_curves([curve])
 
     @classmethod
     def _key_time_at(cls, curve, t: float, eps: float = _KEY_TOL) -> Optional[float]:
@@ -2150,7 +2130,7 @@ class _ShotKeyRules(_ShotSequencerHooks):
         poses meet, ``merges`` ``[(ledger key, curve, frame, movers, still),
         ...]`` where they agree -- the first mover survives, the rest are cut
         (:meth:`ShotPlanner.key_collisions`) -- the analysis behind every
-        refusal (:meth:`_reconcile_boundaries`).
+        refusal (:meth:`_apply_plan`).
 
         Asked of every curve the writer moves (:meth:`_content_objects`: every
         envelope moves the whole keyed content), not the moving shots'
@@ -2199,7 +2179,7 @@ class _ShotKeyRules(_ShotSequencerHooks):
                 if values[-1] - values[0] > _POSE_TOL:
                     if once is None and self._keeps_keys(curve):
                         continue  # none of its keys move, so none land
-                    label = self._curve_label(key, curve)
+                    label = self.curve_label(key, curve)
                     conflicts.append((label, float(dest), values))
                 else:  # lossless: keep one mover, clear what it lands on
                     merges.append((key, curve, float(dest), list(movers), list(still)))

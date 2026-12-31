@@ -767,7 +767,7 @@ class TestPacking(unittest.TestCase):
         path = MaterialFamilies.keep_file("shadows", "Box_horizon.png", b"a map", write)
         self.assertEqual(MaterialFamilies.packed_file("box_HORIZON.png"), path)
         again = MaterialFamilies.keep_file("shadows", "Box_horizon.png", b"a map", write)
-        self.assertEqual((again, written), (path, [path]), "one content, one file")
+        self.assertEqual((again, len(written)), (path, 1), "one content, one file")
         folder = self.folder
         with open(os.path.join(folder, "Box_horizon.png"), "wb") as fh:
             fh.write(b"another scene's")
@@ -782,6 +782,26 @@ class TestPacking(unittest.TestCase):
         self.assertEqual(MaterialFamilies.locate(["Box_horizon.png"], [folder])[0], {"Box_horizon.png": self.rough})
         MaterialFamilies.drop_kept("shadows")
         self.assertIsNone(MaterialFamilies.packed_file("Box_horizon.png"))
+
+    def test_a_kept_file_whose_write_failed_is_written_again(self):
+        """A disk that fills partway leaves no half file the next export would take for whole."""
+
+        def fails(path):
+            with open(path, "wb") as fh:
+                fh.write(b"ha")
+            raise OSError("disk full")
+
+        def write(path):
+            with open(path, "wb") as fh:
+                fh.write(b"half and half")
+
+        self.addCleanup(MaterialFamilies.drop_kept, "shadows")
+        content = os.urandom(8)
+        with self.assertRaises(OSError):
+            MaterialFamilies.keep_file("shadows", "Cut_horizon.png", content, fails)
+        path = MaterialFamilies.keep_file("shadows", "Cut_horizon.png", content, write)
+        with open(path, "rb") as fh:
+            self.assertEqual(fh.read(), b"half and half")
 
     def test_a_read_only_source_folder_still_packs(self):
         with _read_only(self.folder):

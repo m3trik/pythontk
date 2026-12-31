@@ -307,6 +307,8 @@ class _ImgCodecInternal:
         if width < 1 or height < 1:
             raise ValueError(f"encode_png: {width} x {height}; a PNG has at least one pixel.")
         pixels = memoryview(pixels)
+        if pixels.ndim != 1 or pixels.itemsize != 1:  # an array's: the rows are cut by the byte
+            pixels = memoryview(pixels.tobytes())
         stride = width * channels * bit_depth // 8
         if pixels.nbytes != stride * height:
             raise ValueError(

@@ -178,8 +178,8 @@ class _MapBakeInternal:
 
         A material reads one channel of a packed map; a baker's slot samples a whole
         image, so the packed file itself would feed it the wrong data. Each packed map is
-        split once, into *folder*. One that will not split stays as it is, warned: a
-        packed file in the slot still beats an empty one.
+        split once, into a folder of its own in *folder*. One that will not split stays
+        as it is, warned: a packed file in the slot still beats an empty one.
 
         Returns:
             ``{material: the packed type its slots read}``: the layout its baked maps are
@@ -201,7 +201,10 @@ class _MapBakeInternal:
                     continue
                 packing.setdefault(material, packed)
                 if path not in parts:
-                    parts[path] = self._unpacked(path, packed, folder)
+                    # A folder each: two sources of one file name are two maps.
+                    own = os.path.join(folder, str(len(parts)))
+                    os.makedirs(own, exist_ok=True)
+                    parts[path] = self._unpacked(path, packed, own)
                 part = next((file for file, kind in parts[path].items() if kind in accepts), None)
                 if part:
                     slots[slot] = part.replace("\\", "/")

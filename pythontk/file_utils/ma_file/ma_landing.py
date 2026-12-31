@@ -158,25 +158,24 @@ class _MaLandingInternal:
         aside = [node for node, state in states.items() if isinstance(state, Mapping) and state.get("drawn") == 0]
         hidden = dict.fromkeys(node for node, state in states.items() if state == 0)
         held = {node for node, state in states.items() if isinstance(state, Mapping) and "above" in state}
-        seen: Dict[MaNode, bool] = {}
+        shows: Set[int] = set()  # what shows, and what holds it
+        own = (node for node in self.scene.nodes.values() if self.scene.is_a(node, "transform") and node.type != "joint")
+        going = [node for node in own if node not in hidden and node not in aside and node not in held] if states else []
+        while going:
+            node = going.pop()
+            if node.id not in shows and node.type != "ikEffector" and not self.scene.is_a(node, "constraint"):  # which draw nothing, hung under what they drive
+                shows.add(node.id)
+                going += [self.scene.nodes[uid] for uid in node.parents]
 
-        def shows(node: MaNode) -> bool:
-            if node not in seen and (self.scene.is_a(node, "constraint") or node.type == "ikEffector"):
-                seen[node] = False  # it draws nothing, hung under what it drives
-            if node not in seen:
-                own = node not in hidden and node not in aside and node not in held and node.type != "joint"
-                seen[node] = own or any(shows(kid) for kid in self._below(node))
-            return seen[node]
-
-        def drawing(node: MaNode) -> Iterator[MaNode]:  # what it draws: its shapes; of none, the joints under it
-            shapes = [shape for shape in self._below(node, "shape") if not shape.values.get("intermediateObject")]
-            yield from shapes
-            for kid in self._below(node) if not shapes else ():
-                if kid.type == "joint":
-                    yield from alone(kid)
-
-        def alone(node: MaNode) -> Iterator[MaNode]:  # what hides it and nothing under it that shows
-            yield from drawing(node) if shows(node) else (node,)
+        def drawing(node: MaNode, whole: bool = False) -> Iterator[MaNode]:
+            """What it draws: its shapes; of none, the joints under it, each *whole* where nothing under it shows."""
+            going = [(node, whole)]
+            while going:
+                one, whole = going.pop()
+                shapes = [one] if whole else [shape for shape in self._below(one, "shape") if not shape.values.get("intermediateObject")]
+                yield from shapes
+                if not shapes:
+                    going += [(kid, kid.id not in shows) for kid in reversed(self._below(one)) if kid.type == "joint"]
 
         def hide(parts: Iterable[MaNode]) -> None:
             for part in parts:
@@ -199,10 +198,10 @@ class _MaLandingInternal:
         for node, state in states.items():
             if not isinstance(state, (int, float)):
                 self.faults.step(("shown", node.id), f"What shows and hides {node.name} could not be written: it is sent without", key, node, state)
-        whole = {node.id for node in hidden if not shows(node)}
+        whole = {node.id for node in hidden if node.id not in shows}
         for node in hidden:
             if not any(uid in whole for chain in self.scene.chains(node.id) for uid in chain[:-1]):
-                hide(alone(node))
+                hide(drawing(node, node.id in whole))  # what hides it and nothing under it that shows
         for node in aside:
             hide(drawing(node))
 

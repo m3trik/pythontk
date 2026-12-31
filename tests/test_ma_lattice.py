@@ -18,6 +18,7 @@ import os
 import tempfile
 import unittest
 
+import numpy as np
 import pythontk as ptk
 from pythontk.file_utils.ma_file.ma_lattice import MaLattice  # internal: what the reader reads an ffd with
 
@@ -75,6 +76,27 @@ class MaLatticeTest(unittest.TestCase):
                 for a, b in zip(held.bend(at), at):
                     self.assertAlmostEqual(a, b)
         self.assertIsNone(held.bend((0.7, 0.0, 0.0)))  # outside its rest: left where it was
+
+    def test_a_lattice_of_one_division_along_an_axis_bends_alike_all_along_it(self):
+        """Bug, fixed 2026-12-31: its one point stands in the middle of that axis, and its place was a
+        division by none."""
+        self.assertEqual(MaLattice.even((1, 1, 1)), [(0.0, 0.0, 0.0)])
+        for kinds, count in ((["KEY_LINEAR"] * 3, (3, 2, 1)), (["KEY_BSPLINE"] * 3, (4, 1, 4))):
+            with self.subTest(count=count):
+                rest = np.array(MaLattice.even(count))
+                self.assertTrue((rest[:, count.index(1)] == 0.0).all())
+                keys = ptk.LatticeKeys(kinds, count, rest + np.random.default_rng(3).uniform(-0.2, 0.2, rest.shape))
+                told = keys.told([0.5 if n > 1 else 1.4 for n in count])
+                self.assertGreaterEqual(min(told.divisions), 2)  # Maya's have no fewer
+                held = MaLattice(object(), None, None, told.divisions, told.points)
+                held.local, held.reach, held.spread = True, told.reach, told.spread
+                for at in np.random.default_rng(5).uniform(-0.5, 0.5, (30, 3)) * [1.0 if n > 1 else 2.8 for n in count]:
+                    axes = [keys.weights(kind, n, np.array([(x + 0.5) * (n - 1)]))[0] for kind, n, x in zip(kinds, count, at)]
+                    want = at + np.einsum("i,j,k,kjid->d", *axes, keys.moves.reshape(*reversed(count), 3))
+                    np.testing.assert_allclose(held.bend(tuple(at / told.spread)), want, atol=max(told.off * 1.05, 1e-9))
+                back = ptk.LatticeKeys.read(keys.said(told), held, told.spread)
+                self.assertEqual((back.kinds, back.count), (keys.kinds, keys.count))
+                np.testing.assert_allclose(back.points, keys.points, atol=1e-6)
 
     def changed(self, *said):
         """The lattice of ``lean`` with *said* more of its nodes."""

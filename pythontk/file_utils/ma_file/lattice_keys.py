@@ -134,17 +134,24 @@ class LatticeKeys:
         grid = rows.reshape(*(m.shape[1] for m in reversed(axes)), rows.shape[-1])
         return np.einsum("ai,bj,ck,kjid->cbad", *axes, grid, optimize=True).reshape(-1, rows.shape[-1])
 
+    @staticmethod
+    def _cells(points: int, margin: int = 0) -> int:
+        """How many cells an axis of *points* has, *margin* more on each side: one where its one point
+        stands in the middle, which bends all along it alike."""
+        return max(points - 1, 1) + 2 * margin
+
     @classmethod
     def _axis(cls, kind: str, points: int, steps: int, margin: int) -> Tuple[Any, int]:
         """``(how far each point of the ffd's axis is moved by each of the lattice's, how
         many of them bend a point)``, a cell in *steps*, *margin* cells added on each side."""
+        if points == 1:
+            return np.ones((2, 1)), 2  # the fewest an ffd has
         if kind == cls.LINEAR:
             return cls.weights(kind, points, np.arange(-margin, points + margin)), 2
         if points == 2 and not margin:
             at = np.arange(4) / 3
             return np.linalg.solve(cls._bernstein(at), cls.weights(kind, points, at)), 4
-        cells = points - 1 + 2 * margin
-        return cls.weights(kind, points, np.arange(steps * cells + 1) / steps - margin), 2
+        return cls.weights(kind, points, np.arange(steps * cls._cells(points, margin) + 1) / steps - margin), 2
 
     # ------------------------------------------------------------------ told
     def told(self, reach: Sequence[float] = (0.5, 0.5, 0.5), near: Optional[float] = None, also: Sequence[Any] = ()) -> Optional["LatticeKeys.Told"]:
@@ -152,7 +159,7 @@ class LatticeKeys:
         along each axis, in its own size (0.5: within it); ``None`` where that takes too
         many points (:attr:`MOST`). *near*: :attr:`NEAR`. *also*: how far each thing that moves
         its points besides takes each, a row a point."""
-        wide = [max(0, math.ceil((r - 0.5) * (n - 1) - 1e-9)) for r, n in zip(reach, self.count)]
+        wide = [max(0, math.ceil((r - 0.5) * self._cells(n) - 1e-9)) for r, n in zip(reach, self.count)]
         if any(wide):  # none past it moves where its faces stand: a cubic key's, a cell farther out
             margin = [0 if kind == self.LINEAR else 1 for kind in self.kinds]
             if self._faces_stand(margin, also):
@@ -171,9 +178,11 @@ class LatticeKeys:
     @classmethod
     def _points_of(cls, kind: str, points: int, steps: int, margin: int) -> int:
         """How many points :meth:`_axis` tells an axis in."""
+        if points == 1:
+            return 2
         if kind == cls.LINEAR:
             return points + 2 * margin
-        return 4 if points == 2 and not margin else steps * (points - 1 + 2 * margin) + 1
+        return 4 if points == 2 and not margin else steps * cls._cells(points, margin) + 1
 
     def _axes(self, steps: int, margin: Sequence[int]) -> Tuple[Any, Any]:
         return tuple(zip(*(self._axis(kind, n, steps, m) for kind, n, m in zip(self.kinds, self.count, margin))))
@@ -181,7 +190,7 @@ class LatticeKeys:
     def _told(self, steps: int, margin: Sequence[int]) -> "LatticeKeys.Told":
         axes, reach = self._axes(steps, margin)
         divisions = tuple(len(m) for m in axes)
-        spread = tuple((n - 1 + 2 * m) / (n - 1) for n, m in zip(self.count, margin))
+        spread = tuple(self._cells(n, m) / self._cells(n) for n, m in zip(self.count, margin))
         return self.Told(divisions, self._even(divisions, spread) + self._along(axes, self.moves), reach, spread, axes=axes)
 
     def _faces_stand(self, margin: Sequence[int], also: Sequence[Any] = ()) -> bool:
@@ -197,7 +206,7 @@ class LatticeKeys:
         for kind, n, m, d, reach in zip(self.kinds, self.count, margin, told.divisions, told.reach):
             curved = kind != self.LINEAR and reach == 2
             at = np.arange(d - 1) + 0.5 if curved else np.arange(d, dtype="f8")
-            along = at / (d - 1) * (n - 1 + 2 * m) - m
+            along = at / (d - 1) * self._cells(n, m) - m
             true.append(self.weights(kind, n, along))
             by.append(self._bernstein(at / (d - 1)) if reach == 4 else self.weights(self.LINEAR, d, at))
         return sum(float(np.abs(self._along(by, told.follows(moves)) - self._along(true, moves)).max()) for moves in (self.moves, *also))
@@ -217,13 +226,13 @@ class LatticeKeys:
             return None
         kinds = [str(said.get(name) or cls.LINEAR) for name in cls.KINDS]
         count = [int(said.get(name) or d) for name, d in zip(cls.COUNTS, held.divisions)]
-        if min(count) < 2:
+        if min(count) < 1:
             return None
-        wide = [(s - 1.0) * (n - 1) / 2.0 for s, n in zip(spread, count)]
+        wide = [(s - 1.0) * cls._cells(n) / 2.0 for s, n in zip(spread, count)]
         margin = [int(round(m)) for m in wide]
         if any(m < 0 or abs(m - w) > 1e-3 for m, w in zip(margin, wide)):
             return None
-        steps = {(d - 1) / (n - 1 + 2 * m) for kind, n, m, d in zip(kinds, count, margin, held.divisions) if kind != cls.LINEAR and (n > 2 or m)}
+        steps = {(d - 1) / cls._cells(n, m) for kind, n, m, d in zip(kinds, count, margin, held.divisions) if kind != cls.LINEAR and n > 1 and (n > 2 or m)}
         if len(steps) > 1 or any(step < 1 or not step.is_integer() for step in steps):
             return None
         step = int(next(iter(steps), 1))
@@ -232,7 +241,7 @@ class LatticeKeys:
         if tuple(len(m) for m in axes) != held.divisions or bends and held.window != tuple(min(r, d) for r, d in zip(reach, held.divisions)):
             return None
         points = np.array(held.first, "f8")  # as they come to what moves them
-        exact = [(n - 1 + 2 * m) / (n - 1) for n, m in zip(count, margin)]
+        exact = [cls._cells(n, m) / cls._cells(n) for n, m in zip(count, margin)]
         moves = cls._along([np.linalg.pinv(m) for m in axes], points - cls._even(held.divisions, exact))
         found = cls(kinds, count, cls._even(count) + moves)
         found.axes = list(axes)

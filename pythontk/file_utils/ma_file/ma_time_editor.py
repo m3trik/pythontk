@@ -5,7 +5,7 @@
 import functools
 import math
 from dataclasses import dataclass, field, replace
-from typing import Any, Collection, Dict, FrozenSet, Iterable, List, Mapping, Optional, Sequence, Tuple, Union
+from typing import Any, Collection, Dict, FrozenSet, List, Mapping, Optional, Sequence, Set, Tuple, Union
 
 from pythontk.file_utils.ma_file.ma_math import MaMatrix
 from pythontk.file_utils.ma_file.ma_text import MaNode, MaText
@@ -379,9 +379,14 @@ class MaTimeEditor:
             cls._share(clips, [MaTimeClip(None, replace(laid), source, mute, start=laid.start, gives=own) for (laid, source, mute, _nodes), own in zip(rows, gives)])
         editor = cls(values, clips)
         moved = {key: {uid for *_clip, nodes in rows for uid in nodes} for key, rows in held.items()}
-        off = {key: far for key, nodes in moved.items() if (far := editor._off(nodes, span)) is not None}
+        given: Dict[int, Set[str]] = {}
         for clip in clips:
-            clip.gives = {channel: given for channel, given in clip.gives.items() if any(channel[0] in moved[key] for key in off)}
+            for uid, plug in clip.gives:
+                given.setdefault(uid, set()).add(plug)
+        off = {key: far for key, nodes in moved.items() if (far := editor._off({uid: given.get(uid, set()) for uid in nodes}, span)) is not None}
+        played = {uid for key in off for uid in moved[key]}
+        for clip in clips:
+            clip.gives = {channel: value for channel, value in clip.gives.items() if channel[0] in played}
         if off:
             cls(values, [clip for clip in clips if clip.gives]).write(name)
         return off
@@ -414,12 +419,12 @@ class MaTimeEditor:
                     two.gives.update(one.gives)
                     two.laid = two.laid if two.laid.weight != 1.0 or two.laid.fade != ClipTracks.LINEAR else one.laid
 
-    def _off(self, nodes: Iterable[int], span: Tuple[int, int]) -> Optional[float]:
-        """How far, in degrees, the clips turn *nodes* at most from where the scene's keys do, on the
-        frames of *span*; ``None`` where they play one otherwise, or more than keys does."""
+    def _off(self, given: Mapping[int, Set[str]], span: Tuple[int, int]) -> Optional[float]:
+        """How far, in degrees, the clips turn nodes at most from where the scene's keys do, *given* the
+        plugs of each that they play, on the frames of *span*; ``None`` where they play one otherwise, or more than keys does."""
         most, seconds = 0.0, 1.0 / self.values.fps
-        for node in map(self.scene.nodes.get, nodes):
-            plugs = {plug for clip in self.clips for uid, plug in clip.gives if uid == node.id}
+        for uid, plugs in given.items():
+            node = self.scene.nodes[uid]
             played, turns = {plug for plug in plugs if self.known((node.id, plug))}, self.TURNS if plugs & {*self.TURNS} else ()
             keys = {plug: fed[0] for plug in {*plugs, *turns} if (fed := self.values.source(node, plug)) is not None}
             if any(not fed.is_time_curve for fed in keys.values()) or any(plug in keys or self.among((node.id, plug)) for plug in plugs - played):

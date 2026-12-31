@@ -668,7 +668,8 @@ class TestExecutionMonitor(BaseTestCase):
 
     def test_on_long_execution_blocking_on_thread_join(self):
         """Test that monitor can interrupt a main thread blocked on thread.join()."""
-        callback = MagicMock(return_value=False)
+        ready = threading.Event()  # on a busy machine the threshold passes before the try is entered
+        callback = MagicMock(side_effect=lambda *_, **__: not ready.wait(30))
 
         @ExecutionMonitor.on_long_execution(threshold=0.1, callback=callback)
         def blocking_func():
@@ -678,6 +679,7 @@ class TestExecutionMonitor(BaseTestCase):
             t = threading.Thread(target=worker)
             t.start()
             try:
+                ready.set()
                 t.join()  # This blocks main thread
             except KeyboardInterrupt:
                 return "interrupted"
@@ -689,10 +691,12 @@ class TestExecutionMonitor(BaseTestCase):
 
     def test_on_long_execution_from_thread_interrupts_main(self):
         """Test that using the monitor in a thread interrupts the main thread (limitation of _thread.interrupt_main)."""
-        callback = MagicMock(return_value=False)  # Return False to trigger interrupt
+        ready = threading.Event()  # on a busy machine the threshold passes before the try is entered
+        callback = MagicMock(side_effect=lambda *_, **__: not ready.wait(30))  # False triggers the interrupt
 
         @ExecutionMonitor.on_long_execution(threshold=0.1, callback=callback)
         def thread_func():
+            ready.wait(30)
             time.sleep(0.5)
             return "finished"
 
@@ -706,6 +710,7 @@ class TestExecutionMonitor(BaseTestCase):
         t.start()
 
         try:
+            ready.set()
             # Sleep in main thread to allow interrupt to be received
             # We need to sleep longer than the threshold
             time.sleep(1.0)

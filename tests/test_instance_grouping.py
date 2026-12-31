@@ -171,6 +171,11 @@ class TestSummary(unittest.TestCase):
         left = [{"name": f"box{i}", "reason": "hidden"} for i in range(1, 8)]
         summary = dict(InstanceGrouping.default_summary(300),
                        left=[*left, {"name": "crate", "reason": "own shape keys"}])
+        one = dict(summary, left=left[:1], apart={"shading": ["a"]})
+        said = InstanceGrouping.format_summary(one, 0, 300).splitlines()
+        self.assertEqual(said[-2:], [
+            "- 1 more has the shape of another mesh and is shaded otherwise (a): its normals differ by more than 8 degrees.",
+            "- 1 left as it was: hidden (box1)."])
         line = ("- 8 left as they were: hidden (box1, box2, box3, box4, box5 and 2 more); "
                 "own shape keys (crate).")
         for matched in (0, 1):

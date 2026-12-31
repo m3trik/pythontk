@@ -344,11 +344,18 @@ class MaIk:
         angles = MaMatrix.euler(turn, order)
         return {f"rotate{a}": v for a, v in zip("XYZ", MaMatrix.nearest(angles, near, order) if near else angles)}
 
+    #: How near to minus one the cosine of the turn from the way a chain points to its goal is where that
+    #: is half a turn about an axis of the chain's own: to a sine of 2.5e-7 (measured in Maya 2025).
+    BEHIND = 3e-14
+
     @staticmethod
-    def swing(a: Sequence[float], b: Sequence[float]) -> Matrix:
-        """The shortest turn from direction *a* to *b*."""
+    def swing(a: Sequence[float], b: Sequence[float], behind: float = BEHIND) -> Matrix:
+        """The shortest turn from direction *a* to *b*: where they oppose, as near as *behind*
+        (``MaMatrix.opposed``), the one Maya's solvers take (``MaMatrix.aside``; measured in Maya 2025)."""
         axis = MaMatrix.cross(a, b)
         size = math.sqrt(MaMatrix.dot(axis, axis))
+        if MaMatrix.dot(a, b) < 0.0 and MaMatrix.opposed(a, b, behind):
+            return MaMatrix.about(MaMatrix.aside(a), math.pi)
         if size < 1e-12:
             return list(MaMatrix.IDENTITY)
         return MaMatrix.about(axis, math.atan2(size, MaMatrix.dot(a, b)))
@@ -373,7 +380,7 @@ class MaIk:
         prefer: the normal of the line from its start to its end and the joint that stands
         farthest off that (measured in Maya 2025, three joints to six, either side of the line
         and off any one plane), the first of those as far; ``None`` for a chain that runs
-        straight, which folds toward its pole. Two are as far within *near*, a share of it:
+        straight, which bends about none. Two are as far within *near*, a share of it:
         Maya's own is :attr:`EVEN`, and whoever holds *ways* less finely than the file says how much."""
         found = cls.farthest(ways, near)
         return found[0] if found else None
@@ -448,7 +455,7 @@ class MaIk:
 
     @property
     def leans(self) -> Tuple[float, float]:
-        """How far off the one hinge it rests by its solver bends the chain (:meth:`off_hinge`): none for a lone joint, or a chain that rests straight and folds toward its pole."""
+        """How far off the one hinge it rests by its solver bends the chain (:meth:`off_hinge`): none for a lone joint, or a chain that rests straight and does not bend."""
         worlds, bones, rest, limits = self._chained()
         hinge = self.hinge(bones(rest)) if len(self.joints) > 1 else None
         if hinge is None:
@@ -487,7 +494,9 @@ class MaIk:
     def _chained(self) -> Tuple[Callable[[Sequence[float]], List[Matrix]], Callable[[Sequence[float]], List[List[float]]], List[float], List[MaBend.Sides]]:
         """``(worlds, bones, rest, limits)`` of the chain, in the frame its first joint turns in, from that joint: each
         joint's matrix, and each bone, at the angles of every joint; those they prefer; what they
-        are held within. How far off that joint stands costs none of them a digit."""
+        are held within. How far off that joint stands costs none of them a digit. Of two bones that run
+        straight under a rotate plane, with nothing said of the second joint, Maya has that prefer
+        a right angle about its Y axis (measured in Maya 2025: its solver writes it there)."""
         values, joints = self.values, self.joints
         effector = values.scene.nodes[self.handle.sources["endEffector"][0]]
         moves = [[0.0, 0.0, 0.0], *(values.three(j, "translate") for j in joints[1:])]
@@ -515,6 +524,8 @@ class MaIk:
             return [[b - a for a, b in zip(p, q)] for p, q in zip(stands, stands[1:])]
 
         rest = [float(v) for joint in joints for v in values.three(joint, "preferredAngle")]
+        if self.kind == "ikRPsolver" and len(joints) == 2 and max(map(abs, (*rest[3:], *values.three(joints[1], "jointOrient")))) < self.STRAIGHT and self.hinge(bones(rest)) is None:
+            rest[4] = math.pi / 2.0
         rest = [values.between(angle, sides) for angle, sides in zip(rest, limits)]
         return worlds, bones, rest, limits
 
@@ -543,7 +554,8 @@ class MaIk:
         return max(crossed, default=0.0)
 
     def _bend(self, single: bool, scale: Optional[float] = None) -> Dict[int, Dict[str, float]]:
-        """The joints bent from their preferred angles until they reach (``MaBend``),
+        """The joints bent from their preferred angles until they reach (``MaBend``), which leaves a chain
+        that rests straight as it is,
         then swung to the goal, the side the chain bends to at those angles toward the pole:
         all of it in the frame the chain's first joint turns in, as Maya works it out (measured in
         Maya 2025: under an uneven parent the world gives another bend, and so does that parent under
@@ -560,29 +572,12 @@ class MaIk:
             return {}
 
         hinge = self.hinge(ways)  # the plane it rests in
-        straight = hinge is None
-        if straight:
-            hinge = MaMatrix.cross(aim, pole)
-            size = self._long(hinge) or 1.0
-            hinge = [v / size for v in hinge]
         angles = rest
-        if len(joints) > 1 and straight:  # it folds toward the pole
-            held = worlds(rest)
-            turns = [MaMatrix.parts(m)[2] for m in held]
-
-            def folded(angle: float) -> List[Matrix]:
-                return [MaMatrix.about(hinge, at * angle) for at in range(len(joints))]
-
-            def ends(angle: float) -> List[float]:
-                return [sum(v) for v in zip(*(MaMatrix.vector(way, turn) for way, turn in zip(ways, folded(angle))))]
-
-            angle = MaBend.until(lambda at: self._long(ends(at)), far, 0.0, math.pi)
-            bent, now = [MaMatrix.mul(turn, more) for turn, more in zip(turns, folded(angle))], ends(angle)
-        else:
+        if hinge is not None:
             chain = (self.scale if scale is None else scale, *rest, *(sides and tuple(sides) for sides in limits), *map(tuple, ways))
             angles = self._bends.setdefault(chain, MaBend(bones, rest, limits, chain[0])).reached(far)
-            bent = [MaMatrix.parts(m)[2] for m in worlds(angles)]
-            now = [sum(v) for v in zip(*bones(angles))]
+        bent = [MaMatrix.parts(m)[2] for m in worlds(angles)]
+        now = [sum(v) for v in zip(*bones(angles))]
         if single:
             # As near the handle's own rotation as the reach lets it be: that as the quaternion
             # of its numbers as they stand, the size of what it hangs in with them and none of its own
@@ -596,8 +591,9 @@ class MaIk:
             turn = MaMatrix.mul(turn, self.swing(MaMatrix.vector(now, turn), aim))
         else:
             turn = self.swing(now, aim)
-            if len(joints) == 1:
-                hinge = MaMatrix.vector(self.lone_hinge(tip), bent[0])
+            if hinge is None:  # it turns whole, as a lone joint does
+                along = tip if len(joints) == 1 else MaMatrix.vector(now, MaMatrix.inverse(bent[0]))
+                hinge = MaMatrix.vector(self.lone_hinge(along), bent[0])
             line = [v / far for v in aim]
             knee = MaMatrix.vector(MaMatrix.cross(hinge, now), turn)  # square to the reach, in its plane
             knee = [-v for v in knee]
@@ -606,14 +602,12 @@ class MaIk:
             if MaMatrix.dot(wanted, wanted) > 1e-12:
                 angle = math.atan2(MaMatrix.dot(MaMatrix.cross(knee, wanted), line), MaMatrix.dot(knee, wanted))
                 turn = MaMatrix.mul(turn, MaMatrix.about(line, angle + values.number(self.handle, "twist")))
-        above, out = list(MaMatrix.IDENTITY), {}
+        out = {}
         for at, (joint, world) in enumerate(zip(joints, bent)):
-            if at and not straight:  # as it bends: the swing to the goal is the first's alone
+            if at:  # as it bends: the swing to the goal is the first's alone
                 out[joint.id] = {f"rotate{a}": v for a, v in zip("XYZ", angles[3 * at : 3 * at + 3])}
                 continue
-            own = self._turn_of(joint, MaMatrix.mul(world, turn), above)
-            out[joint.id] = self._channels(joint, own, angles[3 * at : 3 * at + 3] if at else ())
-            above = MaMatrix.mul(self._stood(joint, own, values.three(joint, "translate")), above if at else self._aside(joint))
+            out[joint.id] = self._channels(joint, self._turn_of(joint, MaMatrix.mul(world, turn), list(MaMatrix.IDENTITY)))
         return out
 
     # --------------------------------------------------------------- splines
@@ -720,7 +714,7 @@ class MaIk:
             def one(i: int, lies: Sequence[float], way: Sequence[float], place: Sequence[float], back: Matrix) -> Matrix:
                 axis, orient = (MaMatrix.rotation(values.three(self.joints[i], plug)) for plug in ("rotateAxis", "jointOrient"))
                 rest = MaMatrix.mul(axis, orient)
-                swing = self.swing(MaMatrix.vector(lies, rest), way)
+                swing = self.swing(MaMatrix.vector(lies, rest), way, values.STRAIGHT_BACK)
                 return MaMatrix.product(rest, swing, MaMatrix.about(way, turned(i, MaMatrix.mul(orient, swing), place, back)))
 
             return one

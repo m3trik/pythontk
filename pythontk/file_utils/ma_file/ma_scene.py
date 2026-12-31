@@ -92,11 +92,11 @@ class MaTextScene:
         held = self._names.get(key)
         if held is None:
             held = node.name
-            others = [other for other in self.scene.find(node.name) if other is not node]
-            if others and self.is_a(node, "dagNode"):
-                parts = self.path(node)[1:].split("|")
-                tails = ("|".join(parts[-take:]) for take in range(1, len(parts) + 1))
-                held = next((tail for tail in tails if self.scene.find(tail) == [node]), self.path(node))
+            others, own = self.scene.ends_at(node.name, 1).get(node.name, set()) - {node.id}, self.scene.nodes.get(node.id, node) is node
+            if (others or not own) and self.is_a(node, "dagNode"):  # one read at another of its places goes by the whole path
+                held, parts = self.path(node), self.path(node)[1:].split("|")
+                tails = (("|".join(parts[-many:]), many) for many in range(2, len(parts) + 1) if own)
+                held = next((tail for tail, many in tails if self.scene.ends_at(node.name, many).get(tail) == {node.id}), held)
             self._names[key] = held
         return held
 
@@ -172,9 +172,7 @@ class MaTextScene:
         ``[(the plug that gives it, the one that takes it)]``, as :meth:`outs` tells them."""
         ours, theirs = self.values.parts(node, plug), self.values.parts(there, into)
         if node.type == there.type == "unitConversion":  # as many as what goes into the first of them has
-            fed = self.values.source(node, "input")
-            while fed is not None and fed[0].type == node.type:
-                fed = self.values.source(fed[0], "input")
+            fed = self.values.given_by((node, "output"))
             count = len(self.values.parts(*fed)) if fed else 0
             ours, theirs = ([f"{end}[{at}]" for at in range(count)] for end in (plug, into))
         elif node.type == "unitConversion":  # it names no parts of what it carries: each by its place
@@ -910,7 +908,7 @@ class MaTextScene:
 
         def keys(by: Mapping[str, MaNode]) -> Optional[List[List[float]]]:
             """What the key curves *by* its plugs say of each axis, at the ends of the span too: one may go on past its keys."""
-            said = {plug: [pair[1] for pair in values.run(one, "keyTimeValue", 2).values()] for plug, one in by.items() if values.is_motion(one.type)}
+            said = {plug: values.curve(one).ys for plug, one in by.items() if values.is_motion(one.type)}
             return [[*said[plug], *values.played(by[plug], span)] if plug in said else [] for plug in own] if len(said) == len(by) and all(said.values()) else None
 
         def sizes(frame: float, those: List[MaNode]) -> List[List[float]]:

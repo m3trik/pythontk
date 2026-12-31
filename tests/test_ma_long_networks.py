@@ -131,5 +131,71 @@ class LongNetworks(unittest.TestCase):
         self.assertEqual(len(made), 2)
 
 
+class LongChains(unittest.TestCase):
+    """What follows from a chain longer than Python may call down is worked out, and the rig beside it read.
+    Added: 2026-12-31"""
+
+    #: A rig the chain has no part in.
+    BESIDE = (
+        'createNode transform -n "hand";\n\tsetAttr ".tx" 3;\ncreateNode transform -n "prop";\ncreateNode pointConstraint -n "prop_pc" -p "prop";\n'
+        'connectAttr "hand.t" "prop_pc.tg[0].tt";\nconnectAttr "prop_pc.ct" "prop.t";\n'
+    )
+    KEYS = 'createNode animCurveTL -n "keys";\n\tsetAttr ".tan" 2;\n\tsetAttr ".ktv[0:1]"  1 0 24 10;\n'
+
+    def scene(self, *said):
+        return MaText.parse("".join((HEAD, self.BESIDE, self.KEYS, *said)).encode())
+
+    def sums(self, links):
+        """A keyed number through *links* sums, each one more than the last, into ``end.tx``."""
+        said = ['createNode transform -n "start";\ncreateNode transform -n "end";\nconnectAttr "keys.o" "start.tx";\n']
+        for at in range(links):
+            said.append(f'createNode addDoubleLinear -n "sum{at}";\n\tsetAttr ".i2" 1;\nconnectAttr "{f"sum{at - 1}.o" if at else "start.tx"}" "sum{at}.i1";\n')
+        return self.scene(*said, f'connectAttr "sum{links - 1}.o" "end.tx";\n')
+
+    def follows(self, links, *also):
+        """*links* transforms, each held to the one before by a constraint, by the plugs *also* of each too."""
+        said = ['createNode transform -n "at0";\nconnectAttr "keys.o" "at0.tx";\n']
+        for at in range(1, links):
+            said.append(f'createNode transform -n "at{at}";\ncreateNode pointConstraint -n "held{at}" -p "at{at}";\nconnectAttr "at{at - 1}.t" "held{at}.tg[0].tt";\nconnectAttr "held{at}.ct" "at{at}.t";\n')
+            said += [f'connectAttr "at{at - 1}.{plug}" "held{at}.tg[0].{into}";\n' for plug, into in also]
+        return self.scene(*said)
+
+    def test_the_end_of_a_chain_is_worked_out_at_each_frame(self):
+        for what, text, end, more in (
+            ("math", self.sums(1500), "end", 1500.0),
+            ("constraints", self.follows(600), "at599", 0.0),
+            ("what each hangs in", self.follows(600, ("pm", "tpm")), "at599", 0.0),
+        ):
+            with self.subTest(what):
+                values, (node,) = MaEval(text), text.find(end)
+                for frame, at in ((1.0, 0.0), (24.0, 10.0)):
+                    values.go(frame)
+                    self.assertAlmostEqual(values.number(node, "translateX"), at + more)
+                self.assertEqual(values.loops, set())
+
+    def test_the_rig_beside_a_chain_is_read(self):
+        for what, text in (("math", self.sums(130)), ("constraints", self.follows(400))):
+            with self.subTest(what):
+                records = MaRigReading(MaTextScene(text)).graph()["records"]
+                self.assertIn(("blend", "/prop"), [(record["op"], record["target"].get("id") if isinstance(record["target"], dict) else record["target"]) for record in records])
+
+    def test_a_round_on_the_way_is_worked_out_as_by_recursion(self):
+        """What follows from itself goes by where it is come into: a chain read from its far end comes in there too."""
+        said = [
+            'createNode transform -n "start";\ncreateNode transform -n "end";\nconnectAttr "keys.o" "start.tx";\n',
+            *(f'createNode addDoubleLinear -n "sum{at}";\n\tsetAttr ".i1" {at};\n\tsetAttr ".i2" 1;\n' for at in range(12)),
+            *(f'connectAttr "sum{at}.o" "sum{at + 1}.i1";\n' for at in range(11)),
+            'connectAttr "sum7.o" "sum4.i2";\nconnectAttr "sum9.o" "sum2.i2";\nconnectAttr "start.tx" "sum0.i1";\nconnectAttr "sum11.o" "end.tx";\n',
+        ]
+        told = []
+        for deep in (1000, 1, 3, 8):
+            with mock.patch.object(MaEval, "DEEP", deep):
+                text = self.scene(*said)
+                values = MaEval(text)
+                told.append((values.number(text.find("end")[0], "translateX"), sorted(text.nodes[uid].name for uid in values.loops)))
+        self.assertEqual(told[1:], told[:1] * 3)
+        self.assertIn("sum4", told[0][1])
+
+
 if __name__ == "__main__":
     unittest.main()

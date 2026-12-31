@@ -185,6 +185,13 @@ class MaUnread:
                 f"{self._listed(eased, 'curve plays', 'curves play')} Auto (Custom) tangents as Auto Ease, which is what Maya ships: "
                 "no file holds a script a studio put in its place. If there is one, give those keys fixed tangents in Maya first."
             )
+        void = {node.name: f"{held.void} of {held.void + len(held.xs)}" for node in nodes if node.type.startswith("animCurve") for held in [self.values.curve(node)] if held.void}
+        if void:
+            out.append(self.told(void, "curve plays", "curves play", "without the keys whose time or value the file has as no number"))
+        gone = self.scene.missing or any(self.scene.unloaded.values())  # a node named may be one of theirs
+        astray = {plug: verb for plug, verb in self.scene.astray.items() if not gone or self.scene.find(plug.partition(".")[0])}
+        if astray:
+            out.append(self.told(astray, "attribute is", "attributes are", "left out: no node read here has what the file names so"))
         edits = [what for what in self.scene.unread if what.startswith("reference edit")]
         if edits:
             out.append(f"Not all this file changes of those it references is made ({', '.join(edits)}).")

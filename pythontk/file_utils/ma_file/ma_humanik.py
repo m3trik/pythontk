@@ -348,10 +348,10 @@ class MaHumanIk(_MaHumanIkInternal):
         roles, controlled = set(roles), set(controlled)
         out: Dict[str, List[str]] = {}
         for upper, middle, *_rest in cls.LIMBS:
-            if middle in controlled and upper in controlled:
+            if {middle, upper} <= controlled & roles:
                 out[middle] = [middle]
         for role, hinge in cls.hinges().items():
-            if role in controlled and hinge["parent"] in controlled and hinge["child"] in roles:
+            if {role, hinge["parent"]} <= controlled & roles and hinge["child"] in roles:
                 out.setdefault(hinge["part"], []).append(role)
         return out
 

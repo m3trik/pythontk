@@ -154,7 +154,7 @@ class ShotSequencer(_ShotKeyRules):
     def _opened_seams(self, plan) -> List[Tuple[int, int, float, float]]:
         """The contiguous seams *plan* leaves OPEN once the enclosing edit is
         done (:meth:`pending_bounds`): where a DCC's
-        :meth:`_reconcile_boundaries` pins a keyless seam with the preceding
+        :meth:`_apply_plan` pins a keyless seam with the preceding
         shot's own pose (:meth:`ShotPlanner.keyless_seam`).  The KEYED
         shared sample keeps :meth:`ShotPlanner.boundary_splits` without
         *pending*: its copy is how a landing on the seam leaves the
@@ -1890,7 +1890,7 @@ class ShotSequencer(_ShotKeyRules):
         window = (lo - led.eps, hi + led.eps)
         return len(self._animator_times_in(obj, attr, window)) <= held
 
-    def _shot_at(
+    def shot_at(
         self, t: float, dt: float = 0.0, shots: Optional[List[ShotBlock]] = None
     ) -> Optional[int]:
         """The shot a key at *t* is edited as part of: the one holding it.  On
@@ -1905,7 +1905,7 @@ class ShotSequencer(_ShotKeyRules):
         ]
         return hits[-1 if dt > 0 else 0] if hits else None
 
-    def _plan_key_edits(
+    def plan_key_edits(
         self, edits: Iterable[Tuple[Any, str, List[Tuple[float, float, float]]]]
     ) -> Tuple[Dict[Any, Tuple[list, list]], Dict[int, tuple], set, int]:
         """Sort an edit of keys by hand -- a graph's move, scale or typed
@@ -1943,7 +1943,7 @@ class ShotSequencer(_ShotKeyRules):
                 count += 1
                 if look or abs(dt) <= _EPS or at in moves:
                     continue
-                shot_id = self._shot_at(t, dt, shots)
+                shot_id = self.shot_at(t, dt, shots)
                 moves[at] = (t, new, shot_id)
                 if shot_id is not None:
                     lo, hi = extents.get(shot_id, (new, new))
@@ -2974,7 +2974,7 @@ class ShotSequencer(_ShotKeyRules):
         shrink; across a gap, a ramp no member of the shot keys -- the gap
         hold never steps a shot's start pin -- played the next shot 1.2 off
         after a trim, "A02" 1.5 in the Blender pull).  A flush GROW is the
-        split's to pin (:meth:`_reconcile_boundaries`).
+        split's to pin (:meth:`_apply_plan`).
 
         A flush shrink closes the seam again on the new bound: flush where
         *shot*'s pose there and the neighbor's on the old seam agree, a

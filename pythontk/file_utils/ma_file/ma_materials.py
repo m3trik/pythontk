@@ -949,10 +949,8 @@ class MaMaterials:
         listed in *scene* with its node's type."""
         out: List[Dict[str, Any]] = []
         for plug, (uid, given) in node.sources.items():
-            source = self.text.nodes[uid]
-            while source.type == "unitConversion" and "input" in source.sources:
-                uid, given = source.sources["input"]
-                source = self.text.nodes[uid]
+            end = self.text.nodes[uid], given
+            source, given = self.scene.values.given_by(end) or end
             if self._is_reference(node, plug):
                 continue
             link = {"source": self.scene.name(source), "output": given, "target": self.scene.name(node), "input": plug}

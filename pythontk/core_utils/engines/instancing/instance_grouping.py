@@ -180,12 +180,14 @@ class InstanceGrouping:
         lines = []
         combined = summary.get("apart_combined") or {}
         for word, names in sorted((summary.get("apart") or {}).items()):
-            why, then = "are shaded otherwise ({0}): their normals differ by more than 8 degrees.", ""
+            one = len(names) == 1
+            why, then = ("is shaded otherwise ({0}): its normals differ" if one else "are shaded otherwise ({0}): their normals differ"), ""
+            why += " by more than 8 degrees."
             if word == "UVs":
                 why = "other UVs ({0}): with Check UVs off they could share it, and would show"
                 why += " its part of the texture."
                 then = ": undo this run first"
-            said = f"- {len(names)} more have the shape of another mesh and {why}"
+            said = f"- {len(names)} more {'has' if one else 'have'} the shape of another mesh and {why}"
             gone = combined.get(word)
             if gone:  # by those names no one finds them
                 said += f" {gone} of them {'was' if gone == 1 else 'were'} combined instead{then}."
@@ -202,7 +204,7 @@ class InstanceGrouping:
             return []
         said = [f"{why} ({StrUtils.listed(names)})" for why, names in reasons.items()]
         count = sum(map(len, reasons.values()))
-        return [f"- {count} left as they were: {'; '.join(said)}."]
+        return [f"- {count} left as {'it was' if count == 1 else 'they were'}: {'; '.join(said)}."]
 
     @staticmethod
     def format_summary(

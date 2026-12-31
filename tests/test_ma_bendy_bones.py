@@ -75,6 +75,29 @@ class MaBendTest(unittest.TestCase):
         self.assertEqual(sorted(node.name for node in scene.nodes.values() if node.type in ("joint", "expression", "decomposeMatrix", "multMatrix")), ["above", "bone", "next"])
         self.assertEqual(ptk.MaSkin.held(values, skin), {point: {0: 1.0} for point in range(3)})
 
+    def test_a_skin_that_leaves_the_bone_out_is_moved_by_it_all_the_same(self):
+        """Bug, fixed 2026-12-31: of a skin bound to the places and not to their bone, which Maya's *Remove
+        Unused Influences* makes of any, for the bone weighs nothing, what they moved was lost."""
+        scene, places = self.built(self.set, SET, TURNS["turned"])
+        skin, bone = scene.make("skinCluster", "skin"), scene.find("bone")[0]
+        stands = np.reshape(ptk.MaEval(scene).world(bone), (4, 4))
+        binds = {joint.id: np.array(ptk.MaMatrix.translation((0.0, at, 0.0))).reshape(4, 4) @ stands for at, joint in enumerate((bone, *places))}
+        for joint in (bone, *places):
+            scene.put(joint, "bps", *binds[joint.id].ravel().tolist(), kind="matrix")
+        aside = np.array(ptk.MaMatrix.translation((0.0, 0.0, 7.0))).reshape(4, 4)  # the skin was bound elsewhere than they say
+        for index, joint in enumerate(places):
+            scene.wire(joint, "wm", skin, f"ma[{index + 3}]")
+            scene.put(skin, f"pm[{index + 3}]", *np.linalg.inv(binds[joint.id] @ aside).ravel().tolist(), kind="matrix")
+        for point, (first, second) in enumerate(((3, 4), (6, 7), (3, 5))):
+            scene.put(skin, f"wl[{point}].w[{first}]", 0.25)
+            scene.put(skin, f"wl[{point}].w[{second}]", 0.75)
+        values = ptk.MaEval(scene)
+        ptk.MaBendyBone.fold(scene, values)
+        held = ptk.MaSkin(values, skin)
+        self.assertEqual({index: joint.name for index, joint in held.joints.items()}, {3: "bone"})
+        self.assertEqual(held.weights, {point: {3: 1.0} for point in range(3)})
+        np.testing.assert_allclose(np.reshape(held.binds[3], (4, 4)), np.linalg.inv(binds[bone.id] @ aside), atol=1e-9)
+
 
 if __name__ == "__main__":
     unittest.main()

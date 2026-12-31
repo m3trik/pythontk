@@ -11,11 +11,12 @@ import os
 import shutil
 import sys
 import tempfile
+import tracemalloc
 import unittest
 from unittest import mock
 
 import pythontk as ptk
-from pythontk import MaEval, MaLanding, MaParts, MaShading, MaText
+from pythontk import MaEval, MaFile, MaLanding, MaParts, MaShading, MaText
 from pythontk.file_utils.ma_file.ma_scene import MaTextScene  # internal: what a reader reads a text through
 from pythontk.file_utils.ma_file.ma_shapes import MaCurveShape, MaSkin  # internal: what the evaluator reads
 
@@ -312,6 +313,51 @@ class TestReadingText(_Case):
         joints = [f'createNode joint -n "g{i}"' + (f' -p "g{i - 1}"' if i else "") + ';\n\tsetAttr ".tx" 1;' for i in range(1200)]
         scene = ptk.MaText.parse(("//Maya ASCII 2025 scene\ncurrentUnit -l centimeter -a degree -t film;\n" + "\n".join(joints) + "\n").encode())
         self.assertAlmostEqual(ptk.MaEval(scene).world(scene.find("g1199")[0])[12], 1200.0)
+
+    def test_a_statement_ends_where_it_does_and_not_where_a_line_does(self):
+        """Bug: a comment after a statement, or another one on its line, lost the node it made. Fixed: 2026-12-31"""
+        rows = (
+            ("one a line", ['createNode transform -n "a";\n', '\tsetAttr ".tx" 3;\n'], None),
+            ("a comment after one", ['createNode transform -n "a"; // hello; "b\n', '\tsetAttr ".tx" 3;\n'], ['createNode transform -n "a";\n', '\tsetAttr ".tx" 3;\n']),
+            ("two on a line", ['createNode transform -n "a"; setAttr ".tx" 3;\n'], ['createNode transform -n "a";\n', 'setAttr ".tx" 3;\n']),
+            ("a comment within one", ['setAttr ".t" // of a\n', '  1 2 3;\n'], ['setAttr ".t" \n  1 2 3;\n']),
+            ("a comment by itself", ['\t// a; b\n', 'select -ne :time1; ;\n', '  \n'], ['select -ne :time1;\n']),
+            ("what a string holds", ['setAttr ".b" -type "string" "http://a; // \\"; b\n', 'c; d // e\n', '" ; setAttr ".c" 1;\n'], ['setAttr ".b" -type "string" "http://a; // \\"; b\nc; d // e\n" ;\n', 'setAttr ".c" 1;\n']),
+            ("a last one not ended", ['select "a"; select "b"'], ['select "a";\n', 'select "b"']),
+            ("held with its lines", ['setAttr ".b"\n\t1; // x\nsetAttr ".c" 2;\n'], ['setAttr ".b"\n\t1;\n', 'setAttr ".c" 2;\n']),
+        )
+        for what, lines, want in rows:
+            with self.subTest(what):
+                self.assertEqual(list(MaText.statements(lines)), lines if want is None else want)
+        scene = MaText.parse(b'createNode transform -n "a"; // hello\ncreateNode transform -n "b"; createNode transform -n "c";\n\tsetAttr ".tx" 3;\n')
+        self.assertEqual([scene.find(name)[0].values.get("translateX") for name in "abc"], [None, None, 3.0])
+
+    def test_a_long_string_costs_its_letters(self):
+        """Bug: a string took 230 bytes a letter to read, so one of 20 MB several GB. Fixed: 2026-12-31"""
+        long, said = "a" * 400_000, 'a \\"b\\" \\\\'
+        for what, work, want in (
+            ("a statement", lambda: MaText.tokens(f'setAttr ".b" -type "string" "{said}{long}";'), [("setAttr", False), (".b", True), ("-type", False), ("string", True), (f'a "b" \\{long}', True)]),
+            ("a word of the file", lambda: MaFile._FILE_INFO.match(f'fileInfo "{said}" "{long}";').groups(), (said, long)),
+            ("a texture", lambda: MaFile._TEXTURE.match(f'\tsetAttr ".ftn" -type "string" "{said}{long}";\n').group(2), said + long),
+        ):
+            with self.subTest(what):
+                tracemalloc.start()
+                try:
+                    told, most = work(), tracemalloc.get_traced_memory()[1]
+                finally:
+                    tracemalloc.stop()
+                self.assertEqual(told, want)
+                self.assertLess(most, 20 * len(long))
+
+    def test_a_number_that_is_none_is_read_however_it_is_spelled(self):
+        """Bug: the way C++ on Windows spells one failed the file, or was a word. Fixed: 2026-12-31"""
+        for said, want in (("-nan(ind)", math.nan), ("nan", math.nan), ("1.#QNAN", math.nan), ("-1.#IND00", math.nan), ("1.#INF", math.inf), ("-1.#INF00", -math.inf), ("-inf", -math.inf), ("2.5e1", 25.0)):
+            with self.subTest(said):
+                self.assertEqual(repr(MaText.real(said)), repr(want))
+                scene = MaText.parse(f'createNode transform -n "a";\n\tsetAttr ".tx" {said};\n\tsetAttr ".t" -type "double3" 1 {said} 3 ;\n'.encode())
+                self.assertEqual([repr(scene.find("a")[0].values[f"translate{axis}"]) for axis in "XYZ"], ["1.0", repr(want), "3.0"])
+        for word in ("1.#", "ind", "1.#INFO", "a"):
+            self.assertRaises(ValueError, MaText.real, word)
 
     def test_a_wire_a_file_cuts_moves_nothing(self):
         """Added: 2026-12-23"""

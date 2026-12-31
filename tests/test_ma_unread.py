@@ -59,5 +59,38 @@ class TestCurves(unittest.TestCase):
         self.assertEqual((said(self.CURVE.format(28, "")), said(self.CURVE.format(29, sloped))), ([], []))
 
 
+class TestNames(unittest.TestCase):
+    """What a file sets or wires by a name nothing read here has. Added: 2026-12-31"""
+
+    BODY = 'createNode transform -n "a";\n{}createNode transform -n "b";\n'
+
+    def test_an_attribute_no_node_has_is_named(self):
+        """Bug: such a value, and such a wire, was dropped with no word."""
+        rows = (
+            ('connectAttr "a.bogus" "b.tx";\n', "1 attribute (a.bogus) is", "connectAttr"),
+            ('connectAttr "nothing.tx" "a.tx";\nconnectAttr "a.tx" "b.bogus";\n', "2 attributes (nothing.tx, b.bogus) are", "connectAttr"),
+            ('setAttr "a.bogus" 1;\nsetAttr "nothing.tx" 1;\nconnectAttr "a.tx" "|a|none.tx";\n', "3 attributes (a.bogus, nothing.tx, |a|none.tx) are", "connectAttr, setAttr"),
+        )
+        for wires, listed, verbs in rows:
+            with self.subTest(wires):
+                self.assertEqual(said(self.BODY.format("") + wires), [f"{listed} left out: no node read here has what the file names so ({verbs})."])
+        self.assertEqual(said(self.BODY.format('\tsetAttr -k on ".bogus" 2;\n')), ["1 attribute (a.bogus) is left out: no node read here has what the file names so (setAttr)."])
+
+    def test_what_is_said_otherwise_or_is_every_scenes_is_not(self):
+        rows = (
+            ("a node every scene has", 'select -ne :time1;\n\tsetAttr ".bogus" 1;\nconnectAttr ":noSuch1.msg" ":time1.bogus" -na;\n'),
+            ("a plug-in's", 'createNode odd -n "c";\n\tsetAttr ".bogus" 1;\nconnectAttr "c.bogus" "a.tx";\n'),
+            ("one the file adds", '\taddAttr -ln "own" -at "double";\n\tsetAttr ".own" 1;\nconnectAttr "b.own" "a.tx";\n'),
+        )
+        for what, more in rows:
+            with self.subTest(what):
+                self.assertEqual(said(self.BODY.format("") + more), [])
+
+    def test_a_file_not_there_is_said_once(self):
+        lost = 'file -r -ns "far" -rfn "farRN" -typ "mayaAscii" "O:/none/far.ma";\ncreateNode reference -n "farRN";\nsetAttr "far:hand.tx" 1;\nconnectAttr "far:hand.tx" "a.tx";\n'
+        (told,) = said(self.BODY.format("") + lost)
+        self.assertIn("1 referenced file(s) not read", told)
+
+
 if __name__ == "__main__":
     unittest.main()

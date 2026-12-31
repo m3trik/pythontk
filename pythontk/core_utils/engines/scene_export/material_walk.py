@@ -306,7 +306,8 @@ class MaterialWalk:
         tints: Dict[str, Tuple[Any, Dict[str, str], bool]] = {}
         for src, output, channel, *named in traces:
             queued: List[Tuple[Any, ...]] = []
-            found = cls._trace(nodes, feeds, src, output, channel, plain.get(channel), queued, flat, gains, *named, tints=tints)
+            lost: List[str] = []
+            found = cls._trace(nodes, feeds, src, output, channel, plain.get(channel), queued, flat, gains, *named, tints=tints, lost=lost)
             traces.extend(more for more in queued if more not in traces)
             if found is None:
                 continue  # a value in a map's place: nothing to say
@@ -315,6 +316,7 @@ class MaterialWalk:
                 unread.append(f"{'bump' if any(more[2] == 'normal' for more in queued) else channel}: {found}")
             elif found[0] not in [stated for stated, _ in maps]:
                 maps.append(found)
+                unread.extend(f"{found[0]['channel']}: {what}" for what in lost)
         # A channel is driven by one map: where it is read from more than one
         # (two shaders of a graph, or a component each), none is the material's.
         channels = [stated["channel"] for stated, _ in maps]
@@ -361,7 +363,7 @@ class MaterialWalk:
     @classmethod
     def _trace(
         cls, nodes, feeds, node_id, output: str, channel: str, plain: Optional[str] = None, queued=None, flat=None, gains=None,
-        named: Optional[Mapping[str, str]] = None, tints=None,
+        named: Optional[Mapping[str, str]] = None, tints=None, lost: Optional[List[str]] = None,
     ):  # fmt: skip
         """The map that drives *channel* through ``node_id``'s *output*: a
         ``MaterialMap``'s mapping with the id of its image node; a sentence
@@ -380,7 +382,8 @@ class MaterialWalk:
         the multiply's id; that input)``. With no *queued*, a multiply is a
         mix. *gains* takes, under the channel, where the map's gain is held:
         ``(a multiply's id, its input)``; *tints*, what tints its image (:meth:`tints`) and
-        whether the scene moves it."""
+        whether the scene moves it; *lost*, a sentence for each color on the way that the
+        map found does not state."""
         component: Optional[str] = None
         scale, bias = 1.0, 0.0
         whole = False  # past a normal map: the image is the map, whatever feeds it
@@ -513,6 +516,8 @@ class MaterialWalk:
                     tint = {"scale": color}
                     if tints is not None:
                         tints[channel] = node_id, {"scale": other}, moves
+                elif color and lost is not None and not whole and component is None and taken not in ("a", "r", "g", "b", "gray"):
+                    lost.append("a color multiplies it past another node, or in part, and no tint states that")
                 elif not color and (other in given or number is not None):
                     amount = cls._uniform(held.get("factor"))
                     # Only a plain product's number is the map's gain: a factor mixes in part of it.

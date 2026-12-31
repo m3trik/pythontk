@@ -725,6 +725,7 @@ class MaCurve:
         #: Inputs in seconds (a time curve's, *clocked*) or as driven, as finely as Maya holds either; its values.
         self.xs, self.ys = [self._tick(x) if clocked else c_float(x).value for x in xs], ys
         self.told = list(xs)  # its inputs as they were given, to tell a key by
+        self.void = 0  # how many more keys its file has, whose time or value is no number
         self.kinds_in, self.kinds_out = kinds_in, kinds_out
         #: ``(dx, dy)`` of each key's tangent where the file states it, else ``None``.
         self.stated_in, self.stated_out = stated_in, stated_out

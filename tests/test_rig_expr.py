@@ -305,6 +305,9 @@ class TestWords(unittest.TestCase):
     def test_a_range_whose_ends_meet_is_its_low_end_s(self):
         """Bug, fixed 2026-12-28: a driver divided by the width of a range that has none."""
         self.assertEqual(RigExpr.to_python("remap(a, 1.0, 1.0, 10.0, 20.0)"), "10.0")
+        still = RigExpr.to_python("clamp(a, remap(1, 0, 2, 0, b), 5)")  # nothing in its remap moves but the size
+        clamp, lerp = (lambda x: min(max(x, 0.0), 1.0)), (lambda a, b, t: a + (b - a) * t)
+        self.assertAlmostEqual(eval(still, {"clamp": clamp, "lerp": lerp, "a": 1.0, "b": 8.0, "min": min, "max": max}), 4.0)
         moving = "remap(a, b, c, 10.0, 20.0)"
         said = RigExpr.to_python(moving)
         self.assertEqual(RigExpr.from_python(said, "abc"), moving)

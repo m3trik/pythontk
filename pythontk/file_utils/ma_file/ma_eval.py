@@ -664,7 +664,7 @@ class MaEval:
         """A ``matrix "xform"`` value: scale, rotate (radians) and its order, translate,
         shear, each pivot with its move, the two orients, and one over the parent's scale, where
         that is set aside (measured in Maya 2025, as the rest)."""
-        numbers = [float(w in MaText.TRUE) if w in MaText.TRUE | MaText.FALSE else float(w) for w in words]
+        numbers = [MaEval.plain(word) for word in words]
         at, taken = 0, []
         for count in (3, 3, 1, 3, 3, 3, 3, 3, 3, 4, 4, 3, 1):
             taken.append(numbers[at : at + count])
@@ -720,12 +720,25 @@ class MaEval:
 
     def driver(self, node: MaNode, plug: str) -> Optional[Tuple[MaNode, str, float]]:
         """``(the node, its plug, what it is times on the way)`` of what drives *plug*, past the
-        conversions Maya puts on a wire whose two ends count in different units; ``None`` for nothing."""
-        fed, by = self.source(node, plug), 1.0
-        while fed is not None and fed[0].type == "unitConversion":
-            by *= self.number(fed[0], "conversionFactor", 1.0)
-            fed = self.source(fed[0], fed[1].replace("output", "input"))
-        return None if fed is None else (*fed, by)
+        conversions on the wire (:meth:`given_by`); ``None`` for nothing."""
+        passed: List[MaNode] = []
+        fed = self.given_by(self.source(node, plug), passed=passed)
+        return None if fed is None else (*fed, math.prod(self.number(by, "conversionFactor", 1.0) for by in passed))
+
+    def given_by(self, end: Optional[Tuple[MaNode, str]], kinds: Collection[str] = ("unitConversion",), passed: Optional[List[MaNode]] = None) -> Optional[Tuple[MaNode, str]]:
+        """What gives *end*, a node and its plug, past the nodes of *kinds* on the wire, which Maya puts there where
+        its two ends count in different units; ``None`` where nothing feeds them, or they feed themselves.
+
+        Parameters:
+            passed: Gains each node passed, the nearest to *end* first.
+        """
+        passed = [] if passed is None else passed
+        while end is not None and end[0].type in kinds:
+            if end[0] in passed:
+                return None
+            passed.append(end[0])
+            end = self.source(end[0], end[1].replace("output", "input"))
+        return end
 
     def get(self, node: MaNode, plug: str) -> Any:
         """The value of *plug* (canonical) at this frame."""
@@ -753,6 +766,8 @@ class MaEval:
                 for held in (self._held, self._rest, self._done):
                     held.pop(uid, None)
         try:
+            if len(self._busy) > self.DEEP:
+                self._work_out_behind(node, plug)
             value = self._value(node, plug)
             if plug in self.HELD:
                 value = self._limited(node, plug, value)
@@ -765,6 +780,63 @@ class MaEval:
             self._bounding = bounding
         self._held.setdefault(node.id, {})[plug] = value
         return value
+
+    def _work_out_behind(self, node: MaNode, plug: str) -> None:
+        """Work out what *plug* of *node* follows from (:meth:`_follows`), the farthest first, so that a network of any
+        length is read by recursion no deeper than :attr:`DEEP`. Of plugs that follow from one another only the one
+        they are come into by is asked for, and none that *node* itself is asked for by: a round is worked out as by
+        recursion alone (:meth:`_closes`). So the plugs are gone through as Tarjan does to find such rounds."""
+        start = self._followed(node, plug)
+        place, first = {start: 0}, {start: 0.0}  # each met, by its turn; the first of those it comes round to
+        way, open_ = [(start, node, plug, iter(self._follows(node, plug)))], [start]
+        while way:
+            key, at, own, behind = way[-1]
+            for by, gives in behind:
+                if any(gives in held.get(by.id, ()) for held in (self._pose, self._held, self._rest)):
+                    continue
+                fed = self._followed(by, gives)
+                if fed in self._busy or (by.id, gives) in self._busy:  # asked for already, by what asks for this
+                    first[key] = -1.0
+                elif fed in place:
+                    first[key] = min(first[key], first[fed])
+                else:
+                    place[fed] = first[fed] = len(place)
+                    way.append((fed, by, gives, iter(self._follows(by, gives))))
+                    open_.append(fed)
+                    break
+            else:
+                way.pop()
+                if way and first[key] == place[key]:
+                    self.get(at, own)
+                    while first[key] != math.inf:
+                        first[open_.pop()] = math.inf
+                if way:
+                    above = way[-1][0]
+                    first[above] = min(first[above], first[key])
+
+    def _followed(self, node: MaNode, plug: str) -> Tuple[int, str]:
+        """What *plug* of *node* is worked out with: all the node gives, where it computes that, else the plug alone."""
+        source, kids, *_said = self._routes.get(node.id, {}).get(plug) or self._route(node, plug)
+        return node.id, "" if source is None and not kids and self._computing(node) is not None else plug
+
+    def _follows(self, node: MaNode, plug: str) -> List[Tuple[MaNode, str]]:
+        """The plugs that *plug* of *node* is worked out from, by the wires and the tree: all its node reads, where it
+        is one the node computes."""
+        source, kids, attr, channel, in_dag, _counted = self._routes.get(node.id, {}).get(plug) or self._route(node, plug)
+        if source is not None or kids:
+            return [source] if source is not None else [(node, kid) for kid in kids]
+        if self._computing(node) is not None:
+            return [fed for fed in (self.source(node, into) for into in node.sources) if fed is not None]
+        what = attr.replace("InverseMatrix", "Matrix").replace("inverseMatrix", "matrix")
+        if channel or not in_dag or what not in ("matrix", "xformMatrix", "worldMatrix", "parentMatrix"):
+            return []
+        made = [] if what == "parentMatrix" else [(node, part) for part in self.PLACE[self.scene.is_a(node, "joint")]]
+        if what in ("worldMatrix", "parentMatrix"):
+            made.append((node, "offsetParentMatrix"))
+            if node.parents and self.stored(node, "inheritsTransform"):
+                way = self.scene.chains(node.id)[int(plug[len(attr) + 1 : -1]) if plug.endswith("]") else 0]
+                made.append((self.scene.nodes[way[-2]], f"worldMatrix[{self.scene.chains(way[-2]).index(way[:-1])}]"))
+        return made
 
     def _bare(self, node: MaNode, plug: str) -> Any:
         """The channel *plug* of *node*, or the three of a family, as it is set, past any limit of
@@ -1659,7 +1731,7 @@ class MaEval:
         (``MaNodeTypes``: HumanIK's effector), which Maya composes after its turn."""
         return not self.scene.is_a(node, "joint") and MaNodeTypes.get().oriented(node.type)
 
-    #: How deep a chain may be and be climbed by recursion.
+    #: How deep a chain, of the tree or of wires, may be and be climbed by recursion.
     DEEP = 100
 
     def _place(self, node: MaNode, which: Optional[int]) -> int:
@@ -2662,7 +2734,8 @@ class MaEval:
         return ends if None not in ends else []
 
     def _own_curve(self, node: MaNode) -> MaCurve:
-        """The keys of ``animCurve`` *node*, as it plays them by itself."""
+        """The keys of ``animCurve`` *node*, as it plays them by itself: one at no time, or of no value (``MaText.real``), is
+        none (``MaCurve.void``)."""
         key = node.id, node.type  # what its keys are worth is its type's
         held = self._curves.get(key)
         if held is None:
@@ -2670,21 +2743,24 @@ class MaEval:
             into, by = (own["time"], self.TICKS) if node.is_time_curve else (1.0, 1.0)  # a whole tick first, for the last bit
             value = own.get(self.GIVES.get(node.type[10], ""), 1.0)
             pairs = [pair for _i, pair in sorted(self.run(node, "keyTimeValue", 2).items())]
-            count, every = len(pairs), int(self.stored(node, "tangentType") or MaCurve.AUTO)
+            real = [i for i, pair in enumerate(pairs) if all(map(math.isfinite, pair))]
+            every = int(self.stored(node, "tangentType") or MaCurve.AUTO)
 
             def kinds(side: str) -> List[int]:
                 said = self.run(node, f"keyTan{side}Type", 1)
-                return [int(said[i][0]) if i in said else every for i in range(count)]
+                return [int(said[i][0]) if i in said else every for i in real]
 
             def stated(side: str) -> List[Optional[Tuple[float, float]]]:
                 xs, ys = (self.run(node, f"keyTan{side}{a}", 1) for a in "XY")
-                return [(xs[i][0], ys[i][0]) if i in xs and i in ys else None for i in range(count)]
+                return [(xs[i][0], ys[i][0]) if i in xs and i in ys else None for i in real]
 
+            void, pairs = len(pairs) - len(real), [pairs[i] for i in real]
             held = self._curves[key] = MaCurve(
                 [x * into / by for x, _y in pairs], [y * value for _x, y in pairs], kinds("In"), kinds("Out"), stated("In"), stated("Out"),
                 bool(self.stored(node, "weightedTangents")),
                 (int(self.stored(node, "preInfinity") or 0), int(self.stored(node, "postInfinity") or 0)), node.is_time_curve, every,
             )  # fmt: skip
+            held.void = void
         return held
 
     #: How an ``animCurve`` goes on past its keys, as a :class:`KeyCurve` says it; any other holds.
@@ -2804,7 +2880,7 @@ class MaEval:
     def plain(word: Any) -> float:
         if isinstance(word, str) and word in MaText.TRUE | MaText.FALSE:
             return float(word in MaText.TRUE)
-        return float(word)
+        return MaText.real(word)
 
     def _of_animCurve(self, node: MaNode) -> Dict[str, Any]:
         if node.is_time_curve:

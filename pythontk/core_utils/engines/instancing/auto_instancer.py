@@ -912,7 +912,7 @@ class AutoInstancerBase(LoggingMixin):
 
     def _convert_group_to_instances(self, group: InstanceGroup) -> Tuple[List[Any], int]:
         """Have each member draw what the prototype does, and return those that do and how
-        many did not before. One that fails is noted; what a group of it shares by then is
+        many did not before. The part that fails is noted; what a group of it shares by then is
         drawn the same."""
         instances, created = [], 0
         for member in group.members:
@@ -927,7 +927,7 @@ class AutoInstancerBase(LoggingMixin):
                     self._shared.update((own, twin))
                     self._followers.setdefault(own, []).append(twin)
             except Exception as error:
-                self._leave({member.node: str(error)})
+                self._leave({twin: str(error)})
                 continue
             instances.append(member.node)
             created += new

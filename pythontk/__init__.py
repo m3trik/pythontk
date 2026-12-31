@@ -5,7 +5,7 @@ import os as _os
 from pythontk.core_utils.module_resolver import bootstrap_package
 
 __package__ = "pythontk"
-__version__ = "0.32.0"
+__version__ = "0.33.0"
 
 """Expose toolkit utilities with explicit resolver include maps for clarity."""
 
@@ -943,6 +943,11 @@ DEFAULT_INCLUDE = {
 #: read raises MovedNameError naming the new home. ``{name: (new home, version)}``;
 #: a move adds its names here in the same change set.
 MOVED_NAMES = {
+    # Module names that went with what they served (2026-12-31).
+    "core_utils.engines.rig_graph.FALLBACKS": ("removed with pythontk.RigPolicy", "0.33.0"),
+    "core_utils.engines.rig_graph.DEFAULT_FALLBACK": ("removed with pythontk.RigPolicy", "0.33.0"),
+    "core_utils.engines.rig_graph.KINDS": ("pythontk.ReportData (the choices of its kind)", "0.33.0"),
+    "RecordNamesConformance": ("pythontk.core_utils.engines.scene_export._record_ids_conformance.RecordIdsConformance", "0.33.0"),
     # A file format is declared one way, whatever converts it.
     "MeshFormat": ("pythontk.FileFormat", "0.33.0"),
     # What a node calls a property a person gave it is asked one way (2026-12-27).

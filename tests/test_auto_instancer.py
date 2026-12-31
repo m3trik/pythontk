@@ -235,6 +235,14 @@ class TestWhatIsInstanced(_RunCase):
             run.last_run_summary["left"], [{"name": "a2", "reason": "scaled by its rig"}]
         )
 
+    def test_a_part_that_fails_is_named_though_its_unit_went_on(self):
+        units = [Node(f"unit{n}", box(), turn(0, at=(9 * n, 0, 0)), children=[Node(f"knob{n}", box(4))]) for n in (1, 2)]
+        cls = self.instancer(*units)
+        self.scene.fails.add(units[1].children[0])
+        run = cls(check_hierarchy=True, combine_non_instanced=False, log_level="CRITICAL")
+        run.run()
+        self.assertEqual(run.last_run_summary["left"], [{"name": "knob2", "reason": "scaled by its rig"}])
+
     def test_an_interrupt_ends_the_run(self):
         a, b = self.copies("a", 2)
         cls = self.instancer(a, b)

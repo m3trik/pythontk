@@ -5,6 +5,7 @@ imported it: under its own names, in ``one``, ``two`` and ``two:sub``, and with 
 
 import gzip
 import re
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -54,6 +55,71 @@ class TestOneRigByFiveNames(unittest.TestCase):
         self.assertEqual(set(told), set(COPIES))
         for copy in COPIES[1:]:
             self.assertEqual(sorted(map(repr, told[copy])), sorted(map(repr, told[""])), copy)
+
+
+class TestANameManyHave(unittest.TestCase):
+    """Added: 2026-12-31. A thousand groups with a child of one name each took 13 s to name."""
+
+    @staticmethod
+    def told(text):
+        scene = MaTextScene(text)
+        return [scene.name(node) for node in text.nodes.values() if node.type == "transform"]
+
+    @staticmethod
+    def parts(count):
+        """*count* assemblies, in each a group and in that a part, both of one name."""
+        return MaText.parse("".join(f'createNode transform -n "at{n}";\ncreateNode transform -n "geo" -p "at{n}";\ncreateNode transform -n "part" -p "|at{n}|geo";\n' for n in range(count)).encode())
+
+    def test_each_is_told_by_the_shortest_path_that_ends_at_it_alone(self):
+        text = self.parts(2)
+        said = 'createNode transform -n "lone";\ncreateNode transform -n "part" -p "lone";\ncreateNode transform -n "part";\ncreateNode network -n "geo";\n'
+        (lone,), more = text.find("lone") or (None,), MaText.parse(said.encode())
+        self.assertIsNone(lone)
+        self.assertEqual(self.told(text), ["at0", "at0|geo", "at0|geo|part", "at1", "at1|geo", "at1|geo|part"])
+        self.assertEqual(self.told(more), ["lone", "lone|part", "|part"])
+        self.assertEqual([MaTextScene(more).name(node) for node in more.find("geo")], ["geo"])
+
+    def test_one_hung_twice_and_one_at_another_place_are_told_as_they_are_read(self):
+        text = self.parts(2)
+        (part,), (other,) = text.find("at0|geo|part"), text.find("at1")
+        text.hang(part, other)
+        scene = MaTextScene(text)
+        self.assertEqual([scene.name(node) for node in text.find("part")], ["at0|geo|part", "at1|geo|part"])
+        self.assertEqual(scene.name(scene._at(text.chains(part.id)[1])), "|at1|part")
+
+    def test_a_node_made_renamed_moved_or_dropped_since_is_counted(self):
+        text = self.parts(2)
+        name = lambda path: MaTextScene(text).name(text.find(path)[0])  # noqa: E731
+        self.assertEqual(name("at0|geo"), "at0|geo")
+        text.rename(text.find("at1")[0], "at9")
+        self.assertEqual(name("at9|geo"), "at9|geo")
+        text.drop(text.find("at9|geo")[0].id)
+        self.assertEqual((name("at0|geo"), name("at0|geo|part")), ("geo", "part"))
+        text.make("transform", "geo", text.find("at9")[0])
+        self.assertEqual(name("at0|geo"), "at0|geo")
+        top = text.make("transform", "top")
+        text.hang(text.find("at0")[0], top, [text.find("at0")[0].id])
+        self.assertEqual((name("at0|geo"), name("at0")), ("at0|geo", "at0"))
+
+    def test_to_name_them_all_costs_their_number_once(self):
+        few, many = (self.calls(self.parts(count)) for count in (50, 400))
+        self.assertLess(many / few, 12)  # 8 times the parts
+
+    def calls(self, text):
+        """How many calls it takes to name the nodes of *text*, whatever else the machine does."""
+        count = 0
+
+        def meet(_frame, event, _arg):
+            nonlocal count
+            count += event in ("call", "c_call")
+
+        self.told(self.parts(3))  # what is worked out once is
+        sys.setprofile(meet)
+        try:
+            self.told(text)
+        finally:
+            sys.setprofile(None)
+        return count
 
 
 class TestNamesMadeOfNames(unittest.TestCase):

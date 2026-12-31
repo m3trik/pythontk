@@ -10,6 +10,7 @@ import tempfile
 import unittest
 from dataclasses import replace
 from pathlib import Path
+from unittest import mock
 
 import pythontk as ptk
 
@@ -162,6 +163,29 @@ class MaTimeEditorTest(unittest.TestCase):
         self.assertEqual([len(text.find(name)) for name in ("one_x", "two_x", "other_x")], [0, 0, 1])
         values.go(10.0)
         self.assertEqual([round(values.number(text.find(name)[0], "translateX"), 5) for name in ("one", "two", "other")], [5.0, 5.0, 3.5])
+
+    def test_how_far_each_node_turns_costs_what_moves_it(self):
+        """Bug, fixed 2026-12-31: every channel of every clip was gone through anew for each node."""
+
+        class Gives(dict):
+            """What a clip gives, which counts how many channels are gone through."""
+
+            met = 0
+
+            def __iter__(self):
+                Gives.met += len(self)
+                return super().__iter__()
+
+        text = ptk.MaText.new()
+        nodes = [text.make("joint", f"j{at}") for at in range(40)]
+        source, laid = text.make("timeEditorAnimSource", "Walk"), ptk.LaidClip("Walk", 1.0, 1.0, 11.0, name="Walk", track="Track")
+        rows = [(node, plug, 0.0) for node in nodes for plug in ("translateX", "translateY")]
+        held = {node.name: [(laid, source, False, [node.id])] for node in nodes}
+        clip = ptk.MaTimeClip
+        made = lambda *said, gives, **more: clip(*said, gives=Gives(gives), **more)  # noqa: E731
+        with mock.patch.object(ptk.MaClips, "rows", lambda _values, _source: rows), mock.patch("pythontk.file_utils.ma_file.ma_time_editor.MaTimeClip", made):
+            ptk.MaTimeEditor.play(ptk.MaEval(text), held, (1, 2), "Composition1")
+        self.assertLess(Gives.met, 8 * len(rows))
 
 
 if __name__ == "__main__":

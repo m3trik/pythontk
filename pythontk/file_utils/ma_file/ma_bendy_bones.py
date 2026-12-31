@@ -181,8 +181,11 @@ class MaBendyBone:
         for skin in [node for node in scene.nodes.values() if node.type == "skinCluster"] if bent else ():
             ends = {index: values.source(skin, f"matrix[{index}]") for index in values.indices(skin, "matrix")}
             at = {held[0].id: index for index, held in ends.items() if held is not None}
-            into = {at[place]: at[joint] for place, joint in bent.items() if place in at and joint in at}
-            MaSkin.merge(values, skin, into)
+            for place, joint in bent.items():
+                if place in at and joint not in at:  # the bone, which weighed nothing, was left out of it
+                    at[joint] = at[place]
+                    cls._bound_for(values, skin, at[place], scene.nodes[place], scene.nodes[joint])
+            MaSkin.merge(values, skin, {at[place]: at[joint] for place, joint in bent.items() if place in at and at[place] != at[joint]})
         going = {uid for place in bent for uid, _plug in scene.nodes[place].sources.values()}
         scene.drop(*bent)
         while going:  # what worked them out, and nothing else
@@ -193,6 +196,16 @@ class MaBendyBone:
         if bent:
             values.forget(wires=True)
         return set(bent.values())
+
+    @staticmethod
+    def _bound_for(values: MaEval, skin: MaNode, index: int, place: MaNode, joint: MaNode) -> None:
+        """Bind *skin* to *joint* where it is to *place*, at *index*: as far from that as the two's own bind
+        poses are, or, where either states none, as they stand."""
+        stated = all("bindPose" in node.values for node in (place, joint))
+        there, own = (values.matrix(node, "bindPose") if stated else values.world(node) for node in (place, joint))
+        bind = MaMatrix.product(values.matrix(skin, f"bindPreMatrix[{index}]"), there, MaMatrix.inverse(own))
+        values.scene.put(skin, f"pm[{index}]", *bind, kind="matrix")
+        values.scene.wire(joint, "wm", skin, f"ma[{index}]")
 
     # ------------------------------------------------------------------ the law
     @classmethod

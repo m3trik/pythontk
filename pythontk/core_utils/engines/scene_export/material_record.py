@@ -1711,14 +1711,16 @@ class MaterialFamilies:
             name: The file name the record gives it.
             content: What tells the file from any other: one of the same is
                 used as it is.
-            write: Writes the whole file, handed the path.
+            write: Writes the whole file, handed the path of a part beside its place.
 
         Raises:
             OSError: The file cannot be written.
         """
         path = os.path.join(cls._store_folder(hashlib.sha256(content).hexdigest()), name)
-        if not cls._in_use(path):
-            write(path)
+        if not cls._in_use(path):  # whole or not there: what is there is taken as it is
+            from pythontk.file_utils._file_utils import FileUtils
+
+            FileUtils.atomic_write(path, write, typed=True)
         cls.ship_file(record, name, path)
         return path
 

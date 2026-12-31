@@ -744,6 +744,51 @@ class TestBends(unittest.TestCase):
                 for value, want in zip([world[i] for i in range(12) if i % 4 != 3], axes):
                     self.assertAlmostEqual(value, want, delta=2e-4)
 
+    def stands(self, rows):
+        """*rows*, read off Maya 2025: ``(solver, the length of each bone along X, what the second joint
+        prefers, the goal, the handle's rotate, the first joint's Y axis, each joint after it, and the second's
+        orient, if any)``."""
+        for solver, bones, prefers, goal, turned, up, places, *orient in rows:
+            with self.subTest(solver=solver, bones=bones, prefers=prefers, goal=goal):
+                joints = [(length, (0, 0, 0) if at or not orient else orient[0], (0, 0, 0) if at else prefers, 0) for at, length in enumerate(bones)]
+                text = self.scene(joints, (0, 0, 0), goal, ['setAttr "handle.r" -type "double3" {} {} {};'.format(*turned)], solver)
+                values = MaEval(text)
+                values.go(1.0)
+                got = [values.world(text.find("j0")[0])[4:7], *(values.world(text.find(f"j{at + 1}")[0])[12:15] for at in range(len(bones)))]
+                for value, want in zip([v for row in got for v in row], [v for row in (up, *places) for v in row]):
+                    self.assertAlmostEqual(value, want, delta=2e-4)
+
+    def test_a_chain_turns_about_where_its_goal_is_right_behind_it(self):
+        """Bug, fixed 2026-12-31: a chain stood pointing away from a goal opposite the way it runs."""
+        none, back = (0, 0, 0), ((-3, 0, 0), (-6, 0, 0))
+        self.stands(
+            (
+                ("ikSCsolver", (3, 3), none, (-6, 0, 0), none, (0, 1, 0), back),
+                ("ikSCsolver", (3,), none, (-3, 0, 0), none, (0, 1, 0), back[:1]),
+                ("ikRPsolver", (3, 3), none, (-6, 0, 0), none, (0, -0.3714, 0.9285), back),
+                ("ikRPsolver", (3, 3), (0, 0, 30), (-6, 0, 0), none, (0, -0.9285, -0.3714), back),
+                ("ikRPsolver", (3,), none, (-3, 0, 0), none, (0, -0.9285, -0.3714), back[:1]),
+            )
+        )
+
+    def test_a_straight_chain_folds_only_where_a_rotate_plane_turns_two_bones(self):
+        """Bug, fixed 2026-12-31: every straight chain folded toward its pole; Maya turns
+        any other whole, and one whose second joint is oriented."""
+        none, back = (0, 0, 0), ((-2, 0, 0), (-4, 0, 0), (-6, 0, 0))
+        along = ((1.8974, 0.6325, 0), (3.7947, 1.2649, 0), (5.6921, 1.8974, 0))
+        self.stands(
+            (
+                ("ikRPsolver", (3, 3), none, (4, 0, 0), none, (0, 0.3714, -0.9285), ((2, 2.0761, 0.8305), (4, 0, 0))),
+                ("ikRPsolver", (3, 3), none, (1, 3, 2), none, (0.3586, -0.5976, 0.7171), ((0.8018, 2.4054, 1.6036), (1.6036, 4.8107, 3.2071)), (30, 0, 0)),
+                ("ikSCsolver", (3, 3), none, (4, 1, 0), none, (-0.2425, 0.9701, 0), ((2.9104, 0.7276, 0), (5.8209, 1.4552, 0))),
+                ("ikSCsolver", (3, 3), none, (1, 2, 1), (20, 30, 40), (-0.8994, 0.2834, 0.3327), ((1.2247, 2.4495, 1.2247), (2.4495, 4.899, 2.4495))),
+                ("ikSCsolver", (2, 2, 2), none, (-3, 0, 0), none, (0, 1, 0), back),
+                ("ikRPsolver", (2, 2, 2), none, (-6, 0, 0), none, (0, -0.9285, -0.3714), back),
+                ("ikRPsolver", (2, 2, 2), none, (-3, 0, 0), none, (0, -0.9285, -0.3714), back),
+                ("ikRPsolver", (2, 2, 2), none, (3, 1, 0), none, (0.2882, -0.8646, -0.4117), along),
+            )
+        )
+
     def test_a_long_chain_is_gone_over_once(self):
         """Bug, fixed 2026-12-28: what ties the nodes of a chain was worked out anew for each of its
         joints, each against all of them: a minute of the save of a chain of 200."""

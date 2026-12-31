@@ -36,7 +36,7 @@ class CurveRange:
     def within(self, low: float, high: float) -> KeyCurve:
         """``KeyCurve.within``."""
         curve, (least, most) = self.curve, self.reach()
-        if least >= low - self.NEAR and most <= high + self.NEAR:
+        if not curve.keys or (least >= low - self.NEAR and most <= high + self.NEAR):
             return curve
         modes = [curve.pre_infinity, curve.post_infinity]
         past = [self._beyond(pre, low, high) if mode == "linear" else [] for pre, mode in zip((True, False), modes)]

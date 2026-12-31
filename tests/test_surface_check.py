@@ -777,6 +777,11 @@ class TestAMeshMadeAnew(unittest.TestCase):
         gray = dome(8, 8).colored("ramp", lambda p, n: (0.5, 0.5, 0.5))
         self.assertEqual([("values", "ramp")], codes(check.compare(gray.reading())))
 
+    def test_one_with_nothing_left_is_reported(self):
+        none = SurfaceReading(np.zeros((0, 3, 3)), np.zeros((0, 3), int), np.zeros(0, int), normals=np.zeros((0, 3, 3)))
+        report = SurfaceCheck(dome().reading()).compare(none)
+        self.assertFalse(report.ok, str(report))
+
     def test_a_border_between_colors_may_move_a_little(self):
         def split(across, at):
             mesh = Mesh(*grid(across, 4, lambda u, v: (u if abs(u - 0.5) > 1e-9 else at, v, 0)))

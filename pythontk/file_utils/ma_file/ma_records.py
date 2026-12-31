@@ -128,7 +128,8 @@ class _Shots(_Read):
             end, into = float(end) if end is not None and float(end) > start else None, max(float(clip.get("offset") or 0.0), 0.0)
 
             def free(track: str) -> bool:  # none has it, or this sound does, from there in its file, and is not heard then
-                return track not in files or files[track] == file and parts.get(track, (into, None))[0] == into and (last.get(track) or start) <= start
+                ends = last.get(track)
+                return track not in files or files[track] == file and parts.get(track, (into, None))[0] == into and (ends is None or ends <= start)
 
             own = self._own_name(str(clip.get("name") or ""), clip["file"])
             track = next(filter(free, self._names(own)))

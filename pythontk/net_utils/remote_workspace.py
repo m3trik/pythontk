@@ -28,6 +28,7 @@ import os
 import platform
 import posixpath
 import re
+import secrets
 import shlex
 import socket
 import stat
@@ -457,7 +458,7 @@ exit 0"""
                     ":job",
                 ]
             lines += ["set %s=%s" % (k, self._cmd_text(str(v))) for k, v in env.items()]
-            lines += ['cd /d "%s" || exit /b 1' % cwd.replace("/", "\\"), line, "exit /b %errorlevel%"]
+            lines += ['cd /d "%s" || exit /b 1' % cwd.replace("/", "\\").replace("%", "%%"), line, "exit /b %errorlevel%"]
             return ("\r\n".join(lines) + "\r\n").encode("utf-8")
         line = command if isinstance(command, str) else shlex.join(command)
         # The number says which process is this job, and goes with it: it is another program's one day.
@@ -637,8 +638,14 @@ class RemoteWorkspace(_RemoteWorkspaceInternal):
         target = self.path(path)
         with self.client.sftp() as sftp:
             self._make_folder(sftp, posixpath.dirname(target))
-            self._write(sftp, target + ".part", text.encode("utf-8"))
-            sftp.posix_rename(target + ".part", target)
+            part = f"{target}.{secrets.token_hex(4)}.part"  # no other writer's, and no file a person named
+            try:
+                self._write(sftp, part, text.encode("utf-8"))
+                sftp.posix_rename(part, target)
+            except BaseException:
+                with contextlib.suppress(Exception):
+                    sftp.remove(part)
+                raise
         return target
 
     def exists(self, path: str) -> bool:
@@ -1011,6 +1018,7 @@ class RemoteWorkspace(_RemoteWorkspaceInternal):
             FileExistsError: With *since* and not *once*, a file changed on both machines after the send, as this fetch
                 ran included.
             PermissionError: A file here is read-only, or a program holds it open.
+            ValueError: The host names a file that would land outside *to*; nothing is brought.
         """
         path, to, key, at = self.path(source), os.path.abspath(os.fspath(to)), self._key, ""
         left, wanted, removed = _Patterns(exclude), _Patterns(include), []
@@ -1019,7 +1027,10 @@ class RemoteWorkspace(_RemoteWorkspaceInternal):
             return not left.fits(rel) and (not include or wanted.fits(rel))
 
         def local(rel: str) -> str:
-            return os.path.join(to, *rel.split("/"))
+            parts = rel.split("/")
+            if {"", ".", ".."} & set(parts) or (os.name == "nt" and re.search(r"[\\:]", rel)):
+                raise ValueError(f"{self.client.host} names a file that would land outside {to}: {rel!r}")
+            return os.path.join(to, *parts)
 
         def refuse_both() -> None:
             both = [] if once else [r for r, v in entries.items() if self._stands(local(r)) not in (None, v, since.here.get(key(at + r)))]
@@ -1048,16 +1059,20 @@ class RemoteWorkspace(_RemoteWorkspaceInternal):
                     removed = [r for r in sent if key(r) not in names and asked(r) and self._stands(local(r))]
             # One job's own always comes: a file here of its size and second is the one it is written over.
             coming = {rel: local(rel) for rel, v in entries.items() if once or self._stands(local(rel)) != v}
-            parts = {target: target + ".part" for target in coming.values()}
+            parts: Dict[str, str] = {}
             try:
                 for rel, target in coming.items():
-                    part, modified = parts[target], entries[rel][1]
                     os.makedirs(os.path.dirname(target), exist_ok=True)
                     CancelScope.check()
-                    sftp.get(path + "/" + rel, part)
-                    os.utime(part, (modified, modified))
-                    if prepare is not None:
-                        prepare(part)
+
+                    def bring(part: str, rel: str = rel) -> None:
+                        modified = entries[rel][1]
+                        sftp.get(path + "/" + rel, part)
+                        os.utime(part, (modified, modified))
+                        if prepare is not None:
+                            prepare(part)
+
+                    parts[target] = FileUtils.atomic_write(target, bring, promote=False)
                 if since is not None:
                     refuse_both()  # again: a map takes minutes to come, and a person works on here
                 self._put_in_place(parts)
@@ -1084,8 +1099,9 @@ class RemoteWorkspace(_RemoteWorkspaceInternal):
         try:
             for target, part in parts.items():
                 if os.path.lexists(target):
-                    FileUtils.replace_file(target, target + ".was.part")
-                    aside[target] = target + ".was.part"
+                    was = f"{target}.{secrets.token_hex(4)}.was.part"
+                    FileUtils.replace_file(target, was)
+                    aside[target] = was
                 FileUtils.replace_file(part, target)
                 placed.append(target)
         except BaseException:

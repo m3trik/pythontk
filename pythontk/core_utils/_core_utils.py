@@ -300,7 +300,10 @@ class CoreUtils(HelpMixin):
             with CoreUtils.deep_calls():
                 land(scene)
 
-        The limit it found is put back; one already higher stays.
+        The limit it found is put back; one already higher stays. Before Python 3.12 a call
+        that nests through C (a ``key=`` function, a ``__getattr__``) takes the process down
+        at some thousands deep, where the limit would have raised: there, only for calls
+        Python makes itself.
         """
         before = sys.getrecursionlimit()
         sys.setrecursionlimit(max(before, most))

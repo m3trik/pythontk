@@ -307,12 +307,10 @@ class MaLayers:
         node, through whatever Maya puts on a wire to count in its other unit."""
         from pythontk.file_utils.ma_file.ma_rig_reading import MaRigReading
 
+        end = self.values.given_by(end, MaRigReading.CONVERSIONS)
+        if end is None:
+            return False
         node = end[0]
-        while node.type in MaRigReading.CONVERSIONS:
-            behind = self.values.source(node, end[1].replace("output", "input"))
-            if behind is None:
-                return False
-            end, node = behind, behind[0]
         if node.type in MaRigReading.DRIVEN_KEYS:
             return not node.is_time_curve
         if self.scene.is_a(node, "dagNode"):
@@ -500,7 +498,9 @@ class MaLayers:
         nodes = cls._made(text, layers, rows)
         told = cls(MaEval(text)).held
         if any(told.get(nodes[layer].id) is None or not cls.alike(layer, told[nodes[layer].id]) for layer in layers):
+            fed = [text.nodes[uid] for node in nodes.values() for uid, _plug in node.sources.values()]
             text.drop(*(node.id for node in nodes.values()))
+            text.drop(*(node.id for node in fed if node.type.startswith("animCurve") and not any(node.outs.values())))  # which keyed a layer's weight
             nodes = cls._made(text, layers, rows, around=False)
         blends: Dict[Tuple[int, str, AnimationLayer], MaNode] = {}
         for (node, plug), parts in rows.items():

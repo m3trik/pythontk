@@ -2828,6 +2828,12 @@ class ImageFormatCapabilityTest(unittest.TestCase):
         back = Image.open(io.BytesIO(ImgUtils.encode_png(deep, 2, 2, 1, bit_depth=16)))
         self.assertEqual([back.getpixel((x, y)) for y in (0, 1) for x in (0, 1)], [0, 257, 40000, 65535])
 
+    def test_encode_png_takes_an_array_as_it_takes_its_bytes(self):
+        deep = np.arange(48, dtype=">u2").reshape(4, 4, 3)
+        for pixels, depth in ((deep, 16), (deep.astype(np.uint8), 8), (np.asfortranarray(deep), 16)):
+            told = ImgUtils.encode_png(pixels, 4, 4, 3, bit_depth=depth)
+            self.assertEqual(told, ImgUtils.encode_png(pixels.tobytes(), 4, 4, 3, bit_depth=depth))
+
     def test_encode_png_refuses_pixels_that_do_not_fill_the_image(self):
         for pixels, how in (
             (bytes(11), (2, 2, 3)),

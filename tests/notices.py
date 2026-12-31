@@ -18,6 +18,8 @@ class Notices:
         "light link(s) left out: each light lights everything": "no more of a link than how many there are is read, so none is joined (``test_ma_file.py``)",
         "it was saved with where an IK lets go of its other axes: Maya leaves them as that last stood them": "said of a joint keyed on some axes alone in a scene saved where no frame stands it, as none of these is (``test_ma_rig_kinds.py``)",
         "Not all this file changes of those it references is made": "an edit by a verb no file of Maya's was met with",
+        "without the keys whose time or value the file has as no number": "no file of these holds such a key (``test_ma_containment.py``)",
+        "left out: no node read here has what the file names so": "no file of these names what is not there (``test_ma_unread.py``)",
     }
     LEAST = 8  # how many letters in a row tell one from another
 

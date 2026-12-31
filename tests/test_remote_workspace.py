@@ -462,6 +462,13 @@ class TestRun(_Case):
         self.assertEqual(os.path.normcase(cwd), os.path.normcase(str(self.there / "work")))
         self.assertEqual(list((self.there / ".jobs").iterdir()), [], "its script is removed")
 
+    def test_a_folder_with_a_percent_sign_is_entered(self):
+        for folder in ("50%done", "a %PATH% b"):
+            with self.subTest(folder):
+                self.said.clear()
+                self.assertEqual(self.python("import os; print(os.getcwd())", cwd=folder), 0)
+                self.assertEqual(os.path.basename(self.output.strip()), folder)
+
     @unittest.skipUnless(os.name == "nt", "sh carries one")
     def test_a_line_break_windows_would_cut_the_command_at_is_refused(self):
         with self.assertRaisesRegex(ValueError, "line break"):
@@ -804,6 +811,37 @@ class TestFetchIsWholeOrNothing(_Case):
     def fetch(self, **patched):
         with patch.multiple(LoopbackFiles, **{name: staticmethod(it) for name, it in patched.items()}) if patched else contextlib.nullcontext():
             return self.remote.fetch("work", self.here, since=self.copy)
+
+    def test_a_file_here_named_like_a_part_is_left_alone(self):
+        """``<file>.part`` and ``<file>.was.part`` are names a person's own file may have."""
+        mine = {"b.txt.part": "mine", "a.txt.was.part": "mine too"}
+        for name, text in mine.items():
+            self.put(name, text)
+
+        def get(source, target):
+            if source.endswith("b.txt"):
+                raise ConnectionError("dropped")
+            shutil.copyfile(source, target)
+
+        with self.assertRaises(ConnectionError):
+            self.fetch(get=get)
+        self.assertEqual({name: self.held().get(name) for name in mine}, mine)
+        self.fetch()
+        self.assertEqual({name: self.held().get(name) for name in mine}, mine)
+        self.assertEqual(self.held()["a.txt"], "baked there")
+
+    def test_a_file_there_named_like_a_part_comes_as_itself(self):
+        self.put("work/a.txt.part", "a part there", self.there)
+        self.fetch()
+        self.assertEqual((self.held()["a.txt"], self.held()["a.txt.part"]), ("baked there", "a part there"))
+
+    def test_a_name_that_leads_out_of_the_folder_is_refused(self):
+        """What a host calls a file never says where on this machine it goes."""
+        outside = ["../out.txt", "new/../../out.txt"] + ([r"a\..\..\out.txt", "C:out.txt"] if os.name == "nt" else [])
+        for name in outside:
+            with self.subTest(name), patch.object(RemoteWorkspace, "_listing", return_value={name: [1, 1]}):
+                with self.assertRaisesRegex(ValueError, "outside"):
+                    self.remote.fetch("work", self.here)
 
     def test_a_file_saved_here_as_the_rest_comes_is_never_written_over(self):
         saved = []

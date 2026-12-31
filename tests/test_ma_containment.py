@@ -213,6 +213,18 @@ connectAttr "by_{name}.o" "{name}.tx";
             laid.write(self.FOLLOWED + "// End of followed.ma\n")
         return ptk.MaReading(path)
 
+    def test_a_key_that_is_no_number_costs_that_key(self):
+        """Bug: one at no time failed the whole file, and one of no value too as C++ on Windows spells it. Fixed: 2026-12-31"""
+        whole = self.followed()
+        plays = lambda reading: {reading.nodes.nodes[uid].name: {prop: {axis: (curve.times.tolist(), curve.values.tolist()) for axis, curve in axes.items()} for prop, axes in moves.items()} for uid, moves in reading.nodes.curves().items()}  # noqa: E731
+        want = plays(whole)
+        for keys in ("1 0 3 -nan(ind) 5 3", "1 0 1.#INF 7 5 3", "1 0 nan 7 5 3"):
+            with self.subTest(keys), mock.patch.object(AFileRead, "FOLLOWED", self.FOLLOWED.replace('-s 2 ".ktv[0:1]"  1 0 5 3', f'-s 3 ".ktv[0:2]"  {keys}')):
+                reading = self.followed()
+                self.assertEqual((plays(reading), reading.faults.left), (want, {}))
+                self.assertIn("1 curve (c_ty) plays without the keys whose time or value the file has as no number (1 of 3).", reading.unread())
+        self.assertEqual(whole.unread(), [])
+
     def test_what_plays_of_a_node_costs_that_one(self):
         """Bug: a fault in working out what one node plays failed the whole file. Fixed: 2026-12-27"""
         from pythontk.file_utils.ma_file.ma_nodes import MaNodes

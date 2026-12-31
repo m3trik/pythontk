@@ -159,6 +159,22 @@ class TestHumanIk(unittest.TestCase):
         knee = values.scene.find("c_LeftLeg")[0]
         self.assertEqual(values.get(knee, "rotateZ"), values.stored(knee, "rotateZ"))
 
+    def test_a_hinge_whose_role_moves_no_joint_is_none(self):
+        """Bug, fixed 2026-12-31: a role the solve is wired to no joint for was looked for among them, and
+        the read ended there, of a middle joint as of any a digit's hinge is told by."""
+        path = self.fixture("humanik_fingers")
+        for missing in ("LeftHandIndex2", "LeftHandIndex1", "LeftHandIndex3", "LeftForeArm", "LeftArm"):
+            with self.subTest(missing=missing):
+                values = ptk.MaEval(ptk.MaText.load(path))
+                skeleton = next(node for node in values.scene.nodes.values() if node.type == "HIKState2SK")
+                skeleton.sources.pop(f"{missing}PGX")
+                hik = ptk.MaHumanIk(values, skeleton)
+                hik.solves()
+                parts = hik.hinged(list(hik.joints), list(hik.controls))
+                told = {role for part in parts.values() for role in part}
+                self.assertEqual(told & {"LeftHandIndex2", "LeftForeArm"}, {"LeftHandIndex2", "LeftForeArm"} - ({"LeftHandIndex2"} if "Hand" in missing else {"LeftForeArm"}))
+                values.world(values.scene.find("c_LeftHand")[0])
+
     def test_a_setting_no_part_reads_leaves_the_solve_to_maya(self):
         """Bug: floor contact (and 27 other settings of the solver no part reads:
         ``MaHumanIk.UNREAD``) was passed over, the solve said to be worked out: with it on, a foot

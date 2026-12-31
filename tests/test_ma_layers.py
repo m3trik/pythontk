@@ -419,6 +419,15 @@ class TestWriting(LayerCase):
                 read = how.together(layers.of(cube, plug), frames, multiplies=plug.startswith("scale"))
                 self.assertTrue(np.allclose(read, want, atol=1e-6), (plug, read.tolist(), want.tolist()))
 
+    def test_a_layer_made_again_leaves_nothing_of_the_first(self):
+        """Bug, fixed 2026-12-31: a layer that plays otherwise with what is said around it is made again
+        without, and the curve that keyed the weight of the first stayed, feeding nothing."""
+        layers = [self.HOW("Up", weight=self.keys((1, 0), (10, 1)), own={"solo": True}), self.HOW("Over")]
+        rows = [(None, 0.0), (layers[0], self.keys((1, 0), (10, 5))), (layers[1], 2.0)]
+        text, _cube = self.written({"translateX": rows}, layers)
+        curves = {node.name: any(node.outs.values()) for node in text.nodes.values() if node.type.startswith("animCurve")}
+        self.assertEqual(curves, {"Up_weight": True, "cube_translateX_Up_inputB": True})
+
     def test_layers_written_over_what_drives_a_channel_leave_it_driven(self):
         """Bug, fixed 2026-12-27: a driven key was taken for the channel's own keys and dropped."""
         text = ptk.MaText()

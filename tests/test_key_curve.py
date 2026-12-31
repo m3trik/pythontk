@@ -999,6 +999,8 @@ class TestKeyCurveWithin(unittest.TestCase):
     def test_one_inside_is_itself(self):
         curve = _curve()
         self.assertIs(curve.within(0.0, 10.0), curve)
+        empty = KeyCurve([])
+        self.assertIs(empty.within(1.0, 2.0), empty)
 
     def test_a_key_more_where_it_leaves_and_where_it_is_back(self):
         curve = KeyCurve([CurveKey(0, 0.0, interpolation="linear"), CurveKey(10, 2.0, interpolation="linear"), CurveKey(20, 0.0)])

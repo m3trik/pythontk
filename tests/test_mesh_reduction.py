@@ -784,6 +784,9 @@ class MendsTest(unittest.TestCase):
         points, rows = [*self.SQUARE, (0.55, 0.45, 1)], [(0, 1, 2), (0, 2, 3), (0, 2, 4), (2, 0, 4)]
         self.assertTrue(original.leaning(points, rows, 90.0, play=0.0), "the case asks nothing")
         self.assertEqual(MeshReduction.mends(original, points, rows).merges, [])
+        large = lambda spots: [[100 * at for at in spot] for spot in spots]  # noqa: E731
+        original = ShapeCheck(large([*self.SQUARE, *thin]), [(0, 1, 2), (0, 2, 3), *leaf])
+        self.assertEqual(MeshReduction.mends(original, large(points), rows).merges, [], "whatever its size")
 
     def test_of_two_leftovers_that_cover_one_place_one_stays(self):
         """Bug: each was weighed with the other in place, both went, and the leaf they stood for with them."""

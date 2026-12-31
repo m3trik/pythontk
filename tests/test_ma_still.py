@@ -9,10 +9,11 @@ import math
 import os
 import tempfile
 import unittest
+from unittest import mock
 
 import numpy as np
 
-from pythontk import MaReading, MaStill
+from pythontk import MaEval, MaMaterials, MaReading, MaStill
 from pythontk.core_utils.engines.rig_graph.rig_model import RigGraph
 from pythontk.file_utils.ma_file.ma_nodes import MaNodes
 from pythontk.file_utils.ma_file.ma_rig_reading import MaRigReading
@@ -400,6 +401,52 @@ class TestStill(_Case):
         scene = MaTextScene(MaText.parse((HEAD + body).encode()))
         MaStill(scene).fold()
         self.assertEqual((scene.source(scene.named("a")[0], "translateX"), scene.get(scene.named("a")[0], "translateX")), (None, float(deep)))
+
+
+class TestConversionsThatFeedThemselves(_Case):
+    """Two conversions wired in a ring give nothing. Bug: each walk past the conversions on a wire went round for ever.
+    Fixed: 2026-12-31"""
+
+    RING = (
+        'createNode transform -n "a";\ncreateNode unitConversion -n "one";\ncreateNode unitConversion -n "two";\n'
+        'connectAttr "one.o" "two.i";\nconnectAttr "two.o" "one.i";\nconnectAttr "one.o" "a.tx";\n'
+    )
+
+    def setUp(self):
+        super().setUp()
+        asked, source = [], MaEval.source
+
+        def once(values, node, plug):
+            asked.append(plug)
+            if len(asked) > 5000:
+                raise AssertionError("it goes round for ever")
+            return source(values, node, plug)
+
+        held = mock.patch.object(MaEval, "source", once)
+        held.start()
+        self.addCleanup(held.stop)
+
+    def test_the_file_is_read(self):
+        reading = self.read(self.RING)
+        a = reading.text.find("a")[0]
+        self.assertEqual((reading.values.driver(a, "translateX"), reading.values.number(a, "translateX")), (None, 0.0))
+        self.assertEqual((list(reading.nodes.curves().values()), reading.unread()), ([], []))
+
+    def test_what_gives_a_wire_is_told_past_them(self):
+        text = MaText.parse((HEAD + self.RING + 'createNode transform -n "b";\ncreateNode unitConversion -n "three";\n\tsetAttr ".cf" 3;\ncreateNode unitConversion -n "four";\n\tsetAttr ".cf" 5;\nconnectAttr "a.ty" "three.i";\nconnectAttr "three.o" "four.i";\nconnectAttr "four.o" "b.tx";\n').encode())
+        values, (a, b, one, three, four) = MaEval(text), (text.find(name)[0] for name in ("a", "b", "one", "three", "four"))
+        self.assertEqual(values.driver(b, "translateX"), (a, "translateY", 15.0))
+        passed = []
+        self.assertEqual((values.given_by((four, "output"), passed=passed), passed), ((a, "translateY"), [four, three]))
+        self.assertEqual((values.given_by((one, "output")), values.given_by((a, "translateY")), values.given_by(None)), (None, (a, "translateY"), None))
+        self.assertFalse(values.layers._is_given((one, "output")))
+        self.assertTrue(values.layers._is_given((four, "output")))
+        self.assertEqual(MaTextScene(text, values).pairs(one, "output", text.find("two")[0], "input"), [("output", "input")])
+
+    def test_a_material_s_link_says_the_nearest(self):
+        text = MaText.parse((HEAD + self.RING + 'createNode lambert -n "mat";\nconnectAttr "one.o" "mat.dc";\n').encode())
+        (link,) = MaMaterials(MaTextScene(text), "")._links(text.find("mat")[0])
+        self.assertEqual((link["source"], link["input"]), ("one", "diffuse"))
 
 
 if __name__ == "__main__":

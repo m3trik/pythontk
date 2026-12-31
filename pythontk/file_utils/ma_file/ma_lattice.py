@@ -215,9 +215,10 @@ class MaLattice:
 
     @staticmethod
     def even(divisions: Sequence[int]) -> List[Point]:
-        """The points of an unbent lattice of *divisions*: a unit cube about its center."""
+        """The points of an unbent lattice of *divisions*: a unit cube about its center, in the middle of
+        which a single division stands."""
         s, t, u = divisions
-        axis = [[i / (n - 1) - 0.5 for i in range(n)] for n in (s, t, u)]
+        axis = [[i / (n - 1) - 0.5 for i in range(n)] if n > 1 else [0.0] for n in (s, t, u)]
         return [(axis[0][a], axis[1][b], axis[2][c]) for c in range(u) for b in range(t) for a in range(s)]
 
     @property

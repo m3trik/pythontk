@@ -2459,6 +2459,16 @@ class TestHideAll(_HiddenChildren):
                     getattr(os, name)(os.P_WAIT, _PY, [_PY, "-c", "pass"])
         self.assertEqual([getattr(os, name) for name in roads], before)
 
+    @unittest.skipUnless(hasattr(os, "startfile"), "Windows' own way to open a file")
+    def test_a_file_opened_by_its_app_is_refused(self):
+        """A folder or a page would open on the person's desktop."""
+        from unittest.mock import patch
+
+        with patch.object(os, "startfile") as shown, AppLauncher.hide_all():
+            with self.assertRaisesRegex(OSError, "hide_all"):
+                os.startfile(os.getcwd())
+        shown.assert_not_called()
+
     @unittest.skipIf(sys.platform == "darwin", "nothing hides there")
     def test_the_class_kept_past_the_block_starts_a_program_as_ever(self):
         """A module imported in the block (``from subprocess import Popen``) keeps the

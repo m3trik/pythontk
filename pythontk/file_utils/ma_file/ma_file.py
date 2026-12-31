@@ -18,11 +18,11 @@ class _MaFileInternal:
     """A ``.ma``'s lines as bytes that survive a rewrite."""
 
     #: A header record (``fileInfo "key" "value";``), its strings as the file escapes them.
-    _FILE_INFO = re.compile(r'^fileInfo\s+"((?:[^"\\]|\\.)*)"\s+"((?:[^"\\]|\\.)*)"\s*;')
+    _FILE_INFO = re.compile(rf'^fileInfo\s+"({MaText.WITHIN})"\s+"({MaText.WITHIN})"\s*;')
     #: A file node's texture path (``setAttr ".ftn" -type "string" "...";``).
     _TEXTURE = re.compile(
         r'^(\s*setAttr\s+"\.(?:ftn|fileTextureName)"\s+-type\s+"string"\s+")'
-        r'((?:[^"\\]|\\.)*)("\s*;.*)$',
+        rf'({MaText.WITHIN})("\s*;.*)$',
         re.S,
     )
 
