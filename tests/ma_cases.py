@@ -58,6 +58,7 @@ class MaCases:
     LONG = 30
     #: What a scene plays one alone of.
     _COMPOSED = re.compile(rb"^createNode timeEditorTracks ", re.M)
+    _LAYERED = tuple(re.compile(rb"^createNode %s " % kind, re.M) for kind in (b"animLayer", b"joint"))
     #: Another file that one references.
     _FILES = re.compile(r'^file -r [^;]*"([^"/]+\.ma)";', re.M)
     _LONG = re.compile(r'^\tsetAttr -s \d+ "\.(?:cdly|chsl|dli)";\n', re.M)
@@ -98,11 +99,15 @@ class MaCases:
     def wholes(cls, names: Iterable[str]) -> List[List[str]]:
         """*names* in as few scenes as they go in: those together that say the same of all of it (:meth:`of_all`),
         and one alone of them that plays by the Time Editor, of which a scene plays one composition: that one first, as
-        what a scene has one of is as the first says it (:meth:`_of_a_whole`)."""
+        what a scene has one of is as the first says it (:meth:`_of_a_whole`). Those with joints that animation layers
+        play go apart from that one: Blender holds the joints at a scene's top in one skeleton, which plays layers or
+        clips, so its clips would go home as keys (a known issue of the mapping)."""
         held: Dict[str, List[str]] = {}
         composed: Counter = Counter()
         for name in names:
             said, composes = json.dumps(cls.of_all(name), sort_keys=True), bool(cls._COMPOSED.search(cls.source(name)))
+            if all(kind.search(cls.source(name)) for kind in cls._LAYERED):
+                said += " layered"
             if composes:
                 composed[said] += 1
                 said += f" {composed[said]}" * (composed[said] > 1)

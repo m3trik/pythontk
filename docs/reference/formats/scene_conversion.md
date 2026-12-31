@@ -839,7 +839,8 @@ What does not cross as it was, and what arrives. The log names each as it happen
 - **Two Time Editor clips that turn a node about more than one axis, while both play**: Blender mixes the angles one by one, Maya the turns: about
   0.4 degrees apart for turns 20 degrees apart, 3.5 for turns 60 apart. The log says by how many.
 - **A channel only some of an object's Time Editor clips have, weights keyed unevenly, a clip that starts part of the way through a pass, a layer or
-  a constraint over a clip**: a key a frame where no strips play it so. The log names the objects.
+  a constraint over a clip, a layer on any joint of the same armature too**: a key a frame where no strips play it so.
+  The log names the objects.
 - **A Time Editor clip whose weight shows only on channels that keys play over** returns as keys, and one keyed as
   quaternions as curves of angles, within a degree. The lock of a track that plays, and a composition that does not
   play, stay behind.
