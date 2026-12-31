@@ -100,7 +100,7 @@ class MaCases:
         """*names* in as few scenes as they go in: those together that say the same of all of it (:meth:`of_all`),
         and one alone of them that plays by the Time Editor, of which a scene plays one composition: that one first, as
         what a scene has one of is as the first says it (:meth:`_of_a_whole`). Those with joints that animation layers
-        play go apart from that one: Blender holds the joints at a scene's top in one skeleton, which plays layers or
+        play go apart from that one: where they land, the joints at a scene's top are one skeleton, which plays layers or
         clips, so its clips would go home as keys (a known issue of the mapping)."""
         held: Dict[str, List[str]] = {}
         composed: Counter = Counter()
