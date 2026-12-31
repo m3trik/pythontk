@@ -538,6 +538,7 @@ class _ImgCodecInternal:
                 except Image.UnidentifiedImageError:
                     if os.path.splitext(path)[1].lower() not in (".tif", ".tiff"):
                         raise  # else a TIFF of float color, perhaps
+        os.stat(path)  # a file that is not there says so, whatever is installed
         try:
             import cv2
         except ImportError as e:
@@ -546,7 +547,6 @@ class _ImgCodecInternal:
             ) from e
         raw = cls.cv2_read(path, cv2.IMREAD_UNCHANGED | cv2.IMREAD_ANYDEPTH)
         if raw is None:
-            os.stat(path)  # a file that is not there says so
             raise OSError(f"Not a picture that can be read: {path}")
         if raw.ndim == 3 and raw.shape[2] >= 3:
             raw = raw[..., [2, 1, 0, 3][: raw.shape[2]]]

@@ -342,7 +342,9 @@ class TestSyncLeavesWhatItDoesNotOwn(_Tree):
         def replace(src, dst):
             if len(refused) < 2:
                 refused.append(dst)
-                raise PermissionError(13, "held by another process", str(dst), 32)
+                held = PermissionError(13, "held by another process", str(dst))
+                held.winerror = 32  # which only Windows takes as an argument
+                raise held
             real(src, dst)
 
         with patch("os.replace", side_effect=replace), patch("time.sleep"):

@@ -784,7 +784,7 @@ class TempArtifacts(LoggingMixin):
                     continue
                 if not stat.S_ISDIR(found.st_mode):
                     size, newest, files = size + found.st_size, max(newest, found.st_mtime), True
-                elif getattr(found, "st_reparse_tag", 0) != stat.IO_REPARSE_TAG_MOUNT_POINT:
+                elif getattr(found, "st_reparse_tag", 0) != getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", None):
                     folders.append(entry.path)
         return size, newest if files else own.st_mtime
 

@@ -2,6 +2,8 @@
 # coding=utf-8
 """PolylineFit: a shaky line comes out as the straight sides, curves and corners it was meant to be."""
 
+import importlib.util
+import os
 import unittest
 
 import numpy as np
@@ -53,6 +55,7 @@ def turning(line):
     return float(np.degrees(np.abs((np.diff(np.r_[angle, angle[:1]]) + np.pi) % (2 * np.pi) - np.pi).sum()))
 
 
+@unittest.skipUnless(importlib.util.find_spec("scipy") or os.environ.get("CI"), "scipy not installed")
 class PolylineFitTest(unittest.TestCase):
     SLAT = [(10, 10), (150, 16), (146, 44), (16, 38)]
 

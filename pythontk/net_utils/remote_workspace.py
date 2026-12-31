@@ -184,12 +184,12 @@ exit 0"""
     _VERSION = re.compile(r"[0-9a-f]{12}(-\d+)?")
     #: Hours a version is kept that no job reads and no send asked for: between two of its caller's jobs none runs.
     _KEPT_HOURS = 1.0
-    #: Name the jobs that run, one a line.
+    #: Name the jobs that run, one a line (`ps -ww`: a line cut at the terminal's width names none).
     _LIVE_WINDOWS = r"""$ErrorActionPreference = 'Stop'
 Get-CimInstance Win32_Process -Filter "Name='cmd.exe'" | ForEach-Object { if ($_.CommandLine -match '[0-9a-f]{32}\.cmd') { $Matches[0] } }
 exit 0"""
     _LIVE = r"""for f in <folder>/*.pid; do n=$(cat "$f" 2>/dev/null) || continue; f=${f%.pid}
-case "$(ps -o args= -p "$n" 2>/dev/null)" in *"$f"*) basename "$f";; esac; done"""
+case "$(ps -ww -o args= -p "$n" 2>/dev/null)" in *"$f"*) basename "$f";; esac; done"""
     #: End a job with all it started, its task too; they exit 1 while any of it runs. The number a job wrote is its own
     #: only while that process runs the job's script; what ends then is its whole group (a connection's command has one).
     _END_WINDOWS = r"""$name = Split-Path <script> -Leaf
@@ -204,7 +204,7 @@ Unregister-ScheduledTask -TaskName $name -Confirm:$false -ErrorAction SilentlyCo
 if (Left) { [Console]::Error.WriteLine('it still runs'); exit 1 }
 exit 0"""
     _END = r"""f=<script>; n=$(cat "$f.pid" 2>/dev/null) || exit 0
-case "$(ps -o args= -p "$n" 2>/dev/null)" in *"$f"*) ;; *) exit 0;; esac
+case "$(ps -ww -o args= -p "$n" 2>/dev/null)" in *"$f"*) ;; *) exit 0;; esac
 g=$(ps -o pgid= -p "$n" | tr -d ' '); i=0
 left() { ps -A -o pgid= -o stat= | awk -v g="$g" '$1 == g && $2 !~ /^Z/ { n = 1 } END { exit !n }'; }
 [ -n "$g" ] || exit 0

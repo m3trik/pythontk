@@ -269,7 +269,7 @@ class TestConversion(_Case):
             self.engine.run_on = "other"
             with self.assertRaisesRegex(RuntimeError, "other has no 'there'"):
                 self.engine.convert(self.scene, self.tmp / "o.here")
-        self.assertEqual([(app.machine, app.name, app.reads, app.writes) for app in made], [("box", "there", (str(self.scene),), (media,))])
+        self.assertEqual([(app.machine, app.name, app.reads, app.writes) for app in made], [("box", "there", (os.path.realpath(self.scene),), (os.path.realpath(media),))])
 
     def test_one_whose_scenes_only_it_can_read_offers_no_other_machine(self):
         with mock.patch.object(ptk.RemoteWorkspace, "hosts", return_value={"box": {"programs": {"": "there.exe"}}}):

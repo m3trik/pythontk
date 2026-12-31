@@ -182,7 +182,7 @@ class FileDependencies(LoggingMixin):
         """The files in *folder* a write naming ``<stem>`` must not replace:
         ``<stem><ext>`` / ``<stem>_<k><ext>`` on disk (any case) that nothing
         the host knows reads -- no key of *claims* (:meth:`claims`) -- and the
-        host did not write itself (*wrote*, handed the lower-case name).
+        host did not write itself (*wrote*, handed the name as on disk).
 
         :meth:`claims` holds only one scene's readers: two scenes in one
         project whose names agree write the same files, and the second's write
@@ -195,7 +195,7 @@ class FileDependencies(LoggingMixin):
             ext: The extension, with its dot, and what stays before it behind
                 the number.
             claims: ``{lower-case file name: readers}``.
-            wrote: Whether the host wrote a file, by its lower-case name.
+            wrote: Whether the host wrote a file, by its name as on disk.
 
         Returns:
             Absolute paths; empty when *folder* cannot be listed.
@@ -210,7 +210,7 @@ class FileDependencies(LoggingMixin):
             for name in names
             if pattern.fullmatch(name)
             and name.lower() not in claims
-            and not wrote(name.lower())
+            and not wrote(name)
         }
 
     @staticmethod
@@ -236,7 +236,7 @@ class FileDependencies(LoggingMixin):
             file_name: The name it takes when free (``Box_shadow.png``).
             refs: Every reference the host holds: ``(owner, path[, ...])``.
             owners: The owners whose files this write replaces.
-            wrote: Whether the host wrote a file, handed its lower-case name;
+            wrote: Whether the host wrote a file, handed its name as on disk;
                 ``None``: nothing on disk is the host's own to replace.
             last: The end of the name, less its extension, by which a reader
                 knows what the file is (``_horizon``): a number goes before it.

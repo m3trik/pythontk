@@ -44,6 +44,9 @@ jobs:
           # purpose: dep-gated suites silently run their skip branches only,
           # so without it the real mesh-op paths would never execute anywhere.
           pip install pymeshlab
+          # scipy backs PolylineFit, paramiko SSHClient: optional too, and
+          # installed for the same reason.
+          pip install scipy paramiko
           # OpenCascade backs CadImport, for the same reason: without it every
           # conversion test skips (test_cad_import's CI guard fails then). The
           # cad extra, so its bound lives in pyproject.toml alone. The usd extra

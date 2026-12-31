@@ -113,6 +113,7 @@ class LoopbackClient:
         proc = subprocess.Popen(
             [self.shell, "-NoProfile", "-c", command] if self.shell else command, shell=not self.shell, stdout=subprocess.PIPE, stderr=subprocess.STDOUT if stream else subprocess.PIPE,
             stdin=subprocess.DEVNULL, start_new_session=os.name != "nt",
+            env={**os.environ, "COLUMNS": "80"},  # as a terminal exports it: no answer may be cut at its width
         )
         if not stream:
             out, err = proc.communicate()
@@ -972,6 +973,8 @@ class TestHosts(unittest.TestCase):
                 ["powershell", "-NoProfile", "-Command",
                  "ConvertTo-SecureString 'p%%ss w\u00f6rd' -AsPlainText -Force | ConvertFrom-SecureString | Out-File '%s'" % path],
                 capture_output=True, text=True, timeout=120,
+                # Under PowerShell 7 this names that one's modules, which this one cannot load.
+                env={k: v for k, v in os.environ.items() if k.upper() != "PSMODULEPATH"},
             )
             self.assertTrue(os.path.isfile(path), made.stderr)
             self.assertEqual(Credentials.read_secure_string(path), "p%ss w\u00f6rd")

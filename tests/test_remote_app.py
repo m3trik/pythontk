@@ -64,7 +64,7 @@ class TestPathsToldOnEachSide(unittest.TestCase):
             for path in (text, binary):
                 paths.file_here(str(path))
             said = json.loads(text.read_text(encoding="utf-8"))
-            self.assertEqual({k: os.path.normpath(v) for k, v in said.items()}, {"map": os.path.join(self.ROOT, "x.exr"), "again": os.path.join(self.ROOT, "y.exr")})
+            self.assertEqual({k: os.path.normpath(v.replace("\\", "/")) for k, v in said.items()}, {"map": os.path.join(self.ROOT, "x.exr"), "again": os.path.join(self.ROOT, "y.exr")})
             self.assertEqual(binary.read_bytes(), b"\0M:/jobs/a/x.exr")
 
 
@@ -820,8 +820,10 @@ class TestABridgeRunsThere(_RemoteCase):
         hosts = patch.object(RemoteWorkspace, "hosts", return_value={
             "box": {"programs": {"python": "py"}}, "other": {"programs": {"viewer": "v"}}, "bare": {},
         })
-        hosts.start()
-        self.addCleanup(hosts.stop)
+        # The connection is a stand-in here (_RemoteCase), so nothing it needs is asked for.
+        for patched in (hosts, patch.object(SSHClient, "available", return_value=True)):
+            patched.start()
+            self.addCleanup(patched.stop)
 
     def test_the_machines_offered_are_those_that_name_its_app(self):
         self.assertEqual(self.bridge.machines(), ["box"])

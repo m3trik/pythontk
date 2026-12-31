@@ -83,7 +83,7 @@ class TestStrangers(_FilesCase):
             self._file("maps", name)
         claims = FileDependencies.claims([("|a", "Room.exr")])
         found = FileDependencies.strangers(
-            folder, "Room", ".exr", claims, wrote=lambda key: key == "room_2.exr"
+            folder, "Room", ".exr", claims, wrote=lambda name: name == "Room_2.exr"
         )
         self.assertEqual(
             sorted(os.path.basename(p) for p in found), ["room_1.EXR"]
@@ -124,7 +124,7 @@ class TestFreePath(_FilesCase):
         self._file("maps", "Box_shadow.png")  # another scene's
         stranger = FileDependencies.free_path(folder, "Box_shadow.png", [])
         own = FileDependencies.free_path(
-            folder, "Box_shadow.png", [], wrote=lambda key: key == "box_shadow.png"
+            folder, "Box_shadow.png", [], wrote=lambda name: name == "Box_shadow.png"
         )
         self.assertEqual(os.path.basename(stranger), "Box_shadow_1.png")
         self.assertEqual(os.path.basename(own), "Box_shadow.png")
